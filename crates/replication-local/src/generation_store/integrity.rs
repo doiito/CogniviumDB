@@ -1,8 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use cognivium_common::{
-    Deadline, MemoryReservation, Result, StableError, stream_io::DeadlineReader,
-};
+use cognivium_common::{Deadline, MemoryReservation, Result, StableError};
 use cognivium_integrity_tree::{TreeEnvelope, TreeIndex, TreePageCacheConfig};
 use cognivium_resource_governor::{
     DeviceIoGovernor, IoContext,
@@ -70,9 +68,17 @@ pub(super) fn verify_tree_only_admitted(
     governor: &DeviceIoGovernor,
     context: IoContext,
 ) -> Result<()> {
-    let plan = runtime.plan(envelope).map_err(map_integrity_error)?;
-    drop(plan);
-    let _opened = open_tree_admitted(root, ordinal, envelope, runtime, governor, context)?;
+    let _opened = open_tree_paged_bounded(
+        root,
+        ordinal,
+        envelope,
+        Some(runtime),
+        governor,
+        context,
+        TreePageCacheConfig::default(),
+        None,
+        false,
+    )?;
     Ok(())
 }
 
@@ -90,7 +96,17 @@ pub(super) fn open_tree(
     governor: &DeviceIoGovernor,
     context: IoContext,
 ) -> Result<OpenedTree> {
-    open_tree_bounded(root, ordinal, envelope, runtime, governor, context, None)
+    open_tree_paged_bounded(
+        root,
+        ordinal,
+        envelope,
+        runtime,
+        governor,
+        context,
+        TreePageCacheConfig::default(),
+        None,
+        true,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -104,109 +120,51 @@ pub(super) fn open_tree_paged_with_deadline(
     page_cache: TreePageCacheConfig,
     deadline: Deadline,
 ) -> Result<OpenedTree> {
-    deadline.check()?;
-    let runtime = runtime.ok_or_else(|| {
-        StableError::new(
-            "REPLICA_INTEGRITY_RUNTIME_REQUIRED",
-            "generation contains Merkle members but no governed integrity runtime was supplied",
-        )
-    })?;
-    let (plan, reservation) = runtime
-        .reserve_paged(envelope, page_cache)
-        .map_err(map_integrity_error)?;
-    drop(plan);
-    let sidecar_path = absolute_sidecar_path(root, ordinal)?;
-    let sidecar = io::open_regular(&sidecar_path, governor, context)?;
-    let sidecar_length = metadata_operation(governor, context, || sidecar.metadata())
-        .map_err(map_governed)?
-        .len();
-    if sidecar_length != envelope.sidecar_bytes {
-        return Err(corrupt(format!(
-            "generation integrity sidecar length differs: {}",
-            relative_sidecar_path(ordinal)?
-        )));
-    }
-    deadline.check()?;
-    let sidecar_reader = GovernedReader::new(sidecar, governor.clone(), context);
-    let index = TreeIndex::open_paged_with_deadline(
-        sidecar_reader,
-        envelope.clone(),
-        runtime.registry(),
-        runtime.limits(),
-        page_cache,
-        deadline,
-    )
-    .map_err(map_integrity_error)?;
-    deadline.check()?;
-    Ok(OpenedTree {
-        index,
-        _reservation: Some(reservation),
-    })
-}
-
-#[allow(clippy::too_many_arguments)]
-fn open_tree_bounded(
-    root: &Path,
-    ordinal: usize,
-    envelope: &TreeEnvelope,
-    runtime: Option<&GenerationIntegrityRuntime>,
-    governor: &DeviceIoGovernor,
-    context: IoContext,
-    deadline: Option<Deadline>,
-) -> Result<OpenedTree> {
-    check_deadline(deadline)?;
-    let runtime = runtime.ok_or_else(|| {
-        StableError::new(
-            "REPLICA_INTEGRITY_RUNTIME_REQUIRED",
-            "generation contains Merkle members but no governed integrity runtime was supplied",
-        )
-    })?;
-    // Plan and reserve before opening either sidecar or payload. The
-    // non-cloneable reservation remains live through all resident index and
-    // leaf-buffer allocations.
-    let (plan, reservation) = runtime.reserve(envelope).map_err(map_integrity_error)?;
-    // TreeIndex owns the execution plan it rebuilds from the authenticated
-    // descriptor. Release this admission-only copy before allocating the
-    // resident index so two plan allocations do not overlap.
-    drop(plan);
-
-    open_tree_with_reservation(
+    open_tree_paged_bounded(
         root,
         ordinal,
         envelope,
         runtime,
         governor,
         context,
-        Some(reservation),
-        deadline,
-    )
-}
-
-fn open_tree_admitted(
-    root: &Path,
-    ordinal: usize,
-    envelope: &TreeEnvelope,
-    runtime: &GenerationIntegrityRuntime,
-    governor: &DeviceIoGovernor,
-    context: IoContext,
-) -> Result<OpenedTree> {
-    open_tree_with_reservation(
-        root, ordinal, envelope, runtime, governor, context, None, None,
+        page_cache,
+        Some(deadline),
+        true,
     )
 }
 
 #[allow(clippy::too_many_arguments)]
-fn open_tree_with_reservation(
+fn open_tree_paged_bounded(
     root: &Path,
     ordinal: usize,
     envelope: &TreeEnvelope,
-    runtime: &GenerationIntegrityRuntime,
+    runtime: Option<&GenerationIntegrityRuntime>,
     governor: &DeviceIoGovernor,
     context: IoContext,
-    reservation: Option<MemoryReservation>,
+    page_cache: TreePageCacheConfig,
     deadline: Option<Deadline>,
+    reserve_memory: bool,
 ) -> Result<OpenedTree> {
     check_deadline(deadline)?;
+    let runtime = runtime.ok_or_else(|| {
+        StableError::new(
+            "REPLICA_INTEGRITY_RUNTIME_REQUIRED",
+            "generation contains Merkle members but no governed integrity runtime was supplied",
+        )
+    })?;
+    let plan = runtime
+        .paged_plan(envelope, page_cache)
+        .map_err(map_integrity_error)?;
+    let reservation = if reserve_memory {
+        Some(
+            runtime
+                .reserve_bytes(plan.resident_bytes())
+                .map_err(map_integrity_error)?,
+        )
+    } else {
+        None
+    };
+    drop(plan);
     let sidecar_path = absolute_sidecar_path(root, ordinal)?;
     let sidecar = io::open_regular(&sidecar_path, governor, context)?;
     let sidecar_length = metadata_operation(governor, context, || sidecar.metadata())
@@ -219,22 +177,24 @@ fn open_tree_with_reservation(
         )));
     }
     check_deadline(deadline)?;
-    let mut sidecar_reader = GovernedReader::new(sidecar, governor.clone(), context);
+    let sidecar_reader = GovernedReader::new(sidecar, governor.clone(), context);
     let index = if let Some(deadline) = deadline {
-        let mut sidecar_reader = DeadlineReader::new(sidecar_reader, deadline);
-        TreeIndex::open(
-            &mut sidecar_reader,
+        TreeIndex::open_paged_with_deadline(
+            sidecar_reader,
             envelope.clone(),
             runtime.registry(),
             runtime.limits(),
+            page_cache,
+            deadline,
         )
         .map_err(map_integrity_error)?
     } else {
-        TreeIndex::open(
-            &mut sidecar_reader,
+        TreeIndex::open_paged(
+            sidecar_reader,
             envelope.clone(),
             runtime.registry(),
             runtime.limits(),
+            page_cache,
         )
         .map_err(map_integrity_error)?
     };

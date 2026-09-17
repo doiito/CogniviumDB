@@ -11,6 +11,8 @@ use crate::{
 pub struct TreeBuildReceipt {
     pub envelope: TreeEnvelope,
     pub resident_bytes: usize,
+    pub scratch_peak_bytes: u64,
+    pub scratch_file_count: usize,
 }
 
 pub fn build_tree(
@@ -139,6 +141,8 @@ pub fn build_tree(
     Ok(TreeBuildReceipt {
         envelope,
         resident_bytes: plan.resident_bytes,
+        scratch_peak_bytes: 0,
+        scratch_file_count: 0,
     })
 }
 

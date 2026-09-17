@@ -155,6 +155,7 @@ fn managed_replica_v2_merkle_seed_advance_and_serve_are_end_to_end() {
     assert!(seeded.generation.integrity_file_count > 0);
     assert!(seeded.generation.integrity_total_bytes > 0);
     assert!(seeded.generation.maximum_resident_bytes > 0);
+    assert!(seeded.generation.maximum_scratch_bytes > 0);
     assert!(seeded.generation.reserved_capacity_bytes > 0);
     assert!(
         replica_root
@@ -169,6 +170,7 @@ fn managed_replica_v2_merkle_seed_advance_and_serve_are_end_to_end() {
     assert_eq!(seeded_again.generation_digest, seeded.generation_digest);
     assert_eq!(seeded_again.generation.format_version, GENERATION_FORMAT_V2);
     assert_eq!(seeded_again.generation.maximum_resident_bytes, 0);
+    assert_eq!(seeded_again.generation.maximum_scratch_bytes, 0);
     assert_eq!(seeded_again.generation.reserved_capacity_bytes, 0);
 
     let mut missing_integrity_runtime = config.clone();

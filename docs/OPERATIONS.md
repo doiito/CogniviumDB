@@ -300,7 +300,7 @@ generation格式默认且仍建议保持`v1`，直到目标平台完成物理HDD
 --generation-merkle-total-sidecar-bytes 67108864
 ```
 
-`flat-v2`可用于验证V2格式但不会创建Merkle sidecar。生产服务使用对应的`COGNIVIUM_GENERATION_FORMAT`、`COGNIVIUM_GENERATION_MERKLE_LEAF_BYTES`、`COGNIVIUM_GENERATION_MERKLE_MINIMUM_PAYLOAD_BYTES`、`COGNIVIUM_GENERATION_MEMORY_BYTES`和上限环境变量；不得只在seed命令设置。回执中的`generation`对象记录格式版本、payload/sidecar总量、builder resident峰值及容量permit，幂等命中时本次未执行的峰值和permit为零。
+`flat-v2`可用于验证V2格式但不会创建Merkle sidecar。生产服务使用对应的`COGNIVIUM_GENERATION_FORMAT`、`COGNIVIUM_GENERATION_MERKLE_LEAF_BYTES`、`COGNIVIUM_GENERATION_MERKLE_MINIMUM_PAYLOAD_BYTES`、`COGNIVIUM_GENERATION_MEMORY_BYTES`和上限环境变量；不得只在seed命令设置。Merkle构建使用单次payload顺扫和逐层私有scratch，容量准入同时覆盖全部最终sidecar及串行构建中的最大逐层allocation峰值。回执中的`generation`对象记录格式版本、payload/sidecar总量、builder/readback resident峰值、最大逻辑scratch及容量permit；成功返回时scratch已经删除，幂等命中时本次未执行的峰值和permit为零。
 
 将已经由正式下载器完整发布的本地package spool推进到精确包边界。安装发布锁与在线服务锁相互独立，因此服务可继续读取旧generation；同一时刻仍只允许一个installer：
 

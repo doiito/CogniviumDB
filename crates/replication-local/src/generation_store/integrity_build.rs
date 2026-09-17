@@ -3,7 +3,9 @@ use std::{collections::BTreeSet, io::Read, path::Path};
 use cognivium_common::{
     Digest, MemoryReservation, Result, StableError, stream_io::blake3_read_exact,
 };
-use cognivium_integrity_tree::build_tree;
+use cognivium_integrity_tree::{
+    TreeExternalBuildPlan, TreePageCacheConfig, TreeReadPlan, build_tree_external,
+};
 use cognivium_replication_api::ReplicationReceiverState;
 use cognivium_resource_governor::{
     DeviceCapacityPermit, filesystem_capacity,
@@ -22,14 +24,19 @@ use super::{
     integrity,
 };
 
+mod workspace;
+
+use workspace::GenerationTreeWorkspace;
+
 #[derive(Debug)]
 struct FrozenBuildPlan {
-    merkle_sidecar_bytes: Vec<u64>,
+    merkle_plans: Vec<Option<TreeExternalBuildPlan>>,
     payload_file_count: u64,
     payload_total_bytes: u64,
     integrity_file_count: u64,
     integrity_total_bytes: u64,
     maximum_resident_bytes: usize,
+    maximum_scratch_bytes: u64,
 }
 
 impl LocalGenerationStore {
@@ -73,11 +80,11 @@ impl LocalGenerationStore {
         built
             .try_reserve_exact(files.len())
             .map_err(|_| limit("generation build inventory allocation failed"))?;
-        for (ordinal, input) in files.iter().enumerate() {
-            let member = if plan.merkle_sidecar_bytes[ordinal] == 0 {
-                self.build_flat_member(&staging.path, input)?
+        for (ordinal, (input, merkle_plan)) in files.iter().zip(&plan.merkle_plans).enumerate() {
+            let member = if let Some(merkle_plan) = merkle_plan {
+                self.build_merkle_member(&staging.path, ordinal, input, merkle_plan)?
             } else {
-                self.build_merkle_member(&staging.path, ordinal, input, &policy)?
+                self.build_flat_member(&staging.path, input)?
             };
             built.push(member);
         }
@@ -101,6 +108,7 @@ impl LocalGenerationStore {
             integrity_file_count: manifest.integrity_file_count,
             integrity_total_bytes: manifest.integrity_total_bytes,
             maximum_resident_bytes: plan.maximum_resident_bytes,
+            maximum_scratch_bytes: plan.maximum_scratch_bytes,
             reserved_capacity_bytes: capacity
                 .as_ref()
                 .map_or(0, DeviceCapacityPermit::reserved_bytes),
@@ -140,8 +148,9 @@ impl LocalGenerationStore {
         let mut integrity_file_count = 0_u64;
         let mut integrity_total_bytes = 0_u64;
         let mut maximum_resident_bytes = 0_usize;
-        let mut merkle_sidecar_bytes = Vec::new();
-        merkle_sidecar_bytes
+        let mut maximum_scratch_bytes = 0_u64;
+        let mut merkle_plans = Vec::new();
+        merkle_plans
             .try_reserve_exact(files.len())
             .map_err(|_| limit("generation build plan allocation failed"))?;
         for file in files {
@@ -164,26 +173,36 @@ impl LocalGenerationStore {
             payload_total_bytes = payload_total_bytes
                 .checked_add(file.bytes)
                 .ok_or_else(|| limit("generation payload bytes overflow"))?;
-            let sidecar_bytes = if let Some(configuration) =
+            let merkle_plan = if let Some(configuration) =
                 policy.configuration_for(&file.relative_path, file.bytes)
             {
                 let runtime = self
                     .integrity_runtime
                     .as_ref()
                     .ok_or_else(runtime_required)?;
-                let tree = runtime.build_plan(file.bytes, configuration)?;
-                maximum_resident_bytes = maximum_resident_bytes.max(tree.resident_bytes());
+                let tree = runtime.external_build_plan(file.bytes, configuration)?;
+                let read = TreeReadPlan::paged(
+                    file.bytes,
+                    configuration.clone(),
+                    runtime.registry(),
+                    runtime.limits(),
+                    TreePageCacheConfig::default(),
+                )?;
+                maximum_resident_bytes = maximum_resident_bytes
+                    .max(tree.resident_bytes())
+                    .max(read.resident_bytes());
+                maximum_scratch_bytes = maximum_scratch_bytes.max(tree.scratch_peak_bytes());
                 integrity_file_count = integrity_file_count
                     .checked_add(1)
                     .ok_or_else(|| limit("generation integrity file count overflows"))?;
                 integrity_total_bytes = integrity_total_bytes
                     .checked_add(tree.sidecar_bytes())
                     .ok_or_else(|| limit("generation integrity bytes overflow"))?;
-                tree.sidecar_bytes()
+                Some(tree)
             } else {
-                0
+                None
             };
-            merkle_sidecar_bytes.push(sidecar_bytes);
+            merkle_plans.push(merkle_plan);
             previous = Some(&file.relative_path);
             paths.insert(file.relative_path.as_str());
         }
@@ -198,12 +217,13 @@ impl LocalGenerationStore {
             ));
         }
         Ok(FrozenBuildPlan {
-            merkle_sidecar_bytes,
+            merkle_plans,
             payload_file_count: files.len() as u64,
             payload_total_bytes,
             integrity_file_count,
             integrity_total_bytes,
             maximum_resident_bytes,
+            maximum_scratch_bytes,
         })
     }
 
@@ -217,11 +237,31 @@ impl LocalGenerationStore {
         let filesystem = metadata_result_operation(&self.governor, self.context, || {
             filesystem_capacity(&self.root)
         })?;
+        let maximum_scratch_allocation = plan
+            .merkle_plans
+            .iter()
+            .flatten()
+            .map(|tree| {
+                tree.level_scratch_bytes()
+                    .iter()
+                    .try_fold(0_u64, |total, bytes| {
+                        total
+                            .checked_add(capacity::round_up(
+                                *bytes,
+                                filesystem.allocation_unit_bytes,
+                            )?)
+                            .ok_or_else(|| limit("generation scratch capacity overflows"))
+                    })
+            })
+            .try_fold(0_u64, |maximum, bytes| {
+                bytes.map(|value| maximum.max(value))
+            })?;
         let requested = capacity::generation_integrity_upper_bound(
-            plan.merkle_sidecar_bytes
+            plan.merkle_plans
                 .iter()
-                .copied()
-                .filter(|bytes| *bytes != 0),
+                .flatten()
+                .map(TreeExternalBuildPlan::sidecar_bytes),
+            maximum_scratch_allocation,
             self.config.max_manifest_bytes,
             filesystem.allocation_unit_bytes,
         )?;
@@ -287,16 +327,12 @@ impl LocalGenerationStore {
         root: &Path,
         ordinal: usize,
         input: &GenerationBuildFile,
-        policy: &GenerationIntegrityPolicy,
+        plan: &TreeExternalBuildPlan,
     ) -> Result<GenerationFile> {
         let runtime = self
             .integrity_runtime
             .as_ref()
             .ok_or_else(runtime_required)?;
-        let configuration = policy
-            .configuration_for(&input.relative_path, input.bytes)
-            .ok_or_else(|| corrupt("generation Merkle plan lost its selected policy"))?;
-        let plan = runtime.build_plan(input.bytes, configuration)?;
         let source_path = root.join(&input.relative_path);
         let (source, before) =
             open_frozen(&source_path, input.bytes, &self.governor, self.context)?;
@@ -306,8 +342,21 @@ impl LocalGenerationStore {
             .hit(FaultPoint::GenerationIntegritySidecarCreated)?;
         let mut reader = GovernedReader::new(source, self.governor.clone(), self.context);
         let mut writer = GovernedWriter::new(target, self.governor.clone(), self.context);
-        let built = build_tree(&mut reader, &mut writer, &plan, runtime.registry())
-            .map_err(map_integrity_error)?;
+        let mut workspace = GenerationTreeWorkspace::new(
+            &root.join("integrity"),
+            ordinal,
+            self.governor.clone(),
+            self.context,
+            &self.hooks,
+        );
+        let built = build_tree_external(
+            &mut reader,
+            &mut writer,
+            &mut workspace,
+            plan,
+            runtime.registry(),
+        )
+        .map_err(map_integrity_error)?;
         self.hooks
             .hit(FaultPoint::GenerationIntegritySidecarWritten)?;
         let source = reader.into_inner();

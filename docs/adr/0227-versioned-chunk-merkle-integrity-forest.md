@@ -1,6 +1,6 @@
 # ADR-0227：版本化分块 Merkle 完整性森林
 
-- 状态：Partial implementation；通用内核、generation V2与持久渐进scrub已实现，外排接入及生产认证证据仍开放
+- 状态：Partial implementation；通用内核、generation V2、持久渐进scrub与有界外排builder已实现，生产认证证据仍开放
 - 日期：2026-09-17
 - 关联：ADR-0048、0066、0124、0175、0208、0225、0226、0228
 
@@ -38,6 +38,7 @@ crates/integrity-tree/
 ├── src/format.rs       # header/node规范codec
 ├── src/plan.rs         # checked大小、内存、I/O和容量计划
 ├── src/builder.rs      # 单次顺序payload读取与顺序sidecar写入
+├── src/builder_external.rs # 固定内存、逐层顺序scratch构建
 ├── src/reader.rs       # bounded打开、范围proof和full scrub
 ├── src/proof.rs        # typed证明与frontier归约
 └── tests/portable.rs   # 双原生golden与互换fixture
@@ -190,6 +191,6 @@ scrub cursor持久绑定generation digest、文件ordinal、tree root、next lea
 
 独立`cognivium-integrity-tree` crate已经实现首个通用内核：版本化object-safe算法SPI与显式扩展ID空间、冻结后不可外部构造的checked计划、固定大端sidecar header/层目录、IEEE CRC、sidecar BLAKE3、单次payload顺序读取、完整文件BLAKE3、规范奇数一元父节点、resident/paged sidecar打开、范围叶验证、full scrub及有界差异叶区间。provider可用受治理的`Read`/`Write`/`Seek`包装器接入同一设备I/O账本，并按执行模式计划的`resident_bytes`在任何sidecar/payload I/O前取得父内存额度。
 
-自动测试覆盖空文件、每个leaf边界、五叶奇数层、精确资源少1字节拒绝、短读/短写/Interrupted、外层摘要重签后的header/node损坏、sidecar每一个bit的独立失败关闭、payload/长度损坏、范围预算、差异区间上限、算法缺失/重复/保留ID及root/file/sidecar固定golden。[ADR-0233](0233-paged-integrity-tree-reader.md)已增加固定槽分页reader：首次完整sidecar摘要与全树结构证明不减弱，后续range/scrub按页复用，动态deadline逐次传入；resident与paged oracle一致。builder仍受节点resident上限约束，设计中的有界分层构建尚未实现。验证边界见[分块完整性树验证记录](../INTEGRITY_TREE_VERIFICATION.md)。
+自动测试覆盖空文件、每个leaf边界、五叶奇数层、精确资源少1字节拒绝、短读/短写/Interrupted、外层摘要重签后的header/node损坏、sidecar每一个bit的独立失败关闭、payload/长度损坏、范围预算、差异区间上限、算法缺失/重复/保留ID及root/file/sidecar固定golden。[ADR-0233](0233-paged-integrity-tree-reader.md)已增加固定槽分页reader：首次完整sidecar摘要与全树结构证明不减弱，后续range/scrub按页复用，动态deadline逐次传入；resident与paged oracle一致。[ADR-0234](0234-bounded-external-integrity-tree-builder.md)又以无seek逐层workspace、固定缓冲和单次payload扫描交付有界external builder，输出与resident oracle逐字节相同。验证边界见[分块完整性树验证记录](../INTEGRITY_TREE_VERIFICATION.md)。
 
 副本generation V2已经完成兼容wire、精确sidecar namespace、注入算法注册表、父内存准入、受治理完整proof、发布读回和V1/V2链，并完成store边界的单次扫描builder、容量permit与staging capability；Engine也已统一接入seed、advance、serve、online refresh和promotion，详见[ADR-0228](0228-replica-generation-v2-integrity-integration.md)、[ADR-0229](0229-generation-v2-one-pass-build-admission.md)和[ADR-0230](0230-engine-generation-v2-writer-integration.md)。[ADR-0231](0231-persistent-generation-progressive-scrub.md)的持久游标、本地session、活动代协调、独立资源与daemon调度也已实现；物理HDD、双原生架构和完整故障矩阵通过前仍不改变默认production generation与scrub策略。

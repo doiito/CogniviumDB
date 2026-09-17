@@ -4,7 +4,7 @@ use cognivium_common::{
     Digest, MemoryReservation, MemoryUsage, Result, SharedMemoryBudget, StableError,
 };
 use cognivium_integrity_tree::{
-    AlgorithmKey, IntegrityTreeRegistry, TreeBuildPlan, TreeConfiguration, TreeEnvelope,
+    AlgorithmKey, IntegrityTreeRegistry, TreeConfiguration, TreeEnvelope, TreeExternalBuildPlan,
     TreeLimits, TreePageCacheConfig, TreeReadPlan,
 };
 use serde::{Deserialize, Serialize};
@@ -143,6 +143,7 @@ pub struct GenerationIntegrityBuildReceipt {
     pub(crate) integrity_file_count: u64,
     pub(crate) integrity_total_bytes: u64,
     pub(crate) maximum_resident_bytes: usize,
+    pub(crate) maximum_scratch_bytes: u64,
     pub(crate) reserved_capacity_bytes: u64,
 }
 
@@ -173,6 +174,10 @@ impl GenerationIntegrityBuildReceipt {
 
     pub const fn maximum_resident_bytes(&self) -> usize {
         self.maximum_resident_bytes
+    }
+
+    pub const fn maximum_scratch_bytes(&self) -> u64 {
+        self.maximum_scratch_bytes
     }
 
     pub const fn reserved_capacity_bytes(&self) -> u64 {
@@ -263,38 +268,12 @@ impl GenerationIntegrityRuntime {
         self.memory.usage()
     }
 
-    pub(crate) fn plan(&self, envelope: &TreeEnvelope) -> Result<TreeBuildPlan> {
-        envelope.validate()?;
-        let configuration = TreeConfiguration::new(
-            envelope.descriptor.algorithm,
-            envelope.descriptor.leaf_bytes,
-            envelope.descriptor.algorithm_config.clone(),
-        )?;
-        let plan = TreeBuildPlan::new(
-            envelope.descriptor.payload_bytes,
-            configuration,
-            &self.registry,
-            self.limits,
-        )?;
-        if envelope.sidecar_bytes != plan.sidecar_bytes()
-            || envelope.descriptor.leaf_count != plan.leaf_count()
-            || envelope.descriptor.node_count != plan.node_count()
-            || envelope.descriptor.level_count != plan.level_counts().len() as u32
-        {
-            return Err(StableError::new(
-                "REPLICATION_PACKAGE_CORRUPT",
-                "generation integrity envelope differs from its runtime plan",
-            ));
-        }
-        Ok(plan)
-    }
-
-    pub(crate) fn build_plan(
+    pub(crate) fn external_build_plan(
         &self,
         payload_bytes: u64,
         configuration: &TreeConfiguration,
-    ) -> Result<TreeBuildPlan> {
-        TreeBuildPlan::new(
+    ) -> Result<TreeExternalBuildPlan> {
+        TreeExternalBuildPlan::new(
             payload_bytes,
             configuration.clone(),
             &self.registry,
@@ -304,15 +283,6 @@ impl GenerationIntegrityRuntime {
 
     pub(crate) fn reserve_bytes(&self, bytes: usize) -> Result<MemoryReservation> {
         self.memory.reserve(bytes)
-    }
-
-    pub(crate) fn reserve(
-        &self,
-        envelope: &TreeEnvelope,
-    ) -> Result<(TreeBuildPlan, MemoryReservation)> {
-        let plan = self.plan(envelope)?;
-        let reservation = self.memory.reserve(plan.resident_bytes())?;
-        Ok((plan, reservation))
     }
 
     pub(crate) fn paged_plan(
@@ -344,15 +314,5 @@ impl GenerationIntegrityRuntime {
             ));
         }
         Ok(plan)
-    }
-
-    pub(crate) fn reserve_paged(
-        &self,
-        envelope: &TreeEnvelope,
-        page_cache: TreePageCacheConfig,
-    ) -> Result<(TreeReadPlan, MemoryReservation)> {
-        let plan = self.paged_plan(envelope, page_cache)?;
-        let reservation = self.memory.reserve(plan.resident_bytes())?;
-        Ok((plan, reservation))
     }
 }

@@ -1,7 +1,7 @@
 use cognivium_common::{Digest, Result, checksum};
 
 use crate::{
-    TreeBuildPlan, TreeDescriptor, corrupt,
+    TreeDescriptor, corrupt,
     plan::{DIGEST_BYTES, HEADER_PREFIX_BYTES, LEVEL_DESCRIPTOR_BYTES, TreePlanView},
 };
 
@@ -10,10 +10,13 @@ const MINOR_VERSION: u16 = 0;
 const CRC_OFFSET: usize = 176;
 const CONFIG_OFFSET: usize = HEADER_PREFIX_BYTES as usize;
 
-pub(crate) fn encode_header(descriptor: &TreeDescriptor, plan: &TreeBuildPlan) -> Result<Vec<u8>> {
+pub(crate) fn encode_header(
+    descriptor: &TreeDescriptor,
+    plan: &impl TreePlanView,
+) -> Result<Vec<u8>> {
     descriptor.validate()?;
     require_plan_binding(descriptor, plan)?;
-    let header_length = usize::try_from(plan.header_bytes)
+    let header_length = usize::try_from(plan.header_bytes())
         .map_err(|_| crate::limit("integrity header length exceeds the current architecture"))?;
     let mut header = Vec::new();
     header
@@ -37,8 +40,8 @@ pub(crate) fn encode_header(descriptor: &TreeDescriptor, plan: &TreeBuildPlan) -
         u32::try_from(descriptor.algorithm_config.len())
             .map_err(|_| crate::limit("integrity configuration length exceeds u32"))?,
     );
-    put_u64(&mut header, 64, plan.header_bytes);
-    put_u64(&mut header, 72, plan.sidecar_bytes);
+    put_u64(&mut header, 64, plan.header_bytes());
+    put_u64(&mut header, 72, plan.sidecar_bytes());
     header[80..112].copy_from_slice(&digest_bytes(&descriptor.algorithm_config_digest)?);
     header[112..144].copy_from_slice(&digest_bytes(&descriptor.root_digest)?);
     header[144..176].copy_from_slice(&digest_bytes(&descriptor.file_digest)?);
@@ -47,7 +50,7 @@ pub(crate) fn encode_header(descriptor: &TreeDescriptor, plan: &TreeBuildPlan) -
         .ok_or_else(|| crate::limit("integrity configuration offset overflows"))?;
     header[CONFIG_OFFSET..config_end].copy_from_slice(&descriptor.algorithm_config);
     let mut cursor = config_end;
-    for (&offset, &count) in plan.level_offsets.iter().zip(&plan.level_counts) {
+    for (&offset, &count) in plan.level_offsets().iter().zip(plan.level_counts()) {
         let absolute = plan.node_offset_bytes(offset)?;
         put_u64(&mut header, cursor, absolute);
         put_u64(&mut header, cursor + 8, count);

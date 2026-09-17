@@ -1,6 +1,7 @@
 //! Versioned, provider-neutral chunk integrity trees.
 mod algorithm;
 mod builder;
+mod builder_external;
 mod format;
 mod plan;
 mod proof;
@@ -11,9 +12,10 @@ pub use algorithm::{
     FIRST_EXTENSION_ALGORITHM_ID, IntegrityTreeAlgorithm, IntegrityTreeRegistry, TreeConfiguration,
 };
 pub use builder::{TreeBuildReceipt, build_tree};
+pub use builder_external::{TreeBuildWorkspace, build_tree_external};
 pub use plan::{
-    FORMAT_VERSION, MAXIMUM_LEAF_BYTES, MINIMUM_LEAF_BYTES, TreeBuildPlan, TreeLimits,
-    TreePageCacheConfig, TreeReadPlan, TreeShapePlan,
+    FORMAT_VERSION, MAXIMUM_LEAF_BYTES, MINIMUM_LEAF_BYTES, TreeBuildPlan, TreeExternalBuildPlan,
+    TreeLimits, TreePageCacheConfig, TreeReadPlan, TreeShapePlan,
 };
 pub use proof::{AuthenticatedRangeProof, FullPayloadProof, LeafRange, ProgressiveRangeProof};
 pub use reader::TreeIndex;
@@ -106,5 +108,7 @@ fn io_error(error: std::io::Error) -> StableError {
     cognivium_common::io_errors::stable_io_error("INTEGRITY_TREE_IO", error)
 }
 
+#[cfg(test)]
+mod builder_external_tests;
 #[cfg(test)]
 mod tests;

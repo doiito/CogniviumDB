@@ -36,6 +36,7 @@ pub struct ManagedGenerationBuildSummary {
     pub integrity_file_count: u64,
     pub integrity_total_bytes: u64,
     pub maximum_resident_bytes: usize,
+    pub maximum_scratch_bytes: u64,
     pub reserved_capacity_bytes: u64,
 }
 
@@ -193,6 +194,9 @@ impl ManagedGenerationRuntime {
             maximum_resident_bytes: build
                 .as_ref()
                 .map_or(0, |receipt| receipt.maximum_resident_bytes()),
+            maximum_scratch_bytes: build
+                .as_ref()
+                .map_or(0, |receipt| receipt.maximum_scratch_bytes()),
             reserved_capacity_bytes: build
                 .as_ref()
                 .map_or(0, |receipt| receipt.reserved_capacity_bytes()),
@@ -213,6 +217,7 @@ impl ManagedGenerationBuildSummary {
             integrity_file_count: manifest.integrity_file_count,
             integrity_total_bytes: manifest.integrity_total_bytes,
             maximum_resident_bytes: 0,
+            maximum_scratch_bytes: 0,
             reserved_capacity_bytes: 0,
         }
     }

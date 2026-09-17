@@ -7,6 +7,7 @@ use cognivium_common::StableError;
 pub enum FaultPoint {
     GenerationIntegrityDirectoryCreated,
     GenerationIntegritySidecarCreated,
+    GenerationIntegrityScratchLevelWritten,
     GenerationIntegritySidecarWritten,
     GenerationIntegrityPayloadVerified,
     GenerationIntegritySidecarSynced,
@@ -30,9 +31,10 @@ pub enum FaultPoint {
 
 #[cfg(any(test, feature = "fault-injection"))]
 impl FaultPoint {
-    pub const GENERATION_V2_BUILD: [Self; 7] = [
+    pub const GENERATION_V2_BUILD: [Self; 8] = [
         Self::GenerationIntegrityDirectoryCreated,
         Self::GenerationIntegritySidecarCreated,
+        Self::GenerationIntegrityScratchLevelWritten,
         Self::GenerationIntegritySidecarWritten,
         Self::GenerationIntegrityPayloadVerified,
         Self::GenerationIntegritySidecarSynced,

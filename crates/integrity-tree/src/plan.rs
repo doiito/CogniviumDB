@@ -11,6 +11,8 @@ pub(crate) const LEVEL_DESCRIPTOR_BYTES: u64 = 16;
 pub(crate) const HEADER_ALIGNMENT: u64 = 64;
 const MAXIMUM_LEVELS: usize = 64;
 const STRUCTURAL_MEMORY_BYTES: u64 = 4096;
+pub(crate) const EXTERNAL_READ_BUFFER_BYTES: usize = 64 * 1024;
+pub(crate) const EXTERNAL_WRITE_BUFFER_BYTES: usize = 64 * 1024;
 const CACHE_SLOT_MEMORY_BYTES: u64 = 64;
 const MINIMUM_CACHE_PAGE_BYTES: usize = 4 * 1024;
 const MAXIMUM_CACHE_PAGE_BYTES: usize = 1024 * 1024;
@@ -88,6 +90,23 @@ pub struct TreeBuildPlan {
     pub(crate) sidecar_bytes: u64,
     pub(crate) resident_bytes: usize,
     pub(crate) algorithm_session_bytes: usize,
+}
+
+/// Checked, fixed-memory plan for a sequential, level-spilled tree build.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TreeExternalBuildPlan {
+    pub(crate) configuration: TreeConfiguration,
+    pub(crate) payload_bytes: u64,
+    pub(crate) leaf_count: u64,
+    pub(crate) node_count: u64,
+    pub(crate) level_counts: Vec<u64>,
+    pub(crate) level_offsets: Vec<u64>,
+    pub(crate) header_bytes: u64,
+    pub(crate) sidecar_bytes: u64,
+    pub(crate) resident_bytes: usize,
+    pub(crate) algorithm_session_bytes: usize,
+    pub(crate) level_scratch_bytes: Vec<u64>,
+    pub(crate) scratch_peak_bytes: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -325,6 +344,143 @@ impl TreeBuildPlan {
     }
 }
 
+impl TreeExternalBuildPlan {
+    pub fn new(
+        payload_bytes: u64,
+        configuration: TreeConfiguration,
+        registry: &IntegrityTreeRegistry,
+        limits: TreeLimits,
+    ) -> Result<Self> {
+        let limits = limits.validate()?;
+        let shape = TreeShapePlan::new(payload_bytes, &configuration, limits)?;
+        let algorithm = registry.require(configuration.algorithm)?;
+        algorithm.validate_config(&configuration.algorithm_config)?;
+        let algorithm_session_bytes = algorithm.session_memory_bound(
+            configuration.leaf_bytes as usize,
+            &configuration.algorithm_config,
+        )?;
+        if algorithm_session_bytes == 0 || algorithm_session_bytes > isize::MAX as usize {
+            return Err(invalid(
+                "integrity algorithm session memory bound is invalid",
+            ));
+        }
+        let buffers = u64::try_from(EXTERNAL_READ_BUFFER_BYTES)
+            .ok()
+            .and_then(|value| value.checked_add(u64::try_from(EXTERNAL_WRITE_BUFFER_BYTES).ok()?))
+            .ok_or_else(|| limit("integrity external buffer memory overflows"))?;
+        let resident_u64 = u64::from(configuration.leaf_bytes)
+            .checked_add(buffers)
+            .and_then(|value| value.checked_add(shape.header_bytes))
+            .and_then(|value| value.checked_add(algorithm_session_bytes as u64))
+            .and_then(|value| value.checked_add(STRUCTURAL_MEMORY_BYTES))
+            .ok_or_else(|| limit("integrity external-build memory overflows"))?;
+        let resident_bytes = usize::try_from(resident_u64)
+            .map_err(|_| limit("integrity external-build memory exceeds usize"))?;
+        if resident_bytes > limits.maximum_resident_bytes {
+            return Err(limit(
+                "integrity external build exceeds its configured resident-memory limit",
+            ));
+        }
+        let mut level_scratch_bytes = Vec::new();
+        level_scratch_bytes
+            .try_reserve_exact(shape.level_counts.len())
+            .map_err(|_| limit("integrity scratch-level plan allocation failed"))?;
+        let mut scratch_peak_bytes = 0_u64;
+        for count in &shape.level_counts {
+            let bytes = count
+                .checked_mul(DIGEST_BYTES)
+                .ok_or_else(|| limit("integrity scratch-level bytes overflow"))?;
+            scratch_peak_bytes = scratch_peak_bytes
+                .checked_add(bytes)
+                .ok_or_else(|| limit("integrity scratch peak overflows"))?;
+            level_scratch_bytes.push(bytes);
+        }
+        if scratch_peak_bytes
+            != shape
+                .sidecar_bytes
+                .checked_sub(shape.header_bytes)
+                .ok_or_else(|| limit("integrity scratch bytes underflow"))?
+        {
+            return Err(limit("integrity scratch plan differs from tree shape"));
+        }
+        Ok(Self {
+            configuration,
+            payload_bytes: shape.payload_bytes,
+            leaf_count: shape.leaf_count,
+            node_count: shape.node_count,
+            level_counts: shape.level_counts,
+            level_offsets: shape.level_offsets,
+            header_bytes: shape.header_bytes,
+            sidecar_bytes: shape.sidecar_bytes,
+            resident_bytes,
+            algorithm_session_bytes,
+            level_scratch_bytes,
+            scratch_peak_bytes,
+        })
+    }
+
+    pub fn configuration(&self) -> &TreeConfiguration {
+        &self.configuration
+    }
+
+    pub fn payload_bytes(&self) -> u64 {
+        self.payload_bytes
+    }
+
+    pub fn leaf_count(&self) -> u64 {
+        self.leaf_count
+    }
+
+    pub fn node_count(&self) -> u64 {
+        self.node_count
+    }
+
+    pub fn level_counts(&self) -> &[u64] {
+        &self.level_counts
+    }
+
+    pub fn level_scratch_bytes(&self) -> &[u64] {
+        &self.level_scratch_bytes
+    }
+
+    pub fn scratch_peak_bytes(&self) -> u64 {
+        self.scratch_peak_bytes
+    }
+
+    pub fn scratch_file_count(&self) -> usize {
+        self.level_scratch_bytes.len()
+    }
+
+    pub fn header_bytes(&self) -> u64 {
+        self.header_bytes
+    }
+
+    pub fn sidecar_bytes(&self) -> u64 {
+        self.sidecar_bytes
+    }
+
+    pub fn resident_bytes(&self) -> usize {
+        self.resident_bytes
+    }
+
+    pub fn algorithm_session_bytes(&self) -> usize {
+        self.algorithm_session_bytes
+    }
+
+    pub(crate) fn node_offset_bytes(&self, ordinal: u64) -> Result<u64> {
+        if ordinal >= self.node_count {
+            return Err(crate::corrupt("integrity node ordinal is outside the tree"));
+        }
+        self.header_bytes
+            .checked_add(
+                ordinal
+                    .checked_mul(DIGEST_BYTES)
+                    .ok_or_else(|| limit("integrity node offset overflows"))?,
+            )
+            .ok_or_else(|| limit("integrity node offset overflows"))
+    }
+}
+
 impl TreeReadPlan {
     pub fn paged(
         payload_bytes: u64,
@@ -501,6 +657,7 @@ macro_rules! impl_plan_view {
 }
 
 impl_plan_view!(TreeBuildPlan);
+impl_plan_view!(TreeExternalBuildPlan);
 impl_plan_view!(TreeReadPlan);
 
 fn align_up(value: u64, alignment: u64) -> Result<u64> {

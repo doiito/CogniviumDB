@@ -80,10 +80,10 @@ resident和paged后端共用同一`node()`边界以及range/full/difference/结�
 
 ## 8. 后续边界
 
-本决策只消除reader的线性常驻sidecar。当前builder仍把全部节点保留到sidecar发布，超大树的有界构建需要独立设计“预留header + 顺序叶写入 + 分层回读/写入 + 最终header和强摘要回读”，并保持现有字节逐位相同。reader完成不能被描述为builder外排已经实现。
+本决策只定义reader的线性常驻sidecar消除。builder的逐层顺序外排、容量和故障合同已由[ADR-0234](0234-bounded-external-integrity-tree-builder.md)独立实现；两者使用不同plan，不能用reader内存公式冒充builder准入。
 
 ## 9. 实现结果
 
 通用crate已经交付`TreeReadPlan`、`TreePageCacheConfig`、resident/paged统一`TreeIndex`、两槽起可配置LRU、打开时完整sidecar/结构证明、受父内存计费的页摘要目录以及动态deadline API。generation scrub持有受治理的paged sidecar source，CLI可独立设置4 KiB～1 MiB页和2～64槽；相邻批次复用已认证页，重新载入的页先复核打开时摘要。
 
-自动测试证明resident/paged的range/full结果一致、paged内存精确少1在I/O前拒绝、短读与Interrupted可恢复、重签结构损坏失败、相邻叶零新增sidecar读取、页逐出后的底层位腐失败关闭，以及既有cursor Error/panic/真实Exit恢复矩阵不回归。builder外排、物理HDD参数裁决和原生ARM64证据仍保持开放。
+自动测试证明resident/paged的range/full结果一致、paged内存精确少1在I/O前拒绝、短读与Interrupted可恢复、重签结构损坏失败、相邻叶零新增sidecar读取、页逐出后的底层位腐失败关闭，以及既有cursor Error/panic/真实Exit恢复矩阵不回归。builder外排已经由ADR-0234关闭；物理HDD参数裁决和原生ARM64证据仍保持开放。

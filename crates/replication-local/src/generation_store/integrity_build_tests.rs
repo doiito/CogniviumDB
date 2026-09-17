@@ -2,8 +2,8 @@ use std::{fs, path::Path, sync::Arc};
 
 use cognivium_common::{Digest, SharedMemoryBudget};
 use cognivium_integrity_tree::{
-    AlgorithmKey, IntegrityTreeRegistry, MINIMUM_LEAF_BYTES, TreeBuildPlan, TreeConfiguration,
-    TreeLimits,
+    AlgorithmKey, IntegrityTreeRegistry, MINIMUM_LEAF_BYTES, TreeConfiguration,
+    TreeExternalBuildPlan, TreeLimits, TreePageCacheConfig, TreeReadPlan,
 };
 use cognivium_replication_api::{LineageId, ReplicationReceiverState, ReplicationSeed, SourceId};
 use cognivium_resource_governor::{DeviceIoGovernor, IoGovernorConfig};
@@ -46,7 +46,17 @@ fn builder_selects_mixed_members_and_holds_capacity_through_publication() {
     assert_eq!(receipt.integrity_file_count(), 1);
     assert!(receipt.integrity_total_bytes() > 0);
     assert!(receipt.maximum_resident_bytes() > 0);
-    assert!(receipt.reserved_capacity_bytes() > receipt.integrity_total_bytes());
+    assert!(receipt.maximum_scratch_bytes() > 0);
+    assert!(
+        receipt.reserved_capacity_bytes()
+            > receipt.integrity_total_bytes() + receipt.maximum_scratch_bytes()
+    );
+    let entries = fs::read_dir(staging.path().join("integrity"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(entries.len(), 1);
+    assert!(entries.iter().all(|name| !name.starts_with('.')));
     assert_eq!(
         governor.snapshot().unwrap().capacity.reserved_bytes,
         receipt.reserved_capacity_bytes()
@@ -79,22 +89,32 @@ fn builder_selects_mixed_members_and_holds_capacity_through_publication() {
 fn builder_memory_one_byte_short_rejects_before_filesystem_io() {
     let payload_bytes = large_payload().len() as u64;
     let registry = IntegrityTreeRegistry::with_builtins();
-    let plan = TreeBuildPlan::new(
+    let configuration = TreeConfiguration::new(
+        AlgorithmKey::blake3_binary_v1(),
+        MINIMUM_LEAF_BYTES,
+        Vec::new(),
+    )
+    .unwrap();
+    let build_plan = TreeExternalBuildPlan::new(
         payload_bytes,
-        TreeConfiguration::new(
-            AlgorithmKey::blake3_binary_v1(),
-            MINIMUM_LEAF_BYTES,
-            Vec::new(),
-        )
-        .unwrap(),
+        configuration.clone(),
         &registry,
         TreeLimits::default(),
     )
     .unwrap();
+    let read_plan = TreeReadPlan::paged(
+        payload_bytes,
+        configuration,
+        &registry,
+        TreeLimits::default(),
+        TreePageCacheConfig::default(),
+    )
+    .unwrap();
+    let required = build_plan.resident_bytes().max(read_plan.resident_bytes());
     let temporary = persistent_test_directory();
     let governor = governor();
     let runtime = GenerationIntegrityRuntime::with_builtins(
-        SharedMemoryBudget::new(plan.resident_bytes() - 1),
+        SharedMemoryBudget::new(required - 1),
         TreeLimits::default(),
     )
     .unwrap();
@@ -249,51 +269,62 @@ fn builder_rejects_noncanonical_inventory_before_io() {
 #[test]
 fn every_build_boundary_error_and_unwind_cleans_and_retries() {
     for point in FaultPoint::GENERATION_V2_BUILD {
-        for action in [FaultAction::Error, FaultAction::Panic] {
-            let temporary = persistent_test_directory();
-            let governor = governor();
-            let runtime = builtin_runtime(4 * 1024 * 1024);
-            let controller = FaultController::default();
-            let store = LocalGenerationStore::initialize_with_integrity_and_faults(
-                temporary.path(),
-                governor.clone(),
-                test_config(),
-                runtime.clone(),
-                controller.clone(),
-            )
-            .unwrap();
-            let (mut staging, state, files) = stage_sources(&store, &governor, test_config(), None);
-            controller.arm(point, 1, action).unwrap();
-            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                store.prepare_v2_manifest(
-                    &mut staging,
-                    None,
-                    state.clone(),
-                    files.clone(),
-                    merkle_policy(MINIMUM_LEAF_BYTES as u64),
-                )
-            }));
-            match action {
-                FaultAction::Error => assert!(outcome.unwrap().is_err()),
-                FaultAction::Panic => assert!(outcome.is_err()),
-                FaultAction::Exit => unreachable!(),
-            }
-            assert!(controller.was_triggered(), "fault point {point:?}");
-            assert!(!staging.path().join("integrity").exists());
-            assert!(staging.integrity.is_none());
-            assert_eq!(runtime.memory_usage().used, 0);
-            assert_eq!(governor.snapshot().unwrap().capacity.reserved_bytes, 0);
-
-            let (manifest, _) = store
-                .prepare_v2_manifest(
-                    &mut staging,
-                    None,
-                    state,
-                    files,
-                    merkle_policy(MINIMUM_LEAF_BYTES as u64),
+        let maximum_occurrence = if point == FaultPoint::GenerationIntegrityScratchLevelWritten {
+            3
+        } else {
+            1
+        };
+        for occurrence in 1..=maximum_occurrence {
+            for action in [FaultAction::Error, FaultAction::Panic] {
+                let temporary = persistent_test_directory();
+                let governor = governor();
+                let runtime = builtin_runtime(4 * 1024 * 1024);
+                let controller = FaultController::default();
+                let store = LocalGenerationStore::initialize_with_integrity_and_faults(
+                    temporary.path(),
+                    governor.clone(),
+                    test_config(),
+                    runtime.clone(),
+                    controller.clone(),
                 )
                 .unwrap();
-            assert_eq!(manifest.integrity_file_count, 1);
+                let (mut staging, state, files) =
+                    stage_sources(&store, &governor, test_config(), None);
+                controller.arm(point, occurrence, action).unwrap();
+                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    store.prepare_v2_manifest(
+                        &mut staging,
+                        None,
+                        state.clone(),
+                        files.clone(),
+                        merkle_policy(MINIMUM_LEAF_BYTES as u64),
+                    )
+                }));
+                match action {
+                    FaultAction::Error => assert!(outcome.unwrap().is_err()),
+                    FaultAction::Panic => assert!(outcome.is_err()),
+                    FaultAction::Exit => unreachable!(),
+                }
+                assert!(
+                    controller.was_triggered(),
+                    "fault point {point:?} occurrence {occurrence}"
+                );
+                assert!(!staging.path().join("integrity").exists());
+                assert!(staging.integrity.is_none());
+                assert_eq!(runtime.memory_usage().used, 0);
+                assert_eq!(governor.snapshot().unwrap().capacity.reserved_bytes, 0);
+
+                let (manifest, _) = store
+                    .prepare_v2_manifest(
+                        &mut staging,
+                        None,
+                        state,
+                        files,
+                        merkle_policy(MINIMUM_LEAF_BYTES as u64),
+                    )
+                    .unwrap();
+                assert_eq!(manifest.integrity_file_count, 1);
+            }
         }
     }
 }
@@ -301,39 +332,54 @@ fn every_build_boundary_error_and_unwind_cleans_and_retries() {
 #[test]
 fn every_build_boundary_process_exit_recovers_private_namespace() {
     for point in FaultPoint::GENERATION_V2_BUILD {
-        let temporary = persistent_test_directory();
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .arg("--exact")
-            .arg("generation_store::integrity_build_tests::generation_v2_build_exit_probe")
-            .arg("--nocapture")
-            .env("COGNIVIUM_GENERATION_V2_BUILD_EXIT_ROOT", temporary.path())
-            .env(
-                "COGNIVIUM_GENERATION_V2_BUILD_EXIT_POINT",
-                serde_json::to_string(&point).unwrap(),
-            )
-            .status()
-            .unwrap();
-        assert_eq!(status.code(), Some(86), "fault point {point:?}");
+        let maximum_occurrence = if point == FaultPoint::GenerationIntegrityScratchLevelWritten {
+            3
+        } else {
+            1
+        };
+        for occurrence in 1..=maximum_occurrence {
+            let temporary = persistent_test_directory();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("--exact")
+                .arg("generation_store::integrity_build_tests::generation_v2_build_exit_probe")
+                .arg("--nocapture")
+                .env("COGNIVIUM_GENERATION_V2_BUILD_EXIT_ROOT", temporary.path())
+                .env(
+                    "COGNIVIUM_GENERATION_V2_BUILD_EXIT_POINT",
+                    serde_json::to_string(&point).unwrap(),
+                )
+                .env(
+                    "COGNIVIUM_GENERATION_V2_BUILD_EXIT_OCCURRENCE",
+                    occurrence.to_string(),
+                )
+                .status()
+                .unwrap();
+            assert_eq!(
+                status.code(),
+                Some(86),
+                "fault point {point:?} occurrence {occurrence}"
+            );
 
-        let governor = governor();
-        let runtime = builtin_runtime(4 * 1024 * 1024);
-        let reopened = LocalGenerationStore::open_with_integrity(
-            temporary.path(),
-            governor,
-            test_config(),
-            runtime.clone(),
-        )
-        .unwrap();
-        assert!(
-            reopened.current().unwrap().is_none(),
-            "fault point {point:?}"
-        );
-        assert_eq!(
-            fs::read_dir(&reopened.staging).unwrap().count(),
-            0,
-            "fault point {point:?}"
-        );
-        assert_eq!(runtime.memory_usage().used, 0);
+            let governor = governor();
+            let runtime = builtin_runtime(4 * 1024 * 1024);
+            let reopened = LocalGenerationStore::open_with_integrity(
+                temporary.path(),
+                governor,
+                test_config(),
+                runtime.clone(),
+            )
+            .unwrap();
+            assert!(
+                reopened.current().unwrap().is_none(),
+                "fault point {point:?}"
+            );
+            assert_eq!(
+                fs::read_dir(&reopened.staging).unwrap().count(),
+                0,
+                "fault point {point:?}"
+            );
+            assert_eq!(runtime.memory_usage().used, 0);
+        }
     }
 }
 
@@ -345,6 +391,10 @@ fn generation_v2_build_exit_probe() {
     let point: FaultPoint =
         serde_json::from_str(&std::env::var("COGNIVIUM_GENERATION_V2_BUILD_EXIT_POINT").unwrap())
             .unwrap();
+    let occurrence = std::env::var("COGNIVIUM_GENERATION_V2_BUILD_EXIT_OCCURRENCE")
+        .unwrap()
+        .parse()
+        .unwrap();
     let governor = governor();
     let runtime = builtin_runtime(4 * 1024 * 1024);
     let controller = FaultController::default();
@@ -357,7 +407,9 @@ fn generation_v2_build_exit_probe() {
     )
     .unwrap();
     let (mut staging, state, files) = stage_sources(&store, &governor, test_config(), None);
-    controller.arm(point, 1, FaultAction::Exit).unwrap();
+    controller
+        .arm(point, occurrence, FaultAction::Exit)
+        .unwrap();
     let result = store.prepare_v2_manifest(
         &mut staging,
         None,
