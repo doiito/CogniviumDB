@@ -99,11 +99,11 @@ cursor不是签名，不能抵抗有权限重写cursor和Manifest的攻击者。
 
 - generation Manifest和数据库共享lease，防止CURRENT切换后被回收；
 - 注入的算法注册表与父级内存reservation；
-- 当前Merkle文件的resident `TreeIndex`；
+- 当前Merkle文件的有界分页`TreeIndex`；
 - 打开的payload句柄及打开前后设备/inode/长度/mtime/ctime身份；
 - 已验证cursor和本周期计数器。
 
-同一文件的多个批次复用resident sidecar，不重复读取或验证完整sidecar。session切换文件时先释放旧tree内存再准入新tree；进程重启只重新打开当前文件一次。默认顺序访问，不为每叶随机读取父路径；seek只发生在恢复cursor或切换文件时，并进入metadata账本。
+同一文件首次打开仍顺序读取并验证完整sidecar及全树结构，随后多个批次复用[ADR-0233](0233-paged-integrity-tree-reader.md)的固定槽节点页缓存，不把完整sidecar常驻内存。session切换文件时先释放旧tree内存再准入新tree；进程重启只重新打开当前文件一次。每批把新的动态deadline传给分页seek/read，不能复用已经过期的首次deadline；全部操作进入metadata/data账本。
 
 批次同时受以下硬上限约束：payload bytes、leaf count、文件数、sidecar open bytes、父内存、I/O governor等待、deadline和cursor control bytes。计划及全部内存准入发生在payload读取前；sidecar与payload的每个受治理分块读取或seek前都检查同一个单调deadline，并在打开、metadata与CPU验证边界后复核。同步内核调用一旦进入不能由该协作式deadline中断，因此底层单次请求还必须受device request bytes上限约束。若剩余预算不足一个Merkle叶，零payload I/O返回稳定backpressure；Flat文件大于批次bytes上限时明确返回`REPLICA_SCRUB_FLAT_UNIT_TOO_LARGE`，不越界也不假装有进展。
 
@@ -125,6 +125,7 @@ Engine不得把“耐久CURRENT已变化”直接当作取消依据；只有服�
 - `enabled`默认false；
 - `control_memory_hard_bytes`和`maximum_tree_memory_bytes`必须能从进程父资源创建child；
 - `maximum_payload_bytes_per_batch`和`maximum_leaves_per_batch`非零；V1批次回执只表达一个文件单元，因此`maximum_files_per_batch`必须精确为1，未来只有在引入受内存治理的多单元回执后才能放宽；
+- sidecar页为4 KiB～1 MiB二次幂、cache槽为2～64，二者与header/leaf/session一起计入`maximum_tree_memory_bytes`；
 - `batch_deadline_millis`、`interval_millis`和失败退避有明确上下限；
 - `maximum_control_bytes`和cursor容量reserve非零且checked。
 
@@ -166,6 +167,6 @@ daemon进程E2E必须使用真实`cogniviumd`、HTTP readiness和持久测试目
 
 ## 11. 当前实现证据
 
-本地generation层已经实现严格连续的叶区间证明、绑定generation/Manifest/tree身份的摘要游标、`next`文件原子替换、数据库共享lease、同一文件跨批驻留的sidecar索引与payload句柄，以及受治理的payload/metadata计数。Engine层实现默认关闭的显式配置、独立control/tree父资源child、活动代读栅栏、健康快照及有界批次；daemon按成功间隔或失败退避调度，内容损坏会拉低查询readiness，而普通资源退避不会误下线。覆盖测试证明进程内多批推进、重开续扫、未来叶损坏不推进耐久游标、Flat/sidecar工作单元超限零payload读取拒绝、cursor篡改失败关闭，以及refresh后旧scrub lease阻止回收、下一批重绑定新代后才允许删除。
+本地generation层已经实现严格连续的叶区间证明、绑定generation/Manifest/tree身份的摘要游标、`next`文件原子替换、数据库共享lease、同一文件跨批驻留的分页sidecar索引与payload句柄，以及受治理的payload/metadata计数。页大小和槽数经严格配置并纳入独立tree父资源准入；完整sidecar只在首次打开认证，后续相邻叶可命中固定页缓存。Engine层实现默认关闭的显式配置、独立control/tree父资源child、活动代读栅栏、健康快照及有界批次；daemon按成功间隔或失败退避调度，内容损坏会拉低查询readiness，而普通资源退避不会误下线。覆盖测试证明进程内多批推进、重开续扫、未来叶损坏不推进耐久游标、Flat/sidecar工作单元超限零payload读取拒绝、cursor篡改失败关闭，以及refresh后旧scrub lease阻止回收、下一批重绑定新代后才允许删除。
 
 cursor发布六个耐久边界的Error、panic/unwind和独立进程Exit矩阵已经自动验证，恢复只接受旧revision或完整新revision，并能继续推进。真实daemon E2E也已证明强杀重启续扫、旧活动代损坏关闭readiness、已完整验证的新CURRENT经正常refresh恢复服务，以及cursor随后重绑定新代。它仍不等于生产门禁已经放行：双原生架构互换及物理HDD至少30对性能与前台尾延迟证据仍是启用前硬门禁；在这些证据完成前默认策略保持关闭。

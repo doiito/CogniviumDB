@@ -203,6 +203,10 @@ mod cli_tests {
             "1",
             "--replica-scrub-sidecar-bytes",
             "16777216",
+            "--replica-scrub-sidecar-page-bytes",
+            "32768",
+            "--replica-scrub-sidecar-cache-slots",
+            "4",
             "--replica-scrub-deadline-ms",
             "5000",
             "--replica-scrub-interval-ms",
@@ -223,6 +227,8 @@ mod cli_tests {
         assert_eq!(config.maximum_leaves_per_batch, 32);
         assert_eq!(config.maximum_files_per_batch, 1);
         assert_eq!(config.maximum_sidecar_bytes_per_open, 16_777_216);
+        assert_eq!(config.sidecar_page_bytes, 32_768);
+        assert_eq!(config.sidecar_cache_slots, 4);
         assert_eq!(config.batch_deadline_millis, 5_000);
         assert_eq!(config.interval_millis, 60_000);
         assert_eq!(config.failure_backoff_millis, 120_000);

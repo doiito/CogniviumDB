@@ -13,7 +13,7 @@ pub use algorithm::{
 pub use builder::{TreeBuildReceipt, build_tree};
 pub use plan::{
     FORMAT_VERSION, MAXIMUM_LEAF_BYTES, MINIMUM_LEAF_BYTES, TreeBuildPlan, TreeLimits,
-    TreeShapePlan,
+    TreePageCacheConfig, TreeReadPlan, TreeShapePlan,
 };
 pub use proof::{AuthenticatedRangeProof, FullPayloadProof, LeafRange, ProgressiveRangeProof};
 pub use reader::TreeIndex;

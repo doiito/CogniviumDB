@@ -47,6 +47,20 @@ pub(super) struct ScrubOptions {
         default_value_t = 64_u64 * 1024 * 1024
     )]
     sidecar_bytes: u64,
+    /// Page size used by the bounded integrity-sidecar cache.
+    #[arg(
+        long = "replica-scrub-sidecar-page-bytes",
+        env = "COGNIVIUM_REPLICA_SCRUB_SIDECAR_PAGE_BYTES",
+        default_value_t = 64_usize * 1024
+    )]
+    sidecar_page_bytes: usize,
+    /// Number of bounded integrity-sidecar cache pages.
+    #[arg(
+        long = "replica-scrub-sidecar-cache-slots",
+        env = "COGNIVIUM_REPLICA_SCRUB_SIDECAR_CACHE_SLOTS",
+        default_value_t = 2
+    )]
+    sidecar_cache_slots: usize,
     #[arg(
         long = "replica-scrub-deadline-ms",
         env = "COGNIVIUM_REPLICA_SCRUB_DEADLINE_MS",
@@ -77,6 +91,8 @@ impl ScrubOptions {
             maximum_leaves_per_batch: self.leaves,
             maximum_files_per_batch: self.files,
             maximum_sidecar_bytes_per_open: self.sidecar_bytes,
+            sidecar_page_bytes: self.sidecar_page_bytes,
+            sidecar_cache_slots: self.sidecar_cache_slots,
             batch_deadline_millis: self.deadline_millis,
             interval_millis: self.interval_millis,
             failure_backoff_millis: self.failure_backoff_millis,

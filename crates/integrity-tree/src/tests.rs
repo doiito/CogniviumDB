@@ -1,7 +1,13 @@
 use std::{
-    io::{self, Cursor, Read, Write},
-    sync::Arc,
+    io::{self, Cursor, Read, Seek, SeekFrom, Write},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
 };
+
+use cognivium_common::Deadline;
 
 use super::*;
 
@@ -51,6 +57,20 @@ fn open(receipt: &TreeBuildReceipt, sidecar: &[u8]) -> TreeIndex {
     .unwrap()
 }
 
+fn open_paged(receipt: &TreeBuildReceipt, sidecar: &[u8]) -> TreeIndex {
+    TreeIndex::open_paged(
+        Cursor::new(sidecar.to_vec()),
+        receipt.envelope.clone(),
+        &IntegrityTreeRegistry::with_builtins(),
+        TreeLimits::default(),
+        TreePageCacheConfig {
+            page_bytes: 4 * 1024,
+            slots: 2,
+        },
+    )
+    .unwrap()
+}
+
 #[test]
 fn plan_covers_empty_boundaries_odd_levels_and_exact_limits() {
     let registry = IntegrityTreeRegistry::with_builtins();
@@ -66,7 +86,7 @@ fn plan_covers_empty_boundaries_odd_levels_and_exact_limits() {
         let plan =
             TreeBuildPlan::new(bytes, configuration(), &registry, TreeLimits::default()).unwrap();
         assert_eq!(plan.level_counts, expected_levels);
-        assert_eq!(plan.node_count, plan.level_counts.iter().sum());
+        assert_eq!(plan.node_count, plan.level_counts.iter().sum::<u64>());
         assert_eq!(plan.header_bytes % 64, 0);
         assert_eq!(plan.sidecar_bytes, plan.header_bytes + plan.node_count * 32);
 
@@ -148,6 +168,206 @@ fn build_open_range_full_and_difference_proofs_are_exact() {
     );
     assert!(first.differing_leaf_ranges(&second, 1).is_err());
     assert!(first.differing_leaf_ranges(&first, 1).unwrap().is_empty());
+}
+
+#[test]
+fn paged_reader_matches_resident_and_uses_a_strict_smaller_memory_plan() {
+    let leaf = MINIMUM_LEAF_BYTES as usize;
+    let bytes = payload(leaf * 193 + 17);
+    let (build_plan, receipt, sidecar) = build(&bytes);
+    let resident = open(&receipt, &sidecar);
+    let paged = open_paged(&receipt, &sidecar);
+    assert_eq!(
+        resident.full_scrub(&mut Cursor::new(&bytes)).unwrap(),
+        paged.full_scrub(&mut Cursor::new(&bytes)).unwrap()
+    );
+    let range = (leaf * 31 + 3) as u64..(leaf * 143 + 29) as u64;
+    assert_eq!(
+        resident
+            .verify_range(&mut Cursor::new(&bytes), range.clone(), bytes.len() as u64)
+            .unwrap(),
+        paged
+            .verify_range(&mut Cursor::new(&bytes), range, bytes.len() as u64)
+            .unwrap()
+    );
+
+    let registry = IntegrityTreeRegistry::with_builtins();
+    let cache = TreePageCacheConfig {
+        page_bytes: 4 * 1024,
+        slots: 2,
+    };
+    let read_plan = TreeReadPlan::paged(
+        bytes.len() as u64,
+        configuration(),
+        &registry,
+        TreeLimits::default(),
+        cache,
+    )
+    .unwrap();
+    assert!(read_plan.resident_bytes() < build_plan.resident_bytes());
+    let paged_limits = TreeLimits {
+        maximum_resident_bytes: read_plan.resident_bytes(),
+        ..TreeLimits::default()
+    };
+    assert!(
+        TreeIndex::open(
+            &mut Cursor::new(&sidecar),
+            receipt.envelope.clone(),
+            &registry,
+            paged_limits,
+        )
+        .is_err()
+    );
+    TreeIndex::open_paged(
+        Cursor::new(sidecar.clone()),
+        receipt.envelope.clone(),
+        &registry,
+        paged_limits,
+        cache,
+    )
+    .unwrap();
+    assert!(
+        TreeIndex::open_paged(
+            NoIoReader,
+            receipt.envelope,
+            &registry,
+            TreeLimits {
+                maximum_resident_bytes: read_plan.resident_bytes() - 1,
+                ..TreeLimits::default()
+            },
+            cache,
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn paged_reader_fails_closed_for_structure_io_and_deadline() {
+    let bytes = payload(MINIMUM_LEAF_BYTES as usize * 97 + 7);
+    let (plan, receipt, sidecar) = build(&bytes);
+    let cache = TreePageCacheConfig {
+        page_bytes: 4 * 1024,
+        slots: 2,
+    };
+    let registry = IntegrityTreeRegistry::with_builtins();
+
+    let mut corrupt = sidecar.clone();
+    corrupt[plan.header_bytes() as usize + 33] ^= 0x80;
+    let mut envelope = receipt.envelope.clone();
+    envelope.sidecar_digest = Digest::blake3(&corrupt);
+    assert!(
+        TreeIndex::open_paged(
+            Cursor::new(corrupt),
+            envelope,
+            &registry,
+            TreeLimits::default(),
+            cache,
+        )
+        .is_err()
+    );
+
+    let short = ShortReader {
+        inner: Cursor::new(sidecar.clone()),
+        maximum: 37,
+        interrupt_next: true,
+    };
+    let index = TreeIndex::open_paged(
+        short,
+        receipt.envelope.clone(),
+        &registry,
+        TreeLimits::default(),
+        cache,
+    )
+    .unwrap();
+    index.full_scrub(&mut Cursor::new(bytes)).unwrap();
+
+    let expired = TreeIndex::open_paged_with_deadline(
+        Cursor::new(sidecar),
+        receipt.envelope,
+        &registry,
+        TreeLimits::default(),
+        cache,
+        Deadline::after(Duration::ZERO),
+    )
+    .unwrap_err();
+    assert_eq!(expired.code, "DEADLINE_EXCEEDED");
+}
+
+#[test]
+fn paged_reader_reuses_the_leaf_page_across_progressive_batches() {
+    let leaf = MINIMUM_LEAF_BYTES as usize;
+    let bytes = payload(leaf * 193 + 17);
+    let (_, receipt, sidecar) = build(&bytes);
+    let read_bytes = Arc::new(AtomicU64::new(0));
+    let reader = CountingReader {
+        inner: Cursor::new(sidecar.clone()),
+        read_bytes: read_bytes.clone(),
+    };
+    let index = TreeIndex::open_paged(
+        reader,
+        receipt.envelope,
+        &IntegrityTreeRegistry::with_builtins(),
+        TreeLimits::default(),
+        TreePageCacheConfig {
+            page_bytes: 4 * 1024,
+            slots: 2,
+        },
+    )
+    .unwrap();
+    let after_open = read_bytes.load(Ordering::SeqCst);
+    assert!(after_open >= sidecar.len() as u64);
+
+    index
+        .verify_leaf_range(&mut Cursor::new(&bytes), 0..1, leaf as u64)
+        .unwrap();
+    let after_first = read_bytes.load(Ordering::SeqCst);
+    assert!(after_first - after_open <= 4 * 1024);
+    index
+        .verify_leaf_range(&mut Cursor::new(&bytes), 1..2, leaf as u64)
+        .unwrap();
+    assert_eq!(read_bytes.load(Ordering::SeqCst), after_first);
+}
+
+#[test]
+fn paged_reader_reauthenticates_a_page_after_eviction() {
+    let leaf = MINIMUM_LEAF_BYTES as usize;
+    let bytes = payload(leaf * 400 + 17);
+    let (plan, receipt, sidecar) = build(&bytes);
+    let shared = Arc::new(Mutex::new(sidecar));
+    let reader = MutableReader {
+        bytes: shared.clone(),
+        position: 0,
+    };
+    let index = TreeIndex::open_paged(
+        reader,
+        receipt.envelope,
+        &IntegrityTreeRegistry::with_builtins(),
+        TreeLimits::default(),
+        TreePageCacheConfig {
+            page_bytes: 4 * 1024,
+            slots: 2,
+        },
+    )
+    .unwrap();
+    let mut payload = Cursor::new(&bytes);
+    index
+        .verify_leaf_range(&mut payload, 0..1, leaf as u64)
+        .unwrap();
+    index
+        .verify_leaf_range(&mut payload, 130..131, leaf as u64)
+        .unwrap();
+    shared.lock().unwrap()[plan.header_bytes() as usize] ^= 0x80;
+    index
+        .verify_leaf_range(&mut payload, 260..261, leaf as u64)
+        .unwrap();
+    let failure = index
+        .verify_leaf_range(&mut payload, 0..1, leaf as u64)
+        .unwrap_err();
+    assert_eq!(failure.code, "INTEGRITY_TREE_CORRUPT");
+    assert_eq!(
+        failure.message,
+        "integrity sidecar cache page digest differs"
+    );
 }
 
 #[test]
@@ -492,6 +712,79 @@ struct ShortReader {
     interrupt_next: bool,
 }
 
+struct CountingReader {
+    inner: Cursor<Vec<u8>>,
+    read_bytes: Arc<AtomicU64>,
+}
+
+struct NoIoReader;
+
+impl Read for NoIoReader {
+    fn read(&mut self, _bytes: &mut [u8]) -> io::Result<usize> {
+        panic!("paged plan rejection performed sidecar read")
+    }
+}
+
+impl Seek for NoIoReader {
+    fn seek(&mut self, _position: SeekFrom) -> io::Result<u64> {
+        panic!("paged plan rejection performed sidecar seek")
+    }
+}
+
+struct MutableReader {
+    bytes: Arc<Mutex<Vec<u8>>>,
+    position: u64,
+}
+
+impl Read for MutableReader {
+    fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
+        let bytes = self.bytes.lock().unwrap();
+        let start = usize::try_from(self.position)
+            .map_err(|_| io::Error::other("mutable reader position exceeds usize"))?;
+        let Some(available) = bytes.get(start..) else {
+            return Ok(0);
+        };
+        let length = available.len().min(output.len());
+        output[..length].copy_from_slice(&available[..length]);
+        self.position += length as u64;
+        Ok(length)
+    }
+}
+
+impl Seek for MutableReader {
+    fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+        let length = self.bytes.lock().unwrap().len() as i128;
+        let current = i128::from(self.position);
+        let next = match position {
+            SeekFrom::Start(offset) => i128::from(offset),
+            SeekFrom::End(offset) => length + i128::from(offset),
+            SeekFrom::Current(offset) => current + i128::from(offset),
+        };
+        if !(0..=i128::from(u64::MAX)).contains(&next) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "mutable reader seek is outside u64",
+            ));
+        }
+        self.position = next as u64;
+        Ok(self.position)
+    }
+}
+
+impl Read for CountingReader {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        let read = self.inner.read(bytes)?;
+        self.read_bytes.fetch_add(read as u64, Ordering::SeqCst);
+        Ok(read)
+    }
+}
+
+impl Seek for CountingReader {
+    fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+        self.inner.seek(position)
+    }
+}
+
 impl Read for ShortReader {
     fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
         if self.interrupt_next {
@@ -501,6 +794,12 @@ impl Read for ShortReader {
         self.interrupt_next = true;
         let length = bytes.len().min(self.maximum);
         self.inner.read(&mut bytes[..length])
+    }
+}
+
+impl Seek for ShortReader {
+    fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+        self.inner.seek(position)
     }
 }
 

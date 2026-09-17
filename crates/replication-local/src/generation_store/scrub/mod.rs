@@ -9,6 +9,7 @@ use cognivium_common::{
     Deadline, Digest, MemoryReservation, Result, SharedMemoryBudget,
     stream_io::{DeadlineReader, blake3_read_exact},
 };
+use cognivium_integrity_tree::TreePageCacheConfig;
 use cognivium_resource_governor::{IoClass, stream_io::GovernedReader};
 use serde::Serialize;
 
@@ -36,6 +37,7 @@ pub struct GenerationScrubConfig {
     pub maximum_leaves_per_batch: u64,
     pub maximum_files_per_batch: u64,
     pub maximum_sidecar_bytes_per_open: u64,
+    pub page_cache: TreePageCacheConfig,
 }
 
 impl Default for GenerationScrubConfig {
@@ -45,6 +47,7 @@ impl Default for GenerationScrubConfig {
             maximum_leaves_per_batch: 1024,
             maximum_files_per_batch: 1,
             maximum_sidecar_bytes_per_open: 64 * 1024 * 1024,
+            page_cache: TreePageCacheConfig::default(),
         }
     }
 }
@@ -55,6 +58,7 @@ impl GenerationScrubConfig {
             || self.maximum_leaves_per_batch == 0
             || self.maximum_files_per_batch != 1
             || self.maximum_sidecar_bytes_per_open == 0
+            || self.page_cache.validate().is_err()
         {
             return Err(error(
                 "REPLICA_SCRUB_CONFIG",
@@ -327,7 +331,12 @@ impl GenerationScrubSession {
                     .ok_or_else(|| error("REPLICA_SCRUB_STATE", "resident tree is absent"))?
                     .opened
                     .index
-                    .verify_leaf_range(&mut payload, first..end, maximum_bytes)
+                    .verify_leaf_range_with_deadline(
+                        &mut payload,
+                        first..end,
+                        maximum_bytes,
+                        deadline,
+                    )
                     .map_err(map_integrity_error)?;
                 let _ = payload.into_inner().into_inner();
                 verify_frozen(
@@ -414,13 +423,14 @@ impl GenerationScrubSession {
                 "generation scrub sidecar exceeds its per-open byte limit",
             ));
         }
-        let opened = integrity::open_tree_with_deadline(
+        let opened = integrity::open_tree_paged_with_deadline(
             &self.generation.path,
             index,
             envelope,
             self.integrity_runtime.as_ref(),
             &self.governor,
             self.context,
+            self.scrub_config.page_cache,
             deadline,
         )?;
         self.resident_tree = Some(ResidentTree { ordinal, opened });

@@ -2,7 +2,7 @@ use cognivium_common::{Digest, Result, checksum};
 
 use crate::{
     TreeBuildPlan, TreeDescriptor, corrupt,
-    plan::{DIGEST_BYTES, HEADER_PREFIX_BYTES, LEVEL_DESCRIPTOR_BYTES},
+    plan::{DIGEST_BYTES, HEADER_PREFIX_BYTES, LEVEL_DESCRIPTOR_BYTES, TreePlanView},
 };
 
 const MAGIC: &[u8; 16] = b"COGNIVIUMMTREE1\0";
@@ -61,18 +61,30 @@ pub(crate) fn encode_header(descriptor: &TreeDescriptor, plan: &TreeBuildPlan) -
 pub(crate) fn decode_and_validate_header(
     sidecar: &[u8],
     expected: &TreeDescriptor,
-    plan: &TreeBuildPlan,
+    plan: &impl TreePlanView,
 ) -> Result<()> {
-    let header_bytes = usize::try_from(plan.header_bytes)
+    let header_bytes = usize::try_from(plan.header_bytes())
         .map_err(|_| corrupt("integrity header length exceeds this architecture"))?;
     if sidecar.len()
-        != usize::try_from(plan.sidecar_bytes)
+        != usize::try_from(plan.sidecar_bytes())
             .map_err(|_| corrupt("integrity sidecar length exceeds this architecture"))?
         || header_bytes > sidecar.len()
     {
         return Err(corrupt("integrity sidecar length differs from its plan"));
     }
-    let header = &sidecar[..header_bytes];
+    decode_and_validate_header_bytes(&sidecar[..header_bytes], expected, plan)
+}
+
+pub(crate) fn decode_and_validate_header_bytes(
+    header: &[u8],
+    expected: &TreeDescriptor,
+    plan: &impl TreePlanView,
+) -> Result<()> {
+    let header_bytes = usize::try_from(plan.header_bytes())
+        .map_err(|_| corrupt("integrity header length exceeds this architecture"))?;
+    if header.len() != header_bytes {
+        return Err(corrupt("integrity sidecar header length differs"));
+    }
     if &header[..16] != MAGIC
         || get_u16(header, 16)? != crate::FORMAT_VERSION
         || get_u16(header, 18)? != MINOR_VERSION
@@ -86,8 +98,8 @@ pub(crate) fn decode_and_validate_header(
         || get_u64(header, 48)? != expected.node_count
         || get_u32(header, 56)? != expected.level_count
         || get_u32(header, 60)? as usize != expected.algorithm_config.len()
-        || get_u64(header, 64)? != plan.header_bytes
-        || get_u64(header, 72)? != plan.sidecar_bytes
+        || get_u64(header, 64)? != plan.header_bytes()
+        || get_u64(header, 72)? != plan.sidecar_bytes()
         || header[80..112] != digest_bytes(&expected.algorithm_config_digest)?
         || header[112..144] != digest_bytes(&expected.root_digest)?
         || header[144..176] != digest_bytes(&expected.file_digest)?
@@ -114,7 +126,7 @@ pub(crate) fn decode_and_validate_header(
         return Err(corrupt("integrity sidecar configuration differs"));
     }
     let mut cursor = config_end;
-    for (&offset, &count) in plan.level_offsets.iter().zip(&plan.level_counts) {
+    for (&offset, &count) in plan.level_offsets().iter().zip(plan.level_counts()) {
         if get_u64(header, cursor)? != plan.node_offset_bytes(offset)?
             || get_u64(header, cursor + 8)? != count
         {
@@ -128,14 +140,14 @@ pub(crate) fn decode_and_validate_header(
     Ok(())
 }
 
-fn require_plan_binding(descriptor: &TreeDescriptor, plan: &TreeBuildPlan) -> Result<()> {
-    if descriptor.algorithm != plan.configuration.algorithm
-        || descriptor.algorithm_config != plan.configuration.algorithm_config
-        || descriptor.leaf_bytes != plan.configuration.leaf_bytes
-        || descriptor.payload_bytes != plan.payload_bytes
-        || descriptor.leaf_count != plan.leaf_count
-        || descriptor.node_count != plan.node_count
-        || descriptor.level_count != plan.level_counts.len() as u32
+fn require_plan_binding(descriptor: &TreeDescriptor, plan: &impl TreePlanView) -> Result<()> {
+    if descriptor.algorithm != plan.configuration().algorithm
+        || descriptor.algorithm_config != plan.configuration().algorithm_config
+        || descriptor.leaf_bytes != plan.configuration().leaf_bytes
+        || descriptor.payload_bytes != plan.payload_bytes()
+        || descriptor.leaf_count != plan.leaf_count()
+        || descriptor.node_count != plan.node_count()
+        || descriptor.level_count != plan.level_counts().len() as u32
     {
         return Err(corrupt("integrity descriptor differs from its frozen plan"));
     }

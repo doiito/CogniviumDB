@@ -4,7 +4,7 @@ use std::{
 };
 
 use cognivium_common::{Digest, SharedMemoryBudget, StableError};
-use cognivium_integrity_tree::{IntegrityTreeRegistry, TreeLimits};
+use cognivium_integrity_tree::{IntegrityTreeRegistry, TreeLimits, TreePageCacheConfig};
 use cognivium_replication_local::{
     GenerationIntegrityRuntime, GenerationScrubBatchReceipt, GenerationScrubConfig,
     GenerationScrubSession, InstalledGeneration, LocalGenerationReader, LocalReplicationConfig,
@@ -28,6 +28,8 @@ pub struct ReplicationScrubConfig {
     pub maximum_leaves_per_batch: u64,
     pub maximum_files_per_batch: u64,
     pub maximum_sidecar_bytes_per_open: u64,
+    pub sidecar_page_bytes: usize,
+    pub sidecar_cache_slots: usize,
     pub batch_deadline_millis: u64,
     pub interval_millis: u64,
     pub failure_backoff_millis: u64,
@@ -43,6 +45,8 @@ impl Default for ReplicationScrubConfig {
             maximum_leaves_per_batch: 1_024,
             maximum_files_per_batch: 1,
             maximum_sidecar_bytes_per_open: 64 * 1024 * 1024,
+            sidecar_page_bytes: 64 * 1024,
+            sidecar_cache_slots: 2,
             batch_deadline_millis: 30_000,
             interval_millis: 60_000,
             failure_backoff_millis: 5 * 60_000,
@@ -57,10 +61,15 @@ impl ReplicationScrubConfig {
         local: LocalReplicationConfig,
     ) -> cognivium_common::Result<Self> {
         let required_control = local.control_state_memory_upper_bound()?;
+        let page_cache = TreePageCacheConfig {
+            page_bytes: self.sidecar_page_bytes,
+            slots: self.sidecar_cache_slots,
+        };
         if self.maximum_payload_bytes_per_batch == 0
             || self.maximum_leaves_per_batch == 0
             || self.maximum_files_per_batch != 1
             || self.maximum_sidecar_bytes_per_open < 1_024
+            || page_cache.validate().is_err()
             || !(MINIMUM_BATCH_DEADLINE_MILLIS..=MAXIMUM_BATCH_DEADLINE_MILLIS)
                 .contains(&self.batch_deadline_millis)
             || !(MINIMUM_SCHEDULE_MILLIS..=MAXIMUM_SCHEDULE_MILLIS).contains(&self.interval_millis)
@@ -103,6 +112,10 @@ impl ReplicationScrubConfig {
             maximum_leaves_per_batch: self.maximum_leaves_per_batch,
             maximum_files_per_batch: self.maximum_files_per_batch,
             maximum_sidecar_bytes_per_open: self.maximum_sidecar_bytes_per_open,
+            page_cache: TreePageCacheConfig {
+                page_bytes: self.sidecar_page_bytes,
+                slots: self.sidecar_cache_slots,
+            },
         }
     }
 }
@@ -366,6 +379,12 @@ mod tests {
         cases.push(value);
         let mut value = valid;
         value.maximum_sidecar_bytes_per_open = 1;
+        cases.push(value);
+        let mut value = valid;
+        value.sidecar_page_bytes = 4_095;
+        cases.push(value);
+        let mut value = valid;
+        value.sidecar_cache_slots = 1;
         cases.push(value);
         let mut value = valid;
         value.batch_deadline_millis = MINIMUM_BATCH_DEADLINE_MILLIS - 1;

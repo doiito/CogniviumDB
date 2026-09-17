@@ -4,7 +4,8 @@ use cognivium_common::{
     Digest, MemoryReservation, MemoryUsage, Result, SharedMemoryBudget, StableError,
 };
 use cognivium_integrity_tree::{
-    AlgorithmKey, IntegrityTreeRegistry, TreeBuildPlan, TreeConfiguration, TreeEnvelope, TreeLimits,
+    AlgorithmKey, IntegrityTreeRegistry, TreeBuildPlan, TreeConfiguration, TreeEnvelope,
+    TreeLimits, TreePageCacheConfig, TreeReadPlan,
 };
 use serde::{Deserialize, Serialize};
 
@@ -310,6 +311,47 @@ impl GenerationIntegrityRuntime {
         envelope: &TreeEnvelope,
     ) -> Result<(TreeBuildPlan, MemoryReservation)> {
         let plan = self.plan(envelope)?;
+        let reservation = self.memory.reserve(plan.resident_bytes())?;
+        Ok((plan, reservation))
+    }
+
+    pub(crate) fn paged_plan(
+        &self,
+        envelope: &TreeEnvelope,
+        page_cache: TreePageCacheConfig,
+    ) -> Result<TreeReadPlan> {
+        envelope.validate()?;
+        let configuration = TreeConfiguration::new(
+            envelope.descriptor.algorithm,
+            envelope.descriptor.leaf_bytes,
+            envelope.descriptor.algorithm_config.clone(),
+        )?;
+        let plan = TreeReadPlan::paged(
+            envelope.descriptor.payload_bytes,
+            configuration,
+            &self.registry,
+            self.limits,
+            page_cache,
+        )?;
+        if envelope.sidecar_bytes != plan.sidecar_bytes()
+            || envelope.descriptor.leaf_count != plan.leaf_count()
+            || envelope.descriptor.node_count != plan.node_count()
+            || envelope.descriptor.level_count != plan.level_counts().len() as u32
+        {
+            return Err(StableError::new(
+                "REPLICATION_PACKAGE_CORRUPT",
+                "generation integrity envelope differs from its paged runtime plan",
+            ));
+        }
+        Ok(plan)
+    }
+
+    pub(crate) fn reserve_paged(
+        &self,
+        envelope: &TreeEnvelope,
+        page_cache: TreePageCacheConfig,
+    ) -> Result<(TreeReadPlan, MemoryReservation)> {
+        let plan = self.paged_plan(envelope, page_cache)?;
         let reservation = self.memory.reserve(plan.resident_bytes())?;
         Ok((plan, reservation))
     }
