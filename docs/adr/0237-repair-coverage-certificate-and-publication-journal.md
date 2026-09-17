@@ -1,6 +1,6 @@
 # ADR-0237：修复覆盖证书、语义验证端口与不可变发布Journal
 
-- 状态：Accepted design，尚未实现
+- 状态：Partial implementation；attempt coverage、语义验证端口及Verifying转换已实现，publication journal尚未实现
 - 日期：2026-09-18
 - 关联：ADR-0223、0224、0225、0235、0236
 
@@ -191,6 +191,17 @@ HDD与双原生A/B证据。
 
 ## 10. 当前实现边界
 
-本ADR只完成设计，没有实现coverage、semantic端口、ledger最终successor、publication journal或CURRENT发布。
-在上述模块、故障矩阵、真实Engine语义适配和资源v5完成前，`AllFilesDurable`仍不能作为可发布或生产就绪
-信号，README和能力矩阵不得声称generation repair已经端到端交付。
+第一实现切片已增加独立`repair_coverage.rs`和`repair_semantic.rs`。每个文件在内容proof与ledger checkpoint
+成功后把payload/sidecar的规范路径、Manifest ordinal和OS文件身份加入常量空间滚动证书；resume在重新读取
+全部已完成prefix时重建证书。完整证书必须逐字段等于source文件/range/member总数和ledger coverage，seal前
+可以只重新枚举身份；同长度写入也会因mtime/ctime身份变化被拒绝。证书不落盘，重启后不会相信历史健康。
+
+语义端口现有版本化profile、四类非零上限、object-safe verifier、强绑定execution/source/receiver/database
+format/authority和实际I/O的receipt，以及profile/receipt跨架构固定摘要。workspace只有在完整coverage和当前
+文件身份同时成立时才能把ledger从`BuildingFiles`推进`VerifyingGeneration`；语义调用前后各复核一次身份，
+profile在调用边界漂移、receipt篡改或任一上限超额都失败关闭。137个replication-local库测试全部通过。
+
+当前仍未实现资源计划v5对语义profile的admission绑定、真实Engine语义适配、Ready/Published successor、
+publication journal或CURRENT发布。现有内容proof与随后捕获OS身份之间还需进一步收紧为同一冻结descriptor
+证据，不能把当前覆盖证书描述为对并发外部写入的最终防线。在这些实现、故障矩阵和物理门禁完成前，
+`AllFilesDurable`及`VerifyingGeneration`都不是可发布或生产就绪信号。

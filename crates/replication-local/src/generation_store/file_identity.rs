@@ -26,6 +26,41 @@ pub(super) struct FileIdentity {
     modified: std::time::SystemTime,
 }
 
+impl FileIdentity {
+    pub(super) fn update_attempt_digest(&self, hasher: &mut blake3::Hasher) {
+        hasher.update(&self.bytes.to_be_bytes());
+        #[cfg(unix)]
+        {
+            hasher.update(&[1]);
+            for value in [self.device, self.inode] {
+                hasher.update(&value.to_be_bytes());
+            }
+            for value in [
+                self.modified_seconds,
+                self.modified_nanoseconds,
+                self.changed_seconds,
+                self.changed_nanoseconds,
+            ] {
+                hasher.update(&value.to_be_bytes());
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            hasher.update(&[2]);
+            let (before_epoch, duration) = match self
+                .modified
+                .duration_since(std::time::SystemTime::UNIX_EPOCH)
+            {
+                Ok(value) => (false, value),
+                Err(value) => (true, value.duration()),
+            };
+            hasher.update(&[u8::from(before_epoch)]);
+            hasher.update(&duration.as_secs().to_be_bytes());
+            hasher.update(&duration.subsec_nanos().to_be_bytes());
+        }
+    }
+}
+
 pub(super) fn open_frozen(
     path: &Path,
     expected_bytes: u64,
@@ -61,7 +96,7 @@ pub(super) fn verify_frozen(
     Ok(())
 }
 
-fn named_identity(
+pub(super) fn named_identity(
     path: &Path,
     governor: &DeviceIoGovernor,
     context: IoContext,

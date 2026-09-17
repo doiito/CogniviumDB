@@ -33,6 +33,50 @@ struct MerkleRepairSource {
     sidecar: Vec<u8>,
 }
 
+#[derive(Debug)]
+struct TestRepairSemanticVerifier {
+    profile: crate::GenerationRepairSemanticProfile,
+}
+
+impl TestRepairSemanticVerifier {
+    fn new() -> Self {
+        Self {
+            profile: crate::GenerationRepairSemanticProfile::new(
+                "test-engine-v1",
+                crate::GenerationRepairSemanticLimits {
+                    maximum_logical_read_bytes: 64 * 1024 * 1024,
+                    maximum_backend_read_bytes: 64 * 1024 * 1024,
+                    maximum_metadata_operations: 16,
+                    maximum_elapsed_micros: 1_000_000,
+                },
+            )
+            .unwrap(),
+        }
+    }
+}
+
+impl crate::GenerationRepairSemanticVerifier for TestRepairSemanticVerifier {
+    fn profile(&self) -> cognivium_common::Result<crate::GenerationRepairSemanticProfile> {
+        Ok(self.profile.clone())
+    }
+
+    fn verify(
+        &self,
+        request: &crate::GenerationRepairSemanticRequest<'_>,
+    ) -> cognivium_common::Result<crate::GenerationRepairSemanticReceipt> {
+        let payload = fs::read(request.candidate_root.join(PAYLOAD_PATH)).unwrap();
+        crate::GenerationRepairSemanticReceipt::new(
+            request,
+            "test-database-v1",
+            Digest::blake3(&payload),
+            payload.len() as u64,
+            payload.len() as u64,
+            1,
+            1,
+        )
+    }
+}
+
 impl GenerationRepairExtentSource for MerkleRepairSource {
     fn open_extent(
         &self,
@@ -251,10 +295,12 @@ fn merkle_patch_caches_tree_across_ranges_then_completes_full_file_proof() {
         GenerationRepairExecutionStep::FileCompleted(_)
     ));
     assert!(workspace.merkle_session.is_none());
+    workspace.verify_current_attempt_coverage().unwrap();
     assert_eq!(
         fs::read(workspace.path().join(PAYLOAD_PATH)).unwrap(),
         source_payload
     );
+    workspace.verify_current_attempt_coverage().unwrap();
 }
 
 #[test]
@@ -372,10 +418,22 @@ fn assert_merkle_whole_action(replace: bool) {
     let mut resumed = store
         .resume_generation_repair_workspace(&execution_digest, &resumed_parent)
         .unwrap();
+    resumed.verify_current_attempt_coverage().unwrap();
     assert!(matches!(
         resumed.execute_next_file(&source).unwrap(),
         GenerationRepairExecutionStep::AllFilesDurable { .. }
     ));
+    let receipt = resumed
+        .verify_generation_semantics(&TestRepairSemanticVerifier::new())
+        .unwrap();
+    assert_eq!(
+        resumed.progress().phase,
+        GenerationRepairWorkspacePhase::VerifyingGeneration
+    );
+    assert_eq!(
+        receipt.generation_digest,
+        resumed.source_manifest().generation_digest
+    );
 }
 
 #[test]

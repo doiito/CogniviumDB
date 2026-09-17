@@ -270,6 +270,46 @@ impl RepairLedger {
         Ok(next)
     }
 
+    pub(super) fn verifying_generation_successor(
+        &self,
+        logical: &GenerationRepairPlan,
+        source: &ReplicaGenerationManifest,
+        execution: &GenerationRepairExecutionPlan,
+    ) -> Result<Self> {
+        self.final_phase_successor(
+            logical,
+            source,
+            execution,
+            GenerationRepairWorkspacePhase::BuildingFiles,
+            GenerationRepairWorkspacePhase::VerifyingGeneration,
+        )
+    }
+
+    fn final_phase_successor(
+        &self,
+        logical: &GenerationRepairPlan,
+        source: &ReplicaGenerationManifest,
+        execution: &GenerationRepairExecutionPlan,
+        expected: GenerationRepairWorkspacePhase,
+        next_phase: GenerationRepairWorkspacePhase,
+    ) -> Result<Self> {
+        self.validate(logical, source, execution)?;
+        if self.progress.phase != expected
+            || self.progress.completed_files != logical.file_count
+            || self.progress.completed_ranges != logical.range_count
+        {
+            return Err(conflict(
+                "repair final phase transition is not the next complete state",
+            ));
+        }
+        let mut next = self.clone();
+        next.increment_sequence()?;
+        next.progress.phase = next_phase;
+        next.ledger_digest = next.canonical_digest();
+        next.validate(logical, source, execution)?;
+        Ok(next)
+    }
+
     pub(super) fn validate(
         &self,
         logical: &GenerationRepairPlan,
@@ -328,7 +368,19 @@ impl RepairLedger {
             | GenerationRepairWorkspacePhase::ReadyToPublish
             | GenerationRepairWorkspacePhase::Published => {
                 let expected = completed_prefix_totals(logical, logical.file_count)?;
-                if self.progress.completed_files != logical.file_count
+                let phase_offset = match self.progress.phase {
+                    GenerationRepairWorkspacePhase::VerifyingGeneration => 1_u64,
+                    GenerationRepairWorkspacePhase::ReadyToPublish => 2,
+                    GenerationRepairWorkspacePhase::Published => 3,
+                    _ => unreachable!("final phase match is exhaustive"),
+                };
+                let expected_sequence = 3_u64
+                    .checked_add(logical.file_count)
+                    .and_then(|value| value.checked_add(logical.range_count))
+                    .and_then(|value| value.checked_add(phase_offset))
+                    .ok_or_else(|| limit("repair final sequence expectation overflows"))?;
+                if self.sequence != expected_sequence
+                    || self.progress.completed_files != logical.file_count
                     || self.progress.completed_ranges != expected.completed_ranges
                     || self.progress.durable_payload_bytes != expected.payload_bytes
                     || self.progress.durable_sidecar_bytes != expected.sidecar_bytes
@@ -832,6 +884,30 @@ mod tests {
             .unwrap();
         assert_eq!(ledger.sequence, 9);
         assert_eq!(ledger.progress.completed_files, 5);
+        ledger = ledger
+            .file_completed_successor(
+                &logical,
+                &fixture.source,
+                &execution,
+                5,
+                &Digest::blake3(b"final-file-proof"),
+            )
+            .unwrap();
+        ledger = ledger
+            .verifying_generation_successor(&logical, &fixture.source, &execution)
+            .unwrap();
+        assert_eq!(ledger.sequence, 11);
+        assert_eq!(
+            ledger.progress.phase,
+            GenerationRepairWorkspacePhase::VerifyingGeneration
+        );
+        assert_eq!(
+            ledger
+                .verifying_generation_successor(&logical, &fixture.source, &execution)
+                .unwrap_err()
+                .code,
+            "REPLICA_REPAIR_WORKSPACE_CONFLICT"
+        );
         let mut resigned_sequence = ledger.clone();
         resigned_sequence.sequence += 1;
         resigned_sequence.ledger_digest = resigned_sequence.canonical_digest();

@@ -30,10 +30,12 @@ mod lock;
 mod reclamation;
 mod repair_admission;
 mod repair_contract;
+mod repair_coverage;
 mod repair_executor;
 mod repair_file;
 mod repair_ledger;
 mod repair_merkle;
+mod repair_semantic;
 mod repair_source;
 mod repair_workspace;
 mod scrub;
@@ -55,6 +57,11 @@ pub use repair_executor::{
     GenerationRepairFileExecutionReceipt, GenerationRepairRangeExecutionReceipt,
 };
 pub use repair_ledger::{GenerationRepairWorkspacePhase, GenerationRepairWorkspaceProgress};
+pub use repair_semantic::{
+    GENERATION_REPAIR_SEMANTIC_VERSION, GenerationRepairSemanticLimits,
+    GenerationRepairSemanticProfile, GenerationRepairSemanticReceipt,
+    GenerationRepairSemanticRequest, GenerationRepairSemanticVerifier, verify_repair_semantics,
+};
 pub use repair_source::{
     GENERATION_REPAIR_EXTENT_FORMAT_VERSION, GENERATION_REPAIR_MAX_RESPONSE_HEADER_BYTES,
     GenerationRepairExtentIdentity, GenerationRepairExtentMember, GenerationRepairExtentReader,

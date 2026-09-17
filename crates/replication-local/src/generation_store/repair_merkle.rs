@@ -208,6 +208,7 @@ pub(super) fn execute_whole_step(
         &proof_digest,
     )?;
     workspace.commit_ledger(next)?;
+    workspace.record_completed_file(file.source_ordinal)?;
     Ok(GenerationRepairExecutionStep::FileCompleted(
         GenerationRepairFileExecutionReceipt {
             source_file_ordinal: file.source_ordinal,
@@ -602,6 +603,7 @@ fn execute_with_tree(
         &proof_digest,
     )?;
     workspace.commit_ledger(next)?;
+    workspace.record_completed_file(file.source_ordinal)?;
     Ok(GenerationRepairExecutionStep::FileCompleted(
         GenerationRepairFileExecutionReceipt {
             source_file_ordinal: file.source_ordinal,

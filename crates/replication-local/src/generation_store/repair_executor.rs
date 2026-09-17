@@ -10,6 +10,7 @@ use super::{
     GenerationRepairExtentRequest, GenerationRepairExtentSource,
     GenerationRepairExtentSourceIdentity, GenerationRepairWorkspace,
     GenerationRepairWorkspacePhase,
+    repair_coverage::RepairAttemptCoverage,
     repair_file::RepairFileRuntime,
     repair_ledger::{RepairLedger, file_coverage_digest, initial_coverage_digest},
     repair_source::GENERATION_REPAIR_MAX_RESPONSE_HEADER_BYTES,
@@ -167,6 +168,7 @@ impl GenerationRepairWorkspace {
             &proof.proof_digest,
         )?;
         self.commit_ledger(next)?;
+        self.record_completed_file(current)?;
         self.admission.check_deadline()?;
         Ok(GenerationRepairExecutionStep::FileCompleted(
             GenerationRepairFileExecutionReceipt {
@@ -314,7 +316,7 @@ pub(super) fn verify_completed_prefix(
     governor: &DeviceIoGovernor,
     context: IoContext,
     deadline: Deadline,
-) -> Result<()> {
+) -> Result<RepairAttemptCoverage> {
     let runtime = RepairFileRuntime::new(
         governor,
         context,
@@ -326,6 +328,8 @@ pub(super) fn verify_completed_prefix(
         &logical.source.generation_digest,
         &execution.execution_digest,
     );
+    let mut attempt =
+        RepairAttemptCoverage::initial(logical, source_manifest, &execution.execution_digest)?;
     let mut completed_range_prefix = 0_u64;
     for (ordinal, file) in logical
         .files
@@ -375,6 +379,15 @@ pub(super) fn verify_completed_prefix(
                     deadline,
                 )?;
             }
+            attempt.advance_file(
+                workspace_path,
+                source_manifest,
+                file.source_ordinal,
+                completed_range_prefix,
+                &coverage,
+                governor,
+                context,
+            )?;
             continue;
         }
         let proof = match &file.action {
@@ -404,6 +417,15 @@ pub(super) fn verify_completed_prefix(
             &file.source.file_digest,
             &proof.proof_digest,
         );
+        attempt.advance_file(
+            workspace_path,
+            source_manifest,
+            ordinal,
+            completed_range_prefix,
+            &coverage,
+            governor,
+            context,
+        )?;
     }
     let completed_files = ledger.progress().completed_files;
     if completed_files < logical.file_count {
@@ -453,7 +475,7 @@ pub(super) fn verify_completed_prefix(
             "repair completed file coverage differs from its ledger",
         ));
     }
-    Ok(())
+    Ok(attempt)
 }
 
 fn validate_control_directory(

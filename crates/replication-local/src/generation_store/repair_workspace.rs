@@ -20,10 +20,15 @@ use super::{
     repair_contract::{
         REPAIR_WORKSPACE_CONTRACT_BYTES, RepairWorkspaceContract, RepairWorkspaceContractResources,
     },
+    repair_coverage::RepairAttemptCoverage,
     repair_executor::{validate_repair_namespace, verify_completed_prefix},
     repair_ledger::{
         GenerationRepairWorkspacePhase, GenerationRepairWorkspaceProgress, LEDGER_FILES,
         RepairLedger, encode_ledger, publish_ledger, select_ledger,
+    },
+    repair_semantic::{
+        GenerationRepairSemanticReceipt, GenerationRepairSemanticRequest,
+        GenerationRepairSemanticVerifier, verify_repair_semantics,
     },
 };
 
@@ -47,6 +52,8 @@ pub struct GenerationRepairWorkspace {
     pub(super) config: LocalReplicationConfig,
     pub(super) integrity_runtime: Option<crate::GenerationIntegrityRuntime>,
     pub(super) merkle_session: Option<super::repair_merkle::MerkleRepairSession>,
+    pub(super) attempt_coverage: Option<RepairAttemptCoverage>,
+    pub(super) semantic_receipt: Option<GenerationRepairSemanticReceipt>,
 }
 
 impl GenerationRepairWorkspace {
@@ -72,6 +79,67 @@ impl GenerationRepairWorkspace {
 
     pub fn source_manifest(&self) -> &ReplicaGenerationManifest {
         self.admission.source_manifest()
+    }
+
+    pub fn verify_current_attempt_coverage(&self) -> Result<()> {
+        self.require_usable()?;
+        let coverage = self.attempt_coverage.as_ref().ok_or_else(|| {
+            workspace_conflict("repair attempt coverage is absent and must be rebuilt by reopening")
+        })?;
+        coverage.validate_complete(
+            self.logical_plan(),
+            self.source_manifest(),
+            &self.execution_plan().execution_digest,
+            self.progress(),
+        )?;
+        coverage.verify_current_identities(
+            &self.path,
+            self.source_manifest(),
+            &self.governor,
+            self.context,
+        )
+    }
+
+    pub fn begin_generation_verification(&mut self) -> Result<()> {
+        self.verify_current_attempt_coverage()?;
+        match self.progress().phase {
+            GenerationRepairWorkspacePhase::BuildingFiles => {
+                let next = self.ledger.verifying_generation_successor(
+                    self.logical_plan(),
+                    self.source_manifest(),
+                    self.execution_plan(),
+                )?;
+                self.commit_ledger(next)?;
+                self.semantic_receipt = None;
+                Ok(())
+            }
+            GenerationRepairWorkspacePhase::VerifyingGeneration => Ok(()),
+            _ => Err(workspace_conflict(
+                "repair workspace cannot enter generation verification from its current phase",
+            )),
+        }
+    }
+
+    pub fn verify_generation_semantics(
+        &mut self,
+        verifier: &dyn GenerationRepairSemanticVerifier,
+    ) -> Result<GenerationRepairSemanticReceipt> {
+        self.begin_generation_verification()?;
+        let profile = verifier.profile()?;
+        profile.validate()?;
+        let receipt = {
+            let request = GenerationRepairSemanticRequest {
+                candidate_root: &self.path,
+                source_manifest: self.source_manifest(),
+                execution_digest: &self.execution_plan().execution_digest,
+                profile: &profile,
+                deadline: self.admission.deadline(),
+            };
+            verify_repair_semantics(verifier, &request)?
+        };
+        self.verify_current_attempt_coverage()?;
+        self.semantic_receipt = Some(receipt.clone());
+        Ok(receipt)
     }
 
     pub const fn reserved_memory_bytes(&self) -> usize {
@@ -146,6 +214,24 @@ impl GenerationRepairWorkspace {
             ));
         }
         Ok(&self.basis)
+    }
+
+    pub(super) fn record_completed_file(&mut self, file_ordinal: u64) -> Result<()> {
+        let Some(mut coverage) = self.attempt_coverage.take() else {
+            return Ok(());
+        };
+        coverage.advance_file(
+            &self.path,
+            self.source_manifest(),
+            file_ordinal,
+            self.ledger.progress().completed_ranges,
+            &self.ledger.progress().coverage_digest,
+            &self.governor,
+            self.context,
+        )?;
+        self.attempt_coverage = Some(coverage);
+        self.semantic_receipt = None;
+        Ok(())
     }
 }
 
@@ -283,7 +369,7 @@ impl LocalGenerationStore {
             self.context,
             deadline,
         )?;
-        verify_completed_prefix(
+        let attempt_coverage = verify_completed_prefix(
             &path,
             &basis.path,
             &basis.manifest,
@@ -332,6 +418,8 @@ impl LocalGenerationStore {
             config: self.config,
             integrity_runtime: self.integrity_runtime.clone(),
             merkle_session: None,
+            attempt_coverage: Some(attempt_coverage),
+            semantic_receipt: None,
         };
         if matches!(
             workspace.ledger.progress().phase,
@@ -387,6 +475,8 @@ impl LocalGenerationStore {
                 config: self.config,
                 integrity_runtime: self.integrity_runtime.clone(),
                 merkle_session: None,
+                attempt_coverage: None,
+                semantic_receipt: None,
             };
             workspace.ensure_prepared()?;
             return Ok(workspace);
@@ -487,6 +577,8 @@ impl LocalGenerationStore {
                 config: self.config,
                 integrity_runtime: self.integrity_runtime.clone(),
                 merkle_session: None,
+                attempt_coverage: None,
+                semantic_receipt: None,
             };
             workspace.ensure_prepared()?;
             return Ok(workspace);
@@ -496,6 +588,11 @@ impl LocalGenerationStore {
         io::sync_directory(&self.staging, &self.governor, self.context)?;
         admission.check_deadline()?;
         hooks.hit(RepairWorkspaceFaultPoint::StagingDirectorySynced)?;
+        let attempt_coverage = RepairAttemptCoverage::initial(
+            admission.logical_plan(),
+            admission.source_manifest(),
+            &admission.execution_plan().execution_digest,
+        )?;
         let mut workspace = GenerationRepairWorkspace {
             control: path.join(CONTROL_DIRECTORY),
             path,
@@ -509,6 +606,8 @@ impl LocalGenerationStore {
             config: self.config,
             integrity_runtime: self.integrity_runtime.clone(),
             merkle_session: None,
+            attempt_coverage: Some(attempt_coverage),
+            semantic_receipt: None,
         };
         workspace.ensure_prepared()?;
         Ok(workspace)
