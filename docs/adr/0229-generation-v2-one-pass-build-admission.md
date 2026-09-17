@@ -1,6 +1,6 @@
 # ADR-0229：Generation V2 单次扫描构建与发布准入
 
-- 状态：Accepted；实现前设计
+- 状态：Store边界已实现；Engine接入、物理HDD与双原生认证开放
 - 日期：2026-09-17
 - 关联：ADR-0047、0072、0124、0175、0227、0228
 
@@ -118,13 +118,13 @@ sum(round_up(sidecar_bytes_i, allocation_unit))
 
 ## 8. staging capability与发布绑定
 
-成功构建后才创建V2 Manifest，并在`GenerationStaging`内部保存不可由外部构造或Clone的build receipt。receipt绑定：
+成功构建后才创建V2 Manifest，并在`GenerationStaging`内部保存不可由外部构造或Clone的build capability；另向调用方返回字段只读且不可Clone的观测receipt。内部capability绑定：
 
 - staging owner和私有路径身份；
 - 策略摘要；
 - generation digest；
 - payload/sidecar文件数与字节总量；
-- 每个Merkle文件ordinal、payload摘要、root与sidecar摘要；
+- generation digest间接且完整地绑定每个Merkle文件ordinal、payload摘要、root与sidecar摘要；
 - capacity permit的生命周期。
 
 `publish`遇到含Merkle的Manifest时必须取得同一staging中的匹配receipt；手工放置sidecar、跨staging复用receipt、Manifest字段修改或第二次构建均失败。V1和V2全Flat保持既有发布兼容；只有Merkle V2需要该能力证明。
@@ -178,3 +178,13 @@ V1读写在整个迁移期间保持可用。V2到V1仍禁止隐式降级。
 - 使用mtime/inode缓存跳过内容读取；
 - 构建成功receipt替代最终namespace完整证明；
 - 依据`/tmp`、page cache或单次虚拟盘结果切换默认格式。
+
+## 13. 当前实现证据
+
+`generation_store/integrity_build.rs`已经实现本ADR的store边界：输入和策略在I/O前完成规范校验与全部tree plan；构建期先取得最大单文件父内存额度及按文件allocation unit取整的sidecar、目录和Manifest容量permit；Flat成员只顺序计算一次完整BLAKE3，Merkle成员通过通用builder在同一次payload读取中生成叶、root与完整文件BLAKE3。源文件使用`NOFOLLOW`打开，前后复核设备、inode、长度及高精度修改/变更时间；这些身份字段只检测并发换位或写入，不替代摘要。
+
+sidecar使用create-new、受治理writer、文件sync和完整Tree readback。成功后staging保存外部不可构造的capability并持续持有容量permit；publish要求generation digest与payload/sidecar精确总量全部匹配，手工sidecar或跨staging复用被拒绝。最终发布仍执行独立`FullPayloadProof`，没有用构建root降低信任边界。
+
+自动测试覆盖Flat/Merkle阈值两侧、扩展算法、expected digest错误后清理并重试、非规范输入零I/O拒绝、父内存精确少1字节零文件系统I/O拒绝、容量拒绝先于目录和payload I/O、跨staging capability拒绝，以及7个构建边界的Error、unwind和真实子进程Exit矩阵。进程退出后重开只得到无CURRENT，并在证明私有名称后清空staging。
+
+尚未完成第10节的Engine物理backup plan接入、seed/advance/online refresh统一入口、clone/backup/restore/promotion全流程、持久scrub cursor、resident上限以上的外排构建，以及物理HDD和原生ARM64门禁。因此production writer默认仍保持V1，本状态不授权默认Merkle、SIMD、Direct I/O、`io_uring`或sidecar压缩。

@@ -1,6 +1,6 @@
 # ADR-0228：副本 Generation V2 分块完整性集成
 
-- 状态：Partial implementation；Manifest、精确sidecar namespace和受治理完整证明已实现，单次扫描builder、容量准入与生产writer仍开放
+- 状态：Partial implementation；Manifest、精确namespace、完整证明及store单次扫描builder已实现，Engine生产writer与认证门禁仍开放
 - 日期：2026-09-17
 - 关联：ADR-0175、0207、0223、0224、0225、0227、0229
 
@@ -160,6 +160,8 @@ sidecar损坏、缺失、交换、截断、尾随、未知算法、配置摘要�
 
 generation store现在按Manifest全局文件ordinal推导精确sidecar集合，仅在确有Merkle成员时允许真实`integrity/`目录，并拒绝缺失、未知、截断、符号链接和特殊成员。发布顺序为成员sync、受治理sidecar重开/强摘要/整树证明、payload `FullPayloadProof`、Manifest写入sync、目录sync、no-replace rename、最终namespace再次完整重开，`current()`原有完整证明语义没有降级。V1继续使用原路径；V2 sidecar sync新增独立Error/unwind故障点。
 
-当前仍不表示生产安装会构树。单次源扫描builder、构建前物理容量准入、生产`ResourceGovernor`接线、backup/restore/clone/promotion、完整故障/exit矩阵、持久scrub cursor、双原生与物理HDD门禁仍按第9节推进。
+第三个实现切片完成store单次源扫描builder、构建前父内存/文件系统容量准入、只读构建receipt及staging内部capability。Flat与Merkle成员严格按策略选择，Merkle同一payload遍历同时产生完整BLAKE3和tree；sidecar完成create-new、sync、Tree readback后才冻结capability。资源少1、错误摘要、手工/跨staging sidecar以及7个边界的Error、unwind和独立进程Exit均失败关闭并释放资源或由重开协调。
+
+当前仍不表示Engine生产安装会构树。生产`ResourceGovernor`子池接线、backup/restore/clone/promotion、全流程E2E、持久scrub cursor、双原生与物理HDD门禁仍按第9节推进；默认production writer保持V1。
 
 生产builder、staging capability和容量生命周期由[ADR-0229](0229-generation-v2-one-pass-build-admission.md)进一步冻结。

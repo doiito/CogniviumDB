@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
-use cognivium_common::{Result, StableError};
-use cognivium_integrity_tree::TreeIndex;
+use cognivium_common::{MemoryReservation, Result, StableError};
+use cognivium_integrity_tree::{TreeEnvelope, TreeIndex};
 use cognivium_resource_governor::{
     DeviceIoGovernor, IoContext,
     stream_io::{GovernedReader, metadata_operation},
@@ -35,6 +35,59 @@ pub(super) fn verify_full_payload(
         .merkle
         .as_ref()
         .ok_or_else(|| corrupt("generation Merkle verifier received a flat member"))?;
+    let opened = open_tree(root, ordinal, envelope, runtime, governor, context)?;
+
+    let payload = io::open_regular(&root.join(&file.relative_path), governor, context)?;
+    let mut payload_reader = GovernedReader::new(payload, governor.clone(), context);
+    let proof = opened
+        .index
+        .full_scrub(&mut payload_reader)
+        .map_err(map_integrity_error)?;
+    if proof.payload_bytes != file.bytes
+        || proof.file_digest != file.digest
+        || proof.root_digest != envelope.descriptor.root_digest
+        || proof.leaf_count != envelope.descriptor.leaf_count
+    {
+        return Err(corrupt(format!(
+            "generation Merkle payload proof differs: {}",
+            file.relative_path
+        )));
+    }
+    Ok(())
+}
+
+/// Reopens and proves a sidecar while the caller holds the build-wide parent
+/// memory reservation. This is deliberately private to the generation builder;
+/// every other entry point must obtain its own admission token through the
+/// regular full-payload verifier.
+pub(super) fn verify_tree_only_admitted(
+    root: &Path,
+    ordinal: usize,
+    envelope: &TreeEnvelope,
+    runtime: &GenerationIntegrityRuntime,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+) -> Result<()> {
+    let plan = runtime.plan(envelope).map_err(map_integrity_error)?;
+    drop(plan);
+    let _opened = open_tree_admitted(root, ordinal, envelope, runtime, governor, context)?;
+    Ok(())
+}
+
+struct OpenedTree {
+    // Drop the index before releasing the accounting token.
+    index: TreeIndex,
+    _reservation: Option<MemoryReservation>,
+}
+
+fn open_tree(
+    root: &Path,
+    ordinal: usize,
+    envelope: &TreeEnvelope,
+    runtime: Option<&GenerationIntegrityRuntime>,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+) -> Result<OpenedTree> {
     let runtime = runtime.ok_or_else(|| {
         StableError::new(
             "REPLICA_INTEGRITY_RUNTIME_REQUIRED",
@@ -44,12 +97,44 @@ pub(super) fn verify_full_payload(
     // Plan and reserve before opening either sidecar or payload. The
     // non-cloneable reservation remains live through all resident index and
     // leaf-buffer allocations.
-    let (plan, _reservation) = runtime.reserve(envelope).map_err(map_integrity_error)?;
+    let (plan, reservation) = runtime.reserve(envelope).map_err(map_integrity_error)?;
     // TreeIndex owns the execution plan it rebuilds from the authenticated
     // descriptor. Release this admission-only copy before allocating the
     // resident index so two plan allocations do not overlap.
     drop(plan);
 
+    open_tree_with_reservation(
+        root,
+        ordinal,
+        envelope,
+        runtime,
+        governor,
+        context,
+        Some(reservation),
+    )
+}
+
+fn open_tree_admitted(
+    root: &Path,
+    ordinal: usize,
+    envelope: &TreeEnvelope,
+    runtime: &GenerationIntegrityRuntime,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+) -> Result<OpenedTree> {
+    open_tree_with_reservation(root, ordinal, envelope, runtime, governor, context, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn open_tree_with_reservation(
+    root: &Path,
+    ordinal: usize,
+    envelope: &TreeEnvelope,
+    runtime: &GenerationIntegrityRuntime,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+    reservation: Option<MemoryReservation>,
+) -> Result<OpenedTree> {
     let sidecar_path = absolute_sidecar_path(root, ordinal)?;
     let sidecar = io::open_regular(&sidecar_path, governor, context)?;
     let sidecar_length = metadata_operation(governor, context, || sidecar.metadata())
@@ -69,23 +154,10 @@ pub(super) fn verify_full_payload(
         runtime.limits(),
     )
     .map_err(map_integrity_error)?;
-
-    let payload = io::open_regular(&root.join(&file.relative_path), governor, context)?;
-    let mut payload_reader = GovernedReader::new(payload, governor.clone(), context);
-    let proof = index
-        .full_scrub(&mut payload_reader)
-        .map_err(map_integrity_error)?;
-    if proof.payload_bytes != file.bytes
-        || proof.file_digest != file.digest
-        || proof.root_digest != envelope.descriptor.root_digest
-        || proof.leaf_count != envelope.descriptor.leaf_count
-    {
-        return Err(corrupt(format!(
-            "generation Merkle payload proof differs: {}",
-            file.relative_path
-        )));
-    }
-    Ok(())
+    Ok(OpenedTree {
+        index,
+        _reservation: reservation,
+    })
 }
 
 fn map_integrity_error(value: StableError) -> StableError {

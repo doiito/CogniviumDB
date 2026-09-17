@@ -44,7 +44,10 @@ pub use faults::{
 pub use format::{
     EncodedRawPage, ReplicationRecord, encode_raw_page, validate_raw_page, visit_raw_page,
 };
-pub use generation_integrity::GenerationIntegrityRuntime;
+pub use generation_integrity::{
+    GenerationBuildFile, GenerationIntegrityBuildReceipt, GenerationIntegrityPolicy,
+    GenerationIntegrityRuntime,
+};
 pub use generation_manifest::{
     DATABASE_PREFIX, GENERATION_FORMAT_V1, GENERATION_FORMAT_V2, GENERATION_FORMAT_VERSION,
     GenerationFile, GenerationFileIntegrityRef, INTEGRITY_PREFIX, MAX_GENERATION_FILES,

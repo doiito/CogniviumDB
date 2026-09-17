@@ -517,7 +517,7 @@ fn update_bytes(hasher: &mut blake3::Hasher, value: &[u8]) {
     hasher.update(value);
 }
 
-fn validate_path(value: &str) -> Result<()> {
+pub(crate) fn validate_path(value: &str) -> Result<()> {
     if value.is_empty()
         || value.len() > MAX_GENERATION_PATH_BYTES
         || value.starts_with('/')
@@ -534,11 +534,11 @@ fn validate_path(value: &str) -> Result<()> {
     Ok(())
 }
 
-fn ancestors(value: &str) -> impl Iterator<Item = &str> {
+pub(crate) fn ancestors(value: &str) -> impl Iterator<Item = &str> {
     value.match_indices('/').map(|(index, _)| &value[..index])
 }
 
-fn validate_digest(digest: &Digest, name: &str) -> Result<()> {
+pub(crate) fn validate_digest(digest: &Digest, name: &str) -> Result<()> {
     if digest.algorithm != "blake3"
         || digest.value.len() != 64
         || !digest

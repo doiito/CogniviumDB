@@ -18,6 +18,9 @@ use crate::{
 
 mod clone;
 mod integrity;
+mod integrity_build;
+#[cfg(test)]
+mod integrity_build_tests;
 #[cfg(test)]
 mod integrity_tests;
 mod inventory;
@@ -73,7 +76,19 @@ pub struct GenerationStaging {
     _capacity: Option<DeviceCapacityPermit>,
     clone_source_digest: Option<Digest>,
     clone_growth_reserve_bytes: Option<u64>,
+    integrity: Option<StagedIntegrityBuild>,
     installed: bool,
+}
+
+#[derive(Debug)]
+struct StagedIntegrityBuild {
+    _policy_digest: Digest,
+    generation_digest: Digest,
+    payload_file_count: u64,
+    payload_total_bytes: u64,
+    integrity_file_count: u64,
+    integrity_total_bytes: u64,
+    _capacity: DeviceCapacityPermit,
 }
 
 impl LocalGenerationStore {
@@ -292,6 +307,7 @@ impl LocalGenerationStore {
             _capacity: capacity,
             clone_source_digest: None,
             clone_growth_reserve_bytes: None,
+            integrity: None,
             installed: false,
         })
     }
@@ -329,7 +345,12 @@ impl LocalGenerationStore {
             return Ok(current.clone());
         }
         validate_parent(current.as_ref(), manifest)?;
-        let _capacity = self.reserve_publication_capacity()?;
+        staging.require_integrity_build(manifest)?;
+        let _capacity = if manifest.integrity_file_count == 0 {
+            self.reserve_publication_capacity()?
+        } else {
+            self.reserve_current_capacity()?
+        };
         self.sync_generation_members(&staging.path, manifest)?;
         let verified = inventory::verify(
             &staging.path,
@@ -599,6 +620,21 @@ impl LocalGenerationStore {
         )
     }
 
+    fn reserve_current_capacity(&self) -> Result<DeviceCapacityPermit> {
+        let filesystem = metadata_result_operation(&self.governor, self.context, || {
+            filesystem_capacity(&self.root)
+        })?;
+        let requested = capacity::file_publication_upper_bound(
+            self.config.max_control_bytes,
+            filesystem.allocation_unit_bytes,
+        )?;
+        self.governor.reserve_capacity(
+            filesystem.available_bytes,
+            requested,
+            self.config.capacity_emergency_reserve_bytes,
+        )
+    }
+
     fn recover_private_namespaces(&mut self) -> Result<()> {
         let next = self.root.join(CURRENT_NEXT_FILE);
         if io::path_exists(&next, &self.governor, self.context)? {
@@ -739,6 +775,26 @@ impl GenerationStaging {
                 "REPLICA_STAGING_OWNER",
                 "replica staging capability belongs to another root",
             ))
+        }
+    }
+
+    fn require_integrity_build(&self, manifest: &ReplicaGenerationManifest) -> Result<()> {
+        match (&self.integrity, manifest.integrity_file_count) {
+            (None, 0) => Ok(()),
+            (Some(proof), count)
+                if count != 0
+                    && proof.generation_digest == manifest.generation_digest
+                    && proof.payload_file_count == manifest.file_count
+                    && proof.payload_total_bytes == manifest.total_bytes
+                    && proof.integrity_file_count == manifest.integrity_file_count
+                    && proof.integrity_total_bytes == manifest.integrity_total_bytes =>
+            {
+                Ok(())
+            }
+            _ => Err(error(
+                "REPLICA_INTEGRITY_BUILD_REQUIRED",
+                "Merkle generation manifest is not bound to this staging build",
+            )),
         }
     }
 }

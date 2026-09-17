@@ -50,7 +50,25 @@ pub(crate) fn generation_clone_with_growth_upper_bound(
         .ok_or_else(capacity_overflow)
 }
 
-fn round_up(bytes: u64, unit: u64) -> Result<u64> {
+pub(crate) fn generation_integrity_upper_bound(
+    sidecar_bytes: impl IntoIterator<Item = u64>,
+    maximum_manifest_bytes: u64,
+    unit: u64,
+) -> Result<u64> {
+    let sidecars = sidecar_bytes.into_iter().try_fold(0_u64, |total, bytes| {
+        total
+            .checked_add(round_up(bytes, unit)?)
+            .ok_or_else(capacity_overflow)
+    })?;
+    let manifest = round_up(maximum_manifest_bytes, unit)?;
+    sidecars
+        .checked_add(unit)
+        .and_then(|bytes| bytes.checked_add(manifest))
+        .and_then(|bytes| bytes.checked_add(unit))
+        .ok_or_else(capacity_overflow)
+}
+
+pub(crate) fn round_up(bytes: u64, unit: u64) -> Result<u64> {
     if unit == 0 {
         return Err(error(
             "REPLICATION_CAPACITY_LIMIT",

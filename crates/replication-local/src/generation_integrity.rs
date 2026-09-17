@@ -1,9 +1,207 @@
 use std::sync::Arc;
 
-use cognivium_common::{MemoryReservation, MemoryUsage, Result, SharedMemoryBudget, StableError};
-use cognivium_integrity_tree::{
-    IntegrityTreeRegistry, TreeBuildPlan, TreeConfiguration, TreeEnvelope, TreeLimits,
+use cognivium_common::{
+    Digest, MemoryReservation, MemoryUsage, Result, SharedMemoryBudget, StableError,
 };
+use cognivium_integrity_tree::{
+    AlgorithmKey, IntegrityTreeRegistry, TreeBuildPlan, TreeConfiguration, TreeEnvelope, TreeLimits,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    DATABASE_PREFIX, RECEIVER_CONTROL_PATH, error,
+    generation_manifest::{validate_digest, validate_path},
+};
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
+pub enum GenerationIntegrityPolicy {
+    FlatV2,
+    MerkleV1 {
+        configuration: TreeConfiguration,
+        minimum_payload_bytes: u64,
+        maximum_total_sidecar_bytes: u64,
+    },
+}
+
+impl GenerationIntegrityPolicy {
+    pub const fn flat_v2() -> Self {
+        Self::FlatV2
+    }
+
+    pub fn merkle_v1(
+        algorithm: AlgorithmKey,
+        leaf_bytes: u32,
+        algorithm_config: Vec<u8>,
+        minimum_payload_bytes: u64,
+        maximum_total_sidecar_bytes: u64,
+    ) -> Result<Self> {
+        let value = Self::MerkleV1 {
+            configuration: TreeConfiguration::new(algorithm, leaf_bytes, algorithm_config)?,
+            minimum_payload_bytes,
+            maximum_total_sidecar_bytes,
+        };
+        value.validate()?;
+        Ok(value)
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        match self {
+            Self::FlatV2 => Ok(()),
+            Self::MerkleV1 {
+                configuration,
+                minimum_payload_bytes,
+                maximum_total_sidecar_bytes,
+            } => {
+                configuration.validate()?;
+                if *minimum_payload_bytes == 0 || *maximum_total_sidecar_bytes == 0 {
+                    return Err(error(
+                        "REPLICA_INTEGRITY_CONFIG",
+                        "generation Merkle threshold and total sidecar limit must be nonzero",
+                    ));
+                }
+                Ok(())
+            }
+        }
+    }
+
+    pub fn canonical_digest(&self) -> Digest {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(b"cognivium-generation-integrity-policy-v1\0");
+        match self {
+            Self::FlatV2 => hasher.update(&[0]),
+            Self::MerkleV1 {
+                configuration,
+                minimum_payload_bytes,
+                maximum_total_sidecar_bytes,
+            } => {
+                hasher.update(&[1]);
+                hasher.update(&configuration.algorithm.id.to_be_bytes());
+                hasher.update(&configuration.algorithm.version.to_be_bytes());
+                hasher.update(&configuration.leaf_bytes.to_be_bytes());
+                hasher.update(&(configuration.algorithm_config.len() as u64).to_be_bytes());
+                hasher.update(&configuration.algorithm_config);
+                hasher.update(&minimum_payload_bytes.to_be_bytes());
+                hasher.update(&maximum_total_sidecar_bytes.to_be_bytes())
+            }
+        };
+        Digest::from_blake3_bytes(*hasher.finalize().as_bytes())
+    }
+
+    pub(crate) fn configuration_for(
+        &self,
+        relative_path: &str,
+        payload_bytes: u64,
+    ) -> Option<&TreeConfiguration> {
+        match self {
+            Self::MerkleV1 {
+                configuration,
+                minimum_payload_bytes,
+                ..
+            } if relative_path != RECEIVER_CONTROL_PATH
+                && relative_path.starts_with(DATABASE_PREFIX)
+                && payload_bytes >= *minimum_payload_bytes =>
+            {
+                Some(configuration)
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) fn maximum_total_sidecar_bytes(&self) -> u64 {
+        match self {
+            Self::FlatV2 => 0,
+            Self::MerkleV1 {
+                maximum_total_sidecar_bytes,
+                ..
+            } => *maximum_total_sidecar_bytes,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GenerationBuildFile {
+    pub(crate) relative_path: String,
+    pub(crate) bytes: u64,
+    pub(crate) expected_digest: Option<Digest>,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct GenerationIntegrityBuildReceipt {
+    pub(crate) policy_digest: Digest,
+    pub(crate) generation_digest: Digest,
+    pub(crate) payload_file_count: u64,
+    pub(crate) payload_total_bytes: u64,
+    pub(crate) integrity_file_count: u64,
+    pub(crate) integrity_total_bytes: u64,
+    pub(crate) maximum_resident_bytes: usize,
+    pub(crate) reserved_capacity_bytes: u64,
+}
+
+impl GenerationIntegrityBuildReceipt {
+    pub fn policy_digest(&self) -> &Digest {
+        &self.policy_digest
+    }
+
+    pub fn generation_digest(&self) -> &Digest {
+        &self.generation_digest
+    }
+
+    pub const fn payload_file_count(&self) -> u64 {
+        self.payload_file_count
+    }
+
+    pub const fn payload_total_bytes(&self) -> u64 {
+        self.payload_total_bytes
+    }
+
+    pub const fn integrity_file_count(&self) -> u64 {
+        self.integrity_file_count
+    }
+
+    pub const fn integrity_total_bytes(&self) -> u64 {
+        self.integrity_total_bytes
+    }
+
+    pub const fn maximum_resident_bytes(&self) -> usize {
+        self.maximum_resident_bytes
+    }
+
+    pub const fn reserved_capacity_bytes(&self) -> u64 {
+        self.reserved_capacity_bytes
+    }
+}
+
+impl GenerationBuildFile {
+    pub fn new(
+        relative_path: impl Into<String>,
+        bytes: u64,
+        expected_digest: Option<Digest>,
+    ) -> Result<Self> {
+        let relative_path = relative_path.into();
+        validate_path(&relative_path)?;
+        if let Some(digest) = &expected_digest {
+            validate_digest(digest, "generation build expected")?;
+        }
+        Ok(Self {
+            relative_path,
+            bytes,
+            expected_digest,
+        })
+    }
+
+    pub fn relative_path(&self) -> &str {
+        &self.relative_path
+    }
+
+    pub const fn bytes(&self) -> u64 {
+        self.bytes
+    }
+
+    pub fn expected_digest(&self) -> Option<&Digest> {
+        self.expected_digest.as_ref()
+    }
+}
 
 /// Runtime capabilities and parent-governed memory for generation integrity.
 ///
@@ -81,6 +279,23 @@ impl GenerationIntegrityRuntime {
             ));
         }
         Ok(plan)
+    }
+
+    pub(crate) fn build_plan(
+        &self,
+        payload_bytes: u64,
+        configuration: &TreeConfiguration,
+    ) -> Result<TreeBuildPlan> {
+        TreeBuildPlan::new(
+            payload_bytes,
+            configuration.clone(),
+            &self.registry,
+            self.limits,
+        )
+    }
+
+    pub(crate) fn reserve_bytes(&self, bytes: usize) -> Result<MemoryReservation> {
+        self.memory.reserve(bytes)
     }
 
     pub(crate) fn reserve(

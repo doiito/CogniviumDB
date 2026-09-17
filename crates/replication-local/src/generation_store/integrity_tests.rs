@@ -1,6 +1,6 @@
 use std::{fs, path::Path, sync::Arc};
 
-use cognivium_common::{Digest, SharedMemoryBudget, stream_io::FileIntegrity};
+use cognivium_common::{Digest, SharedMemoryBudget};
 use cognivium_integrity_tree::{
     AlgorithmKey, FIRST_EXTENSION_ALGORITHM_ID, IntegrityTreeAlgorithm, IntegrityTreeRegistry,
     MINIMUM_LEAF_BYTES, TreeBuildPlan, TreeConfiguration, TreeLimits, build_tree,
@@ -9,8 +9,9 @@ use cognivium_replication_api::{LineageId, ReplicationReceiverState, Replication
 use cognivium_resource_governor::{DeviceIoGovernor, IoGovernorConfig};
 
 use crate::{
-    FaultAction, FaultController, FaultPoint, GenerationFile, GenerationIntegrityRuntime,
-    LocalReceiverControl, RECEIVER_CONTROL_PATH, ReplicaGenerationManifest,
+    FaultAction, FaultController, FaultPoint, GenerationBuildFile, GenerationFile,
+    GenerationIntegrityPolicy, GenerationIntegrityRuntime, LocalReceiverControl,
+    RECEIVER_CONTROL_PATH, ReplicaGenerationManifest,
 };
 
 use super::*;
@@ -31,7 +32,6 @@ fn v2_merkle_generation_publishes_reopens_and_rejects_namespace_or_content_damag
         config,
         runtime.clone(),
         AlgorithmKey::blake3_binary_v1(),
-        IntegrityTreeRegistry::with_builtins(),
     );
     let current = store.current().unwrap().unwrap();
     let payload_ordinal = current
@@ -156,7 +156,6 @@ fn v2_sidecar_sync_error_and_unwind_leave_no_visible_partial_generation() {
             None,
             state,
             AlgorithmKey::blake3_binary_v1(),
-            &IntegrityTreeRegistry::with_builtins(),
         );
         controller
             .arm(FaultPoint::GenerationIntegrityMemberSynced, 1, action)
@@ -274,7 +273,6 @@ fn injected_extension_algorithm_publishes_without_manifest_builtin_coupling() {
         config,
         runtime.clone(),
         TestExtensionAlgorithm.key(),
-        registry,
     );
     assert_eq!(
         store.current().unwrap().unwrap().manifest.files[1]
@@ -304,14 +302,13 @@ fn publish_merkle_generation(
     config: crate::LocalReplicationConfig,
     runtime: GenerationIntegrityRuntime,
     algorithm: AlgorithmKey,
-    registry: IntegrityTreeRegistry,
 ) -> (LocalGenerationStore, Vec<u8>, Vec<u8>) {
     let mut store =
         LocalGenerationStore::initialize_with_integrity(root, governor.clone(), config, runtime)
             .unwrap();
     let state = ReplicationReceiverState::from_seed(seed()).unwrap();
     let (staging, manifest, sidecar, payload) =
-        staged_merkle_generation(&store, &governor, config, None, state, algorithm, &registry);
+        staged_merkle_generation(&store, &governor, config, None, state, algorithm);
     store.publish(staging, &manifest).unwrap();
     (store, sidecar, payload)
 }
@@ -324,14 +321,13 @@ fn staged_merkle_generation(
     parent: Option<Digest>,
     state: ReplicationReceiverState,
     algorithm: AlgorithmKey,
-    registry: &IntegrityTreeRegistry,
 ) -> (
     GenerationStaging,
     ReplicaGenerationManifest,
     Vec<u8>,
     Vec<u8>,
 ) {
-    let staging = store.begin_staging().unwrap();
+    let mut staging = store.begin_staging().unwrap();
     fs::create_dir(staging.database_path()).unwrap();
     let receiver = LocalReceiverControl::initialize(
         staging.path(),
@@ -346,49 +342,33 @@ fn staged_merkle_generation(
 
     let payload = deterministic_payload();
     fs::write(staging.path().join(PAYLOAD_PATH), &payload).unwrap();
-    let configuration = TreeConfiguration::new(algorithm, MINIMUM_LEAF_BYTES, Vec::new()).unwrap();
-    let plan = TreeBuildPlan::new(
-        payload.len() as u64,
-        configuration,
-        registry,
-        TreeLimits::default(),
+    let files = vec![
+        GenerationBuildFile::new(
+            RECEIVER_CONTROL_PATH,
+            receiver_file.integrity.bytes,
+            Some(receiver_file.integrity.digest),
+        )
+        .unwrap(),
+        GenerationBuildFile::new(PAYLOAD_PATH, payload.len() as u64, None).unwrap(),
+    ];
+    let policy = GenerationIntegrityPolicy::merkle_v1(
+        algorithm,
+        MINIMUM_LEAF_BYTES,
+        Vec::new(),
+        1,
+        u64::MAX,
     )
     .unwrap();
-    let mut sidecar = Vec::new();
-    let receipt = build_tree(
-        &mut std::io::Cursor::new(&payload),
-        &mut sidecar,
-        &plan,
-        registry,
-    )
-    .unwrap();
-    let manifest = ReplicaGenerationManifest::new_v2(
-        parent,
-        state,
-        vec![
-            GenerationFile::new(
-                RECEIVER_CONTROL_PATH,
-                FileIntegrity {
-                    bytes: receiver_file.integrity.bytes,
-                    digest: receiver_file.integrity.digest,
-                },
-            )
-            .unwrap(),
-            GenerationFile::new_merkle(PAYLOAD_PATH, receipt.envelope).unwrap(),
-        ],
-    )
-    .unwrap();
+    let (manifest, _) = store
+        .prepare_v2_manifest(&mut staging, parent, state, files, policy)
+        .unwrap();
     let ordinal = manifest
         .files
         .iter()
         .position(|file| file.relative_path == PAYLOAD_PATH)
         .unwrap();
-    fs::create_dir(staging.path().join("integrity")).unwrap();
-    fs::write(
-        integrity::absolute_sidecar_path(staging.path(), ordinal).unwrap(),
-        &sidecar,
-    )
-    .unwrap();
+    let sidecar =
+        fs::read(integrity::absolute_sidecar_path(staging.path(), ordinal).unwrap()).unwrap();
     (staging, manifest, sidecar, payload)
 }
 

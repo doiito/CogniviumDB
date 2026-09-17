@@ -5,6 +5,13 @@ use cognivium_common::StableError;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FaultPoint {
+    GenerationIntegrityDirectoryCreated,
+    GenerationIntegritySidecarCreated,
+    GenerationIntegritySidecarWritten,
+    GenerationIntegrityPayloadVerified,
+    GenerationIntegritySidecarSynced,
+    GenerationIntegritySidecarReadback,
+    GenerationIntegrityReceiptFrozen,
     GenerationManifestCreated,
     GenerationManifestWritten,
     GenerationManifestSynced,
@@ -23,6 +30,16 @@ pub enum FaultPoint {
 
 #[cfg(any(test, feature = "fault-injection"))]
 impl FaultPoint {
+    pub const GENERATION_V2_BUILD: [Self; 7] = [
+        Self::GenerationIntegrityDirectoryCreated,
+        Self::GenerationIntegritySidecarCreated,
+        Self::GenerationIntegritySidecarWritten,
+        Self::GenerationIntegrityPayloadVerified,
+        Self::GenerationIntegritySidecarSynced,
+        Self::GenerationIntegritySidecarReadback,
+        Self::GenerationIntegrityReceiptFrozen,
+    ];
+
     pub const GENERATION_PUBLICATION: [Self; 13] = [
         Self::GenerationManifestCreated,
         Self::GenerationManifestWritten,
