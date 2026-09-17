@@ -20,7 +20,7 @@ use super::{
     repair_contract::{
         REPAIR_WORKSPACE_CONTRACT_BYTES, RepairWorkspaceContract, RepairWorkspaceContractResources,
     },
-    repair_executor::{validate_flat_namespace, verify_completed_flat_prefix},
+    repair_executor::{validate_repair_namespace, verify_completed_prefix},
     repair_ledger::{
         GenerationRepairWorkspacePhase, GenerationRepairWorkspaceProgress, LEDGER_FILES,
         RepairLedger, encode_ledger, publish_ledger, select_ledger,
@@ -45,6 +45,8 @@ pub struct GenerationRepairWorkspace {
     pub(super) poisoned: bool,
     pub(super) basis: super::InstalledGeneration,
     pub(super) config: LocalReplicationConfig,
+    pub(super) integrity_runtime: Option<crate::GenerationIntegrityRuntime>,
+    pub(super) merkle_session: Option<super::repair_merkle::MerkleRepairSession>,
 }
 
 impl GenerationRepairWorkspace {
@@ -271,7 +273,7 @@ impl LocalGenerationStore {
         deadline.check().map_err(|_| workspace_timeout())?;
 
         let ledger = select_ledger(self, &control, &logical, &source, &execution)?;
-        validate_flat_namespace(
+        validate_repair_namespace(
             &path,
             &control,
             &logical,
@@ -281,11 +283,15 @@ impl LocalGenerationStore {
             self.context,
             deadline,
         )?;
-        verify_completed_flat_prefix(
+        verify_completed_prefix(
             &path,
+            &basis.path,
+            &basis.manifest,
+            &source,
             &logical,
             &execution,
             &ledger,
+            self.integrity_runtime.as_ref(),
             &self.governor,
             self.context,
             deadline,
@@ -324,6 +330,8 @@ impl LocalGenerationStore {
             poisoned: false,
             basis,
             config: self.config,
+            integrity_runtime: self.integrity_runtime.clone(),
+            merkle_session: None,
         };
         if matches!(
             workspace.ledger.progress().phase,
@@ -377,6 +385,8 @@ impl LocalGenerationStore {
                 poisoned: false,
                 basis: basis.clone(),
                 config: self.config,
+                integrity_runtime: self.integrity_runtime.clone(),
+                merkle_session: None,
             };
             workspace.ensure_prepared()?;
             return Ok(workspace);
@@ -475,6 +485,8 @@ impl LocalGenerationStore {
                 poisoned: false,
                 basis: basis.clone(),
                 config: self.config,
+                integrity_runtime: self.integrity_runtime.clone(),
+                merkle_session: None,
             };
             workspace.ensure_prepared()?;
             return Ok(workspace);
@@ -495,6 +507,8 @@ impl LocalGenerationStore {
             poisoned: false,
             basis,
             config: self.config,
+            integrity_runtime: self.integrity_runtime.clone(),
+            merkle_session: None,
         };
         workspace.ensure_prepared()?;
         Ok(workspace)

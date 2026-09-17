@@ -82,6 +82,7 @@ pub(super) fn verify_tree_only_admitted(
     Ok(())
 }
 
+#[derive(Debug)]
 pub(super) struct OpenedTree {
     // Drop the index before releasing the accounting token.
     pub(super) index: TreeIndex,
@@ -130,6 +131,33 @@ pub(super) fn open_tree_paged_with_deadline(
         page_cache,
         Some(deadline),
         true,
+    )
+}
+
+/// Opens a paged tree under a repair/build capability that already owns the
+/// complete tree-reader reservation. Callers must not use this entry point
+/// without such an admission token.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn open_tree_paged_admitted_with_deadline(
+    root: &Path,
+    ordinal: usize,
+    envelope: &TreeEnvelope,
+    runtime: &GenerationIntegrityRuntime,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+    page_cache: TreePageCacheConfig,
+    deadline: Deadline,
+) -> Result<OpenedTree> {
+    open_tree_paged_bounded(
+        root,
+        ordinal,
+        envelope,
+        Some(runtime),
+        governor,
+        context,
+        page_cache,
+        Some(deadline),
+        false,
     )
 }
 

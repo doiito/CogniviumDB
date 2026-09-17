@@ -21,7 +21,7 @@ use super::{
     repair_source::GENERATION_REPAIR_MAX_RESPONSE_HEADER_BYTES,
 };
 
-pub const GENERATION_REPAIR_EXECUTION_PLAN_VERSION: u16 = 3;
+pub const GENERATION_REPAIR_EXECUTION_PLAN_VERSION: u16 = 4;
 
 const FIXED_LEDGER_CHECKPOINTS: u64 = 5;
 const FIXED_METADATA_OPERATIONS: u64 = 64;
@@ -142,6 +142,8 @@ pub struct GenerationRepairExecutionPlan {
     pub capacity_bytes: u64,
     pub resident_bytes: usize,
     pub basis_read_bytes: u64,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub basis_sidecar_recovery_bytes: u64,
     pub patch_readback_bytes: u64,
     pub final_readback_bytes: u64,
     pub output_write_bytes: u64,
@@ -202,6 +204,7 @@ impl GenerationRepairExecutionPlan {
         let expected_device_read = checked_sum(
             [
                 self.basis_read_bytes,
+                self.basis_sidecar_recovery_bytes,
                 self.patch_readback_bytes,
                 self.final_readback_bytes,
                 self.final_readback_bytes,
@@ -245,8 +248,11 @@ impl GenerationRepairExecutionPlan {
             self.device_write_bytes,
             "generation repair device total",
         )?;
+        let transfer_with_header = self.limits.transfer_buffer_bytes.saturating_add(
+            usize::try_from(GENERATION_REPAIR_MAX_RESPONSE_HEADER_BYTES).unwrap_or(usize::MAX),
+        );
         let minimum_temporary = [
-            self.limits.transfer_buffer_bytes,
+            transfer_with_header,
             usize::try_from(self.limits.maximum_ledger_slot_bytes).unwrap_or(usize::MAX),
             usize::try_from(GENERATION_REPAIR_MAX_RESPONSE_HEADER_BYTES).unwrap_or(usize::MAX),
             REPAIR_WORKSPACE_CONTRACT_BYTES,
@@ -329,6 +335,7 @@ impl GenerationRepairExecutionPlan {
             self.capacity_bytes,
             self.resident_bytes as u64,
             self.basis_read_bytes,
+            self.basis_sidecar_recovery_bytes,
             self.patch_readback_bytes,
             self.final_readback_bytes,
             self.output_write_bytes,
@@ -511,6 +518,19 @@ pub fn plan_generation_repair_execution(
         };
         checked_add(total, bytes, "generation repair patch readback")
     })?;
+    let basis_sidecar_recovery_bytes = logical.files.iter().try_fold(0_u64, |total, file| {
+        let bytes = match &file.action {
+            GenerationRepairFileAction::PatchMerkleRanges { .. } => {
+                file.basis
+                    .as_ref()
+                    .and_then(|identity| identity.merkle.as_ref())
+                    .ok_or_else(|| conflict("generation repair patch basis sidecar is absent"))?
+                    .sidecar_bytes
+            }
+            GenerationRepairFileAction::ReuseWhole | GenerationRepairFileAction::ReplaceWhole => 0,
+        };
+        checked_add(total, bytes, "generation repair basis sidecar recovery")
+    })?;
     let final_readback_bytes = output_bytes;
     let control_read_bytes = checked_sum(
         [
@@ -528,6 +548,7 @@ pub fn plan_generation_repair_execution(
     let device_read_bytes = checked_sum(
         [
             logical.basis_copy_bytes,
+            basis_sidecar_recovery_bytes,
             patch_readback_bytes,
             final_readback_bytes,
             final_readback_bytes,
@@ -562,8 +583,16 @@ pub fn plan_generation_repair_execution(
     )?;
 
     let maximum_tree_reader_bytes = maximum_tree_reader_bytes(source, integrity_runtime, limits)?;
+    let merkle_transfer_peak = maximum_tree_reader_bytes
+        .checked_add(limits.transfer_buffer_bytes)
+        .and_then(|bytes| {
+            bytes.checked_add(
+                usize::try_from(GENERATION_REPAIR_MAX_RESPONSE_HEADER_BYTES).unwrap_or(usize::MAX),
+            )
+        })
+        .ok_or_else(|| limit("generation repair Merkle transfer memory overflows"))?;
     let temporary_resident_bytes = [
-        limits.transfer_buffer_bytes,
+        merkle_transfer_peak,
         maximum_tree_reader_bytes,
         usize::try_from(limits.maximum_ledger_slot_bytes).unwrap_or(usize::MAX),
         usize::try_from(GENERATION_REPAIR_MAX_RESPONSE_HEADER_BYTES).unwrap_or(usize::MAX),
@@ -609,6 +638,7 @@ pub fn plan_generation_repair_execution(
         capacity_bytes,
         resident_bytes,
         basis_read_bytes: logical.basis_copy_bytes,
+        basis_sidecar_recovery_bytes,
         patch_readback_bytes,
         final_readback_bytes,
         output_write_bytes: output_bytes,
@@ -828,6 +858,10 @@ fn update_digest(hasher: &mut blake3::Hasher, digest: &Digest) {
 fn update_bytes(hasher: &mut blake3::Hasher, bytes: &[u8]) {
     hasher.update(&(bytes.len() as u64).to_be_bytes());
     hasher.update(bytes);
+}
+
+const fn is_zero_u64(value: &u64) -> bool {
+    *value == 0
 }
 
 fn map_invalid(value: StableError) -> StableError {

@@ -1,22 +1,382 @@
-use std::{fs, path::Path, sync::Arc};
+use std::{
+    fs::{self, OpenOptions},
+    io::{Cursor, Seek, SeekFrom, Write},
+    path::Path,
+    sync::Arc,
+};
 
 use cognivium_common::{Digest, SharedMemoryBudget};
 use cognivium_integrity_tree::{
     AlgorithmKey, FIRST_EXTENSION_ALGORITHM_ID, IntegrityTreeAlgorithm, IntegrityTreeRegistry,
-    MINIMUM_LEAF_BYTES, TreeBuildPlan, TreeConfiguration, TreeLimits, build_tree,
+    MINIMUM_LEAF_BYTES, TreeBuildPlan, TreeConfiguration, TreeDifferenceLimits, TreeIndex,
+    TreeLimits, build_tree,
 };
 use cognivium_replication_api::{LineageId, ReplicationReceiverState, ReplicationSeed, SourceId};
 use cognivium_resource_governor::{DeviceIoGovernor, IoGovernorConfig};
 
 use crate::{
     FaultAction, FaultController, FaultPoint, GenerationBuildFile, GenerationFile,
-    GenerationIntegrityPolicy, GenerationIntegrityRuntime, LocalReceiverControl,
-    RECEIVER_CONTROL_PATH, ReplicaGenerationManifest,
+    GenerationIntegrityPolicy, GenerationIntegrityRuntime, GenerationRepairDifference,
+    GenerationRepairExecutionLimits, GenerationRepairExtentMember, GenerationRepairExtentRequest,
+    GenerationRepairExtentResponse, GenerationRepairExtentSource, GenerationRepairPlanLimits,
+    LocalReceiverControl, RECEIVER_CONTROL_PATH, ReplicaGenerationManifest, plan_generation_repair,
 };
 
 use super::*;
 
 const PAYLOAD_PATH: &str = "database/LARGE.bin";
+
+#[derive(Debug)]
+struct MerkleRepairSource {
+    payloads: Vec<Vec<u8>>,
+    sidecar_ordinal: u64,
+    sidecar: Vec<u8>,
+}
+
+impl GenerationRepairExtentSource for MerkleRepairSource {
+    fn open_extent(
+        &self,
+        request: &GenerationRepairExtentRequest,
+    ) -> cognivium_common::Result<GenerationRepairExtentResponse> {
+        let ordinal = usize::try_from(request.identity.source_file_ordinal).unwrap();
+        let member = match request.identity.member {
+            GenerationRepairExtentMember::Payload => &self.payloads[ordinal],
+            GenerationRepairExtentMember::Sidecar => {
+                assert_eq!(request.identity.source_file_ordinal, self.sidecar_ordinal);
+                &self.sidecar
+            }
+        };
+        let start = usize::try_from(request.identity.offset).unwrap();
+        let end = usize::try_from(request.identity.offset + request.identity.bytes).unwrap();
+        let body = member[start..end].to_vec();
+        Ok(GenerationRepairExtentResponse::new(
+            request.identity.clone(),
+            request.identity.bytes,
+            Digest::blake3(&body),
+            128,
+            Box::new(Cursor::new(body)),
+        ))
+    }
+}
+
+#[test]
+fn merkle_patch_caches_tree_across_ranges_then_completes_full_file_proof() {
+    let temporary = persistent_test_directory();
+    let config = test_config();
+    let governor = governor();
+    let runtime = GenerationIntegrityRuntime::with_builtins(
+        SharedMemoryBudget::new(16 * 1024 * 1024),
+        TreeLimits::default(),
+    )
+    .unwrap();
+    let mut store = LocalGenerationStore::initialize_with_integrity(
+        temporary.path(),
+        governor.clone(),
+        config,
+        runtime.clone(),
+    )
+    .unwrap();
+    let state = ReplicationReceiverState::from_seed(seed()).unwrap();
+    let mut larger_payload = deterministic_payload();
+    larger_payload.resize(MINIMUM_LEAF_BYTES as usize * 4 + 17, 0xa5);
+    let (basis_staging, basis_manifest, basis_sidecar, basis_payload) =
+        staged_merkle_generation_with_payload(
+            &store,
+            &governor,
+            config,
+            None,
+            state,
+            AlgorithmKey::blake3_binary_v1(),
+            larger_payload,
+        );
+    let installed = store.publish(basis_staging, &basis_manifest).unwrap();
+    let mut source_payload = basis_payload.clone();
+    source_payload[17] ^= 0x40;
+    source_payload[MINIMUM_LEAF_BYTES as usize * 2 + 7] ^= 0x80;
+    source_payload[MINIMUM_LEAF_BYTES as usize * 4 + 3] ^= 0x20;
+    let source_state = next_state(&installed.manifest.receiver);
+    let (source_staging, source_manifest, source_sidecar, _) =
+        staged_merkle_generation_with_payload(
+            &store,
+            &governor,
+            config,
+            Some(installed.manifest.generation_digest.clone()),
+            source_state,
+            AlgorithmKey::blake3_binary_v1(),
+            source_payload.clone(),
+        );
+    let payload_ordinal = source_manifest
+        .files
+        .iter()
+        .position(|file| file.relative_path == PAYLOAD_PATH)
+        .unwrap();
+    let basis_envelope = installed.manifest.files[payload_ordinal]
+        .merkle
+        .as_ref()
+        .unwrap();
+    let source_envelope = source_manifest.files[payload_ordinal]
+        .merkle
+        .as_ref()
+        .unwrap();
+    let left = TreeIndex::open(
+        &mut Cursor::new(basis_sidecar),
+        basis_envelope.clone(),
+        runtime.registry(),
+        runtime.limits(),
+    )
+    .unwrap();
+    let right = TreeIndex::open(
+        &mut Cursor::new(source_sidecar.clone()),
+        source_envelope.clone(),
+        runtime.registry(),
+        runtime.limits(),
+    )
+    .unwrap();
+    let report = left
+        .difference_report(
+            &right,
+            TreeDifferenceLimits {
+                maximum_ranges: 8,
+                maximum_compared_nodes: 128,
+            },
+        )
+        .unwrap();
+    assert_eq!(report.ranges.len(), 3);
+    let logical = plan_generation_repair(
+        &installed.manifest,
+        &source_manifest,
+        vec![GenerationRepairDifference {
+            relative_path: PAYLOAD_PATH.to_owned(),
+            report,
+        }],
+        GenerationRepairPlanLimits {
+            maximum_files: 8,
+            maximum_removed_files: 8,
+            maximum_ranges: 8,
+            maximum_differing_leaves: 8,
+            maximum_payload_transfer_bytes: 4 * 1024 * 1024,
+            maximum_sidecar_transfer_bytes: 4 * 1024 * 1024,
+            maximum_network_bytes: 8 * 1024 * 1024,
+            maximum_basis_copy_bytes: 8 * 1024 * 1024,
+            maximum_output_bytes: 16 * 1024 * 1024,
+        },
+    )
+    .unwrap();
+    let payloads = source_manifest
+        .files
+        .iter()
+        .map(|file| fs::read(source_staging.path().join(&file.relative_path)).unwrap())
+        .collect();
+    let source = MerkleRepairSource {
+        payloads,
+        sidecar_ordinal: payload_ordinal as u64,
+        sidecar: source_sidecar,
+    };
+    drop(source_staging);
+    let parent = SharedMemoryBudget::new(512 * 1024 * 1024);
+    let admission = store
+        .admit_generation_repair(
+            &installed,
+            source_manifest,
+            logical,
+            GenerationRepairExecutionLimits::default(),
+            &parent,
+        )
+        .unwrap();
+    let mut workspace = store.begin_generation_repair_workspace(admission).unwrap();
+    assert!(matches!(
+        workspace.execute_next_file(&source).unwrap(),
+        GenerationRepairExecutionStep::FileCompleted(_)
+    ));
+    assert!(matches!(
+        workspace.execute_next_file(&source).unwrap(),
+        GenerationRepairExecutionStep::RangeCompleted(_)
+    ));
+    assert!(workspace.merkle_session.is_some());
+    let execution_digest = workspace.execution_plan().execution_digest.clone();
+    let workspace_path = workspace.path().to_path_buf();
+    drop(workspace);
+    assert_eq!(parent.usage().used, 0);
+
+    let repaired_payload = workspace_path.join(PAYLOAD_PATH);
+    overwrite_byte(&repaired_payload, 17, source_payload[17] ^ 0x01);
+    let rejected_parent = SharedMemoryBudget::new(512 * 1024 * 1024);
+    assert!(
+        store
+            .resume_generation_repair_workspace(&execution_digest, &rejected_parent)
+            .is_err()
+    );
+    assert_eq!(rejected_parent.usage().used, 0);
+    overwrite_byte(&repaired_payload, 17, source_payload[17]);
+
+    let future_offset = MINIMUM_LEAF_BYTES as u64 * 4 + 3;
+    overwrite_byte(
+        &repaired_payload,
+        future_offset,
+        basis_payload[future_offset as usize] ^ 0x01,
+    );
+    let rejected_parent = SharedMemoryBudget::new(512 * 1024 * 1024);
+    assert!(
+        store
+            .resume_generation_repair_workspace(&execution_digest, &rejected_parent)
+            .is_err()
+    );
+    assert_eq!(rejected_parent.usage().used, 0);
+    overwrite_byte(
+        &repaired_payload,
+        future_offset,
+        basis_payload[future_offset as usize],
+    );
+
+    let uncertain_offset = MINIMUM_LEAF_BYTES as u64 * 2 + 7;
+    overwrite_byte(&repaired_payload, uncertain_offset, 0x33);
+    let resumed_parent = SharedMemoryBudget::new(512 * 1024 * 1024);
+    let mut workspace = store
+        .resume_generation_repair_workspace(&execution_digest, &resumed_parent)
+        .unwrap();
+    assert_eq!(workspace.progress().completed_ranges, 1);
+    assert!(workspace.merkle_session.is_none());
+    assert!(matches!(
+        workspace.execute_next_file(&source).unwrap(),
+        GenerationRepairExecutionStep::RangeCompleted(_)
+    ));
+    assert!(workspace.merkle_session.is_some());
+    assert!(matches!(
+        workspace.execute_next_file(&source).unwrap(),
+        GenerationRepairExecutionStep::RangeCompleted(_)
+    ));
+    assert!(workspace.merkle_session.is_some());
+    assert!(matches!(
+        workspace.execute_next_file(&source).unwrap(),
+        GenerationRepairExecutionStep::FileCompleted(_)
+    ));
+    assert!(workspace.merkle_session.is_none());
+    assert_eq!(
+        fs::read(workspace.path().join(PAYLOAD_PATH)).unwrap(),
+        source_payload
+    );
+}
+
+#[test]
+fn merkle_whole_reuse_and_replace_execute_and_resume() {
+    assert_merkle_whole_action(false);
+    assert_merkle_whole_action(true);
+}
+
+fn assert_merkle_whole_action(replace: bool) {
+    let temporary = persistent_test_directory();
+    let config = test_config();
+    let governor = governor();
+    let runtime = GenerationIntegrityRuntime::with_builtins(
+        SharedMemoryBudget::new(16 * 1024 * 1024),
+        TreeLimits::default(),
+    )
+    .unwrap();
+    let mut store = LocalGenerationStore::initialize_with_integrity(
+        temporary.path(),
+        governor.clone(),
+        config,
+        runtime,
+    )
+    .unwrap();
+    let state = ReplicationReceiverState::from_seed(seed()).unwrap();
+    let (basis_staging, basis_manifest, _, basis_payload) = staged_merkle_generation(
+        &store,
+        &governor,
+        config,
+        None,
+        state,
+        AlgorithmKey::blake3_binary_v1(),
+    );
+    let installed = store.publish(basis_staging, &basis_manifest).unwrap();
+    let mut source_payload = basis_payload;
+    if replace {
+        source_payload.resize(MINIMUM_LEAF_BYTES as usize * 4 + 33, 0x5a);
+    }
+    let (source_staging, source_manifest, source_sidecar, _) =
+        staged_merkle_generation_with_payload(
+            &store,
+            &governor,
+            config,
+            Some(installed.manifest.generation_digest.clone()),
+            next_state(&installed.manifest.receiver),
+            AlgorithmKey::blake3_binary_v1(),
+            source_payload.clone(),
+        );
+    let payload_ordinal = source_manifest
+        .files
+        .iter()
+        .position(|file| file.relative_path == PAYLOAD_PATH)
+        .unwrap();
+    let logical = plan_generation_repair(
+        &installed.manifest,
+        &source_manifest,
+        Vec::new(),
+        repair_plan_limits(),
+    )
+    .unwrap();
+    let payload_plan = &logical.files[payload_ordinal];
+    assert_eq!(
+        matches!(
+            payload_plan.action,
+            crate::GenerationRepairFileAction::ReplaceWhole
+        ),
+        replace
+    );
+    let payloads = source_manifest
+        .files
+        .iter()
+        .map(|file| fs::read(source_staging.path().join(&file.relative_path)).unwrap())
+        .collect();
+    let source = MerkleRepairSource {
+        payloads,
+        sidecar_ordinal: payload_ordinal as u64,
+        sidecar: source_sidecar,
+    };
+    drop(source_staging);
+    let parent = SharedMemoryBudget::new(512 * 1024 * 1024);
+    let admission = store
+        .admit_generation_repair(
+            &installed,
+            source_manifest,
+            logical,
+            GenerationRepairExecutionLimits::default(),
+            &parent,
+        )
+        .unwrap();
+    let mut workspace = store.begin_generation_repair_workspace(admission).unwrap();
+    assert!(matches!(
+        workspace.execute_next_file(&source).unwrap(),
+        GenerationRepairExecutionStep::FileCompleted(_)
+    ));
+    let receipt = workspace.execute_next_file(&source).unwrap();
+    let GenerationRepairExecutionStep::FileCompleted(receipt) = receipt else {
+        panic!("Merkle whole action did not complete a file")
+    };
+    assert_eq!(
+        receipt.action,
+        if replace {
+            GenerationRepairFileExecutionAction::ReplacedWhole
+        } else {
+            GenerationRepairFileExecutionAction::ReusedWhole
+        }
+    );
+    assert_eq!(
+        fs::read(workspace.path().join(PAYLOAD_PATH)).unwrap(),
+        source_payload
+    );
+    let execution_digest = workspace.execution_plan().execution_digest.clone();
+    drop(workspace);
+    assert_eq!(parent.usage().used, 0);
+    let resumed_parent = SharedMemoryBudget::new(512 * 1024 * 1024);
+    let mut resumed = store
+        .resume_generation_repair_workspace(&execution_digest, &resumed_parent)
+        .unwrap();
+    assert!(matches!(
+        resumed.execute_next_file(&source).unwrap(),
+        GenerationRepairExecutionStep::AllFilesDurable { .. }
+    ));
+}
 
 #[test]
 fn v2_merkle_generation_publishes_reopens_and_rejects_namespace_or_content_damage() {
@@ -327,6 +687,32 @@ fn staged_merkle_generation(
     Vec<u8>,
     Vec<u8>,
 ) {
+    staged_merkle_generation_with_payload(
+        store,
+        governor,
+        config,
+        parent,
+        state,
+        algorithm,
+        deterministic_payload(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn staged_merkle_generation_with_payload(
+    store: &LocalGenerationStore,
+    governor: &DeviceIoGovernor,
+    config: crate::LocalReplicationConfig,
+    parent: Option<Digest>,
+    state: ReplicationReceiverState,
+    algorithm: AlgorithmKey,
+    payload: Vec<u8>,
+) -> (
+    GenerationStaging,
+    ReplicaGenerationManifest,
+    Vec<u8>,
+    Vec<u8>,
+) {
     let mut staging = store.begin_staging().unwrap();
     fs::create_dir(staging.database_path()).unwrap();
     let receiver = LocalReceiverControl::initialize(
@@ -340,7 +726,6 @@ fn staged_merkle_generation(
     let receiver_file = receiver.backup_file().unwrap();
     drop(receiver);
 
-    let payload = deterministic_payload();
     fs::write(staging.path().join(PAYLOAD_PATH), &payload).unwrap();
     let files = vec![
         GenerationBuildFile::new(
@@ -399,6 +784,27 @@ fn deterministic_payload() -> Vec<u8> {
     bytes
 }
 
+fn repair_plan_limits() -> GenerationRepairPlanLimits {
+    GenerationRepairPlanLimits {
+        maximum_files: 8,
+        maximum_removed_files: 8,
+        maximum_ranges: 8,
+        maximum_differing_leaves: 8,
+        maximum_payload_transfer_bytes: 16 * 1024 * 1024,
+        maximum_sidecar_transfer_bytes: 4 * 1024 * 1024,
+        maximum_network_bytes: 20 * 1024 * 1024,
+        maximum_basis_copy_bytes: 16 * 1024 * 1024,
+        maximum_output_bytes: 32 * 1024 * 1024,
+    }
+}
+
+fn overwrite_byte(path: &Path, offset: u64, value: u8) {
+    let mut file = OpenOptions::new().write(true).open(path).unwrap();
+    file.seek(SeekFrom::Start(offset)).unwrap();
+    file.write_all(&[value]).unwrap();
+    file.sync_all().unwrap();
+}
+
 fn seed() -> ReplicationSeed {
     ReplicationSeed {
         lineage_id: LineageId::parse("integrity-generation-lineage").unwrap(),
@@ -407,6 +813,15 @@ fn seed() -> ReplicationSeed {
         base_commit_seq: 42,
         backup_manifest_digest: Digest::blake3(b"integrity-generation-seed"),
     }
+}
+
+fn next_state(current: &ReplicationReceiverState) -> ReplicationReceiverState {
+    let mut next = current.clone();
+    next.installed_head += 1;
+    next.last_package_digest = Digest::blake3(b"integrity-repair-next-package");
+    next.revision += 1;
+    next.validate().unwrap();
+    next
 }
 
 fn governor() -> DeviceIoGovernor {

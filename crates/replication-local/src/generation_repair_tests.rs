@@ -9,11 +9,11 @@ use cognivium_replication_api::{LineageId, ReplicationReceiverState, Replication
 
 use super::*;
 
-struct Fixture {
-    basis: ReplicaGenerationManifest,
-    source: ReplicaGenerationManifest,
-    differences: Vec<GenerationRepairDifference>,
-    limits: GenerationRepairPlanLimits,
+pub(crate) struct Fixture {
+    pub(crate) basis: ReplicaGenerationManifest,
+    pub(crate) source: ReplicaGenerationManifest,
+    pub(crate) differences: Vec<GenerationRepairDifference>,
+    pub(crate) limits: GenerationRepairPlanLimits,
 }
 
 fn bytes(leaves: usize, salt: u8) -> Vec<u8> {
@@ -105,7 +105,7 @@ fn receiver() -> ReplicationReceiverState {
     .unwrap()
 }
 
-fn fixture() -> Fixture {
+pub(crate) fn fixture() -> Fixture {
     let patch_left_payload = bytes(5, 0x11);
     let mut patch_right_payload = patch_left_payload.clone();
     patch_right_payload[2 * MINIMUM_LEAF_BYTES as usize + 31] ^= 0x80;
@@ -463,7 +463,7 @@ fn manifest_transition_and_plan_tampering_fail_closed() {
     assert!(invalid_report.validate().is_err());
 }
 
-fn execution_environment() -> GenerationRepairExecutionEnvironment {
+pub(crate) fn execution_environment() -> GenerationRepairExecutionEnvironment {
     GenerationRepairExecutionEnvironment {
         allocation_unit_bytes: 4096,
         maximum_manifest_bytes: 8 * 1024 * 1024,
@@ -472,7 +472,7 @@ fn execution_environment() -> GenerationRepairExecutionEnvironment {
     }
 }
 
-fn execution_runtime() -> GenerationIntegrityRuntime {
+pub(crate) fn execution_runtime() -> GenerationIntegrityRuntime {
     GenerationIntegrityRuntime::with_builtins(
         SharedMemoryBudget::new(512 * 1024 * 1024),
         TreeLimits::default(),
@@ -511,6 +511,7 @@ fn physical_execution_plan_rounds_capacity_and_bounds_every_io_class() {
     assert_eq!(physical.sidecar_allocation_bytes, 8_192);
     assert_eq!(physical.directory_allocation_bytes, 16_384);
     assert_eq!(physical.basis_read_bytes, logical.basis_copy_bytes);
+    assert_eq!(physical.basis_sidecar_recovery_bytes, 608);
     assert_eq!(physical.patch_readback_bytes, 65_536);
     assert_eq!(physical.final_readback_bytes, logical.output_bytes);
     assert_eq!(
@@ -522,7 +523,7 @@ fn physical_execution_plan_rounds_capacity_and_bounds_every_io_class() {
         physical.execution_digest,
         Digest {
             algorithm: "blake3".to_owned(),
-            value: "ae0e60acc481f16788b1024a70bd346e58d9272069cd40a2b0397f8a8d04bf5c".to_owned(),
+            value: "03e141f6574bf0e379fa0a74e1fcaa74ed2c93877ea7476b59d85eec645ac1f7".to_owned(),
         }
     );
 

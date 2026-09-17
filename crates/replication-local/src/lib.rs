@@ -72,11 +72,11 @@ pub use generation_store::{
     GenerationRepairExtentIdentity, GenerationRepairExtentMember, GenerationRepairExtentReader,
     GenerationRepairExtentRequest, GenerationRepairExtentResponse, GenerationRepairExtentSource,
     GenerationRepairExtentSourceIdentity, GenerationRepairFileExecutionAction,
-    GenerationRepairFileExecutionReceipt, GenerationRepairWorkspace,
-    GenerationRepairWorkspacePhase, GenerationRepairWorkspaceProgress, GenerationScrubBatchReceipt,
-    GenerationScrubConfig, GenerationScrubFileMode, GenerationScrubSession, GenerationStaging,
-    InstalledGeneration, LocalGenerationReader, LocalGenerationStore,
-    ValidatedGenerationRepairExtent, plan_generation_repair_execution,
+    GenerationRepairFileExecutionReceipt, GenerationRepairRangeExecutionReceipt,
+    GenerationRepairWorkspace, GenerationRepairWorkspacePhase, GenerationRepairWorkspaceProgress,
+    GenerationScrubBatchReceipt, GenerationScrubConfig, GenerationScrubFileMode,
+    GenerationScrubSession, GenerationStaging, InstalledGeneration, LocalGenerationReader,
+    LocalGenerationStore, ValidatedGenerationRepairExtent, plan_generation_repair_execution,
 };
 pub use mirror_control::{LocalMirrorControl, MirrorState};
 pub use package_reader::{

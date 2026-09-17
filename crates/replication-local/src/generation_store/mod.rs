@@ -33,6 +33,7 @@ mod repair_contract;
 mod repair_executor;
 mod repair_file;
 mod repair_ledger;
+mod repair_merkle;
 mod repair_source;
 mod repair_workspace;
 mod scrub;
@@ -51,7 +52,7 @@ pub use repair_admission::{
 };
 pub use repair_executor::{
     GenerationRepairExecutionStep, GenerationRepairFileExecutionAction,
-    GenerationRepairFileExecutionReceipt,
+    GenerationRepairFileExecutionReceipt, GenerationRepairRangeExecutionReceipt,
 };
 pub use repair_ledger::{GenerationRepairWorkspacePhase, GenerationRepairWorkspaceProgress};
 pub use repair_source::{

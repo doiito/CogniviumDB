@@ -1,5 +1,5 @@
 use std::{
-    io::{Read, Write},
+    io::{Read, Seek, SeekFrom, Write},
     path::{Component, Path, PathBuf},
 };
 
@@ -11,7 +11,11 @@ use cognivium_resource_governor::{
     stream_io::{GovernedReader, GovernedWriter},
 };
 
-use crate::{GenerationRepairFileIdentity, error, generation_manifest::validate_path, io};
+use crate::{
+    GenerationRepairFileIdentity, error,
+    generation_manifest::{integrity_sidecar_path, validate_path},
+    io,
+};
 
 use super::{
     file_identity::{open_frozen, verify_frozen},
@@ -56,16 +60,49 @@ impl<'a> RepairFileRuntime<'a> {
         relative_path: &str,
         expected: &GenerationRepairFileIdentity,
     ) -> Result<RepairFileProof> {
-        self.check()?;
         let expected = require_flat(expected)?;
+        let readback =
+            self.install_reused_member(workspace_root, basis_root, relative_path, &expected)?;
+        Ok(RepairFileProof {
+            integrity: readback.clone(),
+            proof_digest: proof_digest(RepairFileActionKind::Reuse, &readback),
+        })
+    }
+
+    pub(super) fn install_reused_member(
+        &self,
+        workspace_root: &Path,
+        basis_root: &Path,
+        relative_path: &str,
+        expected: &FileIntegrity,
+    ) -> Result<FileIntegrity> {
+        self.install_reused_member_from(
+            workspace_root,
+            basis_root,
+            relative_path,
+            relative_path,
+            expected,
+        )
+    }
+
+    pub(super) fn install_reused_member_from(
+        &self,
+        workspace_root: &Path,
+        basis_root: &Path,
+        source_relative_path: &str,
+        target_relative_path: &str,
+        expected: &FileIntegrity,
+    ) -> Result<FileIntegrity> {
+        self.check()?;
         let target = ensure_parent_directories(
             workspace_root,
-            relative_path,
+            target_relative_path,
             self.governor,
             self.context,
             self.deadline,
         )?;
-        let source_path = basis_root.join(relative_path);
+        validate_member_path(source_relative_path)?;
+        let source_path = basis_root.join(source_relative_path);
         let (source, source_identity) =
             open_frozen(&source_path, expected.bytes, self.governor, self.context)?;
         let mut source = GovernedReader::new(source, self.governor.clone(), self.context);
@@ -80,7 +117,7 @@ impl<'a> RepairFileRuntime<'a> {
             self.deadline,
             InputKind::FrozenBasis,
         )?;
-        require_integrity(&observed, &expected, "repair basis payload")?;
+        require_integrity(&observed, expected, "repair basis payload")?;
         let source = source.into_inner();
         verify_frozen(
             &source_path,
@@ -92,7 +129,7 @@ impl<'a> RepairFileRuntime<'a> {
         let target_file = target_writer.into_inner();
         io::sync_file(&target_file, self.governor, self.context)?;
         drop(target_file);
-        self.finish_flat_target(&target, &expected, RepairFileActionKind::Reuse)
+        self.finish_member_target(&target, expected)
     }
 
     pub(super) fn install_replaced_flat(
@@ -102,8 +139,23 @@ impl<'a> RepairFileRuntime<'a> {
         expected: &GenerationRepairFileIdentity,
         extent: ValidatedGenerationRepairExtent,
     ) -> Result<RepairFileProof> {
-        self.check()?;
         let expected = require_flat(expected)?;
+        let readback =
+            self.install_replaced_member(workspace_root, relative_path, &expected, extent)?;
+        Ok(RepairFileProof {
+            integrity: readback.clone(),
+            proof_digest: proof_digest(RepairFileActionKind::Replace, &readback),
+        })
+    }
+
+    pub(super) fn install_replaced_member(
+        &self,
+        workspace_root: &Path,
+        relative_path: &str,
+        expected: &FileIntegrity,
+        extent: ValidatedGenerationRepairExtent,
+    ) -> Result<FileIntegrity> {
+        self.check()?;
         if extent.declared_digest() != &expected.digest {
             return Err(protocol(
                 "repair replacement declaration differs from the target file digest",
@@ -128,11 +180,11 @@ impl<'a> RepairFileRuntime<'a> {
             self.deadline,
             InputKind::RemoteExtent,
         )?;
-        require_integrity(&observed, &expected, "repair replacement payload")?;
+        require_integrity(&observed, expected, "repair replacement payload")?;
         let target_file = target_writer.into_inner();
         io::sync_file(&target_file, self.governor, self.context)?;
         drop(target_file);
-        self.finish_flat_target(&target, &expected, RepairFileActionKind::Replace)
+        self.finish_member_target(&target, expected)
     }
 
     pub(super) fn verify_completed_reused_flat(
@@ -147,6 +199,47 @@ impl<'a> RepairFileRuntime<'a> {
             expected,
             RepairFileActionKind::Reuse,
         )
+    }
+
+    pub(super) fn overwrite_replaced_range(
+        &self,
+        target: &Path,
+        offset: u64,
+        bytes: u64,
+        extent: ValidatedGenerationRepairExtent,
+    ) -> Result<FileIntegrity> {
+        self.check()?;
+        let mut file = io::open_read_write_regular(target, self.governor, self.context)?;
+        let length = io::regular_file_length(target, self.governor, self.context)?;
+        let end = offset
+            .checked_add(bytes)
+            .ok_or_else(|| limit("repair range end overflows"))?;
+        if bytes == 0 || end > length {
+            return Err(invalid("repair range exceeds its target file"));
+        }
+        let mut writer = GovernedWriter::new(file, self.governor.clone(), self.context);
+        writer
+            .seek(SeekFrom::Start(offset))
+            .map_err(|value| stable_io_error("REPLICATION_IO", value))?;
+        let declared = extent.declared_digest().clone();
+        let mut source = extent.into_reader();
+        let observed = copy_exact(
+            source.as_mut(),
+            &mut writer,
+            bytes,
+            self.transfer_buffer_bytes,
+            self.deadline,
+            InputKind::RemoteExtent,
+        )?;
+        if observed.digest != declared {
+            return Err(protocol(
+                "repair range body digest differs from its declaration",
+            ));
+        }
+        file = writer.into_inner();
+        io::sync_file(&file, self.governor, self.context)?;
+        self.check()?;
+        Ok(observed)
     }
 
     pub(super) fn verify_completed_replaced_flat(
@@ -188,12 +281,11 @@ impl<'a> RepairFileRuntime<'a> {
         })
     }
 
-    fn finish_flat_target(
+    fn finish_member_target(
         &self,
         target: &Path,
         expected: &FileIntegrity,
-        action: RepairFileActionKind,
-    ) -> Result<RepairFileProof> {
+    ) -> Result<FileIntegrity> {
         self.check()?;
         let readback = readback_flat(
             target,
@@ -209,10 +301,7 @@ impl<'a> RepairFileRuntime<'a> {
             .ok_or_else(|| invalid("repair target has no parent directory"))?;
         io::sync_directory(parent, self.governor, self.context)?;
         self.check()?;
-        Ok(RepairFileProof {
-            integrity: readback.clone(),
-            proof_digest: proof_digest(action, &readback),
-        })
+        Ok(readback)
     }
 
     fn check(&self) -> Result<()> {
@@ -251,7 +340,7 @@ fn ensure_parent_directories(
     context: IoContext,
     deadline: Deadline,
 ) -> Result<PathBuf> {
-    validate_path(relative_path).map_err(map_invalid)?;
+    validate_member_path(relative_path)?;
     io::require_real_directory(workspace_root, governor, context)?;
     let relative = Path::new(relative_path);
     let parent = relative
@@ -468,6 +557,24 @@ fn update_bytes(hasher: &mut blake3::Hasher, bytes: &[u8]) {
 
 fn map_invalid(value: StableError) -> StableError {
     invalid(format!("repair file identity is invalid: {value}"))
+}
+
+fn validate_member_path(path: &str) -> Result<()> {
+    if validate_path(path).is_ok() {
+        return Ok(());
+    }
+    let Some(ordinal) = path
+        .strip_prefix("integrity/f-")
+        .and_then(|value| value.strip_suffix(".mtree"))
+        .filter(|value| value.len() == 20 && value.bytes().all(|byte| byte.is_ascii_digit()))
+        .and_then(|value| value.parse::<u64>().ok())
+    else {
+        return Err(invalid("repair member relative path is not canonical"));
+    };
+    if integrity_sidecar_path(ordinal) != path {
+        return Err(invalid("repair sidecar path is not canonical"));
+    }
+    Ok(())
 }
 
 fn invalid(message: impl Into<String>) -> StableError {

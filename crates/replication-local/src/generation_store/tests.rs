@@ -863,6 +863,9 @@ fn generation_repair_executor_replaces_and_reuses_flat_files_one_at_a_time() {
         .into_iter()
         .map(|step| match step {
             GenerationRepairExecutionStep::FileCompleted(receipt) => receipt,
+            GenerationRepairExecutionStep::RangeCompleted(_) => {
+                panic!("flat execution returned a range checkpoint")
+            }
             GenerationRepairExecutionStep::AllFilesDurable { .. } => {
                 panic!("file execution ended early")
             }

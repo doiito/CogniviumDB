@@ -1,6 +1,6 @@
 # ADR-0236：流式Generation修复执行器与逐范围耐久证明
 
-- 状态：Partial implementation；ledger、provider-neutral extent SPI及Flat文件执行/恢复已实现，Merkle范围、最终发布与传输适配仍待实现
+- 状态：Partial implementation；ledger、provider-neutral extent SPI、Flat及本地Merkle三动作执行/恢复已实现，最终发布与传输适配仍待实现
 - 日期：2026-09-18
 - 关联：ADR-0124、0223、0227、0233、0235
 
@@ -197,6 +197,20 @@ maintenance context和deadline治理，逻辑、backend及设备层证据分开�
 控制目录删除后的退出通过完整Manifest、namespace、payload和语义proof识别ready workspace；没有这些证明
 不得猜测ledger。CURRENT替换进入不确定区后沿用store publication fence，必须重开判断旧或新generation。
 
+### 7.1 避免同一执行尝试重复全量Hash
+
+Merkle树解决差异定位和范围验证，但不能在完全不读取payload时证明介质当前没有静默损坏。当前V2安全模型
+因此保留每个最终文件一次source full proof；不能把只比较root或历史ledger当作当前介质健康证明。最终发布
+阶段不得再无条件重复这一轮全payload Hash，而应构造attempt-local覆盖证书：本次进程中刚完成文件携带其
+full proof和冻结文件身份，重开时由prefix恢复扫描重新构造同一证书；全部文件的证书连续覆盖source Manifest
+后，发布阶段只重复namespace、Manifest、文件身份和数据库语义验证。任一身份变化、证明缺口或进程重启都会
+丢弃内存证书并重新读取受影响的完整文件，不能跨尝试复用未持久化健康结论。
+
+范围patch仍需一次basis目标回读、每个变更范围写后回读和一次最终source full proof。若要进一步取消最终
+full BLAKE3，必须在新格式中把Merkle root升级为唯一权威内容身份，并重新冻结source不可信条件下的证明
+语义；现有V2不能用性能理由改变该安全边界。后台progressive scrub负责发布后的周期性介质健康，不进入修复
+关键路径，也不能替代发布前覆盖证书。
+
 ## 8. 资源与HDD约束
 
 - payload和sidecar始终顺序传输；basis复制和最终full proof使用大extent，不执行逐叶文件open；
@@ -263,5 +277,18 @@ workspace实例进入poisoned状态，必须重开并从双槽最后有效sequen
 误当成未提交。物理执行计划升级到v3，修正读/写字段的语义对应，并保守计入最坏情况下resume prefix与最终
 full proof各一次完整输出读取；响应头上限也纳入准入内存峰值。
 
-本切片仍没有执行Merkle sidecar/range，也没有进入`VerifyingGeneration`或发布CURRENT；
-`AllFilesDurable`只表示文件prefix耐久，不代表generation可发布。第9节第3项是下一实现边界。
+第四实现切片增加独立`repair_merkle.rs`并把物理计划升级为v4。`ReuseWhole`会从冻结basis复制payload与
+正确basis ordinal的sidecar，`ReplaceWhole`会从source流式安装两成员；两者都在checkpoint前重新打开分页
+树并执行source full proof。`PatchMerkleRanges`先复制basis、安装并认证source sidecar，每次调用只覆盖一个
+规范差异范围，完成文件sync和目标范围回读证明后才推进range ledger；全部range之后的full proof与文件
+checkpoint保持独立。三类文件proof摘要显式区分动作，内部sidecar路径不接受远端路径输入。
+
+当前文件的分页树在同一workspace尝试内缓存，换文件、完成、错误或drop时释放，避免每个range重复打开
+sidecar。resume已实现混合恢复证明：已提交范围及不变区间由source树认证，唯一可能半写的下一范围跳过，
+其后的未来差异范围由basis树认证；两个分页树顺序打开，目标payload覆盖区间合计最多读取一遍。自动测试
+证明已完成范围损坏和未来basis范围损坏拒绝恢复，而下一范围损坏可恢复并被随后精确覆盖；整文件Merkle
+复用/替换也能在完成后重开并重建coverage。replication-local全特性回归为132个库测试全部通过。
+
+本切片仍没有进入`VerifyingGeneration`、attempt-local覆盖证书或发布CURRENT，也没有HTTP传输适配、真实
+进程退出range故障矩阵、物理HDD参数裁决和双原生性能证据；`AllFilesDurable`只表示文件prefix耐久，不代表
+generation可发布。第9节第4项是下一实现边界。

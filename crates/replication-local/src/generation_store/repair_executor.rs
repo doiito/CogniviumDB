@@ -20,6 +20,19 @@ use super::{
 pub enum GenerationRepairFileExecutionAction {
     ReusedWhole,
     ReplacedWhole,
+    PatchedMerkle,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GenerationRepairRangeExecutionReceipt {
+    pub source_file_ordinal: u64,
+    pub relative_path: String,
+    pub range_ordinal: u64,
+    pub first_leaf: u64,
+    pub end_leaf: u64,
+    pub durable_payload_bytes: u64,
+    pub proof_digest: Digest,
+    pub ledger_sequence: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,6 +47,7 @@ pub struct GenerationRepairFileExecutionReceipt {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GenerationRepairExecutionStep {
+    RangeCompleted(GenerationRepairRangeExecutionReceipt),
     FileCompleted(GenerationRepairFileExecutionReceipt),
     AllFilesDurable { ledger_sequence: u64 },
 }
@@ -65,13 +79,8 @@ impl GenerationRepairWorkspace {
             .get(current_index)
             .cloned()
             .ok_or_else(|| executor_invalid("repair file prefix exceeds the plan"))?;
-        if file.source.merkle.is_some() {
-            return Err(unsupported(
-                "Merkle file execution requires the range/sidecar implementation",
-            ));
-        }
         let basis_path = self.require_execution_basis()?.path.clone();
-        validate_flat_namespace(
+        validate_repair_namespace(
             &self.path,
             &self.control,
             self.logical_plan(),
@@ -81,8 +90,6 @@ impl GenerationRepairWorkspace {
             self.context,
             self.admission.deadline(),
         )?;
-        remove_uncheckpointed_target(self, &file.relative_path)?;
-
         let runtime = RepairFileRuntime::new(
             &self.governor,
             self.context,
@@ -96,10 +103,14 @@ impl GenerationRepairWorkspace {
                     .as_ref()
                     .ok_or_else(|| executor_invalid("repair reuse action has no basis identity"))?;
                 if basis_identity.merkle.is_some() {
-                    return Err(unsupported(
-                        "Merkle reuse requires authenticated sidecar execution",
-                    ));
+                    return super::repair_merkle::execute_whole_step(
+                        self,
+                        &file,
+                        source,
+                        &basis_path,
+                    );
                 }
+                remove_uncheckpointed_target(self, &file.relative_path)?;
                 let proof = runtime.install_reused_flat(
                     &self.path,
                     &basis_path,
@@ -109,6 +120,15 @@ impl GenerationRepairWorkspace {
                 (GenerationRepairFileExecutionAction::ReusedWhole, proof)
             }
             GenerationRepairFileAction::ReplaceWhole => {
+                if file.source.merkle.is_some() {
+                    return super::repair_merkle::execute_whole_step(
+                        self,
+                        &file,
+                        source,
+                        &basis_path,
+                    );
+                }
+                remove_uncheckpointed_target(self, &file.relative_path)?;
                 let source_identity = GenerationRepairExtentSourceIdentity::new(
                     self.execution_plan().execution_digest.clone(),
                     self.source_manifest().generation_digest.clone(),
@@ -136,9 +156,7 @@ impl GenerationRepairWorkspace {
                 (GenerationRepairFileExecutionAction::ReplacedWhole, proof)
             }
             GenerationRepairFileAction::PatchMerkleRanges { .. } => {
-                return Err(unsupported(
-                    "Merkle range patch execution is not implemented",
-                ));
+                return super::repair_merkle::execute_patch_step(self, &file, source, &basis_path);
             }
         };
         let next = self.ledger.file_completed_successor(
@@ -181,7 +199,7 @@ impl GenerationRepairWorkspace {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn validate_flat_namespace(
+pub(super) fn validate_repair_namespace(
     workspace_path: &Path,
     control_path: &Path,
     logical: &GenerationRepairPlan,
@@ -195,9 +213,18 @@ pub(super) fn validate_flat_namespace(
     let current = ledger.progress().completed_files;
     let allow_current = ledger.progress().phase == GenerationRepairWorkspacePhase::BuildingFiles
         && current < logical.file_count;
+    let merkle_members = u64::try_from(
+        logical
+            .files
+            .iter()
+            .filter(|file| file.source.merkle.is_some())
+            .count(),
+    )
+    .map_err(|_| executor_limit("repair Merkle member count exceeds u64"))?;
     let maximum_entries = execution
         .directory_count
         .checked_add(logical.file_count)
+        .and_then(|value| value.checked_add(merkle_members))
         .and_then(|value| value.checked_add(8))
         .ok_or_else(|| executor_limit("repair namespace entry bound overflows"))?;
     let mut entries_seen = 0_u64;
@@ -235,7 +262,7 @@ pub(super) fn validate_flat_namespace(
                 }
                 pending.push((path, relative));
             } else if kind.is_file() {
-                validate_flat_member(
+                validate_repair_member(
                     logical,
                     governor,
                     context,
@@ -251,25 +278,39 @@ pub(super) fn validate_flat_namespace(
             }
         }
     }
-    for file in logical.files.iter().take(to_usize(current)?) {
+    for (ordinal, file) in logical.files.iter().take(to_usize(current)?).enumerate() {
         let path = workspace_path.join(&file.relative_path);
         if !io::path_exists(&path, governor, context)?
             || io::regular_file_length(&path, governor, context)? != file.source.bytes
         {
             return Err(executor_invalid(
-                "repair workspace is missing a completed flat member",
+                "repair workspace is missing a completed payload member",
             ));
+        }
+        if let Some(tree) = &file.source.merkle {
+            let sidecar = workspace_path.join(super::integrity::relative_sidecar_path(ordinal)?);
+            if !io::path_exists(&sidecar, governor, context)?
+                || io::regular_file_length(&sidecar, governor, context)? != tree.sidecar_bytes
+            {
+                return Err(executor_invalid(
+                    "repair workspace is missing a completed sidecar member",
+                ));
+            }
         }
     }
     Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn verify_completed_flat_prefix(
+pub(super) fn verify_completed_prefix(
     workspace_path: &Path,
+    basis_path: &Path,
+    basis_manifest: &crate::ReplicaGenerationManifest,
+    source_manifest: &crate::ReplicaGenerationManifest,
     logical: &GenerationRepairPlan,
     execution: &GenerationRepairExecutionPlan,
     ledger: &RepairLedger,
+    integrity_runtime: Option<&crate::GenerationIntegrityRuntime>,
     governor: &DeviceIoGovernor,
     context: IoContext,
     deadline: Deadline,
@@ -285,6 +326,7 @@ pub(super) fn verify_completed_flat_prefix(
         &logical.source.generation_digest,
         &execution.execution_digest,
     );
+    let mut completed_range_prefix = 0_u64;
     for (ordinal, file) in logical
         .files
         .iter()
@@ -292,9 +334,48 @@ pub(super) fn verify_completed_flat_prefix(
         .enumerate()
     {
         if file.source.merkle.is_some() {
-            return Err(unsupported(
-                "Merkle completed-prefix recovery is not implemented",
-            ));
+            let runtime = integrity_runtime.ok_or_else(|| {
+                error(
+                    "REPLICA_INTEGRITY_RUNTIME_REQUIRED",
+                    "Merkle repair recovery requires an integrity runtime",
+                )
+            })?;
+            if let GenerationRepairFileAction::PatchMerkleRanges {
+                difference_report, ..
+            } = &file.action
+            {
+                coverage = super::repair_merkle::recover_patch_prefix(
+                    workspace_path,
+                    basis_path,
+                    basis_manifest,
+                    source_manifest,
+                    execution,
+                    file,
+                    difference_report.ranges.len() as u64,
+                    true,
+                    &coverage,
+                    runtime,
+                    governor,
+                    context,
+                    deadline,
+                )?;
+                completed_range_prefix = completed_range_prefix
+                    .checked_add(difference_report.ranges.len() as u64)
+                    .ok_or_else(|| executor_limit("repair completed range prefix overflows"))?;
+            } else {
+                coverage = super::repair_merkle::recover_whole_file(
+                    workspace_path,
+                    source_manifest,
+                    execution,
+                    file,
+                    &coverage,
+                    runtime,
+                    governor,
+                    context,
+                    deadline,
+                )?;
+            }
+            continue;
         }
         let proof = match &file.action {
             GenerationRepairFileAction::ReuseWhole => runtime.verify_completed_reused_flat(
@@ -323,6 +404,49 @@ pub(super) fn verify_completed_flat_prefix(
             &file.source.file_digest,
             &proof.proof_digest,
         );
+    }
+    let completed_files = ledger.progress().completed_files;
+    if completed_files < logical.file_count {
+        let current = logical
+            .files
+            .get(to_usize(completed_files)?)
+            .ok_or_else(|| executor_invalid("repair current file exceeds its plan"))?;
+        let current_ranges = ledger
+            .progress()
+            .completed_ranges
+            .checked_sub(completed_range_prefix)
+            .ok_or_else(|| executor_invalid("repair range prefix precedes completed files"))?;
+        if current_ranges != 0 {
+            if !matches!(
+                current.action,
+                GenerationRepairFileAction::PatchMerkleRanges { .. }
+            ) {
+                return Err(executor_invalid(
+                    "repair flat current file has a range prefix",
+                ));
+            }
+            let runtime = integrity_runtime.ok_or_else(|| {
+                error(
+                    "REPLICA_INTEGRITY_RUNTIME_REQUIRED",
+                    "Merkle repair recovery requires an integrity runtime",
+                )
+            })?;
+            coverage = super::repair_merkle::recover_patch_prefix(
+                workspace_path,
+                basis_path,
+                basis_manifest,
+                source_manifest,
+                execution,
+                current,
+                current_ranges,
+                false,
+                &coverage,
+                runtime,
+                governor,
+                context,
+                deadline,
+            )?;
+        }
     }
     if coverage != ledger.progress().coverage_digest {
         return Err(executor_invalid(
@@ -379,14 +503,25 @@ fn allowed_directory(
 ) -> bool {
     let prefix = format!("{directory}/");
     let count = current.saturating_add(u64::from(allow_current));
+    let count = to_usize(count).unwrap_or(usize::MAX);
     logical
         .files
         .iter()
-        .take(to_usize(count).unwrap_or(usize::MAX))
+        .take(count)
         .any(|file| file.relative_path.starts_with(&prefix))
+        || logical
+            .files
+            .iter()
+            .take(count)
+            .enumerate()
+            .any(|(ordinal, file)| {
+                file.source.merkle.is_some()
+                    && super::integrity::relative_sidecar_path(ordinal)
+                        .is_ok_and(|path| path.starts_with(&prefix))
+            })
 }
 
-fn validate_flat_member(
+fn validate_repair_member(
     logical: &GenerationRepairPlan,
     governor: &DeviceIoGovernor,
     context: IoContext,
@@ -396,21 +531,41 @@ fn validate_flat_member(
     allow_current: bool,
 ) -> Result<()> {
     let files = &logical.files;
-    let ordinal = files
+    let (ordinal, sidecar) = match files
         .binary_search_by(|file| file.relative_path.as_str().cmp(relative))
-        .map_err(|_| executor_invalid("repair workspace contains an unplanned file"))?;
+    {
+        Ok(ordinal) => (ordinal, false),
+        Err(_) => {
+            let Some((ordinal, _)) = files.iter().enumerate().find(|(ordinal, file)| {
+                file.source.merkle.is_some()
+                    && super::integrity::relative_sidecar_path(*ordinal).as_deref() == Ok(relative)
+            }) else {
+                return Err(executor_invalid(
+                    "repair workspace contains an unplanned file",
+                ));
+            };
+            (ordinal, true)
+        }
+    };
     let ordinal = u64::try_from(ordinal)
         .map_err(|_| executor_limit("repair workspace file ordinal exceeds u64"))?;
     let file = &files[to_usize(ordinal)?];
-    if ordinal > current || (ordinal == current && !allow_current) || file.source.merkle.is_some() {
+    if ordinal > current || (ordinal == current && !allow_current) {
         return Err(executor_invalid(
             "repair workspace contains a future or unsupported file",
         ));
     }
     let length = io::regular_file_length(path, governor, context)?;
-    if (ordinal < current && length != file.source.bytes)
-        || (ordinal == current && length > file.source.bytes)
-    {
+    let expected = if sidecar {
+        file.source
+            .merkle
+            .as_ref()
+            .ok_or_else(|| executor_invalid("repair sidecar has no tree identity"))?
+            .sidecar_bytes
+    } else {
+        file.source.bytes
+    };
+    if (ordinal < current && length != expected) || (ordinal == current && length > expected) {
         return Err(executor_invalid(
             "repair workspace flat member length is invalid",
         ));

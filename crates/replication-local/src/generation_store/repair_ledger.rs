@@ -163,12 +163,18 @@ impl RepairLedger {
         let completed_files = file_ordinal
             .checked_add(1)
             .ok_or_else(|| limit("repair completed file count overflows"))?;
-        let totals = completed_prefix_totals(logical, completed_files)?;
-        if self.progress.completed_ranges != totals.completed_ranges {
+        let before = completed_prefix_totals(logical, file_ordinal)?;
+        let file_ranges = file_range_count(file)?;
+        let expected_ranges = before
+            .completed_ranges
+            .checked_add(file_ranges)
+            .ok_or_else(|| limit("repair completed range prefix overflows"))?;
+        if self.progress.completed_ranges != expected_ranges {
             return Err(conflict(
                 "repair file completion is missing its canonical range prefix",
             ));
         }
+        let totals = completed_prefix_totals(logical, completed_files)?;
         let mut next = self.clone();
         next.increment_sequence()?;
         next.progress.completed_files = completed_files;
@@ -179,6 +185,83 @@ impl RepairLedger {
             &execution.execution_digest,
             file_ordinal,
             file.source.bytes,
+            &file.source.file_digest,
+            proof_digest,
+        );
+        next.ledger_digest = next.canonical_digest();
+        next.validate(logical, source, execution)?;
+        Ok(next)
+    }
+
+    pub(super) fn range_completed_successor(
+        &self,
+        logical: &GenerationRepairPlan,
+        source: &ReplicaGenerationManifest,
+        execution: &GenerationRepairExecutionPlan,
+        file_ordinal: u64,
+        range_ordinal: u64,
+        proof_digest: &Digest,
+    ) -> Result<Self> {
+        self.validate(logical, source, execution)?;
+        validate_digest(proof_digest, "repair range proof").map_err(map_invalid)?;
+        if self.progress.phase != GenerationRepairWorkspacePhase::BuildingFiles
+            || file_ordinal != self.progress.completed_files
+        {
+            return Err(conflict(
+                "repair range completion is not in the current file",
+            ));
+        }
+        let file = logical
+            .files
+            .get(to_usize(file_ordinal, "repair range file ordinal")?)
+            .ok_or_else(|| conflict("repair range file exceeds the plan"))?;
+        let GenerationRepairFileAction::PatchMerkleRanges {
+            difference_report, ..
+        } = &file.action
+        else {
+            return Err(conflict("repair range completion requires a patch action"));
+        };
+        let totals = completed_prefix_totals(logical, file_ordinal)?;
+        let expected_range = self
+            .progress
+            .completed_ranges
+            .checked_sub(totals.completed_ranges)
+            .ok_or_else(|| invalid("repair range prefix precedes completed files"))?;
+        if range_ordinal != expected_range {
+            return Err(conflict("repair range completion is not the next prefix"));
+        }
+        let range = difference_report
+            .ranges
+            .get(to_usize(range_ordinal, "repair range ordinal")?)
+            .ok_or_else(|| conflict("repair range completion exceeds the file plan"))?;
+        let tree = file
+            .source
+            .merkle
+            .as_ref()
+            .ok_or_else(|| invalid("repair patch source tree is absent"))?;
+        let bytes = range_payload_bytes(range, file.source.bytes, u64::from(tree.leaf_bytes))?;
+        let mut next = self.clone();
+        next.increment_sequence()?;
+        next.progress.completed_ranges = next
+            .progress
+            .completed_ranges
+            .checked_add(1)
+            .ok_or_else(|| limit("repair completed range count overflows"))?;
+        next.progress.durable_payload_bytes = next
+            .progress
+            .durable_payload_bytes
+            .checked_add(bytes)
+            .ok_or_else(|| limit("repair durable range bytes overflow"))?;
+        next.progress.coverage_digest = range_coverage_digest(
+            &self.progress.coverage_digest,
+            &execution.execution_digest,
+            file_ordinal,
+            range_ordinal,
+            range
+                .first
+                .checked_mul(u64::from(tree.leaf_bytes))
+                .ok_or_else(|| limit("repair range offset overflows"))?,
+            bytes,
             &file.source.file_digest,
             proof_digest,
         );
@@ -224,7 +307,11 @@ impl RepairLedger {
                 return Err(invalid("repair initialization ledger progress is invalid"));
             }
             GenerationRepairWorkspacePhase::BuildingFiles => {
-                let expected = completed_prefix_totals(logical, self.progress.completed_files)?;
+                let expected = building_prefix_totals(
+                    logical,
+                    self.progress.completed_files,
+                    self.progress.completed_ranges,
+                )?;
                 let expected_sequence = 3_u64
                     .checked_add(self.progress.completed_files)
                     .and_then(|value| value.checked_add(self.progress.completed_ranges))
@@ -346,6 +433,94 @@ fn completed_prefix_totals(
     Ok(totals)
 }
 
+fn building_prefix_totals(
+    logical: &GenerationRepairPlan,
+    completed_files: u64,
+    completed_ranges: u64,
+) -> Result<CompletedPrefixTotals> {
+    let mut totals = completed_prefix_totals(logical, completed_files)?;
+    let current_ranges = completed_ranges
+        .checked_sub(totals.completed_ranges)
+        .ok_or_else(|| invalid("repair range prefix precedes completed files"))?;
+    if completed_files == logical.file_count {
+        if current_ranges != 0 {
+            return Err(invalid("repair range prefix exceeds completed files"));
+        }
+        return Ok(totals);
+    }
+    let file = logical
+        .files
+        .get(to_usize(completed_files, "repair current file ordinal")?)
+        .ok_or_else(|| invalid("repair current file exceeds the plan"))?;
+    match &file.action {
+        GenerationRepairFileAction::PatchMerkleRanges {
+            difference_report, ..
+        } => {
+            if current_ranges > difference_report.ranges.len() as u64 {
+                return Err(invalid("repair current range prefix exceeds the plan"));
+            }
+            let tree = file
+                .source
+                .merkle
+                .as_ref()
+                .ok_or_else(|| invalid("repair patch source tree is absent"))?;
+            for range in difference_report
+                .ranges
+                .iter()
+                .take(to_usize(current_ranges, "repair current range count")?)
+            {
+                totals.payload_bytes = totals
+                    .payload_bytes
+                    .checked_add(range_payload_bytes(
+                        range,
+                        file.source.bytes,
+                        u64::from(tree.leaf_bytes),
+                    )?)
+                    .ok_or_else(|| limit("repair partial payload bytes overflow"))?;
+            }
+            totals.completed_ranges = completed_ranges;
+        }
+        GenerationRepairFileAction::ReuseWhole | GenerationRepairFileAction::ReplaceWhole => {
+            if current_ranges != 0 {
+                return Err(invalid("repair flat action has a range prefix"));
+            }
+        }
+    }
+    Ok(totals)
+}
+
+fn file_range_count(file: &crate::GenerationRepairFilePlan) -> Result<u64> {
+    match &file.action {
+        GenerationRepairFileAction::PatchMerkleRanges {
+            difference_report, ..
+        } => u64::try_from(difference_report.ranges.len())
+            .map_err(|_| limit("repair file range count exceeds u64")),
+        GenerationRepairFileAction::ReuseWhole | GenerationRepairFileAction::ReplaceWhole => Ok(0),
+    }
+}
+
+fn range_payload_bytes(
+    range: &cognivium_integrity_tree::LeafRange,
+    payload_bytes: u64,
+    leaf_bytes: u64,
+) -> Result<u64> {
+    let start = range
+        .first
+        .checked_mul(leaf_bytes)
+        .ok_or_else(|| limit("repair range start overflows"))?;
+    let end = range
+        .end
+        .checked_mul(leaf_bytes)
+        .ok_or_else(|| limit("repair range end overflows"))?
+        .min(payload_bytes);
+    end.checked_sub(start)
+        .ok_or_else(|| invalid("repair range byte interval is invalid"))
+}
+
+fn to_usize(value: u64, label: &'static str) -> Result<usize> {
+    usize::try_from(value).map_err(|_| limit(format!("{label} exceeds usize")))
+}
+
 pub(super) fn file_coverage_digest(
     previous: &Digest,
     execution: &Digest,
@@ -362,6 +537,31 @@ pub(super) fn file_coverage_digest(
     hasher.update(&file_ordinal.to_be_bytes());
     hasher.update(&u64::MAX.to_be_bytes());
     hasher.update(&0_u64.to_be_bytes());
+    hasher.update(&bytes.to_be_bytes());
+    update_digest(&mut hasher, target_digest);
+    update_digest(&mut hasher, proof_digest);
+    Digest::from_blake3_bytes(*hasher.finalize().as_bytes())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn range_coverage_digest(
+    previous: &Digest,
+    execution: &Digest,
+    file_ordinal: u64,
+    range_ordinal: u64,
+    offset: u64,
+    bytes: u64,
+    target_digest: &Digest,
+    proof_digest: &Digest,
+) -> Digest {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"cognivium-generation-repair-coverage-event-v1\0");
+    update_digest(&mut hasher, previous);
+    update_digest(&mut hasher, execution);
+    hasher.update(&[1]);
+    hasher.update(&file_ordinal.to_be_bytes());
+    hasher.update(&range_ordinal.to_be_bytes());
+    hasher.update(&offset.to_be_bytes());
     hasher.update(&bytes.to_be_bytes());
     update_digest(&mut hasher, target_digest);
     update_digest(&mut hasher, proof_digest);
@@ -550,8 +750,99 @@ mod tests {
     use super::*;
     use crate::{
         GenerationRepairExecutionEnvironment, GenerationRepairExecutionLimits,
-        GenerationRepairExecutionPlan,
+        GenerationRepairExecutionPlan, plan_generation_repair, plan_generation_repair_execution,
     };
+
+    #[test]
+    fn range_successor_is_an_exact_global_prefix_and_sequence() {
+        let fixture = crate::generation_repair_tests::fixture();
+        let logical = plan_generation_repair(
+            &fixture.basis,
+            &fixture.source,
+            fixture.differences,
+            fixture.limits,
+        )
+        .unwrap();
+        let runtime = crate::generation_repair_tests::execution_runtime();
+        let execution = plan_generation_repair_execution(
+            &logical,
+            &fixture.basis,
+            &fixture.source,
+            crate::generation_repair_tests::execution_environment(),
+            Some(&runtime),
+            GenerationRepairExecutionLimits::default(),
+        )
+        .unwrap();
+        let mut ledger = RepairLedger::initial(&logical, &fixture.source, &execution)
+            .prepared_successor(&logical, &fixture.source, &execution)
+            .unwrap()
+            .building_files_successor(&logical, &fixture.source, &execution)
+            .unwrap();
+        for ordinal in 0..4 {
+            ledger = ledger
+                .file_completed_successor(
+                    &logical,
+                    &fixture.source,
+                    &execution,
+                    ordinal,
+                    &Digest::blake3(format!("file-proof-{ordinal}").as_bytes()),
+                )
+                .unwrap();
+        }
+        let before_payload = ledger.progress.durable_payload_bytes;
+        ledger = ledger
+            .range_completed_successor(
+                &logical,
+                &fixture.source,
+                &execution,
+                4,
+                0,
+                &Digest::blake3(b"range-proof-0"),
+            )
+            .unwrap();
+        assert_eq!(ledger.sequence, 8);
+        assert_eq!(ledger.progress.completed_files, 4);
+        assert_eq!(ledger.progress.completed_ranges, 1);
+        assert_eq!(
+            ledger.progress.durable_payload_bytes - before_payload,
+            65_536
+        );
+        assert_eq!(
+            ledger
+                .range_completed_successor(
+                    &logical,
+                    &fixture.source,
+                    &execution,
+                    4,
+                    1,
+                    &Digest::blake3(b"range-proof-1"),
+                )
+                .unwrap_err()
+                .code,
+            "REPLICA_REPAIR_WORKSPACE_CONFLICT"
+        );
+        ledger = ledger
+            .file_completed_successor(
+                &logical,
+                &fixture.source,
+                &execution,
+                4,
+                &Digest::blake3(b"patch-file-proof"),
+            )
+            .unwrap();
+        assert_eq!(ledger.sequence, 9);
+        assert_eq!(ledger.progress.completed_files, 5);
+        let mut resigned_sequence = ledger.clone();
+        resigned_sequence.sequence += 1;
+        resigned_sequence.ledger_digest = resigned_sequence.canonical_digest();
+        assert_eq!(
+            resigned_sequence
+                .validate(&logical, &fixture.source, &execution)
+                .unwrap_err()
+                .code,
+            "REPLICA_REPAIR_WORKSPACE_INVALID"
+        );
+    }
 
     #[test]
     fn ledger_v1_wire_has_an_architecture_stable_digest() {
@@ -592,6 +883,7 @@ mod tests {
             capacity_bytes: 61_440,
             resident_bytes: 2_097_152,
             basis_read_bytes: 10,
+            basis_sidecar_recovery_bytes: 0,
             patch_readback_bytes: 20,
             final_readback_bytes: 30,
             output_write_bytes: 40,
