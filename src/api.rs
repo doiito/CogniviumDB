@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
@@ -19,6 +20,7 @@ use crate::error::Error;
 use crate::model::*;
 
 mod authorization;
+mod hot_router;
 mod replication;
 mod static_keys;
 
@@ -34,6 +36,7 @@ use authorization::{
     ResourceRead, ResourceWrite, RetrievalExecute, SchemaManage, SchemaRead, SemanticRead,
     SemanticWrite,
 };
+pub use hot_router::HotRouter;
 pub use static_keys::ApiKeys;
 
 pub const PROTOCOL_VERSION: &str = "1";
@@ -43,6 +46,7 @@ pub const PROTOCOL_VERSION_HEADER: &str = "x-cognivium-protocol-version";
 pub(crate) struct AppState {
     pub(crate) db: Arc<Database>,
     pub(crate) authorizer: SharedAuthorizer,
+    readiness: Option<Arc<AtomicBool>>,
 }
 
 pub fn router(db: Arc<Database>, keys: ApiKeys, max_body_bytes: usize) -> Router {
@@ -54,7 +58,29 @@ pub fn router_with_authorizer(
     authorizer: SharedAuthorizer,
     max_body_bytes: usize,
 ) -> Router {
-    let state = AppState { db, authorizer };
+    router_with_authorizer_and_readiness(db, authorizer, max_body_bytes, None)
+}
+
+pub fn router_with_readiness(
+    db: Arc<Database>,
+    keys: ApiKeys,
+    max_body_bytes: usize,
+    readiness: Arc<AtomicBool>,
+) -> Router {
+    router_with_authorizer_and_readiness(db, keys.authorizer(), max_body_bytes, Some(readiness))
+}
+
+fn router_with_authorizer_and_readiness(
+    db: Arc<Database>,
+    authorizer: SharedAuthorizer,
+    max_body_bytes: usize,
+    readiness: Option<Arc<AtomicBool>>,
+) -> Router {
+    let state = AppState {
+        db,
+        authorizer,
+        readiness,
+    };
     Router::new()
         .route("/health/live", get(live))
         .route("/health/ready", get(ready))
@@ -220,8 +246,12 @@ async fn live() -> Json<Health> {
 }
 async fn ready(State(state): State<AppState>) -> Response {
     let metrics = state.db.metrics();
+    let generation_ready = state
+        .readiness
+        .as_ref()
+        .is_none_or(|ready| ready.load(Ordering::Acquire));
     match metrics {
-        Ok(metrics) if state.db.is_ready() => (
+        Ok(metrics) if state.db.is_ready() && generation_ready => (
             StatusCode::OK,
             Json(Health {
                 status: "ready",
@@ -1193,6 +1223,31 @@ mod tests {
             ApiKeys::parse("query-key=tenant-a|roles=reader|allow=query.execute").unwrap(),
             1024 * 1024,
         )
+    }
+
+    #[tokio::test]
+    async fn external_generation_readiness_fences_health_without_disabling_routes() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Arc::new(Database::open(DatabaseConfig::new(dir.path())).unwrap());
+        let readiness = Arc::new(AtomicBool::new(false));
+        let app = router_with_readiness(
+            db,
+            ApiKeys::parse("ready-key=tenant-a").unwrap(),
+            1024,
+            readiness.clone(),
+        );
+        let ready = || {
+            Request::builder()
+                .uri("/health/ready")
+                .body(Body::empty())
+                .unwrap()
+        };
+        assert_eq!(
+            app.clone().oneshot(ready()).await.unwrap().status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        readiness.store(true, Ordering::Release);
+        assert_eq!(app.oneshot(ready()).await.unwrap().status(), StatusCode::OK);
     }
 
     fn graph_observation(source: &str, destination: &str) -> ObservationInput {

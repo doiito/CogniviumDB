@@ -105,8 +105,9 @@ pub use self::deletion_ledger::selector::{
 };
 pub use self::deletion_ledger::worker::{DeletionSweepReceipt, DeletionSweepRequest};
 pub use self::replication::{
-    ManagedReplicaInstallReceipt, ManagedReplicaInstallRequest, ManagedReplicaSeedReceipt,
-    ManagedReplicaSeedRequest, PackageSource, ReplicationExportEncoding, ReplicationExportRequest,
+    ManagedReplicaInstallReceipt, ManagedReplicaInstallRequest, ManagedReplicaQueryLease,
+    ManagedReplicaRefreshReceipt, ManagedReplicaSeedReceipt, ManagedReplicaSeedRequest,
+    ManagedReplicaService, PackageSource, ReplicationExportEncoding, ReplicationExportRequest,
     ReplicationInstallConfig, ReplicationInstallPlanSummary, ReplicationRetentionStatus,
     ReplicationSourceEnableRequest, ReplicationSourceStatus,
 };
@@ -699,7 +700,7 @@ pub struct Database {
     replication: replication::ReplicationRuntime,
     _lock: DatabaseLock,
     // Must be dropped last so the managed-root lease outlives every database handle.
-    _managed_replica: Option<cognivium_replication_local::LocalGenerationStore>,
+    _managed_replica: Option<Arc<cognivium_replication_local::LocalGenerationReader>>,
 }
 
 #[derive(Debug)]
@@ -747,7 +748,7 @@ impl Database {
         config: DatabaseConfig,
         runtime: DatabaseRuntime,
         lock_mode: DatabaseLockMode,
-        managed_replica: Option<cognivium_replication_local::LocalGenerationStore>,
+        managed_replica: Option<Arc<cognivium_replication_local::LocalGenerationReader>>,
     ) -> Result<Self> {
         verification::validate_config(&config)?;
         config.wal.validate().map_err(wal::map_error)?;

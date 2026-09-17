@@ -61,7 +61,11 @@ impl DatabaseLock {
                 io::open_existing_lock_file(&path, governor, context)?
             }
         };
-        match file.try_lock() {
+        let lock = match mode {
+            DatabaseLockMode::WritableOwner => file.try_lock(),
+            DatabaseLockMode::ExistingReadOnly => file.try_lock_shared(),
+        };
+        match lock {
             Ok(()) => {}
             Err(fs::TryLockError::WouldBlock) => {
                 return Err(Error::AlreadyOpen(path.display().to_string()));

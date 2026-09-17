@@ -19,17 +19,20 @@ use crate::{
 mod clone;
 mod inventory;
 mod lock;
+mod service;
 #[cfg(test)]
 mod tests;
 
 pub use clone::GenerationCloneReceipt;
 use inventory::VerifiedInventory;
 use lock::ReplicaRootLock;
+pub use service::LocalGenerationReader;
 
 const FORMAT_FILE: &str = "REPLICA-FORMAT";
 const FORMAT_INITIAL_FILE: &str = "REPLICA-FORMAT.init";
 const FORMAT_CONTENT: &[u8] = b"cognivium-replica-generation-store\nformat-version=1\n";
 pub(super) const LOCK_FILE: &str = "REPLICA-LOCK";
+pub(super) const SERVICE_LOCK_FILE: &str = "REPLICA-SERVICE-LOCK";
 const CURRENT_FILE: &str = "REPLICA-CURRENT";
 const CURRENT_NEXT_FILE: &str = "REPLICA-CURRENT.next";
 const GENERATIONS_DIRECTORY: &str = "generations";
@@ -208,21 +211,13 @@ impl LocalGenerationStore {
 
     pub fn current(&self) -> Result<Option<InstalledGeneration>> {
         self.require_healthy()?;
-        let path = self.root.join(CURRENT_FILE);
-        if !io::path_exists(&path, &self.governor, self.context)? {
-            return Ok(None);
-        }
-        let bytes = io::read_bounded(
-            &path,
-            self.config.max_control_bytes,
-            "replica current",
+        current_generation(
+            &self.root,
+            &self.generations,
             &self.governor,
             self.context,
-        )?;
-        let name = parse_current(&bytes)?;
-        self.load_generation(&name)
-            .map(Some)
-            .map_err(|value| corrupt(format!("replica current generation is invalid: {value}")))
+            self.config,
+        )
     }
 
     pub fn publish(
@@ -286,26 +281,13 @@ impl LocalGenerationStore {
     }
 
     fn load_generation(&self, name: &str) -> Result<InstalledGeneration> {
-        validate_generation_name(name)?;
-        let path = self.generations.join(name);
-        io::require_real_directory(&path, &self.governor, self.context)?;
-        let bytes = io::read_bounded(
-            &path.join(GENERATION_FILE),
-            self.config.max_manifest_bytes,
-            "generation manifest",
+        load_generation(
+            &self.generations,
+            name,
             &self.governor,
             self.context,
-        )?;
-        let manifest: ReplicaGenerationManifest = serde_json::from_slice(&bytes)
-            .map_err(|value| corrupt(format!("replica generation manifest is invalid: {value}")))?;
-        manifest.validate()?;
-        if manifest.generation_name()? != name {
-            return Err(corrupt(
-                "replica generation directory is not bound to its manifest",
-            ));
-        }
-        inventory::verify(&path, &manifest, &self.governor, self.context, self.config)?;
-        Ok(InstalledGeneration { path, manifest })
+            self.config,
+        )
     }
 
     fn write_manifest(&self, root: &Path, manifest: &ReplicaGenerationManifest) -> Result<()> {
@@ -324,7 +306,73 @@ impl LocalGenerationStore {
         io::sync_file(&file, &self.governor, self.context)?;
         self.hooks.hit(FaultPoint::GenerationManifestSynced)
     }
+}
 
+fn current_generation(
+    root: &Path,
+    generations: &Path,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+    config: LocalReplicationConfig,
+) -> Result<Option<InstalledGeneration>> {
+    let Some(name) = current_generation_name(root, governor, context, config)? else {
+        return Ok(None);
+    };
+    load_generation(generations, &name, governor, context, config)
+        .map(Some)
+        .map_err(|value| corrupt(format!("replica current generation is invalid: {value}")))
+}
+
+fn current_generation_name(
+    root: &Path,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+    config: LocalReplicationConfig,
+) -> Result<Option<String>> {
+    let path = root.join(CURRENT_FILE);
+    if !io::path_exists(&path, governor, context)? {
+        return Ok(None);
+    }
+    let bytes = io::read_bounded(
+        &path,
+        config.max_control_bytes,
+        "replica current",
+        governor,
+        context,
+    )?;
+    parse_current(&bytes).map(Some)
+}
+
+fn load_generation(
+    generations: &Path,
+    name: &str,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+    config: LocalReplicationConfig,
+) -> Result<InstalledGeneration> {
+    validate_generation_name(name)?;
+    let path = generations.join(name);
+    io::require_real_directory(&path, governor, context)?;
+    let bytes = io::read_bounded(
+        &path.join(GENERATION_FILE),
+        config.max_manifest_bytes,
+        "generation manifest",
+        governor,
+        context,
+    )?;
+    let manifest: ReplicaGenerationManifest = serde_json::from_slice(&bytes)
+        .map_err(|value| corrupt(format!("replica generation manifest is invalid: {value}")))?;
+    manifest.validate()?;
+    if manifest.generation_name()? != name {
+        return Err(corrupt(
+            "replica generation directory is not bound to its manifest",
+        ));
+    }
+    inventory::verify(&path, &manifest, governor, context, config)?;
+    Ok(InstalledGeneration { path, manifest })
+}
+
+impl LocalGenerationStore {
     fn sync_generation_files(
         &self,
         root: &Path,
@@ -435,40 +483,14 @@ impl LocalGenerationStore {
     }
 
     fn validate_root(&self) -> Result<()> {
-        let entries = read_directory(&self.root, &self.governor, self.context)?;
-        if entries.len() > self.config.max_inventory_entries {
-            return Err(error(
-                "REPLICATION_INVENTORY_LIMIT",
-                "replica root inventory exceeds its configured limit",
-            ));
-        }
-        for (name, _, kind) in entries {
-            let valid = match name.as_str() {
-                FORMAT_FILE | LOCK_FILE | CURRENT_FILE => kind.is_file() && !kind.is_symlink(),
-                GENERATIONS_DIRECTORY | STAGING_DIRECTORY => kind.is_dir() && !kind.is_symlink(),
-                _ => false,
-            };
-            if !valid {
-                return Err(corrupt(
-                    "replica root contains an unknown, symbolic or special entry",
-                ));
-            }
-        }
-        let generations = read_directory(&self.generations, &self.governor, self.context)?;
-        if generations.len() > self.config.max_inventory_entries {
-            return Err(error(
-                "REPLICATION_INVENTORY_LIMIT",
-                "replica generation namespace exceeds its configured limit",
-            ));
-        }
-        for (name, _, kind) in generations {
-            if validate_generation_name(&name).is_err() || !kind.is_dir() || kind.is_symlink() {
-                return Err(corrupt(
-                    "replica generation namespace contains an invalid or special entry",
-                ));
-            }
-        }
-        Ok(())
+        validate_root_layout(
+            &self.root,
+            &self.generations,
+            &self.staging,
+            &self.governor,
+            self.context,
+            self.config,
+        )
     }
 
     fn require_healthy(&self) -> Result<()> {
@@ -481,6 +503,52 @@ impl LocalGenerationStore {
             ))
         }
     }
+}
+
+fn validate_root_layout(
+    root: &Path,
+    generations: &Path,
+    staging: &Path,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+    config: LocalReplicationConfig,
+) -> Result<()> {
+    let entries = read_directory(root, governor, context)?;
+    if entries.len() > config.max_inventory_entries {
+        return Err(error(
+            "REPLICATION_INVENTORY_LIMIT",
+            "replica root inventory exceeds its configured limit",
+        ));
+    }
+    for (name, _, kind) in entries {
+        let valid = match name.as_str() {
+            FORMAT_FILE | LOCK_FILE | SERVICE_LOCK_FILE | CURRENT_FILE => {
+                kind.is_file() && !kind.is_symlink()
+            }
+            GENERATIONS_DIRECTORY | STAGING_DIRECTORY => kind.is_dir() && !kind.is_symlink(),
+            _ => false,
+        };
+        if !valid {
+            return Err(corrupt(
+                "replica root contains an unknown, symbolic or special entry",
+            ));
+        }
+    }
+    let generations = read_directory(generations, governor, context)?;
+    if generations.len() > config.max_inventory_entries {
+        return Err(error(
+            "REPLICATION_INVENTORY_LIMIT",
+            "replica generation namespace exceeds its configured limit",
+        ));
+    }
+    for (name, _, kind) in generations {
+        if validate_generation_name(&name).is_err() || !kind.is_dir() || kind.is_symlink() {
+            return Err(corrupt(
+                "replica generation namespace contains an invalid or special entry",
+            ));
+        }
+    }
+    io::require_real_directory(staging, governor, context)
 }
 
 impl GenerationStaging {

@@ -46,7 +46,8 @@ pub use generation_manifest::{
     MAX_GENERATION_PATH_BYTES, RECEIVER_CONTROL_PATH, ReplicaGenerationManifest,
 };
 pub use generation_store::{
-    GenerationCloneReceipt, GenerationStaging, InstalledGeneration, LocalGenerationStore,
+    GenerationCloneReceipt, GenerationStaging, InstalledGeneration, LocalGenerationReader,
+    LocalGenerationStore,
 };
 pub use mirror_control::{LocalMirrorControl, MirrorState};
 pub use package_reader::{

@@ -28,9 +28,9 @@ mod wal_export;
 
 pub use cognivium_replication_local::ReplicationExportEncoding;
 pub use install::{
-    ManagedReplicaInstallReceipt, ManagedReplicaInstallRequest, ManagedReplicaSeedReceipt,
-    ManagedReplicaSeedRequest, PackageSource, ReplicationInstallConfig,
-    ReplicationInstallPlanSummary,
+    ManagedReplicaInstallReceipt, ManagedReplicaInstallRequest, ManagedReplicaQueryLease,
+    ManagedReplicaRefreshReceipt, ManagedReplicaSeedReceipt, ManagedReplicaSeedRequest,
+    ManagedReplicaService, PackageSource, ReplicationInstallConfig, ReplicationInstallPlanSummary,
 };
 
 const REPLICATION_DIRECTORY: &str = "replication";
@@ -338,7 +338,7 @@ fn not_configured() -> Error {
 }
 
 fn replication_error(error: StableError) -> Error {
-    if error.code == "REPLICA_ALREADY_OPEN" {
+    if error.code == "REPLICA_ALREADY_OPEN" || error.code == "REPLICA_SERVICE_ALREADY_OPEN" {
         Error::AlreadyOpen(error.message)
     } else if error.code == "REPLICATION_PACKAGE_MISSING"
         || error.code == "REPLICATION_PAGE_MISSING"

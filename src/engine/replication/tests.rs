@@ -579,6 +579,115 @@ fn managed_replica_seed_rejects_mode_and_corruption_before_root_mutation() {
 }
 
 #[test]
+fn managed_replica_online_refresh_pins_old_queries_while_installer_advances_current() {
+    let source_root = persistent_directory();
+    let backup_parent = persistent_directory();
+    let backup = backup_parent.path().join("online-seed");
+    let source = Database::open(DatabaseConfig::new(source_root.path())).unwrap();
+    source
+        .ingest("tenant-online", "seed", super::super::tests::input())
+        .unwrap();
+    source.backup(&backup).unwrap();
+    source
+        .enable_replication_source(ReplicationSourceEnableRequest {
+            backup_directory: backup.clone(),
+            lineage_id: LineageId::parse("online-lineage").unwrap(),
+            source_id: SourceId::parse("online-source").unwrap(),
+            term: 1,
+        })
+        .unwrap();
+    source
+        .ingest("tenant-online", "next", super::super::tests::input())
+        .unwrap();
+    source
+        .export_replication_package(export_through(None), deadline())
+        .unwrap()
+        .unwrap();
+
+    let replica_parent = persistent_directory();
+    let replica_root = replica_parent.path().join("online-replica");
+    let mut config = DatabaseConfig::new(&replica_root);
+    config.access_mode = DatabaseAccessMode::ReadOnlyReplica;
+    Database::initialize_managed_replica(
+        config.clone(),
+        ManagedReplicaSeedRequest {
+            backup_directory: backup,
+            lineage_id: LineageId::parse("online-lineage").unwrap(),
+            source_id: SourceId::parse("online-source").unwrap(),
+            term: 1,
+        },
+    )
+    .unwrap();
+
+    let service = ManagedReplicaService::open(config.clone()).unwrap();
+    let old_lease = service.acquire().unwrap();
+    assert_eq!(old_lease.installed_head(), 1);
+    assert!(matches!(
+        ManagedReplicaService::open(config.clone()),
+        Err(Error::AlreadyOpen(_))
+    ));
+
+    let package_io =
+        DeviceIoGovernor::new(cognivium_resource_governor::IoGovernorConfig::default()).unwrap();
+    let packages = cognivium_replication_local::LocalPackageStore::open(
+        source_root.path().join(REPLICATION_DIRECTORY),
+        package_io,
+        config.replication,
+    )
+    .unwrap();
+    let installed = Database::install_managed_replica(
+        config.clone(),
+        ManagedReplicaInstallRequest {
+            source: &packages,
+            target_head: 2,
+            deadline: deadline(),
+        },
+    )
+    .unwrap();
+    assert_eq!(installed.installed_head, 2);
+    assert_eq!(service.acquire().unwrap().installed_head(), 1);
+
+    let refresh = service.refresh().unwrap();
+    assert!(refresh.switched);
+    assert_eq!((refresh.previous_head, refresh.active_head), (1, 2));
+    let new_lease = service.acquire().unwrap();
+    assert_eq!(new_lease.installed_head(), 2);
+    assert_eq!(old_lease.verify().unwrap().commit_seq, 1);
+    assert_eq!(new_lease.verify().unwrap().commit_seq, 2);
+    assert_eq!(
+        old_lease
+            .current_claims("tenant-online", 1, None, 10)
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        new_lease
+            .current_claims("tenant-online", 2, None, 10)
+            .unwrap()
+            .len(),
+        2
+    );
+    assert!(!service.refresh().unwrap().switched);
+
+    drop(new_lease);
+    drop(service);
+    assert!(matches!(
+        ManagedReplicaService::open(config.clone()),
+        Err(Error::AlreadyOpen(_))
+    ));
+    drop(old_lease);
+    assert_eq!(
+        ManagedReplicaService::open(config)
+            .unwrap()
+            .acquire()
+            .unwrap()
+            .installed_head(),
+        2
+    );
+}
+
+#[test]
 fn managed_replica_installs_packages_as_one_verified_generation_and_is_idempotent() {
     let source_root = persistent_directory();
     let backup_parent = persistent_directory();
@@ -772,17 +881,16 @@ fn managed_replica_installs_packages_as_one_verified_generation_and_is_idempoten
             .len(),
         3
     );
-    assert!(matches!(
-        Database::install_managed_replica(
-            replica_config.clone(),
-            ManagedReplicaInstallRequest {
-                source: &packages,
-                target_head: 3,
-                deadline: deadline(),
-            },
-        ),
-        Err(Error::AlreadyOpen(_))
-    ));
+    let online_idempotent = Database::install_managed_replica(
+        replica_config.clone(),
+        ManagedReplicaInstallRequest {
+            source: &packages,
+            target_head: 3,
+            deadline: deadline(),
+        },
+    )
+    .unwrap();
+    assert_eq!(online_idempotent.packages, 0);
     drop(replica);
 
     let resumed = Database::install_managed_replica(

@@ -273,7 +273,7 @@ status、next和尾端204可互操作。
 
 已完成协议API、来源状态机、本地耐久控制存储、v1三codec package、本地不可变spool、单遍自适应导出器、底层固定WAL范围访问器、
 Engine canonical package来源导出、receiver停服generation安装E2E、受必需副本全员确认约束的package回收，以及受独立授权/内存/并发治理的
-HTTP来源分发、严格HTTP传输客户端，以及ADR-0222的耐久游标镜像编排与单次/常驻生产CLI。仍未完成在线切换、promotion/failover fencing执行。解码后的单条`DurableRecord`内部动态分配仍没有独立精确额度，当前64 MiB canonical
+HTTP来源分发、严格HTTP传输客户端、ADR-0222的耐久游标镜像编排与单次/常驻生产CLI，以及ADR-0223的在线generation切换/query lease。仍未完成promotion/failover fencing执行与旧generation跨进程引用证明/自动回收。解码后的单条`DurableRecord`内部动态分配仍没有独立精确额度，当前64 MiB canonical
 buffer额度不能冒充完整进程峰值上限。可选压缩已经实现但默认保持Raw；默认切换、自定义SIMD、Direct I/O和`io_uring`仍须由相同数据、
 持久物理介质、CPU与wall组合门禁证明收益后才可启用。高可用需求继续保持Partial；receiver停服generation安装的完整设计见
 [ADR-0213](adr/0213-offline-replica-generation-installer.md)；installer功能路径、source控制文件与generation原子发布矩阵已经落地，但
@@ -284,7 +284,7 @@ seed/source/term/head/last digest/revision的domain-separated canonical digest�
 本地层新增不可变`RECEIVER.json` envelope，使用有界JSON、父内存、device governor、allocation-unit容量准入、create-new、file sync、
 no-replace安装与directory sync；重开和备份视图重新读取精确耐久字节并交叉核对resident state。协议10项及本地层定向门禁持续通过，
 这一早期缺口已由后续generation clone、package WAL apply、39项发布故障矩阵和ADR-0221离线运维CLI关闭。ADR-0222又交付了绑定来源身份、term、bootstrap摘要和单调head的
-耐久镜像控制、整包资源准入、单写者锁、有限重试常驻CLI及真实服务进程E2E；当前开放项是在线切换与promotion/failover fencing，而不是重复实现receiver installer或HTTP下载器。
+耐久镜像控制、整包资源准入、单写者锁、有限重试常驻CLI及真实服务进程E2E。ADR-0223又分离安装发布锁和在线服务锁，增加pointer-only稳态轮询、完整候选验证、父链/身份单调门禁、每请求`Arc` lease与Router热切换；当前开放项是promotion/failover fencing和安全旧代回收，而不是重复实现receiver installer、HTTP下载器或在线切换。
 
 generation纯模型随后在本地层独立交付：Manifest绑定父代、完整receiver及其canonical digest、严格排序的`RECEIVER.json`与
 `database/`文件清单、逐文件长度/BLAKE3、文件数、总字节和generation digest；名称只由installed head及digest前缀派生。路径拒绝

@@ -182,6 +182,7 @@ serde_json = "1.0.151"
 rustix = { version = "1.1.4", features = ["fs", "process"] }
 thiserror = "2.0.20"
 tokio = { version = "1.53.1", features = ["macros", "rt-multi-thread", "net", "signal", "time"] }
+tower = { version = "0.5.3", features = ["make", "util"] }
 tower-http = { version = "0.7.0", features = ["catch-panic", "request-id", "trace"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json"] }
@@ -230,7 +231,6 @@ cognivium-testkit = { path = "crates/testkit", optional = true }
 
 [dev-dependencies]
 tempfile = "3.27.0"
-tower = { version = "0.5.3", features = ["util"] }
 cognivium-client = { path = "crates/client" }
 cognivium-testkit = { path = "crates/testkit" }
 

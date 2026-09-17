@@ -1,0 +1,252 @@
+use std::ops::Deref;
+use std::sync::{Arc, RwLock};
+
+use cognivium_common::Digest;
+use cognivium_replication_local::{InstalledGeneration, LocalGenerationReader};
+
+use super::super::*;
+
+#[derive(Debug, Clone)]
+pub struct ManagedReplicaQueryLease {
+    database: Arc<Database>,
+    generation_digest: Digest,
+    installed_head: u64,
+}
+
+impl ManagedReplicaQueryLease {
+    pub fn database(&self) -> &Arc<Database> {
+        &self.database
+    }
+
+    pub fn generation_digest(&self) -> &Digest {
+        &self.generation_digest
+    }
+
+    pub const fn installed_head(&self) -> u64 {
+        self.installed_head
+    }
+}
+
+impl Deref for ManagedReplicaQueryLease {
+    type Target = Database;
+
+    fn deref(&self) -> &Self::Target {
+        &self.database
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ManagedReplicaRefreshReceipt {
+    pub switched: bool,
+    pub previous_generation_digest: Digest,
+    pub active_generation_digest: Digest,
+    pub previous_head: u64,
+    pub active_head: u64,
+}
+
+#[derive(Debug)]
+struct ActiveGeneration {
+    installed: InstalledGeneration,
+    database: Arc<Database>,
+}
+
+/// Owns the single online-service lease and atomically advances query leases.
+#[derive(Debug)]
+pub struct ManagedReplicaService {
+    config: DatabaseConfig,
+    runtime: DatabaseRuntime,
+    reader: Arc<LocalGenerationReader>,
+    active: RwLock<ActiveGeneration>,
+}
+
+impl ManagedReplicaService {
+    pub fn open(config: DatabaseConfig) -> Result<Self> {
+        Self::open_with_runtime(config, DatabaseRuntime::default())
+    }
+
+    pub fn open_with_runtime(config: DatabaseConfig, runtime: DatabaseRuntime) -> Result<Self> {
+        if config.access_mode != DatabaseAccessMode::ReadOnlyReplica {
+            return Err(Error::InvalidInput(
+                "managed replica online service requires ReadOnlyReplica access mode".into(),
+            ));
+        }
+        let root_io = runtime.acquire_existing_directory(&config.data_dir, &config.resources.io)?;
+        let reader = Arc::new(
+            LocalGenerationReader::open(&config.data_dir, root_io, config.replication)
+                .map_err(replication_error)?,
+        );
+        let installed = reader
+            .current()
+            .map_err(replication_error)?
+            .ok_or_else(|| {
+                Error::IncompatibleFormat("managed replica has no current generation".into())
+            })?;
+        let database = Arc::new(Database::open_managed_generation(
+            config.clone(),
+            runtime.clone(),
+            &installed,
+            Some(reader.clone()),
+        )?);
+        let current = reader
+            .current_name()
+            .map_err(replication_error)?
+            .ok_or_else(|| corrupt_message("managed replica current disappeared while opening"))?;
+        if current
+            != installed
+                .manifest
+                .generation_name()
+                .map_err(replication_error)?
+        {
+            return Err(current_changed());
+        }
+        Ok(Self {
+            config,
+            runtime,
+            reader,
+            active: RwLock::new(ActiveGeneration {
+                installed,
+                database,
+            }),
+        })
+    }
+
+    pub fn acquire(&self) -> Result<ManagedReplicaQueryLease> {
+        let active = self.active.read().map_err(|_| lock_poisoned("read"))?;
+        Ok(ManagedReplicaQueryLease {
+            database: active.database.clone(),
+            generation_digest: active.installed.manifest.generation_digest.clone(),
+            installed_head: active.installed.manifest.receiver.installed_head,
+        })
+    }
+
+    pub fn refresh(&self) -> Result<ManagedReplicaRefreshReceipt> {
+        let (previous, active_name) = {
+            let active = self.active.read().map_err(|_| lock_poisoned("read"))?;
+            let active_name = active
+                .installed
+                .manifest
+                .generation_name()
+                .map_err(replication_error)?;
+            (active.installed.clone(), active_name)
+        };
+        let observed_name = self
+            .reader
+            .current_name()
+            .map_err(replication_error)?
+            .ok_or_else(|| corrupt_message("managed replica current disappeared while serving"))?;
+        if observed_name == active_name {
+            let active = self.active.read().map_err(|_| lock_poisoned("read"))?;
+            if active.installed.manifest.generation_digest == previous.manifest.generation_digest {
+                return Ok(receipt(&active, false));
+            }
+            return Err(refresh_race());
+        }
+        let candidate = self
+            .reader
+            .current()
+            .map_err(replication_error)?
+            .ok_or_else(|| corrupt_message("managed replica current disappeared while serving"))?;
+        validate_transition(&previous, &candidate)?;
+
+        let database = Arc::new(Database::open_managed_generation(
+            self.config.clone(),
+            self.runtime.clone(),
+            &candidate,
+            Some(self.reader.clone()),
+        )?);
+        let current_name = self
+            .reader
+            .current_name()
+            .map_err(replication_error)?
+            .ok_or_else(|| {
+                corrupt_message("managed replica current disappeared while refreshing")
+            })?;
+        let candidate_name = candidate
+            .manifest
+            .generation_name()
+            .map_err(replication_error)?;
+        if current_name != candidate_name {
+            return Err(current_changed());
+        }
+
+        let mut active = self.active.write().map_err(|_| lock_poisoned("write"))?;
+        if active
+            .installed
+            .manifest
+            .generation_name()
+            .map_err(replication_error)?
+            != active_name
+        {
+            if active.installed.manifest.generation_digest == candidate.manifest.generation_digest {
+                return Ok(receipt(&active, false));
+            }
+            return Err(refresh_race());
+        }
+        let previous_digest = active.installed.manifest.generation_digest.clone();
+        let previous_head = active.installed.manifest.receiver.installed_head;
+        active.installed = candidate;
+        active.database = database;
+        Ok(ManagedReplicaRefreshReceipt {
+            switched: true,
+            previous_generation_digest: previous_digest,
+            active_generation_digest: active.installed.manifest.generation_digest.clone(),
+            previous_head,
+            active_head: active.installed.manifest.receiver.installed_head,
+        })
+    }
+}
+
+fn validate_transition(
+    current: &InstalledGeneration,
+    candidate: &InstalledGeneration,
+) -> Result<()> {
+    let from = &current.manifest.receiver;
+    let to = &candidate.manifest.receiver;
+    if candidate.manifest.parent_generation_digest.as_ref()
+        != Some(&current.manifest.generation_digest)
+        || to.installed_head <= from.installed_head
+        || to.seed != from.seed
+        || to.source_id != from.source_id
+        || to.term != from.term
+        || to.revision <= from.revision
+    {
+        return Err(Error::CodedConflict {
+            code: "REPLICA_GENERATION_TRANSITION".into(),
+            message: "candidate generation does not directly and monotonically extend the active generation".into(),
+        });
+    }
+    Ok(())
+}
+
+fn receipt(active: &ActiveGeneration, switched: bool) -> ManagedReplicaRefreshReceipt {
+    let digest = active.installed.manifest.generation_digest.clone();
+    let head = active.installed.manifest.receiver.installed_head;
+    ManagedReplicaRefreshReceipt {
+        switched,
+        previous_generation_digest: digest.clone(),
+        active_generation_digest: digest,
+        previous_head: head,
+        active_head: head,
+    }
+}
+
+fn current_changed() -> Error {
+    Error::CodedConflict {
+        code: "REPLICA_CURRENT_CHANGED".into(),
+        message: "managed replica current changed while the candidate was opening".into(),
+    }
+}
+
+fn refresh_race() -> Error {
+    Error::CodedConflict {
+        code: "REPLICA_REFRESH_RACE".into(),
+        message: "another refresh advanced the active generation".into(),
+    }
+}
+
+fn lock_poisoned(operation: &str) -> Error {
+    Error::RecoveryRequired {
+        code: "REPLICA_SERVICE_LOCK_POISONED".into(),
+        message: format!("managed replica active generation {operation} lock is poisoned"),
+    }
+}

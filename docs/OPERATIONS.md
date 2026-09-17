@@ -205,11 +205,12 @@ Claim 图逻辑索引名为 `claim-graph`。生产环境应显式 build/activate
 
 持久全文/向量 delta 超限后，已确认写入仍保留在权威存储，失败 channel 会立即切到精确 oracle 并进入 rebuild queue。用 system 身份读取 `GET /v1/indexes/health` 检查实际 runtime/catalog generation、reason 和 retry 时间；`POST /v1/indexes/maintenance/run` 可执行一个有界任务。服务默认每 1,000ms 调度一次，可用 `COGNIVIUM_INDEX_MAINTENANCE_INTERVAL_MS=0` 禁用自动 tick 以配合人工维护窗口。持续 `blocked` 表示 provider config 与当前数据不兼容，需要构建显式新配置；不要反复重启规避。
 
-只读副本 generation 必须是已经存在且完成验证的数据库目录。以
-`COGNIVIUM_ACCESS_MODE=read-only-replica` 启动后，内核拒绝所有提交、checkpoint 和维护发布，服务不会启动
+受管只读副本服务必须同时设置`COGNIVIUM_ACCESS_MODE=read-only-replica`与`COGNIVIUM_MANAGED_REPLICA=true`，此时`COGNIVIUM_DATA_DIR`指向由 `cognivium-replica-admin seed` 建立的受管副本根，而不是其中的数据库目录。服务取得独立服务锁、解析并完整验证 CURRENT generation；内核拒绝所有提交、checkpoint 和维护发布，服务不会启动
 索引维护 tick；`/health/ready` 只表示可读，是否可写必须查看 metrics 的 `writable`。`READ_ONLY_REPLICA`
-是非重试冲突，不能通过重复请求或重启绕过。当前能力只是复制控制面的安全前置条件，不包含 WAL 传输、提升或
-自动故障切换，禁止把同一个仍在变化的主库目录直接作为副本目录打开。
+是非重试冲突，不能通过重复请求或重启绕过。服务默认每1,000ms只读取一次有界CURRENT指针，可用
+`COGNIVIUM_REPLICA_REFRESH_INTERVAL_MS`在100～300,000ms内调整；指针变化后才在blocking pool完整验证候选并切换，不能靠缩短轮询绕过HDD I/O治理。
+当前能力不包含promotion、旧主隔离或自动故障切换，禁止把同一个仍在变化的主库目录直接作为副本目录打开。
+未设置`COGNIVIUM_MANAGED_REPLICA`时，既有的直接数据库目录只读服务语义保持兼容，但不会观察受管根CURRENT或在线切换generation。
 
 初始副本必须先由一致物理备份执行
 `cogniviumd replica-seed --source <backup> --output <new-generation>`。目标父目录必须存在、generation本身必须不
@@ -265,7 +266,7 @@ target/production/cognivium-replica-admin seed \
   --term 1
 ```
 
-将已经由正式下载器完整发布的本地package spool推进到精确包边界。执行前必须停掉该受管副本服务；根级内核锁会拒绝与服务或另一installer并发：
+将已经由正式下载器完整发布的本地package spool推进到精确包边界。安装发布锁与在线服务锁相互独立，因此服务可继续读取旧generation；同一时刻仍只允许一个installer：
 
 ```bash
 target/production/cognivium-replica-admin install \
@@ -286,7 +287,7 @@ target/production/cognivium-replica-admin verify \
   --replica-root /data/cognivium-replica
 ```
 
-成功stdout是一行版本化JSON；非零退出码不得通过手工切换CURRENT绕过。该流程是停服异步复制，不提供在线promotion或自动failover。
+成功stdout是一行版本化JSON；非零退出码不得通过手工切换CURRENT绕过。在线服务将在下一轮观察到CURRENT变化，完整打开、verify并校验父链/身份/head后切换新请求；切换前已开始的请求持有旧generation lease直到结束。`verify`需要取得服务锁，独立全量验证时应先停服务。该流程提供异步只读generation热切换，但不提供在线promotion、旧主隔离或自动failover；旧generation也不得手工删除。
 
 ### 可恢复复制 HDD 认证
 

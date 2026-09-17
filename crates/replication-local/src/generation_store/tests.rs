@@ -88,6 +88,58 @@ fn generation_store_excludes_concurrent_owner_and_discards_stale_private_state()
 }
 
 #[test]
+fn generation_reader_coexists_with_publisher_tracks_current_and_excludes_second_service() {
+    let temporary = persistent_test_directory();
+    let config = test_config();
+    let governor = governor();
+    let mut store =
+        LocalGenerationStore::initialize(temporary.path(), governor.clone(), config).unwrap();
+    let reader = LocalGenerationReader::open(temporary.path(), governor.clone(), config).unwrap();
+    assert!(reader.current().unwrap().is_none());
+    assert_eq!(
+        LocalGenerationReader::open(temporary.path(), governor.clone(), config)
+            .unwrap_err()
+            .code,
+        "REPLICA_SERVICE_ALREADY_OPEN"
+    );
+    assert_eq!(
+        LocalGenerationStore::open(temporary.path(), governor.clone(), config)
+            .unwrap_err()
+            .code,
+        "REPLICA_ALREADY_OPEN"
+    );
+
+    let state = ReplicationReceiverState::from_seed(seed()).unwrap();
+    let staging = staged_generation(&store, &governor, config, &state, b"online");
+    let manifest = manifest_for(&staging, None, state);
+    let installed = store.publish(staging, &manifest).unwrap();
+    let before_pointer = governor.snapshot().unwrap().classes
+        [&cognivium_resource_governor::IoClass::Maintenance]
+        .completed_bytes_total;
+    assert_eq!(
+        reader.current_name().unwrap().unwrap(),
+        installed.manifest.generation_name().unwrap()
+    );
+    let after_pointer = governor.snapshot().unwrap().classes
+        [&cognivium_resource_governor::IoClass::Maintenance]
+        .completed_bytes_total;
+    assert_eq!(reader.current().unwrap().unwrap(), installed);
+    let after_full = governor.snapshot().unwrap().classes
+        [&cognivium_resource_governor::IoClass::Maintenance]
+        .completed_bytes_total;
+    let pointer_bytes = after_pointer - before_pointer;
+    let full_bytes = after_full - after_pointer;
+    assert!(pointer_bytes > 0 && pointer_bytes <= config.max_control_bytes);
+    assert!(
+        full_bytes > pointer_bytes,
+        "steady CURRENT observation must stay cheaper than full generation verification"
+    );
+
+    drop(reader);
+    LocalGenerationReader::open(temporary.path(), governor, config).unwrap();
+}
+
+#[test]
 fn generation_store_rejects_tampering_unknown_members_and_wrong_parent() {
     let temporary = persistent_test_directory();
     let config = test_config();

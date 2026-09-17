@@ -1,14 +1,14 @@
 # 只读副本写栅栏验证记录
 
 日期：2026-09-16
-设计：[ADR-0207](adr/0207-read-only-replica-write-fence.md)、[ADR-0208](adr/0208-verified-replica-snapshot-seed.md)
+设计：[ADR-0207](adr/0207-read-only-replica-write-fence.md)、[ADR-0208](adr/0208-verified-replica-snapshot-seed.md)、[ADR-0223](adr/0223-online-replica-generation-switch.md)
 
 ## 结论
 
 只读副本角色、初始snapshot seed、服务配置、可观测性与本地 E2E 已通过。该结论证明一个从一致物理备份
 独立复制并验证的
 database generation 可以只读提供服务，且公开提交、checkpoint、索引维护及 HTTP 写入不能推进其 WAL 或
-authority head。它不证明复制传输、自动提升、同步 RPO、故障切换或完整高可用。
+authority head。后续ADR-0223已补充受管根的在线generation切换与请求lease；它仍不证明自动提升、同步 RPO、故障切换或完整高可用。
 
 ## 正确性与故障边界
 
@@ -58,7 +58,7 @@ E2E 工作目录位于 `/dev/sdd1` 上的 `/dev-data` ext4，不使用 `/tmp` �
 
 1. 初始 snapshot、连续 WAL shipping、断点续传、认证与限速；
 2. database/source identity、term 和 fencing token、提交连续性、重复包与乱序包；
-3. 在线 generation 切换、旧查询 lease、回收、最大滞后与 stale-read 声明；
+3. 旧 generation 的跨进程引用证明与自动回收、最大滞后与 stale-read 声明；
 4. 人工提升、旧主隔离、双主防护以及故障矩阵；
 5. 当前提交在原生 x86-64 与 ARM64 runner 的相同测试、生产构建和 E2E；
 6. 24小时、7天和30天长稳，以及指定物理 HDD 的混合负载认证。
