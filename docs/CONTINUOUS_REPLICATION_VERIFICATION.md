@@ -162,6 +162,7 @@ cold在此基础上要求显式全局驱逐token、宿主独占声明、非symli
 真实事务后调用生产checkpoint，最后关闭、重开并verify连续head。单sample场景状态机现已串联cache准备、前台ready/stop、共享六arm内核和收据收尾；
 复制页只能从完整摘要绑定的普通持久文件顺序定位读取，外部无法实现该封闭源trait。正向、内容篡改、错oracle和cold未授权回归均通过；尚待完整
 36-case×30-sample报告生成器和真实双原生物理盘运行。
+原普通`final_sync`基线现也以相同observer精确记录decode/CRC、append、payload sync、manifest sync、目录sync和rename；六arm均有非空阶段证据。
 
 ## 固定WAL范围基础
 

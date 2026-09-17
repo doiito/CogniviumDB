@@ -398,6 +398,20 @@ impl PackageSink for LocalPackageStore {
     }
 }
 
+impl LocalPackageStore {
+    pub fn begin_observed(
+        &self,
+        batch: &ReplicationBatch,
+        observer: std::sync::Arc<dyn crate::DownloadObserver>,
+    ) -> Result<Box<dyn cognivium_replication_api::PackageWriter>> {
+        Ok(Box::new(LocalPackageWriter::begin_observed(
+            self.clone(),
+            batch,
+            observer,
+        )?))
+    }
+}
+
 impl ResumablePackageSink for LocalPackageStore {
     fn begin_resumable(
         &self,

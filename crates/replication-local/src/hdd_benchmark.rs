@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use cognivium_common::{Result, StableError};
-use cognivium_replication_api::{PackageSink, PackageWriter, ReplicationBatch, ReplicationPage};
+use cognivium_replication_api::{PackageWriter, ReplicationBatch, ReplicationPage};
 use cognivium_resource_governor::{DeviceIoGovernor, IoGovernorConfig};
 
 use crate::{
@@ -150,7 +150,7 @@ fn run_in_root(
     let mut retransmitted_encoded_bytes = 0_u64;
     match arm {
         HddArm::FinalSync => {
-            let mut writer = store.begin(batch)?;
+            let mut writer = store.begin_observed(batch, observer.clone())?;
             write_range(writer.as_mut(), batch, materialize, 0, batch.pages.len())?;
             writer.finish()?;
         }
@@ -384,8 +384,13 @@ mod tests {
                 receipt.retransmitted_encoded_bytes > 0,
                 arm == HddArm::ResumeUnledgeredTail
             );
-            if arm != HddArm::FinalSync {
-                assert!(!receipt.stage_events.is_empty());
+            assert!(!receipt.stage_events.is_empty());
+            if arm == HddArm::FinalSync {
+                assert!(
+                    receipt
+                        .stage_events
+                        .contains_key(&DownloadStage::FinalPayloadSync)
+                );
             }
         }
         assert_eq!(hooks.before_arm, 6);

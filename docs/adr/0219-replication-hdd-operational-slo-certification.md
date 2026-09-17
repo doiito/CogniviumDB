@@ -18,6 +18,8 @@ cache/前台/恢复守恒及空拒绝数组。求值按每case最坏P95/P99和�
 内部封闭的持久package文件源，先用完整payload BLAKE3做cache准备，再启动前台，调用共享六arm内核，并在最终package校验前收敛前台与cache收据。
 内存页生成器无法实现该封闭源契约，内容篡改在arm计时前拒绝，任一错误保留复制workspace。模块已有小型持久路径功能测试，但完整36-case×30-sample
 报告生成器与真实双架构物理HDD报告尚未完成，因此当前环境仍没有可供最终入口认证的真实场景证据。
+普通`final_sync` writer也已与可恢复writer共用observer契约：decode/CRC、payload append、精确payload file sync、manifest sync、
+staging directory sync、rename和packages directory sync分别计时，observer panic仍被隔离。因此六条arm都有非空阶段收据，不再用总发布耗时伪装payload sync。
 
 ## 决策
 

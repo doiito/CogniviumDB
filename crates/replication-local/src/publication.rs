@@ -1,4 +1,4 @@
-use std::{fs::File, path::PathBuf};
+use std::{fs::File, path::PathBuf, sync::Arc, time::Instant};
 
 use cognivium_common::{Digest, Result};
 use cognivium_replication_api::ReplicationBatch;
@@ -7,7 +7,8 @@ use cognivium_resource_governor::{
 };
 
 use crate::{
-    bounded_json, capacity, corrupt, error, io,
+    DownloadObserver, DownloadStage, DownloadStageEvent, bounded_json, capacity, corrupt, error,
+    io,
     store::{LocalPackageStore, manifest_file, package_name, payload_file},
 };
 
@@ -110,6 +111,14 @@ impl StagedPackage {
     }
 
     pub(crate) fn publish(&mut self, batch: &ReplicationBatch) -> Result<()> {
+        self.publish_observed(batch, None)
+    }
+
+    pub(crate) fn publish_observed(
+        &mut self,
+        batch: &ReplicationBatch,
+        observer: Option<&Arc<dyn DownloadObserver>>,
+    ) -> Result<()> {
         batch.validate()?;
         if batch.payload_bytes != self.written_bytes
             || batch.payload_digest != self.payload_digest()
@@ -123,7 +132,12 @@ impl StagedPackage {
             .payload
             .take()
             .ok_or_else(|| corrupt("replication payload was finalized twice"))?;
-        io::sync_file(&payload, &self.store.governor, self.store.context)?;
+        observe(
+            observer,
+            DownloadStage::FinalPayloadSync,
+            self.written_bytes,
+            || io::sync_file(&payload, &self.store.governor, self.store.context),
+        )?;
         drop(payload);
         let mut file = io::create_new_file(
             &self.staging.join(manifest_file()),
@@ -136,19 +150,28 @@ impl StagedPackage {
             &self.store.governor,
             self.store.context,
         )?;
-        io::sync_file(&file, &self.store.governor, self.store.context)?;
+        observe(
+            observer,
+            DownloadStage::LedgerSync,
+            manifest.len() as u64,
+            || io::sync_file(&file, &self.store.governor, self.store.context),
+        )?;
         drop(file);
-        io::sync_directory(&self.staging, &self.store.governor, self.store.context)?;
+        observe(observer, DownloadStage::StageDirectorySync, 0, || {
+            io::sync_directory(&self.staging, &self.store.governor, self.store.context)
+        })?;
         let final_path = self
             .store
             .packages
             .join(package_name(&batch.package_digest));
-        if !io::rename_no_replace(
-            &self.staging,
-            &final_path,
-            &self.store.governor,
-            self.store.context,
-        )? {
+        if !observe(observer, DownloadStage::FinalRename, 0, || {
+            io::rename_no_replace(
+                &self.staging,
+                &final_path,
+                &self.store.governor,
+                self.store.context,
+            )
+        })? {
             let installed = self
                 .store
                 .load_manifest(&final_path, Some(&batch.package_digest))?;
@@ -162,14 +185,37 @@ impl StagedPackage {
             self.published = true;
             return Ok(());
         }
-        io::sync_directory(
-            &self.store.packages,
-            &self.store.governor,
-            self.store.context,
-        )?;
+        observe(observer, DownloadStage::PackagesDirectorySync, 0, || {
+            io::sync_directory(
+                &self.store.packages,
+                &self.store.governor,
+                self.store.context,
+            )
+        })?;
         self.published = true;
         Ok(())
     }
+}
+
+fn observe<T>(
+    observer: Option<&Arc<dyn DownloadObserver>>,
+    stage: DownloadStage,
+    bytes: u64,
+    operation: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    let Some(observer) = observer else {
+        return operation();
+    };
+    let started = Instant::now();
+    let result = operation();
+    let event = DownloadStageEvent {
+        stage,
+        elapsed_nanos: u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX),
+        bytes,
+        success: result.is_ok(),
+    };
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| observer.record(event)));
+    result
 }
 
 impl Drop for StagedPackage {
