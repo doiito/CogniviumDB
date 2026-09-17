@@ -1,11 +1,11 @@
-use std::fs::{File, TryLockError};
 use std::path::Path;
 
 use cognivium_common::Result;
 
 use super::{
-    InstalledGeneration, LocalGenerationStore, current_generation_name, read_directory,
-    validate_generation_name, validate_root_container, validated_generation_entries,
+    InstalledGeneration, LocalGenerationStore, current_generation_name,
+    database_lease::DatabaseLease, read_directory, validate_generation_name,
+    validate_root_container, validated_generation_entries,
 };
 use crate::{
     corrupt, error,
@@ -192,7 +192,7 @@ impl LocalGenerationStore {
             .filter(|generation| generation.path != current_path)
             .take(max_generations)
         {
-            let Some(_lease) = try_database_exclusive_lease(
+            let Some(_lease) = DatabaseLease::try_acquire_exclusive(
                 &generation.path.join("database/LOCK"),
                 &self.governor,
                 self.context,
@@ -274,47 +274,4 @@ pub(super) fn is_private_gc_name(name: &str) -> bool {
         return false;
     }
     validate_generation_name(&rest[..39]).is_ok() && uuid::Uuid::parse_str(&rest[40..]).is_ok()
-}
-
-fn try_database_exclusive_lease(
-    path: &Path,
-    governor: &cognivium_resource_governor::DeviceIoGovernor,
-    context: cognivium_resource_governor::IoContext,
-) -> Result<Option<File>> {
-    let file = io::open_read_write_regular(path, governor, context)?;
-    match file.try_lock() {
-        Ok(()) => {}
-        Err(TryLockError::WouldBlock) => return Ok(None),
-        Err(TryLockError::Error(value)) => return Err(crate::io_error(value)),
-    }
-    validate_lock_identity(path, &file)?;
-    Ok(Some(file))
-}
-
-#[cfg(unix)]
-fn validate_lock_identity(path: &Path, file: &File) -> Result<()> {
-    use std::os::unix::fs::MetadataExt;
-
-    let handle = file.metadata().map_err(crate::io_error)?;
-    let named = std::fs::symlink_metadata(path).map_err(crate::io_error)?;
-    if !named.file_type().is_file()
-        || named.file_type().is_symlink()
-        || (handle.dev(), handle.ino()) != (named.dev(), named.ino())
-    {
-        return Err(corrupt(
-            "replica generation database lock identity changed while opening",
-        ));
-    }
-    Ok(())
-}
-
-#[cfg(not(unix))]
-fn validate_lock_identity(path: &Path, _file: &File) -> Result<()> {
-    let metadata = std::fs::symlink_metadata(path).map_err(crate::io_error)?;
-    if !metadata.file_type().is_file() || metadata.file_type().is_symlink() {
-        return Err(corrupt(
-            "replica generation database lock identity changed while opening",
-        ));
-    }
-    Ok(())
 }

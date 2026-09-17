@@ -1,6 +1,6 @@
 # ADR-0231：受治理的持久Generation渐进Scrub
 
-- 状态：Accepted；实现前设计
+- 状态：Accepted；本地证明与持久游标已实现，Engine编排实施中
 - 日期：2026-09-17
 - 关联：ADR-0047、0175、0223、0224、0225、0227、0228、0229、0230
 
@@ -159,3 +159,9 @@ Engine不得把“耐久CURRENT已变化”直接当作取消依据；只有服�
 - Flat大文件越过批次硬上限；
 - CURRENT变化时在服务活动路由切换前丢弃旧代lease；
 - 在`/tmp`、tmpfs、单次warm-cache或虚拟盘结果上开启默认策略。
+
+## 11. 当前实现证据
+
+本地generation层已经实现严格连续的叶区间证明、绑定generation/Manifest/tree身份的摘要游标、`next`文件原子替换、数据库共享lease、同一文件跨批驻留的sidecar索引与payload句柄，以及受治理的payload/metadata计数。覆盖测试证明进程内多批推进、重开续扫、未来叶损坏不推进耐久游标、Flat工作单元超限零payload读取拒绝和cursor篡改失败关闭。
+
+这不等于生产门禁已经放行。Engine活动代编排、daemon调度、完整cursor发布故障矩阵、双原生架构互换，以及物理HDD至少30对性能证据仍是启用前硬门禁；在这些证据完成前默认策略保持关闭。

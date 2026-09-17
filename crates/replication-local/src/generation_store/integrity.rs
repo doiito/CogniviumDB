@@ -74,13 +74,13 @@ pub(super) fn verify_tree_only_admitted(
     Ok(())
 }
 
-struct OpenedTree {
+pub(super) struct OpenedTree {
     // Drop the index before releasing the accounting token.
-    index: TreeIndex,
+    pub(super) index: TreeIndex,
     _reservation: Option<MemoryReservation>,
 }
 
-fn open_tree(
+pub(super) fn open_tree(
     root: &Path,
     ordinal: usize,
     envelope: &TreeEnvelope,

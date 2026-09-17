@@ -8,7 +8,7 @@ use cognivium_common::{Digest, Result};
 
 use crate::{
     AuthenticatedRangeProof, FullPayloadProof, IntegrityTreeAlgorithm, IntegrityTreeRegistry,
-    LeafRange, TreeBuildPlan, TreeEnvelope, TreeLimits, corrupt,
+    LeafRange, ProgressiveRangeProof, TreeBuildPlan, TreeEnvelope, TreeLimits, corrupt,
     format::{decode_and_validate_header, digest_bytes},
     io_error, limit,
 };
@@ -153,6 +153,63 @@ impl TreeIndex {
                 end: end_leaf,
             },
             root_digest: self.envelope.descriptor.root_digest.clone(),
+        })
+    }
+
+    /// Authenticates an exact, nonempty interval of leaf ordinals.
+    ///
+    /// Empty payloads still have one canonical zero-length leaf, so callers
+    /// advance them with `0..1` while reading zero payload bytes.
+    pub fn verify_leaf_range(
+        &self,
+        payload: &mut (impl Read + Seek),
+        leaves: Range<u64>,
+        maximum_read_bytes: u64,
+    ) -> Result<ProgressiveRangeProof> {
+        if leaves.start >= leaves.end || leaves.end > self.plan.leaf_count {
+            return Err(crate::invalid(
+                "integrity progressive leaf range is outside the payload",
+            ));
+        }
+        let leaf_bytes = u64::from(self.plan.configuration.leaf_bytes);
+        let verified_offset = leaves
+            .start
+            .checked_mul(leaf_bytes)
+            .ok_or_else(|| limit("integrity progressive offset overflows"))?
+            .min(self.plan.payload_bytes);
+        let verified_end = leaves
+            .end
+            .checked_mul(leaf_bytes)
+            .ok_or_else(|| limit("integrity progressive end overflows"))?
+            .min(self.plan.payload_bytes);
+        let range = verified_offset..verified_end;
+        let proof = self.verify_range(payload, range, maximum_read_bytes)?;
+        if proof.leaves.first != leaves.start || proof.leaves.end != leaves.end {
+            return Err(corrupt(
+                "integrity progressive range did not map to the requested leaves",
+            ));
+        }
+        let leaves = LeafRange {
+            first: leaves.start,
+            end: leaves.end,
+        };
+        let coverage_event_digest = progressive_event_digest(
+            &self.envelope,
+            &leaves,
+            proof.verified_offset,
+            proof.verified_bytes,
+        );
+        Ok(ProgressiveRangeProof {
+            algorithm: self.envelope.descriptor.algorithm,
+            algorithm_config_digest: self.envelope.descriptor.algorithm_config_digest.clone(),
+            root_digest: self.envelope.descriptor.root_digest.clone(),
+            sidecar_digest: self.envelope.sidecar_digest.clone(),
+            payload_bytes: self.plan.payload_bytes,
+            leaf_count: self.plan.leaf_count,
+            leaves,
+            verified_offset: proof.verified_offset,
+            verified_bytes: proof.verified_bytes,
+            coverage_event_digest,
         })
     }
 
@@ -310,6 +367,35 @@ impl TreeIndex {
             .try_into()
             .map_err(|_| corrupt("integrity node width differs"))
     }
+}
+
+fn progressive_event_digest(
+    envelope: &TreeEnvelope,
+    leaves: &LeafRange,
+    verified_offset: u64,
+    verified_bytes: u64,
+) -> Digest {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"cognivium-integrity-progressive-range-v1\0");
+    hasher.update(&envelope.descriptor.algorithm.id.to_be_bytes());
+    hasher.update(&envelope.descriptor.algorithm.version.to_be_bytes());
+    update_digest(&mut hasher, &envelope.descriptor.algorithm_config_digest);
+    update_digest(&mut hasher, &envelope.descriptor.root_digest);
+    update_digest(&mut hasher, &envelope.sidecar_digest);
+    hasher.update(&envelope.descriptor.payload_bytes.to_be_bytes());
+    hasher.update(&envelope.descriptor.leaf_count.to_be_bytes());
+    hasher.update(&leaves.first.to_be_bytes());
+    hasher.update(&leaves.end.to_be_bytes());
+    hasher.update(&verified_offset.to_be_bytes());
+    hasher.update(&verified_bytes.to_be_bytes());
+    Digest::from_blake3_bytes(*hasher.finalize().as_bytes())
+}
+
+fn update_digest(hasher: &mut blake3::Hasher, digest: &Digest) {
+    hasher.update(&(digest.algorithm.len() as u64).to_be_bytes());
+    hasher.update(digest.algorithm.as_bytes());
+    hasher.update(&(digest.value.len() as u64).to_be_bytes());
+    hasher.update(digest.value.as_bytes());
 }
 
 fn require_eof(reader: &mut impl Read) -> Result<()> {

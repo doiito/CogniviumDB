@@ -55,8 +55,9 @@ pub use generation_manifest::{
     integrity_sidecar_path,
 };
 pub use generation_store::{
-    GenerationCloneReceipt, GenerationReclamationReceipt, GenerationStaging, InstalledGeneration,
-    LocalGenerationReader, LocalGenerationStore,
+    GenerationCloneReceipt, GenerationReclamationReceipt, GenerationScrubBatchReceipt,
+    GenerationScrubConfig, GenerationScrubFileMode, GenerationScrubSession, GenerationStaging,
+    InstalledGeneration, LocalGenerationReader, LocalGenerationStore,
 };
 pub use mirror_control::{LocalMirrorControl, MirrorState};
 pub use package_reader::{

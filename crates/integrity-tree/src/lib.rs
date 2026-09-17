@@ -15,7 +15,7 @@ pub use plan::{
     FORMAT_VERSION, MAXIMUM_LEAF_BYTES, MINIMUM_LEAF_BYTES, TreeBuildPlan, TreeLimits,
     TreeShapePlan,
 };
-pub use proof::{AuthenticatedRangeProof, FullPayloadProof, LeafRange};
+pub use proof::{AuthenticatedRangeProof, FullPayloadProof, LeafRange, ProgressiveRangeProof};
 pub use reader::TreeIndex;
 
 use cognivium_common::{Digest, Result, StableError};

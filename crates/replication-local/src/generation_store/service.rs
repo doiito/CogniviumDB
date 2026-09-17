@@ -19,12 +19,12 @@ use crate::{GenerationIntegrityRuntime, LocalReplicationConfig, corrupt, error, 
 /// Exclusive online-service authority with read-only access to immutable generations.
 #[derive(Debug)]
 pub struct LocalGenerationReader {
-    root: PathBuf,
-    generations: PathBuf,
-    governor: DeviceIoGovernor,
-    context: IoContext,
-    config: LocalReplicationConfig,
-    integrity_runtime: Option<GenerationIntegrityRuntime>,
+    pub(super) root: PathBuf,
+    pub(super) generations: PathBuf,
+    pub(super) governor: DeviceIoGovernor,
+    pub(super) context: IoContext,
+    pub(super) config: LocalReplicationConfig,
+    pub(super) integrity_runtime: Option<GenerationIntegrityRuntime>,
     _lock: ReplicaServiceLock,
 }
 

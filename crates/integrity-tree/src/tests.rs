@@ -151,6 +151,50 @@ fn build_open_range_full_and_difference_proofs_are_exact() {
 }
 
 #[test]
+fn progressive_leaf_ranges_are_exact_contiguous_and_domain_bound() {
+    let leaf = MINIMUM_LEAF_BYTES as usize;
+    let bytes = payload(leaf * 3 + 17);
+    let (_, receipt, sidecar) = build(&bytes);
+    let index = open(&receipt, &sidecar);
+    let mut reader = Cursor::new(&bytes);
+
+    let first = index
+        .verify_leaf_range(&mut reader, 0..2, (leaf * 2) as u64)
+        .unwrap();
+    assert_eq!(first.leaves, LeafRange { first: 0, end: 2 });
+    assert_eq!(first.verified_offset, 0);
+    assert_eq!(first.verified_bytes, (leaf * 2) as u64);
+    assert_eq!(first.payload_bytes, bytes.len() as u64);
+    assert_eq!(first.root_digest, receipt.envelope.descriptor.root_digest);
+    assert_eq!(first.sidecar_digest, receipt.envelope.sidecar_digest);
+
+    let final_leaf = index
+        .verify_leaf_range(&mut reader, 3..4, leaf as u64)
+        .unwrap();
+    assert_eq!(final_leaf.verified_offset, (leaf * 3) as u64);
+    assert_eq!(final_leaf.verified_bytes, 17);
+    assert_ne!(
+        first.coverage_event_digest,
+        final_leaf.coverage_event_digest
+    );
+    assert!(index.verify_leaf_range(&mut reader, 1..1, 0).is_err());
+    assert!(
+        index
+            .verify_leaf_range(&mut reader, 0..2, (leaf * 2 - 1) as u64)
+            .is_err()
+    );
+
+    let empty = Vec::new();
+    let (_, empty_receipt, empty_sidecar) = build(&empty);
+    let empty_index = open(&empty_receipt, &empty_sidecar);
+    let empty_proof = empty_index
+        .verify_leaf_range(&mut Cursor::new(empty), 0..1, 0)
+        .unwrap();
+    assert_eq!(empty_proof.leaves, LeafRange { first: 0, end: 1 });
+    assert_eq!(empty_proof.verified_bytes, 0);
+}
+
+#[test]
 fn every_header_and_node_bit_is_covered_by_an_independent_integrity_layer() {
     let bytes = payload(MINIMUM_LEAF_BYTES as usize + 1);
     let (plan, receipt, sidecar) = build(&bytes);

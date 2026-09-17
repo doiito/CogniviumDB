@@ -17,6 +17,8 @@ use crate::{
 };
 
 mod clone;
+mod database_lease;
+mod file_identity;
 mod integrity;
 mod integrity_build;
 #[cfg(test)]
@@ -26,6 +28,7 @@ mod integrity_tests;
 mod inventory;
 mod lock;
 mod reclamation;
+mod scrub;
 mod service;
 #[cfg(test)]
 mod tests;
@@ -34,6 +37,10 @@ pub use clone::GenerationCloneReceipt;
 use inventory::VerifiedInventory;
 use lock::ReplicaRootLock;
 pub use reclamation::GenerationReclamationReceipt;
+pub use scrub::{
+    GenerationScrubBatchReceipt, GenerationScrubConfig, GenerationScrubFileMode,
+    GenerationScrubSession,
+};
 pub use service::LocalGenerationReader;
 
 const FORMAT_FILE: &str = "REPLICA-FORMAT";
@@ -724,6 +731,7 @@ fn validate_root_container(
                 kind.is_file() && !kind.is_symlink()
             }
             GENERATIONS_DIRECTORY | STAGING_DIRECTORY => kind.is_dir() && !kind.is_symlink(),
+            scrub::storage::MAINTENANCE_DIRECTORY => kind.is_dir() && !kind.is_symlink(),
             _ => false,
         };
         if !valid {
@@ -732,7 +740,8 @@ fn validate_root_container(
             ));
         }
     }
-    io::require_real_directory(staging, governor, context)
+    io::require_real_directory(staging, governor, context)?;
+    scrub::storage::validate_maintenance_layout(root, governor, context, config)
 }
 
 fn validated_generation_entries(
