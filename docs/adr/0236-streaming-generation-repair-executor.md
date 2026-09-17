@@ -32,6 +32,7 @@ generation_store/
   repair_source.rs          # provider-neutral extent请求/响应/Reader SPI
   repair_executor.rs        # next-work、文件动作编排和checkpoint
   repair_file.rs            # 顺序copy/replace、positioned patch、sync/readback
+  repair_merkle.rs          # sidecar认证、逐范围patch、混合状态恢复与full proof
   repair_publication.rs     # 最终inventory/full proof/Manifest/CURRENT发布
 ```
 
@@ -88,6 +89,11 @@ SPI保持同步流语义，使文件执行在专用blocking worker中完成。�
 coverage事件绑定前一摘要、execution digest、事件种类、file/range ordinal、offset、bytes、目标成员digest
 和验证proof摘要。它不是payload健康证明；resume仍必须重新读取所有ledger声称完成的输出并验证。
 
+执行API以`execute_next`推进至多一个耐久checkpoint，返回`RangeCompleted | FileCompleted |
+AllFilesDurable`。原有`execute_next_file`只作为兼容包装；遇到Merkle范围时也不得在一个调用中隐藏多个
+ledger提交。workspace只允许缓存当前文件的已认证sidecar reader和目标descriptor，ordinal变化、错误、
+poison或drop时必须释放；缓存不是恢复事实，ledger仍是唯一耐久进度。
+
 ## 5. 三类文件动作
 
 ### 5.1 `ReuseWhole`
@@ -122,9 +128,41 @@ coverage事件绑定前一摘要、execution digest、事件种类、file/range 
    `ProgressiveRangeProof`；proof与请求、计划和source root全部一致后发布范围checkpoint；
 5. 最后一个范围后执行完整payload scrub和完整文件digest，重新验证sidecar，随后发布文件完成checkpoint。
 
-网络中断或进程退出可能留下当前范围的部分写入。resume先验证所有已checkpoint范围，再从basis恢复当前
-及后续差异范围并同步；未变化范围必须仍与basis一致。这样已完成范围不用重传，最多重传一个差异extent，
-也不会把半写范围当成source内容。恢复不能重新复制整个basis后丢失已完成范围。
+网络中断或进程退出可能留下当前范围的部分写入。resume验证所有已checkpoint范围、未来差异范围的basis
+内容及不变区间，但明确跳过唯一可能半写的下一范围；下一次请求会精确覆盖并认证该范围。这样已完成范围
+不用重传，最多重传一个差异extent，也不会把半写范围当成source内容。恢复不能重新复制整个basis后丢失
+已完成范围。
+
+### 5.4 Merkle实现级状态机
+
+Merkle执行以Manifest ordinal推导规范sidecar路径，不从远端接受路径。三类动作共享下列内核：
+
+1. `ReuseWhole`复制payload和basis sidecar，分别核对强摘要；打开目标sidecar完成header、shape、root和
+   全树认证，再对目标payload执行full scrub，最后形成动作区分的文件proof。
+2. `ReplaceWhole`先流式安装payload，再流式安装source sidecar；两个成员都完成精确EOF、摘要、文件sync
+   和父目录sync后才打开树并执行full scrub。任一成员未完成时不提交文件checkpoint。
+3. `PatchMerkleRanges`先完整复制并验证basis payload，再安装和认证source sidecar。每次只请求计划中的下
+   一个规范叶范围；目标descriptor先seek到checked offset，再以受治理固定buffer覆盖精确字节，要求远端
+   EOF和实际extent摘要，通过文件sync后用source树重新读取同一叶范围。只有`ProgressiveRangeProof`的
+   algorithm/config/root/sidecar/shape/leaves/offset/bytes全部匹配，才提交range successor。
+4. 最后一个range提交后，下一步对payload执行source full scrub并核对完整file digest，再提交file
+   successor；range和file是两个独立耐久边界。
+
+`completed_ranges`是跨文件全局计数。当前patch文件内的range ordinal等于它减去所有已完成文件的range
+总数；`durable_payload_bytes`等于完整文件payload，加当前文件已完成range的实际字节；sidecar虽然已经
+落盘，但只在文件full proof完成后计入`durable_sidecar_bytes`。BuildingFiles的sequence必须严格等于
+`3 + completed_files + completed_ranges`，不能只检查单调增加。
+
+恢复时分三种情况：当前文件没有已提交range则删除payload/sidecar并从basis重新初始化；已有range但仍有
+下一range时，完整枚举后保留目标，source树认证已完成range和所有非差异区间，basis树认证未来差异区间，
+唯一可能半写的“下一range”从恢复proof中排除并在下一次精确覆盖后认证；全部range已提交时，source树必须
+认证整个payload。恢复按规范range重新生成proof digest和coverage chain，绝不从文件内容猜测进度，也不
+重传已提交range。source与basis树分两次打开，避免两个分页cache同时驻留；目标payload区间合计最多读取
+一遍，唯一未提交range可跳过。
+
+range proof digest绑定完整`ProgressiveRangeProof`和动作版本；file proof digest绑定动作种类、完整
+`FullPayloadProof`、source sidecar摘要和文件摘要。二者都用显式大端长度编码并设置跨架构golden，禁止把
+serde字段顺序作为证明格式。
 
 ## 6. workspace清单与崩溃恢复
 
@@ -163,17 +201,32 @@ maintenance context和deadline治理，逻辑、backend及设备层证据分开�
 
 - payload和sidecar始终顺序传输；basis复制和最终full proof使用大extent，不执行逐叶文件open；
 - patch按合并后的差异范围做positioned I/O，一个范围内部顺序写和顺序回读；
-- transfer buffer、Merkle leaf buffer、分页sidecar cache和ledger buffer共用已准入父能力；
+- transfer buffer、Merkle leaf buffer、分页sidecar cache和ledger buffer共用已准入父能力；执行range时
+  分页tree与transfer buffer同时存活，不能以两者最大值冒充峰值；
 - 当前物理计划已包含basis copy、range readback、final readback、输出写、sidecar和checkpoint上界，执行器逐项
   记账并在任何累计值超过计划时失败关闭；
 - 不在本阶段默认启用Direct I/O、`io_uring`、额外SIMD或sidecar压缩；是否启用只由独立物理HDD及双原生
   A/B证据决定。
 
+Merkle执行前物理计划升级为v4：resident峰值至少包含常驻PLAN/SOURCE，加`tree reader + transfer
+buffer + response-header bound`的同时峰值；patch恢复读取增加basis sidecar一次，sidecar安装后的摘要
+回读与分页打开各计一次。正常初始化的basis目标回读与最终full scrub、恢复时的混合prefix proof与继续执行
+分别按最坏单次尝试计入。该计划仍是一次执行/恢复尝试的硬上界，不声称对无限次外部重启给出有限累计I/O。
+
+v4新增显式`basis_sidecar_recovery_bytes`，等于所有range patch文件的basis sidecar长度之和。设备读上界为
+`basis_read + basis_sidecar_recovery + patch_readback + 2 * final_readback + control_read`；设备写上界仍为
+`output_write + patch_write + control_write`，其中现有`patch_readback_bytes`同时是远端range覆盖写和随后的
+目标range读回上界。`final_readback`含payload及source sidecar，一份覆盖安装后的目标强回读/树打开，另一份
+覆盖恢复prefix proof或最终full proof；恢复当前patch额外打开basis sidecar只计入新字段。resident临时峰值
+取`tree_reader + transfer_buffer + response_header`、ledger、合同和规范文档操作缓冲的最大值，再与常驻
+PLAN/SOURCE相加；所有加法、乘法和usize转换都checked并有精确少1拒绝测试。
+
 ## 9. 实现顺序与硬门禁
 
 1. `repair_ledger`抽取与纯状态转换oracle，证明既有ledger字节不变；
 2. 本地basis `ReuseWhole`及Flat `ReplaceWhole`，覆盖短读写、Interrupted、摘要/长度错误和每个sync边界；
-3. Merkle sidecar传输、范围patch、逐范围写后回读和真实进程退出恢复；
+3. 先把本节Merkle状态机、range successor、v4同时内存/I/O预算及共通exact range writer固化，再实现
+   sidecar传输、范围patch、逐范围写后回读和真实进程退出恢复；
 4. 最终完整验证、语义验证端口和不可变发布；
 5. 严格HTTP Manifest/sidecar/range路由与客户端，覆盖短/超body、重复头、redirect、timeout和代际漂移；
 6. 真实服务E2E覆盖0/1/10/100%差异、重启、旧代lease、readiness、backup/restore；
