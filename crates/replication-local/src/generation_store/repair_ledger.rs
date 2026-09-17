@@ -822,6 +822,7 @@ mod tests {
             &fixture.source,
             crate::generation_repair_tests::execution_environment(),
             Some(&runtime),
+            crate::generation_repair_tests::semantic_profile(),
             GenerationRepairExecutionLimits::default(),
         )
         .unwrap();
@@ -926,6 +927,7 @@ mod tests {
             format_version: 2,
             logical_plan_digest: Digest::blake3(b"ledger-golden-logical"),
             source_generation_digest: Digest::blake3(b"ledger-golden-source"),
+            semantic_profile: crate::generation_repair_tests::semantic_profile(),
             limits: GenerationRepairExecutionLimits {
                 transfer_buffer_bytes: 1_048_576,
                 tree_page_bytes: 65_536,
@@ -991,7 +993,7 @@ mod tests {
         let encoded = encode_ledger(&ledger).unwrap();
         assert_eq!(
             Digest::blake3(&encoded).value,
-            "7796f63182669023db44a675e259af98376784daaf5610ad49b549a6979a68d4"
+            "ed6ea2654f669dca1c4942f2e8863474f85b0dd4d8dfc13245f0293fdbc4b953"
         );
     }
 }

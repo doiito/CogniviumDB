@@ -5,12 +5,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::{ReplicaGenerationManifest, error, generation_manifest::validate_digest};
 
-pub const GENERATION_REPAIR_SEMANTIC_VERSION: u16 = 1;
-const MAXIMUM_SEMANTIC_IDENTITY_BYTES: usize = 128;
+pub const GENERATION_REPAIR_SEMANTIC_VERSION: u16 = 2;
+pub(super) const MAXIMUM_SEMANTIC_IDENTITY_BYTES: usize = 128;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct GenerationRepairSemanticLimits {
+    pub maximum_resident_bytes: u64,
     pub maximum_logical_read_bytes: u64,
     pub maximum_backend_read_bytes: u64,
     pub maximum_metadata_operations: u64,
@@ -19,7 +20,8 @@ pub struct GenerationRepairSemanticLimits {
 
 impl GenerationRepairSemanticLimits {
     pub fn validate(self) -> Result<Self> {
-        if self.maximum_logical_read_bytes == 0
+        if self.maximum_resident_bytes == 0
+            || self.maximum_logical_read_bytes == 0
             || self.maximum_backend_read_bytes == 0
             || self.maximum_metadata_operations == 0
             || self.maximum_elapsed_micros == 0
@@ -66,7 +68,7 @@ impl GenerationRepairSemanticProfile {
 
     pub fn canonical_digest(&self) -> Digest {
         let mut hasher = blake3::Hasher::new();
-        hasher.update(b"cognivium-generation-repair-semantic-profile-v1\0");
+        hasher.update(b"cognivium-generation-repair-semantic-profile-v2\0");
         hasher.update(&self.format_version.to_be_bytes());
         update_bytes(&mut hasher, self.profile_id.as_bytes());
         update_limits(&mut hasher, self.limits);
@@ -103,6 +105,7 @@ pub struct GenerationRepairSemanticReceipt {
     pub receiver_state_digest: Digest,
     pub database_format: String,
     pub authority_digest: Digest,
+    pub resident_bytes: u64,
     pub logical_read_bytes: u64,
     pub backend_read_bytes: u64,
     pub metadata_operations: u64,
@@ -116,6 +119,7 @@ impl GenerationRepairSemanticReceipt {
         request: &GenerationRepairSemanticRequest<'_>,
         database_format: impl Into<String>,
         authority_digest: Digest,
+        resident_bytes: u64,
         logical_read_bytes: u64,
         backend_read_bytes: u64,
         metadata_operations: u64,
@@ -129,6 +133,7 @@ impl GenerationRepairSemanticReceipt {
             receiver_state_digest: request.source_manifest.receiver_state_digest.clone(),
             database_format: database_format.into(),
             authority_digest,
+            resident_bytes,
             logical_read_bytes,
             backend_read_bytes,
             metadata_operations,
@@ -151,7 +156,7 @@ impl GenerationRepairSemanticReceipt {
 
     pub fn canonical_digest(&self) -> Digest {
         let mut hasher = blake3::Hasher::new();
-        hasher.update(b"cognivium-generation-repair-semantic-receipt-v1\0");
+        hasher.update(b"cognivium-generation-repair-semantic-receipt-v2\0");
         hasher.update(&self.format_version.to_be_bytes());
         update_bytes(&mut hasher, self.profile_id.as_bytes());
         for digest in [
@@ -164,6 +169,7 @@ impl GenerationRepairSemanticReceipt {
         update_bytes(&mut hasher, self.database_format.as_bytes());
         update_digest(&mut hasher, &self.authority_digest);
         for value in [
+            self.resident_bytes,
             self.logical_read_bytes,
             self.backend_read_bytes,
             self.metadata_operations,
@@ -196,7 +202,8 @@ impl GenerationRepairSemanticReceipt {
             return Err(invalid("repair semantic receipt identity is invalid"));
         }
         let limits = request.profile.limits;
-        if self.logical_read_bytes > limits.maximum_logical_read_bytes
+        if self.resident_bytes > limits.maximum_resident_bytes
+            || self.logical_read_bytes > limits.maximum_logical_read_bytes
             || self.backend_read_bytes > limits.maximum_backend_read_bytes
             || self.metadata_operations > limits.maximum_metadata_operations
             || self.elapsed_micros > limits.maximum_elapsed_micros
@@ -244,6 +251,7 @@ fn valid_identity(value: &str) -> bool {
 
 fn update_limits(hasher: &mut blake3::Hasher, limits: GenerationRepairSemanticLimits) {
     for value in [
+        limits.maximum_resident_bytes,
         limits.maximum_logical_read_bytes,
         limits.maximum_backend_read_bytes,
         limits.maximum_metadata_operations,
@@ -285,6 +293,7 @@ mod tests {
 
     fn limits() -> GenerationRepairSemanticLimits {
         GenerationRepairSemanticLimits {
+            maximum_resident_bytes: 50,
             maximum_logical_read_bytes: 100,
             maximum_backend_read_bytes: 200,
             maximum_metadata_operations: 30,
@@ -297,15 +306,16 @@ mod tests {
         let profile = GenerationRepairSemanticProfile::new("engine-v1", limits()).unwrap();
         assert_eq!(
             profile.profile_digest.value,
-            "b9290f9465e2f0c776a9ff61046c7e4dd9d77270d7fd0e7f3eb0244cf41a6e83"
+            "c6ce14d45f11e38f04814f187255150718917e7873b45a19506ba9f456b02d3d"
         );
         profile.validate().unwrap();
-        for field in 0..4 {
+        for field in 0..5 {
             let mut changed = profile.clone();
             match field {
-                0 => changed.limits.maximum_logical_read_bytes += 1,
-                1 => changed.limits.maximum_backend_read_bytes += 1,
-                2 => changed.limits.maximum_metadata_operations += 1,
+                0 => changed.limits.maximum_resident_bytes += 1,
+                1 => changed.limits.maximum_logical_read_bytes += 1,
+                2 => changed.limits.maximum_backend_read_bytes += 1,
+                3 => changed.limits.maximum_metadata_operations += 1,
                 _ => changed.limits.maximum_elapsed_micros += 1,
             }
             assert!(changed.validate().is_err());
@@ -333,6 +343,23 @@ mod tests {
     #[test]
     fn verifier_contract_is_object_safe() {
         assert_object_safe(&CompileOnlyVerifier);
+
+        let fixture = crate::generation_repair_tests::fixture();
+        let admitted = GenerationRepairSemanticProfile::new("engine-v1", limits()).unwrap();
+        let execution = Digest::blake3(b"semantic-profile-mismatch");
+        let request = GenerationRepairSemanticRequest {
+            candidate_root: Path::new("candidate"),
+            source_manifest: &fixture.source,
+            execution_digest: &execution,
+            profile: &admitted,
+            deadline: Deadline::after(std::time::Duration::from_secs(1)),
+        };
+        assert_eq!(
+            verify_repair_semantics(&CompileOnlyVerifier, &request)
+                .unwrap_err()
+                .code,
+            "REPLICA_REPAIR_SEMANTIC_CONFLICT"
+        );
     }
 
     #[test]
@@ -351,6 +378,7 @@ mod tests {
             &request,
             "database-v1",
             Digest::blake3(b"semantic-authority"),
+            40,
             80,
             160,
             20,
@@ -359,7 +387,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             receipt.receipt_digest.value,
-            "1082914bfeeff58253ffacf2464afbbf5923a762f15b7c6b946c2188732323ff"
+            "f9af07a505b6cff916b9b8cda26fe4a93994b91d6ca85a529e9c371390098ba1"
         );
         receipt.validate_against(&request).unwrap();
 
@@ -368,6 +396,13 @@ mod tests {
         over.receipt_digest = over.canonical_digest();
         assert_eq!(
             over.validate_against(&request).unwrap_err().code,
+            "REPLICA_REPAIR_SEMANTIC_LIMIT"
+        );
+        let mut over_resident = receipt.clone();
+        over_resident.resident_bytes = 51;
+        over_resident.receipt_digest = over_resident.canonical_digest();
+        assert_eq!(
+            over_resident.validate_against(&request).unwrap_err().code,
             "REPLICA_REPAIR_SEMANTIC_LIMIT"
         );
         let mut rebound = receipt;

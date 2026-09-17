@@ -472,6 +472,20 @@ pub(crate) fn execution_environment() -> GenerationRepairExecutionEnvironment {
     }
 }
 
+pub(crate) fn semantic_profile() -> GenerationRepairSemanticProfile {
+    GenerationRepairSemanticProfile::new(
+        "test-engine-v2",
+        GenerationRepairSemanticLimits {
+            maximum_resident_bytes: 8 * 1024 * 1024,
+            maximum_logical_read_bytes: 64 * 1024 * 1024,
+            maximum_backend_read_bytes: 64 * 1024 * 1024,
+            maximum_metadata_operations: 1024,
+            maximum_elapsed_micros: 1_000_000,
+        },
+    )
+    .unwrap()
+}
+
 pub(crate) fn execution_runtime() -> GenerationIntegrityRuntime {
     GenerationIntegrityRuntime::with_builtins(
         SharedMemoryBudget::new(512 * 1024 * 1024),
@@ -497,6 +511,7 @@ fn physical_execution_plan_rounds_capacity_and_bounds_every_io_class() {
         &fixture.source,
         execution_environment(),
         Some(&runtime),
+        semantic_profile(),
         GenerationRepairExecutionLimits::default(),
     )
     .unwrap();
@@ -523,7 +538,7 @@ fn physical_execution_plan_rounds_capacity_and_bounds_every_io_class() {
         physical.execution_digest,
         Digest {
             algorithm: "blake3".to_owned(),
-            value: "03e141f6574bf0e379fa0a74e1fcaa74ed2c93877ea7476b59d85eec645ac1f7".to_owned(),
+            value: "9ef5604bbcf0a637d3923945ab1de56f47590e16dfa3b60863eba2f4866db6af".to_owned(),
         }
     );
 
@@ -567,6 +582,7 @@ fn every_physical_execution_limit_is_exact_and_one_short_fails() {
         &fixture.source,
         execution_environment(),
         Some(&runtime),
+        semantic_profile(),
         GenerationRepairExecutionLimits::default(),
     )
     .unwrap();
@@ -586,6 +602,7 @@ fn every_physical_execution_limit_is_exact_and_one_short_fails() {
         &fixture.source,
         execution_environment(),
         Some(&runtime),
+        semantic_profile(),
         exact,
     )
     .unwrap();
@@ -620,6 +637,7 @@ fn every_physical_execution_limit_is_exact_and_one_short_fails() {
                 &fixture.source,
                 execution_environment(),
                 Some(&runtime),
+                semantic_profile(),
                 limits,
             )
             .unwrap_err()
@@ -627,6 +645,60 @@ fn every_physical_execution_limit_is_exact_and_one_short_fails() {
             "REPLICA_REPAIR_EXECUTION_LIMIT"
         );
     }
+}
+
+#[test]
+fn semantic_profile_is_physically_admitted_and_deadline_bound() {
+    let fixture = fixture();
+    let logical = plan_generation_repair(
+        &fixture.basis,
+        &fixture.source,
+        fixture.differences,
+        fixture.limits,
+    )
+    .unwrap();
+    let runtime = execution_runtime();
+    let profile = semantic_profile();
+    let physical = plan_generation_repair_execution(
+        &logical,
+        &fixture.basis,
+        &fixture.source,
+        execution_environment(),
+        Some(&runtime),
+        profile.clone(),
+        GenerationRepairExecutionLimits::default(),
+    )
+    .unwrap();
+    assert_eq!(physical.semantic_profile, profile);
+    assert!(
+        physical.device_read_bytes >= physical.semantic_profile.limits.maximum_backend_read_bytes
+    );
+    assert!(
+        physical.metadata_operation_upper_bound
+            >= physical.semantic_profile.limits.maximum_metadata_operations
+    );
+    assert!(
+        physical.resident_bytes as u64 >= physical.semantic_profile.limits.maximum_resident_bytes
+    );
+
+    let mut too_slow = semantic_profile();
+    too_slow.limits.maximum_elapsed_micros =
+        GenerationRepairExecutionLimits::default().deadline_millis * 1_000 + 1;
+    too_slow.profile_digest = too_slow.canonical_digest();
+    assert_eq!(
+        plan_generation_repair_execution(
+            &logical,
+            &fixture.basis,
+            &fixture.source,
+            execution_environment(),
+            Some(&runtime),
+            too_slow,
+            GenerationRepairExecutionLimits::default(),
+        )
+        .unwrap_err()
+        .code,
+        "REPLICA_REPAIR_EXECUTION_LIMIT"
+    );
 }
 
 #[test]
@@ -646,6 +718,7 @@ fn physical_execution_rejects_unavailable_tree_and_oversized_requests() {
             &fixture.source,
             execution_environment(),
             None,
+            semantic_profile(),
             GenerationRepairExecutionLimits::default(),
         )
         .unwrap_err()
@@ -663,6 +736,7 @@ fn physical_execution_rejects_unavailable_tree_and_oversized_requests() {
             &fixture.source,
             environment,
             Some(&runtime),
+            semantic_profile(),
             GenerationRepairExecutionLimits::default(),
         )
         .unwrap_err()

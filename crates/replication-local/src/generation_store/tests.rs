@@ -643,6 +643,7 @@ fn generation_repair_admission_holds_parent_memory_and_capacity_without_staging_
             &installed,
             source.clone(),
             logical,
+            crate::generation_repair_tests::semantic_profile(),
             GenerationRepairExecutionLimits::default(),
             &parent,
         )
@@ -678,6 +679,7 @@ fn generation_repair_admission_holds_parent_memory_and_capacity_without_staging_
                 &installed,
                 source,
                 logical_for_rejection,
+                crate::generation_repair_tests::semantic_profile(),
                 GenerationRepairExecutionLimits::default(),
                 &one_short,
             )
@@ -711,6 +713,7 @@ fn generation_repair_workspace_is_durable_idempotent_and_preserved_on_reopen() {
             &installed,
             source.clone(),
             logical.clone(),
+            crate::generation_repair_tests::semantic_profile(),
             GenerationRepairExecutionLimits::default(),
             &parent,
         )
@@ -772,6 +775,7 @@ fn generation_repair_workspace_is_durable_idempotent_and_preserved_on_reopen() {
             &installed,
             source,
             logical,
+            crate::generation_repair_tests::semantic_profile(),
             GenerationRepairExecutionLimits::default(),
             &parent,
         )
@@ -848,6 +852,7 @@ fn generation_repair_executor_replaces_and_reuses_flat_files_one_at_a_time() {
             &installed,
             source_manifest,
             logical,
+            crate::generation_repair_tests::semantic_profile(),
             GenerationRepairExecutionLimits::default(),
             &parent,
         )
@@ -949,6 +954,7 @@ fn generation_repair_executor_retries_only_the_uncheckpointed_flat_file() {
             &installed,
             source_manifest,
             logical,
+            crate::generation_repair_tests::semantic_profile(),
             GenerationRepairExecutionLimits::default(),
             &parent,
         )
@@ -1001,6 +1007,7 @@ fn generation_repair_resume_rejects_corrupted_completed_flat_prefix() {
             &installed,
             source_manifest,
             logical,
+            crate::generation_repair_tests::semantic_profile(),
             GenerationRepairExecutionLimits::default(),
             &parent,
         )
@@ -1055,6 +1062,7 @@ fn generation_repair_resume_rejects_future_members_without_deleting_evidence() {
             &installed,
             source_manifest,
             logical,
+            crate::generation_repair_tests::semantic_profile(),
             GenerationRepairExecutionLimits::default(),
             &parent,
         )
@@ -1112,6 +1120,7 @@ fn generation_repair_ledger_uncertainty_poison_requires_durable_reopen() {
             &installed,
             source_manifest,
             logical,
+            crate::generation_repair_tests::semantic_profile(),
             GenerationRepairExecutionLimits::default(),
             &parent,
         )
@@ -1173,6 +1182,7 @@ fn generation_repair_workspace_resume_reconstructs_plan_and_reserves_only_remain
             &installed,
             source,
             logical,
+            crate::generation_repair_tests::semantic_profile(),
             GenerationRepairExecutionLimits::default(),
             &initial_parent,
         )
@@ -1213,6 +1223,10 @@ fn generation_repair_workspace_resume_reconstructs_plan_and_reserves_only_remain
     assert_eq!(resumed.path(), workspace_path);
     assert_eq!(resumed.sequence(), 2);
     assert_eq!(resumed.execution_plan(), &execution);
+    assert_eq!(
+        resumed.execution_plan().semantic_profile,
+        crate::generation_repair_tests::semantic_profile()
+    );
     assert_eq!(resumed.reserved_memory_bytes(), execution.resident_bytes);
     assert_eq!(resumed.reserved_capacity_bytes(), expected_remaining);
     assert_eq!(resumed_parent.usage().used, execution.resident_bytes);
@@ -1243,6 +1257,7 @@ fn generation_repair_workspace_resume_rejects_one_short_parent_before_document_d
             &installed,
             source,
             logical,
+            crate::generation_repair_tests::semantic_profile(),
             GenerationRepairExecutionLimits::default(),
             &initial_parent,
         )
@@ -1281,6 +1296,7 @@ fn generation_repair_workspace_resume_rejects_resigned_environment_change() {
             &installed,
             source,
             logical,
+            crate::generation_repair_tests::semantic_profile(),
             GenerationRepairExecutionLimits::default(),
             &initial_parent,
         )
@@ -1330,6 +1346,7 @@ fn generation_repair_workspace_resume_rejects_changed_current_basis() {
             &installed,
             source,
             logical,
+            crate::generation_repair_tests::semantic_profile(),
             GenerationRepairExecutionLimits::default(),
             &initial_parent,
         )
@@ -1380,6 +1397,7 @@ fn generation_repair_workspace_resume_finishes_preparation_from_one_valid_slot()
             &installed,
             source,
             logical,
+            crate::generation_repair_tests::semantic_profile(),
             GenerationRepairExecutionLimits::default(),
             &initial_parent,
         )
@@ -1451,6 +1469,7 @@ fn generation_repair_workspace_initial_publication_faults_are_retryable() {
                     &installed,
                     source.clone(),
                     logical.clone(),
+                    crate::generation_repair_tests::semantic_profile(),
                     GenerationRepairExecutionLimits::default(),
                     &parent,
                 )
@@ -1477,6 +1496,7 @@ fn generation_repair_workspace_initial_publication_faults_are_retryable() {
                     &installed,
                     source,
                     logical,
+                    crate::generation_repair_tests::semantic_profile(),
                     GenerationRepairExecutionLimits::default(),
                     &retry_parent,
                 )
@@ -1524,6 +1544,7 @@ fn generation_repair_workspace_candidate_ledger_faults_recover_last_valid_slot()
                     &installed,
                     source.clone(),
                     logical.clone(),
+                    crate::generation_repair_tests::semantic_profile(),
                     GenerationRepairExecutionLimits::default(),
                     &parent,
                 )
@@ -1549,6 +1570,7 @@ fn generation_repair_workspace_candidate_ledger_faults_recover_last_valid_slot()
                     &installed,
                     source,
                     logical,
+                    crate::generation_repair_tests::semantic_profile(),
                     GenerationRepairExecutionLimits::default(),
                     &retry_parent,
                 )
@@ -1609,6 +1631,7 @@ fn generation_repair_workspace_recovers_every_initial_process_exit_boundary() {
                 &installed,
                 source,
                 logical,
+                crate::generation_repair_tests::semantic_profile(),
                 GenerationRepairExecutionLimits::default(),
                 &parent,
             )
@@ -1642,6 +1665,7 @@ fn generation_repair_workspace_exit_probe() {
             &installed,
             source,
             logical,
+            crate::generation_repair_tests::semantic_profile(),
             GenerationRepairExecutionLimits::default(),
             &parent,
         )

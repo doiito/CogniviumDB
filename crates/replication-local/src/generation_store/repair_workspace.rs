@@ -18,7 +18,8 @@ use super::{
     LocalGenerationStore, current_generation_name, load_generation_manifest,
     plan_generation_repair_execution, read_directory,
     repair_contract::{
-        REPAIR_WORKSPACE_CONTRACT_BYTES, RepairWorkspaceContract, RepairWorkspaceContractResources,
+        REPAIR_WORKSPACE_CONTRACT_BYTES, RepairWorkspaceContract, RepairWorkspaceContractIdentity,
+        RepairWorkspaceContractResources,
     },
     repair_coverage::{RepairAttemptCoverage, VerifiedRepairFileIdentities},
     repair_executor::{validate_repair_namespace, verify_completed_prefix},
@@ -125,14 +126,12 @@ impl GenerationRepairWorkspace {
         verifier: &dyn GenerationRepairSemanticVerifier,
     ) -> Result<GenerationRepairSemanticReceipt> {
         self.begin_generation_verification()?;
-        let profile = verifier.profile()?;
-        profile.validate()?;
         let receipt = {
             let request = GenerationRepairSemanticRequest {
                 candidate_root: &self.path,
                 source_manifest: self.source_manifest(),
                 execution_digest: &self.execution_plan().execution_digest,
-                profile: &profile,
+                profile: &self.execution_plan().semantic_profile,
                 deadline: self.admission.deadline(),
             };
             verify_repair_semantics(verifier, &request)?
@@ -354,6 +353,7 @@ impl LocalGenerationStore {
             &source,
             environment,
             self.integrity_runtime.as_ref(),
+            contract.semantic_profile.clone(),
             contract.limits,
         )?;
         if contract != contract_for_inputs(&logical, &source, &execution)? {
@@ -747,10 +747,13 @@ fn contract_for_inputs(
     execution: &GenerationRepairExecutionPlan,
 ) -> Result<RepairWorkspaceContract> {
     RepairWorkspaceContract::new(
-        logical.basis.generation_digest.clone(),
-        logical.plan_digest.clone(),
-        source.generation_digest.clone(),
-        execution.execution_digest.clone(),
+        RepairWorkspaceContractIdentity {
+            basis_generation_digest: logical.basis.generation_digest.clone(),
+            logical_plan_digest: logical.plan_digest.clone(),
+            source_generation_digest: source.generation_digest.clone(),
+            execution_digest: execution.execution_digest.clone(),
+            semantic_profile: execution.semantic_profile.clone(),
+        },
         execution.limits,
         execution.environment,
         RepairWorkspaceContractResources {

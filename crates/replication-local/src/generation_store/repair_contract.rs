@@ -5,11 +5,15 @@ use crate::generation_manifest::validate_digest;
 use super::{
     GENERATION_REPAIR_EXECUTION_PLAN_VERSION, GenerationRepairExecutionEnvironment,
     GenerationRepairExecutionLimits,
+    repair_semantic::{
+        GenerationRepairSemanticLimits, GenerationRepairSemanticProfile,
+        MAXIMUM_SEMANTIC_IDENTITY_BYTES,
+    },
 };
 
-pub(super) const REPAIR_WORKSPACE_CONTRACT_BYTES: usize = 512;
+pub(super) const REPAIR_WORKSPACE_CONTRACT_BYTES: usize = 768;
 const HASH_OFFSET: usize = REPAIR_WORKSPACE_CONTRACT_BYTES - 32;
-const FORMAT_VERSION: u16 = 1;
+const FORMAT_VERSION: u16 = 2;
 const MAGIC: &[u8] = b"COGNIVIUM-REPAIR-WORKSPACE";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,11 +25,21 @@ pub(super) struct RepairWorkspaceContractResources {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct RepairWorkspaceContractIdentity {
+    pub(super) basis_generation_digest: Digest,
+    pub(super) logical_plan_digest: Digest,
+    pub(super) source_generation_digest: Digest,
+    pub(super) execution_digest: Digest,
+    pub(super) semantic_profile: GenerationRepairSemanticProfile,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct RepairWorkspaceContract {
     pub(super) basis_generation_digest: Digest,
     pub(super) logical_plan_digest: Digest,
     pub(super) source_generation_digest: Digest,
     pub(super) execution_digest: Digest,
+    pub(super) semantic_profile: GenerationRepairSemanticProfile,
     pub(super) limits: GenerationRepairExecutionLimits,
     pub(super) environment: GenerationRepairExecutionEnvironment,
     pub(super) resident_bytes: u64,
@@ -36,19 +50,17 @@ pub(super) struct RepairWorkspaceContract {
 
 impl RepairWorkspaceContract {
     pub(super) fn new(
-        basis_generation_digest: Digest,
-        logical_plan_digest: Digest,
-        source_generation_digest: Digest,
-        execution_digest: Digest,
+        identity: RepairWorkspaceContractIdentity,
         limits: GenerationRepairExecutionLimits,
         environment: GenerationRepairExecutionEnvironment,
         resources: RepairWorkspaceContractResources,
     ) -> Result<Self> {
         let contract = Self {
-            basis_generation_digest,
-            logical_plan_digest,
-            source_generation_digest,
-            execution_digest,
+            basis_generation_digest: identity.basis_generation_digest,
+            logical_plan_digest: identity.logical_plan_digest,
+            source_generation_digest: identity.source_generation_digest,
+            execution_digest: identity.execution_digest,
+            semantic_profile: identity.semantic_profile,
             limits,
             environment,
             resident_bytes: resources.resident_bytes,
@@ -81,6 +93,15 @@ impl RepairWorkspaceContract {
             &self.execution_digest,
         ] {
             write_digest(&mut bytes, &mut offset, digest)?;
+        }
+        write_digest(
+            &mut bytes,
+            &mut offset,
+            &self.semantic_profile.profile_digest,
+        )?;
+        write_semantic_identity(&mut bytes, &mut offset, &self.semantic_profile.profile_id)?;
+        for value in encode_semantic_limits(self.semantic_profile.limits) {
+            write_u64(&mut bytes, &mut offset, value)?;
         }
         for value in encode_limits(self.limits)? {
             write_u64(&mut bytes, &mut offset, value)?;
@@ -126,6 +147,18 @@ impl RepairWorkspaceContract {
         let logical_plan_digest = read_digest(bytes, &mut offset)?;
         let source_generation_digest = read_digest(bytes, &mut offset)?;
         let execution_digest = read_digest(bytes, &mut offset)?;
+        let semantic_profile_digest = read_digest(bytes, &mut offset)?;
+        let semantic_profile_id = read_semantic_identity(bytes, &mut offset)?;
+        let mut semantic_limit_values = [0_u64; 5];
+        for value in &mut semantic_limit_values {
+            *value = read_u64(bytes, &mut offset)?;
+        }
+        let semantic_profile = GenerationRepairSemanticProfile {
+            format_version: super::GENERATION_REPAIR_SEMANTIC_VERSION,
+            profile_id: semantic_profile_id,
+            limits: decode_semantic_limits(semantic_limit_values)?,
+            profile_digest: semantic_profile_digest,
+        };
         let mut limit_values = [0_u64; 12];
         for value in &mut limit_values {
             *value = read_u64(bytes, &mut offset)?;
@@ -149,10 +182,13 @@ impl RepairWorkspaceContract {
             ));
         }
         Self::new(
-            basis_generation_digest,
-            logical_plan_digest,
-            source_generation_digest,
-            execution_digest,
+            RepairWorkspaceContractIdentity {
+                basis_generation_digest,
+                logical_plan_digest,
+                source_generation_digest,
+                execution_digest,
+                semantic_profile,
+            },
             limits,
             environment,
             RepairWorkspaceContractResources {
@@ -178,6 +214,7 @@ impl RepairWorkspaceContract {
         }
         self.limits.validate().map_err(map_invalid)?;
         self.environment.validate().map_err(map_invalid)?;
+        self.semantic_profile.validate().map_err(map_invalid)?;
         encode_limits(self.limits)?;
         let resident_bytes = usize::try_from(self.resident_bytes)
             .map_err(|_| limit("repair contract resident bytes exceed address space"))?;
@@ -252,6 +289,58 @@ fn encode_environment(environment: GenerationRepairExecutionEnvironment) -> [u64
         environment.maximum_control_bytes,
         environment.maximum_io_request_bytes,
     ]
+}
+
+fn encode_semantic_limits(limits: GenerationRepairSemanticLimits) -> [u64; 5] {
+    [
+        limits.maximum_resident_bytes,
+        limits.maximum_logical_read_bytes,
+        limits.maximum_backend_read_bytes,
+        limits.maximum_metadata_operations,
+        limits.maximum_elapsed_micros,
+    ]
+}
+
+fn decode_semantic_limits(values: [u64; 5]) -> Result<GenerationRepairSemanticLimits> {
+    GenerationRepairSemanticLimits {
+        maximum_resident_bytes: values[0],
+        maximum_logical_read_bytes: values[1],
+        maximum_backend_read_bytes: values[2],
+        maximum_metadata_operations: values[3],
+        maximum_elapsed_micros: values[4],
+    }
+    .validate()
+    .map_err(map_invalid)
+}
+
+fn write_semantic_identity(
+    target: &mut [u8; REPAIR_WORKSPACE_CONTRACT_BYTES],
+    offset: &mut usize,
+    value: &str,
+) -> Result<()> {
+    let length = u16::try_from(value.len())
+        .map_err(|_| limit("repair semantic profile identity exceeds u16"))?;
+    write_u16(target, offset, length)?;
+    let mut encoded = [0_u8; MAXIMUM_SEMANTIC_IDENTITY_BYTES];
+    encoded
+        .get_mut(..value.len())
+        .ok_or_else(|| limit("repair semantic profile identity exceeds contract"))?
+        .copy_from_slice(value.as_bytes());
+    write_fixed(target, offset, &encoded)
+}
+
+fn read_semantic_identity(
+    source: &[u8; REPAIR_WORKSPACE_CONTRACT_BYTES],
+    offset: &mut usize,
+) -> Result<String> {
+    let length = usize::from(read_u16(source, offset)?);
+    let encoded: [u8; MAXIMUM_SEMANTIC_IDENTITY_BYTES] = read_fixed(source, offset)?;
+    if length == 0 || length > encoded.len() || encoded[length..].iter().any(|byte| *byte != 0) {
+        return Err(invalid("repair semantic profile identity is invalid"));
+    }
+    std::str::from_utf8(&encoded[..length])
+        .map(str::to_owned)
+        .map_err(|_| invalid("repair semantic profile identity is not UTF-8"))
 }
 
 fn write_digest(
@@ -366,7 +455,7 @@ fn hex_nibble(value: u8) -> Result<u8> {
 
 fn contract_digest(bytes: &[u8]) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new();
-    hasher.update(b"cognivium-repair-workspace-contract-v1\0");
+    hasher.update(b"cognivium-repair-workspace-contract-v2\0");
     hasher.update(bytes);
     *hasher.finalize().as_bytes()
 }
@@ -391,10 +480,23 @@ mod tests {
 
     fn contract() -> RepairWorkspaceContract {
         RepairWorkspaceContract::new(
-            Digest::blake3(b"basis"),
-            Digest::blake3(b"logical"),
-            Digest::blake3(b"source"),
-            Digest::blake3(b"execution"),
+            RepairWorkspaceContractIdentity {
+                basis_generation_digest: Digest::blake3(b"basis"),
+                logical_plan_digest: Digest::blake3(b"logical"),
+                source_generation_digest: Digest::blake3(b"source"),
+                execution_digest: Digest::blake3(b"execution"),
+                semantic_profile: GenerationRepairSemanticProfile::new(
+                    "test-engine-v2",
+                    GenerationRepairSemanticLimits {
+                        maximum_resident_bytes: 4096,
+                        maximum_logical_read_bytes: 8192,
+                        maximum_backend_read_bytes: 16_384,
+                        maximum_metadata_operations: 32,
+                        maximum_elapsed_micros: 1_000,
+                    },
+                )
+                .unwrap(),
+            },
             GenerationRepairExecutionLimits::default(),
             GenerationRepairExecutionEnvironment {
                 allocation_unit_bytes: 4096,
@@ -418,7 +520,7 @@ mod tests {
         let bytes = expected.encode().unwrap();
         assert_eq!(bytes.len(), REPAIR_WORKSPACE_CONTRACT_BYTES);
         assert_eq!(RepairWorkspaceContract::decode(&bytes).unwrap(), expected);
-        for index in [0, 31, 32, 35, 40, 167, 291, 479, 511] {
+        for index in [0, 31, 32, 35, 40, 167, 291, 479, 735, 767] {
             let mut damaged = bytes;
             damaged[index] ^= 1;
             assert!(RepairWorkspaceContract::decode(&damaged).is_err());
@@ -430,7 +532,7 @@ mod tests {
         let bytes = contract().encode().unwrap();
         assert_eq!(
             Digest::blake3(&bytes).value,
-            "ed54eb879acaead42a3ab633803abe96335fc131984be338099d2e301466e1bf"
+            "3e9d879a1e022627244e53d7330405fc00045b9b08e7a3b2f45513ee90f9720b"
         );
     }
 }

@@ -138,15 +138,16 @@ ledger格式绑定basis/source/logical/execution四个digest、单调sequence、
 
 #### 2.4.2 有界重开与剩余容量重准入
 
-resume不能先解析任意大小ledger再从ledger中取得自身上限。每个workspace因此增加固定512 byte的
-`repair-control/WORKSPACE.bin` bootstrap contract，使用独立版本、固定大端字段和尾部BLAKE3，绑定
-basis/logical/source/execution四个digest、完整执行limits、resident/capacity与PLAN/SOURCE精确字节，以及目标
+resume不能先解析任意大小ledger再从ledger中取得自身上限。初始实现为固定512 byte，资源计划v5后升级为
+固定768 byte v2的`repair-control/WORKSPACE.bin` bootstrap contract，使用独立版本、固定大端字段和尾部
+BLAKE3，绑定basis/logical/source/execution四个digest、完整语义profile、执行limits、resident/capacity与
+PLAN/SOURCE精确字节，以及目标
 allocation unit、Manifest/control和设备单请求上限。初始化先同步该contract再写任何JSON；workspace目录名
 必须等于contract中的execution digest。未知版本、非零保留字节、错误摘要、数值不能转换到当前架构或
 当前store/device环境漂移均失败关闭，不尝试猜测旧计划。
 
 resume由调用方提供父内存账户，但不要求重新提供逻辑plan、source Manifest或旧admission。它先取得
-精确512-byte reservation并把contract读入固定栈buffer；contract通过后在同一个不可复制reservation上
+精确固定长度reservation并把contract读入固定栈buffer；contract通过后在同一个不可复制reservation上
 原子`grow`到物理计划的完整resident上限，内存少1必须发生在读取PLAN、SOURCE或ledger之前。随后有界
 加载并验证规范PLAN/SOURCE、当前basis Manifest和双槽ledger，以contract中的limits/environment重新计算
 完整物理计划；任何字段或execution digest漂移均拒绝。
@@ -236,7 +237,7 @@ sequence 2，把状态从`Initializing`推进为`Prepared`。两个ledger都嵌�
 ## 11. 第2D阶段有界重开证据
 
 `LocalGenerationStore::resume_generation_repair_workspace`只需要execution digest和调用方父内存账户，不要求
-调用方重新构造旧逻辑输入或admission。实现先在512 byte reservation下用固定栈buffer读取并验证
+调用方重新构造旧逻辑输入或admission。当前实现先在768 byte reservation下用固定栈buffer读取并验证
 `WORKSPACE.bin`，随后在同一不可复制reservation上增长到合同声明的完整resident量；只有增长成功后才
 枚举控制目录并解析PLAN、SOURCE和ledger；两个原始文档buffer按顺序释放，不在峰值阶段同时保留。
 PLAN/SOURCE必须是规范编码，当前CURRENT必须仍为合同basis，

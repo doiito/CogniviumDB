@@ -1,6 +1,6 @@
 # ADR-0237：修复覆盖证书、语义验证端口与不可变发布Journal
 
-- 状态：Partial implementation；attempt coverage、语义验证端口及Verifying转换已实现，publication journal尚未实现
+- 状态：Partial implementation；attempt coverage、语义验证端口、资源v5语义准入及Verifying转换已实现，publication journal尚未实现
 - 日期：2026-09-18
 - 关联：ADR-0223、0224、0225、0235、0236
 
@@ -178,6 +178,11 @@ verifier预算由实现profile在admission前给出，执行receipt必须不超�
 任一上限少1都在workspace I/O前失败。v5不改变SIMD、Direct I/O、`io_uring`和压缩默认策略，仍需独立物理
 HDD与双原生A/B证据。
 
+当前已实现其中的语义准入部分：execution plan v5直接携带规范profile并绑定其摘要；固定768-byte
+workspace bootstrap v2携带完整profile，使resume在解析可变JSON前即可恢复相同预算。semantic resident
+峰值参与父内存reservation，backend读取与metadata上限进入设备计划，elapsed上限不得超过全程deadline。
+Manifest、journal、CURRENT和发布故障恢复对应的容量及I/O增量随publication journal实现一并完成。
+
 ## 9. 验证门禁
 
 1. coverage纯状态机：Flat/Merkle三动作、重开重建、文件身份变化、ledger不确定和固定摘要；
@@ -196,16 +201,17 @@ HDD与双原生A/B证据。
 全部已完成prefix时重建证书。完整证书必须逐字段等于source文件/range/member总数和ledger coverage，seal前
 可以只重新枚举身份；同长度写入也会因mtime/ctime身份变化被拒绝。证书不落盘，重启后不会相信历史健康。
 
-语义端口现有版本化profile、四类非零上限、object-safe verifier、强绑定execution/source/receiver/database
+语义端口现有版本化profile、五类非零上限、object-safe verifier、强绑定execution/source/receiver/database
 format/authority和实际I/O的receipt，以及profile/receipt跨架构固定摘要。workspace只有在完整coverage和当前
 文件身份同时成立时才能把ledger从`BuildingFiles`推进`VerifyingGeneration`；语义调用前后各复核一次身份，
-profile在调用边界漂移、receipt篡改或任一上限超额都失败关闭。137个replication-local库测试全部通过。
+profile在调用边界漂移、receipt篡改或任一上限超额都失败关闭。资源v5把完整profile绑定到execution摘要及
+bootstrap，并在workspace创建前准入resident/backend读/metadata/elapsed上限。
 
 内容proof与coverage间的descriptor闭环也已实现：Flat readback保留实际打开文件的冻结身份；Merkle full
 proof同时保留payload及已完整认证sidecar的冻结身份。ledger checkpoint后coverage只接受这些proof产生的
 身份，并再次核对规范路径仍指向同一设备/inode/mtime/ctime/长度；proof与记录之间的同长度替换会失败，
 随后语义验证前后的身份复核继续检测记录后的变化。
 
-当前仍未实现资源计划v5对语义profile的admission绑定、真实Engine语义适配、Ready/Published successor、
-publication journal或CURRENT发布。在这些实现、故障矩阵和物理门禁完成前，`AllFilesDurable`及
+当前仍未实现真实Engine语义适配、Ready/Published successor、publication journal或CURRENT发布；资源
+v5中与journal/CURRENT有关的容量和恢复I/O也随上述实现保持开放。在这些实现、故障矩阵和物理门禁完成前，`AllFilesDurable`及
 `VerifyingGeneration`都不是可发布或生产就绪信号。

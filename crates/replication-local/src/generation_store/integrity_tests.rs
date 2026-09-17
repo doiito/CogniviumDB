@@ -44,6 +44,7 @@ impl TestRepairSemanticVerifier {
             profile: crate::GenerationRepairSemanticProfile::new(
                 "test-engine-v1",
                 crate::GenerationRepairSemanticLimits {
+                    maximum_resident_bytes: 8 * 1024 * 1024,
                     maximum_logical_read_bytes: 64 * 1024 * 1024,
                     maximum_backend_read_bytes: 64 * 1024 * 1024,
                     maximum_metadata_operations: 16,
@@ -69,6 +70,7 @@ impl crate::GenerationRepairSemanticVerifier for TestRepairSemanticVerifier {
             request,
             "test-database-v1",
             Digest::blake3(&payload),
+            payload.len() as u64,
             payload.len() as u64,
             payload.len() as u64,
             1,
@@ -223,6 +225,7 @@ fn merkle_patch_caches_tree_across_ranges_then_completes_full_file_proof() {
             &installed,
             source_manifest,
             logical,
+            TestRepairSemanticVerifier::new().profile,
             GenerationRepairExecutionLimits::default(),
             &parent,
         )
@@ -386,6 +389,7 @@ fn assert_merkle_whole_action(replace: bool) {
             &installed,
             source_manifest,
             logical,
+            TestRepairSemanticVerifier::new().profile,
             GenerationRepairExecutionLimits::default(),
             &parent,
         )

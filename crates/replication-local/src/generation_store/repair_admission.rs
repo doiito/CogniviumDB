@@ -18,10 +18,11 @@ use crate::{
 use super::{
     InstalledGeneration, LocalGenerationStore, current_generation_name, load_generation_manifest,
     repair_contract::REPAIR_WORKSPACE_CONTRACT_BYTES,
+    repair_semantic::GenerationRepairSemanticProfile,
     repair_source::GENERATION_REPAIR_MAX_RESPONSE_HEADER_BYTES,
 };
 
-pub const GENERATION_REPAIR_EXECUTION_PLAN_VERSION: u16 = 4;
+pub const GENERATION_REPAIR_EXECUTION_PLAN_VERSION: u16 = 5;
 
 const FIXED_LEDGER_CHECKPOINTS: u64 = 5;
 const FIXED_METADATA_OPERATIONS: u64 = 64;
@@ -127,6 +128,7 @@ pub struct GenerationRepairExecutionPlan {
     pub format_version: u16,
     pub logical_plan_digest: Digest,
     pub source_generation_digest: Digest,
+    pub semantic_profile: GenerationRepairSemanticProfile,
     pub limits: GenerationRepairExecutionLimits,
     pub environment: GenerationRepairExecutionEnvironment,
     pub workspace_contract_bytes: u64,
@@ -158,6 +160,7 @@ impl GenerationRepairExecutionPlan {
     pub fn validate(&self) -> Result<()> {
         self.limits.validate()?;
         self.environment.validate()?;
+        self.semantic_profile.validate().map_err(map_invalid)?;
         validate_digest(&self.logical_plan_digest, "repair logical plan").map_err(map_invalid)?;
         validate_digest(&self.source_generation_digest, "repair source generation")
             .map_err(map_invalid)?;
@@ -175,6 +178,16 @@ impl GenerationRepairExecutionPlan {
             })
         {
             return Err(invalid("generation repair execution plan shape is invalid"));
+        }
+        let semantic_deadline_micros = self
+            .limits
+            .deadline_millis
+            .checked_mul(1_000)
+            .ok_or_else(|| limit("generation repair deadline conversion overflows"))?;
+        if self.semantic_profile.limits.maximum_elapsed_micros > semantic_deadline_micros {
+            return Err(invalid(
+                "repair semantic deadline exceeds the execution deadline",
+            ));
         }
         let unit = self.environment.allocation_unit_bytes;
         let expected_directory_allocation = self
@@ -216,6 +229,7 @@ impl GenerationRepairExecutionPlan {
                     .ok_or_else(|| limit("generation repair ledger read bound overflows"))?,
                 self.manifest_document_bytes,
                 self.environment.maximum_control_bytes,
+                self.semantic_profile.limits.maximum_backend_read_bytes,
             ],
             "generation repair device reads",
         )?;
@@ -258,6 +272,8 @@ impl GenerationRepairExecutionPlan {
             REPAIR_WORKSPACE_CONTRACT_BYTES,
             usize::try_from(self.plan_document_bytes).unwrap_or(usize::MAX),
             usize::try_from(self.manifest_document_bytes).unwrap_or(usize::MAX),
+            usize::try_from(self.semantic_profile.limits.maximum_resident_bytes)
+                .unwrap_or(usize::MAX),
         ]
         .into_iter()
         .max()
@@ -303,6 +319,7 @@ impl GenerationRepairExecutionPlan {
             source,
             self.environment,
             integrity_runtime,
+            self.semantic_profile.clone(),
             self.limits,
         )?;
         if &expected != self {
@@ -315,10 +332,11 @@ impl GenerationRepairExecutionPlan {
 
     pub fn canonical_digest(&self) -> Digest {
         let mut hasher = blake3::Hasher::new();
-        hasher.update(b"cognivium-generation-repair-execution-plan-v2\0");
+        hasher.update(b"cognivium-generation-repair-execution-plan-v5\0");
         hasher.update(&self.format_version.to_be_bytes());
         update_digest(&mut hasher, &self.logical_plan_digest);
         update_digest(&mut hasher, &self.source_generation_digest);
+        update_digest(&mut hasher, &self.semantic_profile.profile_digest);
         update_limits(&mut hasher, self.limits);
         update_environment(&mut hasher, self.environment);
         for value in [
@@ -427,11 +445,22 @@ pub fn plan_generation_repair_execution(
     source: &ReplicaGenerationManifest,
     environment: GenerationRepairExecutionEnvironment,
     integrity_runtime: Option<&GenerationIntegrityRuntime>,
+    semantic_profile: GenerationRepairSemanticProfile,
     limits: GenerationRepairExecutionLimits,
 ) -> Result<GenerationRepairExecutionPlan> {
     let limits = limits.validate()?;
     let environment = environment.validate()?;
+    semantic_profile.validate().map_err(map_invalid)?;
     logical.validate_against(basis, source)?;
+    let semantic_deadline_micros = limits
+        .deadline_millis
+        .checked_mul(1_000)
+        .ok_or_else(|| limit("generation repair deadline conversion overflows"))?;
+    if semantic_profile.limits.maximum_elapsed_micros > semantic_deadline_micros {
+        return Err(limit(
+            "repair semantic deadline exceeds the execution deadline",
+        ));
+    }
     if u64::try_from(limits.transfer_buffer_bytes)
         .map_or(true, |bytes| bytes > environment.maximum_io_request_bytes)
     {
@@ -553,6 +582,7 @@ pub fn plan_generation_repair_execution(
             final_readback_bytes,
             final_readback_bytes,
             control_read_bytes,
+            semantic_profile.limits.maximum_backend_read_bytes,
         ],
         "generation repair device reads",
     )?;
@@ -599,6 +629,8 @@ pub fn plan_generation_repair_execution(
         REPAIR_WORKSPACE_CONTRACT_BYTES,
         plan_document.len(),
         manifest_document.len(),
+        usize::try_from(semantic_profile.limits.maximum_resident_bytes)
+            .map_err(|_| limit("repair semantic resident bytes exceed address space"))?,
     ]
     .into_iter()
     .max()
@@ -616,6 +648,7 @@ pub fn plan_generation_repair_execution(
         .and_then(|value| value.checked_add(integrity_files.checked_mul(8)?))
         .and_then(|value| value.checked_add(directory_count.checked_mul(4)?))
         .and_then(|value| value.checked_add(ledger_checkpoint_count.checked_mul(6)?))
+        .and_then(|value| value.checked_add(semantic_profile.limits.maximum_metadata_operations))
         .and_then(|value| value.checked_add(FIXED_METADATA_OPERATIONS))
         .ok_or_else(|| limit("generation repair metadata operation bound overflows"))?;
 
@@ -623,6 +656,7 @@ pub fn plan_generation_repair_execution(
         format_version: GENERATION_REPAIR_EXECUTION_PLAN_VERSION,
         logical_plan_digest: logical.plan_digest.clone(),
         source_generation_digest: source.generation_digest.clone(),
+        semantic_profile,
         limits,
         environment,
         workspace_contract_bytes: REPAIR_WORKSPACE_CONTRACT_BYTES as u64,
@@ -660,6 +694,7 @@ impl LocalGenerationStore {
         basis: &InstalledGeneration,
         source: ReplicaGenerationManifest,
         logical_plan: GenerationRepairPlan,
+        semantic_profile: GenerationRepairSemanticProfile,
         limits: GenerationRepairExecutionLimits,
         memory: &SharedMemoryBudget,
     ) -> Result<GenerationRepairAdmission> {
@@ -703,6 +738,7 @@ impl LocalGenerationStore {
             &source,
             environment,
             self.integrity_runtime.as_ref(),
+            semantic_profile,
             limits,
         )?;
         let deadline = Deadline::after(Duration::from_millis(limits.deadline_millis));

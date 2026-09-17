@@ -27,7 +27,7 @@ ADR-0235已经交付分层Merkle差异、逻辑动作计划、物理资源准入
 ```text
 generation_store/
   repair_workspace.rs       # 初始化、固定合同、resume和能力所有权
-  repair_contract.rs        # 512-byte bootstrap codec
+  repair_contract.rs        # 固定长度bootstrap codec（当前v2为768 byte）
   repair_ledger.rs          # ledger规范、状态转换、双槽发布与恢复选择
   repair_source.rs          # provider-neutral extent请求/响应/Reader SPI
   repair_executor.rs        # next-work、文件动作编排和checkpoint
