@@ -1,16 +1,17 @@
 //! Strict loading and binding of the six operational package fixtures.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, File};
-use std::io::{Read, Take};
-#[cfg(target_os = "linux")]
-use std::os::unix::fs::MetadataExt;
-use std::path::{Component, Path, PathBuf};
+use std::fs;
+use std::path::Path;
 
 use cognivium_replication_api::{MAX_REPLICATION_PAGE_BYTES, ReplicationBatch, ReplicationCodec};
 use cognivium_testkit::benchmark::replication_hdd_operational::SelectionEvidence;
 use serde::Deserialize;
 
+use super::file_input::{
+    bounded_relative_path, canonical_directory, canonical_member_directory, canonical_member_file,
+    read_bounded_json,
+};
 use super::matrix::OperationalPackageCase;
 use super::report::{OperationalConfiguration, OperationalDataset, OperationalVariant};
 use crate::{Error, Result};
@@ -100,7 +101,11 @@ fn load_with_contract(
 ) -> Result<LoadedOperationalMatrix> {
     let root = canonical_directory(root, "operational package root")?;
     let run_manifest = canonical_member_file(&root, run_manifest, "operational run manifest")?;
-    let wire: RunManifestWire = read_bounded_json(&run_manifest, MAX_RUN_MANIFEST_BYTES)?;
+    let wire: RunManifestWire = read_bounded_json(
+        &run_manifest,
+        MAX_RUN_MANIFEST_BYTES,
+        "operational run manifest",
+    )?;
     if wire.schema_version != 1
         || wire.gate != "replication_hdd_operational_input"
         || wire.selection_digest != selection.digest
@@ -111,7 +116,7 @@ fn load_with_contract(
 
     let mut declared = BTreeMap::new();
     for case in wire.cases {
-        validate_relative_directory(&case.directory)?;
+        bounded_relative_path(&case.directory, "operational package directory")?;
         let key = (case.variant, case.dataset);
         if declared.insert(key, case.directory).is_some() {
             return Err(invalid(
@@ -128,12 +133,19 @@ fn load_with_contract(
             let relative = declared
                 .get(&(variant, dataset))
                 .ok_or_else(|| invalid("operational run manifest case matrix is incomplete"))?;
-            let directory = canonical_member_directory(&root, &root.join(relative))?;
+            let directory = canonical_member_directory(
+                &root,
+                &root.join(relative),
+                "operational package directory",
+            )?;
             validate_package_members(&directory)?;
             let manifest_path = directory.join(PACKAGE_MANIFEST);
             let payload_path = directory.join(PACKAGE_PAYLOAD);
-            let batch: ReplicationBatch =
-                read_bounded_json(&manifest_path, MAX_PACKAGE_MANIFEST_BYTES)?;
+            let batch: ReplicationBatch = read_bounded_json(
+                &manifest_path,
+                MAX_PACKAGE_MANIFEST_BYTES,
+                "operational package manifest",
+            )?;
             batch.validate().map_err(stable_error)?;
             let configuration = selection.configuration(variant).clone();
             validate_batch_shape(
@@ -262,88 +274,6 @@ fn validate_package_members(directory: &Path) -> Result<()> {
         ));
     }
     Ok(())
-}
-
-fn canonical_directory(path: &Path, name: &str) -> Result<PathBuf> {
-    let metadata = fs::symlink_metadata(path)?;
-    if metadata.file_type().is_symlink() || !metadata.file_type().is_dir() {
-        return Err(invalid(&format!("{name} is not a regular directory")));
-    }
-    Ok(fs::canonicalize(path)?)
-}
-
-fn canonical_member_directory(root: &Path, path: &Path) -> Result<PathBuf> {
-    let canonical = canonical_directory(path, "operational package directory")?;
-    if canonical == root || !canonical.starts_with(root) {
-        return Err(invalid("operational package directory escapes its root"));
-    }
-    Ok(canonical)
-}
-
-fn canonical_member_file(root: &Path, path: &Path, name: &str) -> Result<PathBuf> {
-    let before = fs::symlink_metadata(path)?;
-    if before.file_type().is_symlink() || !before.file_type().is_file() {
-        return Err(invalid(&format!("{name} is not a regular file")));
-    }
-    let canonical = fs::canonicalize(path)?;
-    if !canonical.starts_with(root) {
-        return Err(invalid(&format!("{name} escapes its root")));
-    }
-    Ok(canonical)
-}
-
-fn validate_relative_directory(value: &str) -> Result<()> {
-    let path = Path::new(value);
-    if value.is_empty()
-        || value.len() > 256
-        || path.is_absolute()
-        || path
-            .components()
-            .any(|component| !matches!(component, Component::Normal(_)))
-    {
-        return Err(invalid(
-            "operational package directory is not a bounded relative path",
-        ));
-    }
-    Ok(())
-}
-
-fn read_bounded_json<T: serde::de::DeserializeOwned>(path: &Path, maximum: u64) -> Result<T> {
-    let before = fs::symlink_metadata(path)?;
-    if before.file_type().is_symlink()
-        || !before.file_type().is_file()
-        || before.len() == 0
-        || before.len() > maximum
-    {
-        return Err(invalid("bounded JSON input is not a valid regular file"));
-    }
-    let file = File::open(path)?;
-    require_same_file(&before, &file.metadata()?)?;
-    let capacity = usize::try_from(before.len())
-        .map_err(|_| invalid("bounded JSON input exceeds this platform"))?;
-    let mut bytes = Vec::new();
-    bytes
-        .try_reserve_exact(capacity)
-        .map_err(|_| invalid("bounded JSON input allocation failed"))?;
-    let mut reader: Take<File> = file.take(maximum.saturating_add(1));
-    reader.read_to_end(&mut bytes)?;
-    if bytes.len() != capacity {
-        return Err(invalid("bounded JSON input changed while it was read"));
-    }
-    serde_json::from_slice(&bytes).map_err(Error::from)
-}
-
-#[cfg(target_os = "linux")]
-fn require_same_file(before: &fs::Metadata, opened: &fs::Metadata) -> Result<()> {
-    if before.dev() != opened.dev() || before.ino() != opened.ino() {
-        return Err(invalid("bounded JSON input changed while it was opened"));
-    }
-    Ok(())
-}
-
-#[cfg(not(target_os = "linux"))]
-fn require_same_file(_before: &fs::Metadata, _opened: &fs::Metadata) -> Result<()> {
-    Err(invalid("operational HDD input loading requires Linux"))
 }
 
 fn update_string(hasher: &mut blake3::Hasher, value: &str) -> Result<()> {

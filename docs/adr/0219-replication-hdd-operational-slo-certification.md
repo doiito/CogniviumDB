@@ -76,6 +76,23 @@ staging directory sync、rename和packages directory sync分别计时，observer
 - `hdd_benchmark::matrix`：验证六个package case并按确定性平衡顺序执行完整配对矩阵；不编码报告schema；
 - `hdd_benchmark::report`：验证收据守恒、构造严格报告并在持久卷有界create-new发布；不执行工作负载。
 
+### 生产运行入口设计
+
+生产入口`cognivium-replication-hdd-operational`一次只生成一个cache×干扰场景报告，必须显式传入选择清单、六包运行清单、package根、执行workspace、
+输出路径、cache模式、干扰模式和`--host-exclusive`。它不创建、下载或猜测1 GiB输入，也不循环六种场景；由外层编排为每个原生架构分别调用六次，能让每份报告
+保持独立失败域并避免一次全局cache驱逐污染后续warm样本。输出父目录、workspace、package根及前台数据库必须与环境证明的mount major:minor一致，输出固定
+create-new，已经存在即失败。
+
+warm入口实例化`warm_verified_preread_v1`并使用已证明leaf的内核计数器；cold入口除上述参数外还强制精确opt-in token和绝对独占锁路径，实例化
+`linux_drop_caches_v1`，不提供降级分支。`idle_qd1`拒绝前台配置；另外两种干扰强制提供版本化、有界、非symlink的前台清单。查询清单只接受同盘既有数据库、
+非空tenant、最多1024条完整`QueryRequest`和有界操作数；入口以只读副本模式打开数据库并在计时前捕获每条完整结果oracle。checkpoint清单只接受同盘既有目录、
+tenant、幂等前缀、单记录payload大小和有界操作数，工作线程继续通过正常事务与checkpoint路径执行。模式与清单variant不一致、未知字段、绝对/逃逸路径、零操作或
+超界均在环境准备及报告写入前失败。
+
+CLI只做参数解析和最终错误码；有界文件读取、工作负载构建、cache构建、同盘验证与矩阵编排分别保留在库模块，便于mutation/E2E测试复用。运行顺序固定为：
+读取并验证选择与输入→采集原生物理环境→验证全部路径同盘→构建前台oracle/cache控制器→构建报告计划→执行平衡矩阵→完整构建报告→同盘原子create-new发布。
+任何阶段失败都不得产生部分成功报告；复制执行器诊断workspace按既有规则保留。
+
 `CacheController::prepare`接收排序、去重、不可变的规范文件清单和预期长度/摘要，返回controller ID、单调序号、已处理bytes、
 准备前后leaf sector计数、boot ID摘要和完整性摘要。所有文件必须是同一被测根下的普通非symlink文件，打开后通过metadata再校验路径替换。
 warm使用固定大小受治buffer顺序读并校验摘要。cold先对持有的目标文件执行写回和文件系统sync，关闭全部目标FD，再由独占Linux宿主控制器执行一次

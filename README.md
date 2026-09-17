@@ -104,7 +104,7 @@ canonical WAL批量追加、正常恢复、完整逻辑/物理复核，并以新
 payload sync和自校验ledger保存耐久页边界，重开顺序复验已完成前缀、截断未记账尾部，并在完成时同文件系统rename发布而不重写完整payload；
 暂存数量、总字节、年龄、容量、成员类型与符号链接均失败关闭或按可证明规则清理。格式、资源与HDD门禁见[ADR-0214](docs/adr/0214-versioned-replication-page-codecs.md)和
 [ADR-0217](docs/adr/0217-crash-resumable-replication-staging.md)，
-精确完成边界见[连续复制验证记录](docs/CONTINUOUS_REPLICATION_VERIFICATION.md)。
+精确完成边界见[连续复制验证记录](docs/CONTINUOUS_REPLICATION_VERIFICATION.md)；物理 HDD 六场景的输入格式、独占宿主要求和生产命令见[运行手册](docs/REPLICATION_HDD_OPERATIONAL_RUNBOOK.md)。
 
 健康检查：
 

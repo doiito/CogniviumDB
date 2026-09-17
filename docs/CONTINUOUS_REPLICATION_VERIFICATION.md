@@ -175,6 +175,11 @@ topology使用规范JSON的BLAKE3绑定；严格读取器重新计算摘要，�
 symlink/路径逃逸/额外成员/打开竞态、package与payload摘要、逻辑bytes、页边界、codec及可压缩数据实际命中均失败关闭。生成的规范package矩阵摘要进入报告计划，
 所有输入根和执行workspace还必须与已证明物理拓扑具有相同mount major:minor，禁止跨NVMe或tmpfs喂数。小型正向、额外成员、symlink和codec漂移测试通过；功能
 fixture使用临时目录但不产出性能报告。生产CLI和真实双架构物理HDD六场景运行仍未完成。
+第10实现步新增单场景生产CLI与库级编排器。入口严格区分warm/cold和idle/query/checkpoint，cold强制精确授权、root/初始namespace及绝对独占锁；query从同盘
+既有数据库以只读副本模式完成verify并预捕获逐查询oracle，checkpoint使用同盘真实事务与checkpoint工作线程。选择、六包、环境、cache、前台、矩阵及create-new
+报告现由一条失败关闭路径串联；所有性能相关根和输出父目录必须匹配已证明mount。共通有界JSON/普通文件/相对路径工具消除了两个输入装载器的重复安全逻辑。
+专项19测试、全workspace strict Clippy、CLI production能力构建和help合同通过；运行方式见[物理HDD运行手册](REPLICATION_HDD_OPERATIONAL_RUNBOOK.md)。当前宿主
+仍是虚拟设备，未实际生成报告，因此双原生物理HDD与部署SLO门禁继续开放。
 原普通`final_sync`基线现也以相同observer精确记录decode/CRC、append、payload sync、manifest sync、目录sync和rename；六arm均有非空阶段证据。
 
 ## 固定WAL范围基础
