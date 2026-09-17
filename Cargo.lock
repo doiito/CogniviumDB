@@ -908,6 +908,7 @@ dependencies = [
  "cognivium-index-runtime",
  "cognivium-index-scalar",
  "cognivium-index-vector-paged",
+ "cognivium-integrity-tree",
  "cognivium-ordered-statistics",
  "cognivium-page-codec",
  "cognivium-query",

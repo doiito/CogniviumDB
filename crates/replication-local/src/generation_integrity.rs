@@ -117,6 +117,13 @@ impl GenerationIntegrityPolicy {
             } => *maximum_total_sidecar_bytes,
         }
     }
+
+    pub fn required_algorithm(&self) -> Option<AlgorithmKey> {
+        match self {
+            Self::FlatV2 => None,
+            Self::MerkleV1 { configuration, .. } => Some(configuration.algorithm),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

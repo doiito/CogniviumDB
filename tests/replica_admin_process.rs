@@ -55,7 +55,7 @@ fn success_json(output: Output) -> serde_json::Value {
 }
 
 #[test]
-fn backup_seed_package_install_verify_and_replay_are_process_safe() {
+fn v2_backup_seed_package_install_verify_promotion_and_replay_are_process_safe() {
     let temporary = tempfile::Builder::new()
         .prefix("replica-admin-")
         .tempdir_in(persistent_parent())
@@ -118,10 +118,23 @@ fn backup_seed_package_install_verify_and_replay_are_process_safe() {
         "replica-admin-source",
         "--term",
         "1",
+        "--generation-format",
+        "merkle-v1",
+        "--generation-merkle-minimum-payload-bytes",
+        "1",
+        "--generation-merkle-leaf-bytes",
+        "65536",
     ]));
     assert_eq!(seed["schema_version"], 1);
     assert_eq!(seed["operation"], "seed");
     assert_eq!(seed["receipt"]["installed_head"], 1);
+    assert_eq!(seed["receipt"]["generation"]["format_version"], 2);
+    assert!(
+        seed["receipt"]["generation"]["integrity_file_count"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
 
     let package_spool = source_path.join("replication");
     let install_arguments = [
@@ -134,17 +147,30 @@ fn backup_seed_package_install_verify_and_replay_are_process_safe() {
         "2",
         "--generation-growth-reserve-bytes",
         "67108864",
+        "--generation-format",
+        "merkle-v1",
+        "--generation-merkle-minimum-payload-bytes",
+        "1",
+        "--generation-merkle-leaf-bytes",
+        "65536",
     ];
     let installed = success_json(run(&install_arguments));
     assert_eq!(installed["operation"], "install");
     assert_eq!(installed["receipt"]["previous_head"], 1);
     assert_eq!(installed["receipt"]["installed_head"], 2);
     assert_eq!(installed["receipt"]["packages"], 1);
+    assert_eq!(installed["receipt"]["generation"]["format_version"], 2);
 
     let verified = success_json(run(&[
         "verify",
         "--replica-root",
         replica_path.to_str().unwrap(),
+        "--generation-format",
+        "merkle-v1",
+        "--generation-merkle-minimum-payload-bytes",
+        "1",
+        "--generation-merkle-leaf-bytes",
+        "65536",
     ]));
     assert_eq!(verified["operation"], "verify");
     assert_eq!(verified["receipt"]["verified_head"], 2);
@@ -188,6 +214,12 @@ fn backup_seed_package_install_verify_and_replay_are_process_safe() {
         "--evidence-blake3",
         &evidence.value,
         "--confirm-old-primary-fenced",
+        "--generation-format",
+        "merkle-v1",
+        "--generation-merkle-minimum-payload-bytes",
+        "1",
+        "--generation-merkle-leaf-bytes",
+        "65536",
     ]));
     assert_eq!(promotion["operation"], "promote");
     assert_eq!(promotion["receipt"]["promoted_head"], 2);

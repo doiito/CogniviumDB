@@ -189,6 +189,7 @@ tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json"] }
 uuid = { version = "1.26.0", features = ["v7", "serde"] }
 cognivium-common = { path = "crates/common" }
+cognivium-integrity-tree = { path = "crates/integrity-tree" }
 cognivium-graph-analytics-api = { path = "crates/graph-analytics-api" }
 cognivium-external-sort = { path = "crates/external-sort" }
 cognivium-resource-governor = { path = "crates/resource-governor" }

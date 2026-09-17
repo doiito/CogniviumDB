@@ -1,22 +1,22 @@
 use std::path::Path;
 
-use cognivium_replication_local::GenerationFile;
+use cognivium_replication_local::GenerationBuildFile;
 use cognivium_resource_governor::DeviceIoGovernor;
 
 use crate::error::{Error, Result};
 
 use super::super::*;
-use super::seed::file_integrity;
+use super::generation::freeze_generation_member;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct FrozenGenerationFiles {
     pub(super) commit_seq: u64,
-    pub(super) files: Vec<GenerationFile>,
+    pub(super) files: Vec<GenerationBuildFile>,
 }
 
-/// Freezes and re-hashes exactly the provider-authoritative database members.
-/// Directory discovery is deliberately absent; publication later rejects any
-/// unlisted member as corruption.
+/// Freezes exactly the provider-authoritative database members without reading
+/// payload bytes. Directory discovery is deliberately absent; publication
+/// later rejects any unlisted member as corruption.
 pub(super) fn freeze_generation_files(
     database: &Database,
     expected_head: u64,
@@ -48,21 +48,13 @@ pub(super) fn freeze_generation_files(
                     "replica physical source path differs from its database member",
                 ));
             }
-            let integrity = file_integrity(&source.source, governor)?;
-            if integrity.bytes != source.bytes
-                || source
-                    .expected_digest
-                    .as_ref()
-                    .is_some_and(|digest| digest != &integrity.digest)
-            {
-                return Err(corrupt_message(
-                    "replica physical member differs from its provider proof",
-                ));
-            }
-            files.push(
-                GenerationFile::new(format!("database/{relative}"), integrity)
-                    .map_err(replication_error)?,
-            );
+            files.push(freeze_generation_member(
+                &source.source,
+                format!("database/{relative}"),
+                Some(source.bytes),
+                source.expected_digest.clone(),
+                governor,
+            )?);
         }
         add_fixed_private_member(
             &mut files,
@@ -79,17 +71,17 @@ pub(super) fn freeze_generation_files(
 }
 
 fn add_fixed_private_member(
-    files: &mut Vec<GenerationFile>,
+    files: &mut Vec<GenerationBuildFile>,
     database_dir: &Path,
     relative: &str,
     governor: &DeviceIoGovernor,
 ) -> Result<()> {
-    files.push(
-        GenerationFile::new(
-            format!("database/{relative}"),
-            file_integrity(&database_dir.join(relative), governor)?,
-        )
-        .map_err(replication_error)?,
-    );
+    files.push(freeze_generation_member(
+        &database_dir.join(relative),
+        format!("database/{relative}"),
+        None,
+        None,
+        governor,
+    )?);
     Ok(())
 }

@@ -1,12 +1,12 @@
 use cognivium_common::{Deadline, Digest};
 use cognivium_replication_api::PackageSource;
 use cognivium_replication_local::{
-    GenerationCloneReceipt, GenerationFile, LocalGenerationStore, LocalReceiverControl,
-    ReplicaGenerationManifest,
+    GenerationBuildFile, GenerationCloneReceipt, LocalReceiverControl, ReplicaGenerationManifest,
 };
 use cognivium_resource_governor::ResourceGovernor;
 
 use super::super::*;
+use super::generation::{ManagedGenerationBuildSummary, ManagedGenerationRuntime};
 use super::plan::{ReplicationInstallPlanSummary, freeze};
 use super::verify::freeze_generation_files;
 use super::wal_apply::{WalApplyOptions, apply_frozen_plan};
@@ -25,6 +25,7 @@ pub struct ManagedReplicaInstallReceipt {
     pub generation_digest: Digest,
     pub receiver_state_digest: Digest,
     pub generation_name: String,
+    pub generation: ManagedGenerationBuildSummary,
     pub plan: ReplicationInstallPlanSummary,
     pub cloned_files: u64,
     pub cloned_bytes: u64,
@@ -65,6 +66,11 @@ impl Database {
         let installer_resources =
             ResourceGovernor::with_device_io(config.resources.clone(), root_io.clone())
                 .map_err(resource_error)?;
+        let generation_runtime = ManagedGenerationRuntime::new(
+            &config.replication_generation,
+            &installer_resources,
+            runtime.integrity_tree_registry(),
+        )?;
         let plan_memory = installer_resources
             .memory_pool(config.replication_install.plan_memory_hard_bytes)
             .map_err(resource_error)?;
@@ -77,8 +83,7 @@ impl Database {
                 .map_err(resource_error)?,
         );
         let mut store =
-            LocalGenerationStore::open(&managed_root, root_io.clone(), config.replication)
-                .map_err(replication_error)?;
+            generation_runtime.open_store(&managed_root, root_io.clone(), config.replication)?;
         let current = store.current().map_err(replication_error)?.ok_or_else(|| {
             Error::IncompatibleFormat("managed replica has no current generation".into())
         })?;
@@ -111,6 +116,7 @@ impl Database {
                     growth_reserve_bytes: 0,
                 },
                 None,
+                ManagedGenerationBuildSummary::from_manifest(&current.manifest),
             );
         }
 
@@ -169,7 +175,7 @@ impl Database {
             ));
         }
         let final_database_bytes = frozen_files.files.iter().try_fold(0_u64, |total, file| {
-            total.checked_add(file.bytes).ok_or_else(|| {
+            total.checked_add(file.bytes()).ok_or_else(|| {
                 Error::InvalidInput("replica final database byte count overflows".into())
             })
         })?;
@@ -198,27 +204,33 @@ impl Database {
         let mut files = frozen_files.files;
         let receiver = receiver_control.backup_file().map_err(replication_error)?;
         files.push(
-            GenerationFile::new(
+            GenerationBuildFile::new(
                 receiver
                     .relative_path
                     .to_str()
                     .ok_or_else(|| corrupt_message("replica receiver path is not UTF-8"))?
                     .to_owned(),
-                receiver.integrity,
+                receiver.integrity.bytes,
+                Some(receiver.integrity.digest),
             )
             .map_err(replication_error)?,
         );
         drop(receiver_control);
-        let manifest = ReplicaGenerationManifest::new(
+        let (installed, generation) = generation_runtime.publish(
+            &mut store,
+            staging,
             Some(current.manifest.generation_digest.clone()),
             plan.final_receiver.clone(),
             files,
+            &root_io,
+        )?;
+        install_receipt(
+            &installed.manifest,
+            plan.summary,
+            cloned,
+            Some(applied),
+            generation,
         )
-        .map_err(replication_error)?;
-        let installed = store
-            .publish(staging, &manifest)
-            .map_err(replication_error)?;
-        install_receipt(&installed.manifest, plan.summary, cloned, Some(applied))
     }
 }
 
@@ -266,6 +278,7 @@ fn install_receipt(
     plan: ReplicationInstallPlanSummary,
     cloned: GenerationCloneReceipt,
     applied: Option<super::wal_apply::WalApplyReceipt>,
+    generation: ManagedGenerationBuildSummary,
 ) -> Result<ManagedReplicaInstallReceipt> {
     let (packages, records, encoded_bytes, apply_memory_peak_bytes) = match applied {
         Some(receipt)
@@ -298,6 +311,7 @@ fn install_receipt(
         generation_digest: manifest.generation_digest.clone(),
         receiver_state_digest: manifest.receiver_state_digest.clone(),
         generation_name: manifest.generation_name().map_err(replication_error)?,
+        generation,
         plan,
         cloned_files: cloned.files,
         cloned_bytes: cloned.bytes,

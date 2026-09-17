@@ -5,8 +5,10 @@ use cognivium_common::Digest;
 use cognivium_replication_local::{
     GenerationReclamationReceipt, InstalledGeneration, LocalGenerationReader, LocalGenerationStore,
 };
+use cognivium_resource_governor::ResourceGovernor;
 
 use super::super::*;
+use super::generation::ManagedGenerationRuntime;
 
 #[derive(Debug, Clone)]
 pub struct ManagedReplicaQueryLease {
@@ -73,10 +75,18 @@ impl ManagedReplicaService {
             ));
         }
         let root_io = runtime.acquire_existing_directory(&config.data_dir, &config.resources.io)?;
-        let reader = Arc::new(
-            LocalGenerationReader::open(&config.data_dir, root_io, config.replication)
-                .map_err(replication_error)?,
-        );
+        let resources = ResourceGovernor::with_device_io(config.resources.clone(), root_io.clone())
+            .map_err(resource_error)?;
+        let generation_runtime = ManagedGenerationRuntime::new(
+            &config.replication_generation,
+            &resources,
+            runtime.integrity_tree_registry(),
+        )?;
+        let reader = Arc::new(generation_runtime.open_reader(
+            &config.data_dir,
+            root_io,
+            config.replication,
+        )?);
         let installed = reader
             .current()
             .map_err(replication_error)?

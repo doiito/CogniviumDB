@@ -2,6 +2,7 @@ use std::fmt::Debug;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use cognivium_integrity_tree::IntegrityTreeRegistry;
 use cognivium_resource_governor::{
     DeviceIdentity, DeviceIoGovernor, DeviceIoRegistry, DeviceIoRegistrySnapshot, IoGovernorConfig,
 };
@@ -46,11 +47,29 @@ impl DeviceIdentityResolver for FilesystemDeviceIdentityResolver {
 pub struct DatabaseRuntime {
     registry: DeviceIoRegistry,
     resolver: Arc<dyn DeviceIdentityResolver>,
+    integrity_registry: Arc<IntegrityTreeRegistry>,
 }
 
 impl DatabaseRuntime {
     pub fn new(registry: DeviceIoRegistry, resolver: Arc<dyn DeviceIdentityResolver>) -> Self {
-        Self { registry, resolver }
+        Self {
+            registry,
+            resolver,
+            integrity_registry: Arc::new(IntegrityTreeRegistry::with_builtins()),
+        }
+    }
+
+    pub fn with_integrity_tree_registry(
+        mut self,
+        registry: Arc<IntegrityTreeRegistry>,
+    ) -> Result<Self> {
+        if registry.is_empty() {
+            return Err(Error::InvalidInput(
+                "integrity tree registry must not be empty".into(),
+            ));
+        }
+        self.integrity_registry = registry;
+        Ok(self)
     }
 
     pub fn with_registry_capacity(max_devices: usize) -> Result<Self> {
@@ -83,6 +102,10 @@ impl DatabaseRuntime {
     ) -> Result<DeviceIoGovernor> {
         let existing = nearest_existing_directory(path)?;
         self.acquire_existing_directory(&existing, config)
+    }
+
+    pub(crate) fn integrity_tree_registry(&self) -> Arc<IntegrityTreeRegistry> {
+        self.integrity_registry.clone()
     }
 }
 

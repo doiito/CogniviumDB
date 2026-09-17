@@ -2,7 +2,7 @@
 
 - 日期：2026-09-17
 - 规格：[ADR-0228](adr/0228-replica-generation-v2-integrity-integration.md)
-- 状态：Manifest与generation store完整证明层已实现；单次扫描builder和生产writer尚未实现
+- 状态：Manifest、单次扫描store builder与Engine显式生产writer已实现；默认切换硬门禁仍开放
 
 ## 本切片已证明
 
@@ -20,6 +20,11 @@
 - `GenerationIntegrityRuntime`持有注入注册表、格式上限和父级共享内存；少1字节在sidecar或payload I/O前返回`MEMORY_BUDGET_EXCEEDED`，错误与unwind后used均回到0；
 - 发布依次执行成员sync、sidecar/tree与完整payload证明、Manifest sync、目录sync、rename和最终namespace完整重开；V2 sidecar sync的Error/unwind均只留下无CURRENT或完整CURRENT；
 - `LocalGenerationStore`和`LocalGenerationReader`均提供显式受治理运行时入口；旧入口遇到Merkle不会隐式创建独立预算或降级为Flat。
+- store builder在源payload单次顺序扫描中同时产生完整BLAKE3和Merkle树，构建前完成父内存、allocation unit容量、Manifest增长与全部tree plan准入；只读receipt和staging私有capability阻止手工或跨staging sidecar发布；
+- Engine以共通generation模块连接seed、advance、serve、online refresh和promotion。V2冻结阶段只记录文件身份、长度和provider已有摘要，不为补摘要预读payload；V1兼容路径仍只顺序Hash一次；
+- `DatabaseRuntime`注入冻结算法注册表，generation内存来自操作`ResourceGovernor`的child pool。未知扩展算法在目标根变化前失败，读取V2时缺少匹配runtime不会降级；
+- Engine E2E已覆盖Merkle V2 seed、幂等命中、V2 advance、在线refresh、V1→Flat V2、V2→V1拒绝、扩展算法seed/reopen与数据库语义verify；独立admin进程覆盖Merkle V2 seed/install/verify/replay/promotion；正式admin和server CLI提供一致的显式V1、Flat V2及Merkle V2配置，默认保持V1；
+- seed/install机器回执记录格式、payload/sidecar文件数和字节、builder resident峰值与容量permit。
 
 固定本地x86-64 golden：
 
@@ -39,7 +44,7 @@ cargo clippy -p cognivium-replication-local --all-targets --all-features -- -D w
 cargo check --workspace --all-targets --all-features
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace --all-targets --all-features -- --test-threads=4
-cargo build --release --locked --workspace --all-targets --all-features
+cargo build --profile production --locked --workspace --all-targets --all-features
 cargo fmt --all -- --check
 ./scripts/check-formal-docs.sh
 ./scripts/check-architecture.sh
@@ -49,11 +54,10 @@ cargo fmt --all -- --check
 
 ## 尚未证明
 
-- 单次源扫描构树及在目录创建前覆盖allocation unit、Manifest增长和临时空间的物理容量准入；
-- 生产`ResourceGovernor`子内存池、策略选择和默认writer接线；
-- v1/v2混合链的backup/restore、clone、online switch、reclamation和promotion；
-- 全发布边界的V2 Error/unwind及独立进程exit矩阵；
+- V2 generation的独立backup/restore与reclamation完整E2E矩阵；
+- Engine层全部发布边界的V2 Error/unwind及独立进程exit矩阵；store builder层矩阵已覆盖但不能替代上层证据；
+- production profile下freeze零payload读取和builder单次设备读取的持久设备账本；
 - 范围认证上层payload owner、差异同步和持久渐进scrub cursor；
 - 原生x86-64/ARM64互换与物理HDD 30对性能认证。
 
-因此默认production writer仍保持generation v1，不能依据本切片启用Merkle、额外SIMD、Direct I/O、`io_uring`或sidecar压缩。
+因此默认production writer仍保持generation v1；V2仅能显式配置用于受控验证，不能依据本切片改变默认值或启用额外SIMD、Direct I/O、`io_uring`或sidecar压缩。

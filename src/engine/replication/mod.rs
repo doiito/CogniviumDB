@@ -18,6 +18,8 @@ use cognivium_resource_governor::{
 
 use super::*;
 
+#[cfg(test)]
+mod generation_tests;
 mod install;
 #[cfg(test)]
 mod promotion_tests;
@@ -30,10 +32,11 @@ mod wal_export;
 
 pub use cognivium_replication_local::ReplicationExportEncoding;
 pub use install::{
-    GenerationReclamationReceipt, ManagedReplicaInstallReceipt, ManagedReplicaInstallRequest,
-    ManagedReplicaPromotionReceipt, ManagedReplicaPromotionRequest, ManagedReplicaQueryLease,
-    ManagedReplicaRefreshReceipt, ManagedReplicaSeedReceipt, ManagedReplicaSeedRequest,
-    ManagedReplicaService, PackageSource, ReplicationInstallConfig, ReplicationInstallPlanSummary,
+    GenerationReclamationReceipt, ManagedGenerationBuildSummary, ManagedReplicaInstallReceipt,
+    ManagedReplicaInstallRequest, ManagedReplicaPromotionReceipt, ManagedReplicaPromotionRequest,
+    ManagedReplicaQueryLease, ManagedReplicaRefreshReceipt, ManagedReplicaSeedReceipt,
+    ManagedReplicaSeedRequest, ManagedReplicaService, PackageSource, ReplicationGenerationConfig,
+    ReplicationGenerationFormat, ReplicationInstallConfig, ReplicationInstallPlanSummary,
 };
 
 const REPLICATION_DIRECTORY: &str = "replication";

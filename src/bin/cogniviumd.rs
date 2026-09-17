@@ -13,8 +13,12 @@ use cogniviumdb::{
 use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
 
+#[path = "shared/generation_options.rs"]
+mod generation_options;
 #[path = "cogniviumd/managed_replica.rs"]
 mod managed_replica;
+
+use generation_options::GenerationOptions;
 
 fn parse_replica_reclaim_interval(value: &str) -> Result<u64, String> {
     let value = value
@@ -132,6 +136,40 @@ mod cli_tests {
             ])
             .is_err()
         );
+    }
+
+    #[test]
+    fn managed_replica_generation_v2_is_explicit_and_configured() {
+        let Command::Serve {
+            data_dir, storage, ..
+        } = Cli::try_parse_from([
+            "cogniviumd",
+            "serve",
+            "--data-dir",
+            "unused",
+            "--api-keys",
+            "key=tenant",
+            "--access-mode",
+            "read-only-replica",
+            "--managed-replica",
+            "--generation-format",
+            "flat-v2",
+            "--generation-memory-bytes",
+            "33554432",
+        ])
+        .unwrap()
+        .command
+        else {
+            panic!("wrong command")
+        };
+        let config = database_config(data_dir, &storage);
+        assert!(matches!(
+            config.replication_generation.format,
+            cogniviumdb::ReplicationGenerationFormat::V2(
+                cogniviumdb::GenerationIntegrityPolicy::FlatV2
+            )
+        ));
+        assert_eq!(config.replication_generation.memory_hard_bytes, 33_554_432);
     }
 
     #[test]
@@ -630,6 +668,8 @@ impl From<CompressionMode> for PackCompression {
 
 #[derive(Debug, Clone, Args)]
 struct StorageTuning {
+    #[command(flatten)]
+    generation: GenerationOptions,
     /// New review-required observations expire after this duration; zero retains indefinitely.
     #[arg(
         long,
@@ -1305,6 +1345,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 fn database_config(data_dir: PathBuf, tuning: &StorageTuning) -> DatabaseConfig {
     let mut config = DatabaseConfig::new(data_dir);
+    tuning.generation.apply(&mut config);
     config.observation_quarantine.review_ttl =
         duration_or_disabled(tuning.observation_review_ttl_millis);
     config.observation_quarantine.rejected_ttl =

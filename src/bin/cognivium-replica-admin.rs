@@ -16,6 +16,10 @@ use cogniviumdb::engine::{
 };
 use serde::Serialize;
 
+#[path = "shared/generation_options.rs"]
+mod generation_options;
+use generation_options::GenerationOptions;
+
 const MIN_DEADLINE_SECONDS: u64 = 60;
 const MAX_DEADLINE_SECONDS: u64 = 24 * 60 * 60;
 
@@ -53,6 +57,8 @@ struct SeedArguments {
     source: String,
     #[arg(long)]
     term: u64,
+    #[command(flatten)]
+    generation: GenerationOptions,
 }
 
 #[derive(Debug, Args)]
@@ -81,12 +87,16 @@ struct InstallArguments {
     apply_memory_bytes: usize,
     #[arg(long, default_value_t = 8 * 1024 * 1024 * 1024)]
     generation_growth_reserve_bytes: u64,
+    #[command(flatten)]
+    generation: GenerationOptions,
 }
 
 #[derive(Debug, Args)]
 struct VerifyArguments {
     #[arg(long)]
     replica_root: PathBuf,
+    #[command(flatten)]
+    generation: GenerationOptions,
 }
 
 #[derive(Debug, Args)]
@@ -115,6 +125,8 @@ struct PromoteArguments {
     evidence_blake3: String,
     #[arg(long, action = clap::ArgAction::SetTrue, required = true)]
     confirm_old_primary_fenced: bool,
+    #[command(flatten)]
+    generation: GenerationOptions,
 }
 
 #[derive(Debug, Serialize)]
@@ -185,7 +197,7 @@ fn promote(arguments: PromoteArguments) -> Result<(), Box<dyn std::error::Error>
         evidence_digest: parse_blake3(arguments.evidence_blake3)?,
     };
     let receipt = Database::promote_managed_replica(
-        replica_config(&replica_root),
+        replica_config(&replica_root, &arguments.generation),
         ManagedReplicaPromotionRequest {
             seed_backup_directory: seed_backup,
             target_database_directory: target_database,
@@ -217,7 +229,7 @@ fn parse_blake3(value: String) -> Result<Digest, StableError> {
 fn seed(arguments: SeedArguments) -> Result<(), Box<dyn std::error::Error>> {
     let replica_root = new_target(&arguments.replica_root, "replica root")?;
     let backup = existing_directory(&arguments.backup, "backup")?;
-    let config = replica_config(&replica_root);
+    let config = replica_config(&replica_root, &arguments.generation);
     let receipt = Database::initialize_managed_replica(
         config,
         ManagedReplicaSeedRequest {
@@ -239,7 +251,7 @@ fn install(arguments: InstallArguments) -> Result<(), Box<dyn std::error::Error>
     if !(MIN_DEADLINE_SECONDS..=MAX_DEADLINE_SECONDS).contains(&arguments.deadline_seconds) {
         return Err("deadline seconds are outside 60..=86400".into());
     }
-    let mut config = replica_config(&replica_root);
+    let mut config = replica_config(&replica_root, &arguments.generation);
     config.replication_install.maximum_packages = arguments.maximum_packages;
     config.replication_install.maximum_records = arguments.maximum_records;
     config.replication_install.maximum_pages = arguments.maximum_pages;
@@ -268,7 +280,7 @@ fn install(arguments: InstallArguments) -> Result<(), Box<dyn std::error::Error>
 
 fn verify(arguments: VerifyArguments) -> Result<(), Box<dyn std::error::Error>> {
     let root = existing_directory(&arguments.replica_root, "replica root")?;
-    let database = Database::open_managed_replica(replica_config(&root))?;
+    let database = Database::open_managed_replica(replica_config(&root, &arguments.generation))?;
     let verified = database.verify()?;
     drop(database);
     print_receipt(
@@ -280,9 +292,10 @@ fn verify(arguments: VerifyArguments) -> Result<(), Box<dyn std::error::Error>> 
     )
 }
 
-fn replica_config(path: &Path) -> DatabaseConfig {
+fn replica_config(path: &Path, generation: &GenerationOptions) -> DatabaseConfig {
     let mut config = DatabaseConfig::new(path);
     config.access_mode = DatabaseAccessMode::ReadOnlyReplica;
+    generation.apply(&mut config);
     config
 }
 
@@ -411,5 +424,39 @@ mod tests {
         assert!(!(MIN_DEADLINE_SECONDS..=MAX_DEADLINE_SECONDS).contains(&86_401));
         assert!(parse_blake3("f".repeat(64)).is_ok());
         assert!(parse_blake3("F".repeat(64)).is_err());
+    }
+
+    #[test]
+    fn generation_v2_is_explicit_and_reaches_database_config() {
+        let parsed = Arguments::try_parse_from([
+            "admin",
+            "seed",
+            "--replica-root",
+            "/replica",
+            "--backup",
+            "/backup",
+            "--lineage",
+            "lineage-a",
+            "--source",
+            "source-a",
+            "--term",
+            "1",
+            "--generation-format",
+            "merkle-v1",
+            "--generation-merkle-leaf-bytes",
+            "131072",
+        ])
+        .unwrap();
+        let Command::Seed(arguments) = parsed.command else {
+            panic!("wrong command")
+        };
+        let config = replica_config(Path::new("/replica"), &arguments.generation);
+        let cogniviumdb::ReplicationGenerationFormat::V2(
+            cogniviumdb::GenerationIntegrityPolicy::MerkleV1 { configuration, .. },
+        ) = config.replication_generation.format
+        else {
+            panic!("Merkle V2 was not selected")
+        };
+        assert_eq!(configuration.leaf_bytes, 131_072);
     }
 }

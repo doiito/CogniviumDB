@@ -102,7 +102,7 @@ owner释放，未知包/页失败关闭，下载成功不产生副本确认。�
 canonical WAL批量追加、正常恢复、完整逻辑/物理复核，并以新不可变generation原子推进CURRENT。正式`cognivium-replication-mirror`提供HTTPS来源到本地spool的
 单次或常驻可恢复镜像：耐久游标绑定origin/source/term/seed/摘要链，资源预算在整包下载前准入，崩溃后从已sync页继续，token只从权限收紧的文件读取；
 它不执行CURRENT切换或主从提升，因此连续复制仍是Partial。正式`cognivium-replica-admin`提供离线`seed`、本地spool连续`install`、CURRENT全量`verify`和受外部隔离授权约束的`promote`，
-强制只读副本配置、绝对路径、deadline、冻结计划资源上限与机器可读回执；晋升以新lineage重播种，不把本地人工确认冒充远端旧主隔离。具体命令见[运维手册](docs/OPERATIONS.md)，证据边界见[受管副本晋升验证](docs/REPLICA_PROMOTION_VERIFICATION.md)。Rust传输库已提供可恢复镜像编排：本地sink以稳定单写者锁、canonical manifest、逐页
+强制只读副本配置、绝对路径、deadline、冻结计划资源上限与机器可读回执；晋升以新lineage重播种，不把本地人工确认冒充远端旧主隔离。受管generation现在可显式选择V1、Flat V2或版本化Merkle V2：seed与advance共用单遍构建入口，serve、online refresh和promotion共用注入算法注册表与父内存治理；物理HDD和双原生门禁通过前默认严格保持V1。具体命令见[运维手册](docs/OPERATIONS.md)，证据边界见[受管副本晋升验证](docs/REPLICA_PROMOTION_VERIFICATION.md)。Rust传输库已提供可恢复镜像编排：本地sink以稳定单写者锁、canonical manifest、逐页
 payload sync和自校验ledger保存耐久页边界，重开顺序复验已完成前缀、截断未记账尾部，并在完成时同文件系统rename发布而不重写完整payload；
 暂存数量、总字节、年龄、容量、成员类型与符号链接均失败关闭或按可证明规则清理。格式、资源与HDD门禁见[ADR-0214](docs/adr/0214-versioned-replication-page-codecs.md)和
 [ADR-0217](docs/adr/0217-crash-resumable-replication-staging.md)，

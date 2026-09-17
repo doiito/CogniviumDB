@@ -105,10 +105,11 @@ pub use self::deletion_ledger::selector::{
 };
 pub use self::deletion_ledger::worker::{DeletionSweepReceipt, DeletionSweepRequest};
 pub use self::replication::{
-    GenerationReclamationReceipt, ManagedReplicaInstallReceipt, ManagedReplicaInstallRequest,
-    ManagedReplicaPromotionReceipt, ManagedReplicaPromotionRequest, ManagedReplicaQueryLease,
-    ManagedReplicaRefreshReceipt, ManagedReplicaSeedReceipt, ManagedReplicaSeedRequest,
-    ManagedReplicaService, PackageSource, ReplicationExportEncoding, ReplicationExportRequest,
+    GenerationReclamationReceipt, ManagedGenerationBuildSummary, ManagedReplicaInstallReceipt,
+    ManagedReplicaInstallRequest, ManagedReplicaPromotionReceipt, ManagedReplicaPromotionRequest,
+    ManagedReplicaQueryLease, ManagedReplicaRefreshReceipt, ManagedReplicaSeedReceipt,
+    ManagedReplicaSeedRequest, ManagedReplicaService, PackageSource, ReplicationExportEncoding,
+    ReplicationExportRequest, ReplicationGenerationConfig, ReplicationGenerationFormat,
     ReplicationInstallConfig, ReplicationInstallPlanSummary, ReplicationRetentionStatus,
     ReplicationSourceEnableRequest, ReplicationSourceStatus,
 };
@@ -238,6 +239,7 @@ pub struct DatabaseConfig {
     pub replication_transfer_memory_hard_bytes: usize,
     pub replication_transfer_max_concurrent_requests: usize,
     pub replication_install: ReplicationInstallConfig,
+    pub replication_generation: ReplicationGenerationConfig,
     #[cfg(feature = "fault-injection")]
     pub wal_faults: Option<cognivium_wal::FaultController>,
     #[cfg(feature = "fault-injection")]
@@ -273,6 +275,7 @@ impl DatabaseConfig {
             replication_transfer_memory_hard_bytes: 192 * 1024 * 1024,
             replication_transfer_max_concurrent_requests: 16,
             replication_install: ReplicationInstallConfig::default(),
+            replication_generation: ReplicationGenerationConfig::default(),
             #[cfg(feature = "fault-injection")]
             wal_faults: None,
             #[cfg(feature = "fault-injection")]
@@ -803,6 +806,10 @@ impl Database {
         config
             .replication_install
             .validate(&config.resources)
+            .map_err(resource_error)?;
+        config
+            .replication_generation
+            .validate(&config.resources, &runtime.integrity_tree_registry())
             .map_err(resource_error)?;
         let replication_control_required = config
             .replication

@@ -1,8 +1,10 @@
 use std::sync::Arc;
 
 use cognivium_replication_local::{InstalledGeneration, LocalGenerationReader};
+use cognivium_resource_governor::ResourceGovernor;
 
 use super::super::*;
+use super::generation::ManagedGenerationRuntime;
 
 impl Database {
     /// Open the generation named by a managed replica root without modifying
@@ -22,10 +24,15 @@ impl Database {
         }
         let managed_root = config.data_dir.clone();
         let root_io = runtime.acquire_existing_directory(&managed_root, &config.resources.io)?;
-        let reader = Arc::new(
-            LocalGenerationReader::open(&managed_root, root_io, config.replication)
-                .map_err(replication_error)?,
-        );
+        let resources = ResourceGovernor::with_device_io(config.resources.clone(), root_io.clone())
+            .map_err(resource_error)?;
+        let generation_runtime = ManagedGenerationRuntime::new(
+            &config.replication_generation,
+            &resources,
+            runtime.integrity_tree_registry(),
+        )?;
+        let reader =
+            Arc::new(generation_runtime.open_reader(&managed_root, root_io, config.replication)?);
         let expected = reader
             .current()
             .map_err(replication_error)?

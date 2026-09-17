@@ -11,11 +11,17 @@ pub mod retrieval;
 pub(crate) mod statistics;
 pub mod wal;
 
+pub use cognivium_integrity_tree::{
+    AlgorithmKey as IntegrityAlgorithmKey, IntegrityTreeAlgorithm, IntegrityTreeRegistry,
+    TreeLimits as IntegrityTreeLimits,
+};
 pub use cognivium_recovery_pack_local::{PackCompression, RecoveryPackConfig};
 pub use cognivium_replication_api::{
     LineageId, ReplicaId, ReplicationAcknowledgement, ReplicationBatch, ReplicationSeed, SourceId,
 };
-pub use cognivium_replication_local::{LocalReplicationConfig, PackageReclamationReceipt};
+pub use cognivium_replication_local::{
+    GenerationIntegrityPolicy, LocalReplicationConfig, PackageReclamationReceipt,
+};
 pub use cognivium_resource_governor::{
     DEFAULT_IO_DEADLINE_SLACK_MILLIS, DEFAULT_QUERY_WIRE_MEMORY_HARD_BYTES, DeviceIdentity,
     DeviceIoRegistry, DeviceIoRegistrySnapshot, IoClass, IoGovernorConfig, IoWeights,
@@ -31,12 +37,13 @@ pub use engine::{
     DeletionHoldReleaseRequest, DeletionHoldRequest, DeletionReconcileReceipt,
     DeletionReconcileRequest, DeletionScheduleCandidate, DeletionScheduleCursor,
     DeletionSchedulePage, DeletionSchedulePageRequest, DeletionSweepReceipt, DeletionSweepRequest,
-    GenerationReclamationReceipt, ManagedReplicaInstallReceipt, ManagedReplicaInstallRequest,
-    ManagedReplicaQueryLease, ManagedReplicaRefreshReceipt, ManagedReplicaSeedReceipt,
-    ManagedReplicaSeedRequest, ManagedReplicaService, ObservationQuarantineConfig, PackageSource,
-    RecoveryConfig, RecoveryStats, ReplicationExportRequest, ReplicationInstallConfig,
-    ReplicationInstallPlanSummary, ReplicationRetentionStatus, ReplicationSourceEnableRequest,
-    ReplicationSourceStatus, RetentionRuntimeConfig, RetentionRuntimePhase,
-    RetentionRuntimeSnapshot,
+    GenerationReclamationReceipt, ManagedGenerationBuildSummary, ManagedReplicaInstallReceipt,
+    ManagedReplicaInstallRequest, ManagedReplicaQueryLease, ManagedReplicaRefreshReceipt,
+    ManagedReplicaSeedReceipt, ManagedReplicaSeedRequest, ManagedReplicaService,
+    ObservationQuarantineConfig, PackageSource, RecoveryConfig, RecoveryStats,
+    ReplicationExportRequest, ReplicationGenerationConfig, ReplicationGenerationFormat,
+    ReplicationInstallConfig, ReplicationInstallPlanSummary, ReplicationRetentionStatus,
+    ReplicationSourceEnableRequest, ReplicationSourceStatus, RetentionRuntimeConfig,
+    RetentionRuntimePhase, RetentionRuntimeSnapshot,
 };
 pub use error::{Error, Result};

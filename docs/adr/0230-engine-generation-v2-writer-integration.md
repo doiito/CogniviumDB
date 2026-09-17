@@ -1,6 +1,6 @@
 # ADR-0230：Engine Generation V2生产写入集成
 
-- 状态：Accepted；实现前设计
+- 状态：Implemented；默认切换、物理HDD与双原生认证仍为开放硬门禁
 - 日期：2026-09-17
 - 关联：ADR-0047、0124、0175、0223、0227、0228、0229
 
@@ -118,3 +118,11 @@ Merkle root不是数据库语义证明。Engine仍在发布前执行`Database::v
 - 为打开V2临时创建独立内存预算；
 - 资源或算法失败时静默降级V1/Flat；
 - 未经物理HDD和双原生证据改变默认格式。
+
+## 11. 实现状态
+
+Engine已经以独立`install/generation.rs`模块交付本决策：`DatabaseConfig`显式选择V1、Flat V2或Merkle V2，`DatabaseRuntime`注入版本化算法注册表，seed与advance共用metadata-only冻结和发布状态机，serve、online refresh及promotion共用受父资源治理的reader/store构造。seed/install回执暴露格式、payload/sidecar总量、builder resident峰值与容量permit；幂等命中准确返回Manifest总量并把本次未执行的builder字段置零。
+
+Engine E2E已覆盖显式Merkle V2的seed、幂等重试、V2 advance、在线refresh与数据库语义校验，V1→Flat V2升级和V2→V1拒绝，以及已注册扩展算法的seed/reopen和未知算法在目标根变化前失败。独立CLI进程链还覆盖Merkle V2的seed、install、verify、幂等重放及promotion。正式CLI与服务配置均提供相同的显式generation参数，默认仍严格保持V1。store层的单次扫描、资源少1和构建故障矩阵继续由ADR-0229测试覆盖。
+
+尚未完成的门禁是独立进程Engine级V2故障矩阵、production profile单次扫描设备账本、原生x86-64/ARM64互换和独占物理HDD至少30对性能认证；因此本实现不改变默认格式，也不授权额外SIMD、Direct I/O、`io_uring`或sidecar压缩。

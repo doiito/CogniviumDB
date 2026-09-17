@@ -13,13 +13,14 @@ use cognivium_replication_api::{
     LineageId, PromotionAuthority, ReplicationPromotionChallenge, ReplicationPromotionRecord,
     ReplicationSeed, ReplicationSourceState, SourceId,
 };
-use cognivium_replication_local::{InstalledGeneration, LocalGenerationStore};
+use cognivium_replication_local::InstalledGeneration;
 use cognivium_resource_governor::{
-    DeviceIoGovernor, IoContext,
+    DeviceIoGovernor, IoContext, ResourceGovernor,
     stream_io::{metadata_operation, metadata_result_operation, read_exact, write_all},
 };
 
 use super::super::*;
+use super::generation::ManagedGenerationRuntime;
 
 #[derive(Debug)]
 pub struct ManagedReplicaPromotionRequest<'a> {
@@ -86,9 +87,18 @@ fn promote_inner(
     )?;
     let source_io =
         runtime.acquire_existing_directory(&paths.replica_root, &config.resources.io)?;
-    let store =
-        LocalGenerationStore::open(&paths.replica_root, source_io.clone(), config.replication)
-            .map_err(replication_error)?;
+    let resources = ResourceGovernor::with_device_io(config.resources.clone(), source_io.clone())
+        .map_err(resource_error)?;
+    let generation_runtime = ManagedGenerationRuntime::new(
+        &config.replication_generation,
+        &resources,
+        runtime.integrity_tree_registry(),
+    )?;
+    let store = generation_runtime.open_store(
+        &paths.replica_root,
+        source_io.clone(),
+        config.replication,
+    )?;
     let current = store.current().map_err(replication_error)?.ok_or_else(|| {
         Error::IncompatibleFormat("managed replica has no current generation".into())
     })?;

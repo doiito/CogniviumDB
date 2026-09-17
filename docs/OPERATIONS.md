@@ -286,6 +286,20 @@ target/production/cognivium-replica-admin seed \
   --term 1
 ```
 
+generation格式默认且仍建议保持`v1`，直到目标平台完成物理HDD与双原生认证。需要执行受控V2验证时，必须在`seed`、后续每次`install`、`verify`、`promote`以及服务启动中一致地显式传入generation配置；配置缺失、算法不匹配或V2退回V1都会失败关闭，不会静默降级。内置单遍Merkle模式示例参数为：
+
+```text
+--generation-format merkle-v1
+--generation-merkle-leaf-bytes 1048576
+--generation-merkle-minimum-payload-bytes 8388608
+--generation-memory-bytes 134217728
+--generation-tree-maximum-resident-bytes 134217728
+--generation-tree-maximum-sidecar-bytes 67108864
+--generation-merkle-total-sidecar-bytes 67108864
+```
+
+`flat-v2`可用于验证V2格式但不会创建Merkle sidecar。生产服务使用对应的`COGNIVIUM_GENERATION_FORMAT`、`COGNIVIUM_GENERATION_MERKLE_LEAF_BYTES`、`COGNIVIUM_GENERATION_MERKLE_MINIMUM_PAYLOAD_BYTES`、`COGNIVIUM_GENERATION_MEMORY_BYTES`和上限环境变量；不得只在seed命令设置。回执中的`generation`对象记录格式版本、payload/sidecar总量、builder resident峰值及容量permit，幂等命中时本次未执行的峰值和permit为零。
+
 将已经由正式下载器完整发布的本地package spool推进到精确包边界。安装发布锁与在线服务锁相互独立，因此服务可继续读取旧generation；同一时刻仍只允许一个installer：
 
 ```bash
