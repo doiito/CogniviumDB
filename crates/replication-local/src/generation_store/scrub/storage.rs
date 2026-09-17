@@ -5,7 +5,11 @@ use cognivium_resource_governor::{
     DeviceIoGovernor, IoContext, filesystem_capacity, stream_io::metadata_result_operation,
 };
 
-use crate::{LocalReplicationConfig, bounded_json, capacity, corrupt, error, io};
+use crate::{
+    LocalReplicationConfig, bounded_json, capacity, corrupt, error,
+    faults::{ScrubFaultPoint, ScrubHooks},
+    io,
+};
 
 use super::cursor::GenerationScrubCursor;
 
@@ -19,6 +23,7 @@ pub(super) struct ScrubStorage {
     governor: DeviceIoGovernor,
     context: IoContext,
     config: LocalReplicationConfig,
+    hooks: ScrubHooks,
 }
 
 impl ScrubStorage {
@@ -27,6 +32,7 @@ impl ScrubStorage {
         governor: DeviceIoGovernor,
         context: IoContext,
         config: LocalReplicationConfig,
+        hooks: ScrubHooks,
     ) -> Result<Self> {
         validate_maintenance_layout(root, &governor, context, config)?;
         let maintenance = root.join(MAINTENANCE_DIRECTORY);
@@ -49,6 +55,7 @@ impl ScrubStorage {
             governor,
             context,
             config,
+            hooks,
         };
         storage.recover_next()?;
         storage.validate_scrub_directory()?;
@@ -97,16 +104,22 @@ impl ScrubStorage {
             return Err(corrupt("generation scrub cursor next file already exists"));
         }
         let mut file = io::create_new_file(&next, &self.governor, self.context)?;
+        self.hooks.hit(ScrubFaultPoint::CursorNextCreated)?;
         io::write_bytes(&mut file, &bytes, &self.governor, self.context)?;
+        self.hooks.hit(ScrubFaultPoint::CursorNextWritten)?;
         io::sync_file(&file, &self.governor, self.context)?;
+        self.hooks.hit(ScrubFaultPoint::CursorNextSynced)?;
         drop(file);
+        self.hooks.hit(ScrubFaultPoint::BeforeCursorReplace)?;
         io::rename_replace(
             &next,
             &self.directory.join(CURSOR_FILE),
             &self.governor,
             self.context,
         )?;
-        io::sync_directory(&self.directory, &self.governor, self.context)
+        self.hooks.hit(ScrubFaultPoint::CursorReplaced)?;
+        io::sync_directory(&self.directory, &self.governor, self.context)?;
+        self.hooks.hit(ScrubFaultPoint::CursorDirectorySynced)
     }
 
     fn recover_next(&self) -> Result<()> {

@@ -207,6 +207,32 @@ pub type GenerationReclamationFaultController =
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum ScrubFaultPoint {
+    CursorNextCreated,
+    CursorNextWritten,
+    CursorNextSynced,
+    BeforeCursorReplace,
+    CursorReplaced,
+    CursorDirectorySynced,
+}
+
+#[cfg(any(test, feature = "fault-injection"))]
+impl ScrubFaultPoint {
+    pub const CURSOR_PUBLICATION: [Self; 6] = [
+        Self::CursorNextCreated,
+        Self::CursorNextWritten,
+        Self::CursorNextSynced,
+        Self::BeforeCursorReplace,
+        Self::CursorReplaced,
+        Self::CursorDirectorySynced,
+    ];
+}
+
+#[cfg(any(test, feature = "fault-injection"))]
+pub type ScrubFaultController = cognivium_testkit::fault::FaultController<ScrubFaultPoint>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum DownloadFaultPoint {
     InitialDirectoryCreated,
     InitialManifestCreated,
@@ -341,6 +367,22 @@ impl ReclamationHooks {
 pub(crate) struct GenerationReclamationHooks {
     #[cfg(any(test, feature = "fault-injection"))]
     pub(crate) controller: GenerationReclamationFaultController,
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ScrubHooks {
+    #[cfg(any(test, feature = "fault-injection"))]
+    pub(crate) controller: ScrubFaultController,
+}
+
+impl ScrubHooks {
+    pub(crate) fn hit(&self, _point: ScrubFaultPoint) -> Result<()> {
+        #[cfg(any(test, feature = "fault-injection"))]
+        self.controller
+            .hit(_point)
+            .map_err(|error| StableError::new("INJECTED_IO_ERROR", error.to_string()))?;
+        Ok(())
+    }
 }
 
 impl GenerationReclamationHooks {

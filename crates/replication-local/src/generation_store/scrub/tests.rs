@@ -1,7 +1,7 @@
 use std::{
     fs::{self, OpenOptions},
     io::{Seek, SeekFrom, Write},
-    path::Path,
+    path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
 };
@@ -11,9 +11,11 @@ use cognivium_integrity_tree::{AlgorithmKey, MINIMUM_LEAF_BYTES, TreeLimits};
 use cognivium_replication_api::{LineageId, ReplicationReceiverState, ReplicationSeed, SourceId};
 use cognivium_resource_governor::{DeviceIoGovernor, IoGovernorConfig};
 
+use crate::FaultAction;
 use crate::{
     GenerationBuildFile, GenerationIntegrityPolicy, GenerationIntegrityRuntime,
-    LocalGenerationStore, LocalReceiverControl, RECEIVER_CONTROL_PATH,
+    LocalGenerationStore, LocalReceiverControl, RECEIVER_CONTROL_PATH, ScrubFaultController,
+    ScrubFaultPoint,
 };
 
 use super::*;
@@ -197,10 +199,7 @@ fn tampered_cursor_is_rejected_instead_of_restarted() {
     let fixture = Fixture::new();
     drop(fixture.begin(one_leaf_config()));
     fs::write(
-        fixture
-            .temporary
-            .path()
-            .join("maintenance/scrub/SCRUB-CURSOR.json"),
+        fixture.root.join("maintenance/scrub/SCRUB-CURSOR.json"),
         b"{}",
     )
     .unwrap();
@@ -218,8 +217,135 @@ fn tampered_cursor_is_rejected_instead_of_restarted() {
     assert_eq!(failure.code, "REPLICATION_PACKAGE_CORRUPT");
 }
 
+#[test]
+fn every_cursor_publication_boundary_recovers_after_error_or_unwind() {
+    for action in [FaultAction::Error, FaultAction::Panic] {
+        for point in ScrubFaultPoint::CURSOR_PUBLICATION {
+            let controller = ScrubFaultController::default();
+            let fixture = Fixture::new_with_faults(controller.clone());
+            let mut session = fixture.begin(one_leaf_config());
+            assert_eq!(session.cursor.revision, 1);
+            controller.arm(point, 1, action).unwrap();
+
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                session.run_batch(deadline())
+            }));
+            match action {
+                FaultAction::Error => assert!(outcome.unwrap().is_err(), "{point:?}"),
+                FaultAction::Panic => assert!(outcome.is_err(), "{point:?}"),
+                FaultAction::Exit => unreachable!("exit is exercised by process probes"),
+            }
+            assert!(controller.was_triggered(), "{point:?} {action:?}");
+            drop(session);
+
+            let mut resumed = fixture.begin(one_leaf_config());
+            let expected_revision = recovered_revision(point);
+            assert_eq!(resumed.cursor.revision, expected_revision, "{point:?}");
+            assert!(
+                !fixture
+                    .root
+                    .join("maintenance/scrub/SCRUB-CURSOR.next")
+                    .exists(),
+                "{point:?}"
+            );
+            assert_eq!(
+                resumed.run_batch(deadline()).unwrap().cursor_revision,
+                expected_revision + 1,
+                "{point:?}"
+            );
+            assert_eq!(
+                fixture.governor.snapshot().unwrap().capacity.reserved_bytes,
+                0
+            );
+        }
+    }
+}
+
+#[test]
+fn every_cursor_publication_boundary_recovers_after_process_exit() {
+    for point in ScrubFaultPoint::CURSOR_PUBLICATION {
+        let temporary = persistent_test_directory();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("--exact")
+            .arg("generation_store::scrub::tests::progressive_scrub_cursor_exit_probe")
+            .arg("--nocapture")
+            .env("COGNIVIUM_SCRUB_CURSOR_EXIT_ROOT", temporary.path())
+            .env(
+                "COGNIVIUM_SCRUB_CURSOR_EXIT_POINT",
+                serde_json::to_string(&point).unwrap(),
+            )
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(86), "{point:?}");
+
+        let governor = DeviceIoGovernor::new(IoGovernorConfig::default()).unwrap();
+        let runtime = integrity_runtime();
+        let reader = Arc::new(
+            LocalGenerationReader::open_with_integrity(
+                temporary.path(),
+                governor.clone(),
+                test_config(),
+                runtime,
+            )
+            .unwrap(),
+        );
+        let current = reader.current().unwrap().unwrap();
+        let mut resumed = reader
+            .begin_progressive_scrub(
+                &current.manifest.generation_name().unwrap(),
+                &current.manifest.generation_digest,
+                one_leaf_config(),
+                SharedMemoryBudget::new(1024 * 1024),
+            )
+            .unwrap();
+        let expected_revision = recovered_revision(point);
+        assert_eq!(resumed.cursor.revision, expected_revision, "{point:?}");
+        assert!(
+            !temporary
+                .path()
+                .join("maintenance/scrub/SCRUB-CURSOR.next")
+                .exists(),
+            "{point:?}"
+        );
+        assert_eq!(
+            resumed.run_batch(deadline()).unwrap().cursor_revision,
+            expected_revision + 1,
+            "{point:?}"
+        );
+        assert_eq!(governor.snapshot().unwrap().capacity.reserved_bytes, 0);
+    }
+}
+
+#[test]
+fn progressive_scrub_cursor_exit_probe() {
+    let Some(root) = std::env::var_os("COGNIVIUM_SCRUB_CURSOR_EXIT_ROOT") else {
+        return;
+    };
+    let point: ScrubFaultPoint =
+        serde_json::from_str(&std::env::var("COGNIVIUM_SCRUB_CURSOR_EXIT_POINT").unwrap()).unwrap();
+    let controller = ScrubFaultController::default();
+    let fixture = Fixture::initialize(PathBuf::from(root), None, Some(controller.clone()));
+    let mut session = fixture.begin(one_leaf_config());
+    assert_eq!(session.cursor.revision, 1);
+    controller.arm(point, 1, FaultAction::Exit).unwrap();
+    let result = session.run_batch(deadline());
+    panic!("exit fault did not terminate the process: {result:?}");
+}
+
+fn recovered_revision(point: ScrubFaultPoint) -> u64 {
+    if matches!(
+        point,
+        ScrubFaultPoint::CursorReplaced | ScrubFaultPoint::CursorDirectorySynced
+    ) {
+        2
+    } else {
+        1
+    }
+}
+
 struct Fixture {
-    temporary: tempfile::TempDir,
+    _temporary: Option<tempfile::TempDir>,
+    root: PathBuf,
     governor: DeviceIoGovernor,
     reader: Arc<LocalGenerationReader>,
     current: InstalledGeneration,
@@ -228,15 +354,26 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         let temporary = persistent_test_directory();
+        let root = temporary.path().to_path_buf();
+        Self::initialize(root, Some(temporary), None)
+    }
+
+    fn new_with_faults(controller: ScrubFaultController) -> Self {
+        let temporary = persistent_test_directory();
+        let root = temporary.path().to_path_buf();
+        Self::initialize(root, Some(temporary), Some(controller))
+    }
+
+    fn initialize(
+        root: PathBuf,
+        temporary: Option<tempfile::TempDir>,
+        controller: Option<ScrubFaultController>,
+    ) -> Self {
         let governor = DeviceIoGovernor::new(IoGovernorConfig::default()).unwrap();
         let config = test_config();
-        let runtime = GenerationIntegrityRuntime::with_builtins(
-            SharedMemoryBudget::new(8 * 1024 * 1024),
-            TreeLimits::default(),
-        )
-        .unwrap();
+        let runtime = integrity_runtime();
         let mut store = LocalGenerationStore::initialize_with_integrity(
-            temporary.path(),
+            &root,
             governor.clone(),
             config,
             runtime.clone(),
@@ -282,12 +419,21 @@ impl Fixture {
         let current = store.publish(staging, &manifest).unwrap();
         drop(store);
         let reader = Arc::new(
-            LocalGenerationReader::open_with_integrity(
-                temporary.path(),
-                governor.clone(),
-                config,
-                runtime,
-            )
+            match controller {
+                Some(controller) => LocalGenerationReader::open_with_integrity_and_scrub_faults(
+                    &root,
+                    governor.clone(),
+                    config,
+                    runtime,
+                    controller,
+                ),
+                None => LocalGenerationReader::open_with_integrity(
+                    &root,
+                    governor.clone(),
+                    config,
+                    runtime,
+                ),
+            }
             .unwrap(),
         );
         assert_eq!(
@@ -300,7 +446,8 @@ impl Fixture {
             current.manifest.generation_digest
         );
         Self {
-            temporary,
+            _temporary: temporary,
+            root,
             governor,
             reader,
             current,
@@ -317,6 +464,14 @@ impl Fixture {
             )
             .unwrap()
     }
+}
+
+fn integrity_runtime() -> GenerationIntegrityRuntime {
+    GenerationIntegrityRuntime::with_builtins(
+        SharedMemoryBudget::new(8 * 1024 * 1024),
+        TreeLimits::default(),
+    )
+    .unwrap()
 }
 
 fn one_leaf_config() -> GenerationScrubConfig {

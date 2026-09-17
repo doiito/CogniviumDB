@@ -89,6 +89,8 @@ cursor不是签名，不能抵抗有权限重写cursor和Manifest的攻击者。
 
 失败发生在第6步前不改变耐久cursor；第6步后重开删除或验证`.next`，只接受旧cursor或完整新cursor。已验证但尚未持久化的叶允许重读，未验证叶绝不允许因重试跳过。cursor发布的Error、panic/unwind和真实进程Exit均需要逐边界矩阵。
 
+发布故障注入SPI固定为六个顺序边界：`CursorNextCreated`、`CursorNextWritten`、`CursorNextSynced`、`BeforeCursorReplace`、`CursorReplaced`、`CursorDirectorySynced`。前四个边界失败时，恢复必须删除私有`.next`并继续使用旧revision；后两个边界失败时，命名cursor已经完整替换，恢复必须接受新revision。每个边界分别执行返回Error、panic/unwind和独立子进程`Exit=86`，重开后还必须成功发布再下一个revision。该SPI只存在于测试或显式fault-injection构建，不进入生产配置、wire格式或热路径动态分派。
+
 `maintenance`目录在旧受管根中可缺失。首次显式启用scrub时，在容量准入后创建并同步；普通open、install、serve和reclamation不会仅因目录缺失修改旧根。未知、symlink或特殊maintenance成员失败关闭，但不得影响不可变CURRENT读取；服务将scrub健康与查询ready分别报告。
 
 ## 6. Session与I/O性能
@@ -164,4 +166,4 @@ Engine不得把“耐久CURRENT已变化”直接当作取消依据；只有服�
 
 本地generation层已经实现严格连续的叶区间证明、绑定generation/Manifest/tree身份的摘要游标、`next`文件原子替换、数据库共享lease、同一文件跨批驻留的sidecar索引与payload句柄，以及受治理的payload/metadata计数。Engine层实现默认关闭的显式配置、独立control/tree父资源child、活动代读栅栏、健康快照及有界批次；daemon按成功间隔或失败退避调度，内容损坏会拉低查询readiness，而普通资源退避不会误下线。覆盖测试证明进程内多批推进、重开续扫、未来叶损坏不推进耐久游标、Flat/sidecar工作单元超限零payload读取拒绝、cursor篡改失败关闭，以及refresh后旧scrub lease阻止回收、下一批重绑定新代后才允许删除。
 
-这不等于生产门禁已经放行。完整cursor发布Error/panic/独立进程Exit矩阵、daemon进程E2E、双原生架构互换，以及物理HDD至少30对性能与前台尾延迟证据仍是启用前硬门禁；在这些证据完成前默认策略保持关闭。
+cursor发布六个耐久边界的Error、panic/unwind和独立进程Exit矩阵已经自动验证，恢复只接受旧revision或完整新revision，并能继续推进。它仍不等于生产门禁已经放行：daemon进程E2E、双原生架构互换，以及物理HDD至少30对性能与前台尾延迟证据仍是启用前硬门禁；在这些证据完成前默认策略保持关闭。

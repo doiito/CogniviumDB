@@ -14,7 +14,9 @@ use super::{
     load_generation_manifest, validate_exact_file, validate_root_layout,
     validated_generation_entries,
 };
-use crate::{GenerationIntegrityRuntime, LocalReplicationConfig, corrupt, error, io};
+use crate::{
+    GenerationIntegrityRuntime, LocalReplicationConfig, corrupt, error, faults::ScrubHooks, io,
+};
 
 /// Exclusive online-service authority with read-only access to immutable generations.
 #[derive(Debug)]
@@ -25,6 +27,7 @@ pub struct LocalGenerationReader {
     pub(super) context: IoContext,
     pub(super) config: LocalReplicationConfig,
     pub(super) integrity_runtime: Option<GenerationIntegrityRuntime>,
+    pub(super) scrub_hooks: ScrubHooks,
     _lock: ReplicaServiceLock,
 }
 
@@ -34,7 +37,7 @@ impl LocalGenerationReader {
         governor: DeviceIoGovernor,
         config: LocalReplicationConfig,
     ) -> Result<Self> {
-        Self::open_inner(root, governor, config, None)
+        Self::open_inner(root, governor, config, None, ScrubHooks::default())
     }
 
     pub fn open_with_integrity(
@@ -43,7 +46,30 @@ impl LocalGenerationReader {
         config: LocalReplicationConfig,
         integrity_runtime: GenerationIntegrityRuntime,
     ) -> Result<Self> {
-        Self::open_inner(root, governor, config, Some(integrity_runtime))
+        Self::open_inner(
+            root,
+            governor,
+            config,
+            Some(integrity_runtime),
+            ScrubHooks::default(),
+        )
+    }
+
+    #[cfg(any(test, feature = "fault-injection"))]
+    pub fn open_with_integrity_and_scrub_faults(
+        root: impl AsRef<Path>,
+        governor: DeviceIoGovernor,
+        config: LocalReplicationConfig,
+        integrity_runtime: GenerationIntegrityRuntime,
+        controller: crate::ScrubFaultController,
+    ) -> Result<Self> {
+        Self::open_inner(
+            root,
+            governor,
+            config,
+            Some(integrity_runtime),
+            ScrubHooks { controller },
+        )
     }
 
     fn open_inner(
@@ -51,6 +77,7 @@ impl LocalGenerationReader {
         governor: DeviceIoGovernor,
         config: LocalReplicationConfig,
         integrity_runtime: Option<GenerationIntegrityRuntime>,
+        scrub_hooks: ScrubHooks,
     ) -> Result<Self> {
         let root = root.as_ref().to_path_buf();
         let context = IoContext::maintenance();
@@ -76,6 +103,7 @@ impl LocalGenerationReader {
             context,
             config,
             integrity_runtime,
+            scrub_hooks,
             _lock: service_lock,
         })
     }

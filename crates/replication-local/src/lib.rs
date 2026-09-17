@@ -39,7 +39,8 @@ pub use faults::{
     DownloadFaultController, DownloadFaultPoint, FaultAction, FaultController, FaultPoint,
     GenerationReclamationFaultController, GenerationReclamationFaultPoint,
     ReclamationFaultController, ReclamationFaultPoint, RetentionFaultController,
-    RetentionFaultPoint, SourceFaultController, SourceFaultPoint,
+    RetentionFaultPoint, ScrubFaultController, ScrubFaultPoint, SourceFaultController,
+    SourceFaultPoint,
 };
 pub use format::{
     EncodedRawPage, ReplicationRecord, encode_raw_page, validate_raw_page, visit_raw_page,

@@ -206,6 +206,7 @@ fn begin(
         reader.governor.clone(),
         reader.context,
         reader.config,
+        reader.scrub_hooks.clone(),
     )?;
     let now = now_millis()?;
     let cursor = match storage.load()? {

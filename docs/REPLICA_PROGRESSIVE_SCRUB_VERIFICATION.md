@@ -14,10 +14,10 @@
 - 本地generation测试覆盖多批推进、cursor重开续扫、驻留sidecar复用、未来叶同长度损坏不推进、Flat及sidecar上限在payload I/O前拒绝、过期deadline零I/O且不推进、cursor篡改失败关闭。
 - Engine复制E2E覆盖V2 seed、在线serve、advance、refresh、渐进批次、状态快照，以及旧scrub session独立阻止回收；新活动代首批重绑定后旧代才能回收。
 - CLI测试覆盖默认关闭与所有内存、payload、leaf、file、sidecar、deadline、interval及failure-backoff参数传递。
+- cursor发布故障矩阵覆盖`next`创建、写入、文件sync、replace前、replace后和目录sync后六个边界；每个边界分别执行返回Error、panic/unwind和独立测试进程Exit=86。重开只接受旧revision或完整新revision，清除私有`.next`后还能成功提交下一批。
 
 ## 未关闭门禁
 
-- cursor原子发布每个耐久边界的Error、panic/unwind及独立进程Exit恢复矩阵；
 - daemon真实进程的调度、readiness损坏隔离、refresh恢复和重启续扫E2E；
 - 原生x86-64与ARM64分别生产、互换并消费generation/cursor固定fixture；
 - 独占物理HDD上至少30对交替样本，对比一次性full scrub、保持session的渐进scrub和故意每批重开sidecar，同时报告前台查询P50/P95/P99、物理读取、seek、CPU、内存与cursor写放大。
