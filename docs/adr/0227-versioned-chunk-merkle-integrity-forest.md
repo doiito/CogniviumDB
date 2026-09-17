@@ -2,7 +2,7 @@
 
 - 状态：Partial implementation；通用算法/格式/plan/builder/reader已实现，generation v2接入、外排构建、持久scrub cursor、物理HDD和双原生证据仍开放
 - 日期：2026-09-17
-- 关联：ADR-0048、0066、0124、0175、0208、0225、0226
+- 关联：ADR-0048、0066、0124、0175、0208、0225、0226、0228
 
 ## 1. 问题与目标
 
@@ -191,3 +191,5 @@ scrub cursor持久绑定generation digest、文件ordinal、tree root、next lea
 独立`cognivium-integrity-tree` crate已经实现首个通用内核：版本化object-safe算法SPI与显式扩展ID空间、冻结后不可外部构造的checked计划、固定大端sidecar header/层目录、IEEE CRC、sidecar BLAKE3、单次payload顺序读取、完整文件BLAKE3、规范奇数一元父节点、resident sidecar打开、范围叶验证、full scrub及有界差异叶区间。provider可用受治理的`Read`/`Write`/`Seek`包装器接入同一设备I/O账本，并按计划的`resident_bytes`在任何payload I/O前取得父内存额度。
 
 自动测试覆盖空文件、每个leaf边界、五叶奇数层、精确资源少1字节拒绝、短读/短写/Interrupted、外层摘要重签后的header/node损坏、sidecar每一个bit的独立失败关闭、payload/长度损坏、范围预算、差异区间上限、算法缺失/重复/保留ID及root/file/sidecar固定golden。当前resident reader与builder受sidecar硬上限约束；超出上限明确拒绝，尚未实现设计中的层文件外排路径。验证边界见[分块完整性树验证记录](../INTEGRITY_TREE_VERIFICATION.md)。
+
+副本generation v2的兼容wire、sidecar namespace、父内存/容量/I/O治理、发布读回、v1/v2链和故障门禁由[ADR-0228](0228-replica-generation-v2-integrity-integration.md)进一步冻结；在该集成完成前，本crate不改变生产generation语义。
