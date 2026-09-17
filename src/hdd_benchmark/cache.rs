@@ -6,6 +6,7 @@ use std::io::{self, Read, Write};
 #[cfg(target_os = "linux")]
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use cognivium_common::Digest;
@@ -119,7 +120,7 @@ pub trait PreparedCache: fmt::Debug + Send {
 
 pub trait CacheController: fmt::Debug + Send + Sync {
     fn controller_id(&self) -> &'static str;
-    fn prepare(&self, plan: &CachePlan) -> Result<Box<dyn PreparedCache + '_>>;
+    fn prepare(&self, plan: &CachePlan) -> Result<Box<dyn PreparedCache>>;
 }
 
 pub trait BlockReadSampler: fmt::Debug + Send + Sync {
@@ -192,14 +193,14 @@ impl BlockReadSampler for LinuxSysfsBlockReadSampler {
 #[derive(Debug)]
 pub struct WarmVerifiedPreread {
     sequence: AtomicU64,
-    sampler: Box<dyn BlockReadSampler>,
+    sampler: Arc<dyn BlockReadSampler>,
 }
 
 impl WarmVerifiedPreread {
     pub fn new(sampler: Box<dyn BlockReadSampler>) -> Self {
         Self {
             sequence: AtomicU64::new(0),
-            sampler,
+            sampler: Arc::from(sampler),
         }
     }
 }
@@ -209,7 +210,7 @@ impl CacheController for WarmVerifiedPreread {
         "warm_verified_preread_v1"
     }
 
-    fn prepare(&self, plan: &CachePlan) -> Result<Box<dyn PreparedCache + '_>> {
+    fn prepare(&self, plan: &CachePlan) -> Result<Box<dyn PreparedCache>> {
         verify_plan_files(plan, false)?;
         let before_sectors = self.sampler.read_sectors()?;
         let sequence = next_sequence(&self.sequence)?;
@@ -221,7 +222,7 @@ impl CacheController for WarmVerifiedPreread {
             boot_id_digest: boot_id_digest()?,
             before_sectors,
             require_physical_read: false,
-            sampler: self.sampler.as_ref(),
+            sampler: Arc::clone(&self.sampler),
             _lock: None,
         }))
     }
@@ -260,7 +261,7 @@ impl PageCacheEvictor for LinuxProcDropCaches {
 pub struct LinuxColdCacheController {
     sequence: AtomicU64,
     lock_path: PathBuf,
-    sampler: Box<dyn BlockReadSampler>,
+    sampler: Arc<dyn BlockReadSampler>,
     evictor: Box<dyn PageCacheEvictor>,
 }
 
@@ -297,7 +298,7 @@ impl LinuxColdCacheController {
         Ok(Self {
             sequence: AtomicU64::new(0),
             lock_path,
-            sampler,
+            sampler: Arc::from(sampler),
             evictor,
         })
     }
@@ -308,7 +309,7 @@ impl CacheController for LinuxColdCacheController {
         "linux_drop_caches_v1"
     }
 
-    fn prepare(&self, plan: &CachePlan) -> Result<Box<dyn PreparedCache + '_>> {
+    fn prepare(&self, plan: &CachePlan) -> Result<Box<dyn PreparedCache>> {
         let lock = ExclusiveLock::acquire(&self.lock_path)?;
         let boot_before = boot_id_digest()?;
         verify_plan_files(plan, true)?;
@@ -327,14 +328,14 @@ impl CacheController for LinuxColdCacheController {
             boot_id_digest: boot_after,
             before_sectors,
             require_physical_read: true,
-            sampler: self.sampler.as_ref(),
+            sampler: Arc::clone(&self.sampler),
             _lock: Some(lock),
         }))
     }
 }
 
 #[derive(Debug)]
-struct CacheSession<'a> {
+struct CacheSession {
     controller: &'static str,
     sequence: u64,
     prepared_bytes: u64,
@@ -342,11 +343,11 @@ struct CacheSession<'a> {
     boot_id_digest: Digest,
     before_sectors: u64,
     require_physical_read: bool,
-    sampler: &'a dyn BlockReadSampler,
+    sampler: Arc<dyn BlockReadSampler>,
     _lock: Option<ExclusiveLock>,
 }
 
-impl PreparedCache for CacheSession<'_> {
+impl PreparedCache for CacheSession {
     fn finish(self: Box<Self>) -> Result<CacheReceipt> {
         if boot_id_digest()? != self.boot_id_digest {
             return Err(invalid(

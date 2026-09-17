@@ -159,7 +159,9 @@ payload已sync但ledger未推进、重开前缀重验、重传字节、最终pac
 运行场景支持现以独立`hdd-benchmark`特性提供cache与前台SPI。warm逐文件用1 MiB固定buffer顺序读并核对长度/BLAKE3；
 cold在此基础上要求显式全局驱逐token、宿主独占声明、非symlink的非阻塞内核锁、root、与PID 1相同mount namespace、逐文件sync和
 `syncfs`；收尾要求boot ID不变和明确leaf block sector非零。查询worker用真实查询路径并对每次完整结果校验oracle；checkpoint worker每轮提交
-真实事务后调用生产checkpoint，最后关闭、重开并verify连续head。正向、内容篡改、错oracle和cold未授权回归均通过；尚待场景组合器将其与六arm和报告生成串联。
+真实事务后调用生产checkpoint，最后关闭、重开并verify连续head。单sample场景状态机现已串联cache准备、前台ready/stop、共享六arm内核和收据收尾；
+复制页只能从完整摘要绑定的普通持久文件顺序定位读取，外部无法实现该封闭源trait。正向、内容篡改、错oracle和cold未授权回归均通过；尚待完整
+36-case×30-sample报告生成器和真实双原生物理盘运行。
 
 ## 固定WAL范围基础
 

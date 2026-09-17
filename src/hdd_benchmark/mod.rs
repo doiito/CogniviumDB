@@ -2,3 +2,4 @@
 
 pub mod cache;
 pub mod foreground;
+pub mod scenario;

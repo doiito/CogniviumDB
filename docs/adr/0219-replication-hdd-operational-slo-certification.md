@@ -14,8 +14,10 @@ cache/前台/恢复守恒及空拒绝数组。求值按每case最坏P95/P99和�
 任一错误保留诊断现场。原性能矩阵已改用同一内核，六arm状态机及错误传播回归通过。第3/4实现步已新增显式
 `hdd-benchmark`能力：warm控制器顺序强校验预读，cold控制器强制opt-in、host-exclusive声明、非symlink内核锁、root权限、
 初始mount namespace、`syncfs`、boot身份不变及cleaf sector非零进展。前台SPI已有idle、真实`Database::query`逐次oracle比对和真实事务+
-`Database::checkpoint`循环；checkpoint停止后会关闭、重开并再次verify最终head。这些模块已有小型持久路径功能测试，但六场景组合器与
-真实双架构物理HDD报告尚未完成，因此当前环境仍没有可供最终入口认证的真实场景证据。
+`Database::checkpoint`循环；checkpoint停止后会关闭、重开并再次verify最终head。第5实现步的单sample组合状态机也已落地：它只接受
+内部封闭的持久package文件源，先用完整payload BLAKE3做cache准备，再启动前台，调用共享六arm内核，并在最终package校验前收敛前台与cache收据。
+内存页生成器无法实现该封闭源契约，内容篡改在arm计时前拒绝，任一错误保留复制workspace。模块已有小型持久路径功能测试，但完整36-case×30-sample
+报告生成器与真实双架构物理HDD报告尚未完成，因此当前环境仍没有可供最终入口认证的真实场景证据。
 
 ## 决策
 
