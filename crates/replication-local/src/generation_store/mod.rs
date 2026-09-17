@@ -30,6 +30,7 @@ mod lock;
 mod reclamation;
 mod repair_admission;
 mod repair_contract;
+mod repair_ledger;
 mod repair_workspace;
 mod scrub;
 mod service;
@@ -45,9 +46,8 @@ pub use repair_admission::{
     GenerationRepairExecutionEnvironment, GenerationRepairExecutionLimits,
     GenerationRepairExecutionPlan, plan_generation_repair_execution,
 };
-pub use repair_workspace::{
-    GenerationRepairWorkspace, GenerationRepairWorkspacePhase, GenerationRepairWorkspaceProgress,
-};
+pub use repair_ledger::{GenerationRepairWorkspacePhase, GenerationRepairWorkspaceProgress};
+pub use repair_workspace::GenerationRepairWorkspace;
 pub use scrub::{
     GenerationScrubBatchReceipt, GenerationScrubConfig, GenerationScrubFileMode,
     GenerationScrubSession,

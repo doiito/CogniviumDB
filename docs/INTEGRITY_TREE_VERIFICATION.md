@@ -45,6 +45,7 @@ reader现同时提供resident与paged后端。paged打开在任何payload证明�
 17. generation物理计划覆盖payload/sidecar逐文件allocation取整、私有目录、plan、双ledger槽、Manifest/CURRENT及发布余量，并分别冻结basis读取、patch回读、最终full proof、写入、metadata、分页reader与父内存上界；七类物理上限精确值通过且少1拒绝，固定execution digest、JSON往返、未知树算法、超设备请求和重新摘要篡改均失败关闭。真实admission在staging为零时取得父内存与共享容量permit，能力释放后两者归零，父内存少1不产生目录或泄漏permit。
 18. generation repair workspace以execution digest确定性命名，固定合同、逻辑plan、source Manifest和sequence 1 ledger同步后才发布目录，再以另一槽sequence 2提交`Prepared`；同任务幂等打开、store重开保留、无效候选回退、未知初始化成员不删除及父资源drop守恒通过。18个初始化边界与4个第二槽边界分别覆盖Error、panic和独立进程`exit(86)`，重开只能选择最后一个身份完整、槽位正确且与另一有效槽sequence相邻的ledger。
 19. 固定512-byte workspace合同绑定四个身份digest、limits、环境、resident/capacity与PLAN/SOURCE长度，并具有跨架构golden及逐区域损坏拒绝；resume在该固定reservation中读取合同，父内存增长成功后才枚举/解析JSON，重新计算完整物理计划并验证CURRENT basis。真实store重开无需旧admission，按allocation unit扣除根/控制目录、合同、PLAN/SOURCE和实际ledger槽后只持有精确剩余容量；父内存少1、重新签名环境漂移与CURRENT变化均失败且资源归零。
+20. ledger规范、coverage初值、显式状态successor、双槽发布和恢复选择由独立`repair_ledger`模块所有；固定合成v1 ledger JSON的BLAKE3为`7796f63182669023db44a675e259af98376784daaf5610ad49b549a6979a68d4`，防止模块拆分或后续执行状态增加时无意改变既有wire。workspace故障矩阵与全量replication-local测试继续证明最后有效槽选择和资源释放。
 
 固定跨架构fixture为3个完整64 KiB leaf加17字节尾部：
 

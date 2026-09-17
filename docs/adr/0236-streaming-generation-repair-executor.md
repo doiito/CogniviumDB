@@ -1,6 +1,6 @@
 # ADR-0236：流式Generation修复执行器与逐范围耐久证明
 
-- 状态：Accepted design；实现待本ADR后的独立提交
+- 状态：Partial implementation；ledger模块边界和v1字节兼容门禁已实现，文件执行、发布与传输适配仍待实现
 - 日期：2026-09-18
 - 关联：ADR-0124、0223、0227、0233、0235
 
@@ -182,3 +182,13 @@ maintenance context和deadline治理，逻辑、backend及设备层证据分开�
 
 任一步只要缺少CURRENT不变、父资源归零、CURRENT旧或完整新二选一、跨架构规范字节或最终语义证明，就
 不能把差异修复标记为生产可用，也不能改变默认generation格式或性能策略。
+
+## 10. 实现记录
+
+第一实现切片已经把ledger规范、coverage初值、状态转换、双槽发布和恢复选择从
+`repair_workspace.rs`独立到`repair_ledger.rs`。workspace只持有能力并调用显式
+`prepared_successor`，不再直接修改sequence、phase或ledger digest。既有v1 JSON字段顺序和canonical
+digest域保持不变；新增固定合成ledger wire BLAKE3 golden，连同完整workspace恢复、22个耐久边界和
+replication-local全量测试共同作为后续状态转换扩展的回归门禁。
+
+本切片没有执行payload，也没有把`Prepared`冒充可发布状态；第9节第2项仍是下一实现边界。
