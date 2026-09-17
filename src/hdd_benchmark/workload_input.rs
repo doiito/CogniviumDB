@@ -11,6 +11,7 @@ use super::file_input::{
     bounded_relative_path, canonical_directory, canonical_member_directory, canonical_member_file,
     read_bounded_json,
 };
+use super::fixture_fs::regular_file_bytes;
 use super::foreground::{
     CheckpointWriteConfig, CheckpointWriteWorkload, ForegroundWorkload, IdleQd1Workload,
     QueryReadWorkload, VerifiedQuery,
@@ -23,6 +24,7 @@ use crate::{Error, Result};
 const MAX_WORKLOAD_MANIFEST_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_QUERY_COUNT: usize = 1024;
 const MAX_IDENTITY_BYTES: usize = 256;
+const MAX_DATABASE_ENTRIES: usize = 1_000_000;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -36,6 +38,9 @@ struct WorkloadManifestWire {
     queries: Option<Vec<Value>>,
     idempotency_prefix: Option<String>,
     payload_bytes: Option<usize>,
+    row_group_cache_bytes: Option<usize>,
+    filter_cache_bytes: Option<usize>,
+    database_bytes: Option<u64>,
 }
 
 pub fn load_foreground_workload(
@@ -65,7 +70,7 @@ pub fn load_foreground_workload(
         MAX_WORKLOAD_MANIFEST_BYTES,
         "foreground manifest",
     )?;
-    if wire.schema_version != 1
+    if !matches!(wire.schema_version, 1 | 2)
         || wire.gate != "replication_hdd_foreground_input"
         || wire.interference_mode != mode
     {
@@ -76,6 +81,30 @@ pub fn load_foreground_workload(
             if wire.idempotency_prefix.is_some() || wire.payload_bytes.is_some() {
                 return Err(invalid("query manifest contains checkpoint-only fields"));
             }
+            if wire.schema_version == 1
+                && (wire.row_group_cache_bytes.is_some()
+                    || wire.filter_cache_bytes.is_some()
+                    || wire.database_bytes.is_some())
+            {
+                return Err(invalid(
+                    "version 1 query manifest contains version 2 fields",
+                ));
+            }
+            let cache_contract = match wire.schema_version {
+                1 => None,
+                2 => Some(QueryCacheContract {
+                    row_group_bytes: wire
+                        .row_group_cache_bytes
+                        .ok_or_else(|| invalid("query row-group cache bound is missing"))?,
+                    filter_bytes: wire
+                        .filter_cache_bytes
+                        .ok_or_else(|| invalid("query filter cache bound is missing"))?,
+                    database_bytes: wire
+                        .database_bytes
+                        .ok_or_else(|| invalid("query database byte count is missing"))?,
+                }),
+                _ => unreachable!(),
+            };
             build_query(
                 environment,
                 &root,
@@ -91,10 +120,15 @@ pub fn load_foreground_workload(
                 wire.queries
                     .take()
                     .ok_or_else(|| invalid("query set is missing"))?,
+                cache_contract,
             )
         }
         OperationalInterferenceMode::CheckpointWrite => {
-            if wire.queries.is_some() {
+            if wire.queries.is_some()
+                || wire.row_group_cache_bytes.is_some()
+                || wire.filter_cache_bytes.is_some()
+                || wire.database_bytes.is_some()
+            {
                 return Err(invalid("checkpoint manifest contains query-only fields"));
             }
             build_checkpoint(
@@ -122,6 +156,13 @@ pub fn load_foreground_workload(
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+struct QueryCacheContract {
+    row_group_bytes: usize,
+    filter_bytes: usize,
+    database_bytes: u64,
+}
+
 fn build_query(
     environment: &OperationalEnvironmentEvidence,
     root: &Path,
@@ -129,6 +170,7 @@ fn build_query(
     tenant: String,
     maximum_operations: u64,
     queries: Vec<Value>,
+    cache_contract: Option<QueryCacheContract>,
 ) -> Result<Box<dyn ForegroundWorkload>> {
     validate_identity(&tenant, "query tenant")?;
     if queries.is_empty() || queries.len() > MAX_QUERY_COUNT {
@@ -138,6 +180,24 @@ fn build_query(
     environment.require_same_mount(&database_path)?;
     let mut config = DatabaseConfig::new(&database_path);
     config.access_mode = DatabaseAccessMode::ReadOnlyReplica;
+    if let Some(contract) = cache_contract {
+        let cache_bytes = contract
+            .row_group_bytes
+            .checked_add(contract.filter_bytes)
+            .ok_or_else(|| invalid("query cache bound overflows"))?;
+        let actual_bytes = regular_file_bytes(&database_path, MAX_DATABASE_ENTRIES)?;
+        if contract.row_group_bytes == 0
+            || contract.filter_bytes == 0
+            || contract.database_bytes != actual_bytes
+            || actual_bytes <= u64::try_from(cache_bytes).unwrap_or(u64::MAX)
+        {
+            return Err(invalid(
+                "query database does not satisfy its physical cache-overflow contract",
+            ));
+        }
+        config.storage.columnar.max_cached_row_group_bytes = contract.row_group_bytes;
+        config.storage.columnar.max_filter_cache_bytes = contract.filter_bytes;
+    }
     let database = Arc::new(Database::open(config)?);
     database.verify()?;
     let mut verified = Vec::with_capacity(queries.len());
@@ -250,5 +310,21 @@ mod tests {
             .unwrap()
             .insert("unknown".into(), Value::Bool(true));
         assert!(serde_json::from_value::<WorkloadManifestWire>(unknown).is_err());
+
+        let version_two = serde_json::json!({
+            "schema_version": 2,
+            "gate": "replication_hdd_foreground_input",
+            "interference_mode": "foreground_query_read",
+            "database_directory": "query-db",
+            "tenant": "tenant-a",
+            "maximum_operations": 100,
+            "row_group_cache_bytes": 1024,
+            "filter_cache_bytes": 512,
+            "database_bytes": 4096,
+            "queries": [{"cypher":"RETURN 1"}]
+        });
+        let parsed: WorkloadManifestWire = serde_json::from_value(version_two).unwrap();
+        assert_eq!(parsed.schema_version, 2);
+        assert_eq!(parsed.database_bytes, Some(4096));
     }
 }

@@ -59,21 +59,40 @@ target/production/cognivium-replication-hdd-fixture packages \
 
 idle 场景不得传`--foreground-root`或`--foreground-manifest`。
 
-query 场景的数据库必须已经生成、checkpoint、关闭并明显大于部署配置的应用缓存预算。入口以只读副本模式打开并验证数据库，在计时前执行每条查询以捕获结果 oracle。清单位于`foreground-root`内，数据库目录使用相对路径：
+query/checkpoint输入由同一生产工具生成。输出根必须不存在；逻辑查询payload不少于选择清单的正式package逻辑bytes且不少于应用cache预算的两倍：
+
+```bash
+target/production/cognivium-replication-hdd-fixture query \
+  --selection /hdd/cert/selection.json \
+  --workspace /hdd/cert/fixture-workspace \
+  --output-root /hdd/cert/foreground \
+  --payload-bytes 262144 \
+  --row-group-cache-bytes 67108864 \
+  --filter-cache-bytes 16777216 \
+  --checkpoint-payload-bytes 262144 \
+  --deadline-seconds 21600
+```
+
+生成器通过正常事务写入、checkpoint、关闭、只读重开、数据库强校验和三类查询oracle校验后，才原子发布`query-db`、`checkpoint-db`、两份清单和回执。
+入口按v2清单中的同一缓存硬上限重建只读配置，并重新统计全部普通数据库文件；任何symlink、特殊文件、字节数漂移或物理数据库不大于应用cache都会在计时前拒绝。
+清单位于`foreground-root`内，数据库目录只使用相对路径：
 
 ```json
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "gate": "replication_hdd_foreground_input",
   "interference_mode": "foreground_query_read",
   "database_directory": "query-db",
-  "tenant": "hdd-query",
+  "tenant": "cognivium-hdd-query-fixture",
   "maximum_operations": 1000000,
+  "row_group_cache_bytes": 67108864,
+  "filter_cache_bytes": 16777216,
+  "database_bytes": 4294967296,
   "queries": [
     {
-      "cypher": "MATCH (c:Claim) WHERE c.subject = $subject RETURN c.subject LIMIT 32",
-      "parameters": {"subject":"entity:00000001"},
-      "max_rows": 32,
+      "cypher": "MATCH (c:Claim) WHERE c.subject = $subject RETURN c.id, c.subject LIMIT 1",
+      "parameters": {"subject":"hdd-query-entity-000000002048"},
+      "max_rows": 1,
       "max_scan_rows": 1000000,
       "deadline_ms": 30000,
       "consistency": "strict"
@@ -86,13 +105,13 @@ checkpoint 场景使用独立既有数据库目录。每个复制 sample 会启�
 
 ```json
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "gate": "replication_hdd_foreground_input",
   "interference_mode": "checkpoint_write",
   "database_directory": "checkpoint-db",
-  "tenant": "hdd-checkpoint",
-  "idempotency_prefix": "physical-hdd-certification",
-  "payload_bytes": 65536,
+  "tenant": "cognivium-hdd-checkpoint-fixture",
+  "idempotency_prefix": "hdd-checkpoint-fixture",
+  "payload_bytes": 262144,
   "maximum_operations": 1000000
 }
 ```

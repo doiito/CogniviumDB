@@ -166,7 +166,7 @@ cold在此基础上要求显式全局驱逐token、宿主独占声明、非symli
 报告有512 MiB硬上界并在持久卷同目录原子create-new发布。报告还保留cache boot/content摘要、线程run-delay/timeslice、进程读写量，以及
 query的结果/source/page/extent和checkpoint提交范围，严格读取器逐工作负载复核守恒。36×30合成矩阵已通过独立严格读取器，缺case、bytes漂移和重复输出
 均失败关闭。完整矩阵协调器按轮次旋转arm/熵顺序并交替current/candidate先后，每个sample重新打开强绑定的持久package；checkpoint session键跨sample
-单调，第二次运行回归已通过。生产CLI和逻辑package生成已在后续步骤完成；尚待超cache查询fixture生成和双原生物理盘运行。
+单调，第二次运行回归已通过。生产CLI、逻辑package和超cache查询fixture生成已在后续步骤完成；尚待双原生物理盘运行。
 平台证据现由共享探测器而非报告参数生成：保存原始target/kernel machine/Rust host及规范身份，并自动发现filesystem、mount major:minor和递归leaf设备。
 topology使用规范JSON的BLAKE3绑定；严格读取器重新计算摘要，要求设备严格排序、字段有界、明确rotational和非虚拟型号。cross-compiled身份、摘要篡改、以及将
 型号改成Virtual Disk后同步重算摘要的mutation均失败。cold/warm leaf sector采样路径也修正为`/sys/class/block/<leaf>/stat`。这只关闭证据伪造路径，
@@ -184,7 +184,8 @@ fixture使用临时目录但不产出性能报告。真实双架构物理HDD六�
 不复制压缩或CRC算法；正式导出目标页上限同步到格式最大合法页。生成前按六倍逻辑bytes、manifest与1 GiB emergency reserve做容量准入，workspace与输出必须是同一
 持久mount，`/tmp`、tmpfs、symlink和已存在输出失败关闭。六包逐个经store强校验，以同盘hard-link组装并由严格输入装载器重开，最后整树Linux no-replace rename
 和父目录sync一次公开。缩小规模两轮的六摘要逐项相同，Raw/adaptive实际命中、短尾frame重平衡、精确decoded bytes、最大页边界和重复输出拒绝测试通过；正式CLI
-固定采用选择清单至少1 GiB，不提供缩小参数。当前没有在虚拟宿主生成正式输入，超cache query fixture仍是下一开放项。
+固定采用选择清单至少1 GiB，不提供缩小参数。第12实现步新增`query`子命令：正常事务生成不少于选择逻辑bytes且不少于显式cache两倍的数据，checkpoint并只读重开，
+验证点查、短范围和payload投影oracle；v2清单绑定两类cache上限和精确数据库普通文件bytes，运行入口重新核对并拒绝不大于cache或发生漂移的输入。当前没有在虚拟宿主生成正式输入。
 原普通`final_sync`基线现也以相同observer精确记录decode/CRC、append、payload sync、manifest sync、目录sync和rename；六arm均有非空阶段证据。
 
 ## 固定WAL范围基础

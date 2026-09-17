@@ -20,7 +20,7 @@ use cognivium_testkit::benchmark::replication_hdd_operational::{
 use rustix::fs::RenameFlags;
 use serde::Serialize;
 
-use super::file_input::canonical_directory;
+use super::fixture_fs::persistent_directory;
 use super::input::load_operational_packages;
 use super::report::{OperationalConfiguration, OperationalDataset, OperationalVariant};
 use crate::{Error, Result};
@@ -328,21 +328,6 @@ fn validate_config(config: &PackageFixtureConfig) -> Result<()> {
         return Err(invalid("fixture deadline is outside hard bounds"));
     }
     Ok(())
-}
-
-fn persistent_directory(path: &Path, name: &str) -> Result<PathBuf> {
-    let path = canonical_directory(path, name)?;
-    if path.starts_with("/tmp") || path.starts_with("/dev/shm") {
-        return Err(invalid(&format!("{name} is on volatile storage")));
-    }
-    let text = path
-        .to_str()
-        .ok_or_else(|| invalid(&format!("{name} is not UTF-8")))?;
-    let filesystem = command("findmnt", &["-T", text, "-n", "-o", "FSTYPE"])?;
-    if filesystem.is_empty() || matches!(filesystem.as_str(), "tmpfs" | "ramfs") {
-        return Err(invalid(&format!("{name} filesystem is not persistent")));
-    }
-    Ok(path)
 }
 
 fn require_same_mount(left: &Path, right: &Path) -> Result<()> {

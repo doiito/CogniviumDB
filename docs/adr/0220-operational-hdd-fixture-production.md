@@ -1,12 +1,13 @@
 # ADR-0220：运行场景 HDD Fixture 的确定性生产与原子发布
 
-状态：Accepted；先实现六 package 生产器，再实现超应用缓存查询数据库生产器
+状态：Implemented；双fixture生产路径已实现，物理HDD认证仍由ADR-0219跟踪
 
 日期：2026-09-17
 
-实现状态：第1实现步已交付`packages`子命令及库级生成器。它从选择清单生成六个确定性package，复用正式导出器、codec/probe注册表、内存与I/O治理，
-执行六倍逻辑容量预准入、逐包强校验、同盘hard-link组装、严格输入装载器重开和整树no-replace发布。正式导出目标页上限同步到格式允许的最大复制页并新增边界测试。
-缩小规模的两轮生成得到相同六摘要，Raw/adaptive命中、精确decoded bytes和重复输出拒绝均通过。正式1 GiB生成未在当前虚拟设备执行；`query`子命令仍待实现。
+实现状态：`packages`与`query`子命令及库级生成器均已交付。前者从选择清单生成六个确定性package，复用正式导出器、codec/probe注册表、内存与I/O治理，
+执行六倍逻辑容量预准入、逐包强校验、同盘hard-link组装、严格输入装载器重开和整树no-replace发布。后者生成不少于选择逻辑bytes且不少于显式cache两倍的查询数据，
+通过正常事务、checkpoint、只读重开和三类查询oracle完成校验，并生成独立checkpoint namespace。v2前台清单绑定row-group/filter cache上限与精确数据库普通文件bytes，运行入口会再次
+核对物理数据严格大于应用cache。缩小规模功能测试已通过；正式1 GiB生成及双架构物理HDD运行未在当前虚拟设备执行。
 
 ## 背景
 
@@ -47,9 +48,10 @@ ADR-0219 已交付严格输入装载、六臂矩阵、真实前台工作负载�
 
 ## 查询 fixture 合同
 
-第二实现步的query数据库按固定记录schema和版本化payload生成器写入，逻辑数据量必须大于显式应用cache预算且不小于选择清单逻辑package bytes。写入使用正常
+query数据库按固定记录schema和版本化payload生成器写入，逻辑数据量必须不小于显式应用cache预算的两倍且不小于选择清单逻辑package bytes。写入使用正常
 `Database::ingest`，随后checkpoint、关闭、以只读副本模式重开并verify。查询集合固定包含exact point、短范围和必须读取payload的有序投影；生成器执行每条查询并保存
-完整稳定结果摘要。输出清单只使用相对数据库目录，供ADR-0219入口重新捕获oracle。checkpoint干扰使用另一个空数据库namespace，禁止与query数据库或package重叠。
+完整稳定结果摘要。v2输出清单绑定两类cache硬上限和数据库普通文件精确总bytes；运行入口拒绝symlink、特殊文件、总bytes漂移及数据库不大于cache的输入，并按清单应用相同cache配置。
+输出清单只使用相对数据库目录，供ADR-0219入口重新捕获oracle。checkpoint干扰使用另一个空数据库namespace，禁止与query数据库或package重叠。
 
 ## 验证门禁
 
