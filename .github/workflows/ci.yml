@@ -113,6 +113,17 @@ jobs:
           path: ${{ runner.temp }}/cognivium-portable-backup
           if-no-files-found: error
           retention-days: 1
+      - name: Produce native generation scrub artifact
+        env:
+          COGNIVIUM_GENERATION_SCRUB_INTERCHANGE_BUNDLE: ${{ runner.temp }}/generation-scrub-portable
+        run: ./scripts/run-generation-scrub-native-interchange.sh produce
+      - name: Upload native generation scrub artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: generation-scrub-portable-${{ matrix.architecture }}
+          path: ${{ runner.temp }}/generation-scrub-portable
+          if-no-files-found: error
+          retention-days: 1
       - name: Produce deterministic graph v2 artifact
         run: ./scripts/test-graph-v2-portability.sh produce "${{ runner.temp }}/graph-v2-portable"
       - name: Upload graph v2 artifact
@@ -158,6 +169,11 @@ jobs:
         with:
           name: graph-v2-portable-${{ matrix.source }}
           path: ${{ runner.temp }}/peer-graph-v2
+      - name: Download peer-architecture generation scrub artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: generation-scrub-portable-${{ matrix.source }}
+          path: ${{ runner.temp }}/peer-generation-scrub
       - name: Download local-architecture graph v2 artifact
         uses: actions/download-artifact@v4
         with:
@@ -165,6 +181,19 @@ jobs:
           path: ${{ runner.temp }}/local-graph-v2
       - name: Verify deterministic peer graph v2 artifact
         run: ./scripts/test-graph-v2-portability.sh consume "${{ runner.temp }}/peer-graph-v2" "${{ runner.temp }}/local-graph-v2" "${{ matrix.source }}"
+      - name: Consume peer generation scrub artifact
+        env:
+          COGNIVIUM_GENERATION_SCRUB_INTERCHANGE_BUNDLE: ${{ runner.temp }}/peer-generation-scrub
+          COGNIVIUM_GENERATION_SCRUB_INTERCHANGE_SOURCE_ARCH: ${{ matrix.source }}
+          COGNIVIUM_GENERATION_SCRUB_INTERCHANGE_RECEIPT: ${{ runner.temp }}/generation-scrub-${{ matrix.source }}-to-${{ matrix.target }}.json
+        run: ./scripts/run-generation-scrub-native-interchange.sh consume
+      - name: Upload generation scrub interchange receipt
+        uses: actions/upload-artifact@v4
+        with:
+          name: generation-scrub-receipt-${{ matrix.source }}-to-${{ matrix.target }}
+          path: ${{ runner.temp }}/generation-scrub-${{ matrix.source }}-to-${{ matrix.target }}.json
+          if-no-files-found: error
+          retention-days: 7
       - run: cargo build --locked --profile production --bin cogniviumd
       - name: Verify and query peer-architecture backup
         env:

@@ -1,7 +1,7 @@
 # 双原生架构质量门禁验证记录
 
 日期：2026-09-15  
-设计：[ADR-0175](adr/0175-native-dual-architecture-quality-gate.md)、[ADR-0205](adr/0205-graph-v2-native-cross-architecture-artifact-gate.md)
+设计：[ADR-0175](adr/0175-native-dual-architecture-quality-gate.md)、[ADR-0205](adr/0205-graph-v2-native-cross-architecture-artifact-gate.md)、[ADR-0232](adr/0232-generation-scrub-native-interchange-gate.md)
 
 ## 门禁结构
 
@@ -15,6 +15,8 @@ workspace 与 LocalArtifactStore 产生固定输入的六文件分页 generation
 Manifest digest 相同，再执行 Manifest/文件强摘要验证、四数据文件全页语义 scrub，以及 PageRank、PPR、WCC、
 Louvain、Leiden、degree 和 similarity 查询。consumer 显式使用 portable CRC backend，但 producer 的字节格式不得依赖
 x86 PCLMULQDQ 或 ARM CRC runtime dispatch。
+
+ADR-0232再增加Generation V2与渐进scrub专项bundle。两个quality job都必须通过正式generation builder、Merkle sidecar与session产生停在payload叶1的cursor；对端consumer先验证完整树摘要和CURRENT，再从叶1继续到完整周期并上传方向性receipt。该门禁覆盖通用backup和package fixture不包含的generation Manifest、sidecar及cursor wire。
 
 ## 本地验证
 
@@ -41,6 +43,8 @@ Graph V2 producer 已在仓库所在 `/dev-data` 持久文件系统通过；本�
 的 producer 标签改为 ARM64，用它验证 consumer 的digest比较、正式range-open、七类查询与FullArtifact scrub路径。这个
 模拟只验证门禁控制流，既不证明ARM64生成字节，也不是物理HDD性能证据；真正的架构确定性只能由远端两个原生producer
 生成的独立制品互认关闭。
+
+Generation-scrub门禁的本地round-trip、同架构拒绝、payload/cursor/control损坏、额外entry、symlink、production profile和持久路径负向合同均通过。CI已接入两个producer、两个反向consumer和receipt上传；尚无最终提交的原生ARM64执行结果，状态仍为门禁就绪而非认证通过。详细证据见[Generation scrub互换记录](GENERATION_SCRUB_NATIVE_INTERCHANGE_VERIFICATION.md)。
 
 独立 HTTP E2E 在修正过期的 Manifest v5 测试断言为当前 v6 合同后，默认、adaptive LZ4 fast低缓存、
 adaptive Zstandard level 1低缓存及portable CRC四种配置全部通过。断言修正不放宽备份、WAL不变性或

@@ -64,4 +64,18 @@ done
 unset -f cargo
 python3 ./scripts/check-page-codec-dependency.py --self-test
 ./scripts/test-native-architecture.sh
+if ./scripts/run-generation-scrub-native-interchange.sh unknown >/dev/null 2>&1; then
+  echo 'generation scrub interchange accepted an unknown mode' >&2
+  exit 1
+fi
+if COGNIVIUM_GENERATION_SCRUB_INTERCHANGE_BUNDLE=/tmp/forbidden \
+  ./scripts/run-generation-scrub-native-interchange.sh produce >/dev/null 2>&1; then
+  echo 'generation scrub interchange accepted /tmp evidence' >&2
+  exit 1
+fi
+if COGNIVIUM_GENERATION_SCRUB_INTERCHANGE_BUNDLE=/dev/shm/forbidden \
+  ./scripts/run-generation-scrub-native-interchange.sh produce >/dev/null 2>&1; then
+  echo 'generation scrub interchange accepted tmpfs evidence' >&2
+  exit 1
+fi
 echo 'GATE TOOL TEST PASS: only no-match passes; matches, missing tools, scanner failures and native architecture mismatch block'
