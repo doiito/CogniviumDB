@@ -162,6 +162,6 @@ generation store现在按Manifest全局文件ordinal推导精确sidecar集合，
 
 第三个实现切片完成store单次源扫描builder、构建前父内存/文件系统容量准入、只读构建receipt及staging内部capability。Flat与Merkle成员严格按策略选择，Merkle同一payload遍历同时产生完整BLAKE3和tree；sidecar完成create-new、sync、Tree readback后才冻结capability。资源少1、错误摘要、手工/跨staging sidecar以及7个边界的Error、unwind和独立进程Exit均失败关闭并释放资源或由重开协调。
 
-当前仍不表示Engine生产安装会构树。生产`ResourceGovernor`子池接线、backup/restore/clone/promotion、全流程E2E、持久scrub cursor、双原生与物理HDD门禁仍按第9节推进；默认production writer保持V1。
+Engine显式生产writer、父资源child、seed/advance/online/promotion与CLI进程链已按[ADR-0230](0230-engine-generation-v2-writer-integration.md)接入。持久scrub cursor、双原生与物理HDD门禁仍按第9节和[ADR-0231](0231-persistent-generation-progressive-scrub.md)推进；默认production writer保持V1。
 
 生产builder、staging capability和容量生命周期由[ADR-0229](0229-generation-v2-one-pass-build-admission.md)进一步冻结。

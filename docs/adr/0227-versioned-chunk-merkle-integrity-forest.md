@@ -1,6 +1,6 @@
 # ADR-0227：版本化分块 Merkle 完整性森林
 
-- 状态：Partial implementation；通用内核、generation v2验证及store builder已实现，Engine接入、外排、持久scrub与认证证据仍开放
+- 状态：Partial implementation；通用内核、generation v2验证、store builder及Engine显式接入已实现，外排、持久scrub与认证证据仍开放
 - 日期：2026-09-17
 - 关联：ADR-0048、0066、0124、0175、0208、0225、0226、0228
 
@@ -192,4 +192,4 @@ scrub cursor持久绑定generation digest、文件ordinal、tree root、next lea
 
 自动测试覆盖空文件、每个leaf边界、五叶奇数层、精确资源少1字节拒绝、短读/短写/Interrupted、外层摘要重签后的header/node损坏、sidecar每一个bit的独立失败关闭、payload/长度损坏、范围预算、差异区间上限、算法缺失/重复/保留ID及root/file/sidecar固定golden。当前resident reader与builder受sidecar硬上限约束；超出上限明确拒绝，尚未实现设计中的层文件外排路径。验证边界见[分块完整性树验证记录](../INTEGRITY_TREE_VERIFICATION.md)。
 
-副本generation v2已经完成兼容wire、精确sidecar namespace、注入算法注册表、父内存准入、受治理完整proof、发布读回和v1/v2链，并完成store边界的单次扫描builder、容量permit与staging capability，详见[ADR-0228](0228-replica-generation-v2-integrity-integration.md)和[ADR-0229](0229-generation-v2-one-pass-build-admission.md)。Engine生产writer、其余全流程集成及认证门禁完成前，本crate仍不改变默认production generation语义。
+副本generation v2已经完成兼容wire、精确sidecar namespace、注入算法注册表、父内存准入、受治理完整proof、发布读回和v1/v2链，并完成store边界的单次扫描builder、容量permit与staging capability；Engine也已统一接入seed、advance、serve、online refresh和promotion，详见[ADR-0228](0228-replica-generation-v2-integrity-integration.md)、[ADR-0229](0229-generation-v2-one-pass-build-admission.md)和[ADR-0230](0230-engine-generation-v2-writer-integration.md)。持久渐进scrub按[ADR-0231](0231-persistent-generation-progressive-scrub.md)推进；认证门禁完成前仍不改变默认production generation语义。

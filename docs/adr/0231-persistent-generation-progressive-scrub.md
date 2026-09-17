@@ -1,0 +1,161 @@
+# ADR-0231：受治理的持久Generation渐进Scrub
+
+- 状态：Accepted；实现前设计
+- 日期：2026-09-17
+- 关联：ADR-0047、0175、0223、0224、0225、0227、0228、0229、0230
+
+## 1. 问题与边界
+
+Generation V2已经能在一次payload顺序读取中同时产生完整文件摘要和Merkle sidecar，也能对任意范围执行认证读取。但是最终候选激活、显式管理verify及当前后台完整校验仍会一次遍历全部payload。大容量HDD若以固定周期重复该动作，会制造长顺序读、污染页缓存并干扰前台尾延迟。
+
+本决策增加崩溃可恢复的渐进scrub：每轮只认证有界连续叶，持久游标在多轮和进程重启后继续，最终覆盖当前generation的全部成员。它不改变以下边界：
+
+- 首次发布读回、CURRENT候选激活和显式管理full verify仍执行一次完整内容证明；
+- Merkle root只能认证本轮实际读取的叶，未读取范围不能声明健康；
+- 数据库页、WAL、索引结构和领域不变量仍由`Database::verify`证明；
+- 回收继续使用Manifest与namespace证明，不因scrub读取待删payload；
+- V1或V2 Flat大文件没有叶索引，只能按完整文件作为最小工作单元。
+
+## 2. 模块边界
+
+实现按三层拆分：
+
+```text
+integrity-tree::ProgressiveRangeProof
+  精确叶区间认证、checked字节范围、coverage链输入
+
+replication-local::generation_store::scrub
+  GenerationScrubSession、持久cursor、sidecar resident生命周期
+  namespace/身份证明、共享数据库lease、原子cursor发布
+
+engine::replication::scrub
+  配置、父资源child、活动generation绑定、批次调度与观测回执
+```
+
+通用树crate不知道目录、CURRENT、设备容量或调度策略；本地generation层不知道Engine路由和服务刷新；Engine不复刻sidecar格式、路径、叶算法或cursor wire。新增文件保持低于3,000行，cursor codec、session执行、Engine编排和测试分别拆分。
+
+## 3. 证明等级
+
+新增类型化`ProgressiveRangeProof`，至少绑定：
+
+- 算法与配置摘要；
+- root digest和sidecar digest；
+- payload长度与leaf总量；
+- 本批`first_leaf..end_leaf`；
+- 本批实际读取的payload offset/bytes；
+- 本批coverage event digest。
+
+每个叶仍与已完整验证并绑定Manifest root的sidecar叶节点比较。本批成功只证明该连续范围。cursor从0严格推进到leaf count且每次转换在payload认证成功后持久化，才能产生`ProgressiveFileCoverageProof`；所有generation成员完成后产生`ProgressiveGenerationCoverageProof`。
+
+渐进覆盖证明与`FullPayloadProof`保持不同Rust类型和JSON字段。后者在一次调用中重算完整文件BLAKE3；渐进证明跨批次不序列化依赖具体库内部布局的Hasher状态，因此不能伪称重算了Manifest的完整文件摘要。Manifest同时绑定树root和首次构建的完整文件摘要，管理full verify仍可独立重算该摘要。
+
+## 4. 持久Cursor格式
+
+受管根新增可选真实目录`maintenance/scrub/`。不可变generation目录仍不允许任何cursor或可写状态。根验证只识别固定`maintenance`目录；目录内只允许：
+
+```text
+SCRUB-CURSOR.json
+SCRUB-CURSOR.next
+```
+
+cursor v1使用严格未知字段拒绝的有界JSON，字段至少包含：
+
+- format version和单调revision；
+- generation name、generation digest和receiver state digest；
+- 当前Manifest file ordinal、相对路径和文件摘要；
+- Flat或Merkle模式；Merkle时绑定算法key、配置摘要、root与sidecar摘要；
+- next leaf、已认证payload bytes、已完成文件数；
+- 本周期累计payload/sidecar读取量与批次数；
+- 顺序coverage accumulator；
+- 周期开始时间、最近进度时间和上次完整周期回执；
+- cursor canonical digest。
+
+cursor只表达已完成的连续前缀，不使用稀疏bitmap。转换必须满足同generation、同file、同root、`next_leaf`精确连续和计数守恒。随机损坏、截断、回退revision、字段重写或未知成员失败关闭；generation、Manifest、文件模式或sidecar身份改变时，只有在重新证明当前Manifest后才能显式归零开始新周期，不能跨root续用。
+
+cursor不是签名，不能抵抗有权限重写cursor和Manifest的攻击者。跨主机真实性仍由部署身份、TLS和外部签名承担。
+
+## 5. 原子持久化与崩溃恢复
+
+每批状态机为：
+
+1. 取得cursor控制内存和本次tree/leaf父内存准入；
+2. 完成generation namespace、Manifest及数据库共享lease证明；
+3. 对连续叶或一个完整Flat文件执行受治理读取；
+4. 复核文件身份、长度、CURRENT/活动代绑定和deadline；
+5. 生成checked successor cursor；
+6. 预留allocation-unit容量，create-new写`SCRUB-CURSOR.next`；
+7. 文件sync、原子replace、目录sync；
+8. 返回批次回执。
+
+失败发生在第6步前不改变耐久cursor；第6步后重开删除或验证`.next`，只接受旧cursor或完整新cursor。已验证但尚未持久化的叶允许重读，未验证叶绝不允许因重试跳过。cursor发布的Error、panic/unwind和真实进程Exit均需要逐边界矩阵。
+
+`maintenance`目录在旧受管根中可缺失。首次显式启用scrub时，在容量准入后创建并同步；普通open、install、serve和reclamation不会仅因目录缺失修改旧根。未知、symlink或特殊maintenance成员失败关闭，但不得影响不可变CURRENT读取；服务将scrub健康与查询ready分别报告。
+
+## 6. Session与I/O性能
+
+`GenerationScrubSession`绑定一个活动generation并持有：
+
+- generation Manifest和数据库共享lease，防止CURRENT切换后被回收；
+- 注入的算法注册表与父级内存reservation；
+- 当前Merkle文件的resident `TreeIndex`；
+- 打开的payload句柄及打开前后设备/inode/长度/mtime/ctime身份；
+- 已验证cursor和本周期计数器。
+
+同一文件的多个批次复用resident sidecar，不重复读取或验证完整sidecar。session切换文件时先释放旧tree内存再准入新tree；进程重启只重新打开当前文件一次。默认顺序访问，不为每叶随机读取父路径；seek只发生在恢复cursor或切换文件时，并进入metadata账本。
+
+批次同时受以下硬上限约束：payload bytes、leaf count、文件数、sidecar open bytes、父内存、I/O governor等待、deadline和cursor control bytes。计划及全部内存准入发生在payload读取前。若剩余预算不足一个Merkle叶，零payload I/O返回稳定backpressure；Flat文件大于批次bytes上限时明确返回`REPLICA_SCRUB_FLAT_UNIT_TOO_LARGE`，不越界也不假装有进展。
+
+## 7. 并发、切换与回收
+
+只有持有受管根独占service lease的在线服务或离线管理进程可以推进cursor，因此同一根没有两个scrub writer。installer使用独立publication lease，可在scrub期间发布新CURRENT：
+
+- 已建立session继续受数据库共享lease保护，但Engine在下一批前比较活动generation；
+- 服务refresh成功后取消旧session，并为新活动代读取或重置cursor；
+- reclamation取得旧数据库独占lease失败时记录lease skip，绝不删除活跃scrub对象；
+- cursor属于maintenance状态，不进入generation parent链、clone、backup seed或generation digest。
+
+Engine不得把“耐久CURRENT已变化”直接当作取消依据；只有服务活动路由完成切换后才更换scrub目标，避免跳过仍被服务使用的generation。
+
+## 8. Engine配置与观测
+
+新增独立`ReplicationScrubConfig`：
+
+- `enabled`默认false；
+- `control_memory_hard_bytes`和`maximum_tree_memory_bytes`必须能从进程父资源创建child；
+- `maximum_payload_bytes_per_batch`、`maximum_leaves_per_batch`和`maximum_files_per_batch`非零；
+- `batch_deadline_millis`、`interval_millis`和失败退避有明确上下限；
+- `maximum_control_bytes`和cursor容量reserve非零且checked。
+
+启用条件不由文件大小或本机能力自动改变。服务健康输出区分query ready与scrub healthy；scrub失败不静默降级为“已验证”，也不自动下线已通过激活full proof的查询代，除非检测到当前payload或sidecar真实损坏，此时服务ready必须失败并发出稳定错误。
+
+批次回执至少报告generation、文件ordinal/path、模式、leaf范围、payload/sidecar逻辑与backend读取、seek、wall/CPU、内存peak、cursor revision及是否完成文件/周期。指标使用有界标签，不把路径或digest作为无界时序标签。
+
+## 9. 验收与性能门禁
+
+正确性测试至少覆盖：
+
+1. 空文件、单叶、边界叶、奇数叶及跨批连续覆盖；
+2. cursor每个字段、摘要、revision、路径、root和计数篡改；
+3. payload/sidecar在未读、当前批、已读前缀和最终批发生同长度损坏；
+4. generation切换、服务refresh、旧查询lease与reclamation竞争；
+5. 内存、payload bytes、leaf、文件、control、容量及deadline精确少1；
+6. cursor发布每个Error、unwind和独立进程Exit边界；
+7. V1、Flat V2、Merkle V2及混合文件；
+8. 扩展算法、算法缺失和跨架构固定fixture；
+9. 完成周期只在每个成员连续覆盖后出现，显式full verify仍独立发现任何遗漏。
+
+性能测试只在`/dev-data`持久文件系统做功能与production-profile账本验证；物理HDD认证必须使用独占设备、冷/暖交替至少30对。比较一次性full scrub、保持session的渐进scrub和故意每批重开sidecar三臂，报告payload/sidecar logical、backend与leaf-device bytes、seek、wall、线程CPU、P50/P95/P99、前台查询尾延迟、内存峰值和cursor写放大。
+
+物理HDD与原生x86-64/ARM64门禁通过前，`enabled`保持false；本决策不授权SIMD、Direct I/O、`io_uring`或sidecar压缩。
+
+## 10. 不采用
+
+- 仅保存“上次成功时间”而没有generation/root/next-leaf绑定；
+- 把跨批覆盖命名为一次性`FullPayloadProof`；
+- 每批重新读取整个sidecar；
+- 将cursor写入不可变generation或纳入generation digest；
+- cursor先推进再读取payload；
+- 用mtime、页缓存命中或已保存root替代实际叶读取；
+- Flat大文件越过批次硬上限；
+- CURRENT变化时在服务活动路由切换前丢弃旧代lease；
+- 在`/tmp`、tmpfs、单次warm-cache或虚拟盘结果上开启默认策略。
