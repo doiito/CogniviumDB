@@ -8,6 +8,9 @@ use std::path::Path;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::block_device::{LeafBlockTopology, PhysicalHddRequirements};
+use super::native_architecture::{NativeArchitectureEvidence, normalize_architecture};
+
 const MAX_SELECTION_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_REPORT_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_POLICY_BYTES: u64 = 2 * 1024 * 1024;
@@ -182,6 +185,9 @@ struct OperationalCase {
 #[serde(deny_unknown_fields)]
 struct NativeArchitecture {
     native: bool,
+    target: String,
+    kernel_machine: String,
+    rust_host: String,
     normalized_target: String,
     normalized_kernel: String,
     normalized_rust_host: String,
@@ -200,6 +206,8 @@ struct OperationalWire {
     native_architecture: NativeArchitecture,
     host_exclusive: bool,
     selection_digest: String,
+    filesystem: String,
+    topology: LeafBlockTopology,
     topology_digest: String,
     logical_package_matrix_digest: String,
     cache_mode: CacheMode,
@@ -404,7 +412,24 @@ fn validate_operational(wire: &OperationalWire) -> io::Result<()> {
     }
     validate_revision(&wire.source_revision)?;
     validate_architecture(&wire.architecture)?;
+    let native = NativeArchitectureEvidence::from_raw(
+        wire.native_architecture.target.clone(),
+        wire.native_architecture.kernel_machine.clone(),
+        wire.native_architecture.rust_host.clone(),
+    )?;
     if !wire.native_architecture.native
+        || !native.native
+        || normalize_architecture(&wire.native_architecture.target)
+            != Some(wire.architecture.as_str())
+        || normalize_architecture(&wire.native_architecture.kernel_machine)
+            != Some(wire.architecture.as_str())
+        || normalize_architecture(
+            wire.native_architecture
+                .rust_host
+                .split('-')
+                .next()
+                .unwrap_or(""),
+        ) != Some(wire.architecture.as_str())
         || wire.native_architecture.normalized_target != wire.architecture
         || wire.native_architecture.normalized_kernel != wire.architecture
         || wire.native_architecture.normalized_rust_host != wire.architecture
@@ -416,6 +441,30 @@ fn validate_operational(wire: &OperationalWire) -> io::Result<()> {
     validate_hex_digest(&wire.selection_digest)?;
     validate_hex_digest(&wire.topology_digest)?;
     validate_hex_digest(&wire.logical_package_matrix_digest)?;
+    if wire.filesystem.is_empty()
+        || wire.filesystem.len() > 64
+        || wire
+            .filesystem
+            .bytes()
+            .any(|byte| !(byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')))
+        || matches!(wire.filesystem.as_str(), "tmpfs" | "ramfs")
+    {
+        return Err(invalid("operational filesystem evidence is invalid"));
+    }
+    if wire.topology.canonical_digest()? != wire.topology_digest {
+        return Err(invalid("operational topology digest is invalid"));
+    }
+    let topology_rejections = (PhysicalHddRequirements {
+        host_exclusive: wire.host_exclusive,
+        cache_protocol: Some(wire.cache_mode.name()),
+    })
+    .rejections(&wire.topology);
+    if !topology_rejections.is_empty() {
+        return Err(invalid(format!(
+            "operational physical topology is invalid: {}",
+            topology_rejections.join("; ")
+        )));
+    }
     let mut keys = BTreeSet::new();
     for case in &wire.cases {
         if !VARIANTS.contains(&case.variant.as_str())
@@ -1049,6 +1098,31 @@ mod tests {
         let path = write_json(directory.path(), "nonnative.json", nonnative);
         assert!(read_operational_report(&path).is_err());
 
+        let mut cross_compiled = report_value(
+            "x86-64",
+            CacheMode::Warm,
+            InterferenceMode::IdleQd1,
+            &selection.digest,
+            "a",
+        );
+        cross_compiled["native_architecture"]["kernel_machine"] = json!("aarch64");
+        let path = write_json(directory.path(), "cross-compiled.json", cross_compiled);
+        assert!(read_operational_report(&path).is_err());
+
+        let mut virtual_disk = report_value(
+            "x86-64",
+            CacheMode::Warm,
+            InterferenceMode::IdleQd1,
+            &selection.digest,
+            "a",
+        );
+        virtual_disk["topology"]["devices"][0]["model"] = json!("Virtual Disk");
+        let topology: LeafBlockTopology =
+            serde_json::from_value(virtual_disk["topology"].clone()).unwrap();
+        virtual_disk["topology_digest"] = json!(topology.canonical_digest().unwrap());
+        let path = write_json(directory.path(), "virtual-disk.json", virtual_disk);
+        assert!(read_operational_report(&path).is_err());
+
         let policy_path = write_json(directory.path(), "policy.json", policy_value());
         let policy = read_slo_policy(&policy_path).unwrap();
         let mut reports = report_suite(directory.path(), &selection, None);
@@ -1141,6 +1215,21 @@ mod tests {
         selection_digest: &str,
         topology_seed: &str,
     ) -> Value {
+        let topology = LeafBlockTopology {
+            mount_major_minor: Some("8:1".into()),
+            devices: vec![super::super::block_device::LeafBlockDevice {
+                name: format!("sd{topology_seed}"),
+                rotational: Some(true),
+                model: Some(format!("Physical HDD {topology_seed}")),
+                logical_block_bytes: Some(512),
+            }],
+        };
+        let topology_digest = topology.canonical_digest().unwrap();
+        let raw_architecture = if architecture == "x86-64" {
+            "x86_64"
+        } else {
+            "aarch64"
+        };
         let mut cases = Vec::new();
         for variant in VARIANTS {
             for dataset in DATASETS {
@@ -1212,10 +1301,12 @@ mod tests {
             "architecture":architecture,"selection_digest":selection_digest,
             "native_architecture":{
                 "native":true,"normalized_target":architecture,
-                "normalized_kernel":architecture,"normalized_rust_host":architecture
+                "normalized_kernel":architecture,"normalized_rust_host":architecture,
+                "target":raw_architecture,"kernel_machine":raw_architecture,
+                "rust_host":format!("{raw_architecture}-unknown-linux-gnu")
             },
             "host_exclusive":true,
-            "topology_digest":topology_seed.repeat(64),
+            "filesystem":"ext4","topology":topology,"topology_digest":topology_digest,
             "logical_package_matrix_digest":"f".repeat(64),
             "cache_mode":cache.name(),"interference_mode":interference.name(),
             "physical_rejections":[],"platform_rejections":[],"correctness_rejections":[],

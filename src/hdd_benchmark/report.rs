@@ -10,6 +10,7 @@ use cognivium_replication_local::hdd_benchmark::HddArm;
 use rustix::fs::RenameFlags;
 use serde::Serialize;
 
+use super::environment::OperationalEnvironmentEvidence;
 use super::scenario::ScenarioSampleReceipt;
 use crate::{Error, Result};
 
@@ -118,32 +119,10 @@ impl OperationalConfiguration {
 }
 
 #[derive(Debug, Clone)]
-pub struct NativeOperationalIdentity {
-    pub architecture: String,
-    pub normalized_target: String,
-    pub normalized_kernel: String,
-    pub normalized_rust_host: String,
-}
-
-impl NativeOperationalIdentity {
-    fn validate(&self) -> Result<()> {
-        if !matches!(self.architecture.as_str(), "x86-64" | "arm64")
-            || self.normalized_target != self.architecture
-            || self.normalized_kernel != self.architecture
-            || self.normalized_rust_host != self.architecture
-        {
-            return Err(invalid("operational identity is not native"));
-        }
-        Ok(())
-    }
-}
-
-#[derive(Debug, Clone)]
 pub struct OperationalReportPlan {
     pub source_revision: String,
-    pub native: NativeOperationalIdentity,
+    pub environment: OperationalEnvironmentEvidence,
     pub selection_digest: String,
-    pub topology_digest: String,
     pub logical_package_matrix_digest: String,
     pub cache_mode: OperationalCacheMode,
     pub interference_mode: OperationalInterferenceMode,
@@ -156,14 +135,11 @@ pub struct OperationalReportPlan {
 impl OperationalReportPlan {
     fn validate(&self) -> Result<()> {
         validate_revision(&self.source_revision)?;
-        self.native.validate()?;
-        for digest in [
-            &self.selection_digest,
-            &self.topology_digest,
-            &self.logical_package_matrix_digest,
-        ] {
+        self.environment.native().require_native()?;
+        for digest in [&self.selection_digest, &self.logical_package_matrix_digest] {
             validate_hex(digest)?;
         }
+        validate_hex(self.environment.topology_digest())?;
         self.current.validate()?;
         self.candidate.validate()?;
         if self.samples_per_case < MIN_SAMPLES || self.logical_payload_bytes < MIN_LOGICAL_BYTES {
@@ -314,16 +290,21 @@ impl OperationalReportBuilder {
             evidence_class: "native_physical_hdd_operational",
             source_revision: &self.plan.source_revision,
             source_dirty: false,
-            architecture: &self.plan.native.architecture,
+            architecture: &self.plan.environment.native().normalized_target,
             native_architecture: NativeArchitectureWire {
                 native: true,
-                normalized_target: &self.plan.native.normalized_target,
-                normalized_kernel: &self.plan.native.normalized_kernel,
-                normalized_rust_host: &self.plan.native.normalized_rust_host,
+                target: &self.plan.environment.native().target,
+                kernel_machine: &self.plan.environment.native().kernel_machine,
+                rust_host: &self.plan.environment.native().rust_host,
+                normalized_target: &self.plan.environment.native().normalized_target,
+                normalized_kernel: &self.plan.environment.native().normalized_kernel,
+                normalized_rust_host: &self.plan.environment.native().normalized_rust_host,
             },
             host_exclusive: true,
             selection_digest: &self.plan.selection_digest,
-            topology_digest: &self.plan.topology_digest,
+            filesystem: self.plan.environment.filesystem(),
+            topology: self.plan.environment.topology(),
+            topology_digest: self.plan.environment.topology_digest(),
             logical_package_matrix_digest: &self.plan.logical_package_matrix_digest,
             cache_mode: self.plan.cache_mode,
             interference_mode: self.plan.interference_mode,
@@ -360,6 +341,8 @@ struct OperationalWire<'a> {
     native_architecture: NativeArchitectureWire<'a>,
     host_exclusive: bool,
     selection_digest: &'a str,
+    filesystem: &'a str,
+    topology: &'a cognivium_testkit::benchmark::block_device::LeafBlockTopology,
     topology_digest: &'a str,
     logical_package_matrix_digest: &'a str,
     cache_mode: OperationalCacheMode,
@@ -373,6 +356,9 @@ struct OperationalWire<'a> {
 #[derive(Debug, Serialize)]
 struct NativeArchitectureWire<'a> {
     native: bool,
+    target: &'a str,
+    kernel_machine: &'a str,
+    rust_host: &'a str,
     normalized_target: &'a str,
     normalized_kernel: &'a str,
     normalized_rust_host: &'a str,
@@ -780,14 +766,8 @@ mod tests {
     fn plan() -> OperationalReportPlan {
         OperationalReportPlan {
             source_revision: "a".repeat(40),
-            native: NativeOperationalIdentity {
-                architecture: "x86-64".into(),
-                normalized_target: "x86-64".into(),
-                normalized_kernel: "x86-64".into(),
-                normalized_rust_host: "x86-64".into(),
-            },
+            environment: OperationalEnvironmentEvidence::synthetic("x86-64"),
             selection_digest: "b".repeat(64),
-            topology_digest: "c".repeat(64),
             logical_package_matrix_digest: "d".repeat(64),
             cache_mode: OperationalCacheMode::Warm,
             interference_mode: OperationalInterferenceMode::IdleQd1,

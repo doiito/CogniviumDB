@@ -167,6 +167,10 @@ cold在此基础上要求显式全局驱逐token、宿主独占声明、非symli
 query的结果/source/page/extent和checkpoint提交范围，严格读取器逐工作负载复核守恒。36×30合成矩阵已通过独立严格读取器，缺case、bytes漂移和重复输出
 均失败关闭。完整矩阵协调器按轮次旋转arm/熵顺序并交替current/candidate先后，每个sample重新打开强绑定的持久package；checkpoint session键跨sample
 单调，第二次运行回归已通过。尚待生产CLI、逻辑package/超cache查询fixture生成和双原生物理盘运行。
+平台证据现由共享探测器而非报告参数生成：保存原始target/kernel machine/Rust host及规范身份，并自动发现filesystem、mount major:minor和递归leaf设备。
+topology使用规范JSON的BLAKE3绑定；严格读取器重新计算摘要，要求设备严格排序、字段有界、明确rotational和非虚拟型号。cross-compiled身份、摘要篡改、以及将
+型号改成Virtual Disk后同步重算摘要的mutation均失败。cold/warm leaf sector采样路径也修正为`/sys/class/block/<leaf>/stat`。这只关闭证据伪造路径，
+没有生成真实物理HDD或ARM64性能结论。
 原普通`final_sync`基线现也以相同observer精确记录decode/CRC、append、payload sync、manifest sync、目录sync和rename；六arm均有非空阶段证据。
 
 ## 固定WAL范围基础

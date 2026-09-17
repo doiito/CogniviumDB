@@ -5,13 +5,14 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::command;
 
 pub const KERNEL_SECTOR_BYTES: u64 = 512;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LeafBlockDevice {
     pub name: String,
     pub rotational: Option<bool>,
@@ -19,7 +20,8 @@ pub struct LeafBlockDevice {
     pub logical_block_bytes: Option<u64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LeafBlockTopology {
     pub mount_major_minor: Option<String>,
     pub devices: Vec<LeafBlockDevice>,
@@ -58,6 +60,50 @@ impl LeafBlockTopology {
             .iter()
             .map(|device| device.name.clone())
             .collect()
+    }
+
+    pub fn canonical_digest(&self) -> io::Result<String> {
+        self.validate()?;
+        let bytes = serde_json::to_vec(self).map_err(io::Error::other)?;
+        Ok(blake3::hash(&bytes).to_hex().to_string())
+    }
+
+    pub fn validate(&self) -> io::Result<()> {
+        if let Some(major_minor) = &self.mount_major_minor {
+            validate_major_minor(major_minor)?;
+        }
+        if self.devices.is_empty() || self.devices.len() > 64 {
+            return Err(io::Error::other(
+                "leaf block-device count is outside hard bounds",
+            ));
+        }
+        let mut previous = None;
+        for device in &self.devices {
+            validate_device_name(&device.name)?;
+            if previous.is_some_and(|name| name >= device.name.as_str()) {
+                return Err(io::Error::other(
+                    "leaf block devices are not strictly ordered",
+                ));
+            }
+            if device.model.as_ref().is_some_and(|model| {
+                model.is_empty()
+                    || model.len() > 256
+                    || model.trim() != model
+                    || model.chars().any(char::is_control)
+            }) {
+                return Err(io::Error::other("leaf block-device model is invalid"));
+            }
+            if device
+                .logical_block_bytes
+                .is_some_and(|bytes| !(512..=65_536).contains(&bytes) || !bytes.is_power_of_two())
+            {
+                return Err(io::Error::other(
+                    "leaf logical block size is outside hard bounds",
+                ));
+            }
+            previous = Some(device.name.as_str());
+        }
+        Ok(())
     }
 
     fn from_major_minor(
@@ -223,6 +269,9 @@ impl PhysicalHddRequirements<'_> {
         let mut reasons = Vec::new();
         if topology.devices.is_empty() {
             reasons.push("physical certification requires leaf devices".into());
+        }
+        if topology.mount_major_minor.is_none() {
+            reasons.push("physical certification requires a mount device identity".into());
         }
         if !self.host_exclusive {
             reasons.push("physical certification requires an exclusive host".into());
@@ -478,6 +527,13 @@ mod tests {
                 .any(|reason| reason.contains("not proven rotational"))
         );
         assert!(reasons.iter().any(|reason| reason.contains("no model")));
+        assert_eq!(topology.canonical_digest().unwrap().len(), 64);
+        let mut changed = topology.clone();
+        changed.devices[0].model = Some("Physical HDD".into());
+        assert_ne!(
+            topology.canonical_digest().unwrap(),
+            changed.canonical_digest().unwrap()
+        );
     }
 
     #[cfg(unix)]

@@ -21,7 +21,10 @@ cache/前台/恢复守恒及空拒绝数组。求值按每case最坏P95/P99和�
 schedstat、进程I/O和耐久sync区间，并以512 MiB硬上界在持久卷同目录原子create-new发布。完整合成矩阵可被独立严格读取器接受，缺case、样本过多、
 压缩后bytes/cache不一致或重复输出均失败关闭。第7实现步新增完整矩阵协调器：六个package case必须与报告配置一一匹配，按sample轮换arm和熵顺序并交替
 current/candidate先后，保证每轮36个case完整且相邻配对；每个sample重新打开并复核持久package源。checkpoint工作负载也改为跨sample单调session键，避免
-第二次运行被幂等去重。真实双架构物理HDD报告尚未完成，因此当前环境仍没有可供最终入口认证的真实场景证据。
+第二次运行被幂等去重。第8实现步取消报告构造方自报平台身份：共享探测器采集原始target、kernel machine与Rust host并规范为x86-64/ARM64，三者不一致即拒绝；
+运行根自动解析filesystem、mount major:minor及递归leaf topology，要求独占声明、全部leaf明确rotational且型号非虚拟。报告保存完整topology和重算BLAKE3，
+严格读取器同时复核规范顺序、字段边界、摘要与物理介质条件；修改为Virtual Disk后即使重算摘要也无法通过。leaf block统计采样直接使用已解析设备名。
+真实双架构物理HDD报告尚未完成，因此当前环境仍没有可供最终入口认证的真实场景证据。
 普通`final_sync` writer也已与可恢复writer共用observer契约：decode/CRC、payload append、精确payload file sync、manifest sync、
 staging directory sync、rename和packages directory sync分别计时，observer panic仍被隔离。因此六条arm都有非空阶段收据，不再用总发布耗时伪装payload sync。
 
@@ -58,9 +61,10 @@ staging directory sync、rename和packages directory sync分别计时，observer
 
 ### 执行器细节设计
 
-执行器是显式`hdd-benchmark`构建能力，不进入默认生产依赖图。它分为五个小模块，禁止在集成测试文件中重新实现业务逻辑：
+执行器是显式`hdd-benchmark`构建能力，不进入默认生产依赖图。它分为六个小模块，禁止在集成测试文件中重新实现业务逻辑：
 
 - `hdd_benchmark::cache`：`CacheController`SPI及warm/cold生产实现，只负责计时区间外的cache准备和收据；
+- `hdd_benchmark::environment`：采集不可由报告参数替代的原生架构、filesystem和物理leaf topology证据；
 - `hdd_benchmark::foreground`：`ForegroundWorkload`SPI、单worker生命周期与query/checkpoint真实数据库实现；
 - `hdd_benchmark::scenario`：组合cache、前台负载和六arm执行内核，只它可以生成单sample场景收据；
 - `hdd_benchmark::matrix`：验证六个package case并按确定性平衡顺序执行完整配对矩阵；不编码报告schema；

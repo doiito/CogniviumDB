@@ -142,21 +142,20 @@ pub struct LinuxSysfsBlockReadSampler {
 }
 
 impl LinuxSysfsBlockReadSampler {
-    pub fn new(major_minor: &[String]) -> Result<Self> {
-        if major_minor.is_empty() || major_minor.len() > MAX_SYSFS_LEAVES {
+    pub fn new(leaf_names: &[String]) -> Result<Self> {
+        if leaf_names.is_empty() || leaf_names.len() > MAX_SYSFS_LEAVES {
             return Err(invalid("leaf block device count is outside hard bounds"));
         }
-        let mut names = major_minor.to_vec();
+        let mut names = leaf_names.to_vec();
         names.sort();
         names.dedup();
-        if names.len() != major_minor.len()
+        if names.len() != leaf_names.len()
             || names.iter().any(|name| {
                 name.is_empty()
-                    || name.len() > 32
+                    || name.len() > 64
                     || name
                         .bytes()
-                        .any(|byte| !(byte.is_ascii_digit() || byte == b':'))
-                    || name.matches(':').count() != 1
+                        .any(|byte| !(byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')))
             })
         {
             return Err(invalid("leaf block device identity is invalid"));
@@ -164,7 +163,7 @@ impl LinuxSysfsBlockReadSampler {
         Ok(Self {
             stat_paths: names
                 .into_iter()
-                .map(|name| PathBuf::from(format!("/sys/dev/block/{name}/stat")))
+                .map(|name| PathBuf::from(format!("/sys/class/block/{name}/stat")))
                 .collect(),
         })
     }

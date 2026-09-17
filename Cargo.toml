@@ -155,7 +155,7 @@ path = "src/bin/cognivium-claim-batch-bench.rs"
 [features]
 default = []
 fault-injection = ["cognivium-external-sort/fault-injection", "cognivium-storage-local/fault-injection", "cognivium-wal/fault-injection", "cognivium-backup-local/fault-injection", "cognivium-recovery-pack-local/fault-injection", "cognivium-replication-local/fault-injection"]
-hdd-benchmark = ["cognivium-replication-local/fault-injection"]
+hdd-benchmark = ["cognivium-replication-local/fault-injection", "dep:cognivium-testkit"]
 
 [dependencies]
 axum = "0.8.9"
@@ -209,6 +209,7 @@ cognivium-wal = { path = "crates/wal" }
 cognivium-recovery-pack-local = { path = "crates/recovery-pack-local" }
 cognivium-replication-api = { path = "crates/replication-api" }
 cognivium-replication-local = { path = "crates/replication-local" }
+cognivium-testkit = { path = "crates/testkit", optional = true }
 
 [dev-dependencies]
 tempfile = "3.27.0"
