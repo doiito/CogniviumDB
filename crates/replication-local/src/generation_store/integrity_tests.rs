@@ -1,0 +1,511 @@
+use std::{fs, path::Path, sync::Arc};
+
+use cognivium_common::{Digest, SharedMemoryBudget, stream_io::FileIntegrity};
+use cognivium_integrity_tree::{
+    AlgorithmKey, FIRST_EXTENSION_ALGORITHM_ID, IntegrityTreeAlgorithm, IntegrityTreeRegistry,
+    MINIMUM_LEAF_BYTES, TreeBuildPlan, TreeConfiguration, TreeLimits, build_tree,
+};
+use cognivium_replication_api::{LineageId, ReplicationReceiverState, ReplicationSeed, SourceId};
+use cognivium_resource_governor::{DeviceIoGovernor, IoGovernorConfig};
+
+use crate::{
+    FaultAction, FaultController, FaultPoint, GenerationFile, GenerationIntegrityRuntime,
+    LocalReceiverControl, RECEIVER_CONTROL_PATH, ReplicaGenerationManifest,
+};
+
+use super::*;
+
+const PAYLOAD_PATH: &str = "database/LARGE.bin";
+
+#[test]
+fn v2_merkle_generation_publishes_reopens_and_rejects_namespace_or_content_damage() {
+    let temporary = persistent_test_directory();
+    let config = test_config();
+    let governor = governor();
+    let memory = SharedMemoryBudget::new(4 * 1024 * 1024);
+    let runtime =
+        GenerationIntegrityRuntime::with_builtins(memory.clone(), TreeLimits::default()).unwrap();
+    let (store, sidecar_bytes, payload_bytes) = publish_merkle_generation(
+        temporary.path(),
+        governor.clone(),
+        config,
+        runtime.clone(),
+        AlgorithmKey::blake3_binary_v1(),
+        IntegrityTreeRegistry::with_builtins(),
+    );
+    let current = store.current().unwrap().unwrap();
+    let payload_ordinal = current
+        .manifest
+        .files
+        .iter()
+        .position(|file| file.relative_path == PAYLOAD_PATH)
+        .unwrap();
+    let sidecar_path = integrity::absolute_sidecar_path(&current.path, payload_ordinal).unwrap();
+    let payload_path = current.path.join(PAYLOAD_PATH);
+    assert_eq!(fs::read(&sidecar_path).unwrap(), sidecar_bytes);
+    assert_eq!(runtime.memory_usage().used, 0);
+    drop(store);
+
+    drop(
+        LocalGenerationStore::open_with_integrity(
+            temporary.path(),
+            governor.clone(),
+            config,
+            runtime.clone(),
+        )
+        .unwrap(),
+    );
+    let reader = LocalGenerationReader::open_with_integrity(
+        temporary.path(),
+        governor.clone(),
+        config,
+        runtime.clone(),
+    )
+    .unwrap();
+    assert_eq!(
+        reader
+            .current()
+            .unwrap()
+            .unwrap()
+            .manifest
+            .generation_digest,
+        current.manifest.generation_digest
+    );
+    drop(reader);
+    assert_eq!(
+        LocalGenerationStore::open(temporary.path(), governor.clone(), config)
+            .unwrap_err()
+            .code,
+        "REPLICA_INTEGRITY_RUNTIME_REQUIRED"
+    );
+
+    fs::remove_file(&sidecar_path).unwrap();
+    assert_corrupt_open(temporary.path(), &governor, config, &runtime);
+    fs::write(&sidecar_path, &sidecar_bytes).unwrap();
+
+    let unknown = sidecar_path.parent().unwrap().join("unknown.mtree");
+    fs::write(&unknown, b"unknown").unwrap();
+    assert_corrupt_open(temporary.path(), &governor, config, &runtime);
+    fs::remove_file(&unknown).unwrap();
+
+    fs::write(&sidecar_path, &sidecar_bytes[..sidecar_bytes.len() - 1]).unwrap();
+    assert_corrupt_open(temporary.path(), &governor, config, &runtime);
+    fs::write(&sidecar_path, &sidecar_bytes).unwrap();
+
+    let mut corrupt_sidecar = sidecar_bytes.clone();
+    let middle = corrupt_sidecar.len() / 2;
+    corrupt_sidecar[middle] ^= 0x80;
+    fs::write(&sidecar_path, &corrupt_sidecar).unwrap();
+    assert_corrupt_open(temporary.path(), &governor, config, &runtime);
+    fs::write(&sidecar_path, &sidecar_bytes).unwrap();
+
+    let mut corrupt_payload = payload_bytes.clone();
+    corrupt_payload[MINIMUM_LEAF_BYTES as usize] ^= 0x01;
+    fs::write(&payload_path, &corrupt_payload).unwrap();
+    assert_corrupt_open(temporary.path(), &governor, config, &runtime);
+    fs::write(&payload_path, &payload_bytes).unwrap();
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+
+        fs::remove_file(&sidecar_path).unwrap();
+        symlink(&payload_path, &sidecar_path).unwrap();
+        assert_corrupt_open(temporary.path(), &governor, config, &runtime);
+        fs::remove_file(&sidecar_path).unwrap();
+        fs::write(&sidecar_path, &sidecar_bytes).unwrap();
+    }
+
+    drop(
+        LocalGenerationStore::open_with_integrity(
+            temporary.path(),
+            governor,
+            config,
+            runtime.clone(),
+        )
+        .unwrap(),
+    );
+    assert_eq!(runtime.memory_usage().used, 0);
+}
+
+#[test]
+fn v2_sidecar_sync_error_and_unwind_leave_no_visible_partial_generation() {
+    for action in [FaultAction::Error, FaultAction::Panic] {
+        let temporary = persistent_test_directory();
+        let config = test_config();
+        let governor = governor();
+        let runtime = GenerationIntegrityRuntime::with_builtins(
+            SharedMemoryBudget::new(4 * 1024 * 1024),
+            TreeLimits::default(),
+        )
+        .unwrap();
+        let controller = FaultController::default();
+        let mut store = LocalGenerationStore::initialize_with_integrity_and_faults(
+            temporary.path(),
+            governor.clone(),
+            config,
+            runtime.clone(),
+            controller.clone(),
+        )
+        .unwrap();
+        let state = ReplicationReceiverState::from_seed(seed()).unwrap();
+        let (staging, manifest, _, _) = staged_merkle_generation(
+            &store,
+            &governor,
+            config,
+            None,
+            state,
+            AlgorithmKey::blake3_binary_v1(),
+            &IntegrityTreeRegistry::with_builtins(),
+        );
+        controller
+            .arm(FaultPoint::GenerationIntegrityMemberSynced, 1, action)
+            .unwrap();
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            store.publish(staging, &manifest)
+        }));
+        match action {
+            FaultAction::Error => assert!(outcome.unwrap().is_err()),
+            FaultAction::Panic => assert!(outcome.is_err()),
+            FaultAction::Exit => unreachable!(),
+        }
+        assert!(controller.was_triggered());
+        drop(store);
+
+        let reopened = LocalGenerationStore::open_with_integrity(
+            temporary.path(),
+            governor,
+            config,
+            runtime.clone(),
+        )
+        .unwrap();
+        assert!(reopened.current().unwrap().is_none());
+        assert_eq!(fs::read_dir(&reopened.staging).unwrap().count(), 0);
+        assert_eq!(runtime.memory_usage().used, 0);
+    }
+}
+
+#[test]
+fn integrity_memory_rejects_one_byte_short_before_sidecar_or_payload_io() {
+    let payload = deterministic_payload();
+    let registry = IntegrityTreeRegistry::with_builtins();
+    let configuration = TreeConfiguration::new(
+        AlgorithmKey::blake3_binary_v1(),
+        MINIMUM_LEAF_BYTES,
+        Vec::new(),
+    )
+    .unwrap();
+    let plan = TreeBuildPlan::new(
+        payload.len() as u64,
+        configuration,
+        &registry,
+        TreeLimits::default(),
+    )
+    .unwrap();
+    let mut sidecar = Vec::new();
+    let receipt = build_tree(
+        &mut std::io::Cursor::new(payload),
+        &mut sidecar,
+        &plan,
+        &registry,
+    )
+    .unwrap();
+    let file = GenerationFile::new_merkle(PAYLOAD_PATH, receipt.envelope).unwrap();
+    let governor = governor();
+    let before = governor.snapshot().unwrap();
+    let runtime = GenerationIntegrityRuntime::with_builtins(
+        SharedMemoryBudget::new(plan.resident_bytes() - 1),
+        TreeLimits::default(),
+    )
+    .unwrap();
+    let error = integrity::verify_full_payload(
+        Path::new("definitely-absent-generation"),
+        0,
+        &file,
+        Some(&runtime),
+        &governor,
+        cognivium_resource_governor::IoContext::maintenance(),
+    )
+    .unwrap_err();
+    assert_eq!(error.code, "MEMORY_BUDGET_EXCEEDED");
+    assert_eq!(runtime.memory_usage().used, 0);
+    assert_eq!(governor.snapshot().unwrap(), before);
+}
+
+#[test]
+fn integrity_runtime_rejects_empty_registry_and_zero_parent_memory() {
+    assert_eq!(
+        GenerationIntegrityRuntime::new(
+            Arc::new(IntegrityTreeRegistry::new()),
+            SharedMemoryBudget::new(1),
+            TreeLimits::default(),
+        )
+        .unwrap_err()
+        .code,
+        "REPLICA_INTEGRITY_CONFIG"
+    );
+    assert_eq!(
+        GenerationIntegrityRuntime::with_builtins(
+            SharedMemoryBudget::new(0),
+            TreeLimits::default(),
+        )
+        .unwrap_err()
+        .code,
+        "REPLICA_INTEGRITY_CONFIG"
+    );
+}
+
+#[test]
+fn injected_extension_algorithm_publishes_without_manifest_builtin_coupling() {
+    let temporary = persistent_test_directory();
+    let config = test_config();
+    let governor = governor();
+    let mut registry = IntegrityTreeRegistry::with_builtins();
+    registry.register(Arc::new(TestExtensionAlgorithm)).unwrap();
+    let runtime = GenerationIntegrityRuntime::new(
+        Arc::new(registry.clone()),
+        SharedMemoryBudget::new(4 * 1024 * 1024),
+        TreeLimits::default(),
+    )
+    .unwrap();
+    let (store, _, _) = publish_merkle_generation(
+        temporary.path(),
+        governor.clone(),
+        config,
+        runtime.clone(),
+        TestExtensionAlgorithm.key(),
+        registry,
+    );
+    assert_eq!(
+        store.current().unwrap().unwrap().manifest.files[1]
+            .merkle
+            .as_ref()
+            .unwrap()
+            .descriptor
+            .algorithm,
+        TestExtensionAlgorithm.key()
+    );
+    drop(store);
+    drop(
+        LocalGenerationStore::open_with_integrity(
+            temporary.path(),
+            governor,
+            config,
+            runtime.clone(),
+        )
+        .unwrap(),
+    );
+    assert_eq!(runtime.memory_usage().used, 0);
+}
+
+fn publish_merkle_generation(
+    root: &Path,
+    governor: DeviceIoGovernor,
+    config: crate::LocalReplicationConfig,
+    runtime: GenerationIntegrityRuntime,
+    algorithm: AlgorithmKey,
+    registry: IntegrityTreeRegistry,
+) -> (LocalGenerationStore, Vec<u8>, Vec<u8>) {
+    let mut store =
+        LocalGenerationStore::initialize_with_integrity(root, governor.clone(), config, runtime)
+            .unwrap();
+    let state = ReplicationReceiverState::from_seed(seed()).unwrap();
+    let (staging, manifest, sidecar, payload) =
+        staged_merkle_generation(&store, &governor, config, None, state, algorithm, &registry);
+    store.publish(staging, &manifest).unwrap();
+    (store, sidecar, payload)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn staged_merkle_generation(
+    store: &LocalGenerationStore,
+    governor: &DeviceIoGovernor,
+    config: crate::LocalReplicationConfig,
+    parent: Option<Digest>,
+    state: ReplicationReceiverState,
+    algorithm: AlgorithmKey,
+    registry: &IntegrityTreeRegistry,
+) -> (
+    GenerationStaging,
+    ReplicaGenerationManifest,
+    Vec<u8>,
+    Vec<u8>,
+) {
+    let staging = store.begin_staging().unwrap();
+    fs::create_dir(staging.database_path()).unwrap();
+    let receiver = LocalReceiverControl::initialize(
+        staging.path(),
+        governor.clone(),
+        config,
+        SharedMemoryBudget::new(1024 * 1024),
+        state.clone(),
+    )
+    .unwrap();
+    let receiver_file = receiver.backup_file().unwrap();
+    drop(receiver);
+
+    let payload = deterministic_payload();
+    fs::write(staging.path().join(PAYLOAD_PATH), &payload).unwrap();
+    let configuration = TreeConfiguration::new(algorithm, MINIMUM_LEAF_BYTES, Vec::new()).unwrap();
+    let plan = TreeBuildPlan::new(
+        payload.len() as u64,
+        configuration,
+        registry,
+        TreeLimits::default(),
+    )
+    .unwrap();
+    let mut sidecar = Vec::new();
+    let receipt = build_tree(
+        &mut std::io::Cursor::new(&payload),
+        &mut sidecar,
+        &plan,
+        registry,
+    )
+    .unwrap();
+    let manifest = ReplicaGenerationManifest::new_v2(
+        parent,
+        state,
+        vec![
+            GenerationFile::new(
+                RECEIVER_CONTROL_PATH,
+                FileIntegrity {
+                    bytes: receiver_file.integrity.bytes,
+                    digest: receiver_file.integrity.digest,
+                },
+            )
+            .unwrap(),
+            GenerationFile::new_merkle(PAYLOAD_PATH, receipt.envelope).unwrap(),
+        ],
+    )
+    .unwrap();
+    let ordinal = manifest
+        .files
+        .iter()
+        .position(|file| file.relative_path == PAYLOAD_PATH)
+        .unwrap();
+    fs::create_dir(staging.path().join("integrity")).unwrap();
+    fs::write(
+        integrity::absolute_sidecar_path(staging.path(), ordinal).unwrap(),
+        &sidecar,
+    )
+    .unwrap();
+    (staging, manifest, sidecar, payload)
+}
+
+fn assert_corrupt_open(
+    root: &Path,
+    governor: &DeviceIoGovernor,
+    config: crate::LocalReplicationConfig,
+    runtime: &GenerationIntegrityRuntime,
+) {
+    assert_eq!(
+        LocalGenerationStore::open_with_integrity(root, governor.clone(), config, runtime.clone(),)
+            .unwrap_err()
+            .code,
+        "REPLICATION_PACKAGE_CORRUPT"
+    );
+    assert_eq!(runtime.memory_usage().used, 0);
+}
+
+fn deterministic_payload() -> Vec<u8> {
+    let mut bytes = vec![0_u8; MINIMUM_LEAF_BYTES as usize * 2 + 17];
+    let mut state = 0x8f3a_29c7_51d4_e6b1_u64;
+    for chunk in bytes.chunks_mut(8) {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        chunk.copy_from_slice(&state.to_be_bytes()[..chunk.len()]);
+    }
+    bytes
+}
+
+fn seed() -> ReplicationSeed {
+    ReplicationSeed {
+        lineage_id: LineageId::parse("integrity-generation-lineage").unwrap(),
+        source_id: SourceId::parse("integrity-generation-source").unwrap(),
+        term: 1,
+        base_commit_seq: 42,
+        backup_manifest_digest: Digest::blake3(b"integrity-generation-seed"),
+    }
+}
+
+fn governor() -> DeviceIoGovernor {
+    DeviceIoGovernor::new(IoGovernorConfig::default()).unwrap()
+}
+
+fn test_config() -> crate::LocalReplicationConfig {
+    crate::LocalReplicationConfig {
+        capacity_emergency_reserve_bytes: 0,
+        ..crate::LocalReplicationConfig::default()
+    }
+}
+
+fn persistent_test_directory() -> tempfile::TempDir {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("target-test-data");
+    fs::create_dir_all(&root).unwrap();
+    tempfile::tempdir_in(root).unwrap()
+}
+
+#[derive(Debug)]
+struct TestExtensionAlgorithm;
+
+impl IntegrityTreeAlgorithm for TestExtensionAlgorithm {
+    fn key(&self) -> AlgorithmKey {
+        AlgorithmKey::new(FIRST_EXTENSION_ALGORITHM_ID, 1)
+    }
+
+    fn name(&self) -> &'static str {
+        "test-extension"
+    }
+
+    fn session_memory_bound(
+        &self,
+        _leaf_bytes: usize,
+        config: &[u8],
+    ) -> cognivium_common::Result<usize> {
+        self.validate_config(config)?;
+        Ok(std::mem::size_of::<blake3::Hasher>())
+    }
+
+    fn validate_config(&self, config: &[u8]) -> cognivium_common::Result<()> {
+        if config.is_empty() {
+            Ok(())
+        } else {
+            Err(cognivium_common::StableError::new(
+                "INVALID_INTEGRITY_TREE",
+                "test extension configuration must be empty",
+            ))
+        }
+    }
+
+    fn hash_leaf(&self, config_digest: &[u8; 32], ordinal: u64, payload: &[u8]) -> [u8; 32] {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(b"cognivium-test-extension-leaf-v1\0");
+        hasher.update(config_digest);
+        hasher.update(&ordinal.to_be_bytes());
+        hasher.update(&(payload.len() as u32).to_be_bytes());
+        hasher.update(payload);
+        *hasher.finalize().as_bytes()
+    }
+
+    fn hash_parent(
+        &self,
+        config_digest: &[u8; 32],
+        level: u32,
+        ordinal: u64,
+        left: &[u8; 32],
+        right: Option<&[u8; 32]>,
+    ) -> [u8; 32] {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(b"cognivium-test-extension-parent-v1\0");
+        hasher.update(config_digest);
+        hasher.update(&level.to_be_bytes());
+        hasher.update(&ordinal.to_be_bytes());
+        hasher.update(&[if right.is_some() { 2 } else { 1 }]);
+        hasher.update(left);
+        if let Some(right) = right {
+            hasher.update(right);
+        }
+        *hasher.finalize().as_bytes()
+    }
+}

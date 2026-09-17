@@ -1,6 +1,6 @@
 # ADR-0228：副本 Generation V2 分块完整性集成
 
-- 状态：Partial implementation；Manifest v1/v2兼容层已实现，sidecar namespace/build/publish与生产接入仍开放
+- 状态：Partial implementation；Manifest、精确sidecar namespace和受治理完整证明已实现，单次扫描builder、容量准入与生产writer仍开放
 - 日期：2026-09-17
 - 关联：ADR-0175、0207、0223、0224、0225、0227
 
@@ -156,4 +156,8 @@ sidecar损坏、缺失、交换、截断、尾随、未知算法、配置摘要�
 
 公共API提供Flat/Merkle typed视图、规范ordinal sidecar路径以及显式`new_v2`构造；既有`new`在默认门禁改变前继续产生v1。parent验证允许v1升级v2并拒绝v2静默降级v1。固定golden绑定v1 JSON wire摘要、v2 generation摘要和v2 JSON wire摘要，另有缺失v2必需字段、v1携带Merkle、Receiver携带Merkle及全部新增总量/核心descriptor篡改测试。
 
-本状态不表示generation store已经允许`integrity/`，也不表示生产安装会构树；相关namespace、容量、父内存、受治理I/O、发布读回与故障矩阵仍按第9节顺序实现。
+第二个实现切片增加算法无关的`TreeShapePlan`，Manifest不再硬编码内置算法注册表；执行时由`GenerationIntegrityRuntime`注入冻结注册表、格式上限和必须来自父资源治理器的共享内存预算。没有运行时的旧入口只可处理Flat generation，遇到Merkle明确返回`REPLICA_INTEGRITY_RUNTIME_REQUIRED`，不创建隐藏的独立预算。
+
+generation store现在按Manifest全局文件ordinal推导精确sidecar集合，仅在确有Merkle成员时允许真实`integrity/`目录，并拒绝缺失、未知、截断、符号链接和特殊成员。发布顺序为成员sync、受治理sidecar重开/强摘要/整树证明、payload `FullPayloadProof`、Manifest写入sync、目录sync、no-replace rename、最终namespace再次完整重开，`current()`原有完整证明语义没有降级。V1继续使用原路径；V2 sidecar sync新增独立Error/unwind故障点。
+
+当前仍不表示生产安装会构树。单次源扫描builder、构建前物理容量准入、生产`ResourceGovernor`接线、backup/restore/clone/promotion、完整故障/exit矩阵、持久scrub cursor、双原生与物理HDD门禁仍按第9节推进。

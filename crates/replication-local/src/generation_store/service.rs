@@ -14,7 +14,7 @@ use super::{
     load_generation_manifest, validate_exact_file, validate_root_layout,
     validated_generation_entries,
 };
-use crate::{LocalReplicationConfig, corrupt, error, io};
+use crate::{GenerationIntegrityRuntime, LocalReplicationConfig, corrupt, error, io};
 
 /// Exclusive online-service authority with read-only access to immutable generations.
 #[derive(Debug)]
@@ -24,6 +24,7 @@ pub struct LocalGenerationReader {
     governor: DeviceIoGovernor,
     context: IoContext,
     config: LocalReplicationConfig,
+    integrity_runtime: Option<GenerationIntegrityRuntime>,
     _lock: ReplicaServiceLock,
 }
 
@@ -32,6 +33,24 @@ impl LocalGenerationReader {
         root: impl AsRef<Path>,
         governor: DeviceIoGovernor,
         config: LocalReplicationConfig,
+    ) -> Result<Self> {
+        Self::open_inner(root, governor, config, None)
+    }
+
+    pub fn open_with_integrity(
+        root: impl AsRef<Path>,
+        governor: DeviceIoGovernor,
+        config: LocalReplicationConfig,
+        integrity_runtime: GenerationIntegrityRuntime,
+    ) -> Result<Self> {
+        Self::open_inner(root, governor, config, Some(integrity_runtime))
+    }
+
+    fn open_inner(
+        root: impl AsRef<Path>,
+        governor: DeviceIoGovernor,
+        config: LocalReplicationConfig,
+        integrity_runtime: Option<GenerationIntegrityRuntime>,
     ) -> Result<Self> {
         let root = root.as_ref().to_path_buf();
         let context = IoContext::maintenance();
@@ -56,6 +75,7 @@ impl LocalGenerationReader {
             governor,
             context,
             config,
+            integrity_runtime,
             _lock: service_lock,
         })
     }
@@ -71,6 +91,7 @@ impl LocalGenerationReader {
             &self.governor,
             self.context,
             self.config,
+            self.integrity_runtime.as_ref(),
         )
     }
 
@@ -93,6 +114,7 @@ impl LocalGenerationReader {
             &self.governor,
             self.context,
             self.config,
+            self.integrity_runtime.as_ref(),
         )?;
         if &current.manifest.generation_digest == active_digest {
             return Ok(Vec::new());

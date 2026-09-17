@@ -2,7 +2,7 @@
 
 - 日期：2026-09-17
 - 规格：[ADR-0227](adr/0227-versioned-chunk-merkle-integrity-forest.md)
-- 状态：通用resident内核已实现；generation v2、外排构建、持久渐进scrub、物理HDD和当前提交双原生认证仍开放
+- 状态：通用resident内核与generation v2完整验证层已实现；生产builder、外排构建、持久渐进scrub、物理HDD和当前提交双原生认证仍开放
 
 ## 已实现边界
 
@@ -17,7 +17,7 @@
 - payload单次顺序构建、短I/O/Interrupted安全、范围叶验证、完整payload scrub和连续差异叶区间；
 - typed `AuthenticatedRangeProof`与`FullPayloadProof`，不会把Manifest/root打开表述成payload已经读取。
 
-当前实现把完整sidecar驻留内存，并由`maximum_sidecar_bytes`和`maximum_resident_bytes`在读取payload或分配大buffer前失败关闭。默认64 MiB sidecar上限在4 MiB leaf时约覆盖4 TiB单文件；更大sidecar需要后续层文件外排实现，不能通过提高上限绕过进程父内存策略。通用入口接受标准`Read`/`Write`/`Seek`，上层可注入受设备governor管理的包装器；本阶段尚未将它绑定进复制generation格式。
+当前实现把完整sidecar驻留内存，并由`maximum_sidecar_bytes`和`maximum_resident_bytes`在读取payload或分配大buffer前失败关闭。默认64 MiB sidecar上限在4 MiB leaf时约覆盖4 TiB单文件；更大sidecar需要后续层文件外排实现，不能通过提高上限绕过进程父内存策略。通用入口接受标准`Read`/`Write`/`Seek`；generation v2验证层已经注入同设备governor包装器、扩展算法注册表和父级共享内存，但生产构建端尚未接入。
 
 ## 格式与正确性矩阵
 
@@ -63,7 +63,7 @@ cargo fmt --all -- --check
 
 ## 未完成门禁
 
-- replication generation Manifest v2、sidecar原子发布、v1兼容和backup/restore；
+- replication generation生产单次扫描builder、构建容量准入及backup/restore；
 - sidecar超过resident上限时的受治理逐层外排、owner marker及exit故障矩阵；
 - 范围读取返回payload owner而不二次读取的上层集成；
 - 持久scrub cursor、批次prefix accumulator和重启续扫；

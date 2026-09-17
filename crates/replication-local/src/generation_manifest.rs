@@ -1,9 +1,7 @@
 use std::collections::BTreeSet;
 
 use cognivium_common::{Digest, Result, stream_io::FileIntegrity};
-use cognivium_integrity_tree::{
-    IntegrityTreeRegistry, TreeBuildPlan, TreeConfiguration, TreeEnvelope, TreeLimits,
-};
+use cognivium_integrity_tree::{TreeConfiguration, TreeEnvelope, TreeLimits, TreeShapePlan};
 use cognivium_replication_api::ReplicationReceiverState;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _, ser::Error as _};
 
@@ -107,10 +105,9 @@ fn validate_tree_shape(tree: &TreeEnvelope) -> Result<()> {
             "replica generation Merkle configuration is invalid: {value}"
         ))
     })?;
-    let plan = TreeBuildPlan::new(
+    let plan = TreeShapePlan::new(
         tree.descriptor.payload_bytes,
-        configuration,
-        &IntegrityTreeRegistry::with_builtins(),
+        &configuration,
         TreeLimits::default(),
     )
     .map_err(|value| {

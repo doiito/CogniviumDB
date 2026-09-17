@@ -10,13 +10,16 @@ use cognivium_resource_governor::{
 };
 
 use crate::{
-    ReplicaGenerationManifest, bounded_json, capacity, corrupt, error,
+    GenerationIntegrityRuntime, ReplicaGenerationManifest, bounded_json, capacity, corrupt, error,
     faults::{FaultPoint, Hooks},
     io,
     store::LocalReplicationConfig,
 };
 
 mod clone;
+mod integrity;
+#[cfg(test)]
+mod integrity_tests;
 mod inventory;
 mod lock;
 mod reclamation;
@@ -56,6 +59,7 @@ pub struct LocalGenerationStore {
     governor: DeviceIoGovernor,
     context: IoContext,
     config: LocalReplicationConfig,
+    integrity_runtime: Option<GenerationIntegrityRuntime>,
     _lock: ReplicaRootLock,
     publication_healthy: bool,
     hooks: Hooks,
@@ -78,7 +82,22 @@ impl LocalGenerationStore {
         governor: DeviceIoGovernor,
         config: LocalReplicationConfig,
     ) -> Result<Self> {
-        Self::initialize_with_hooks(root, governor, config, Hooks::default())
+        Self::initialize_with_hooks(root, governor, config, None, Hooks::default())
+    }
+
+    pub fn initialize_with_integrity(
+        root: impl AsRef<Path>,
+        governor: DeviceIoGovernor,
+        config: LocalReplicationConfig,
+        integrity_runtime: GenerationIntegrityRuntime,
+    ) -> Result<Self> {
+        Self::initialize_with_hooks(
+            root,
+            governor,
+            config,
+            Some(integrity_runtime),
+            Hooks::default(),
+        )
     }
 
     #[cfg(any(test, feature = "fault-injection"))]
@@ -88,13 +107,31 @@ impl LocalGenerationStore {
         config: LocalReplicationConfig,
         controller: crate::FaultController,
     ) -> Result<Self> {
-        Self::initialize_with_hooks(root, governor, config, Hooks { controller })
+        Self::initialize_with_hooks(root, governor, config, None, Hooks { controller })
+    }
+
+    #[cfg(any(test, feature = "fault-injection"))]
+    pub fn initialize_with_integrity_and_faults(
+        root: impl AsRef<Path>,
+        governor: DeviceIoGovernor,
+        config: LocalReplicationConfig,
+        integrity_runtime: GenerationIntegrityRuntime,
+        controller: crate::FaultController,
+    ) -> Result<Self> {
+        Self::initialize_with_hooks(
+            root,
+            governor,
+            config,
+            Some(integrity_runtime),
+            Hooks { controller },
+        )
     }
 
     fn initialize_with_hooks(
         root: impl AsRef<Path>,
         governor: DeviceIoGovernor,
         config: LocalReplicationConfig,
+        integrity_runtime: Option<GenerationIntegrityRuntime>,
         hooks: Hooks,
     ) -> Result<Self> {
         let root = root.as_ref().to_path_buf();
@@ -115,6 +152,7 @@ impl LocalGenerationStore {
             governor,
             context,
             config,
+            integrity_runtime,
             _lock: root_lock,
             publication_healthy: true,
             hooks,
@@ -130,7 +168,23 @@ impl LocalGenerationStore {
         governor: DeviceIoGovernor,
         config: LocalReplicationConfig,
     ) -> Result<Self> {
-        Self::open_with_hooks(root, governor, config, Hooks::default(), true)
+        Self::open_with_hooks(root, governor, config, None, Hooks::default(), true)
+    }
+
+    pub fn open_with_integrity(
+        root: impl AsRef<Path>,
+        governor: DeviceIoGovernor,
+        config: LocalReplicationConfig,
+        integrity_runtime: GenerationIntegrityRuntime,
+    ) -> Result<Self> {
+        Self::open_with_hooks(
+            root,
+            governor,
+            config,
+            Some(integrity_runtime),
+            Hooks::default(),
+            true,
+        )
     }
 
     #[cfg(any(test, feature = "fault-injection"))]
@@ -140,7 +194,25 @@ impl LocalGenerationStore {
         config: LocalReplicationConfig,
         controller: crate::FaultController,
     ) -> Result<Self> {
-        Self::open_with_hooks(root, governor, config, Hooks { controller }, true)
+        Self::open_with_hooks(root, governor, config, None, Hooks { controller }, true)
+    }
+
+    #[cfg(any(test, feature = "fault-injection"))]
+    pub fn open_with_integrity_and_faults(
+        root: impl AsRef<Path>,
+        governor: DeviceIoGovernor,
+        config: LocalReplicationConfig,
+        integrity_runtime: GenerationIntegrityRuntime,
+        controller: crate::FaultController,
+    ) -> Result<Self> {
+        Self::open_with_hooks(
+            root,
+            governor,
+            config,
+            Some(integrity_runtime),
+            Hooks { controller },
+            true,
+        )
     }
 
     fn open_for_reclamation(
@@ -148,13 +220,14 @@ impl LocalGenerationStore {
         governor: DeviceIoGovernor,
         config: LocalReplicationConfig,
     ) -> Result<Self> {
-        Self::open_with_hooks(root, governor, config, Hooks::default(), false)
+        Self::open_with_hooks(root, governor, config, None, Hooks::default(), false)
     }
 
     fn open_with_hooks(
         root: impl AsRef<Path>,
         governor: DeviceIoGovernor,
         config: LocalReplicationConfig,
+        integrity_runtime: Option<GenerationIntegrityRuntime>,
         hooks: Hooks,
         verify_current: bool,
     ) -> Result<Self> {
@@ -181,6 +254,7 @@ impl LocalGenerationStore {
             governor,
             context,
             config,
+            integrity_runtime,
             _lock: root_lock,
             publication_healthy: true,
             hooks,
@@ -230,6 +304,7 @@ impl LocalGenerationStore {
             &self.governor,
             self.context,
             self.config,
+            self.integrity_runtime.as_ref(),
         )
     }
 
@@ -255,15 +330,17 @@ impl LocalGenerationStore {
         }
         validate_parent(current.as_ref(), manifest)?;
         let _capacity = self.reserve_publication_capacity()?;
-        self.write_manifest(&staging.path, manifest)?;
+        self.sync_generation_members(&staging.path, manifest)?;
         let verified = inventory::verify(
             &staging.path,
             manifest,
             &self.governor,
             self.context,
             self.config,
+            self.integrity_runtime.as_ref(),
         )?;
-        self.sync_generation_files(&staging.path, manifest, &verified)?;
+        self.write_manifest(&staging.path, manifest)?;
+        self.sync_generation_directories(&verified)?;
 
         let final_path = self.generations.join(&name);
         if io::rename_no_replace(&staging.path, &final_path, &self.governor, self.context)? {
@@ -300,6 +377,7 @@ impl LocalGenerationStore {
             &self.governor,
             self.context,
             self.config,
+            self.integrity_runtime.as_ref(),
         )
     }
 
@@ -327,13 +405,27 @@ fn current_generation(
     governor: &DeviceIoGovernor,
     context: IoContext,
     config: LocalReplicationConfig,
+    integrity_runtime: Option<&GenerationIntegrityRuntime>,
 ) -> Result<Option<InstalledGeneration>> {
     let Some(name) = current_generation_name(root, governor, context, config)? else {
         return Ok(None);
     };
-    load_generation(generations, &name, governor, context, config)
-        .map(Some)
-        .map_err(|value| corrupt(format!("replica current generation is invalid: {value}")))
+    load_generation(
+        generations,
+        &name,
+        governor,
+        context,
+        config,
+        integrity_runtime,
+    )
+    .map(Some)
+    .map_err(|value| {
+        if value.code == "REPLICATION_PACKAGE_CORRUPT" {
+            corrupt(format!("replica current generation is invalid: {value}"))
+        } else {
+            value
+        }
+    })
 }
 
 fn current_generation_name(
@@ -362,6 +454,7 @@ fn load_generation(
     governor: &DeviceIoGovernor,
     context: IoContext,
     config: LocalReplicationConfig,
+    integrity_runtime: Option<&GenerationIntegrityRuntime>,
 ) -> Result<InstalledGeneration> {
     let installed = load_generation_manifest(generations, name, governor, context, config)?;
     inventory::verify(
@@ -370,6 +463,7 @@ fn load_generation(
         governor,
         context,
         config,
+        integrity_runtime,
     )?;
     Ok(installed)
 }
@@ -403,11 +497,10 @@ fn load_generation_manifest(
 }
 
 impl LocalGenerationStore {
-    fn sync_generation_files(
+    fn sync_generation_members(
         &self,
         root: &Path,
         manifest: &ReplicaGenerationManifest,
-        verified: &VerifiedInventory,
     ) -> Result<()> {
         for member in &manifest.files {
             let file = io::open_regular(
@@ -418,6 +511,23 @@ impl LocalGenerationStore {
             io::sync_file(&file, &self.governor, self.context)?;
             self.hooks.hit(FaultPoint::GenerationMemberSynced)?;
         }
+        for (ordinal, member) in manifest.files.iter().enumerate() {
+            if member.merkle.is_none() {
+                continue;
+            }
+            let file = io::open_regular(
+                &integrity::absolute_sidecar_path(root, ordinal)?,
+                &self.governor,
+                self.context,
+            )?;
+            io::sync_file(&file, &self.governor, self.context)?;
+            self.hooks
+                .hit(FaultPoint::GenerationIntegrityMemberSynced)?;
+        }
+        Ok(())
+    }
+
+    fn sync_generation_directories(&self, verified: &VerifiedInventory) -> Result<()> {
         for directory in &verified.directories_deepest_first {
             io::sync_directory(directory, &self.governor, self.context)?;
             self.hooks.hit(FaultPoint::GenerationDirectorySynced)?;

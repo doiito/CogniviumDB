@@ -56,28 +56,33 @@ pub struct TreeBuildPlan {
     pub(crate) algorithm_session_bytes: usize,
 }
 
-impl TreeBuildPlan {
+/// Algorithm-independent, canonical persistent shape for one integrity tree.
+///
+/// Manifest readers use this plan to reject malformed counts and offsets even
+/// when the referenced algorithm is supplied by a runtime extension registry.
+/// Executing a build or proof still requires [`TreeBuildPlan`], which resolves
+/// the algorithm and accounts for its session memory before payload I/O.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TreeShapePlan {
+    payload_bytes: u64,
+    leaf_count: u64,
+    node_count: u64,
+    level_counts: Vec<u64>,
+    level_offsets: Vec<u64>,
+    header_bytes: u64,
+    sidecar_bytes: u64,
+}
+
+impl TreeShapePlan {
     pub fn new(
         payload_bytes: u64,
-        configuration: TreeConfiguration,
-        registry: &IntegrityTreeRegistry,
+        configuration: &TreeConfiguration,
         limits: TreeLimits,
     ) -> Result<Self> {
         configuration.validate()?;
         let limits = limits.validate()?;
         if payload_bytes > limits.maximum_payload_bytes {
             return Err(limit("integrity payload exceeds its configured limit"));
-        }
-        let algorithm = registry.require(configuration.algorithm)?;
-        algorithm.validate_config(&configuration.algorithm_config)?;
-        let algorithm_session_bytes = algorithm.session_memory_bound(
-            configuration.leaf_bytes as usize,
-            &configuration.algorithm_config,
-        )?;
-        if algorithm_session_bytes == 0 || algorithm_session_bytes > isize::MAX as usize {
-            return Err(invalid(
-                "integrity algorithm session memory bound is invalid",
-            ));
         }
 
         let leaf_bytes = u64::from(configuration.leaf_bytes);
@@ -130,12 +135,71 @@ impl TreeBuildPlan {
         if sidecar_bytes > limits.maximum_sidecar_bytes {
             return Err(limit("integrity sidecar exceeds its configured limit"));
         }
-        let level_memory = u64::try_from(level_counts.len())
+        Ok(Self {
+            payload_bytes,
+            leaf_count,
+            node_count,
+            level_counts,
+            level_offsets,
+            header_bytes,
+            sidecar_bytes,
+        })
+    }
+
+    pub fn payload_bytes(&self) -> u64 {
+        self.payload_bytes
+    }
+
+    pub fn leaf_count(&self) -> u64 {
+        self.leaf_count
+    }
+
+    pub fn node_count(&self) -> u64 {
+        self.node_count
+    }
+
+    pub fn level_counts(&self) -> &[u64] {
+        &self.level_counts
+    }
+
+    pub fn header_bytes(&self) -> u64 {
+        self.header_bytes
+    }
+
+    pub fn sidecar_bytes(&self) -> u64 {
+        self.sidecar_bytes
+    }
+}
+
+impl TreeBuildPlan {
+    pub fn new(
+        payload_bytes: u64,
+        configuration: TreeConfiguration,
+        registry: &IntegrityTreeRegistry,
+        limits: TreeLimits,
+    ) -> Result<Self> {
+        let limits = limits.validate()?;
+        let shape = TreeShapePlan::new(payload_bytes, &configuration, limits)?;
+        let algorithm = registry.require(configuration.algorithm)?;
+        algorithm.validate_config(&configuration.algorithm_config)?;
+        let algorithm_session_bytes = algorithm.session_memory_bound(
+            configuration.leaf_bytes as usize,
+            &configuration.algorithm_config,
+        )?;
+        if algorithm_session_bytes == 0 || algorithm_session_bytes > isize::MAX as usize {
+            return Err(invalid(
+                "integrity algorithm session memory bound is invalid",
+            ));
+        }
+        let config_bytes = u64::try_from(configuration.algorithm_config.len())
+            .map_err(|_| limit("integrity configuration length exceeds u64"))?;
+        let level_memory = u64::try_from(shape.level_counts.len())
             .map_err(|_| limit("integrity level count exceeds u64"))?
             .checked_mul(16)
             .ok_or_else(|| limit("integrity level memory overflows"))?;
-        let resident_u64 = sidecar_bytes
-            .checked_add(leaf_bytes)
+        let resident_u64 = shape
+            .sidecar_bytes
+            .checked_add(u64::from(configuration.leaf_bytes))
             .and_then(|value| value.checked_add(algorithm_session_bytes as u64))
             .and_then(|value| value.checked_add(config_bytes))
             .and_then(|value| value.checked_add(level_memory))
@@ -150,13 +214,13 @@ impl TreeBuildPlan {
         }
         Ok(Self {
             configuration,
-            payload_bytes,
-            leaf_count,
-            node_count,
-            level_counts,
-            level_offsets,
-            header_bytes,
-            sidecar_bytes,
+            payload_bytes: shape.payload_bytes,
+            leaf_count: shape.leaf_count,
+            node_count: shape.node_count,
+            level_counts: shape.level_counts,
+            level_offsets: shape.level_offsets,
+            header_bytes: shape.header_bytes,
+            sidecar_bytes: shape.sidecar_bytes,
             resident_bytes,
             algorithm_session_bytes,
         })

@@ -9,11 +9,11 @@ use cognivium_resource_governor::{
 };
 
 use crate::{
-    ReplicaGenerationManifest, corrupt, error, io, receiver_control::verify_state_at,
-    store::LocalReplicationConfig,
+    GenerationIntegrityRuntime, ReplicaGenerationManifest, corrupt, error, io,
+    receiver_control::verify_state_at, store::LocalReplicationConfig,
 };
 
-use super::GENERATION_FILE;
+use super::{GENERATION_FILE, integrity};
 
 #[derive(Debug)]
 pub(super) struct VerifiedInventory {
@@ -23,7 +23,9 @@ pub(super) struct VerifiedInventory {
 #[derive(Debug)]
 struct EnumeratedInventory {
     files: Vec<(String, PathBuf, u64)>,
+    integrity_files: Vec<(String, PathBuf, u64)>,
     directories: Vec<PathBuf>,
+    has_integrity_directory: bool,
 }
 
 pub(super) fn verify(
@@ -32,27 +34,37 @@ pub(super) fn verify(
     governor: &DeviceIoGovernor,
     context: IoContext,
     config: LocalReplicationConfig,
+    integrity_runtime: Option<&GenerationIntegrityRuntime>,
 ) -> Result<VerifiedInventory> {
     manifest.validate()?;
     io::require_real_directory(root, governor, context)?;
     let mut inventory = enumerate(root, governor, context, config)?;
-    if inventory.files.len() != manifest.files.len() {
-        return Err(corrupt(
-            "replica generation inventory differs from its manifest",
-        ));
-    }
-    for ((relative_path, path, bytes), expected) in inventory.files.iter().zip(&manifest.files) {
+    verify_inventory_shape(&inventory, manifest)?;
+    for (ordinal, ((relative_path, path, bytes), expected)) in
+        inventory.files.iter().zip(&manifest.files).enumerate()
+    {
         if relative_path != &expected.relative_path || *bytes != expected.bytes {
             return Err(corrupt(
                 "replica generation inventory path or length differs from its manifest",
             ));
         }
-        let actual = io::file_integrity(path, governor, context)?;
-        if actual.bytes != expected.bytes || actual.digest != expected.digest {
-            return Err(corrupt(format!(
-                "replica generation file integrity differs: {}",
-                expected.relative_path
-            )));
+        if expected.merkle.is_some() {
+            integrity::verify_full_payload(
+                root,
+                ordinal,
+                expected,
+                integrity_runtime,
+                governor,
+                context,
+            )?;
+        } else {
+            let actual = io::file_integrity(path, governor, context)?;
+            if actual.bytes != expected.bytes || actual.digest != expected.digest {
+                return Err(corrupt(format!(
+                    "replica generation file integrity differs: {}",
+                    expected.relative_path
+                )));
+            }
         }
     }
     let receiver = verify_state_at(root, governor, context, config, &manifest.receiver)?;
@@ -87,11 +99,7 @@ pub(super) fn verify_namespace(
     manifest.validate()?;
     io::require_real_directory(root, governor, context)?;
     let mut inventory = enumerate(root, governor, context, config)?;
-    if inventory.files.len() != manifest.files.len() {
-        return Err(corrupt(
-            "replica generation namespace differs from its manifest",
-        ));
-    }
+    verify_inventory_shape(&inventory, manifest)?;
     for ((relative_path, _, bytes), expected) in inventory.files.iter().zip(&manifest.files) {
         if relative_path != &expected.relative_path || *bytes != expected.bytes {
             return Err(corrupt(
@@ -115,9 +123,11 @@ fn enumerate(
 ) -> Result<EnumeratedInventory> {
     metadata_result_operation(governor, context, || {
         let mut files = Vec::new();
+        let mut integrity_files = Vec::new();
         let mut directories = vec![root.to_path_buf()];
         let mut entries_seen = 0usize;
         let mut saw_database = false;
+        let mut integrity_directory = None;
         let mut stack = vec![("database".to_owned(), root.join("database"))];
 
         for entry in fs::read_dir(root).map_err(crate::io_error)? {
@@ -136,6 +146,10 @@ fn enumerate(
                 }
                 "database" if kind.is_dir() && !kind.is_symlink() => {
                     saw_database = true;
+                    directories.push(entry.path());
+                }
+                "integrity" if kind.is_dir() && !kind.is_symlink() => {
+                    integrity_directory = Some(entry.path());
                     directories.push(entry.path());
                 }
                 _ => {
@@ -183,9 +197,79 @@ fn enumerate(
                 }
             }
         }
+        if let Some(directory) = &integrity_directory {
+            for entry in fs::read_dir(directory).map_err(crate::io_error)? {
+                let entry = entry.map_err(crate::io_error)?;
+                count(&mut entries_seen, config.max_inventory_entries)?;
+                let name = entry
+                    .file_name()
+                    .into_string()
+                    .map_err(|_| corrupt("replica generation integrity entry is not UTF-8"))?;
+                let kind = entry.file_type().map_err(crate::io_error)?;
+                if !kind.is_file() || kind.is_symlink() {
+                    return Err(corrupt(
+                        "replica generation integrity namespace contains a special member",
+                    ));
+                }
+                let relative = format!("integrity/{name}");
+                if relative.len() > crate::MAX_GENERATION_PATH_BYTES {
+                    return Err(corrupt("replica generation integrity path is too long"));
+                }
+                let bytes = entry.metadata().map_err(crate::io_error)?.len();
+                integrity_files.push((relative, entry.path(), bytes));
+            }
+        }
         files.sort_by(|left, right| left.0.cmp(&right.0));
-        Ok(EnumeratedInventory { files, directories })
+        integrity_files.sort_by(|left, right| left.0.cmp(&right.0));
+        Ok(EnumeratedInventory {
+            files,
+            integrity_files,
+            directories,
+            has_integrity_directory: integrity_directory.is_some(),
+        })
     })
+}
+
+fn verify_inventory_shape(
+    inventory: &EnumeratedInventory,
+    manifest: &ReplicaGenerationManifest,
+) -> Result<()> {
+    if inventory.files.len() != manifest.files.len() {
+        return Err(corrupt(
+            "replica generation payload inventory differs from its manifest",
+        ));
+    }
+    let expected_integrity = usize::try_from(manifest.integrity_file_count)
+        .map_err(|_| inventory_limit("replica integrity file count exceeds usize"))?;
+    if inventory.integrity_files.len() != expected_integrity
+        || inventory.has_integrity_directory != (expected_integrity != 0)
+    {
+        return Err(corrupt(
+            "replica generation integrity namespace differs from its manifest",
+        ));
+    }
+    let mut actual = inventory.integrity_files.iter();
+    for (ordinal, file) in manifest.files.iter().enumerate() {
+        let Some(tree) = &file.merkle else {
+            continue;
+        };
+        let (relative_path, _, bytes) = actual.next().ok_or_else(|| {
+            corrupt("replica generation integrity sidecar is absent from its namespace")
+        })?;
+        if relative_path != &integrity::relative_sidecar_path(ordinal)?
+            || *bytes != tree.sidecar_bytes
+        {
+            return Err(corrupt(
+                "replica generation integrity sidecar path or length differs",
+            ));
+        }
+    }
+    if actual.next().is_some() {
+        return Err(corrupt(
+            "replica generation integrity namespace has an unknown sidecar",
+        ));
+    }
+    Ok(())
 }
 
 fn count(value: &mut usize, maximum: usize) -> Result<()> {

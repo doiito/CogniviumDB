@@ -11,7 +11,10 @@ pub use algorithm::{
     FIRST_EXTENSION_ALGORITHM_ID, IntegrityTreeAlgorithm, IntegrityTreeRegistry, TreeConfiguration,
 };
 pub use builder::{TreeBuildReceipt, build_tree};
-pub use plan::{FORMAT_VERSION, MAXIMUM_LEAF_BYTES, MINIMUM_LEAF_BYTES, TreeBuildPlan, TreeLimits};
+pub use plan::{
+    FORMAT_VERSION, MAXIMUM_LEAF_BYTES, MINIMUM_LEAF_BYTES, TreeBuildPlan, TreeLimits,
+    TreeShapePlan,
+};
 pub use proof::{AuthenticatedRangeProof, FullPayloadProof, LeafRange};
 pub use reader::TreeIndex;
 

@@ -2,7 +2,7 @@
 
 - 日期：2026-09-17
 - 规格：[ADR-0228](adr/0228-replica-generation-v2-integrity-integration.md)
-- 状态：Manifest兼容层已实现；文件系统sidecar和生产generation接入尚未实现
+- 状态：Manifest与generation store完整证明层已实现；单次扫描builder和生产writer尚未实现
 
 ## 本切片已证明
 
@@ -15,6 +15,11 @@
 - sidecar路径由排序后文件ordinal规范生成；
 - parent链允许v1到v2升级，拒绝v2到v1隐式降级；
 - 未知字段、未知版本、总量、root、文件摘要、sidecar长度及generation摘要篡改失败关闭。
+- Manifest使用算法无关`TreeShapePlan`校验持久形状，扩展算法由注入注册表解析；测试扩展算法已完成构建、发布、最终重开和`current()`完整证明；
+- `integrity/`仅在Manifest确有Merkle成员时允许，sidecar由全局文件ordinal唯一推导；缺失、未知、截断、同长度损坏、符号链接、payload叶损坏均失败关闭；
+- `GenerationIntegrityRuntime`持有注入注册表、格式上限和父级共享内存；少1字节在sidecar或payload I/O前返回`MEMORY_BUDGET_EXCEEDED`，错误与unwind后used均回到0；
+- 发布依次执行成员sync、sidecar/tree与完整payload证明、Manifest sync、目录sync、rename和最终namespace完整重开；V2 sidecar sync的Error/unwind均只留下无CURRENT或完整CURRENT；
+- `LocalGenerationStore`和`LocalGenerationReader`均提供显式受治理运行时入口；旧入口遇到Merkle不会隐式创建独立预算或降级为Flat。
 
 固定本地x86-64 golden：
 
@@ -44,11 +49,11 @@ cargo fmt --all -- --check
 
 ## 尚未证明
 
-- `integrity/`精确namespace、NOFOLLOW、缺失/交换/未知sidecar拒绝；
-- 父内存和物理容量在payload I/O、目录创建前的准入；
-- 单次源扫描构树、sidecar sync/readback、Full payload proof及最终namespace重开；
+- 单次源扫描构树及在目录创建前覆盖allocation unit、Manifest增长和临时空间的物理容量准入；
+- 生产`ResourceGovernor`子内存池、策略选择和默认writer接线；
 - v1/v2混合链的backup/restore、clone、online switch、reclamation和promotion；
-- 新持久边界的Error/unwind/独立进程exit矩阵；
+- 全发布边界的V2 Error/unwind及独立进程exit矩阵；
+- 范围认证上层payload owner、差异同步和持久渐进scrub cursor；
 - 原生x86-64/ARM64互换与物理HDD 30对性能认证。
 
 因此默认production writer仍保持generation v1，不能依据本切片启用Merkle、额外SIMD、Direct I/O、`io_uring`或sidecar压缩。
