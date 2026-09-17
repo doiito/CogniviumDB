@@ -173,6 +173,26 @@ post-checkpoint delta 达到 soft row/byte 阈值会自动发布独立校验 run
 
 `max_cached_row_groups` 与 `max_cached_row_group_bytes` 是每个数据库唯一 cache pool 的硬上限，不是每个 Base/run reader 的独立额度。监控 registered segment/group/estimated bytes 与 resident group/estimated bytes：前者是活动不可变内容的完整 decoded footprint，后者是 map 当前持有的 cache。`row_group_cache_resident_memory_{used,peak,limit}_bytes` 还包括已逐出但被 cursor pin 的 owner 与在途 duplicate loader；`transient_memory_*` 覆盖绕过 cache 的完整 group decode。两组 used 与 filter cache used 都同时计入 process retained 父池，历史 peak 不得简单相加。父池不足时在 source read 前返回可重试 `COLUMNAR_CACHE_MEMORY`；释放竞争 reservation 或旧 pin 后可重试，不要把它当作介质损坏。活动集合超过 cache 上限时 point 自动改走选择性解码，scan 使用单 group transient owner，resident 不增长。持续 duplicate decode、pinned eviction skip、transient load 或 memory rejection 表示并发热点、长 cursor 或额度不匹配，需要先 profile，再决定分片或 admission 调整。
 
+## 受管只读副本在线追赶与回收
+
+受管根必须显式使用：
+
+```text
+cogniviumd serve \
+  --data-dir /srv/cognivium/replica \
+  --access-mode read-only-replica \
+  --managed-replica \
+  --api-keys '<secret>=<tenant>'
+```
+
+未指定 `--managed-replica` 时，`--data-dir` 仍按普通数据库目录解释。受管模式默认每1秒读取一次小型 `REPLICA-CURRENT`；可用 `--replica-refresh-interval-ms` / `COGNIVIUM_REPLICA_REFRESH_INTERVAL_MS` 在100～300000 ms内调整。只有指针变化才扫描有界 generation 名称、完整验证从活动代到当前代的父链，并在 blocking pool 打开和 verify 最终数据库。刷新失败会令 `/health/ready` 返回503，但既有 Router 及已开始查询仍持有原 generation；`/health/live` 只报告进程存活。
+
+旧代默认每60秒执行一次低优先级回收，每轮最多8代。`--replica-reclaim-interval-ms` / `COGNIVIUM_REPLICA_RECLAIM_INTERVAL_MS` 接受1000～86400000 ms，设为0显式关闭；`--replica-reclaim-max-generations` / `COGNIVIUM_REPLICA_RECLAIM_MAX_GENERATIONS`范围1～256。回收与刷新在同一串行维护任务中按独立截止时间执行，不会并发制造单盘随机删除流。回收器持有发布锁，要求服务活动代与CURRENT相等，永不删除CURRENT；每个旧代验证Manifest及精确namespace路径/长度后尝试独占其`database/LOCK`，不读取待删payload且不把删除证明冒充内容scrub。查询、备份或另一只读进程持有共享锁时只记录lease skip，释放后后续轮次重试。完整内容校验由切换最终候选、管理`verify`与scrub承担；认证Manifest链和未来分块Merkle边界见ADR-0225。
+
+删除路径固定为`generations/<name> -> staging/gc-<name>-<uuid> -> remove`，rename后分别同步`generations`和`staging`，删除后再次同步`staging`。进程退出遗留的规范私有目录由下次发布者在完整namespace预检后清理；未知项、symlink或特殊文件会阻止任何清理。禁止手工删除`generations`、`staging`、`REPLICA-LOCK`、`REPLICA-SERVICE-LOCK`或数据库`LOCK`。发布锁竞争仅延后本轮GC，不应把健康查询摘流；损坏或同步错误需要保留目录取证并调查介质。
+
+逻辑回收字节不是文件系统即时可用空间或leaf-device写入量。容量告警应同时观察文件系统`f_bavail`、generation数量、lease skip持续时间、installer增长预留和设备队列。自动回收不协调受管根之外的手工硬链接、未遵守锁协议的工具、远端备份或legal hold；这些引用必须由部署保留策略管理。物理HDD上线仍需按目标型号、cache状态、query/checkpoint干扰和双原生架构测量回收对P99的影响。
+
 ## 故障处置
 
 Manifest 发布尝试替换活动指针之后发生 I/O 错误或安装未完成，进入不可在进程内清除的恢复隔离状态：指标 `storage_publication.recovery_required=true`，`first_failed_phase` 为 pointer_replace/directory_sync/memory_install；readiness 失败，后续写入、索引维护、checkpoint、backup 和存储回收返回 `STORAGE_RECOVERY_REQUIRED`，HTTP 503 且 `retryable=false`。不要把它当作临时背压重试、手工清理 orphan 或回写旧 Manifest。停止写流量并保存整个数据库目录，检查介质与 I/O 故障原因，恢复存储服务后关闭并重开数据库；重开先验证当前可见的完整 Manifest/文件集合，再同步 Manifest 与目录，最后才协调孤儿文件。屏障失败会拒绝启动且不执行该次启动回收。

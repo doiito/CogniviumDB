@@ -3,18 +3,22 @@ use clap::{Parser, ValueEnum};
 use cognivium_common::{Digest, SharedMemoryBudget, stream_io::FileIntegrity};
 use cognivium_replication_api::{LineageId, ReplicationReceiverState, ReplicationSeed, SourceId};
 use cognivium_replication_local::{
-    FaultAction, FaultController, FaultPoint, GenerationFile, GenerationStaging,
-    LocalGenerationStore, LocalReceiverControl, LocalReplicationConfig, RECEIVER_CONTROL_PATH,
-    ReplicaGenerationManifest,
+    FaultAction, FaultController, FaultPoint, GenerationFile, GenerationReclamationFaultController,
+    GenerationReclamationFaultPoint, GenerationStaging, LocalGenerationStore, LocalReceiverControl,
+    LocalReplicationConfig, RECEIVER_CONTROL_PATH, ReplicaGenerationManifest,
 };
 use cognivium_resource_governor::{DeviceIoGovernor, IoGovernorConfig};
-use std::{fs, path::PathBuf};
+use std::{fs, io::Write, path::PathBuf, time::Duration};
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 enum Mode {
     Seed,
     Crash,
     Verify,
+    ReclaimSeed,
+    ReclaimCrash,
+    ReclaimVerify,
+    HoldLease,
 }
 
 #[derive(Debug, Parser)]
@@ -56,6 +60,7 @@ fn staged_generation(
 ) -> Result<GenerationStaging, Box<dyn std::error::Error>> {
     let staging = store.begin_staging()?;
     fs::create_dir(staging.database_path())?;
+    fs::write(staging.database_path().join("LOCK"), b"")?;
     LocalReceiverControl::initialize(
         staging.path(),
         governor.clone(),
@@ -72,7 +77,7 @@ fn manifest(
     parent: Option<Digest>,
     state: ReplicationReceiverState,
 ) -> Result<ReplicaGenerationManifest, Box<dyn std::error::Error>> {
-    let files = [RECEIVER_CONTROL_PATH, "database/FORMAT"]
+    let files = [RECEIVER_CONTROL_PATH, "database/FORMAT", "database/LOCK"]
         .into_iter()
         .map(|relative| {
             let bytes = fs::read(staging.path().join(relative))?;
@@ -145,6 +150,69 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "{}",
                 serde_json::json!({"head": head, "staging_entries": 0})
             );
+        }
+        Mode::ReclaimSeed => {
+            let mut store =
+                LocalGenerationStore::initialize(&args.directory, governor.clone(), config())?;
+            let state = ReplicationReceiverState::from_seed(seed())?;
+            let staging = staged_generation(&store, &governor, &state, b"reclaim-old")?;
+            let first_manifest = manifest(&staging, None, state)?;
+            let first = store.publish(staging, &first_manifest)?;
+            let mut state = first.manifest.receiver.clone();
+            state.installed_head += 1;
+            state.last_package_digest = Digest::blake3(b"reclaim-next-package");
+            state.revision += 1;
+            state.validate()?;
+            let staging = staged_generation(&store, &governor, &state, b"reclaim-current")?;
+            let next = manifest(
+                &staging,
+                Some(first.manifest.generation_digest.clone()),
+                state,
+            )?;
+            store.publish(staging, &next)?;
+        }
+        Mode::ReclaimCrash => {
+            let point: GenerationReclamationFaultPoint =
+                serde_json::from_value(serde_json::Value::String(args.point.clone()))?;
+            let controller = GenerationReclamationFaultController::default();
+            let store = LocalGenerationStore::open(&args.directory, governor.clone(), config())?;
+            controller.arm(point, 1, FaultAction::Exit)?;
+            store.reclaim_retired_with_faults(8, controller)?;
+            return Err("armed generation reclamation exit was not reached".into());
+        }
+        Mode::ReclaimVerify => {
+            let store = LocalGenerationStore::open(&args.directory, governor, config())?;
+            let current = store.current()?.ok_or("missing current generation")?;
+            if current.manifest.receiver.installed_head != 11
+                || fs::read(current.path.join("database/FORMAT"))? != b"reclaim-current"
+            {
+                return Err("reclamation changed the current generation".into());
+            }
+            let staging_entries = fs::read_dir(args.directory.join("staging"))?.count();
+            let generation_entries = fs::read_dir(args.directory.join("generations"))?.count();
+            if staging_entries != 0 || generation_entries != 1 {
+                return Err("reclamation recovery did not converge".into());
+            }
+            println!(
+                "{}",
+                serde_json::json!({
+                    "head": 11,
+                    "staging_entries": staging_entries,
+                    "generation_entries": generation_entries
+                })
+            );
+        }
+        Mode::HoldLease => {
+            let lock = fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(args.directory.join("LOCK"))?;
+            lock.try_lock_shared()?;
+            println!("ready");
+            std::io::stdout().flush()?;
+            loop {
+                std::thread::sleep(Duration::from_secs(60));
+            }
         }
     }
     Ok(())

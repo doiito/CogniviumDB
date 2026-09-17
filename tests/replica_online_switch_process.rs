@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -58,6 +58,42 @@ impl Drop for Server {
     }
 }
 
+struct LeaseProcess(Child);
+
+impl LeaseProcess {
+    fn start(database: &Path) -> Self {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_cognivium-replica-generation-probe"))
+            .args([
+                "--directory",
+                database.to_str().unwrap(),
+                "--mode",
+                "hold-lease",
+            ])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .unwrap();
+        let mut ready = String::new();
+        BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut ready)
+            .unwrap();
+        assert_eq!(ready.trim(), "ready");
+        Self(child)
+    }
+
+    fn release(mut self) {
+        self.0.kill().unwrap();
+        self.0.wait().unwrap();
+    }
+}
+
+impl Drop for LeaseProcess {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 fn request(
     address: &str,
     method: &str,
@@ -100,6 +136,18 @@ fn wait_for_head(address: &str, expected: u64) {
     }
 }
 
+fn wait_for_absent(path: &Path) {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while path.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "retired generation was not reclaimed: {}",
+            path.display()
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
 #[test]
 fn real_server_switches_online_after_concurrent_generation_install() {
     let temporary = tempfile::Builder::new()
@@ -134,10 +182,24 @@ fn real_server_switches_online_after_concurrent_generation_install() {
         )
         .unwrap()
         .unwrap();
+    source.ingest("tenant", "third", observation(3)).unwrap();
+    source
+        .export_replication_package(
+            ReplicationExportRequest {
+                last_commit_seq: None,
+                target_page_bytes: 16 * 1024,
+                maximum_pages: 32,
+                maximum_payload_bytes: 1024 * 1024,
+                encoding: ReplicationExportEncoding::raw(),
+            },
+            Deadline::after(Duration::from_secs(30)),
+        )
+        .unwrap()
+        .unwrap();
 
     let mut replica_config = DatabaseConfig::new(&replica_path);
     replica_config.access_mode = DatabaseAccessMode::ReadOnlyReplica;
-    Database::initialize_managed_replica(
+    let seed = Database::initialize_managed_replica(
         replica_config.clone(),
         ManagedReplicaSeedRequest {
             backup_directory: backup_path,
@@ -147,6 +209,8 @@ fn real_server_switches_online_after_concurrent_generation_install() {
         },
     )
     .unwrap();
+    let first_generation = replica_path.join("generations").join(seed.generation_name);
+    let old_generation_pin = LeaseProcess::start(&first_generation.join("database"));
 
     let reserved = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = reserved.local_addr().unwrap().to_string();
@@ -165,7 +229,9 @@ fn real_server_switches_online_after_concurrent_generation_install() {
                 "read-only-replica",
                 "--managed-replica",
                 "--replica-refresh-interval-ms",
-                "100",
+                "2000",
+                "--replica-reclaim-interval-ms",
+                "1000",
             ])
             .stdout(Stdio::null())
             .stderr(Stdio::inherit())
@@ -181,7 +247,7 @@ fn real_server_switches_online_after_concurrent_generation_install() {
     )
     .unwrap();
     let installed = Database::install_managed_replica(
-        replica_config,
+        replica_config.clone(),
         ManagedReplicaInstallRequest {
             source: &packages,
             target_head: 2,
@@ -190,8 +256,24 @@ fn real_server_switches_online_after_concurrent_generation_install() {
     )
     .unwrap();
     assert_eq!(installed.installed_head, 2);
-    wait_for_head(&address, 2);
+    let installed = Database::install_managed_replica(
+        replica_config,
+        ManagedReplicaInstallRequest {
+            source: &packages,
+            target_head: 3,
+            deadline: Deadline::after(Duration::from_secs(30)),
+        },
+    )
+    .unwrap();
+    assert_eq!(installed.installed_head, 3);
+    wait_for_head(&address, 3);
     assert!(server.0.try_wait().unwrap().is_none());
+    assert!(
+        first_generation.is_dir(),
+        "an external database lease must pin the retired generation"
+    );
+    old_generation_pin.release();
+    wait_for_absent(&first_generation);
 
     let body = r#"{"subject":"entity:blocked","predicate":"state","object":{"type":"string","value":"blocked"},"confidence":1.0,"evidence":{"artifact_uri":"urn:blocked","content_hash":"sha256:blocked","locator":"line:1","trust":1.0}}"#;
     let (status, error) = request(

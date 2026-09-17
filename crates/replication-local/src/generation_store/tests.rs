@@ -5,8 +5,9 @@ use cognivium_replication_api::{LineageId, ReplicationReceiverState, Replication
 use cognivium_resource_governor::{DeviceIoGovernor, IoGovernorConfig};
 
 use crate::{
-    FaultAction, FaultController, FaultPoint, GenerationFile, LocalReceiverControl,
-    RECEIVER_CONTROL_PATH, ReplicaGenerationManifest,
+    FaultAction, FaultController, FaultPoint, GenerationFile, GenerationReclamationFaultController,
+    GenerationReclamationFaultPoint, LocalReceiverControl, RECEIVER_CONTROL_PATH,
+    ReplicaGenerationManifest,
 };
 
 use super::*;
@@ -88,6 +89,38 @@ fn generation_store_excludes_concurrent_owner_and_discards_stale_private_state()
 }
 
 #[test]
+fn generation_recovery_proves_all_private_entries_before_deleting_any() {
+    let temporary = persistent_test_directory();
+    let config = test_config();
+    let governor = governor();
+    let store =
+        LocalGenerationStore::initialize(temporary.path(), governor.clone(), config).unwrap();
+    drop(store);
+    let recognized = temporary
+        .path()
+        .join(STAGING_DIRECTORY)
+        .join("install-recognized");
+    let unknown = temporary.path().join(STAGING_DIRECTORY).join("unknown");
+    fs::create_dir(&recognized).unwrap();
+    fs::write(recognized.join("partial"), b"evidence").unwrap();
+    fs::create_dir(&unknown).unwrap();
+
+    assert_eq!(
+        LocalGenerationStore::open(temporary.path(), governor.clone(), config)
+            .unwrap_err()
+            .code,
+        "REPLICATION_PACKAGE_CORRUPT"
+    );
+    assert!(
+        recognized.is_dir(),
+        "an unknown entry must prevent every private deletion"
+    );
+    fs::remove_dir(&unknown).unwrap();
+    LocalGenerationStore::open(temporary.path(), governor, config).unwrap();
+    assert!(!recognized.exists());
+}
+
+#[test]
 fn generation_reader_coexists_with_publisher_tracks_current_and_excludes_second_service() {
     let temporary = persistent_test_directory();
     let config = test_config();
@@ -137,6 +170,247 @@ fn generation_reader_coexists_with_publisher_tracks_current_and_excludes_second_
 
     drop(reader);
     LocalGenerationReader::open(temporary.path(), governor, config).unwrap();
+}
+
+#[test]
+fn generation_reader_bridges_missed_generations_and_reclamation_honors_database_leases() {
+    let temporary = persistent_test_directory();
+    let config = test_config();
+    let governor = governor();
+    let mut store =
+        LocalGenerationStore::initialize(temporary.path(), governor.clone(), config).unwrap();
+    let first_state = ReplicationReceiverState::from_seed(seed()).unwrap();
+    let first =
+        publish_lockable_generation(&mut store, &governor, config, first_state, None, b"first");
+    let second_state = next_state(&first.manifest.receiver, b"second-package");
+    let second = publish_lockable_generation(
+        &mut store,
+        &governor,
+        config,
+        second_state,
+        Some(first.manifest.generation_digest.clone()),
+        b"second",
+    );
+    let third_state = next_state(&second.manifest.receiver, b"third-package");
+    let third = publish_lockable_generation(
+        &mut store,
+        &governor,
+        config,
+        third_state,
+        Some(second.manifest.generation_digest.clone()),
+        b"third",
+    );
+    let reader = LocalGenerationReader::open(temporary.path(), governor.clone(), config).unwrap();
+    let chain = reader
+        .chain_after(&first.manifest.generation_digest)
+        .unwrap();
+    assert_eq!(
+        chain
+            .iter()
+            .map(|generation| generation.manifest.receiver.installed_head)
+            .collect::<Vec<_>>(),
+        vec![11, 12]
+    );
+
+    let first_name = first.manifest.generation_name().unwrap();
+    assert_eq!(
+        store
+            .reclaim_retired_if_current(8, &first_name)
+            .unwrap_err()
+            .code,
+        "REPLICA_RECLAIM_REFRESH_REQUIRED"
+    );
+    assert!(first.path.is_dir());
+    assert!(second.path.is_dir());
+    assert!(third.path.is_dir());
+
+    let first_lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(first.path.join("database/LOCK"))
+        .unwrap();
+    first_lock.try_lock_shared().unwrap();
+    // Reclamation proves the exact namespace and lease, not the contents of a
+    // retired payload. Full administrative verification remains responsible
+    // for reporting this same-length corruption.
+    fs::write(first.path.join("database/FORMAT"), b"xxxxx").unwrap();
+    let receipt = store.reclaim_retired(8).unwrap();
+    assert_eq!(receipt.scanned_generations, 3);
+    assert_eq!(receipt.retired_candidates, 2);
+    assert_eq!(receipt.reclaimed_generations, 1);
+    assert_eq!(receipt.lease_skips, 1);
+    assert!(first.path.is_dir());
+    assert!(!second.path.exists());
+    assert!(third.path.is_dir());
+
+    drop(first_lock);
+    let receipt = store.reclaim_retired(8).unwrap();
+    assert_eq!(receipt.reclaimed_generations, 1);
+    assert_eq!(receipt.lease_skips, 0);
+    assert!(!first.path.exists());
+    assert_eq!(store.current().unwrap().unwrap(), third);
+    assert_eq!(fs::read_dir(&store.generations).unwrap().count(), 1);
+}
+
+#[test]
+fn generation_reclamation_does_not_read_retired_payload() {
+    const PAYLOAD_BYTES: usize = 2 * 1024 * 1024;
+
+    let temporary = persistent_test_directory();
+    let config = test_config();
+    let governor = governor();
+    let mut store =
+        LocalGenerationStore::initialize(temporary.path(), governor.clone(), config).unwrap();
+    let first_state = ReplicationReceiverState::from_seed(seed()).unwrap();
+    let first_staging = staged_generation(&store, &governor, config, &first_state, b"first");
+    fs::write(
+        first_staging.database_path().join("LARGE"),
+        vec![0x5a; PAYLOAD_BYTES],
+    )
+    .unwrap();
+    fs::write(first_staging.database_path().join("LOCK"), b"").unwrap();
+    let first_manifest = manifest_for_members(
+        &first_staging,
+        None,
+        first_state,
+        &[
+            RECEIVER_CONTROL_PATH,
+            "database/FORMAT",
+            "database/LARGE",
+            "database/LOCK",
+        ],
+    );
+    let first = store.publish(first_staging, &first_manifest).unwrap();
+    let current_state = next_state(&first.manifest.receiver, b"current-package");
+    publish_lockable_generation(
+        &mut store,
+        &governor,
+        config,
+        current_state,
+        Some(first.manifest.generation_digest.clone()),
+        b"current",
+    );
+
+    let before = governor.snapshot().unwrap().classes
+        [&cognivium_resource_governor::IoClass::Maintenance]
+        .completed_bytes_total;
+    let receipt = store.reclaim_retired(1).unwrap();
+    let after = governor.snapshot().unwrap().classes
+        [&cognivium_resource_governor::IoClass::Maintenance]
+        .completed_bytes_total;
+    assert_eq!(receipt.reclaimed_generations, 1);
+    assert!(!first.path.exists());
+    assert!(
+        after - before < PAYLOAD_BYTES as u64 / 4,
+        "reclamation must not stream the retired payload"
+    );
+}
+
+#[test]
+fn intermediate_manifest_authenticates_chain_while_missing_ancestor_rejects() {
+    let temporary = persistent_test_directory();
+    let config = test_config();
+    let governor = governor();
+    let mut store =
+        LocalGenerationStore::initialize(temporary.path(), governor.clone(), config).unwrap();
+    let first_state = ReplicationReceiverState::from_seed(seed()).unwrap();
+    let first =
+        publish_lockable_generation(&mut store, &governor, config, first_state, None, b"first");
+    let second_state = next_state(&first.manifest.receiver, b"second-package");
+    let second = publish_lockable_generation(
+        &mut store,
+        &governor,
+        config,
+        second_state,
+        Some(first.manifest.generation_digest.clone()),
+        b"second",
+    );
+    let third_state = next_state(&second.manifest.receiver, b"third-package");
+    publish_lockable_generation(
+        &mut store,
+        &governor,
+        config,
+        third_state,
+        Some(second.manifest.generation_digest.clone()),
+        b"third",
+    );
+    fs::write(second.path.join("database/FORMAT"), b"damaged").unwrap();
+    assert_eq!(
+        store
+            .load_generation(&second.manifest.generation_name().unwrap())
+            .unwrap_err()
+            .code,
+        "REPLICATION_PACKAGE_CORRUPT"
+    );
+    let reader = LocalGenerationReader::open(temporary.path(), governor, config).unwrap();
+    let chain = reader
+        .chain_after(&first.manifest.generation_digest)
+        .unwrap();
+    assert_eq!(
+        chain
+            .iter()
+            .map(|generation| generation.manifest.receiver.installed_head)
+            .collect::<Vec<_>>(),
+        vec![11, 12]
+    );
+    fs::remove_dir_all(&second.path).unwrap();
+    assert_eq!(
+        reader
+            .chain_after(&first.manifest.generation_digest)
+            .unwrap_err()
+            .code,
+        "REPLICA_GENERATION_TRANSITION"
+    );
+}
+
+#[test]
+fn generation_reclamation_faults_recover_current_and_private_namespace() {
+    for action in [FaultAction::Error, FaultAction::Panic] {
+        for point in GenerationReclamationFaultPoint::PUBLICATION {
+            let temporary = persistent_test_directory();
+            let config = test_config();
+            let governor = governor();
+            let mut store =
+                LocalGenerationStore::initialize(temporary.path(), governor.clone(), config)
+                    .unwrap();
+            let first_state = ReplicationReceiverState::from_seed(seed()).unwrap();
+            let first = publish_lockable_generation(
+                &mut store,
+                &governor,
+                config,
+                first_state,
+                None,
+                b"old",
+            );
+            let next = next_state(&first.manifest.receiver, b"next-package");
+            let current = publish_lockable_generation(
+                &mut store,
+                &governor,
+                config,
+                next,
+                Some(first.manifest.generation_digest.clone()),
+                b"current",
+            );
+            let controller = GenerationReclamationFaultController::default();
+            controller.arm(point, 1, action).unwrap();
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                store.reclaim_retired_with_faults(8, controller.clone())
+            }));
+            match action {
+                FaultAction::Error => assert!(outcome.unwrap().is_err(), "{point:?}"),
+                FaultAction::Panic => assert!(outcome.is_err(), "{point:?}"),
+                FaultAction::Exit => unreachable!("exit is exercised by process tests"),
+            }
+            assert!(controller.was_triggered(), "{point:?} {action:?}");
+            drop(store);
+
+            let reopened =
+                LocalGenerationStore::open(temporary.path(), governor.clone(), config).unwrap();
+            assert_eq!(reopened.current().unwrap().unwrap(), current, "{point:?}");
+            assert_eq!(fs::read_dir(&reopened.staging).unwrap().count(), 0);
+            assert_eq!(fs::read_dir(&reopened.generations).unwrap().count(), 1);
+        }
+    }
 }
 
 #[test]
@@ -346,6 +620,34 @@ fn staged_generation(
     .unwrap();
     fs::write(staging.database_path().join("FORMAT"), format).unwrap();
     staging
+}
+
+fn publish_lockable_generation(
+    store: &mut LocalGenerationStore,
+    governor: &DeviceIoGovernor,
+    config: LocalReplicationConfig,
+    state: ReplicationReceiverState,
+    parent: Option<Digest>,
+    format: &[u8],
+) -> InstalledGeneration {
+    let staging = staged_generation(store, governor, config, &state, format);
+    fs::write(staging.database_path().join("LOCK"), b"").unwrap();
+    let manifest = manifest_for_members(
+        &staging,
+        parent,
+        state,
+        &[RECEIVER_CONTROL_PATH, "database/FORMAT", "database/LOCK"],
+    );
+    store.publish(staging, &manifest).unwrap()
+}
+
+fn next_state(current: &ReplicationReceiverState, package: &[u8]) -> ReplicationReceiverState {
+    let mut next = current.clone();
+    next.installed_head += 1;
+    next.last_package_digest = Digest::blake3(package);
+    next.revision += 1;
+    next.validate().unwrap();
+    next
 }
 
 fn manifest_for(

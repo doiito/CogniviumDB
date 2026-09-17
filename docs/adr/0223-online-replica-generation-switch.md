@@ -36,7 +36,7 @@
 
 候选验证成功后，在一个极短的写锁临界区替换活动 Router 和元数据。已经开始的请求持有旧 Router/Database `Arc`，直到其 future 结束才释放；之后到达的请求只取得新 generation。任何请求都不会在执行中重新读取 CURRENT，也不会跨 generation。
 
-服务根锁由 `Arc` 共享给所有已打开 generation 数据库，所以管理器停止或刷新线程退出不会早于仍在执行的旧查询释放根 lease。旧 generation 目录本 ADR 不自动删除；后续 GC 必须同时证明不再是 CURRENT、没有进程内 query lease、没有备份/索引引用，并使用独立 retire 流程。
+服务根锁由 `Arc` 共享给所有已打开 generation 数据库，所以管理器停止或刷新线程退出不会早于仍在执行的旧查询释放根 lease。旧 generation 的物理删除由后续 [ADR-0224](0224-managed-replica-generation-reclamation.md) 单独实现：根发布锁保护 CURRENT，数据库共享/独占锁证明跨进程 lease，同文件系统私有 rename 与目录同步负责恢复隔离。
 
 ### 4. 服务生命周期与可观测性
 

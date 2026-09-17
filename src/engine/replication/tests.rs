@@ -626,6 +626,13 @@ fn managed_replica_online_refresh_pins_old_queries_while_installer_advances_curr
         ManagedReplicaService::open(config.clone()),
         Err(Error::AlreadyOpen(_))
     ));
+    source
+        .ingest("tenant-online", "third", super::super::tests::input())
+        .unwrap();
+    source
+        .export_replication_package(export_through(None), deadline())
+        .unwrap()
+        .unwrap();
 
     let package_io =
         DeviceIoGovernor::new(cognivium_resource_governor::IoGovernorConfig::default()).unwrap();
@@ -645,15 +652,25 @@ fn managed_replica_online_refresh_pins_old_queries_while_installer_advances_curr
     )
     .unwrap();
     assert_eq!(installed.installed_head, 2);
+    let installed = Database::install_managed_replica(
+        config.clone(),
+        ManagedReplicaInstallRequest {
+            source: &packages,
+            target_head: 3,
+            deadline: deadline(),
+        },
+    )
+    .unwrap();
+    assert_eq!(installed.installed_head, 3);
     assert_eq!(service.acquire().unwrap().installed_head(), 1);
 
     let refresh = service.refresh().unwrap();
     assert!(refresh.switched);
-    assert_eq!((refresh.previous_head, refresh.active_head), (1, 2));
+    assert_eq!((refresh.previous_head, refresh.active_head), (1, 3));
     let new_lease = service.acquire().unwrap();
-    assert_eq!(new_lease.installed_head(), 2);
+    assert_eq!(new_lease.installed_head(), 3);
     assert_eq!(old_lease.verify().unwrap().commit_seq, 1);
-    assert_eq!(new_lease.verify().unwrap().commit_seq, 2);
+    assert_eq!(new_lease.verify().unwrap().commit_seq, 3);
     assert_eq!(
         old_lease
             .current_claims("tenant-online", 1, None, 10)
@@ -663,12 +680,16 @@ fn managed_replica_online_refresh_pins_old_queries_while_installer_advances_curr
     );
     assert_eq!(
         new_lease
-            .current_claims("tenant-online", 2, None, 10)
+            .current_claims("tenant-online", 3, None, 10)
             .unwrap()
             .len(),
-        2
+        3
     );
     assert!(!service.refresh().unwrap().switched);
+    let reclaimed = service.reclaim_retired(8).unwrap();
+    assert_eq!(reclaimed.retired_candidates, 2);
+    assert_eq!(reclaimed.reclaimed_generations, 1);
+    assert_eq!(reclaimed.lease_skips, 1);
 
     drop(new_lease);
     drop(service);
@@ -677,14 +698,11 @@ fn managed_replica_online_refresh_pins_old_queries_while_installer_advances_curr
         Err(Error::AlreadyOpen(_))
     ));
     drop(old_lease);
-    assert_eq!(
-        ManagedReplicaService::open(config)
-            .unwrap()
-            .acquire()
-            .unwrap()
-            .installed_head(),
-        2
-    );
+    let reopened = ManagedReplicaService::open(config).unwrap();
+    assert_eq!(reopened.acquire().unwrap().installed_head(), 3);
+    let reclaimed = reopened.reclaim_retired(8).unwrap();
+    assert_eq!(reclaimed.reclaimed_generations, 1);
+    assert_eq!(reclaimed.lease_skips, 0);
 }
 
 #[test]

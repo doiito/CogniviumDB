@@ -28,9 +28,10 @@ mod wal_export;
 
 pub use cognivium_replication_local::ReplicationExportEncoding;
 pub use install::{
-    ManagedReplicaInstallReceipt, ManagedReplicaInstallRequest, ManagedReplicaQueryLease,
-    ManagedReplicaRefreshReceipt, ManagedReplicaSeedReceipt, ManagedReplicaSeedRequest,
-    ManagedReplicaService, PackageSource, ReplicationInstallConfig, ReplicationInstallPlanSummary,
+    GenerationReclamationReceipt, ManagedReplicaInstallReceipt, ManagedReplicaInstallRequest,
+    ManagedReplicaQueryLease, ManagedReplicaRefreshReceipt, ManagedReplicaSeedReceipt,
+    ManagedReplicaSeedRequest, ManagedReplicaService, PackageSource, ReplicationInstallConfig,
+    ReplicationInstallPlanSummary,
 };
 
 const REPLICATION_DIRECTORY: &str = "replication";

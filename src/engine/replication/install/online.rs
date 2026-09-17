@@ -2,7 +2,9 @@ use std::ops::Deref;
 use std::sync::{Arc, RwLock};
 
 use cognivium_common::Digest;
-use cognivium_replication_local::{InstalledGeneration, LocalGenerationReader};
+use cognivium_replication_local::{
+    GenerationReclamationReceipt, InstalledGeneration, LocalGenerationReader, LocalGenerationStore,
+};
 
 use super::super::*;
 
@@ -141,17 +143,26 @@ impl ManagedReplicaService {
             }
             return Err(refresh_race());
         }
-        let candidate = self
+        let chain = self
             .reader
-            .current()
-            .map_err(replication_error)?
-            .ok_or_else(|| corrupt_message("managed replica current disappeared while serving"))?;
-        validate_transition(&previous, &candidate)?;
+            .chain_after(&previous.manifest.generation_digest)
+            .map_err(replication_error)?;
+        if chain.is_empty() {
+            return Err(refresh_race());
+        }
+        let mut parent = &previous;
+        for generation in &chain {
+            validate_transition(parent, generation)?;
+            parent = generation;
+        }
+        let candidate = chain
+            .last()
+            .ok_or_else(|| corrupt_message("managed replica transition chain is empty"))?;
 
         let database = Arc::new(Database::open_managed_generation(
             self.config.clone(),
             self.runtime.clone(),
-            &candidate,
+            candidate,
             Some(self.reader.clone()),
         )?);
         let current_name = self
@@ -184,7 +195,7 @@ impl ManagedReplicaService {
         }
         let previous_digest = active.installed.manifest.generation_digest.clone();
         let previous_head = active.installed.manifest.receiver.installed_head;
-        active.installed = candidate;
+        active.installed = candidate.clone();
         active.database = database;
         Ok(ManagedReplicaRefreshReceipt {
             switched: true,
@@ -193,6 +204,31 @@ impl ManagedReplicaService {
             previous_head,
             active_head: active.installed.manifest.receiver.installed_head,
         })
+    }
+
+    /// Reclaims namespace-verified, non-current generations for which no
+    /// process holds a database read lease. Publication contention is returned
+    /// as a retryable error and never affects the active query database.
+    pub fn reclaim_retired(&self, max_generations: usize) -> Result<GenerationReclamationReceipt> {
+        let active_name = self
+            .active
+            .read()
+            .map_err(|_| lock_poisoned("read"))?
+            .installed
+            .manifest
+            .generation_name()
+            .map_err(replication_error)?;
+        let root_io = self
+            .runtime
+            .acquire_existing_directory(&self.config.data_dir, &self.config.resources.io)?;
+        LocalGenerationStore::reclaim_retired_at(
+            &self.config.data_dir,
+            root_io,
+            self.config.replication,
+            max_generations,
+            &active_name,
+        )
+        .map_err(replication_error)
     }
 }
 

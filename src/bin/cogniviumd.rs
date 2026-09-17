@@ -1,7 +1,7 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use cognivium_storage_columnar::PointFilterPolicy;
@@ -12,6 +12,31 @@ use cogniviumdb::{
 };
 use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
+
+#[path = "cogniviumd/managed_replica.rs"]
+mod managed_replica;
+
+fn parse_replica_reclaim_interval(value: &str) -> Result<u64, String> {
+    let value = value
+        .parse::<u64>()
+        .map_err(|_| "replica reclaim interval must be an integer".to_owned())?;
+    if value == 0 || (1_000..=86_400_000).contains(&value) {
+        Ok(value)
+    } else {
+        Err("replica reclaim interval must be zero or 1000..=86400000".into())
+    }
+}
+
+fn parse_replica_reclaim_limit(value: &str) -> Result<usize, String> {
+    let value = value
+        .parse::<usize>()
+        .map_err(|_| "replica reclaim limit must be an integer".to_owned())?;
+    if (1..=256).contains(&value) {
+        Ok(value)
+    } else {
+        Err("replica reclaim limit must be 1..=256".into())
+    }
+}
 
 #[derive(Debug, Parser)]
 #[command(
@@ -85,6 +110,28 @@ mod cli_tests {
         };
         assert!(!parse(&[]));
         assert!(parse(&["--managed-replica"]));
+        assert!(
+            Cli::try_parse_from([
+                "cogniviumd",
+                "serve",
+                "--api-keys",
+                "key=tenant",
+                "--replica-reclaim-interval-ms",
+                "999",
+            ])
+            .is_err()
+        );
+        assert!(
+            Cli::try_parse_from([
+                "cogniviumd",
+                "serve",
+                "--api-keys",
+                "key=tenant",
+                "--replica-reclaim-max-generations",
+                "257",
+            ])
+            .is_err()
+        );
     }
 
     #[test]
@@ -960,6 +1007,21 @@ enum Command {
             value_parser = clap::value_parser!(u64).range(100..=300_000)
         )]
         replica_refresh_interval_ms: u64,
+        /// Low-frequency retired generation cleanup; zero disables physical reclamation.
+        #[arg(
+            long,
+            env = "COGNIVIUM_REPLICA_RECLAIM_INTERVAL_MS",
+            default_value_t = 60_000,
+            value_parser = parse_replica_reclaim_interval
+        )]
+        replica_reclaim_interval_ms: u64,
+        #[arg(
+            long,
+            env = "COGNIVIUM_REPLICA_RECLAIM_MAX_GENERATIONS",
+            default_value_t = 8,
+            value_parser = parse_replica_reclaim_limit
+        )]
+        replica_reclaim_max_generations: usize,
         #[arg(
             long,
             env = "COGNIVIUM_ACCESS_MODE",
@@ -1041,6 +1103,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             max_body_bytes,
             index_maintenance_interval_ms,
             replica_refresh_interval_ms,
+            replica_reclaim_interval_ms,
+            replica_reclaim_max_generations,
             access_mode,
             managed_replica,
             storage,
@@ -1105,60 +1169,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 replica_readiness.clone(),
             ));
             let replica_refresh = replica_service.map(|service| {
-                let hot_router = hot_router.clone();
-                let keys = parsed_api_keys.clone();
-                let readiness = replica_readiness.clone();
-                tokio::spawn(async move {
-                    let mut interval = tokio::time::interval(std::time::Duration::from_millis(
-                        replica_refresh_interval_ms,
-                    ));
-                    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-                    interval.tick().await;
-                    loop {
-                        interval.tick().await;
-                        let service_for_refresh = service.clone();
-                        match tokio::task::spawn_blocking(move || service_for_refresh.refresh())
-                            .await
-                        {
-                            Ok(Ok(receipt)) if receipt.switched => {
-                                readiness.store(false, Ordering::Release);
-                                let lease = match service.acquire() {
-                                    Ok(lease) => lease,
-                                    Err(error) => {
-                                        warn!(%error, "replica query lease acquisition failed");
-                                        continue;
-                                    }
-                                };
-                                if let Err(error) = hot_router.swap(api::router_with_readiness(
-                                    lease.database().clone(),
-                                    keys.clone(),
-                                    max_body_bytes,
-                                    readiness.clone(),
-                                )) {
-                                    warn!(error, "replica HTTP route switch failed");
-                                    continue;
-                                }
-                                readiness.store(true, Ordering::Release);
-                                info!(
-                                    previous_head = receipt.previous_head,
-                                    active_head = receipt.active_head,
-                                    previous_generation = %receipt.previous_generation_digest.value,
-                                    active_generation = %receipt.active_generation_digest.value,
-                                    "managed replica generation switched"
-                                );
-                            }
-                            Ok(Ok(_)) => readiness.store(true, Ordering::Release),
-                            Ok(Err(error)) => {
-                                readiness.store(false, Ordering::Release);
-                                warn!(%error, "managed replica refresh failed");
-                            }
-                            Err(error) => {
-                                readiness.store(false, Ordering::Release);
-                                warn!(%error, "managed replica refresh task failed");
-                            }
-                        }
-                    }
-                })
+                managed_replica::spawn(
+                    service,
+                    hot_router.clone(),
+                    parsed_api_keys.clone(),
+                    replica_readiness.clone(),
+                    managed_replica::ManagedReplicaTaskConfig {
+                        refresh_interval: std::time::Duration::from_millis(
+                            replica_refresh_interval_ms,
+                        ),
+                        reclaim_interval: (replica_reclaim_interval_ms > 0)
+                            .then(|| std::time::Duration::from_millis(replica_reclaim_interval_ms)),
+                        reclaim_max_generations: replica_reclaim_max_generations,
+                        max_body_bytes,
+                    },
+                )
             });
             info!(
                 address = %listen,
@@ -1172,6 +1197,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 access_mode = ?access_mode,
                 managed_replica,
                 replica_refresh_interval_ms,
+                replica_reclaim_interval_ms,
+                replica_reclaim_max_generations,
                 writable = database.is_writable(),
                 io_backend = "positioned",
                 payload_compression = ?storage.payload_compression,
@@ -1209,6 +1236,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 legacy_owner_entries,
                 "CogniviumDB is ready"
             );
+            // The active Router (and writable maintenance task when present)
+            // own the serving reference. Do not pin generation zero forever.
+            drop(database);
             let result = axum::serve(listener, tower::make::Shared::new(hot_router))
                 .with_graceful_shutdown(shutdown_signal())
                 .await;

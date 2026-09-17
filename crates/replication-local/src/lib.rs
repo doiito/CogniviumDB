@@ -35,6 +35,7 @@ pub use export::{
 #[cfg(any(test, feature = "fault-injection"))]
 pub use faults::{
     DownloadFaultController, DownloadFaultPoint, FaultAction, FaultController, FaultPoint,
+    GenerationReclamationFaultController, GenerationReclamationFaultPoint,
     ReclamationFaultController, ReclamationFaultPoint, RetentionFaultController,
     RetentionFaultPoint, SourceFaultController, SourceFaultPoint,
 };
@@ -46,8 +47,8 @@ pub use generation_manifest::{
     MAX_GENERATION_PATH_BYTES, RECEIVER_CONTROL_PATH, ReplicaGenerationManifest,
 };
 pub use generation_store::{
-    GenerationCloneReceipt, GenerationStaging, InstalledGeneration, LocalGenerationReader,
-    LocalGenerationStore,
+    GenerationCloneReceipt, GenerationReclamationReceipt, GenerationStaging, InstalledGeneration,
+    LocalGenerationReader, LocalGenerationStore,
 };
 pub use mirror_control::{LocalMirrorControl, MirrorState};
 pub use package_reader::{

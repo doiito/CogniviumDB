@@ -1,16 +1,18 @@
 use std::{
+    collections::BTreeSet,
     fs::{self, File, TryLockError},
     io::{Seek, SeekFrom},
     path::{Path, PathBuf},
 };
 
-use cognivium_common::Result;
+use cognivium_common::{Digest, Result};
 use cognivium_resource_governor::{DeviceIoGovernor, IoContext};
 
 use super::{
     FORMAT_CONTENT, FORMAT_FILE, GENERATIONS_DIRECTORY, InstalledGeneration, SERVICE_LOCK_FILE,
-    STAGING_DIRECTORY, current_generation, current_generation_name, validate_exact_file,
-    validate_root_layout,
+    STAGING_DIRECTORY, current_generation, current_generation_name, load_generation,
+    load_generation_manifest, validate_exact_file, validate_root_layout,
+    validated_generation_entries,
 };
 use crate::{LocalReplicationConfig, corrupt, error, io};
 
@@ -76,6 +78,87 @@ impl LocalGenerationReader {
     /// syntactically validated but its generation is not opened or hashed.
     pub fn current_name(&self) -> Result<Option<String>> {
         current_generation_name(&self.root, &self.governor, self.context, self.config)
+    }
+
+    /// Returns the authenticated forward chain after `active_digest` through
+    /// CURRENT. CURRENT receives a full content proof; intermediate ancestors
+    /// receive bounded manifest proofs. An empty chain means CURRENT is active.
+    pub fn chain_after(&self, active_digest: &Digest) -> Result<Vec<InstalledGeneration>> {
+        let Some(current_name) = self.current_name()? else {
+            return Err(corrupt("managed replica current is absent"));
+        };
+        let current = load_generation(
+            &self.generations,
+            &current_name,
+            &self.governor,
+            self.context,
+            self.config,
+        )?;
+        if &current.manifest.generation_digest == active_digest {
+            return Ok(Vec::new());
+        }
+
+        let mut names = validated_generation_entries(
+            &self.generations,
+            &self.governor,
+            self.context,
+            self.config,
+        )?;
+        names.sort_by(|left, right| left.0.cmp(&right.0));
+
+        let mut reverse = vec![current];
+        let mut visited = BTreeSet::new();
+        visited.insert(reverse[0].manifest.generation_digest.value.clone());
+        loop {
+            let generation = reverse
+                .last()
+                .ok_or_else(|| corrupt("replica transition chain is empty"))?;
+            let Some(parent) = generation.manifest.parent_generation_digest.as_ref() else {
+                return Err(error(
+                    "REPLICA_GENERATION_TRANSITION",
+                    "current generation does not descend from the active generation",
+                ));
+            };
+            if parent == active_digest {
+                break;
+            }
+            if !visited.insert(parent.value.clone()) {
+                return Err(corrupt("replica generation parent chain contains a cycle"));
+            }
+            let suffix = format!("-{}", &parent.value[..16]);
+            let mut matched = None;
+            for (name, _, _) in names.iter().filter(|(name, _, _)| name.ends_with(&suffix)) {
+                let candidate = load_generation_manifest(
+                    &self.generations,
+                    name,
+                    &self.governor,
+                    self.context,
+                    self.config,
+                )?;
+                if candidate.manifest.generation_digest == *parent {
+                    if matched.is_some() {
+                        return Err(corrupt(
+                            "replica generation namespace contains a duplicate digest",
+                        ));
+                    }
+                    matched = Some(candidate);
+                }
+            }
+            reverse.push(matched.ok_or_else(|| {
+                error(
+                    "REPLICA_GENERATION_TRANSITION",
+                    "replica generation parent is missing from the managed root",
+                )
+            })?);
+            if reverse.len() > self.config.max_inventory_entries {
+                return Err(error(
+                    "REPLICATION_INVENTORY_LIMIT",
+                    "replica transition chain exceeds its configured bound",
+                ));
+            }
+        }
+        reverse.reverse();
+        Ok(reverse)
     }
 }
 

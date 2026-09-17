@@ -19,6 +19,7 @@ use crate::{
 mod clone;
 mod inventory;
 mod lock;
+mod reclamation;
 mod service;
 #[cfg(test)]
 mod tests;
@@ -26,6 +27,7 @@ mod tests;
 pub use clone::GenerationCloneReceipt;
 use inventory::VerifiedInventory;
 use lock::ReplicaRootLock;
+pub use reclamation::GenerationReclamationReceipt;
 pub use service::LocalGenerationReader;
 
 const FORMAT_FILE: &str = "REPLICA-FORMAT";
@@ -128,7 +130,7 @@ impl LocalGenerationStore {
         governor: DeviceIoGovernor,
         config: LocalReplicationConfig,
     ) -> Result<Self> {
-        Self::open_with_hooks(root, governor, config, Hooks::default())
+        Self::open_with_hooks(root, governor, config, Hooks::default(), true)
     }
 
     #[cfg(any(test, feature = "fault-injection"))]
@@ -138,7 +140,15 @@ impl LocalGenerationStore {
         config: LocalReplicationConfig,
         controller: crate::FaultController,
     ) -> Result<Self> {
-        Self::open_with_hooks(root, governor, config, Hooks { controller })
+        Self::open_with_hooks(root, governor, config, Hooks { controller }, true)
+    }
+
+    fn open_for_reclamation(
+        root: impl AsRef<Path>,
+        governor: DeviceIoGovernor,
+        config: LocalReplicationConfig,
+    ) -> Result<Self> {
+        Self::open_with_hooks(root, governor, config, Hooks::default(), false)
     }
 
     fn open_with_hooks(
@@ -146,6 +156,7 @@ impl LocalGenerationStore {
         governor: DeviceIoGovernor,
         config: LocalReplicationConfig,
         hooks: Hooks,
+        verify_current: bool,
     ) -> Result<Self> {
         let root = root.as_ref().to_path_buf();
         let context = IoContext::maintenance();
@@ -176,7 +187,9 @@ impl LocalGenerationStore {
         };
         store.recover_private_namespaces()?;
         store.validate_root()?;
-        let _ = store.current()?;
+        if verify_current {
+            let _ = store.current()?;
+        }
         Ok(store)
     }
 
@@ -350,6 +363,24 @@ fn load_generation(
     context: IoContext,
     config: LocalReplicationConfig,
 ) -> Result<InstalledGeneration> {
+    let installed = load_generation_manifest(generations, name, governor, context, config)?;
+    inventory::verify(
+        &installed.path,
+        &installed.manifest,
+        governor,
+        context,
+        config,
+    )?;
+    Ok(installed)
+}
+
+fn load_generation_manifest(
+    generations: &Path,
+    name: &str,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+    config: LocalReplicationConfig,
+) -> Result<InstalledGeneration> {
     validate_generation_name(name)?;
     let path = generations.join(name);
     io::require_real_directory(&path, governor, context)?;
@@ -368,7 +399,6 @@ fn load_generation(
             "replica generation directory is not bound to its manifest",
         ));
     }
-    inventory::verify(&path, &manifest, governor, context, config)?;
     Ok(InstalledGeneration { path, manifest })
 }
 
@@ -466,13 +496,23 @@ impl LocalGenerationStore {
             io::sync_directory(&self.root, &self.governor, self.context)?;
         }
         let entries = read_directory(&self.staging, &self.governor, self.context)?;
-        for (name, path, kind) in entries {
-            if !name.starts_with("install-") || !kind.is_dir() || kind.is_symlink() {
+        if entries.len() > self.config.max_inventory_entries {
+            return Err(error(
+                "REPLICATION_INVENTORY_LIMIT",
+                "replica private staging inventory exceeds its configured bound",
+            ));
+        }
+        // Prove the complete private namespace before the first deletion.
+        for (name, _, kind) in &entries {
+            let recognized = name.starts_with("install-") || reclamation::is_private_gc_name(name);
+            if !recognized || !kind.is_dir() || kind.is_symlink() {
                 return Err(corrupt(
                     "replica staging contains an unknown or special entry",
                 ));
             }
-            io::remove_private(&path);
+        }
+        for (_, path, _) in entries {
+            io::remove_directory_all(&path, &self.governor, self.context)?;
         }
         if !is_directory_empty(&self.staging, &self.governor, self.context)? {
             return Err(corrupt(
@@ -513,6 +553,18 @@ fn validate_root_layout(
     context: IoContext,
     config: LocalReplicationConfig,
 ) -> Result<()> {
+    validate_root_container(root, staging, governor, context, config)?;
+    let _ = validated_generation_entries(generations, governor, context, config)?;
+    Ok(())
+}
+
+fn validate_root_container(
+    root: &Path,
+    staging: &Path,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+    config: LocalReplicationConfig,
+) -> Result<()> {
     let entries = read_directory(root, governor, context)?;
     if entries.len() > config.max_inventory_entries {
         return Err(error(
@@ -534,21 +586,30 @@ fn validate_root_layout(
             ));
         }
     }
-    let generations = read_directory(generations, governor, context)?;
-    if generations.len() > config.max_inventory_entries {
+    io::require_real_directory(staging, governor, context)
+}
+
+fn validated_generation_entries(
+    generations: &Path,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+    config: LocalReplicationConfig,
+) -> Result<Vec<(String, PathBuf, fs::FileType)>> {
+    let entries = read_directory(generations, governor, context)?;
+    if entries.len() > config.max_inventory_entries {
         return Err(error(
             "REPLICATION_INVENTORY_LIMIT",
             "replica generation namespace exceeds its configured limit",
         ));
     }
-    for (name, _, kind) in generations {
-        if validate_generation_name(&name).is_err() || !kind.is_dir() || kind.is_symlink() {
+    for (name, _, kind) in &entries {
+        if validate_generation_name(name).is_err() || !kind.is_dir() || kind.is_symlink() {
             return Err(corrupt(
                 "replica generation namespace contains an invalid or special entry",
             ));
         }
     }
-    io::require_real_directory(staging, governor, context)
+    Ok(entries)
 }
 
 impl GenerationStaging {

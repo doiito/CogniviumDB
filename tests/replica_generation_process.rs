@@ -22,6 +22,14 @@ const POINTS: [(&str, u64); 13] = [
     ("root_directory_synced", 11),
 ];
 
+const RECLAMATION_POINTS: [&str; 5] = [
+    "renamed",
+    "generations_directory_synced",
+    "staging_directory_synced",
+    "removed",
+    "removal_directory_synced",
+];
+
 fn command(path: &Path, mode: &str, point: &str) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_cognivium-replica-generation-probe"));
     command
@@ -67,5 +75,29 @@ fn generation_publication_process_exit_reopens_only_complete_old_or_new_current(
             serde_json::from_slice(&checked(&mut command(&root, "verify", point))).unwrap();
         assert_eq!(verified["head"], expected_head, "{point}");
         assert_eq!(verified["staging_entries"], 0, "{point}");
+    }
+}
+
+#[test]
+fn generation_reclamation_process_exit_preserves_current_and_converges() {
+    for point in RECLAMATION_POINTS {
+        let temporary = tempfile::Builder::new()
+            .prefix("replica-generation-reclaim-process-")
+            .tempdir_in(persistent_parent())
+            .unwrap();
+        let root = temporary.path().join("replica");
+        checked(&mut command(&root, "reclaim-seed", point));
+        let output = command(&root, "reclaim-crash", point).output().unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(86),
+            "{point}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let verified: serde_json::Value =
+            serde_json::from_slice(&checked(&mut command(&root, "reclaim-verify", point))).unwrap();
+        assert_eq!(verified["head"], 11, "{point}");
+        assert_eq!(verified["staging_entries"], 0, "{point}");
+        assert_eq!(verified["generation_entries"], 1, "{point}");
     }
 }

@@ -22,7 +22,7 @@ pub(super) struct VerifiedInventory {
 
 #[derive(Debug)]
 struct EnumeratedInventory {
-    files: Vec<(String, PathBuf)>,
+    files: Vec<(String, PathBuf, u64)>,
     directories: Vec<PathBuf>,
 }
 
@@ -41,13 +41,13 @@ pub(super) fn verify(
             "replica generation inventory differs from its manifest",
         ));
     }
-    for (path, expected) in inventory.files.iter().zip(&manifest.files) {
-        if path.0 != expected.relative_path {
+    for ((relative_path, path, bytes), expected) in inventory.files.iter().zip(&manifest.files) {
+        if relative_path != &expected.relative_path || *bytes != expected.bytes {
             return Err(corrupt(
-                "replica generation inventory path differs from its manifest",
+                "replica generation inventory path or length differs from its manifest",
             ));
         }
-        let actual = io::file_integrity(&path.1, governor, context)?;
+        let actual = io::file_integrity(path, governor, context)?;
         if actual.bytes != expected.bytes || actual.digest != expected.digest {
             return Err(corrupt(format!(
                 "replica generation file integrity differs: {}",
@@ -65,6 +65,39 @@ pub(super) fn verify(
         return Err(corrupt(
             "replica receiver envelope integrity differs from its generation manifest",
         ));
+    }
+    inventory
+        .directories
+        .sort_by_key(|path| std::cmp::Reverse(path.components().count()));
+    Ok(VerifiedInventory {
+        directories_deepest_first: inventory.directories,
+    })
+}
+
+/// Proves that deletion stays inside the exact regular-file namespace bound by
+/// the manifest. It deliberately does not read payload bytes or claim content
+/// integrity; full verification remains [`verify`].
+pub(super) fn verify_namespace(
+    root: &Path,
+    manifest: &ReplicaGenerationManifest,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+    config: LocalReplicationConfig,
+) -> Result<VerifiedInventory> {
+    manifest.validate()?;
+    io::require_real_directory(root, governor, context)?;
+    let mut inventory = enumerate(root, governor, context, config)?;
+    if inventory.files.len() != manifest.files.len() {
+        return Err(corrupt(
+            "replica generation namespace differs from its manifest",
+        ));
+    }
+    for ((relative_path, _, bytes), expected) in inventory.files.iter().zip(&manifest.files) {
+        if relative_path != &expected.relative_path || *bytes != expected.bytes {
+            return Err(corrupt(
+                "replica generation namespace path or length differs from its manifest",
+            ));
+        }
     }
     inventory
         .directories
@@ -98,7 +131,8 @@ fn enumerate(
             match name.as_str() {
                 GENERATION_FILE if kind.is_file() && !kind.is_symlink() => {}
                 crate::RECEIVER_CONTROL_PATH if kind.is_file() && !kind.is_symlink() => {
-                    files.push((name, entry.path()));
+                    let bytes = entry.metadata().map_err(crate::io_error)?.len();
+                    files.push((name, entry.path(), bytes));
                 }
                 "database" if kind.is_dir() && !kind.is_symlink() => {
                     saw_database = true;
@@ -137,7 +171,8 @@ fn enumerate(
                 }
                 let kind = entry.file_type().map_err(crate::io_error)?;
                 if kind.is_file() && !kind.is_symlink() {
-                    files.push((child_relative, entry.path()));
+                    let bytes = entry.metadata().map_err(crate::io_error)?.len();
+                    files.push((child_relative, entry.path(), bytes));
                 } else if kind.is_dir() && !kind.is_symlink() {
                     directories.push(entry.path());
                     stack.push((child_relative, entry.path()));
