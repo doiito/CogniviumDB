@@ -1,6 +1,6 @@
 # ADR-0235：分层Merkle差异定位与不可变修复协议
 
-- 状态：Partial implementation；分层差异内核已实现，远端修复状态机未完成
+- 状态：Partial implementation；分层差异内核与纯generation动作计划已实现，远端修复状态机未完成
 - 日期：2026-09-18
 - 关联：ADR-0223、ADR-0227、ADR-0231、ADR-0233、ADR-0234
 
@@ -34,6 +34,20 @@
 - source/target文件摘要、tree root、sidecar摘要、leaf shape及每个范围；
 - 最大文件/范围/叶/payload/sidecar/网络字节、父内存、设备I/O、容量和deadline；
 - 规范plan digest。
+
+规划层拆为不执行I/O的独立模块，输入两个已经完成Manifest验证的相邻generation以及按文件路径排序的`TreeDifferenceReport`。第一个版本只接受相同seed、lineage、source和term内的严格前进；跨term修复必须先提供并验证现有term-transition授权，不能由文件差异计划隐式放行。source的`parent_generation_digest`必须精确等于basis generation digest，receiver head与revision必须严格增加，格式禁止V2降级V1。
+
+计划类型冻结为：
+
+- `GenerationRepairPlanLimits`：文件、删除文件、范围、差异叶、payload传输、sidecar传输、总网络、basis复制和输出逻辑字节的独立硬上限；
+- `GenerationRepairGenerationIdentity`：generation、receiver state、seed、lineage、source、term、head和revision；
+- `GenerationRepairFileIdentity`：长度、完整文件摘要及可选Merkle算法、配置摘要、leaf shape、root和sidecar身份；
+- `GenerationRepairFilePlan`：source ordinal、路径、可选basis身份、source身份和`ReuseWhole`、`ReplaceWhole`或`PatchMerkleRanges`动作；
+- `GenerationRepairPlan`：完整source文件动作、basis中被删除的规范路径、全部传输/复制/输出合计、冻结limits与plan digest。
+
+规划器以两个有序Manifest做线性merge，不以目录扫描补全输入。完全相同的文件和sidecar才允许`ReuseWhole`；新增文件、Flat变化、算法/配置/长度/leaf shape不兼容均为`ReplaceWhole`。只有报告精确绑定basis为left、source为right的root与sidecar，范围规范且差异payload严格小于整文件时才选择`PatchMerkleRanges`；否则使用整文件替换。任何多余、重复、错路径或错方向报告均失败关闭，不能被静默忽略。
+
+本阶段的`basis_copy_bytes`包含复用文件及其sidecar、范围补丁前的完整basis payload；`payload_transfer_bytes`与`sidecar_transfer_bytes`组成精确逻辑网络字节，`output_bytes`是source payload与sidecar总量。文件系统allocation rounding、双槽ledger、Manifest/CURRENT余量、最终full proof和数据库语义verify属于执行准入计划，必须在创建staging前另行加入，不能把这里的逻辑字节冒充物理容量或设备I/O上界。
 
 路径新增、删除、类型/长度/算法/配置不兼容、Flat内容变化都走整文件替换。只有shape兼容且两端sidecar都已完整认证的Merkle文件才能使用分层差异；root相同只代表声明内容相同，仍需完成namespace、身份和basis文件健康证明。
 
@@ -91,10 +105,18 @@ receiver状态机执行：
 
 ## 6. 当前阶段边界
 
-本ADR先实现第1阶段分层差异内核。它关闭现有逐叶`O(N)`稀疏比较缺口，但在generation计划、远端range协议和耐久修复状态机完成前，不得描述为“差异修复已交付”，也不改变默认V1或生产功能开关。
+本ADR先实现第1阶段分层差异内核，再实现第2A阶段纯generation动作计划。它们关闭现有逐叶`O(N)`稀疏比较及非规范动作选择缺口，但在物理执行准入、远端range协议和耐久修复状态机完成前，不得描述为“差异修复已交付”，也不改变默认V1或生产功能开关。
 
 ## 7. 第1阶段实现证据
 
 `cognivium-integrity-tree`现提供`TreeDifferenceLimits`、可序列化并自摘要的`TreeDifferenceReport`、普通与动态deadline入口；兼容入口已改为同一分层内核。实现以显式DFS栈从root子节点开始，右子节点先入栈以保证左侧优先输出；相同摘要立即剪枝，差异叶直接合并为严格升序且不相邻的规范范围。任何节点或范围预算耗尽均只返回稳定错误，不返回partial report。
 
-自动测试覆盖65叶奇数树的稀疏差异、相邻范围合并、固定报告摘要、resident/paged逐字段一致、节点与范围精确少1、过期deadline、shape不兼容、相同root零节点读取、序列化往返，以及攻击者重新计算报告摘要后仍拒绝相邻未合并区间。当前证据只关闭本地已认证sidecar之间的差异定位；第2～4阶段仍为开放门禁。
+自动测试覆盖65叶奇数树的稀疏差异、相邻范围合并、固定报告摘要、resident/paged逐字段一致、节点与范围精确少1、过期deadline、shape不兼容、相同root零节点读取、序列化往返，以及攻击者重新计算报告摘要后仍拒绝相邻未合并区间。本节证据只关闭本地已认证sidecar之间的差异定位；后续第2A证据见下节，物理执行准入及第3～4阶段仍为开放门禁。
+
+## 8. 第2A阶段实现证据
+
+`cognivium-replication-local::generation_repair`现提供版本化limits、generation/file/Merkle身份、完整差异输入、文件动作和规范plan。规划前验证两个Manifest及严格相邻父链，只允许同seed、lineage、source与term内receiver head/revision前进；V2不会降级V1。两个有序文件集合线性merge，所有集合增长均可失败，动作计划绑定完整source ordinal与basis身份，删除只来自basis减source的规范差集。
+
+范围补丁动作携带完整`TreeDifferenceReport`而不只携带可脱离报告的范围；反序列化后会重新验证报告摘要、左右root/sidecar、算法配置摘要、leaf shape、差异叶和精确payload字节。自动测试覆盖复用、Flat替换、稠密Merkle退化整文件、稀疏补丁、新增、删除、缺失报告回退、错路径/重复/错sidecar报告、跨term/错父链、零leaf防panic、结构及摘要篡改、九类上限精确少1、JSON往返和固定plan digest。
+
+本阶段只冻结逻辑动作与字节成本，不声称已经取得文件系统allocation rounding、双槽ledger、Manifest/CURRENT余量、父内存、设备I/O与deadline执行准入，也没有创建staging或发出网络请求。后续执行器仍必须在任何I/O前完成这些物理计划，并在最终发布前执行完整payload proof和数据库语义verify。

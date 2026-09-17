@@ -11,6 +11,9 @@ mod faults;
 mod format;
 mod generation_integrity;
 mod generation_manifest;
+mod generation_repair;
+#[cfg(test)]
+mod generation_repair_tests;
 mod generation_store;
 #[cfg(feature = "fault-injection")]
 pub mod hdd_benchmark;
@@ -54,6 +57,12 @@ pub use generation_manifest::{
     GenerationFile, GenerationFileIntegrityRef, INTEGRITY_PREFIX, MAX_GENERATION_FILES,
     MAX_GENERATION_PATH_BYTES, RECEIVER_CONTROL_PATH, ReplicaGenerationManifest,
     integrity_sidecar_path,
+};
+pub use generation_repair::{
+    GENERATION_REPAIR_PLAN_VERSION, GenerationRepairDifference, GenerationRepairFileAction,
+    GenerationRepairFileIdentity, GenerationRepairFilePlan, GenerationRepairGenerationIdentity,
+    GenerationRepairMerkleIdentity, GenerationRepairPlan, GenerationRepairPlanLimits,
+    plan_generation_repair,
 };
 pub use generation_store::{
     GenerationCloneReceipt, GenerationReclamationReceipt, GenerationScrubBatchReceipt,
