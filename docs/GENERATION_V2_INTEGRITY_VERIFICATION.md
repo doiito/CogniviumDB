@@ -1,0 +1,54 @@
+# Generation V2 分块完整性验证记录
+
+- 日期：2026-09-17
+- 规格：[ADR-0228](adr/0228-replica-generation-v2-integrity-integration.md)
+- 状态：Manifest兼容层已实现；文件系统sidecar和生产generation接入尚未实现
+
+## 本切片已证明
+
+- 既有`ReplicaGenerationManifest::new`继续生成format v1，原generation canonical digest golden不变；
+- v1 JSON不出现Merkle或完整性总量字段，并由固定JSON wire BLAKE3防止字段顺序/编码漂移；
+- v2使用独立摘要域，Flat和Merkle记录不会发生摘要域混淆；
+- v2即使全部文件为Flat也必须在线携带两个值为0的完整性总量字段，缺失字段拒绝反序列化；
+- Merkle记录的payload长度、完整文件BLAKE3、配置、leaf/node/level数量和sidecar长度必须匹配通用checked plan；
+- Receiver控制文件保持Flat，v1禁止任何Merkle状态；
+- sidecar路径由排序后文件ordinal规范生成；
+- parent链允许v1到v2升级，拒绝v2到v1隐式降级；
+- 未知字段、未知版本、总量、root、文件摘要、sidecar长度及generation摘要篡改失败关闭。
+
+固定本地x86-64 golden：
+
+```text
+v1-json-wire  a78d6a4e4a0d04a3c5def4d23db79e69dec7cb18c0fda7a9524d6f05addc33d8
+v2-generation 8c1b4cebbd740171dc2053baad8d210f075ef9e2afd3262b8a13268164f673cb
+v2-json-wire  a874c06d27b738585baf157d5ae7193a2ce6f014058daf232fdc1d1f83530321
+```
+
+这些值仍需原生ARM64独立生成并逐字节互换消费，当前不能关闭双原生门禁。
+
+## 已执行命令
+
+```bash
+cargo test -p cognivium-replication-local --all-targets --all-features -- --test-threads=4
+cargo clippy -p cognivium-replication-local --all-targets --all-features -- -D warnings
+cargo check --workspace --all-targets --all-features
+cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo test --workspace --all-targets --all-features -- --test-threads=4
+cargo build --release --locked --workspace --all-targets --all-features
+cargo fmt --all -- --check
+./scripts/check-formal-docs.sh
+./scripts/check-architecture.sh
+```
+
+上述命令在本提交的本地x86-64工作区全部通过；要求物理介质或双原生凭据的测试依照门禁保持`ignored`，不计为通过证据。
+
+## 尚未证明
+
+- `integrity/`精确namespace、NOFOLLOW、缺失/交换/未知sidecar拒绝；
+- 父内存和物理容量在payload I/O、目录创建前的准入；
+- 单次源扫描构树、sidecar sync/readback、Full payload proof及最终namespace重开；
+- v1/v2混合链的backup/restore、clone、online switch、reclamation和promotion；
+- 新持久边界的Error/unwind/独立进程exit矩阵；
+- 原生x86-64/ARM64互换与物理HDD 30对性能认证。
+
+因此默认production writer仍保持generation v1，不能依据本切片启用Merkle、额外SIMD、Direct I/O、`io_uring`或sidecar压缩。

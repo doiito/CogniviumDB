@@ -44,8 +44,10 @@ pub use format::{
     EncodedRawPage, ReplicationRecord, encode_raw_page, validate_raw_page, visit_raw_page,
 };
 pub use generation_manifest::{
-    DATABASE_PREFIX, GENERATION_FORMAT_VERSION, GenerationFile, MAX_GENERATION_FILES,
+    DATABASE_PREFIX, GENERATION_FORMAT_V1, GENERATION_FORMAT_V2, GENERATION_FORMAT_VERSION,
+    GenerationFile, GenerationFileIntegrityRef, INTEGRITY_PREFIX, MAX_GENERATION_FILES,
     MAX_GENERATION_PATH_BYTES, RECEIVER_CONTROL_PATH, ReplicaGenerationManifest,
+    integrity_sidecar_path,
 };
 pub use generation_store::{
     GenerationCloneReceipt, GenerationReclamationReceipt, GenerationStaging, InstalledGeneration,

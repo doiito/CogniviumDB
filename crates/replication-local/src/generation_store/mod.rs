@@ -652,6 +652,14 @@ fn validate_parent(
                 == Some(&current.manifest.generation_digest)
                 && next.receiver.installed_head > current.manifest.receiver.installed_head =>
         {
+            if current.manifest.format_version == crate::GENERATION_FORMAT_V2
+                && next.format_version == crate::GENERATION_FORMAT_V1
+            {
+                return Err(error(
+                    "REPLICA_GENERATION_CONFLICT",
+                    "replica generation cannot downgrade from v2 to v1",
+                ));
+            }
             Ok(())
         }
         _ => Err(error(

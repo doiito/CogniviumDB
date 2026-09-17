@@ -2061,6 +2061,161 @@ fn generation_manifest_rejects_path_conflicts_totals_and_field_tampering() {
     }
 }
 
+#[test]
+fn generation_v1_wire_remains_legacy_and_v2_binds_every_merkle_field() {
+    let receiver = ReplicationReceiverState::from_seed(source_seed()).unwrap();
+    let v1 = ReplicaGenerationManifest::new(
+        None,
+        receiver.clone(),
+        vec![
+            generation_file(RECEIVER_CONTROL_PATH, b"receiver"),
+            generation_file("database/FORMAT", b"format"),
+        ],
+    )
+    .unwrap();
+    let v1_bytes = serde_json::to_vec(&v1).unwrap();
+    let v1_text = std::str::from_utf8(&v1_bytes).unwrap();
+    assert!(!v1_text.contains("merkle"));
+    assert!(!v1_text.contains("integrity_file_count"));
+    assert!(!v1_text.contains("integrity_total_bytes"));
+    assert_eq!(
+        serde_json::from_slice::<ReplicaGenerationManifest>(&v1_bytes).unwrap(),
+        v1
+    );
+
+    let flat_v2 = ReplicaGenerationManifest::new_v2(
+        None,
+        receiver.clone(),
+        vec![
+            generation_file(RECEIVER_CONTROL_PATH, b"receiver"),
+            generation_file("database/FORMAT", b"format"),
+        ],
+    )
+    .unwrap();
+    let flat_v2_bytes = serde_json::to_vec(&flat_v2).unwrap();
+    let flat_v2_text = std::str::from_utf8(&flat_v2_bytes).unwrap();
+    assert!(flat_v2_text.contains("\"integrity_file_count\":0"));
+    assert!(flat_v2_text.contains("\"integrity_total_bytes\":0"));
+    let mut missing_v2_total: serde_json::Value = serde_json::from_slice(&flat_v2_bytes).unwrap();
+    missing_v2_total
+        .as_object_mut()
+        .unwrap()
+        .remove("integrity_total_bytes");
+    assert!(serde_json::from_value::<ReplicaGenerationManifest>(missing_v2_total).is_err());
+
+    let merkle = generation_merkle_file("database/LARGE", b"large-payload");
+    assert!(matches!(
+        merkle.integrity(),
+        GenerationFileIntegrityRef::MerkleV1 { .. }
+    ));
+    let v2 = ReplicaGenerationManifest::new_v2(
+        Some(v1.generation_digest.clone()),
+        receiver,
+        vec![
+            generation_file(RECEIVER_CONTROL_PATH, b"receiver"),
+            generation_file("database/FORMAT", b"format"),
+            merkle,
+        ],
+    )
+    .unwrap();
+    assert_eq!(v2.format_version, GENERATION_FORMAT_V2);
+    assert_eq!(v2.integrity_file_count, 1);
+    assert!(v2.integrity_total_bytes > 0);
+    assert_eq!(
+        integrity_sidecar_path(42),
+        "integrity/f-00000000000000000042.mtree"
+    );
+    assert_eq!(
+        serde_json::from_slice::<ReplicaGenerationManifest>(&serde_json::to_vec(&v2).unwrap())
+            .unwrap(),
+        v2
+    );
+    let v2_bytes = serde_json::to_vec(&v2).unwrap();
+    assert_eq!(
+        (
+            Digest::blake3(&v1_bytes).value,
+            v2.generation_digest.value.clone(),
+            Digest::blake3(&v2_bytes).value,
+        ),
+        (
+            "a78d6a4e4a0d04a3c5def4d23db79e69dec7cb18c0fda7a9524d6f05addc33d8".to_owned(),
+            "8c1b4cebbd740171dc2053baad8d210f075ef9e2afd3262b8a13268164f673cb".to_owned(),
+            "a874c06d27b738585baf157d5ae7193a2ce6f014058daf232fdc1d1f83530321".to_owned(),
+        )
+    );
+
+    for mutation in 0..7 {
+        let mut changed = v2.clone();
+        match mutation {
+            0 => changed.integrity_file_count += 1,
+            1 => changed.integrity_total_bytes += 1,
+            2 => changed.files[2].merkle.as_mut().unwrap().sidecar_bytes += 1,
+            3 => {
+                changed.files[2]
+                    .merkle
+                    .as_mut()
+                    .unwrap()
+                    .descriptor
+                    .root_digest = Digest::blake3(b"wrong-root")
+            }
+            4 => {
+                changed.files[2]
+                    .merkle
+                    .as_mut()
+                    .unwrap()
+                    .descriptor
+                    .file_digest = Digest::blake3(b"wrong-file")
+            }
+            5 => changed.files[2].digest = Digest::blake3(b"wrong-file-record"),
+            6 => changed.generation_digest = Digest::blake3(b"wrong-generation"),
+            _ => unreachable!(),
+        }
+        assert!(changed.validate().is_err(), "mutation={mutation}");
+    }
+
+    let mut forbidden_v1 = v2;
+    forbidden_v1.format_version = GENERATION_FORMAT_V1;
+    forbidden_v1.generation_digest = forbidden_v1.canonical_digest();
+    assert!(forbidden_v1.validate().is_err());
+
+    assert!(
+        ReplicaGenerationManifest::new_v2(
+            None,
+            ReplicationReceiverState::from_seed(source_seed()).unwrap(),
+            vec![
+                generation_merkle_file(RECEIVER_CONTROL_PATH, b"receiver"),
+                generation_file("database/FORMAT", b"format"),
+            ],
+        )
+        .is_err()
+    );
+}
+
+fn generation_merkle_file(path: &str, bytes: &[u8]) -> GenerationFile {
+    let registry = cognivium_integrity_tree::IntegrityTreeRegistry::with_builtins();
+    let configuration = cognivium_integrity_tree::TreeConfiguration::new(
+        cognivium_integrity_tree::AlgorithmKey::blake3_binary_v1(),
+        cognivium_integrity_tree::MINIMUM_LEAF_BYTES,
+        Vec::new(),
+    )
+    .unwrap();
+    let plan = cognivium_integrity_tree::TreeBuildPlan::new(
+        bytes.len() as u64,
+        configuration,
+        &registry,
+        cognivium_integrity_tree::TreeLimits::default(),
+    )
+    .unwrap();
+    let receipt = cognivium_integrity_tree::build_tree(
+        &mut std::io::Cursor::new(bytes),
+        &mut Vec::new(),
+        &plan,
+        &registry,
+    )
+    .unwrap();
+    GenerationFile::new_merkle(path, receipt.envelope).unwrap()
+}
+
 #[derive(Debug)]
 struct Fixture {
     batch: ReplicationBatch,

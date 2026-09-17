@@ -13,6 +13,57 @@ use crate::{
 use super::*;
 
 #[test]
+fn generation_parent_allows_upgrade_and_rejects_downgrade() {
+    let first_state = ReplicationReceiverState::from_seed(seed()).unwrap();
+    let files = vec![
+        GenerationFile::new(
+            RECEIVER_CONTROL_PATH,
+            FileIntegrity {
+                bytes: 8,
+                digest: Digest::blake3(b"receiver"),
+            },
+        )
+        .unwrap(),
+        GenerationFile::new(
+            "database/FORMAT",
+            FileIntegrity {
+                bytes: 6,
+                digest: Digest::blake3(b"format"),
+            },
+        )
+        .unwrap(),
+    ];
+    let v1 = ReplicaGenerationManifest::new(None, first_state.clone(), files.clone()).unwrap();
+    let second_state = next_state(&first_state, b"second");
+    let v2 = ReplicaGenerationManifest::new_v2(
+        Some(v1.generation_digest.clone()),
+        second_state.clone(),
+        files.clone(),
+    )
+    .unwrap();
+    let current_v1 = InstalledGeneration {
+        path: Path::new("generation-v1").to_path_buf(),
+        manifest: v1,
+    };
+    validate_parent(Some(&current_v1), &v2).unwrap();
+
+    let third_state = next_state(&second_state, b"third");
+    let downgraded =
+        ReplicaGenerationManifest::new(Some(v2.generation_digest.clone()), third_state, files)
+            .unwrap();
+    let current_v2 = InstalledGeneration {
+        path: Path::new("generation-v2").to_path_buf(),
+        manifest: v2,
+    };
+    assert_eq!(
+        validate_parent(Some(&current_v2), &downgraded)
+            .unwrap_err()
+            .code,
+        "REPLICA_GENERATION_CONFLICT"
+    );
+}
+
+#[test]
 fn generation_store_publishes_reopens_and_advances_immutable_current() {
     let temporary = persistent_test_directory();
     let config = test_config();

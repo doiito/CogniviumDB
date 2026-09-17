@@ -1,6 +1,6 @@
 # ADR-0228：副本 Generation V2 分块完整性集成
 
-- 状态：Accepted；实现前设计
+- 状态：Partial implementation；Manifest v1/v2兼容层已实现，sidecar namespace/build/publish与生产接入仍开放
 - 日期：2026-09-17
 - 关联：ADR-0175、0207、0223、0224、0225、0227
 
@@ -149,3 +149,11 @@ sidecar损坏、缺失、交换、截断、尾随、未知算法、配置摘要�
 - 资源不足时静默回退Flat或提高硬上限；
 - 在`/tmp`、tmpfs、page cache命中或虚拟盘数据上开启默认策略；
 - 未有双原生与物理HDD证据时默认启用额外SIMD、Direct I/O、`io_uring`或压缩。
+
+## 11. 当前实现证据
+
+首个实现切片已增加严格的Manifest版本分派：v1继续使用原字段顺序和原canonical域，v2使用独立canonical域并强制携带`integrity_file_count`与`integrity_total_bytes`，即使两者为0也不能省略。v2文件记录可携带通用`TreeEnvelope`；构造和读取验证完整文件BLAKE3、payload长度、算法配置、leaf/node/level及sidecar长度与checked plan完全一致。Receiver控制文件禁止使用Merkle。
+
+公共API提供Flat/Merkle typed视图、规范ordinal sidecar路径以及显式`new_v2`构造；既有`new`在默认门禁改变前继续产生v1。parent验证允许v1升级v2并拒绝v2静默降级v1。固定golden绑定v1 JSON wire摘要、v2 generation摘要和v2 JSON wire摘要，另有缺失v2必需字段、v1携带Merkle、Receiver携带Merkle及全部新增总量/核心descriptor篡改测试。
+
+本状态不表示generation store已经允许`integrity/`，也不表示生产安装会构树；相关namespace、容量、父内存、受治理I/O、发布读回与故障矩阵仍按第9节顺序实现。
