@@ -1,6 +1,6 @@
 # ADR-0235：分层Merkle差异定位与不可变修复协议
 
-- 状态：Partial implementation；分层差异内核、generation动作计划与物理执行准入已实现，远端修复状态机未完成
+- 状态：Partial implementation；分层差异内核、generation动作计划、物理执行准入及耐久workspace初始化已实现，payload/range执行与远端修复状态机未完成
 - 日期：2026-09-18
 - 关联：ADR-0223、ADR-0227、ADR-0231、ADR-0233、ADR-0234
 
@@ -89,6 +89,52 @@ receiver状态机执行：
 
 重开必须验证全部已声明完成的范围；未入账尾部截断或重写，最多重传一个修复extent。计划、source generation、basis generation或CURRENT发生变化时失败关闭并保留旧代可读，不把旧计划继续应用到新身份。
 
+#### 2.4.1 私有workspace与双槽ledger
+
+repair workspace使用确定性名称`staging/repair-<execution-digest>`，初始化过程只在
+`staging/repair-init-<uuid>`中写入，完成全部文件与目录同步后才以no-replace rename发布并同步
+`staging/`。同一execution digest的重复初始化必须逐字段验证既有workspace并幂等返回；名称相同而
+计划、source Manifest、物理计划或ledger身份不同属于损坏，不能覆盖或另建一个随机workspace。
+
+workspace根就是未来generation根，而不是再包一层目标目录。其受管布局为：
+
+```text
+repair-<execution-digest>/
+  repair-control/
+    PLAN.json
+    SOURCE.json
+    LEDGER-0.json
+    LEDGER-1.json        # 初始化时可不存在
+  RECEIVER.json          # 后续执行阶段产生
+  database/...           # 后续执行阶段产生
+  integrity/...          # 仅Merkle成员存在时产生
+```
+
+`PLAN.json`保存完整逻辑计划，`SOURCE.json`保存完整source Manifest；物理执行计划嵌入每个ledger槽，
+因此进程重启不依赖调用方重新提供易漂移的limits。`SOURCE.json`在最终阶段以同步、同目录rename转成
+根目录`GENERATION.json`，避免控制副本与最终Manifest同时占用而突破容量计划。最终完整验证成功后，
+ledger先进入ready状态；随后删除并同步`repair-control/`，此时workspace已经是规范generation目录，
+可直接复用既有generation no-replace发布与CURRENT替换协议。若在控制目录删除后退出，恢复只能在
+完整Manifest、精确namespace和全payload proof再次成功后继续发布，不能把无ledger目录当作普通
+orphan删除。
+
+ledger格式绑定basis/source/logical/execution四个digest、单调sequence、状态、下一个文件/范围位置、
+已耐久payload/sidecar字节及累计证明摘要，并包含自身规范digest。sequence 1固定写入槽0，此后槽位
+为`(sequence - 1) mod 2`。推进协议为：保留当前有效槽；删除并同步目标槽中的过期版本；create-new、
+完整写入并同步候选槽；最后同步`repair-control/`。恢复同时有两个有效槽时只接受相邻sequence并选择
+较大者；相同sequence内容冲突、跨序号跳跃、槽位与sequence不符或身份漂移均失败关闭。一个有效槽
+加另一槽的截断候选可回退到有效槽并清理候选；两个槽都无效时不得猜测进度。
+
+初始化ledger的所有进度计数必须为零。后续checkpoint只有在对应输出文件或extent完成写入、文件同步
+和写后回读后才能增加，且每次只允许规范的下一状态；ledger不能授权跳过磁盘证明。重开先有界验证
+完整受管目录，再加载两个槽、计划和Manifest，重新计算物理执行计划，复核CURRENT仍为basis，最后
+按“计划总容量减去已经持久化且已计入计划的allocation”取得剩余容量许可。任何workspace文件读取、
+清理或payload I/O之前都必须先取得控制内存；任何继续写入之前必须同时持有父内存与剩余容量许可。
+
+普通启动恢复只清理完整验证过的`repair-init-*`初始化残留；`repair-*`是耐久任务，不能沿用
+`install-*`的无条件删除规则。未知名称、符号链接、特殊文件、超限inventory或repair目录中的未知成员
+在首次删除前统一失败关闭，避免攻击者借私有前缀扩大递归删除范围。
+
 ## 3. 资源与HDD策略
 
 - 差异树比较复用ADR-0233的分页sidecar和固定槽LRU，不重新常驻整棵树；
@@ -118,7 +164,7 @@ receiver状态机执行：
 
 ## 6. 当前阶段边界
 
-本ADR先实现第1阶段分层差异内核、第2A阶段纯generation动作计划与第2B阶段物理执行准入。它们关闭现有逐叶`O(N)`稀疏比较、非规范动作选择和workspace前资源欠账，但在私有workspace、远端range协议和耐久修复状态机完成前，不得描述为“差异修复已交付”，也不改变默认V1或生产功能开关。
+本ADR已实现第1阶段分层差异内核、第2A阶段纯generation动作计划、第2B阶段物理执行准入和第2C阶段的耐久workspace初始化。它们关闭现有逐叶`O(N)`稀疏比较、非规范动作选择、workspace前资源欠账以及初始化崩溃后误删任务的问题，但在剩余容量重准入、payload/range执行、远端range协议和最终发布状态机完成前，不得描述为“差异修复已交付”，也不改变默认V1或生产功能开关。
 
 ## 7. 第1阶段实现证据
 
@@ -141,3 +187,25 @@ receiver状态机执行：
 `LocalGenerationStore::admit_generation_repair`只接受持久Manifest仍等于调用方basis且CURRENT仍指向该basis的计划；它先完成全部验证和真实文件系统容量观察，再从调用方父内存及store共享设备容量域取得permit，期间不创建staging、不读取basis/source payload。capability绑定单调deadline，drop同时归还两类资源；后续数据I/O仍必须逐请求进入现有maintenance调度，物理plan不会持有一个长期设备I/O permit。
 
 自动测试覆盖4 KiB allocation精确取整、plan/双槽ledger/Manifest/CURRENT余量、basis/patch/final读与写/metadata公式、固定execution digest、JSON往返、七类物理上限精确值与少1、未知Merkle runtime、超设备单请求、重新摘要后的环境与聚合篡改；真实store测试证明admission持有并释放父内存和共享容量，父内存少1时资源归零且staging目录数不变。本阶段尚未创建可恢复repair workspace或执行任何range，因此不能作为完整差异修复能力启用。
+
+## 10. 第2C阶段workspace初始化证据
+
+`generation_store::repair_workspace`现以`repair-<execution-digest>`确定性命名耐久任务，初始化只在
+规范`repair-init-<uuid>`目录中执行。逻辑plan、source Manifest和sequence 1 ledger分别create-new、
+写入并同步，控制目录和初始化目录同步后才no-replace rename并同步`staging/`；随后另写槽1的
+sequence 2，把状态从`Initializing`推进为`Prepared`。两个ledger都嵌入并验证完整物理执行计划，
+自摘要绑定basis/source/logical/execution四个身份、阶段和耐久计数；重开只选择槽位正确、身份完整且
+相邻sequence中的较新者。另一槽的截断候选只能在至少一个有效槽存在时清理，两个槽均无效则失败关闭。
+
+普通generation store恢复会先验证整个staging顶层，再只删除成员语法完整的`repair-init-*`残留；
+`repair-*`任务被保留且验证当前阶段的精确控制清单，不再被普通`install-*`清理路径误删。未知成员、
+符号链接、特殊文件、非规范UUID或超限inventory在任何repair初始化残留删除前阻断恢复。workspace能力
+继续拥有第2B admission，因此父内存、完整计划容量和总deadline贯穿初始化，drop只释放permit而不删除
+耐久任务。
+
+自动测试覆盖首次创建、同execution digest幂等重开、store进程重开后保留任务、父内存/容量释放、
+未知初始化成员不删除，以及15个初始化发布边界和4个第二槽发布边界的Error、panic与独立进程
+`exit(86)`。全部边界重开后都只恢复为最后有效sequence，并可继续达到sequence 2 `Prepared`。
+
+本阶段仍没有对已有workspace按实际持久allocation重新取得“剩余容量”permit，也没有复制basis、下载
+range、写后回读、最终full proof、数据库语义verify或CURRENT发布；这些仍是后续2D/3阶段硬门禁。

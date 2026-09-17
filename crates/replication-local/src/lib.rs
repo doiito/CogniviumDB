@@ -41,9 +41,9 @@ pub use export::{
 pub use faults::{
     DownloadFaultController, DownloadFaultPoint, FaultAction, FaultController, FaultPoint,
     GenerationReclamationFaultController, GenerationReclamationFaultPoint,
-    ReclamationFaultController, ReclamationFaultPoint, RetentionFaultController,
-    RetentionFaultPoint, ScrubFaultController, ScrubFaultPoint, SourceFaultController,
-    SourceFaultPoint,
+    ReclamationFaultController, ReclamationFaultPoint, RepairWorkspaceFaultController,
+    RepairWorkspaceFaultPoint, RetentionFaultController, RetentionFaultPoint, ScrubFaultController,
+    ScrubFaultPoint, SourceFaultController, SourceFaultPoint,
 };
 pub use format::{
     EncodedRawPage, ReplicationRecord, encode_raw_page, validate_raw_page, visit_raw_page,
@@ -67,7 +67,8 @@ pub use generation_repair::{
 pub use generation_store::{
     GENERATION_REPAIR_EXECUTION_PLAN_VERSION, GenerationCloneReceipt, GenerationReclamationReceipt,
     GenerationRepairAdmission, GenerationRepairExecutionEnvironment,
-    GenerationRepairExecutionLimits, GenerationRepairExecutionPlan, GenerationScrubBatchReceipt,
+    GenerationRepairExecutionLimits, GenerationRepairExecutionPlan, GenerationRepairWorkspace,
+    GenerationRepairWorkspacePhase, GenerationRepairWorkspaceProgress, GenerationScrubBatchReceipt,
     GenerationScrubConfig, GenerationScrubFileMode, GenerationScrubSession, GenerationStaging,
     InstalledGeneration, LocalGenerationReader, LocalGenerationStore,
     plan_generation_repair_execution,

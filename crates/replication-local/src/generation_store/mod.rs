@@ -29,6 +29,7 @@ mod inventory;
 mod lock;
 mod reclamation;
 mod repair_admission;
+mod repair_workspace;
 mod scrub;
 mod service;
 #[cfg(test)]
@@ -42,6 +43,9 @@ pub use repair_admission::{
     GENERATION_REPAIR_EXECUTION_PLAN_VERSION, GenerationRepairAdmission,
     GenerationRepairExecutionEnvironment, GenerationRepairExecutionLimits,
     GenerationRepairExecutionPlan, plan_generation_repair_execution,
+};
+pub use repair_workspace::{
+    GenerationRepairWorkspace, GenerationRepairWorkspacePhase, GenerationRepairWorkspaceProgress,
 };
 pub use scrub::{
     GenerationScrubBatchReceipt, GenerationScrubConfig, GenerationScrubFileMode,
@@ -661,22 +665,37 @@ impl LocalGenerationStore {
                 "replica private staging inventory exceeds its configured bound",
             ));
         }
+        let mut remove = Vec::new();
         // Prove the complete private namespace before the first deletion.
-        for (name, _, kind) in &entries {
-            let recognized = name.starts_with("install-") || reclamation::is_private_gc_name(name);
-            if !recognized || !kind.is_dir() || kind.is_symlink() {
+        for (name, path, kind) in &entries {
+            if !kind.is_dir() || kind.is_symlink() {
                 return Err(corrupt(
                     "replica staging contains an unknown or special entry",
                 ));
             }
+            match repair_workspace::classify_private_namespace(
+                name,
+                path,
+                &self.governor,
+                self.context,
+                self.config,
+            )? {
+                Some(repair_workspace::PrivateRepairNamespace::Initial) => {
+                    remove.push(path.clone());
+                }
+                Some(repair_workspace::PrivateRepairNamespace::Durable) => {}
+                None if name.starts_with("install-") || reclamation::is_private_gc_name(name) => {
+                    remove.push(path.clone());
+                }
+                None => {
+                    return Err(corrupt(
+                        "replica staging contains an unknown or special entry",
+                    ));
+                }
+            }
         }
-        for (_, path, _) in entries {
+        for path in remove {
             io::remove_directory_all(&path, &self.governor, self.context)?;
-        }
-        if !is_directory_empty(&self.staging, &self.governor, self.context)? {
-            return Err(corrupt(
-                "replica staging cleanup did not reach an empty state",
-            ));
         }
         io::sync_directory(&self.staging, &self.governor, self.context)
     }
@@ -974,19 +993,6 @@ fn read_directory(
                 Ok((name, entry.path(), kind))
             })
             .collect()
-    })
-}
-
-fn is_directory_empty(
-    path: &Path,
-    governor: &DeviceIoGovernor,
-    context: IoContext,
-) -> Result<bool> {
-    metadata_result_operation(governor, context, || {
-        Ok(fs::read_dir(path)
-            .map_err(crate::io_error)?
-            .next()
-            .is_none())
     })
 }
 

@@ -322,6 +322,7 @@ impl GenerationRepairExecutionPlan {
 
 #[derive(Debug)]
 pub struct GenerationRepairAdmission {
+    pub(super) root: PathBuf,
     logical_plan: GenerationRepairPlan,
     source_manifest: ReplicaGenerationManifest,
     execution_plan: GenerationRepairExecutionPlan,
@@ -620,6 +621,7 @@ impl LocalGenerationStore {
         )?;
         deadline.check().map_err(|_| timeout())?;
         Ok(GenerationRepairAdmission {
+            root: self.root.clone(),
             logical_plan,
             source_manifest: source,
             execution_plan,

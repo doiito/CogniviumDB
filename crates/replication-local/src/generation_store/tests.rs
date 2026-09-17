@@ -7,7 +7,8 @@ use cognivium_resource_governor::{DeviceIoGovernor, IoGovernorConfig};
 use crate::{
     FaultAction, FaultController, FaultPoint, GenerationFile, GenerationReclamationFaultController,
     GenerationReclamationFaultPoint, GenerationRepairExecutionLimits, GenerationRepairPlanLimits,
-    LocalReceiverControl, RECEIVER_CONTROL_PATH, ReplicaGenerationManifest, plan_generation_repair,
+    LocalReceiverControl, RECEIVER_CONTROL_PATH, RepairWorkspaceFaultController,
+    RepairWorkspaceFaultPoint, ReplicaGenerationManifest, plan_generation_repair,
 };
 
 use super::*;
@@ -687,6 +688,343 @@ fn generation_repair_admission_holds_parent_memory_and_capacity_without_staging_
 }
 
 #[test]
+fn generation_repair_workspace_is_durable_idempotent_and_preserved_on_reopen() {
+    let temporary = persistent_test_directory();
+    let config = test_config();
+    let governor = governor();
+    let mut store =
+        LocalGenerationStore::initialize(temporary.path(), governor.clone(), config).unwrap();
+    let state = ReplicationReceiverState::from_seed(seed()).unwrap();
+    let initial = staged_generation(&store, &governor, config, &state, b"workspace-basis");
+    let manifest = manifest_for(&initial, None, state);
+    let installed = store.publish(initial, &manifest).unwrap();
+    let (source, logical) = repair_inputs(&installed);
+    let parent = SharedMemoryBudget::new(512 * 1024 * 1024);
+    let admission = store
+        .admit_generation_repair(
+            &installed,
+            source.clone(),
+            logical.clone(),
+            GenerationRepairExecutionLimits::default(),
+            &parent,
+        )
+        .unwrap();
+    let execution_digest = admission.execution_plan().execution_digest.value.clone();
+    let workspace = store.begin_generation_repair_workspace(admission).unwrap();
+    assert_eq!(workspace.sequence(), 2);
+    assert_eq!(
+        workspace.progress().phase,
+        GenerationRepairWorkspacePhase::Prepared
+    );
+    assert!(
+        workspace
+            .path()
+            .ends_with(format!("repair-{execution_digest}"))
+    );
+    assert!(workspace.path().join("repair-control/PLAN.json").is_file());
+    assert!(
+        workspace
+            .path()
+            .join("repair-control/SOURCE.json")
+            .is_file()
+    );
+    assert!(
+        workspace
+            .path()
+            .join("repair-control/LEDGER-0.json")
+            .is_file()
+    );
+    assert!(
+        workspace
+            .path()
+            .join("repair-control/LEDGER-1.json")
+            .is_file()
+    );
+    let workspace_path = workspace.path().to_path_buf();
+    drop(workspace);
+    fs::remove_file(workspace_path.join("repair-control/LEDGER-0.json")).unwrap();
+    fs::File::open(workspace_path.join("repair-control"))
+        .unwrap()
+        .sync_all()
+        .unwrap();
+    assert_eq!(parent.usage().used, 0);
+    assert_eq!(governor.snapshot().unwrap().capacity.reserved_bytes, 0);
+    drop(store);
+
+    let store = LocalGenerationStore::open(temporary.path(), governor.clone(), config).unwrap();
+    assert!(workspace_path.is_dir());
+    let installed = store.current().unwrap().unwrap();
+    let parent = SharedMemoryBudget::new(512 * 1024 * 1024);
+    let admission = store
+        .admit_generation_repair(
+            &installed,
+            source,
+            logical,
+            GenerationRepairExecutionLimits::default(),
+            &parent,
+        )
+        .unwrap();
+    let reopened = store.begin_generation_repair_workspace(admission).unwrap();
+    assert_eq!(reopened.path(), workspace_path);
+    assert_eq!(reopened.sequence(), 2);
+    assert_eq!(
+        reopened.progress().phase,
+        GenerationRepairWorkspacePhase::Prepared
+    );
+}
+
+#[test]
+fn generation_repair_workspace_initial_publication_faults_are_retryable() {
+    for action in [FaultAction::Error, FaultAction::Panic] {
+        for point in RepairWorkspaceFaultPoint::INITIAL_PUBLICATION {
+            let temporary = persistent_test_directory();
+            let config = test_config();
+            let governor = governor();
+            let mut store =
+                LocalGenerationStore::initialize(temporary.path(), governor.clone(), config)
+                    .unwrap();
+            let state = ReplicationReceiverState::from_seed(seed()).unwrap();
+            let initial =
+                staged_generation(&store, &governor, config, &state, b"workspace-fault-basis");
+            let manifest = manifest_for(&initial, None, state);
+            let installed = store.publish(initial, &manifest).unwrap();
+            let (source, logical) = repair_inputs(&installed);
+            let parent = SharedMemoryBudget::new(512 * 1024 * 1024);
+            let admission = store
+                .admit_generation_repair(
+                    &installed,
+                    source.clone(),
+                    logical.clone(),
+                    GenerationRepairExecutionLimits::default(),
+                    &parent,
+                )
+                .unwrap();
+            let controller = RepairWorkspaceFaultController::default();
+            controller.arm(point, 1, action).unwrap();
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                store.begin_generation_repair_workspace_with_faults(admission, controller)
+            }));
+            match action {
+                FaultAction::Error => assert!(result.unwrap().is_err(), "point={point:?}"),
+                FaultAction::Panic => assert!(result.is_err(), "point={point:?}"),
+                FaultAction::Exit => unreachable!(),
+            }
+            assert_eq!(parent.usage().used, 0, "point={point:?}");
+            drop(store);
+
+            let store =
+                LocalGenerationStore::open(temporary.path(), governor.clone(), config).unwrap();
+            let installed = store.current().unwrap().unwrap();
+            let retry_parent = SharedMemoryBudget::new(512 * 1024 * 1024);
+            let admission = store
+                .admit_generation_repair(
+                    &installed,
+                    source,
+                    logical,
+                    GenerationRepairExecutionLimits::default(),
+                    &retry_parent,
+                )
+                .unwrap();
+            let workspace = store.begin_generation_repair_workspace(admission).unwrap();
+            assert_eq!(workspace.sequence(), 2, "point={point:?}");
+            assert_eq!(
+                workspace.progress().phase,
+                GenerationRepairWorkspacePhase::Prepared,
+                "point={point:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn generation_repair_workspace_candidate_ledger_faults_recover_last_valid_slot() {
+    for action in [FaultAction::Error, FaultAction::Panic] {
+        for point in [
+            RepairWorkspaceFaultPoint::CandidateLedgerCreated,
+            RepairWorkspaceFaultPoint::CandidateLedgerWritten,
+            RepairWorkspaceFaultPoint::CandidateLedgerSynced,
+            RepairWorkspaceFaultPoint::CandidateDirectorySynced,
+        ] {
+            let temporary = persistent_test_directory();
+            let config = test_config();
+            let governor = governor();
+            let mut store =
+                LocalGenerationStore::initialize(temporary.path(), governor.clone(), config)
+                    .unwrap();
+            let state = ReplicationReceiverState::from_seed(seed()).unwrap();
+            let initial = staged_generation(
+                &store,
+                &governor,
+                config,
+                &state,
+                b"workspace-ledger-fault-basis",
+            );
+            let manifest = manifest_for(&initial, None, state);
+            let installed = store.publish(initial, &manifest).unwrap();
+            let (source, logical) = repair_inputs(&installed);
+            let parent = SharedMemoryBudget::new(512 * 1024 * 1024);
+            let admission = store
+                .admit_generation_repair(
+                    &installed,
+                    source.clone(),
+                    logical.clone(),
+                    GenerationRepairExecutionLimits::default(),
+                    &parent,
+                )
+                .unwrap();
+            let controller = RepairWorkspaceFaultController::default();
+            controller.arm(point, 1, action).unwrap();
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                store.begin_generation_repair_workspace_with_faults(admission, controller)
+            }));
+            match action {
+                FaultAction::Error => assert!(result.unwrap().is_err(), "point={point:?}"),
+                FaultAction::Panic => assert!(result.is_err(), "point={point:?}"),
+                FaultAction::Exit => unreachable!(),
+            }
+            drop(store);
+
+            let store =
+                LocalGenerationStore::open(temporary.path(), governor.clone(), config).unwrap();
+            let installed = store.current().unwrap().unwrap();
+            let retry_parent = SharedMemoryBudget::new(512 * 1024 * 1024);
+            let admission = store
+                .admit_generation_repair(
+                    &installed,
+                    source,
+                    logical,
+                    GenerationRepairExecutionLimits::default(),
+                    &retry_parent,
+                )
+                .unwrap();
+            let workspace = store.begin_generation_repair_workspace(admission).unwrap();
+            assert_eq!(workspace.sequence(), 2, "point={point:?}");
+            assert_eq!(
+                workspace.progress().phase,
+                GenerationRepairWorkspacePhase::Prepared,
+                "point={point:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn generation_repair_workspace_recovers_every_initial_process_exit_boundary() {
+    let points = RepairWorkspaceFaultPoint::INITIAL_PUBLICATION
+        .into_iter()
+        .chain(RepairWorkspaceFaultPoint::PREPARE_PUBLICATION);
+    for point in points {
+        let temporary = persistent_test_directory();
+        let config = test_config();
+        let governor = governor();
+        let mut store =
+            LocalGenerationStore::initialize(temporary.path(), governor.clone(), config).unwrap();
+        let state = ReplicationReceiverState::from_seed(seed()).unwrap();
+        let initial = staged_generation(
+            &store,
+            &governor,
+            config,
+            &state,
+            b"workspace-process-exit-basis",
+        );
+        let manifest = manifest_for(&initial, None, state);
+        let installed = store.publish(initial, &manifest).unwrap();
+        let (source, logical) = repair_inputs(&installed);
+        drop(store);
+
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("--exact")
+            .arg("generation_store::tests::generation_repair_workspace_exit_probe")
+            .arg("--nocapture")
+            .env("COGNIVIUM_REPAIR_WORKSPACE_EXIT_ROOT", temporary.path())
+            .env(
+                "COGNIVIUM_REPAIR_WORKSPACE_EXIT_POINT",
+                serde_json::to_string(&point).unwrap(),
+            )
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(86), "point={point:?}");
+
+        let store = LocalGenerationStore::open(temporary.path(), governor.clone(), config).unwrap();
+        let installed = store.current().unwrap().unwrap();
+        let parent = SharedMemoryBudget::new(512 * 1024 * 1024);
+        let admission = store
+            .admit_generation_repair(
+                &installed,
+                source,
+                logical,
+                GenerationRepairExecutionLimits::default(),
+                &parent,
+            )
+            .unwrap();
+        let workspace = store.begin_generation_repair_workspace(admission).unwrap();
+        assert_eq!(workspace.sequence(), 2, "point={point:?}");
+        assert_eq!(
+            workspace.progress().phase,
+            GenerationRepairWorkspacePhase::Prepared,
+            "point={point:?}"
+        );
+    }
+}
+
+#[test]
+fn generation_repair_workspace_exit_probe() {
+    let Some(root) = std::env::var_os("COGNIVIUM_REPAIR_WORKSPACE_EXIT_ROOT") else {
+        return;
+    };
+    let point: RepairWorkspaceFaultPoint =
+        serde_json::from_str(&std::env::var("COGNIVIUM_REPAIR_WORKSPACE_EXIT_POINT").unwrap())
+            .unwrap();
+    let config = test_config();
+    let governor = governor();
+    let store = LocalGenerationStore::open(Path::new(&root), governor, config).unwrap();
+    let installed = store.current().unwrap().unwrap();
+    let (source, logical) = repair_inputs(&installed);
+    let parent = SharedMemoryBudget::new(512 * 1024 * 1024);
+    let admission = store
+        .admit_generation_repair(
+            &installed,
+            source,
+            logical,
+            GenerationRepairExecutionLimits::default(),
+            &parent,
+        )
+        .unwrap();
+    let controller = RepairWorkspaceFaultController::default();
+    controller.arm(point, 1, FaultAction::Exit).unwrap();
+    let result = store.begin_generation_repair_workspace_with_faults(admission, controller);
+    panic!("exit fault did not terminate the process: {result:?}");
+}
+
+#[test]
+fn generation_repair_workspace_recovery_removes_only_validated_initial_namespaces() {
+    let temporary = persistent_test_directory();
+    let config = test_config();
+    let governor = governor();
+    let store =
+        LocalGenerationStore::initialize(temporary.path(), governor.clone(), config).unwrap();
+    let initial = store
+        .staging
+        .join(format!("repair-init-{}", uuid::Uuid::now_v7()));
+    fs::create_dir(&initial).unwrap();
+    fs::create_dir(initial.join("repair-control")).unwrap();
+    drop(store);
+    let store = LocalGenerationStore::open(temporary.path(), governor.clone(), config).unwrap();
+    assert!(!initial.exists());
+    drop(store);
+
+    let invalid = temporary
+        .path()
+        .join("staging")
+        .join(format!("repair-init-{}", uuid::Uuid::now_v7()));
+    fs::create_dir(&invalid).unwrap();
+    fs::write(invalid.join("UNKNOWN"), b"do-not-delete").unwrap();
+    let error = LocalGenerationStore::open(temporary.path(), governor, config).unwrap_err();
+    assert_eq!(error.code, "REPLICA_REPAIR_WORKSPACE_INVALID");
+    assert!(invalid.join("UNKNOWN").is_file());
+}
+
+#[test]
 fn generation_publication_fault_matrix_reopens_only_complete_old_or_new_current() {
     for action in [FaultAction::Error, FaultAction::Panic] {
         for point in FaultPoint::GENERATION_PUBLICATION {
@@ -761,6 +1099,56 @@ fn generation_publication_fault_matrix_reopens_only_complete_old_or_new_current(
             assert_eq!(fs::read_dir(&reopened.staging).unwrap().count(), 0);
         }
     }
+}
+
+fn repair_inputs(
+    installed: &InstalledGeneration,
+) -> (ReplicaGenerationManifest, crate::GenerationRepairPlan) {
+    let next_state = next_state(
+        &installed.manifest.receiver,
+        b"repair-workspace-source-package",
+    );
+    let source = ReplicaGenerationManifest::new(
+        Some(installed.manifest.generation_digest.clone()),
+        next_state,
+        vec![
+            GenerationFile::new(
+                RECEIVER_CONTROL_PATH,
+                FileIntegrity {
+                    bytes: 15,
+                    digest: Digest::blake3(b"repair-workspace-receiver"),
+                },
+            )
+            .unwrap(),
+            GenerationFile::new(
+                "database/FORMAT",
+                FileIntegrity {
+                    bytes: 23,
+                    digest: Digest::blake3(b"repair-workspace-source"),
+                },
+            )
+            .unwrap(),
+        ],
+    )
+    .unwrap();
+    let logical = plan_generation_repair(
+        &installed.manifest,
+        &source,
+        Vec::new(),
+        GenerationRepairPlanLimits {
+            maximum_files: 8,
+            maximum_removed_files: 8,
+            maximum_ranges: 8,
+            maximum_differing_leaves: 8,
+            maximum_payload_transfer_bytes: 1024 * 1024,
+            maximum_sidecar_transfer_bytes: 1024 * 1024,
+            maximum_network_bytes: 2 * 1024 * 1024,
+            maximum_basis_copy_bytes: 1024 * 1024,
+            maximum_output_bytes: 1024 * 1024,
+        },
+    )
+    .unwrap();
+    (source, logical)
 }
 
 fn staged_generation(
