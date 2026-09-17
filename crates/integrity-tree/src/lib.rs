@@ -17,7 +17,10 @@ pub use plan::{
     FORMAT_VERSION, MAXIMUM_LEAF_BYTES, MINIMUM_LEAF_BYTES, TreeBuildPlan, TreeExternalBuildPlan,
     TreeLimits, TreePageCacheConfig, TreeReadPlan, TreeShapePlan,
 };
-pub use proof::{AuthenticatedRangeProof, FullPayloadProof, LeafRange, ProgressiveRangeProof};
+pub use proof::{
+    AuthenticatedRangeProof, FullPayloadProof, LeafRange, ProgressiveRangeProof,
+    TreeDifferenceLimits, TreeDifferenceReport,
+};
 pub use reader::TreeIndex;
 
 use cognivium_common::{Digest, Result, StableError};
@@ -110,5 +113,7 @@ fn io_error(error: std::io::Error) -> StableError {
 
 #[cfg(test)]
 mod builder_external_tests;
+#[cfg(test)]
+mod difference_tests;
 #[cfg(test)]
 mod tests;

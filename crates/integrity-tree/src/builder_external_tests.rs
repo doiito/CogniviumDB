@@ -192,7 +192,7 @@ fn external_plan_is_fixed_memory_and_one_byte_short_fails() {
     assert!(external.resident_bytes() < resident.resident_bytes());
     assert_eq!(
         external.scratch_peak_bytes(),
-        external.level_scratch_bytes().iter().sum()
+        external.level_scratch_bytes().iter().sum::<u64>()
     );
     let exact = TreeLimits {
         maximum_resident_bytes: external.resident_bytes(),

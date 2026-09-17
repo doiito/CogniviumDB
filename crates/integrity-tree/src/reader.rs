@@ -9,10 +9,11 @@ use cognivium_common::{Deadline, Digest, Result};
 
 use crate::{
     AuthenticatedRangeProof, FullPayloadProof, IntegrityTreeAlgorithm, IntegrityTreeRegistry,
-    LeafRange, ProgressiveRangeProof, TreeBuildPlan, TreeEnvelope, TreeLimits, TreePageCacheConfig,
-    TreeReadPlan, corrupt,
+    LeafRange, ProgressiveRangeProof, TreeBuildPlan, TreeDifferenceLimits, TreeDifferenceReport,
+    TreeEnvelope, TreeLimits, TreePageCacheConfig, TreeReadPlan, corrupt,
     format::{decode_and_validate_header, decode_and_validate_header_bytes, digest_bytes},
     io_error, limit,
+    proof::finish_difference_report,
 };
 
 pub struct TreeIndex {
@@ -415,11 +416,44 @@ impl TreeIndex {
         other: &Self,
         maximum_ranges: usize,
     ) -> Result<Vec<LeafRange>> {
-        if maximum_ranges == 0 {
-            return Err(crate::invalid(
-                "integrity difference range limit must be nonzero",
-            ));
-        }
+        let maximum_ranges = u64::try_from(maximum_ranges)
+            .map_err(|_| limit("integrity difference range limit exceeds u64"))?;
+        Ok(self
+            .difference_report(
+                other,
+                TreeDifferenceLimits {
+                    maximum_ranges,
+                    maximum_compared_nodes: self.plan.node_count,
+                },
+            )?
+            .ranges)
+    }
+
+    pub fn difference_report(
+        &self,
+        other: &Self,
+        limits: TreeDifferenceLimits,
+    ) -> Result<TreeDifferenceReport> {
+        self.difference_report_bounded(other, limits, None)
+    }
+
+    pub fn difference_report_with_deadline(
+        &self,
+        other: &Self,
+        limits: TreeDifferenceLimits,
+        deadline: Deadline,
+    ) -> Result<TreeDifferenceReport> {
+        self.difference_report_bounded(other, limits, Some(deadline))
+    }
+
+    fn difference_report_bounded(
+        &self,
+        other: &Self,
+        limits: TreeDifferenceLimits,
+        deadline: Option<Deadline>,
+    ) -> Result<TreeDifferenceReport> {
+        let limits = limits.validate()?;
+        check_deadline(deadline)?;
         if self.plan.configuration != other.plan.configuration
             || self.plan.payload_bytes != other.plan.payload_bytes
             || self.plan.leaf_count != other.plan.leaf_count
@@ -428,22 +462,72 @@ impl TreeIndex {
                 "integrity trees require identical shape for leaf differences",
             ));
         }
-        if self.envelope.descriptor.root_digest == other.envelope.descriptor.root_digest {
-            return Ok(Vec::new());
-        }
         let mut ranges = Vec::new();
-        let mut start = None;
-        for ordinal in 0..self.plan.leaf_count {
-            if self.node(ordinal, None)? != other.node(ordinal, None)? {
-                start.get_or_insert(ordinal);
-            } else if let Some(first) = start.take() {
-                push_range(&mut ranges, first, ordinal, maximum_ranges)?;
+        let mut compared_nodes = 0_u64;
+        let mut differing_leaves = 0_u64;
+        if self.envelope.descriptor.root_digest != other.envelope.descriptor.root_digest {
+            let root_level = self
+                .plan
+                .level_counts
+                .len()
+                .checked_sub(1)
+                .ok_or_else(|| corrupt("integrity tree has no root level"))?;
+            if root_level == 0 {
+                add_differing_leaf(&mut ranges, 0, &mut differing_leaves, limits.maximum_ranges)?;
+            } else {
+                let mut stack = Vec::new();
+                stack
+                    .try_reserve_exact(self.plan.level_counts.len())
+                    .map_err(|_| limit("integrity difference stack allocation failed"))?;
+                push_children(&mut stack, &self.plan, root_level, 0)?;
+                while let Some((level, ordinal)) = stack.pop() {
+                    check_deadline(deadline)?;
+                    if compared_nodes >= limits.maximum_compared_nodes {
+                        return Err(limit(
+                            "integrity difference node comparisons exceed their limit",
+                        ));
+                    }
+                    let global_ordinal = self.plan.level_offsets[level]
+                        .checked_add(ordinal)
+                        .ok_or_else(|| limit("integrity difference node ordinal overflows"))?;
+                    let left = self.node(global_ordinal, deadline)?;
+                    let right = other.node(global_ordinal, deadline)?;
+                    compared_nodes = compared_nodes
+                        .checked_add(1)
+                        .ok_or_else(|| limit("integrity difference comparisons overflow"))?;
+                    if left == right {
+                        continue;
+                    }
+                    if level == 0 {
+                        add_differing_leaf(
+                            &mut ranges,
+                            ordinal,
+                            &mut differing_leaves,
+                            limits.maximum_ranges,
+                        )?;
+                    } else {
+                        push_children(&mut stack, &self.plan, level, ordinal)?;
+                    }
+                }
             }
         }
-        if let Some(first) = start {
-            push_range(&mut ranges, first, self.plan.leaf_count, maximum_ranges)?;
-        }
-        Ok(ranges)
+        check_deadline(deadline)?;
+        finish_difference_report(TreeDifferenceReport {
+            format_version: crate::FORMAT_VERSION,
+            algorithm: self.envelope.descriptor.algorithm,
+            algorithm_config_digest: self.envelope.descriptor.algorithm_config_digest.clone(),
+            leaf_bytes: self.envelope.descriptor.leaf_bytes,
+            payload_bytes: self.plan.payload_bytes,
+            leaf_count: self.plan.leaf_count,
+            left_root_digest: self.envelope.descriptor.root_digest.clone(),
+            right_root_digest: other.envelope.descriptor.root_digest.clone(),
+            left_sidecar_digest: self.envelope.sidecar_digest.clone(),
+            right_sidecar_digest: other.envelope.sidecar_digest.clone(),
+            compared_nodes,
+            differing_leaves,
+            ranges,
+            report_digest: Digest::blake3(b""),
+        })
     }
 
     fn verify_stored_tree(&self, deadline: Option<Deadline>) -> Result<()> {
@@ -826,15 +910,62 @@ fn require_eof(reader: &mut impl Read) -> Result<()> {
     }
 }
 
-fn push_range(
+fn add_differing_leaf(
     ranges: &mut Vec<LeafRange>,
-    first: u64,
-    end: u64,
-    maximum_ranges: usize,
+    ordinal: u64,
+    differing_leaves: &mut u64,
+    maximum_ranges: u64,
 ) -> Result<()> {
-    if ranges.len() >= maximum_ranges {
+    *differing_leaves = differing_leaves
+        .checked_add(1)
+        .ok_or_else(|| limit("integrity difference leaf count overflows"))?;
+    if let Some(last) = ranges.last_mut()
+        && last.end == ordinal
+    {
+        last.end = ordinal
+            .checked_add(1)
+            .ok_or_else(|| limit("integrity difference range end overflows"))?;
+        return Ok(());
+    }
+    if u64::try_from(ranges.len())
+        .map_err(|_| limit("integrity difference range count exceeds u64"))?
+        >= maximum_ranges
+    {
         return Err(limit("integrity difference range count exceeds its limit"));
     }
-    ranges.push(LeafRange { first, end });
+    ranges
+        .try_reserve(1)
+        .map_err(|_| limit("integrity difference range allocation failed"))?;
+    ranges.push(LeafRange {
+        first: ordinal,
+        end: ordinal
+            .checked_add(1)
+            .ok_or_else(|| limit("integrity difference range end overflows"))?,
+    });
+    Ok(())
+}
+
+fn push_children(
+    stack: &mut Vec<(usize, u64)>,
+    plan: &TreeReadPlan,
+    parent_level: usize,
+    parent_ordinal: u64,
+) -> Result<()> {
+    let child_level = parent_level
+        .checked_sub(1)
+        .ok_or_else(|| corrupt("integrity leaf has no children"))?;
+    let left = parent_ordinal
+        .checked_mul(2)
+        .ok_or_else(|| limit("integrity difference child ordinal overflows"))?;
+    let right = left
+        .checked_add(1)
+        .ok_or_else(|| limit("integrity difference child ordinal overflows"))?;
+    if right < plan.level_counts[child_level] {
+        stack.push((child_level, right));
+    }
+    if left >= plan.level_counts[child_level] {
+        return Err(corrupt("integrity difference child is outside its level"));
+    }
+    stack.push((child_level, left));
     Ok(())
 }
