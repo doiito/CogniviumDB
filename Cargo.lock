@@ -680,6 +680,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "cognivium-replication-mirror"
+version = "0.1.0"
+dependencies = [
+ "cognivium-common",
+ "cognivium-replication-api",
+ "cognivium-replication-http",
+ "cognivium-replication-local",
+ "cognivium-resource-governor",
+ "serde",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
 name = "cognivium-resource-api"
 version = "0.1.0"
 dependencies = [
@@ -889,6 +903,7 @@ dependencies = [
  "cognivium-replication-api",
  "cognivium-replication-http",
  "cognivium-replication-local",
+ "cognivium-replication-mirror",
  "cognivium-resource-api",
  "cognivium-resource-governor",
  "cognivium-retention-api",

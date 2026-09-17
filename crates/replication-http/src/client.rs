@@ -32,6 +32,7 @@ pub struct RemoteSourceStatus {
     pub source_id: SourceId,
     pub term: u64,
     pub seed_base_commit_seq: u64,
+    pub seed_digest: Digest,
     pub exported_head: u64,
     pub last_package_digest: Digest,
     pub revision: u64,
@@ -246,10 +247,13 @@ fn validate_status(status: &RemoteSourceStatus) -> Result<(), ReplicationHttpErr
     SourceId::parse(status.source_id.as_str()).map_err(|error| {
         ReplicationHttpError::protocol(format!("invalid source identity: {error}"))
     })?;
+    validate_digest(&status.seed_digest)?;
     validate_digest(&status.last_package_digest)?;
     if status.term == 0
         || status.revision == 0
         || status.seed_base_commit_seq > status.exported_head
+        || (status.seed_base_commit_seq == status.exported_head
+            && status.seed_digest != status.last_package_digest)
     {
         return Err(ReplicationHttpError::protocol(
             "source status counters are inconsistent",
@@ -487,6 +491,7 @@ mod tests {
             "source_id": fixture.batch.source_id,
             "term": fixture.batch.term,
             "seed_base_commit_seq": 0,
+            "seed_digest": fixture.batch.seed_digest,
             "exported_head": fixture.batch.last_commit_seq,
             "last_package_digest": fixture.batch.package_digest,
             "revision": 2
@@ -631,6 +636,7 @@ mod tests {
         let http_client = client(&base_url);
         let remote = http_client.source_status().await.unwrap();
         assert_eq!(remote.exported_head, 1);
+        assert_eq!(remote.seed_digest, fixture.batch.seed_digest);
         let batch = http_client.next_batch(0).await.unwrap().unwrap();
         assert_eq!(batch, fixture.batch);
         let encoded = http_client.page(&batch, 0).await.unwrap();

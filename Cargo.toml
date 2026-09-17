@@ -48,6 +48,7 @@ members = [
     "crates/replication-api",
     "crates/replication-local",
     "crates/replication-http",
+    "crates/replication-mirror",
     "crates/client",
     "crates/ffi",
 ]
@@ -75,6 +76,10 @@ path = "src/lib.rs"
 [[bin]]
 name = "cogniviumd"
 path = "src/bin/cogniviumd.rs"
+
+[[bin]]
+name = "cognivium-replication-mirror"
+path = "src/bin/cognivium-replication-mirror.rs"
 
 [[bin]]
 name = "cognivium-publication-probe"
@@ -219,13 +224,14 @@ cognivium-wal = { path = "crates/wal" }
 cognivium-recovery-pack-local = { path = "crates/recovery-pack-local" }
 cognivium-replication-api = { path = "crates/replication-api" }
 cognivium-replication-local = { path = "crates/replication-local" }
+cognivium-replication-http = { path = "crates/replication-http" }
+cognivium-replication-mirror = { path = "crates/replication-mirror" }
 cognivium-testkit = { path = "crates/testkit", optional = true }
 
 [dev-dependencies]
 tempfile = "3.27.0"
 tower = { version = "0.5.3", features = ["util"] }
 cognivium-client = { path = "crates/client" }
-cognivium-replication-http = { path = "crates/replication-http" }
 cognivium-testkit = { path = "crates/testkit" }
 
 

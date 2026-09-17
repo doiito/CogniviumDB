@@ -1,0 +1,22 @@
+[package]
+name = "cognivium-replication-mirror"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.94.1"
+license = "Apache-2.0"
+description = "Durable HTTP replication mirror orchestration for CogniviumDB"
+
+[dependencies]
+serde = { version = "1.0.229", features = ["derive"] }
+thiserror = "2.0.20"
+cognivium-common = { path = "../common" }
+cognivium-replication-api = { path = "../replication-api" }
+cognivium-replication-http = { path = "../replication-http" }
+cognivium-replication-local = { path = "../replication-local" }
+cognivium-resource-governor = { path = "../resource-governor" }
+
+[dev-dependencies]
+tokio = { version = "1.53.1", features = ["macros", "rt-multi-thread"] }
+
+[lints]
+workspace = true

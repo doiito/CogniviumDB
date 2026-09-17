@@ -257,7 +257,7 @@ revision、installed head与package digest；中间head必须从完整验证的�
 package回收的rename、首次目录sync、remove与二次目录sync四边界也通过相同三类故障，共12项，重开协调后锚始终完整且无私有GC残留。
 
 ADR-0216现完成来源服务端分发切片。新增`replication.read` capability与`replica`角色，legacy owner、reader、writer、operator均不继承；三个只读入口提供
-source status、精确next manifest和单个encoded page。manifest采用两遍计数后固定buffer编码，page按已验证descriptor一次positioned read；独立
+source status（含canonical seed digest）、精确next manifest和单个encoded page。manifest采用两遍计数后固定buffer编码，page按已验证descriptor一次positioned read；独立
 transfer内存和并发permit均由响应`Bytes`最后一个owner持有。测试覆盖鉴权先于非法path解析、显式allow/replica正向、精确manifest/page字节、
 204、未知package 404、额度少1 B启动拒绝、body clone持有及最后owner归零。守护进程以
 `COGNIVIUM_REPLICATION_TRANSFER_MEMORY_BYTES`与`COGNIVIUM_REPLICATION_TRANSFER_MAX_CONCURRENT_REQUESTS`显式配置。下载不产生ADR-0215确认。
@@ -273,7 +273,7 @@ status、next和尾端204可互操作。
 
 已完成协议API、来源状态机、本地耐久控制存储、v1三codec package、本地不可变spool、单遍自适应导出器、底层固定WAL范围访问器、
 Engine canonical package来源导出、receiver停服generation安装E2E、受必需副本全员确认约束的package回收，以及受独立授权/内存/并发治理的
-HTTP来源分发及严格HTTP传输客户端。仍未完成带耐久staging ledger的可恢复镜像/CLI、在线切换、promotion/failover fencing执行。解码后的单条`DurableRecord`内部动态分配仍没有独立精确额度，当前64 MiB canonical
+HTTP来源分发、严格HTTP传输客户端，以及ADR-0222的耐久游标镜像编排与单次/常驻生产CLI。仍未完成在线切换、promotion/failover fencing执行。解码后的单条`DurableRecord`内部动态分配仍没有独立精确额度，当前64 MiB canonical
 buffer额度不能冒充完整进程峰值上限。可选压缩已经实现但默认保持Raw；默认切换、自定义SIMD、Direct I/O和`io_uring`仍须由相同数据、
 持久物理介质、CPU与wall组合门禁证明收益后才可启用。高可用需求继续保持Partial；receiver停服generation安装的完整设计见
 [ADR-0213](adr/0213-offline-replica-generation-installer.md)；installer功能路径、source控制文件与generation原子发布矩阵已经落地，但
@@ -283,7 +283,8 @@ ADR-0213的receiver authority基础已经开始实现：`ReplicationReceiverStat
 seed/source/term/head/last digest/revision的domain-separated canonical digest；batch安装与term推进在revision溢出时保持失败原子性。
 本地层新增不可变`RECEIVER.json` envelope，使用有界JSON、父内存、device governor、allocation-unit容量准入、create-new、file sync、
 no-replace安装与directory sync；重开和备份视图重新读取精确耐久字节并交叉核对resident state。协议10项及本地层定向门禁持续通过，
-这一早期缺口已由后续generation clone、package WAL apply、39项发布故障矩阵和ADR-0221离线运维CLI关闭；当前开放项是HTTP镜像到本地spool的正式daemon编排、在线切换与promotion/failover fencing，而不是重复实现receiver installer。
+这一早期缺口已由后续generation clone、package WAL apply、39项发布故障矩阵和ADR-0221离线运维CLI关闭。ADR-0222又交付了绑定来源身份、term、bootstrap摘要和单调head的
+耐久镜像控制、整包资源准入、单写者锁、有限重试常驻CLI及真实服务进程E2E；当前开放项是在线切换与promotion/failover fencing，而不是重复实现receiver installer或HTTP下载器。
 
 generation纯模型随后在本地层独立交付：Manifest绑定父代、完整receiver及其canonical digest、严格排序的`RECEIVER.json`与
 `database/`文件清单、逐文件长度/BLAKE3、文件数、总字节和generation digest；名称只由installed head及digest前缀派生。路径拒绝

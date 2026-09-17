@@ -14,6 +14,7 @@ mod generation_store;
 #[cfg(feature = "fault-injection")]
 pub mod hdd_benchmark;
 mod io;
+mod mirror_control;
 mod package_reader;
 mod publication;
 mod receiver_control;
@@ -47,6 +48,7 @@ pub use generation_manifest::{
 pub use generation_store::{
     GenerationCloneReceipt, GenerationStaging, InstalledGeneration, LocalGenerationStore,
 };
+pub use mirror_control::{LocalMirrorControl, MirrorState};
 pub use package_reader::{
     VerifiedPackageReceipt, package_reader_memory_upper_bound, visit_verified_package,
     visit_verified_raw_package,

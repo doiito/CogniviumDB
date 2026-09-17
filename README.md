@@ -99,8 +99,9 @@ LZ4 fast或adaptive Zstandard level 1并逐页安全回退Raw，encoded BLAKE3�
 `replication.read` capability保护的status、精确next manifest与单页HTTP分发；manifest/page响应拥有独立硬内存与并发额度，额度持续到响应最后一个
 owner释放，未知包/页失败关闭，下载成功不产生副本确认。不要把仍由主库
 写入的目录直接交给副本进程；Engine API还提供停服安装入口：先冻结连续package与资源计划，再在容量预准入的私有staging中顺序clone、
-canonical WAL批量追加、正常恢复、完整逻辑/物理复核，并以新不可变generation原子推进CURRENT。当前服务命令尚不包含可恢复HTTP镜像客户端、
-在线切换或主从提升，连续复制仍是Partial。正式`cognivium-replica-admin`提供离线`seed`、本地spool连续`install`和CURRENT全量`verify`，
+canonical WAL批量追加、正常恢复、完整逻辑/物理复核，并以新不可变generation原子推进CURRENT。正式`cognivium-replication-mirror`提供HTTPS来源到本地spool的
+单次或常驻可恢复镜像：耐久游标绑定origin/source/term/seed/摘要链，资源预算在整包下载前准入，崩溃后从已sync页继续，token只从权限收紧的文件读取；
+它不执行CURRENT切换或主从提升，因此连续复制仍是Partial。正式`cognivium-replica-admin`提供离线`seed`、本地spool连续`install`和CURRENT全量`verify`，
 强制只读副本配置、绝对路径、deadline、冻结计划资源上限与机器可读回执；具体命令见[运维手册](docs/OPERATIONS.md)。Rust传输库已提供可恢复镜像编排：本地sink以稳定单写者锁、canonical manifest、逐页
 payload sync和自校验ledger保存耐久页边界，重开顺序复验已完成前缀、截断未记账尾部，并在完成时同文件系统rename发布而不重写完整payload；
 暂存数量、总字节、年龄、容量、成员类型与符号链接均失败关闭或按可证明规则清理。格式、资源与HDD门禁见[ADR-0214](docs/adr/0214-versioned-replication-page-codecs.md)和

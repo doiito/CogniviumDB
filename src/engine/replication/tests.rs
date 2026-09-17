@@ -46,6 +46,7 @@ fn source_exports_contiguous_packages_and_resumes_after_restart() {
         .unwrap();
     assert_eq!(initial.seed_base_commit_seq, 1);
     assert_eq!(initial.exported_head, 1);
+    assert_eq!(initial.seed_digest, initial.last_package_digest);
     database
         .ingest("tenant-a", "next-2", super::super::tests::input())
         .unwrap();
@@ -79,6 +80,7 @@ fn source_exports_contiguous_packages_and_resumes_after_restart() {
     let reopened = Database::open(DatabaseConfig::new(root.path())).unwrap();
     let reopened_status = reopened.replication_source_status().unwrap();
     assert_eq!(reopened_status.exported_head, 3);
+    assert_eq!(reopened_status.seed_digest, first.seed_digest);
     assert_eq!(reopened_status.last_package_digest, second.package_digest);
     let mut compressible = super::super::tests::input();
     compressible.text = "source-backup-compressed-anchor-".repeat(1024);

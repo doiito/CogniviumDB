@@ -217,6 +217,41 @@ Claim 图逻辑索引名为 `claim-graph`。生产环境应显式 build/activate
 回读目标、同步文件/目录并发布完成标记，最后再次完整验证目标。命令失败后不要手工补齐或覆盖输出；删除或隔离
 失败目标并换新路径重试。只有命令成功返回的generation才可用`read-only-replica`启动。
 
+### HTTPS复制来源镜像到本地spool
+
+先创建位于持久文件系统的空spool和仅owner可读的token文件；不要把`/tmp`或tmpfs用作生产spool或性能证据：
+
+```bash
+mkdir -p /data/replication-spool
+install -m 600 /secure/input/replication.token /run/credentials/cognivium-replication.token
+target/production/cognivium-replication-mirror sync \
+  --source-url https://primary.example:8443 \
+  --token-file /run/credentials/cognivium-replication.token \
+  --spool /data/replication-spool \
+  --bootstrap-head 1000 \
+  --cycle-deadline-seconds 21600
+```
+
+`bootstrap-head`必须等于该spool首次建立时的可信备份head；它会永久进入耐久镜像锚，后续运行必须保持相同。默认拒绝明文HTTP、redirect、来源/term/seed漂移、
+commit gap和摘要链变化。token路径必须是绝对路径、非symlink regular file，在Unix上不得有group/other权限；token不会写入状态或回执。成功stdout是一行JSON，
+`caught_up=true`仅表示spool达到本次远端status head，不表示受管副本CURRENT已安装。
+
+常驻模式复用同一协议，追平后轮询，可重试网络错误指数退避；SIGINT/SIGTERM取消时未完成package仍由耐久ledger恢复：
+
+```bash
+target/production/cognivium-replication-mirror run \
+  --source-url https://primary.example:8443 \
+  --token-file /run/credentials/cognivium-replication.token \
+  --spool /data/replication-spool \
+  --bootstrap-head 1000 \
+  --poll-interval-seconds 5 \
+  --retry-initial-seconds 1 \
+  --retry-maximum-seconds 60
+```
+
+同一spool只允许一个镜像session。package/page/record/encoded/decoded、暂存总量、codec内存、capacity reserve和每周期deadline都有非零硬上限；
+单个next package超过周期上限会失败而不是部分下载。明文loopback仅可在隔离测试中显式使用`--allow-insecure-loopback`。
+
 ### 受管只读副本离线运维
 
 先以来源库固定head的已验证备份初始化受管根；目标根必须不存在，所有路径必须为绝对路径：
