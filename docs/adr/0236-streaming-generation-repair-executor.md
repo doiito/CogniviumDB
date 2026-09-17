@@ -1,6 +1,6 @@
 # ADR-0236：流式Generation修复执行器与逐范围耐久证明
 
-- 状态：Partial implementation；ledger模块边界和v1字节兼容门禁已实现，文件执行、发布与传输适配仍待实现
+- 状态：Partial implementation；ledger边界与provider-neutral extent SPI已实现，文件执行、发布与传输适配仍待实现
 - 日期：2026-09-18
 - 关联：ADR-0124、0223、0227、0233、0235
 
@@ -191,4 +191,11 @@ maintenance context和deadline治理，逻辑、backend及设备层证据分开�
 digest域保持不变；新增固定合成ledger wire BLAKE3 golden，连同完整workspace恢复、22个耐久边界和
 replication-local全量测试共同作为后续状态转换扩展的回归门禁。
 
-本切片没有执行payload，也没有把`Prepared`冒充可发布状态；第9节第2项仍是下一实现边界。
+第二实现切片增加独立`repair_source.rs`：版本化extent身份绑定execution、source generation、receiver、
+文件ordinal/path、完整文件与Merkle身份、成员种类以及规范叶范围，并以固定request digest跨架构锁定。
+object-safe source只返回owned `Read + Send`；响应在Reader暴露前必须逐字段匹配身份、声明长度、完整成员
+摘要以及header/body上限。空payload保持真实零字节请求；sidecar不能伪装叶范围，Flat不能发范围请求，
+最后一个非整叶extent由payload长度规范截断。实际body的精确长度、EOF、BLAKE3和Merkle proof仍由下一步
+执行器独立完成，SPI不会把远端声明当成健康证明。
+
+这些切片都没有执行payload，也没有把`Prepared`冒充可发布状态；第9节第2项仍是下一实现边界。

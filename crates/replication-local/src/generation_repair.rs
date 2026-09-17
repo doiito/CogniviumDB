@@ -95,7 +95,7 @@ pub struct GenerationRepairMerkleIdentity {
 }
 
 impl GenerationRepairMerkleIdentity {
-    fn validate(&self, payload_bytes: u64) -> Result<()> {
+    pub fn validate(&self, payload_bytes: u64) -> Result<()> {
         for (digest, label) in [
             (&self.algorithm_config_digest, "repair tree configuration"),
             (&self.root_digest, "repair tree root"),
@@ -158,7 +158,7 @@ impl GenerationRepairFileIdentity {
         }
     }
 
-    fn validate(&self) -> Result<()> {
+    pub fn validate(&self) -> Result<()> {
         validate_repair_digest(&self.file_digest, "repair file")?;
         if let Some(merkle) = &self.merkle {
             merkle.validate(self.bytes)?;

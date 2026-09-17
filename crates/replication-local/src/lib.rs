@@ -65,13 +65,16 @@ pub use generation_repair::{
     plan_generation_repair,
 };
 pub use generation_store::{
-    GENERATION_REPAIR_EXECUTION_PLAN_VERSION, GenerationCloneReceipt, GenerationReclamationReceipt,
-    GenerationRepairAdmission, GenerationRepairExecutionEnvironment,
-    GenerationRepairExecutionLimits, GenerationRepairExecutionPlan, GenerationRepairWorkspace,
+    GENERATION_REPAIR_EXECUTION_PLAN_VERSION, GENERATION_REPAIR_EXTENT_FORMAT_VERSION,
+    GenerationCloneReceipt, GenerationReclamationReceipt, GenerationRepairAdmission,
+    GenerationRepairExecutionEnvironment, GenerationRepairExecutionLimits,
+    GenerationRepairExecutionPlan, GenerationRepairExtentIdentity, GenerationRepairExtentMember,
+    GenerationRepairExtentReader, GenerationRepairExtentRequest, GenerationRepairExtentResponse,
+    GenerationRepairExtentSource, GenerationRepairExtentSourceIdentity, GenerationRepairWorkspace,
     GenerationRepairWorkspacePhase, GenerationRepairWorkspaceProgress, GenerationScrubBatchReceipt,
     GenerationScrubConfig, GenerationScrubFileMode, GenerationScrubSession, GenerationStaging,
     InstalledGeneration, LocalGenerationReader, LocalGenerationStore,
-    plan_generation_repair_execution,
+    ValidatedGenerationRepairExtent, plan_generation_repair_execution,
 };
 pub use mirror_control::{LocalMirrorControl, MirrorState};
 pub use package_reader::{
