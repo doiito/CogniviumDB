@@ -30,6 +30,8 @@ mod lock;
 mod reclamation;
 mod repair_admission;
 mod repair_contract;
+mod repair_executor;
+mod repair_file;
 mod repair_ledger;
 mod repair_source;
 mod repair_workspace;
@@ -47,11 +49,15 @@ pub use repair_admission::{
     GenerationRepairExecutionEnvironment, GenerationRepairExecutionLimits,
     GenerationRepairExecutionPlan, plan_generation_repair_execution,
 };
+pub use repair_executor::{
+    GenerationRepairExecutionStep, GenerationRepairFileExecutionAction,
+    GenerationRepairFileExecutionReceipt,
+};
 pub use repair_ledger::{GenerationRepairWorkspacePhase, GenerationRepairWorkspaceProgress};
 pub use repair_source::{
-    GENERATION_REPAIR_EXTENT_FORMAT_VERSION, GenerationRepairExtentIdentity,
-    GenerationRepairExtentMember, GenerationRepairExtentReader, GenerationRepairExtentRequest,
-    GenerationRepairExtentResponse, GenerationRepairExtentSource,
+    GENERATION_REPAIR_EXTENT_FORMAT_VERSION, GENERATION_REPAIR_MAX_RESPONSE_HEADER_BYTES,
+    GenerationRepairExtentIdentity, GenerationRepairExtentMember, GenerationRepairExtentReader,
+    GenerationRepairExtentRequest, GenerationRepairExtentResponse, GenerationRepairExtentSource,
     GenerationRepairExtentSourceIdentity, ValidatedGenerationRepairExtent,
 };
 pub use repair_workspace::GenerationRepairWorkspace;
@@ -983,7 +989,7 @@ fn validate_generation_name(name: &str) -> Result<()> {
     }
 }
 
-fn read_directory(
+pub(super) fn read_directory(
     path: &Path,
     governor: &DeviceIoGovernor,
     context: IoContext,

@@ -1,6 +1,12 @@
-use std::{fs, path::Path};
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::Cursor,
+    path::Path,
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+};
 
-use cognivium_common::{Digest, SharedMemoryBudget, stream_io::FileIntegrity};
+use cognivium_common::{Digest, SharedMemoryBudget, StableError, stream_io::FileIntegrity};
 use cognivium_replication_api::{LineageId, ReplicationReceiverState, ReplicationSeed, SourceId};
 use cognivium_resource_governor::{DeviceIoGovernor, IoGovernorConfig};
 
@@ -779,6 +785,373 @@ fn generation_repair_workspace_is_durable_idempotent_and_preserved_on_reopen() {
     );
 }
 
+#[derive(Debug)]
+struct FlatRepairSource {
+    payloads: BTreeMap<u64, Vec<u8>>,
+    short_next: AtomicBool,
+    calls: AtomicUsize,
+}
+
+impl GenerationRepairExtentSource for FlatRepairSource {
+    fn open_extent(
+        &self,
+        request: &GenerationRepairExtentRequest,
+    ) -> cognivium_common::Result<GenerationRepairExtentResponse> {
+        request.validate()?;
+        self.calls.fetch_add(1, Ordering::Relaxed);
+        let mut body = self
+            .payloads
+            .get(&request.identity.source_file_ordinal)
+            .cloned()
+            .ok_or_else(|| StableError::new("TEST_SOURCE_MISSING", "test payload is absent"))?;
+        if self.short_next.swap(false, Ordering::Relaxed) {
+            body.pop();
+        }
+        Ok(GenerationRepairExtentResponse::new(
+            request.identity.clone(),
+            request.identity.bytes,
+            request.identity.member_digest()?.clone(),
+            128,
+            Box::new(Cursor::new(body)),
+        ))
+    }
+}
+
+#[test]
+fn generation_repair_executor_replaces_and_reuses_flat_files_one_at_a_time() {
+    let temporary = persistent_test_directory();
+    let config = test_config();
+    let governor = governor();
+    let mut store =
+        LocalGenerationStore::initialize(temporary.path(), governor.clone(), config).unwrap();
+    let state = ReplicationReceiverState::from_seed(seed()).unwrap();
+    let reused = b"executor-reused-flat";
+    let initial = staged_generation(&store, &governor, config, &state, reused);
+    let manifest = manifest_for(&initial, None, state);
+    let installed = store.publish(initial, &manifest).unwrap();
+    let replacement = b"executor-replacement-receiver".to_vec();
+    let (source_manifest, logical) = flat_executor_inputs(&installed, &replacement, reused);
+    let replacement_ordinal = logical
+        .files
+        .iter()
+        .find(|file| file.relative_path == RECEIVER_CONTROL_PATH)
+        .unwrap()
+        .source_ordinal;
+    let source = FlatRepairSource {
+        payloads: BTreeMap::from([(replacement_ordinal, replacement.clone())]),
+        short_next: AtomicBool::new(false),
+        calls: AtomicUsize::new(0),
+    };
+    let parent = SharedMemoryBudget::new(512 * 1024 * 1024);
+    let admission = store
+        .admit_generation_repair(
+            &installed,
+            source_manifest,
+            logical,
+            GenerationRepairExecutionLimits::default(),
+            &parent,
+        )
+        .unwrap();
+    let execution_digest = admission.execution_plan().execution_digest.clone();
+    let resident_bytes = admission.execution_plan().resident_bytes;
+    let mut workspace = store.begin_generation_repair_workspace(admission).unwrap();
+
+    let first = workspace.execute_next_file(&source).unwrap();
+    let second = workspace.execute_next_file(&source).unwrap();
+    let done = workspace.execute_next_file(&source).unwrap();
+    let receipts = [first, second]
+        .into_iter()
+        .map(|step| match step {
+            GenerationRepairExecutionStep::FileCompleted(receipt) => receipt,
+            GenerationRepairExecutionStep::AllFilesDurable { .. } => {
+                panic!("file execution ended early")
+            }
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(receipts[0].ledger_sequence, 4);
+    assert_eq!(receipts[1].ledger_sequence, 5);
+    assert!(matches!(
+        receipts[0].action,
+        GenerationRepairFileExecutionAction::ReplacedWhole
+    ));
+    assert!(matches!(
+        receipts[1].action,
+        GenerationRepairFileExecutionAction::ReusedWhole
+    ));
+    assert_eq!(
+        done,
+        GenerationRepairExecutionStep::AllFilesDurable { ledger_sequence: 5 }
+    );
+    assert_eq!(source.calls.load(Ordering::Relaxed), 1);
+    assert_eq!(workspace.progress().completed_files, 2);
+    assert_eq!(
+        workspace.progress().durable_payload_bytes,
+        replacement.len() as u64 + reused.len() as u64
+    );
+    assert_eq!(
+        fs::read(workspace.path().join(RECEIVER_CONTROL_PATH)).unwrap(),
+        replacement
+    );
+    assert_eq!(
+        fs::read(workspace.path().join("database/FORMAT")).unwrap(),
+        reused
+    );
+    let workspace_path = workspace.path().to_path_buf();
+    drop(workspace);
+    assert_eq!(parent.usage().used, 0);
+    drop(store);
+
+    let store = LocalGenerationStore::open(temporary.path(), governor.clone(), config).unwrap();
+    assert!(workspace_path.is_dir());
+    let resumed_parent = SharedMemoryBudget::new(resident_bytes);
+    let mut resumed = store
+        .resume_generation_repair_workspace(&execution_digest, &resumed_parent)
+        .unwrap();
+    assert_eq!(resumed.sequence(), 5);
+    assert_eq!(
+        resumed.execute_next_file(&source).unwrap(),
+        GenerationRepairExecutionStep::AllFilesDurable { ledger_sequence: 5 }
+    );
+    assert_eq!(source.calls.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn generation_repair_executor_retries_only_the_uncheckpointed_flat_file() {
+    let temporary = persistent_test_directory();
+    let config = test_config();
+    let governor = governor();
+    let mut store =
+        LocalGenerationStore::initialize(temporary.path(), governor.clone(), config).unwrap();
+    let state = ReplicationReceiverState::from_seed(seed()).unwrap();
+    let reused = b"executor-retry-reused";
+    let initial = staged_generation(&store, &governor, config, &state, reused);
+    let manifest = manifest_for(&initial, None, state);
+    let installed = store.publish(initial, &manifest).unwrap();
+    let replacement = b"executor-retry-replacement".to_vec();
+    let (source_manifest, logical) = flat_executor_inputs(&installed, &replacement, reused);
+    let ordinal = logical
+        .files
+        .iter()
+        .find(|file| file.relative_path == RECEIVER_CONTROL_PATH)
+        .unwrap()
+        .source_ordinal;
+    let source = FlatRepairSource {
+        payloads: BTreeMap::from([(ordinal, replacement)]),
+        short_next: AtomicBool::new(true),
+        calls: AtomicUsize::new(0),
+    };
+    let parent = SharedMemoryBudget::new(512 * 1024 * 1024);
+    let admission = store
+        .admit_generation_repair(
+            &installed,
+            source_manifest,
+            logical,
+            GenerationRepairExecutionLimits::default(),
+            &parent,
+        )
+        .unwrap();
+    let mut workspace = store.begin_generation_repair_workspace(admission).unwrap();
+    let error = workspace.execute_next_file(&source).unwrap_err();
+    assert_eq!(error.code, "REPLICA_REPAIR_SOURCE_PROTOCOL");
+    assert_eq!(workspace.sequence(), 3);
+    assert_eq!(workspace.progress().completed_files, 0);
+    assert!(workspace.path().join(RECEIVER_CONTROL_PATH).is_file());
+
+    let retried = workspace.execute_next_file(&source).unwrap();
+    assert!(matches!(
+        retried,
+        GenerationRepairExecutionStep::FileCompleted(_)
+    ));
+    assert_eq!(workspace.sequence(), 4);
+    assert_eq!(workspace.progress().completed_files, 1);
+    assert_eq!(source.calls.load(Ordering::Relaxed), 2);
+}
+
+#[test]
+fn generation_repair_resume_rejects_corrupted_completed_flat_prefix() {
+    let temporary = persistent_test_directory();
+    let config = test_config();
+    let governor = governor();
+    let mut store =
+        LocalGenerationStore::initialize(temporary.path(), governor.clone(), config).unwrap();
+    let state = ReplicationReceiverState::from_seed(seed()).unwrap();
+    let reused = b"executor-corruption-reused";
+    let initial = staged_generation(&store, &governor, config, &state, reused);
+    let manifest = manifest_for(&initial, None, state);
+    let installed = store.publish(initial, &manifest).unwrap();
+    let replacement = b"executor-corruption-replacement".to_vec();
+    let (source_manifest, logical) = flat_executor_inputs(&installed, &replacement, reused);
+    let ordinal = logical
+        .files
+        .iter()
+        .find(|file| file.relative_path == RECEIVER_CONTROL_PATH)
+        .unwrap()
+        .source_ordinal;
+    let source = FlatRepairSource {
+        payloads: BTreeMap::from([(ordinal, replacement)]),
+        short_next: AtomicBool::new(false),
+        calls: AtomicUsize::new(0),
+    };
+    let parent = SharedMemoryBudget::new(512 * 1024 * 1024);
+    let admission = store
+        .admit_generation_repair(
+            &installed,
+            source_manifest,
+            logical,
+            GenerationRepairExecutionLimits::default(),
+            &parent,
+        )
+        .unwrap();
+    let execution_digest = admission.execution_plan().execution_digest.clone();
+    let resident_bytes = admission.execution_plan().resident_bytes;
+    let mut workspace = store.begin_generation_repair_workspace(admission).unwrap();
+    workspace.execute_next_file(&source).unwrap();
+    let completed = workspace.path().join(RECEIVER_CONTROL_PATH);
+    drop(workspace);
+    drop(store);
+
+    let mut corrupted = fs::read(&completed).unwrap();
+    corrupted[0] ^= 0xff;
+    fs::write(&completed, corrupted).unwrap();
+    fs::File::open(completed.parent().unwrap())
+        .unwrap()
+        .sync_all()
+        .unwrap();
+
+    let store = LocalGenerationStore::open(temporary.path(), governor.clone(), config).unwrap();
+    let resumed_parent = SharedMemoryBudget::new(resident_bytes);
+    let error = store
+        .resume_generation_repair_workspace(&execution_digest, &resumed_parent)
+        .unwrap_err();
+    assert_eq!(error.code, "REPLICA_REPAIR_FILE_CORRUPT");
+    assert_eq!(resumed_parent.usage().used, 0);
+    assert_eq!(governor.snapshot().unwrap().capacity.reserved_bytes, 0);
+    assert!(
+        completed.is_file(),
+        "failed recovery must preserve evidence"
+    );
+}
+
+#[test]
+fn generation_repair_resume_rejects_future_members_without_deleting_evidence() {
+    let temporary = persistent_test_directory();
+    let config = test_config();
+    let governor = governor();
+    let mut store =
+        LocalGenerationStore::initialize(temporary.path(), governor.clone(), config).unwrap();
+    let state = ReplicationReceiverState::from_seed(seed()).unwrap();
+    let reused = b"executor-namespace-reused";
+    let initial = staged_generation(&store, &governor, config, &state, reused);
+    let manifest = manifest_for(&initial, None, state);
+    let installed = store.publish(initial, &manifest).unwrap();
+    let replacement = b"executor-namespace-replacement";
+    let (source_manifest, logical) = flat_executor_inputs(&installed, replacement, reused);
+    let parent = SharedMemoryBudget::new(512 * 1024 * 1024);
+    let admission = store
+        .admit_generation_repair(
+            &installed,
+            source_manifest,
+            logical,
+            GenerationRepairExecutionLimits::default(),
+            &parent,
+        )
+        .unwrap();
+    let execution_digest = admission.execution_plan().execution_digest.clone();
+    let resident_bytes = admission.execution_plan().resident_bytes;
+    let workspace = store.begin_generation_repair_workspace(admission).unwrap();
+    let unknown = workspace.path().join("database/FUTURE");
+    fs::create_dir(workspace.path().join("database")).unwrap();
+    fs::write(&unknown, b"uncheckpointed evidence").unwrap();
+    let workspace_path = workspace.path().to_path_buf();
+    drop(workspace);
+    drop(store);
+
+    let store = LocalGenerationStore::open(temporary.path(), governor.clone(), config).unwrap();
+    let resumed_parent = SharedMemoryBudget::new(resident_bytes);
+    let error = store
+        .resume_generation_repair_workspace(&execution_digest, &resumed_parent)
+        .unwrap_err();
+    assert_eq!(error.code, "REPLICA_REPAIR_EXECUTOR_INVALID");
+    assert!(workspace_path.is_dir());
+    assert!(unknown.is_file());
+    assert_eq!(resumed_parent.usage().used, 0);
+    assert_eq!(governor.snapshot().unwrap().capacity.reserved_bytes, 0);
+}
+
+#[test]
+fn generation_repair_ledger_uncertainty_poison_requires_durable_reopen() {
+    let temporary = persistent_test_directory();
+    let config = test_config();
+    let governor = governor();
+    let mut store =
+        LocalGenerationStore::initialize(temporary.path(), governor.clone(), config).unwrap();
+    let state = ReplicationReceiverState::from_seed(seed()).unwrap();
+    let reused = b"executor-uncertainty-reused";
+    let initial = staged_generation(&store, &governor, config, &state, reused);
+    let manifest = manifest_for(&initial, None, state);
+    let installed = store.publish(initial, &manifest).unwrap();
+    let replacement = b"executor-uncertainty-replacement".to_vec();
+    let (source_manifest, logical) = flat_executor_inputs(&installed, &replacement, reused);
+    let ordinal = logical
+        .files
+        .iter()
+        .find(|file| file.relative_path == RECEIVER_CONTROL_PATH)
+        .unwrap()
+        .source_ordinal;
+    let source = FlatRepairSource {
+        payloads: BTreeMap::from([(ordinal, replacement)]),
+        short_next: AtomicBool::new(false),
+        calls: AtomicUsize::new(0),
+    };
+    let parent = SharedMemoryBudget::new(512 * 1024 * 1024);
+    let admission = store
+        .admit_generation_repair(
+            &installed,
+            source_manifest,
+            logical,
+            GenerationRepairExecutionLimits::default(),
+            &parent,
+        )
+        .unwrap();
+    let execution_digest = admission.execution_plan().execution_digest.clone();
+    let resident_bytes = admission.execution_plan().resident_bytes;
+    let controller = RepairWorkspaceFaultController::default();
+    controller
+        .arm(
+            RepairWorkspaceFaultPoint::CandidateDirectorySynced,
+            2,
+            FaultAction::Error,
+        )
+        .unwrap();
+    let mut workspace = store
+        .begin_generation_repair_workspace_with_faults(admission, controller.clone())
+        .unwrap();
+    let error = workspace.execute_next_file(&source).unwrap_err();
+    assert_eq!(error.code, "INJECTED_IO_ERROR");
+    assert!(controller.was_triggered());
+    assert_eq!(source.calls.load(Ordering::Relaxed), 0);
+    let poisoned = workspace.execute_next_file(&source).unwrap_err();
+    assert_eq!(poisoned.code, "REPLICA_REPAIR_WORKSPACE_CONFLICT");
+    drop(workspace);
+    drop(store);
+
+    let store = LocalGenerationStore::open(temporary.path(), governor, config).unwrap();
+    let resumed_parent = SharedMemoryBudget::new(resident_bytes);
+    let mut resumed = store
+        .resume_generation_repair_workspace(&execution_digest, &resumed_parent)
+        .unwrap();
+    assert_eq!(resumed.sequence(), 3);
+    assert_eq!(
+        resumed.progress().phase,
+        GenerationRepairWorkspacePhase::BuildingFiles
+    );
+    assert!(matches!(
+        resumed.execute_next_file(&source).unwrap(),
+        GenerationRepairExecutionStep::FileCompleted(_)
+    ));
+    assert_eq!(source.calls.load(Ordering::Relaxed), 1);
+}
+
 #[test]
 fn generation_repair_workspace_resume_reconstructs_plan_and_reserves_only_remaining_capacity() {
     let temporary = persistent_test_directory();
@@ -1379,6 +1752,57 @@ fn generation_publication_fault_matrix_reopens_only_complete_old_or_new_current(
             assert_eq!(fs::read_dir(&reopened.staging).unwrap().count(), 0);
         }
     }
+}
+
+fn flat_executor_inputs(
+    installed: &InstalledGeneration,
+    replacement_receiver: &[u8],
+    reused_format: &[u8],
+) -> (ReplicaGenerationManifest, crate::GenerationRepairPlan) {
+    let source = ReplicaGenerationManifest::new(
+        Some(installed.manifest.generation_digest.clone()),
+        next_state(
+            &installed.manifest.receiver,
+            b"flat-executor-source-package",
+        ),
+        vec![
+            GenerationFile::new(
+                RECEIVER_CONTROL_PATH,
+                FileIntegrity {
+                    bytes: replacement_receiver.len() as u64,
+                    digest: Digest::blake3(replacement_receiver),
+                },
+            )
+            .unwrap(),
+            GenerationFile::new(
+                "database/FORMAT",
+                FileIntegrity {
+                    bytes: reused_format.len() as u64,
+                    digest: Digest::blake3(reused_format),
+                },
+            )
+            .unwrap(),
+        ],
+    )
+    .unwrap();
+    let logical = plan_generation_repair(
+        &installed.manifest,
+        &source,
+        Vec::new(),
+        GenerationRepairPlanLimits {
+            maximum_files: 8,
+            maximum_removed_files: 8,
+            maximum_ranges: 8,
+            maximum_differing_leaves: 8,
+            maximum_payload_transfer_bytes: 1024 * 1024,
+            maximum_sidecar_transfer_bytes: 1024 * 1024,
+            maximum_network_bytes: 2 * 1024 * 1024,
+            maximum_basis_copy_bytes: 1024 * 1024,
+            maximum_output_bytes: 1024 * 1024,
+        },
+    )
+    .unwrap();
+    (source, logical)
 }
 
 fn repair_inputs(

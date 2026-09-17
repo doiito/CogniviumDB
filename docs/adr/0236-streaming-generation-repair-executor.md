@@ -1,14 +1,14 @@
 # ADR-0236：流式Generation修复执行器与逐范围耐久证明
 
-- 状态：Partial implementation；ledger边界与provider-neutral extent SPI已实现，文件执行、发布与传输适配仍待实现
+- 状态：Partial implementation；ledger、provider-neutral extent SPI及Flat文件执行/恢复已实现，Merkle范围、最终发布与传输适配仍待实现
 - 日期：2026-09-18
 - 关联：ADR-0124、0223、0227、0233、0235
 
 ## 1. 上下文
 
 ADR-0235已经交付分层Merkle差异、逻辑动作计划、物理资源准入、耐久workspace和重启后的剩余容量
-重准入。当前workspace只能稳定到`Prepared`，还不能把`ReuseWhole`、`ReplaceWhole`和
-`PatchMerkleRanges`执行成新的不可变generation。
+重准入。当前实现已能把Flat `ReuseWhole`和`ReplaceWhole`推进为逐文件耐久prefix；Merkle成员、
+`PatchMerkleRanges`和最终不可变generation发布尚未实现。
 
 执行层同时面对四类不能混淆的事实：
 
@@ -198,4 +198,17 @@ object-safe source只返回owned `Read + Send`；响应在Reader暴露前必须�
 最后一个非整叶extent由payload长度规范截断。实际body的精确长度、EOF、BLAKE3和Merkle proof仍由下一步
 执行器独立完成，SPI不会把远端声明当成健康证明。
 
-这些切片都没有执行payload，也没有把`Prepared`冒充可发布状态；第9节第2项仍是下一实现边界。
+第三实现切片增加独立`repair_file.rs`和`repair_executor.rs`。Flat `ReuseWhole`从再次冻结的CURRENT basis
+顺序复制，Flat `ReplaceWhole`从已验证extent Reader顺序写入；两者都以固定buffer处理短读和
+`Interrupted`，要求精确长度、EOF及实际BLAKE3，随后执行文件sync、重新打开全量回读、文件身份复核和
+父目录sync。只有完整proof成功后，ledger才以规范文件prefix、耐久字节合计及coverage hash chain提交
+下一sequence。未checkpoint目标只在完整namespace证明后删除并重做，不采纳部分文件。
+
+resume现在允许并精确计量已完成prefix和一个当前部分Flat文件，重新打开所有已完成文件并重建coverage；
+任一摘要变化、未来成员、符号链接、特殊成员或超计划长度都在删除前失败关闭。ledger发布返回错误后，同一
+workspace实例进入poisoned状态，必须重开并从双槽最后有效sequence裁决，避免把“目录已sync但调用报错”
+误当成未提交。物理执行计划升级到v3，修正读/写字段的语义对应，并保守计入最坏情况下resume prefix与最终
+full proof各一次完整输出读取；响应头上限也纳入准入内存峰值。
+
+本切片仍没有执行Merkle sidecar/range，也没有进入`VerifyingGeneration`或发布CURRENT；
+`AllFilesDurable`只表示文件prefix耐久，不代表generation可发布。第9节第3项是下一实现边界。

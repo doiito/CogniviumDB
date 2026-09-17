@@ -10,6 +10,7 @@ use crate::{
 };
 
 pub const GENERATION_REPAIR_EXTENT_FORMAT_VERSION: u16 = 1;
+pub const GENERATION_REPAIR_MAX_RESPONSE_HEADER_BYTES: u64 = 64 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -390,6 +391,14 @@ impl ValidatedGenerationRepairExtent {
 
     pub fn into_reader(self) -> GenerationRepairExtentReader {
         self.reader
+    }
+
+    #[cfg(test)]
+    pub(super) fn for_test(declared_digest: Digest, reader: GenerationRepairExtentReader) -> Self {
+        Self {
+            declared_digest,
+            reader,
+        }
     }
 }
 

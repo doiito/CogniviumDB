@@ -20,6 +20,7 @@ use super::{
     repair_contract::{
         REPAIR_WORKSPACE_CONTRACT_BYTES, RepairWorkspaceContract, RepairWorkspaceContractResources,
     },
+    repair_executor::{validate_flat_namespace, verify_completed_flat_prefix},
     repair_ledger::{
         GenerationRepairWorkspacePhase, GenerationRepairWorkspaceProgress, LEDGER_FILES,
         RepairLedger, encode_ledger, publish_ledger, select_ledger,
@@ -28,19 +29,22 @@ use super::{
 
 const WORKSPACE_PREFIX: &str = "repair-";
 const INITIAL_PREFIX: &str = "repair-init-";
-const CONTROL_DIRECTORY: &str = "repair-control";
-const CONTRACT_FILE: &str = "WORKSPACE.bin";
-const PLAN_FILE: &str = "PLAN.json";
-const SOURCE_FILE: &str = "SOURCE.json";
+pub(super) const CONTROL_DIRECTORY: &str = "repair-control";
+pub(super) const CONTRACT_FILE: &str = "WORKSPACE.bin";
+pub(super) const PLAN_FILE: &str = "PLAN.json";
+pub(super) const SOURCE_FILE: &str = "SOURCE.json";
 #[derive(Debug)]
 pub struct GenerationRepairWorkspace {
-    path: PathBuf,
-    control: PathBuf,
-    admission: GenerationRepairAdmission,
-    ledger: RepairLedger,
-    governor: DeviceIoGovernor,
-    context: IoContext,
-    hooks: RepairWorkspaceHooks,
+    pub(super) path: PathBuf,
+    pub(super) control: PathBuf,
+    pub(super) admission: GenerationRepairAdmission,
+    pub(super) ledger: RepairLedger,
+    pub(super) governor: DeviceIoGovernor,
+    pub(super) context: IoContext,
+    pub(super) hooks: RepairWorkspaceHooks,
+    pub(super) poisoned: bool,
+    pub(super) basis: super::InstalledGeneration,
+    pub(super) config: LocalReplicationConfig,
 }
 
 impl GenerationRepairWorkspace {
@@ -77,6 +81,7 @@ impl GenerationRepairWorkspace {
     }
 
     fn ensure_prepared(&mut self) -> Result<()> {
+        self.require_usable()?;
         self.admission.check_deadline()?;
         match self.ledger.progress().phase {
             GenerationRepairWorkspacePhase::Initializing => {
@@ -85,15 +90,8 @@ impl GenerationRepairWorkspace {
                     self.source_manifest(),
                     self.execution_plan(),
                 )?;
-                publish_ledger(
-                    &self.control,
-                    &next,
-                    &self.governor,
-                    self.context,
-                    &self.hooks,
-                )?;
+                self.commit_ledger(next)?;
                 self.admission.check_deadline()?;
-                self.ledger = next;
                 Ok(())
             }
             GenerationRepairWorkspacePhase::Prepared => self.admission.check_deadline(),
@@ -101,6 +99,51 @@ impl GenerationRepairWorkspace {
                 "repair workspace has already advanced beyond initialization",
             )),
         }
+    }
+
+    pub(super) fn commit_ledger(&mut self, next: RepairLedger) -> Result<()> {
+        self.require_usable()?;
+        if let Err(value) = publish_ledger(
+            &self.control,
+            &next,
+            &self.governor,
+            self.context,
+            &self.hooks,
+        ) {
+            self.poisoned = true;
+            return Err(value);
+        }
+        self.ledger = next;
+        Ok(())
+    }
+
+    pub(super) fn require_usable(&self) -> Result<()> {
+        if self.poisoned {
+            Err(workspace_conflict(
+                "repair workspace must be reopened after uncertain publication",
+            ))
+        } else {
+            Ok(())
+        }
+    }
+
+    pub(super) fn require_execution_basis(&self) -> Result<&super::InstalledGeneration> {
+        self.require_usable()?;
+        let current = current_generation_name(
+            &self.admission.root,
+            &self.governor,
+            self.context,
+            self.config,
+        )?
+        .ok_or_else(|| workspace_conflict("repair basis current pointer is absent"))?;
+        if self.basis.path.file_name().and_then(|name| name.to_str()) != Some(current.as_str())
+            || self.basis.manifest.generation_digest != self.logical_plan().basis.generation_digest
+        {
+            return Err(workspace_conflict(
+                "repair basis no longer matches the current generation",
+            ));
+        }
+        Ok(&self.basis)
     }
 }
 
@@ -228,7 +271,26 @@ impl LocalGenerationStore {
         deadline.check().map_err(|_| workspace_timeout())?;
 
         let ledger = select_ledger(self, &control, &logical, &source, &execution)?;
-        let persisted = persisted_workspace_allocation(self, &control, &execution)?;
+        validate_flat_namespace(
+            &path,
+            &control,
+            &logical,
+            &execution,
+            &ledger,
+            &self.governor,
+            self.context,
+            deadline,
+        )?;
+        verify_completed_flat_prefix(
+            &path,
+            &logical,
+            &execution,
+            &ledger,
+            &self.governor,
+            self.context,
+            deadline,
+        )?;
+        let persisted = persisted_workspace_allocation(self, &path, &execution)?;
         let remaining_capacity = execution
             .capacity_bytes
             .checked_sub(persisted)
@@ -259,8 +321,16 @@ impl LocalGenerationStore {
             governor: self.governor.clone(),
             context: self.context,
             hooks: RepairWorkspaceHooks::default(),
+            poisoned: false,
+            basis,
+            config: self.config,
         };
-        workspace.ensure_prepared()?;
+        if matches!(
+            workspace.ledger.progress().phase,
+            GenerationRepairWorkspacePhase::Initializing | GenerationRepairWorkspacePhase::Prepared
+        ) {
+            workspace.ensure_prepared()?;
+        }
         Ok(workspace)
     }
 
@@ -304,6 +374,9 @@ impl LocalGenerationStore {
                 governor: self.governor.clone(),
                 context: self.context,
                 hooks,
+                poisoned: false,
+                basis: basis.clone(),
+                config: self.config,
             };
             workspace.ensure_prepared()?;
             return Ok(workspace);
@@ -399,6 +472,9 @@ impl LocalGenerationStore {
                 governor: self.governor.clone(),
                 context: self.context,
                 hooks,
+                poisoned: false,
+                basis: basis.clone(),
+                config: self.config,
             };
             workspace.ensure_prepared()?;
             return Ok(workspace);
@@ -416,6 +492,9 @@ impl LocalGenerationStore {
             governor: self.governor.clone(),
             context: self.context,
             hooks,
+            poisoned: false,
+            basis,
+            config: self.config,
         };
         workspace.ensure_prepared()?;
         Ok(workspace)
@@ -429,7 +508,7 @@ fn require_current_basis(
     require_current_basis_digest(store, &admission.logical_plan().basis.generation_digest)
 }
 
-fn require_current_basis_digest(
+pub(super) fn require_current_basis_digest(
     store: &LocalGenerationStore,
     expected_digest: &Digest,
 ) -> Result<super::InstalledGeneration> {
@@ -591,9 +670,10 @@ fn require_canonical_source(
 
 fn persisted_workspace_allocation(
     store: &LocalGenerationStore,
-    control: &Path,
+    workspace: &Path,
     execution: &GenerationRepairExecutionPlan,
 ) -> Result<u64> {
+    let control = workspace.join(CONTROL_DIRECTORY);
     let unit = execution.environment.allocation_unit_bytes;
     let mut bytes = unit
         .checked_mul(2)
@@ -629,12 +709,38 @@ fn persisted_workspace_allocation(
             continue;
         }
         let length = io::regular_file_length(&path, &store.governor, store.context)?;
-        if length == 0 || length > execution.limits.maximum_ledger_slot_bytes {
+        // A process can stop after creating the inactive slot and before its
+        // first write. `select_ledger` has already proved another slot valid;
+        // retain and account this zero-length crash artifact until the next
+        // publication overwrites it.
+        if length > execution.limits.maximum_ledger_slot_bytes {
             return Err(workspace_invalid(
                 "repair persisted ledger length is invalid",
             ));
         }
         bytes = add_persisted_allocation(bytes, length, unit)?;
+    }
+    let mut pending = vec![workspace.to_path_buf()];
+    while let Some(directory) = pending.pop() {
+        for (name, path, kind) in read_directory(&directory, &store.governor, store.context)? {
+            if directory == workspace && name == CONTROL_DIRECTORY {
+                continue;
+            }
+            if kind.is_symlink() || (!kind.is_dir() && !kind.is_file()) {
+                return Err(workspace_invalid(
+                    "repair persisted namespace contains a special member",
+                ));
+            }
+            if kind.is_dir() {
+                bytes = bytes
+                    .checked_add(unit)
+                    .ok_or_else(|| workspace_limit("repair directory allocation overflows"))?;
+                pending.push(path);
+            } else {
+                let length = io::regular_file_length(&path, &store.governor, store.context)?;
+                bytes = add_persisted_allocation(bytes, length, unit)?;
+            }
+        }
     }
     if bytes > execution.capacity_bytes {
         return Err(workspace_invalid(
@@ -708,16 +814,26 @@ fn validate_workspace_inventory(
     if entries.is_empty() && allow_partial {
         return Ok(());
     }
-    if entries.len() != 1
-        || entries[0].0 != CONTROL_DIRECTORY
-        || !entries[0].2.is_dir()
-        || entries[0].2.is_symlink()
-    {
+    let control_entry = entries
+        .iter()
+        .find(|entry| entry.0 == CONTROL_DIRECTORY)
+        .ok_or_else(|| workspace_invalid("repair workspace control directory is absent"))?;
+    if !control_entry.2.is_dir() || control_entry.2.is_symlink() {
         return Err(workspace_invalid(
-            "repair workspace root contains an unknown or special entry",
+            "repair workspace control entry is not a real directory",
         ));
     }
-    let control = &entries[0].1;
+    for (name, _, kind) in &entries {
+        if name == CONTROL_DIRECTORY {
+            continue;
+        }
+        if allow_partial || kind.is_symlink() || (!kind.is_dir() && !kind.is_file()) {
+            return Err(workspace_invalid(
+                "repair workspace root contains an unknown or special entry",
+            ));
+        }
+    }
+    let control = &control_entry.1;
     let control_entries = read_directory(control, governor, context)?;
     if control_entries.len() > config.max_inventory_entries {
         return Err(workspace_limit(

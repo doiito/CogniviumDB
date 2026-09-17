@@ -430,7 +430,7 @@ mod tests {
         let bytes = contract().encode().unwrap();
         assert_eq!(
             Digest::blake3(&bytes).value,
-            "13809f9890652e727ddc1822427c9533b598814ab5d44217b2f1c96d187c8820"
+            "6352718cefaa456072eccb4cd55b0d266d51c22f58f345ffb702d4e3cc5de308"
         );
     }
 }

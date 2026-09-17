@@ -18,9 +18,10 @@ use crate::{
 use super::{
     InstalledGeneration, LocalGenerationStore, current_generation_name, load_generation_manifest,
     repair_contract::REPAIR_WORKSPACE_CONTRACT_BYTES,
+    repair_source::GENERATION_REPAIR_MAX_RESPONSE_HEADER_BYTES,
 };
 
-pub const GENERATION_REPAIR_EXECUTION_PLAN_VERSION: u16 = 2;
+pub const GENERATION_REPAIR_EXECUTION_PLAN_VERSION: u16 = 3;
 
 const FIXED_LEDGER_CHECKPOINTS: u64 = 5;
 const FIXED_METADATA_OPERATIONS: u64 = 64;
@@ -202,7 +203,8 @@ impl GenerationRepairExecutionPlan {
             [
                 self.basis_read_bytes,
                 self.patch_readback_bytes,
-                self.output_write_bytes,
+                self.final_readback_bytes,
+                self.final_readback_bytes,
                 self.workspace_contract_bytes,
                 self.plan_document_bytes,
                 self.limits
@@ -216,7 +218,7 @@ impl GenerationRepairExecutionPlan {
         )?;
         let expected_device_write = checked_sum(
             [
-                self.final_readback_bytes,
+                self.output_write_bytes,
                 self.patch_readback_bytes,
                 self.workspace_contract_bytes,
                 self.plan_document_bytes,
@@ -246,6 +248,7 @@ impl GenerationRepairExecutionPlan {
         let minimum_temporary = [
             self.limits.transfer_buffer_bytes,
             usize::try_from(self.limits.maximum_ledger_slot_bytes).unwrap_or(usize::MAX),
+            usize::try_from(GENERATION_REPAIR_MAX_RESPONSE_HEADER_BYTES).unwrap_or(usize::MAX),
             REPAIR_WORKSPACE_CONTRACT_BYTES,
             usize::try_from(self.plan_document_bytes).unwrap_or(usize::MAX),
             usize::try_from(self.manifest_document_bytes).unwrap_or(usize::MAX),
@@ -527,6 +530,7 @@ pub fn plan_generation_repair_execution(
             logical.basis_copy_bytes,
             patch_readback_bytes,
             final_readback_bytes,
+            final_readback_bytes,
             control_read_bytes,
         ],
         "generation repair device reads",
@@ -562,6 +566,7 @@ pub fn plan_generation_repair_execution(
         limits.transfer_buffer_bytes,
         maximum_tree_reader_bytes,
         usize::try_from(limits.maximum_ledger_slot_bytes).unwrap_or(usize::MAX),
+        usize::try_from(GENERATION_REPAIR_MAX_RESPONSE_HEADER_BYTES).unwrap_or(usize::MAX),
         REPAIR_WORKSPACE_CONTRACT_BYTES,
         plan_document.len(),
         manifest_document.len(),

@@ -66,11 +66,13 @@ pub use generation_repair::{
 };
 pub use generation_store::{
     GENERATION_REPAIR_EXECUTION_PLAN_VERSION, GENERATION_REPAIR_EXTENT_FORMAT_VERSION,
-    GenerationCloneReceipt, GenerationReclamationReceipt, GenerationRepairAdmission,
-    GenerationRepairExecutionEnvironment, GenerationRepairExecutionLimits,
-    GenerationRepairExecutionPlan, GenerationRepairExtentIdentity, GenerationRepairExtentMember,
-    GenerationRepairExtentReader, GenerationRepairExtentRequest, GenerationRepairExtentResponse,
-    GenerationRepairExtentSource, GenerationRepairExtentSourceIdentity, GenerationRepairWorkspace,
+    GENERATION_REPAIR_MAX_RESPONSE_HEADER_BYTES, GenerationCloneReceipt,
+    GenerationReclamationReceipt, GenerationRepairAdmission, GenerationRepairExecutionEnvironment,
+    GenerationRepairExecutionLimits, GenerationRepairExecutionPlan, GenerationRepairExecutionStep,
+    GenerationRepairExtentIdentity, GenerationRepairExtentMember, GenerationRepairExtentReader,
+    GenerationRepairExtentRequest, GenerationRepairExtentResponse, GenerationRepairExtentSource,
+    GenerationRepairExtentSourceIdentity, GenerationRepairFileExecutionAction,
+    GenerationRepairFileExecutionReceipt, GenerationRepairWorkspace,
     GenerationRepairWorkspacePhase, GenerationRepairWorkspaceProgress, GenerationScrubBatchReceipt,
     GenerationScrubConfig, GenerationScrubFileMode, GenerationScrubSession, GenerationStaging,
     InstalledGeneration, LocalGenerationReader, LocalGenerationStore,

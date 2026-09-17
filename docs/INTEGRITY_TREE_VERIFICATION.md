@@ -2,7 +2,7 @@
 
 - 日期：2026-09-18
 - 规格：[ADR-0227](adr/0227-versioned-chunk-merkle-integrity-forest.md)、[ADR-0233](adr/0233-paged-integrity-tree-reader.md)、[ADR-0234](adr/0234-bounded-external-integrity-tree-builder.md)、[ADR-0235](adr/0235-hierarchical-merkle-difference-and-immutable-repair.md)
-- 状态：通用resident/paged reader、有界external builder、分层差异报告、generation动作、物理准入与耐久workspace初始化、generation v2、Engine接入及持久渐进scrub已实现；generation payload/range修复执行、物理HDD和当前提交双原生认证仍开放
+- 状态：通用resident/paged reader、有界external builder、分层差异报告、generation动作、物理准入、耐久workspace及Flat文件修复执行/恢复、generation v2、Engine接入和持久渐进scrub已实现；Merkle range与最终发布、物理HDD和当前提交双原生认证仍开放
 
 ## 已实现边界
 
@@ -47,6 +47,7 @@ reader现同时提供resident与paged后端。paged打开在任何payload证明�
 19. 固定512-byte workspace合同绑定四个身份digest、limits、环境、resident/capacity与PLAN/SOURCE长度，并具有跨架构golden及逐区域损坏拒绝；resume在该固定reservation中读取合同，父内存增长成功后才枚举/解析JSON，重新计算完整物理计划并验证CURRENT basis。真实store重开无需旧admission，按allocation unit扣除根/控制目录、合同、PLAN/SOURCE和实际ledger槽后只持有精确剩余容量；父内存少1、重新签名环境漂移与CURRENT变化均失败且资源归零。
 20. ledger规范、coverage初值、显式状态successor、双槽发布和恢复选择由独立`repair_ledger`模块所有；固定合成v1 ledger JSON的BLAKE3为`7796f63182669023db44a675e259af98376784daaf5610ad49b549a6979a68d4`，防止模块拆分或后续执行状态增加时无意改变既有wire。workspace故障矩阵与全量replication-local测试继续证明最后有效槽选择和资源释放。
 21. provider-neutral extent身份绑定execution/source/receiver、文件ordinal/path、完整文件/Merkle身份、payload或sidecar及规范叶范围；完整payload和范围请求的固定摘要分别为`9e28ece3d5995f7a7429ff8d8ad5f26e41f0769a0aa3b0d7a9d77371e39261af`与`c407ebe9745a61f8e0eb4674896ef955b563971a05b85e755d2208ded8f4d0d5`。object-safe source、零字节payload、最后非整叶、sidecar边界和重新签名结构篡改通过；响应身份、声明长度/摘要和header/body上限在Reader暴露前失败关闭。body流的精确EOF与实际摘要属于后续执行器门禁，不能由本项测试代替。
+22. Flat复用与替换通过同一受治理文件内核执行，短读、`Interrupted`、短/长body、错误摘要、过期deadline和buffer上限均失败关闭；文件sync后重新打开全量回读并同步父目录，随后才提交sequence 4起的规范文件prefix。未checkpoint文件可重做，重开重新验证全部已完成prefix并重建coverage；位腐、未来成员、特殊成员和发布不确定性分别拒绝且保留证据。物理计划v3另外计入最坏resume proof读取，并保持ledger v1 wire digest不变。
 
 固定跨架构fixture为3个完整64 KiB leaf加17字节尾部：
 
@@ -78,7 +79,7 @@ cargo fmt --all -- --check
 ## 未完成门禁
 
 - 范围读取返回payload owner而不二次读取的上层集成；
-- generation repair workspace的basis复制、远端range传输、断点目标写后回读、最终full proof/语义verify和不可变新generation发布；
+- generation repair workspace的Merkle sidecar/range传输、逐范围断点回读、最终generation级full proof/语义verify和不可变新generation发布；
 - `/dev-data`生产profile规模工具、独占物理HDD 1/4/16 MiB至少30对及前台P95/P99干扰；
 - 当前提交原生x86-64/ARM64逐字节fixture、互换消费和完整质量门禁。
 
