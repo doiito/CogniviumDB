@@ -245,6 +245,42 @@ pub(crate) fn read_bounded(
     Ok(bytes)
 }
 
+pub(crate) fn read_exact_file<const N: usize>(
+    path: &Path,
+    kind: &str,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+) -> Result<[u8; N]> {
+    let mut file = open_regular(path, governor, context)?;
+    let length = metadata_operation(governor, context, || file.metadata())
+        .map_err(map_governed)?
+        .len();
+    if length != N as u64 {
+        return Err(corrupt(format!(
+            "replication {kind} has a noncanonical length"
+        )));
+    }
+    let mut bytes = [0_u8; N];
+    read_exact(&mut file, &mut bytes, governor, context).map_err(map_governed)?;
+    let mut extra = [0_u8; 1];
+    let mut reader = GovernedReader::new(file, governor.clone(), context);
+    if reader.read(&mut extra).map_err(io_error)? != 0 {
+        return Err(corrupt(format!("replication {kind} grew while being read")));
+    }
+    Ok(bytes)
+}
+
+pub(crate) fn regular_file_length(
+    path: &Path,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+) -> Result<u64> {
+    let file = open_regular(path, governor, context)?;
+    metadata_operation(governor, context, || file.metadata())
+        .map_err(map_governed)
+        .map(|metadata| metadata.len())
+}
+
 pub(crate) fn sync_file(
     file: &File,
     governor: &DeviceIoGovernor,

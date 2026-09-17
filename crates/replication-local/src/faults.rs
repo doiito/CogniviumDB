@@ -238,6 +238,9 @@ pub type ScrubFaultController = cognivium_testkit::fault::FaultController<ScrubF
 pub enum RepairWorkspaceFaultPoint {
     InitialDirectoryCreated,
     ControlDirectoryCreated,
+    ContractCreated,
+    ContractWritten,
+    ContractSynced,
     PlanCreated,
     PlanWritten,
     PlanSynced,
@@ -261,9 +264,12 @@ pub enum RepairWorkspaceFaultPoint {
 
 #[cfg(any(test, feature = "fault-injection"))]
 impl RepairWorkspaceFaultPoint {
-    pub const INITIAL_PUBLICATION: [Self; 15] = [
+    pub const INITIAL_PUBLICATION: [Self; 18] = [
         Self::InitialDirectoryCreated,
         Self::ControlDirectoryCreated,
+        Self::ContractCreated,
+        Self::ContractWritten,
+        Self::ContractSynced,
         Self::PlanCreated,
         Self::PlanWritten,
         Self::PlanSynced,

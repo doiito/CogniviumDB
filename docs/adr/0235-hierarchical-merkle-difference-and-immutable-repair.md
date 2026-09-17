@@ -1,6 +1,6 @@
 # ADR-0235：分层Merkle差异定位与不可变修复协议
 
-- 状态：Partial implementation；分层差异内核、generation动作计划、物理执行准入及耐久workspace初始化已实现，payload/range执行与远端修复状态机未完成
+- 状态：Partial implementation；分层差异内核、generation动作计划、物理执行准入、耐久workspace初始化及有界重开已实现，payload/range执行与远端修复状态机未完成
 - 日期：2026-09-18
 - 关联：ADR-0223、ADR-0227、ADR-0231、ADR-0233、ADR-0234
 
@@ -57,7 +57,7 @@
 - 私有目录、规范plan文档、两个耐久ledger槽、最终Manifest、CURRENT.next及目录发布余量；
 - 一次执行尝试的basis顺序读取、差异extent写后回读、最终payload/sidecar full proof、数据写入、ledger checkpoint和控制文件读写上界；
 - 文件、范围和固定阶段推导出的ledger checkpoint数，以及文件/目录/ledger/发布协议推导出的metadata操作上界；
-- plan与source Manifest常驻编码量，加上传输buffer、分页树reader和ledger编码中最大临时对象形成的父内存上界；
+- plan与source Manifest常驻编码量，加上传输buffer、分页树reader、ledger编码和最大PLAN/SOURCE输入buffer中最大临时对象形成的父内存上界；
 - 覆盖整个能力生命周期的单调时钟deadline。
 
 容量计划保守地允许repair控制文件与完整目标generation同时存在；ledger采用两个交替槽，任何时刻只需一个已提交槽和一个候选槽，不依赖原地覆盖。设备I/O字节是单次执行尝试的上界，不把任意次数进程重启伪装成有限总量；每次恢复形成新尝试并重新准入。执行能力必须在创建任何workspace或读取basis/source payload之前，先验证CURRENT仍指向所绑定basis，再从调用方提供的父内存预算和generation store共享容量域取得不可复制permit。transfer buffer不得超过共享设备调度器的单请求上限；后续每个实际I/O仍以maintenance类别和同一deadline逐请求调度，不允许用一个长生命周期I/O permit饿死查询或checkpoint。
@@ -101,6 +101,7 @@ workspace根就是未来generation根，而不是再包一层目标目录。其�
 ```text
 repair-<execution-digest>/
   repair-control/
+    WORKSPACE.bin
     PLAN.json
     SOURCE.json
     LEDGER-0.json
@@ -135,6 +136,28 @@ ledger格式绑定basis/source/logical/execution四个digest、单调sequence、
 `install-*`的无条件删除规则。未知名称、符号链接、特殊文件、超限inventory或repair目录中的未知成员
 在首次删除前统一失败关闭，避免攻击者借私有前缀扩大递归删除范围。
 
+#### 2.4.2 有界重开与剩余容量重准入
+
+resume不能先解析任意大小ledger再从ledger中取得自身上限。每个workspace因此增加固定512 byte的
+`repair-control/WORKSPACE.bin` bootstrap contract，使用独立版本、固定大端字段和尾部BLAKE3，绑定
+basis/logical/source/execution四个digest、完整执行limits、resident/capacity与PLAN/SOURCE精确字节，以及目标
+allocation unit、Manifest/control和设备单请求上限。初始化先同步该contract再写任何JSON；workspace目录名
+必须等于contract中的execution digest。未知版本、非零保留字节、错误摘要、数值不能转换到当前架构或
+当前store/device环境漂移均失败关闭，不尝试猜测旧计划。
+
+resume由调用方提供父内存账户，但不要求重新提供逻辑plan、source Manifest或旧admission。它先取得
+精确512-byte reservation并把contract读入固定栈buffer；contract通过后在同一个不可复制reservation上
+原子`grow`到物理计划的完整resident上限，内存少1必须发生在读取PLAN、SOURCE或ledger之前。随后有界
+加载并验证规范PLAN/SOURCE、当前basis Manifest和双槽ledger，以contract中的limits/environment重新计算
+完整物理计划；任何字段或execution digest漂移均拒绝。
+
+Prepared阶段的已持久allocation只包括workspace根、控制目录、固定contract、规范PLAN、SOURCE及实际
+存在的一个或两个ledger槽，全部按contract绑定的真实allocation unit逐项取整。新尝试从物理计划总容量
+减去该已验证量，仅为尚未持久化的文件、目录、ledger增长与发布余量取得共享容量permit；当前文件系统
+可用量已经反映持久部分，不能再次预留完整计划形成双重计费。减法下溢、环境变化、未知成员、文件长度
+漂移或零剩余均失败关闭。每次resume建立新的单调deadline和一次尝试I/O上界；已消耗的旧进程时间与I/O
+不能伪装成仍被旧capability持有。
+
 ## 3. 资源与HDD策略
 
 - 差异树比较复用ADR-0233的分页sidecar和固定槽LRU，不重新常驻整棵树；
@@ -164,7 +187,7 @@ ledger格式绑定basis/source/logical/execution四个digest、单调sequence、
 
 ## 6. 当前阶段边界
 
-本ADR已实现第1阶段分层差异内核、第2A阶段纯generation动作计划、第2B阶段物理执行准入和第2C阶段的耐久workspace初始化。它们关闭现有逐叶`O(N)`稀疏比较、非规范动作选择、workspace前资源欠账以及初始化崩溃后误删任务的问题，但在剩余容量重准入、payload/range执行、远端range协议和最终发布状态机完成前，不得描述为“差异修复已交付”，也不改变默认V1或生产功能开关。
+本ADR已实现第1阶段分层差异内核、第2A阶段纯generation动作计划、第2B阶段物理执行准入、第2C阶段耐久workspace初始化和第2D阶段有界重开。它们关闭现有逐叶`O(N)`稀疏比较、非规范动作选择、workspace前资源欠账、初始化崩溃后误删任务以及重启后完整容量重复预留的问题，但在payload/range执行、远端range协议和最终发布状态机完成前，不得描述为“差异修复已交付”，也不改变默认V1或生产功能开关。
 
 ## 7. 第1阶段实现证据
 
@@ -191,7 +214,7 @@ ledger格式绑定basis/source/logical/execution四个digest、单调sequence、
 ## 10. 第2C阶段workspace初始化证据
 
 `generation_store::repair_workspace`现以`repair-<execution-digest>`确定性命名耐久任务，初始化只在
-规范`repair-init-<uuid>`目录中执行。逻辑plan、source Manifest和sequence 1 ledger分别create-new、
+规范`repair-init-<uuid>`目录中执行。固定`WORKSPACE.bin`、逻辑plan、source Manifest和sequence 1 ledger分别create-new、
 写入并同步，控制目录和初始化目录同步后才no-replace rename并同步`staging/`；随后另写槽1的
 sequence 2，把状态从`Initializing`推进为`Prepared`。两个ledger都嵌入并验证完整物理执行计划，
 自摘要绑定basis/source/logical/execution四个身份、阶段和耐久计数；重开只选择槽位正确、身份完整且
@@ -204,8 +227,25 @@ sequence 2，把状态从`Initializing`推进为`Prepared`。两个ledger都嵌�
 耐久任务。
 
 自动测试覆盖首次创建、同execution digest幂等重开、store进程重开后保留任务、父内存/容量释放、
-未知初始化成员不删除，以及15个初始化发布边界和4个第二槽发布边界的Error、panic与独立进程
+未知初始化成员不删除，以及18个初始化发布边界和4个第二槽发布边界的Error、panic与独立进程
 `exit(86)`。全部边界重开后都只恢复为最后有效sequence，并可继续达到sequence 2 `Prepared`。
 
-本阶段仍没有对已有workspace按实际持久allocation重新取得“剩余容量”permit，也没有复制basis、下载
-range、写后回读、最终full proof、数据库语义verify或CURRENT发布；这些仍是后续2D/3阶段硬门禁。
+本阶段仍没有复制basis、下载range、写后回读、最终full proof、数据库语义verify或CURRENT发布；这些仍是
+后续第3阶段硬门禁。
+
+## 11. 第2D阶段有界重开证据
+
+`LocalGenerationStore::resume_generation_repair_workspace`只需要execution digest和调用方父内存账户，不要求
+调用方重新构造旧逻辑输入或admission。实现先在512 byte reservation下用固定栈buffer读取并验证
+`WORKSPACE.bin`，随后在同一不可复制reservation上增长到合同声明的完整resident量；只有增长成功后才
+枚举控制目录并解析PLAN、SOURCE和ledger；两个原始文档buffer按顺序释放，不在峰值阶段同时保留。
+PLAN/SOURCE必须是规范编码，当前CURRENT必须仍为合同basis，
+实际allocation unit、Manifest/control上限和设备单请求上限必须逐字段相同；完整物理计划由持久输入重新
+计算并与合同全部字段及execution digest比较，合同不能直接授权执行。
+
+重开在清除无效ledger候选后，按真实allocation unit逐项统计workspace根、控制目录、固定合同、规范
+PLAN/SOURCE和实际存在的ledger槽，仅为`capacity_bytes - persisted_allocation`申请共享设备容量；下溢、零
+剩余和任一长度漂移都失败关闭。成功capability公开实际持有的resident与剩余容量，drop后两类父资源均
+归零。自动测试覆盖无旧admission的真实store重开、精确剩余容量、完整resident父预算少1、重新计算后的
+执行计划逐字段相同、重新签名的环境漂移和CURRENT basis变化；固定合同还具有跨架构golden并对magic、
+版本、保留位、字段区和尾部摘要损坏失败关闭。

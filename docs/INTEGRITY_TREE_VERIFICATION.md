@@ -43,7 +43,8 @@ reader现同时提供resident与paged后端。paged打开在任何payload证明�
 15. resident/paged对相同差异产生逐字段相同报告，过期deadline在节点读取前失败，规范验证拒绝可重新摘要的相邻未合并区间。
 16. generation动作计划同时覆盖复用、Flat/稠密Merkle整文件替换、稀疏Merkle范围补丁、新增与删除；差异报告错路径、重复、反向或错sidecar失败关闭，缺失报告安全退化整文件；九类逻辑上限精确值通过且少1拒绝，计划固定摘要、序列化往返、父链/receiver/term与结构篡改均拒绝。
 17. generation物理计划覆盖payload/sidecar逐文件allocation取整、私有目录、plan、双ledger槽、Manifest/CURRENT及发布余量，并分别冻结basis读取、patch回读、最终full proof、写入、metadata、分页reader与父内存上界；七类物理上限精确值通过且少1拒绝，固定execution digest、JSON往返、未知树算法、超设备请求和重新摘要篡改均失败关闭。真实admission在staging为零时取得父内存与共享容量permit，能力释放后两者归零，父内存少1不产生目录或泄漏permit。
-18. generation repair workspace以execution digest确定性命名，逻辑plan、source Manifest和sequence 1 ledger同步后才发布目录，再以另一槽sequence 2提交`Prepared`；同任务幂等打开、store重开保留、无效候选回退、未知初始化成员不删除及父资源drop守恒通过。15个初始化边界与4个第二槽边界分别覆盖Error、panic和独立进程`exit(86)`，重开只能选择最后一个身份完整、槽位正确且与另一有效槽sequence相邻的ledger。
+18. generation repair workspace以execution digest确定性命名，固定合同、逻辑plan、source Manifest和sequence 1 ledger同步后才发布目录，再以另一槽sequence 2提交`Prepared`；同任务幂等打开、store重开保留、无效候选回退、未知初始化成员不删除及父资源drop守恒通过。18个初始化边界与4个第二槽边界分别覆盖Error、panic和独立进程`exit(86)`，重开只能选择最后一个身份完整、槽位正确且与另一有效槽sequence相邻的ledger。
+19. 固定512-byte workspace合同绑定四个身份digest、limits、环境、resident/capacity与PLAN/SOURCE长度，并具有跨架构golden及逐区域损坏拒绝；resume在该固定reservation中读取合同，父内存增长成功后才枚举/解析JSON，重新计算完整物理计划并验证CURRENT basis。真实store重开无需旧admission，按allocation unit扣除根/控制目录、合同、PLAN/SOURCE和实际ledger槽后只持有精确剩余容量；父内存少1、重新签名环境漂移与CURRENT变化均失败且资源归零。
 
 固定跨架构fixture为3个完整64 KiB leaf加17字节尾部：
 
@@ -75,7 +76,7 @@ cargo fmt --all -- --check
 ## 未完成门禁
 
 - 范围读取返回payload owner而不二次读取的上层集成；
-- 已有generation repair workspace的剩余容量重准入、basis复制、远端range传输、断点目标写后回读、最终full proof/语义verify和不可变新generation发布；
+- generation repair workspace的basis复制、远端range传输、断点目标写后回读、最终full proof/语义verify和不可变新generation发布；
 - `/dev-data`生产profile规模工具、独占物理HDD 1/4/16 MiB至少30对及前台P95/P99干扰；
 - 当前提交原生x86-64/ARM64逐字节fixture、互换消费和完整质量门禁。
 

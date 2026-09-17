@@ -1,7 +1,11 @@
 use std::path::{Path, PathBuf};
 
-use cognivium_common::{Digest, Result, StableError};
-use cognivium_resource_governor::{DeviceIoGovernor, IoContext};
+use std::time::Duration;
+
+use cognivium_common::{Deadline, Digest, Result, SharedMemoryBudget, StableError};
+use cognivium_resource_governor::{
+    DeviceIoGovernor, IoContext, filesystem_capacity, stream_io::metadata_result_operation,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -12,13 +16,18 @@ use crate::{
 };
 
 use super::{
-    GenerationRepairAdmission, GenerationRepairExecutionPlan, LocalGenerationStore,
-    current_generation_name, load_generation_manifest, read_directory,
+    GenerationRepairAdmission, GenerationRepairExecutionEnvironment, GenerationRepairExecutionPlan,
+    LocalGenerationStore, current_generation_name, load_generation_manifest,
+    plan_generation_repair_execution, read_directory,
+    repair_contract::{
+        REPAIR_WORKSPACE_CONTRACT_BYTES, RepairWorkspaceContract, RepairWorkspaceContractResources,
+    },
 };
 
 const WORKSPACE_PREFIX: &str = "repair-";
 const INITIAL_PREFIX: &str = "repair-init-";
 const CONTROL_DIRECTORY: &str = "repair-control";
+const CONTRACT_FILE: &str = "WORKSPACE.bin";
 const PLAN_FILE: &str = "PLAN.json";
 const SOURCE_FILE: &str = "SOURCE.json";
 const LEDGER_FILES: [&str; 2] = ["LEDGER-0.json", "LEDGER-1.json"];
@@ -93,6 +102,14 @@ impl GenerationRepairWorkspace {
 
     pub fn source_manifest(&self) -> &ReplicaGenerationManifest {
         self.admission.source_manifest()
+    }
+
+    pub const fn reserved_memory_bytes(&self) -> usize {
+        self.admission.reserved_memory_bytes()
+    }
+
+    pub fn reserved_capacity_bytes(&self) -> u64 {
+        self.admission.reserved_capacity_bytes()
     }
 
     fn ensure_prepared(&mut self) -> Result<()> {
@@ -262,6 +279,158 @@ impl LocalGenerationStore {
         self.begin_generation_repair_workspace_inner(admission, RepairWorkspaceHooks::default())
     }
 
+    /// Reopens a durable repair task from its authenticated fixed-width
+    /// bootstrap contract. Only the allocation not already represented by
+    /// durable workspace members is reserved again.
+    pub fn resume_generation_repair_workspace(
+        &self,
+        execution_digest: &Digest,
+        memory: &SharedMemoryBudget,
+    ) -> Result<GenerationRepairWorkspace> {
+        self.require_healthy()?;
+        let path = self.staging.join(workspace_name(execution_digest)?);
+        if !io::path_exists(&path, &self.governor, self.context)? {
+            return Err(workspace_conflict("repair workspace is absent"));
+        }
+        let control = path.join(CONTROL_DIRECTORY);
+
+        // The fixed bootstrap is the only workspace input read before the
+        // complete resident allocation is held.
+        let mut memory_reservation = memory.reserve(REPAIR_WORKSPACE_CONTRACT_BYTES)?;
+        io::require_real_directory(&path, &self.governor, self.context)?;
+        io::require_real_directory(&control, &self.governor, self.context)?;
+        let contract_bytes = io::read_exact_file::<REPAIR_WORKSPACE_CONTRACT_BYTES>(
+            &control.join(CONTRACT_FILE),
+            "repair workspace contract",
+            &self.governor,
+            self.context,
+        )?;
+        let contract =
+            RepairWorkspaceContract::decode(&contract_bytes).map_err(map_workspace_invalid)?;
+        if &contract.execution_digest != execution_digest {
+            return Err(workspace_conflict(
+                "repair workspace name differs from its contract",
+            ));
+        }
+        let deadline = Deadline::after(Duration::from_millis(contract.limits.deadline_millis));
+        deadline.check().map_err(|_| workspace_timeout())?;
+        let resident_bytes = contract.resident_bytes()?;
+        memory_reservation.grow(
+            resident_bytes
+                .checked_sub(REPAIR_WORKSPACE_CONTRACT_BYTES)
+                .ok_or_else(|| workspace_invalid("repair resident contract is too small"))?,
+        )?;
+        deadline.check().map_err(|_| workspace_timeout())?;
+        validate_workspace_inventory(&path, &self.governor, self.context, self.config, false)?;
+
+        let filesystem = metadata_result_operation(&self.governor, self.context, || {
+            filesystem_capacity(&self.root)
+        })?;
+        let environment = GenerationRepairExecutionEnvironment {
+            allocation_unit_bytes: filesystem.allocation_unit_bytes,
+            maximum_manifest_bytes: self.config.max_manifest_bytes,
+            maximum_control_bytes: self.config.max_control_bytes,
+            maximum_io_request_bytes: self.governor.config().max_request_bytes,
+        };
+        if environment != contract.environment {
+            return Err(workspace_conflict(
+                "repair execution environment changed since admission",
+            ));
+        }
+
+        let plan_bytes = io::read_bounded(
+            &control.join(PLAN_FILE),
+            contract.plan_document_bytes,
+            "repair logical plan",
+            &self.governor,
+            self.context,
+        )?;
+        deadline.check().map_err(|_| workspace_timeout())?;
+        let logical: GenerationRepairPlan = serde_json::from_slice(&plan_bytes)
+            .map_err(|value| workspace_invalid(format!("repair plan is invalid: {value}")))?;
+        require_canonical_plan(&logical, &plan_bytes, contract.limits.maximum_plan_bytes)?;
+        if plan_bytes.len() as u64 != contract.plan_document_bytes
+            || logical.plan_digest != contract.logical_plan_digest
+        {
+            return Err(workspace_conflict(
+                "repair logical plan differs from its contract",
+            ));
+        }
+        drop(plan_bytes);
+
+        let source_bytes = io::read_bounded(
+            &control.join(SOURCE_FILE),
+            contract.manifest_document_bytes,
+            "repair source manifest",
+            &self.governor,
+            self.context,
+        )?;
+        deadline.check().map_err(|_| workspace_timeout())?;
+        let source: ReplicaGenerationManifest = serde_json::from_slice(&source_bytes)
+            .map_err(|value| workspace_invalid(format!("repair source is invalid: {value}")))?;
+        require_canonical_source(&source, &source_bytes, environment.maximum_manifest_bytes)?;
+        if source_bytes.len() as u64 != contract.manifest_document_bytes
+            || source.generation_digest != contract.source_generation_digest
+        {
+            return Err(workspace_conflict(
+                "repair source differs from its contract",
+            ));
+        }
+        drop(source_bytes);
+
+        let basis = require_current_basis_digest(self, &contract.basis_generation_digest)?;
+        let execution = plan_generation_repair_execution(
+            &logical,
+            &basis.manifest,
+            &source,
+            environment,
+            self.integrity_runtime.as_ref(),
+            contract.limits,
+        )?;
+        if contract != contract_for_inputs(&logical, &source, &execution)? {
+            return Err(workspace_conflict(
+                "repair execution plan differs from its durable contract",
+            ));
+        }
+        deadline.check().map_err(|_| workspace_timeout())?;
+
+        let ledger = select_ledger(self, &control, &logical, &source, &execution)?;
+        let persisted = persisted_workspace_allocation(self, &control, &execution)?;
+        let remaining_capacity = execution
+            .capacity_bytes
+            .checked_sub(persisted)
+            .filter(|bytes| *bytes != 0)
+            .ok_or_else(|| {
+                workspace_invalid("repair workspace persisted allocation exceeds its plan")
+            })?;
+        deadline.check().map_err(|_| workspace_timeout())?;
+        let capacity = self.governor.reserve_capacity(
+            filesystem.available_bytes,
+            remaining_capacity,
+            self.config.capacity_emergency_reserve_bytes,
+        )?;
+        let admission = GenerationRepairAdmission::recovered(
+            self.root.clone(),
+            logical,
+            source,
+            execution,
+            deadline,
+            memory_reservation,
+            capacity,
+        )?;
+        let mut workspace = GenerationRepairWorkspace {
+            path,
+            control,
+            admission,
+            ledger,
+            governor: self.governor.clone(),
+            context: self.context,
+            hooks: RepairWorkspaceHooks::default(),
+        };
+        workspace.ensure_prepared()?;
+        Ok(workspace)
+    }
+
     #[cfg(any(test, feature = "fault-injection"))]
     pub fn begin_generation_repair_workspace_with_faults(
         &self,
@@ -306,6 +475,7 @@ impl LocalGenerationStore {
             workspace.ensure_prepared()?;
             return Ok(workspace);
         }
+        let contract_bytes = contract_for_admission(&admission)?.encode()?;
         let plan_bytes = encode_plan(&admission)?;
         let source_bytes = encode_source(&admission, self.config)?;
         let ledger = RepairLedger::initial(
@@ -329,6 +499,19 @@ impl LocalGenerationStore {
         let control = initial.join(CONTROL_DIRECTORY);
         io::create_directory(&control, &self.governor, self.context)?;
         hooks.hit(RepairWorkspaceFaultPoint::ControlDirectoryCreated)?;
+        write_initial_document(
+            &control.join(CONTRACT_FILE),
+            &contract_bytes,
+            &self.governor,
+            self.context,
+            &hooks,
+            InitialDocumentFaults {
+                created: RepairWorkspaceFaultPoint::ContractCreated,
+                written: RepairWorkspaceFaultPoint::ContractWritten,
+                synced: RepairWorkspaceFaultPoint::ContractSynced,
+            },
+        )?;
+        admission.check_deadline()?;
         write_initial_document(
             &control.join(PLAN_FILE),
             &plan_bytes,
@@ -410,6 +593,13 @@ fn require_current_basis(
     store: &LocalGenerationStore,
     admission: &GenerationRepairAdmission,
 ) -> Result<super::InstalledGeneration> {
+    require_current_basis_digest(store, &admission.logical_plan().basis.generation_digest)
+}
+
+fn require_current_basis_digest(
+    store: &LocalGenerationStore,
+    expected_digest: &Digest,
+) -> Result<super::InstalledGeneration> {
     let name = current_generation_name(&store.root, &store.governor, store.context, store.config)?
         .ok_or_else(|| workspace_conflict("repair basis current pointer is absent"))?;
     let basis = load_generation_manifest(
@@ -419,7 +609,7 @@ fn require_current_basis(
         store.context,
         store.config,
     )?;
-    if basis.manifest.generation_digest != admission.logical_plan().basis.generation_digest {
+    if &basis.manifest.generation_digest != expected_digest {
         return Err(workspace_conflict(
             "repair basis no longer matches the current generation",
         ));
@@ -434,6 +624,19 @@ fn load_workspace(
 ) -> Result<RepairLedger> {
     validate_workspace_inventory(path, &store.governor, store.context, store.config, false)?;
     let control = path.join(CONTROL_DIRECTORY);
+    let contract_bytes = io::read_exact_file::<REPAIR_WORKSPACE_CONTRACT_BYTES>(
+        &control.join(CONTRACT_FILE),
+        "repair workspace contract",
+        &store.governor,
+        store.context,
+    )?;
+    let contract =
+        RepairWorkspaceContract::decode(&contract_bytes).map_err(map_workspace_invalid)?;
+    if contract != contract_for_admission(admission)? {
+        return Err(workspace_conflict(
+            "repair workspace contract differs from its admission",
+        ));
+    }
     let plan_bytes = io::read_bounded(
         &control.join(PLAN_FILE),
         admission.execution_plan().limits.maximum_plan_bytes,
@@ -466,7 +669,13 @@ fn load_workspace(
             "repair workspace source differs from its admission",
         ));
     }
-    select_ledger(store, &control, admission)
+    select_ledger(
+        store,
+        &control,
+        admission.logical_plan(),
+        admission.source_manifest(),
+        admission.execution_plan(),
+    )
 }
 
 enum SlotState {
@@ -478,7 +687,9 @@ enum SlotState {
 fn select_ledger(
     store: &LocalGenerationStore,
     control: &Path,
-    admission: &GenerationRepairAdmission,
+    logical: &GenerationRepairPlan,
+    source: &ReplicaGenerationManifest,
+    execution: &GenerationRepairExecutionPlan,
 ) -> Result<RepairLedger> {
     let mut slots = [SlotState::Missing, SlotState::Missing];
     for (index, name) in LEDGER_FILES.iter().enumerate() {
@@ -486,7 +697,7 @@ fn select_ledger(
         if !io::path_exists(&path, &store.governor, store.context)? {
             continue;
         }
-        slots[index] = match read_ledger(store, &path, admission) {
+        slots[index] = match read_ledger(store, &path, logical, source, execution) {
             Ok(ledger) if slot_for_sequence(ledger.sequence) == index => {
                 SlotState::Valid(Box::new(ledger))
             }
@@ -547,22 +758,20 @@ fn select_ledger(
 fn read_ledger(
     store: &LocalGenerationStore,
     path: &Path,
-    admission: &GenerationRepairAdmission,
+    logical: &GenerationRepairPlan,
+    source: &ReplicaGenerationManifest,
+    execution: &GenerationRepairExecutionPlan,
 ) -> Result<RepairLedger> {
     let bytes = io::read_bounded(
         path,
-        admission.execution_plan().limits.maximum_ledger_slot_bytes,
+        execution.limits.maximum_ledger_slot_bytes,
         "repair ledger",
         &store.governor,
         store.context,
     )?;
     let ledger: RepairLedger = serde_json::from_slice(&bytes)
         .map_err(|value| workspace_invalid(format!("repair ledger is invalid: {value}")))?;
-    ledger.validate(
-        admission.logical_plan(),
-        admission.source_manifest(),
-        admission.execution_plan(),
-    )?;
+    ledger.validate(logical, source, execution)?;
     if bytes != encode_ledger(&ledger)? {
         return Err(workspace_invalid("repair ledger encoding is not canonical"));
     }
@@ -617,6 +826,124 @@ fn write_initial_document(
     hooks.hit(faults.written)?;
     io::sync_file(&file, governor, context)?;
     hooks.hit(faults.synced)
+}
+
+fn contract_for_admission(
+    admission: &GenerationRepairAdmission,
+) -> Result<RepairWorkspaceContract> {
+    contract_for_inputs(
+        admission.logical_plan(),
+        admission.source_manifest(),
+        admission.execution_plan(),
+    )
+}
+
+fn contract_for_inputs(
+    logical: &GenerationRepairPlan,
+    source: &ReplicaGenerationManifest,
+    execution: &GenerationRepairExecutionPlan,
+) -> Result<RepairWorkspaceContract> {
+    RepairWorkspaceContract::new(
+        logical.basis.generation_digest.clone(),
+        logical.plan_digest.clone(),
+        source.generation_digest.clone(),
+        execution.execution_digest.clone(),
+        execution.limits,
+        execution.environment,
+        RepairWorkspaceContractResources {
+            resident_bytes: u64::try_from(execution.resident_bytes)
+                .map_err(|_| workspace_limit("repair resident bytes exceed u64"))?,
+            capacity_bytes: execution.capacity_bytes,
+            plan_document_bytes: execution.plan_document_bytes,
+            manifest_document_bytes: execution.manifest_document_bytes,
+        },
+    )
+    .map_err(map_workspace_invalid)
+}
+
+fn require_canonical_plan(plan: &GenerationRepairPlan, encoded: &[u8], maximum: u64) -> Result<()> {
+    let canonical = bounded_json::serialize(plan, maximum)
+        .map_err(|value| workspace_invalid(format!("repair plan is invalid: {value}")))?;
+    if canonical != encoded {
+        return Err(workspace_invalid("repair plan encoding is not canonical"));
+    }
+    Ok(())
+}
+
+fn require_canonical_source(
+    source: &ReplicaGenerationManifest,
+    encoded: &[u8],
+    maximum: u64,
+) -> Result<()> {
+    let canonical = bounded_json::serialize(source, maximum)
+        .map_err(|value| workspace_invalid(format!("repair source is invalid: {value}")))?;
+    if canonical != encoded {
+        return Err(workspace_invalid("repair source encoding is not canonical"));
+    }
+    Ok(())
+}
+
+fn persisted_workspace_allocation(
+    store: &LocalGenerationStore,
+    control: &Path,
+    execution: &GenerationRepairExecutionPlan,
+) -> Result<u64> {
+    let unit = execution.environment.allocation_unit_bytes;
+    let mut bytes = unit
+        .checked_mul(2)
+        .ok_or_else(|| workspace_limit("repair persisted directory allocation overflows"))?;
+    for (name, expected, maximum) in [
+        (
+            CONTRACT_FILE,
+            execution.workspace_contract_bytes,
+            execution.workspace_contract_bytes,
+        ),
+        (
+            PLAN_FILE,
+            execution.plan_document_bytes,
+            execution.limits.maximum_plan_bytes,
+        ),
+        (
+            SOURCE_FILE,
+            execution.manifest_document_bytes,
+            execution.environment.maximum_manifest_bytes,
+        ),
+    ] {
+        let length = io::regular_file_length(&control.join(name), &store.governor, store.context)?;
+        if length != expected || length > maximum {
+            return Err(workspace_invalid(
+                "repair persisted control member length differs",
+            ));
+        }
+        bytes = add_persisted_allocation(bytes, length, unit)?;
+    }
+    for name in LEDGER_FILES {
+        let path = control.join(name);
+        if !io::path_exists(&path, &store.governor, store.context)? {
+            continue;
+        }
+        let length = io::regular_file_length(&path, &store.governor, store.context)?;
+        if length == 0 || length > execution.limits.maximum_ledger_slot_bytes {
+            return Err(workspace_invalid(
+                "repair persisted ledger length is invalid",
+            ));
+        }
+        bytes = add_persisted_allocation(bytes, length, unit)?;
+    }
+    if bytes > execution.capacity_bytes {
+        return Err(workspace_invalid(
+            "repair persisted allocation exceeds execution capacity",
+        ));
+    }
+    Ok(bytes)
+}
+
+fn add_persisted_allocation(total: u64, length: u64, unit: u64) -> Result<u64> {
+    let rounded = crate::capacity::round_up(length, unit)
+        .map_err(|value| workspace_limit(format!("repair allocation rounding failed: {value}")))?;
+    total
+        .checked_add(rounded)
+        .ok_or_else(|| workspace_limit("repair persisted allocation overflows"))
 }
 
 fn encode_plan(admission: &GenerationRepairAdmission) -> Result<Vec<u8>> {
@@ -703,7 +1030,7 @@ fn validate_workspace_inventory(
     for (name, _, kind) in &control_entries {
         if !matches!(
             name.as_str(),
-            PLAN_FILE | SOURCE_FILE | "LEDGER-0.json" | "LEDGER-1.json"
+            CONTRACT_FILE | PLAN_FILE | SOURCE_FILE | "LEDGER-0.json" | "LEDGER-1.json"
         ) || !kind.is_file()
             || kind.is_symlink()
             || !seen.insert(name.as_str())
@@ -714,7 +1041,8 @@ fn validate_workspace_inventory(
         }
     }
     if !allow_partial
-        && (!seen.contains(PLAN_FILE)
+        && (!seen.contains(CONTRACT_FILE)
+            || !seen.contains(PLAN_FILE)
             || !seen.contains(SOURCE_FILE)
             || (!seen.contains(LEDGER_FILES[0]) && !seen.contains(LEDGER_FILES[1])))
     {
@@ -824,4 +1152,12 @@ fn workspace_conflict(message: impl Into<String>) -> StableError {
 
 fn workspace_limit(message: impl Into<String>) -> StableError {
     error("REPLICA_REPAIR_WORKSPACE_LIMIT", message)
+}
+
+fn workspace_timeout() -> StableError {
+    StableError {
+        code: "REPLICA_REPAIR_WORKSPACE_TIMEOUT".into(),
+        message: "repair workspace resume deadline expired".into(),
+        retryable: true,
+    }
 }

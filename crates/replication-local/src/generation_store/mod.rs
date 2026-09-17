@@ -29,6 +29,7 @@ mod inventory;
 mod lock;
 mod reclamation;
 mod repair_admission;
+mod repair_contract;
 mod repair_workspace;
 mod scrub;
 mod service;

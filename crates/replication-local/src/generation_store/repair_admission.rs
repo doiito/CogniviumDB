@@ -17,9 +17,10 @@ use crate::{
 
 use super::{
     InstalledGeneration, LocalGenerationStore, current_generation_name, load_generation_manifest,
+    repair_contract::REPAIR_WORKSPACE_CONTRACT_BYTES,
 };
 
-pub const GENERATION_REPAIR_EXECUTION_PLAN_VERSION: u16 = 1;
+pub const GENERATION_REPAIR_EXECUTION_PLAN_VERSION: u16 = 2;
 
 const FIXED_LEDGER_CHECKPOINTS: u64 = 5;
 const FIXED_METADATA_OPERATIONS: u64 = 64;
@@ -127,6 +128,7 @@ pub struct GenerationRepairExecutionPlan {
     pub source_generation_digest: Digest,
     pub limits: GenerationRepairExecutionLimits,
     pub environment: GenerationRepairExecutionEnvironment,
+    pub workspace_contract_bytes: u64,
     pub plan_document_bytes: u64,
     pub manifest_document_bytes: u64,
     pub directory_count: u64,
@@ -159,6 +161,7 @@ impl GenerationRepairExecutionPlan {
         validate_digest(&self.execution_digest, "repair execution plan").map_err(map_invalid)?;
         if self.format_version != GENERATION_REPAIR_EXECUTION_PLAN_VERSION
             || self.plan_document_bytes == 0
+            || self.workspace_contract_bytes != REPAIR_WORKSPACE_CONTRACT_BYTES as u64
             || self.manifest_document_bytes == 0
             || self.directory_count == 0
             || self.ledger_checkpoint_count < FIXED_LEDGER_CHECKPOINTS
@@ -176,10 +179,14 @@ impl GenerationRepairExecutionPlan {
             .checked_mul(unit)
             .ok_or_else(|| limit("generation repair directory allocation overflows"))?;
         let expected_repair_control = checked_add(
-            round_up(self.plan_document_bytes, unit)?,
-            round_up(self.limits.maximum_ledger_slot_bytes, unit)?
-                .checked_mul(2)
-                .ok_or_else(|| limit("generation repair ledger allocation overflows"))?,
+            round_up(self.workspace_contract_bytes, unit)?,
+            checked_add(
+                round_up(self.plan_document_bytes, unit)?,
+                round_up(self.limits.maximum_ledger_slot_bytes, unit)?
+                    .checked_mul(2)
+                    .ok_or_else(|| limit("generation repair ledger allocation overflows"))?,
+                "generation repair plan and ledger allocation",
+            )?,
             "generation repair control allocation",
         )?;
         let expected_publication = checked_sum(
@@ -196,6 +203,7 @@ impl GenerationRepairExecutionPlan {
                 self.basis_read_bytes,
                 self.patch_readback_bytes,
                 self.output_write_bytes,
+                self.workspace_contract_bytes,
                 self.plan_document_bytes,
                 self.limits
                     .maximum_ledger_slot_bytes
@@ -210,6 +218,7 @@ impl GenerationRepairExecutionPlan {
             [
                 self.final_readback_bytes,
                 self.patch_readback_bytes,
+                self.workspace_contract_bytes,
                 self.plan_document_bytes,
                 self.ledger_checkpoint_count
                     .checked_mul(self.limits.maximum_ledger_slot_bytes)
@@ -234,10 +243,20 @@ impl GenerationRepairExecutionPlan {
             self.device_write_bytes,
             "generation repair device total",
         )?;
+        let minimum_temporary = [
+            self.limits.transfer_buffer_bytes,
+            usize::try_from(self.limits.maximum_ledger_slot_bytes).unwrap_or(usize::MAX),
+            REPAIR_WORKSPACE_CONTRACT_BYTES,
+            usize::try_from(self.plan_document_bytes).unwrap_or(usize::MAX),
+            usize::try_from(self.manifest_document_bytes).unwrap_or(usize::MAX),
+        ]
+        .into_iter()
+        .max()
+        .unwrap_or(0);
         let minimum_resident = self
             .plan_document_bytes
             .checked_add(self.manifest_document_bytes)
-            .and_then(|bytes| bytes.checked_add(self.limits.transfer_buffer_bytes as u64))
+            .and_then(|bytes| bytes.checked_add(minimum_temporary as u64))
             .and_then(|bytes| usize::try_from(bytes).ok())
             .unwrap_or(usize::MAX);
         if expected_directory_allocation != self.directory_allocation_bytes
@@ -287,13 +306,14 @@ impl GenerationRepairExecutionPlan {
 
     pub fn canonical_digest(&self) -> Digest {
         let mut hasher = blake3::Hasher::new();
-        hasher.update(b"cognivium-generation-repair-execution-plan-v1\0");
+        hasher.update(b"cognivium-generation-repair-execution-plan-v2\0");
         hasher.update(&self.format_version.to_be_bytes());
         update_digest(&mut hasher, &self.logical_plan_digest);
         update_digest(&mut hasher, &self.source_generation_digest);
         update_limits(&mut hasher, self.limits);
         update_environment(&mut hasher, self.environment);
         for value in [
+            self.workspace_contract_bytes,
             self.plan_document_bytes,
             self.manifest_document_bytes,
             self.directory_count,
@@ -332,6 +352,36 @@ pub struct GenerationRepairAdmission {
 }
 
 impl GenerationRepairAdmission {
+    pub(super) fn recovered(
+        root: PathBuf,
+        logical_plan: GenerationRepairPlan,
+        source_manifest: ReplicaGenerationManifest,
+        execution_plan: GenerationRepairExecutionPlan,
+        deadline: Deadline,
+        memory: MemoryReservation,
+        capacity: DeviceCapacityPermit,
+    ) -> Result<Self> {
+        execution_plan.validate()?;
+        if memory.bytes() != execution_plan.resident_bytes
+            || capacity.reserved_bytes() == 0
+            || capacity.reserved_bytes() > execution_plan.capacity_bytes
+        {
+            return Err(invalid(
+                "recovered generation repair resources differ from their plan",
+            ));
+        }
+        deadline.check().map_err(|_| timeout())?;
+        Ok(Self {
+            root,
+            logical_plan,
+            source_manifest,
+            execution_plan,
+            deadline,
+            memory,
+            capacity,
+        })
+    }
+
     pub fn logical_plan(&self) -> &GenerationRepairPlan {
         &self.logical_plan
     }
@@ -418,10 +468,14 @@ pub fn plan_generation_repair_execution(
         .checked_mul(unit)
         .ok_or_else(|| limit("generation repair directory allocation overflows"))?;
     let repair_control_allocation_bytes = checked_add(
-        round_up(plan_document_bytes, unit)?,
-        round_up(limits.maximum_ledger_slot_bytes, unit)?
-            .checked_mul(2)
-            .ok_or_else(|| limit("generation repair ledger allocation overflows"))?,
+        round_up(REPAIR_WORKSPACE_CONTRACT_BYTES as u64, unit)?,
+        checked_add(
+            round_up(plan_document_bytes, unit)?,
+            round_up(limits.maximum_ledger_slot_bytes, unit)?
+                .checked_mul(2)
+                .ok_or_else(|| limit("generation repair ledger allocation overflows"))?,
+            "generation repair plan and ledger allocation",
+        )?,
         "generation repair control allocation",
     )?;
     let publication_allocation_bytes = checked_sum(
@@ -457,6 +511,7 @@ pub fn plan_generation_repair_execution(
     let final_readback_bytes = output_bytes;
     let control_read_bytes = checked_sum(
         [
+            REPAIR_WORKSPACE_CONTRACT_BYTES as u64,
             plan_document_bytes,
             limits
                 .maximum_ledger_slot_bytes
@@ -488,6 +543,7 @@ pub fn plan_generation_repair_execution(
         [
             output_bytes,
             patch_readback_bytes,
+            REPAIR_WORKSPACE_CONTRACT_BYTES as u64,
             plan_document_bytes,
             ledger_write_bytes,
             manifest_document_bytes,
@@ -506,6 +562,9 @@ pub fn plan_generation_repair_execution(
         limits.transfer_buffer_bytes,
         maximum_tree_reader_bytes,
         usize::try_from(limits.maximum_ledger_slot_bytes).unwrap_or(usize::MAX),
+        REPAIR_WORKSPACE_CONTRACT_BYTES,
+        plan_document.len(),
+        manifest_document.len(),
     ]
     .into_iter()
     .max()
@@ -532,6 +591,7 @@ pub fn plan_generation_repair_execution(
         source_generation_digest: source.generation_digest.clone(),
         limits,
         environment,
+        workspace_contract_bytes: REPAIR_WORKSPACE_CONTRACT_BYTES as u64,
         plan_document_bytes,
         manifest_document_bytes,
         directory_count,
