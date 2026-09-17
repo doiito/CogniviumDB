@@ -11,8 +11,11 @@ cache/前台/恢复守恒及空拒绝数组。求值按每case最坏P95/P99和�
 第2实现步已将六条复制arm抽取为`replication-local::hdd_benchmark`的可复用执行内核，统一普通/可恢复写入、
 25%/50%/75%中断、payload已同步但ledger未推进的精确故障、前缀重验、重传计量、最终强校验和阶段事件。
 `HddArmHooks`在arm、恢复、最终校验和收尾边界提供失败关闭的扩展点；hook时间不计入复制耗时，成功清理私有workspace，
-任一错误保留诊断现场。原性能矩阵已改用同一内核，六arm状态机及错误传播回归通过。真实query/checkpoint执行器与
-cache控制器尚未实现，因此当前环境没有可供该入口认证的真实场景报告。
+任一错误保留诊断现场。原性能矩阵已改用同一内核，六arm状态机及错误传播回归通过。第3/4实现步已新增显式
+`hdd-benchmark`能力：warm控制器顺序强校验预读，cold控制器强制opt-in、host-exclusive声明、非symlink内核锁、root权限、
+初始mount namespace、`syncfs`、boot身份不变及cleaf sector非零进展。前台SPI已有idle、真实`Database::query`逐次oracle比对和真实事务+
+`Database::checkpoint`循环；checkpoint停止后会关闭、重开并再次verify最终head。这些模块已有小型持久路径功能测试，但六场景组合器与
+真实双架构物理HDD报告尚未完成，因此当前环境仍没有可供最终入口认证的真实场景证据。
 
 ## 决策
 

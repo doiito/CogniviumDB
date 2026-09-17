@@ -903,6 +903,7 @@ dependencies = [
  "cognivium-types",
  "cognivium-vector-graph",
  "cognivium-wal",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",

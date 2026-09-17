@@ -4,6 +4,8 @@ pub mod api;
 pub mod device_io;
 pub mod engine;
 pub mod error;
+#[cfg(feature = "hdd-benchmark")]
+pub mod hdd_benchmark;
 pub mod model;
 pub mod retrieval;
 pub(crate) mod statistics;

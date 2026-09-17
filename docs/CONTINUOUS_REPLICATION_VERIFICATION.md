@@ -156,6 +156,11 @@ payload已sync但ledger未推进、重开前缀重验、重传字节、最终pac
 共享实现。hook错误原样传播并保留私有workspace，成功路径清理现场，且cache/干扰准备时间不计入复制wall。六arm和
 失败传播单测、原矩阵契约测试及strict Clippy通过。该结果仍不是物理HDD性能结论。
 
+运行场景支持现以独立`hdd-benchmark`特性提供cache与前台SPI。warm逐文件用1 MiB固定buffer顺序读并核对长度/BLAKE3；
+cold在此基础上要求显式全局驱逐token、宿主独占声明、非symlink的非阻塞内核锁、root、与PID 1相同mount namespace、逐文件sync和
+`syncfs`；收尾要求boot ID不变和明确leaf block sector非零。查询worker用真实查询路径并对每次完整结果校验oracle；checkpoint worker每轮提交
+真实事务后调用生产checkpoint，最后关闭、重开并verify连续head。正向、内容篡改、错oracle和cold未授权回归均通过；尚待场景组合器将其与六arm和报告生成串联。
+
 ## 固定WAL范围基础
 
 [ADR-0211](adr/0211-single-pass-wal-range-export.md)先识别并修正了WAL/复制格式边界不一致：WAL允许64 MiB payload，
