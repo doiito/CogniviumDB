@@ -1,6 +1,6 @@
 # ADR-0227：版本化分块 Merkle 完整性森林
 
-- 状态：Accepted；实现前设计
+- 状态：Partial implementation；通用算法/格式/plan/builder/reader已实现，generation v2接入、外排构建、持久scrub cursor、物理HDD和双原生证据仍开放
 - 日期：2026-09-17
 - 关联：ADR-0048、0066、0124、0175、0208、0225、0226
 
@@ -185,3 +185,9 @@ scrub cursor持久绑定generation digest、文件ordinal、tree root、next lea
 - 1 KiB级叶直接暴露BLAKE3内部chunk树，导致巨大索引和元数据I/O；
 - 未经格式版本绑定的算法自动切换、未知算法回退或跨架构非确定输出；
 - 在`/tmp`、tmpfs、单次warm-cache或虚拟盘结果上启用默认策略。
+
+## 11. 当前实现证据
+
+独立`cognivium-integrity-tree` crate已经实现首个通用内核：版本化object-safe算法SPI与显式扩展ID空间、冻结后不可外部构造的checked计划、固定大端sidecar header/层目录、IEEE CRC、sidecar BLAKE3、单次payload顺序读取、完整文件BLAKE3、规范奇数一元父节点、resident sidecar打开、范围叶验证、full scrub及有界差异叶区间。provider可用受治理的`Read`/`Write`/`Seek`包装器接入同一设备I/O账本，并按计划的`resident_bytes`在任何payload I/O前取得父内存额度。
+
+自动测试覆盖空文件、每个leaf边界、五叶奇数层、精确资源少1字节拒绝、短读/短写/Interrupted、外层摘要重签后的header/node损坏、sidecar每一个bit的独立失败关闭、payload/长度损坏、范围预算、差异区间上限、算法缺失/重复/保留ID及root/file/sidecar固定golden。当前resident reader与builder受sidecar硬上限约束；超出上限明确拒绝，尚未实现设计中的层文件外排路径。验证边界见[分块完整性树验证记录](../INTEGRITY_TREE_VERIFICATION.md)。

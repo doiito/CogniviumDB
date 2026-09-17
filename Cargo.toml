@@ -2,6 +2,7 @@
 members = [
     ".",
     "crates/common",
+    "crates/integrity-tree",
     "crates/external-sort",
     "crates/page-codec",
     "crates/resource-governor",

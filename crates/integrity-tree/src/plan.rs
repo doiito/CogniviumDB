@@ -1,0 +1,224 @@
+use cognivium_common::Result;
+
+use crate::{IntegrityTreeRegistry, TreeConfiguration, invalid, limit};
+
+pub const FORMAT_VERSION: u16 = 1;
+pub const MINIMUM_LEAF_BYTES: u32 = 64 * 1024;
+pub const MAXIMUM_LEAF_BYTES: u32 = 64 * 1024 * 1024;
+pub(crate) const DIGEST_BYTES: u64 = 32;
+pub(crate) const HEADER_PREFIX_BYTES: u64 = 192;
+pub(crate) const LEVEL_DESCRIPTOR_BYTES: u64 = 16;
+pub(crate) const HEADER_ALIGNMENT: u64 = 64;
+const MAXIMUM_LEVELS: usize = 64;
+const STRUCTURAL_MEMORY_BYTES: u64 = 4096;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TreeLimits {
+    pub maximum_payload_bytes: u64,
+    pub maximum_sidecar_bytes: u64,
+    pub maximum_resident_bytes: usize,
+}
+
+impl Default for TreeLimits {
+    fn default() -> Self {
+        Self {
+            maximum_payload_bytes: 256 * 1024 * 1024 * 1024 * 1024,
+            maximum_sidecar_bytes: 64 * 1024 * 1024,
+            maximum_resident_bytes: 128 * 1024 * 1024,
+        }
+    }
+}
+
+impl TreeLimits {
+    pub fn validate(self) -> Result<Self> {
+        if self.maximum_payload_bytes == 0
+            || self.maximum_sidecar_bytes < HEADER_PREFIX_BYTES
+            || self.maximum_resident_bytes == 0
+            || self.maximum_resident_bytes > isize::MAX as usize
+        {
+            return Err(invalid("integrity tree limits are invalid"));
+        }
+        Ok(self)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TreeBuildPlan {
+    pub(crate) configuration: TreeConfiguration,
+    pub(crate) payload_bytes: u64,
+    pub(crate) leaf_count: u64,
+    pub(crate) node_count: u64,
+    pub(crate) level_counts: Vec<u64>,
+    pub(crate) level_offsets: Vec<u64>,
+    pub(crate) header_bytes: u64,
+    pub(crate) sidecar_bytes: u64,
+    pub(crate) resident_bytes: usize,
+    pub(crate) algorithm_session_bytes: usize,
+}
+
+impl TreeBuildPlan {
+    pub fn new(
+        payload_bytes: u64,
+        configuration: TreeConfiguration,
+        registry: &IntegrityTreeRegistry,
+        limits: TreeLimits,
+    ) -> Result<Self> {
+        configuration.validate()?;
+        let limits = limits.validate()?;
+        if payload_bytes > limits.maximum_payload_bytes {
+            return Err(limit("integrity payload exceeds its configured limit"));
+        }
+        let algorithm = registry.require(configuration.algorithm)?;
+        algorithm.validate_config(&configuration.algorithm_config)?;
+        let algorithm_session_bytes = algorithm.session_memory_bound(
+            configuration.leaf_bytes as usize,
+            &configuration.algorithm_config,
+        )?;
+        if algorithm_session_bytes == 0 || algorithm_session_bytes > isize::MAX as usize {
+            return Err(invalid(
+                "integrity algorithm session memory bound is invalid",
+            ));
+        }
+
+        let leaf_bytes = u64::from(configuration.leaf_bytes);
+        let leaf_count = if payload_bytes == 0 {
+            1
+        } else {
+            payload_bytes
+                .checked_add(leaf_bytes - 1)
+                .ok_or_else(|| limit("integrity leaf count overflows"))?
+                / leaf_bytes
+        };
+        let mut level_counts = vec![leaf_count];
+        while *level_counts.last().expect("leaf level exists") > 1 {
+            if level_counts.len() >= MAXIMUM_LEVELS {
+                return Err(limit("integrity tree level count exceeds format limit"));
+            }
+            let previous = *level_counts.last().expect("level exists");
+            level_counts.push(
+                previous
+                    .checked_add(1)
+                    .ok_or_else(|| limit("integrity parent count overflows"))?
+                    / 2,
+            );
+        }
+        let mut level_offsets = Vec::with_capacity(level_counts.len());
+        let mut node_count = 0_u64;
+        for count in &level_counts {
+            level_offsets.push(node_count);
+            node_count = node_count
+                .checked_add(*count)
+                .ok_or_else(|| limit("integrity node count overflows"))?;
+        }
+        let config_bytes = u64::try_from(configuration.algorithm_config.len())
+            .map_err(|_| limit("integrity configuration length exceeds u64"))?;
+        let levels_bytes = u64::try_from(level_counts.len())
+            .map_err(|_| limit("integrity level count exceeds u64"))?
+            .checked_mul(LEVEL_DESCRIPTOR_BYTES)
+            .ok_or_else(|| limit("integrity level directory overflows"))?;
+        let unaligned_header = HEADER_PREFIX_BYTES
+            .checked_add(config_bytes)
+            .and_then(|value| value.checked_add(levels_bytes))
+            .ok_or_else(|| limit("integrity header bytes overflow"))?;
+        let header_bytes = align_up(unaligned_header, HEADER_ALIGNMENT)?;
+        let node_bytes = node_count
+            .checked_mul(DIGEST_BYTES)
+            .ok_or_else(|| limit("integrity node bytes overflow"))?;
+        let sidecar_bytes = header_bytes
+            .checked_add(node_bytes)
+            .ok_or_else(|| limit("integrity sidecar bytes overflow"))?;
+        if sidecar_bytes > limits.maximum_sidecar_bytes {
+            return Err(limit("integrity sidecar exceeds its configured limit"));
+        }
+        let level_memory = u64::try_from(level_counts.len())
+            .map_err(|_| limit("integrity level count exceeds u64"))?
+            .checked_mul(16)
+            .ok_or_else(|| limit("integrity level memory overflows"))?;
+        let resident_u64 = sidecar_bytes
+            .checked_add(leaf_bytes)
+            .and_then(|value| value.checked_add(algorithm_session_bytes as u64))
+            .and_then(|value| value.checked_add(config_bytes))
+            .and_then(|value| value.checked_add(level_memory))
+            .and_then(|value| value.checked_add(STRUCTURAL_MEMORY_BYTES))
+            .ok_or_else(|| limit("integrity resident memory overflows"))?;
+        let resident_bytes = usize::try_from(resident_u64)
+            .map_err(|_| limit("integrity resident memory exceeds usize"))?;
+        if resident_bytes > limits.maximum_resident_bytes {
+            return Err(limit(
+                "integrity build exceeds its configured resident-memory limit",
+            ));
+        }
+        Ok(Self {
+            configuration,
+            payload_bytes,
+            leaf_count,
+            node_count,
+            level_counts,
+            level_offsets,
+            header_bytes,
+            sidecar_bytes,
+            resident_bytes,
+            algorithm_session_bytes,
+        })
+    }
+
+    pub fn configuration(&self) -> &TreeConfiguration {
+        &self.configuration
+    }
+
+    pub fn payload_bytes(&self) -> u64 {
+        self.payload_bytes
+    }
+
+    pub fn leaf_count(&self) -> u64 {
+        self.leaf_count
+    }
+
+    pub fn node_count(&self) -> u64 {
+        self.node_count
+    }
+
+    pub fn level_counts(&self) -> &[u64] {
+        &self.level_counts
+    }
+
+    pub fn header_bytes(&self) -> u64 {
+        self.header_bytes
+    }
+
+    pub fn sidecar_bytes(&self) -> u64 {
+        self.sidecar_bytes
+    }
+
+    pub fn resident_bytes(&self) -> usize {
+        self.resident_bytes
+    }
+
+    pub fn algorithm_session_bytes(&self) -> usize {
+        self.algorithm_session_bytes
+    }
+
+    pub(crate) fn node_offset_bytes(&self, ordinal: u64) -> Result<u64> {
+        if ordinal >= self.node_count {
+            return Err(crate::corrupt("integrity node ordinal is outside the tree"));
+        }
+        self.header_bytes
+            .checked_add(
+                ordinal
+                    .checked_mul(DIGEST_BYTES)
+                    .ok_or_else(|| limit("integrity node offset overflows"))?,
+            )
+            .ok_or_else(|| limit("integrity node offset overflows"))
+    }
+}
+
+fn align_up(value: u64, alignment: u64) -> Result<u64> {
+    let remainder = value % alignment;
+    if remainder == 0 {
+        Ok(value)
+    } else {
+        value
+            .checked_add(alignment - remainder)
+            .ok_or_else(|| limit("integrity header alignment overflows"))
+    }
+}

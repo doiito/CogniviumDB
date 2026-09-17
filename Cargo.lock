@@ -579,6 +579,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "cognivium-integrity-tree"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "cognivium-common",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "cognivium-interval"
 version = "0.1.0"
 
