@@ -2,7 +2,7 @@
 
 - 状态：Store边界已实现；Engine接入、物理HDD与双原生认证开放
 - 日期：2026-09-17
-- 关联：ADR-0047、0072、0124、0175、0227、0228
+- 关联：ADR-0047、0072、0124、0175、0227、0228、0230
 
 ## 1. 问题
 
@@ -188,3 +188,5 @@ sidecar使用create-new、受治理writer、文件sync和完整Tree readback。�
 自动测试覆盖Flat/Merkle阈值两侧、扩展算法、expected digest错误后清理并重试、非规范输入零I/O拒绝、父内存精确少1字节零文件系统I/O拒绝、容量拒绝先于目录和payload I/O、跨staging capability拒绝，以及7个构建边界的Error、unwind和真实子进程Exit矩阵。进程退出后重开只得到无CURRENT，并在证明私有名称后清空staging。
 
 尚未完成第10节的Engine物理backup plan接入、seed/advance/online refresh统一入口、clone/backup/restore/promotion全流程、持久scrub cursor、resident上限以上的外排构建，以及物理HDD和原生ARM64门禁。因此production writer默认仍保持V1，本状态不授权默认Merkle、SIMD、Direct I/O、`io_uring`或sidecar压缩。
+
+Engine生产writer的统一配置、算法注册表、输入冻结与各入口接线由[ADR-0230](0230-engine-generation-v2-writer-integration.md)冻结。
