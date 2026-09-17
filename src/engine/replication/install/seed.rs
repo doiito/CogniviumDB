@@ -24,7 +24,7 @@ pub struct ManagedReplicaSeedRequest {
     pub term: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct ManagedReplicaSeedReceipt {
     pub installed_head: u64,
     pub generation_digest: Digest,

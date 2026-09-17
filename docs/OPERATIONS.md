@@ -217,6 +217,44 @@ Claim 图逻辑索引名为 `claim-graph`。生产环境应显式 build/activate
 回读目标、同步文件/目录并发布完成标记，最后再次完整验证目标。命令失败后不要手工补齐或覆盖输出；删除或隔离
 失败目标并换新路径重试。只有命令成功返回的generation才可用`read-only-replica`启动。
 
+### 受管只读副本离线运维
+
+先以来源库固定head的已验证备份初始化受管根；目标根必须不存在，所有路径必须为绝对路径：
+
+```bash
+target/production/cognivium-replica-admin seed \
+  --replica-root /data/cognivium-replica \
+  --backup /backup/source-head-1000 \
+  --lineage production-lineage \
+  --source primary-a \
+  --term 1
+```
+
+将已经由正式下载器完整发布的本地package spool推进到精确包边界。执行前必须停掉该受管副本服务；根级内核锁会拒绝与服务或另一installer并发：
+
+```bash
+target/production/cognivium-replica-admin install \
+  --replica-root /data/cognivium-replica \
+  --package-spool /data/replication-spool \
+  --target-head 1250 \
+  --deadline-seconds 21600 \
+  --generation-growth-reserve-bytes 8589934592
+```
+
+命令冻结连续package计划，先准入package/record/page/encoded/decoded、plan/apply memory及新generation增长上限，再在私有clone中应用WAL、正常恢复、
+完整校验并原子推进CURRENT。target落在包中间、链断裂、身份或term漂移、资源不足、目录重叠和锁竞争都会失败关闭。重复安装到相同head返回零package幂等回执。
+
+发布或启动服务前可执行只读全量验证：
+
+```bash
+target/production/cognivium-replica-admin verify \
+  --replica-root /data/cognivium-replica
+```
+
+成功stdout是一行版本化JSON；非零退出码不得通过手工切换CURRENT绕过。该流程是停服异步复制，不提供在线promotion或自动failover。
+
+### 可恢复复制 HDD 认证
+
 可恢复复制的介质参数必须先运行显式opt-in门禁，不得在`/tmp`或tmpfs上执行：
 
 ```bash

@@ -283,7 +283,7 @@ ADR-0213的receiver authority基础已经开始实现：`ReplicationReceiverStat
 seed/source/term/head/last digest/revision的domain-separated canonical digest；batch安装与term推进在revision溢出时保持失败原子性。
 本地层新增不可变`RECEIVER.json` envelope，使用有界JSON、父内存、device governor、allocation-unit容量准入、create-new、file sync、
 no-replace安装与directory sync；重开和备份视图重新读取精确耐久字节并交叉核对resident state。协议10项及本地层定向门禁持续通过，
-但package apply和跨进程全故障矩阵仍未实现，因此不能称为receiver installer已完成。
+这一早期缺口已由后续generation clone、package WAL apply、39项发布故障矩阵和ADR-0221离线运维CLI关闭；当前开放项是HTTP镜像到本地spool的正式daemon编排、在线切换与promotion/failover fencing，而不是重复实现receiver installer。
 
 generation纯模型随后在本地层独立交付：Manifest绑定父代、完整receiver及其canonical digest、严格排序的`RECEIVER.json`与
 `database/`文件清单、逐文件长度/BLAKE3、文件数、总字节和generation digest；名称只由installed head及digest前缀派生。路径拒绝

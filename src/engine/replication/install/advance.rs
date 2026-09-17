@@ -18,7 +18,7 @@ pub struct ManagedReplicaInstallRequest<'a> {
     pub deadline: Deadline,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct ManagedReplicaInstallReceipt {
     pub previous_head: u64,
     pub installed_head: u64,

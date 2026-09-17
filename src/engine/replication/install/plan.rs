@@ -66,7 +66,7 @@ impl ReplicationInstallConfig {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct ReplicationInstallPlanSummary {
     pub start_head: u64,
     pub target_head: u64,
