@@ -78,13 +78,13 @@ ADR-0218新增可恢复复制的物理HDD精细门禁：16 KiB～16 MiB页、三
 聚合器已要求两份互补方向回执与组件同revision、不同fixture树、有效package/tree摘要和非零恢复守恒；通过后只将artifact consumption标为完成。当前环境仍未产生真实双原生回执，且warm/cold、三类干扰与SLO未完成，生产认证继续关闭。
 
 ADR-0219冻结下一门禁的模块与证据契约：基础矩阵只负责广度选型，确定性选择清单绑定当前默认与candidate；每个原生架构必须提供
-`warm/cold × idle/query/checkpoint`六份独立报告。warm执行不计时预读强校验，cold要求独占Linux cache控制收据与实际leaf读；query/checkpoint使用真实数据库路径并保存正确性与逐操作延迟。部署方必须提供无默认放行值的版本化SLO，聚合器逐条保存actual/limit后才能决定生产状态。六条复制arm已抽取为共享执行内核，统一可恢复前缀、未入账尾页、重传、强校验和阶段事件，并提供不计入复制计时的失败关闭hook；原矩阵已切换到同一内核。真实query/checkpoint workload driver、独占cold控制器与六场景报告生成仍为Partial。
+`warm/cold × idle/query/checkpoint`六份独立报告。warm执行不计时预读强校验，cold要求独占Linux cache控制收据与实际leaf读；query/checkpoint使用真实数据库路径并保存正确性与逐操作延迟。部署方必须提供无默认放行值的版本化SLO，聚合器逐条保存actual/limit后才能决定生产状态。六条复制arm已抽取为共享执行内核，统一可恢复前缀、未入账尾页、重传、强校验和阶段事件，并提供不计入复制计时的失败关闭hook；原矩阵已切换到同一内核。真实query/checkpoint workload driver、独占cold控制器、单sample组合器、平衡配对矩阵协调器与严格六场景报告生成器均已实现，生产CLI/fixture生成和真实双架构执行仍为Partial。
 
 运行场景纯契约与SLO求值现已实现：有界非symlink输入、精确双架构六场景集合、36 case、至少30样本、选择配置/逻辑package/设备拓扑绑定及cache、恢复、前台守恒均机器校验；
-求值采用每case最坏尾延迟和current/candidate逐样本配对回归，合成证据及多类mutation测试通过。真实query逐次oracle验证、真实事务+checkpoint并重开verify的workload driver已实现；warm预读和独占Linux cold控制器已实现强校验、显式授权、内核锁、root/mount namespace、syncfs、boot身份及cleaf sector收据。单sample组合器已串联封闭持久package源、cache、ready/stop barrier、前台收据和六arm内核；持久源篡改在计时前失败且保留诊断现场。完整36-case×30-sample报告生成、持久盘场景E2E和双原生实测仍未完成，因此状态保持Partial且当前不能生成生产认证。
+求值采用每case最坏尾延迟和current/candidate逐样本配对回归，合成证据及多类mutation测试通过。真实query逐次oracle验证、真实事务+checkpoint并重开verify的workload driver已实现；warm预读和独占Linux cold控制器已实现强校验、显式授权、内核锁、root/mount namespace、syncfs、boot身份及leaf sector收据。单sample组合器已串联封闭持久package源、cache、ready/stop barrier、前台收据和六arm内核；持久源篡改在计时前失败且保留诊断现场。严格生成器要求完整36-case×30-sample、分别绑定逻辑/实际编码bytes、cache身份、工作量守恒及精确区间CPU/run-delay/I/O/sync测量，并以有界同目录create-new方式发布；合成报告已与独立读取器互认。完整矩阵协调器轮换arm/熵并交替current/candidate先后，checkpoint跨sample幂等键不复用。真实持久盘场景E2E和双原生实测仍未完成，因此状态保持Partial且当前不能生成生产认证。
 
 最终合并状态机与opt-in脚本已实现：严格基础聚合、双向互换、选择清单、两个架构六场景全集和部署SLO全部成功时才允许生产标志为true；规范场景目录拒绝缺失、额外文件和
-symlink，输出create-new且不得写入证据目录。真实场景执行器和cold控制器尚未完成，当前没有真实报告可通过该状态机，整体仍为Partial。
+symlink，输出create-new且不得写入证据目录。生产CLI、逻辑package与超cache查询fixture生成、物理宿主运行尚未完成；当前没有真实报告可通过该状态机，整体仍为Partial。
 
 ## 功能验收
 

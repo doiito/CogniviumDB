@@ -1,7 +1,7 @@
 //! Bounded foreground workload lifecycle for HDD interference scenarios.
 
 use std::fmt;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
@@ -365,7 +365,7 @@ impl CheckpointWriteConfig {
         if !self.data_dir.is_absolute()
             || self.tenant.trim().is_empty()
             || self.idempotency_prefix.is_empty()
-            || self.idempotency_prefix.len() > 128
+            || self.idempotency_prefix.len() > 96
             || self.payload_bytes == 0
             || self.payload_bytes > 1024 * 1024
             || self.maximum_operations == 0
@@ -380,12 +380,16 @@ impl CheckpointWriteConfig {
 #[derive(Debug)]
 pub struct CheckpointWriteWorkload {
     config: CheckpointWriteConfig,
+    session_sequence: AtomicU64,
 }
 
 impl CheckpointWriteWorkload {
     pub fn new(config: CheckpointWriteConfig) -> Result<Self> {
         config.validate()?;
-        Ok(Self { config })
+        Ok(Self {
+            config,
+            session_sequence: AtomicU64::new(0),
+        })
     }
 }
 
@@ -395,7 +399,15 @@ impl ForegroundWorkload for CheckpointWriteWorkload {
     }
 
     fn start(&self) -> Result<Box<dyn ForegroundSession>> {
-        let config = self.config.clone();
+        let session = self
+            .session_sequence
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+                value.checked_add(1)
+            })
+            .map_err(|_| invalid("checkpoint workload session sequence overflows"))?
+            + 1;
+        let mut config = self.config.clone();
+        config.idempotency_prefix = format!("{}-{session:020}", config.idempotency_prefix);
         let stop = Arc::new(AtomicBool::new(false));
         let worker_stop = Arc::clone(&stop);
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
@@ -725,6 +737,17 @@ mod tests {
         assert_eq!(receipt.last_commit_seq, Some(receipt.operations));
         let reopened = Database::open(DatabaseConfig::new(directory.path())).unwrap();
         assert_eq!(reopened.verify().unwrap().commit_seq, receipt.operations);
+        drop(reopened);
+
+        let second_session = workload.start().unwrap();
+        thread::sleep(Duration::from_millis(30));
+        let second = second_session.finish().unwrap();
+        assert!(second.operations > 0);
+        assert_eq!(second.first_commit_seq, Some(receipt.operations + 1));
+        assert_eq!(
+            second.last_commit_seq,
+            Some(receipt.operations + second.operations)
+        );
     }
 
     fn observation(ordinal: u64) -> ObservationInput {

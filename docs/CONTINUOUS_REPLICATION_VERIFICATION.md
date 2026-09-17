@@ -160,8 +160,13 @@ payload已sync但ledger未推进、重开前缀重验、重传字节、最终pac
 cold在此基础上要求显式全局驱逐token、宿主独占声明、非symlink的非阻塞内核锁、root、与PID 1相同mount namespace、逐文件sync和
 `syncfs`；收尾要求boot ID不变和明确leaf block sector非零。查询worker用真实查询路径并对每次完整结果校验oracle；checkpoint worker每轮提交
 真实事务后调用生产checkpoint，最后关闭、重开并verify连续head。单sample场景状态机现已串联cache准备、前台ready/stop、共享六arm内核和收据收尾；
-复制页只能从完整摘要绑定的普通持久文件顺序定位读取，外部无法实现该封闭源trait。正向、内容篡改、错oracle和cold未授权回归均通过；尚待完整
-36-case×30-sample报告生成器和真实双原生物理盘运行。
+复制页只能从完整摘要绑定的普通持久文件顺序定位读取，外部无法实现该封闭源trait。正向、内容篡改、错oracle和cold未授权回归均通过。
+严格报告生成器现把真实sample收据组装为固定顺序的current/candidate×三熵×六arm矩阵，每case必须恰好30样本；逻辑payload与压缩后实际
+`encoded_payload_bytes`分别记录，cache预读必须精确覆盖后者。复制区间保存线程CPU/run-delay/timeslice、进程读写bytes和实际成功耐久sync阶段总和，
+报告有512 MiB硬上界并在持久卷同目录原子create-new发布。报告还保留cache boot/content摘要、线程run-delay/timeslice、进程读写量，以及
+query的结果/source/page/extent和checkpoint提交范围，严格读取器逐工作负载复核守恒。36×30合成矩阵已通过独立严格读取器，缺case、bytes漂移和重复输出
+均失败关闭。完整矩阵协调器按轮次旋转arm/熵顺序并交替current/candidate先后，每个sample重新打开强绑定的持久package；checkpoint session键跨sample
+单调，第二次运行回归已通过。尚待生产CLI、逻辑package/超cache查询fixture生成和双原生物理盘运行。
 原普通`final_sync`基线现也以相同observer精确记录decode/CRC、append、payload sync、manifest sync、目录sync和rename；六arm均有非空阶段证据。
 
 ## 固定WAL范围基础

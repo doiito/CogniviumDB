@@ -87,7 +87,7 @@ impl HddPageSource for PersistentPackageSource {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct ScenarioSampleReceipt {
     pub cache: CacheReceipt,
     pub foreground: ForegroundReceipt,
@@ -104,7 +104,7 @@ pub fn run_scenario_sample(
 ) -> Result<ScenarioSampleReceipt> {
     if source.cache_plan().prepared_bytes() != batch.payload_bytes {
         return Err(invalid(
-            "cache plan does not cover the logical replication package",
+            "cache plan does not cover the encoded replication package",
         ));
     }
     let cache_plan = source.cache_plan().clone();

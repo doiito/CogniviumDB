@@ -13,11 +13,15 @@ cache/前台/恢复守恒及空拒绝数组。求值按每case最坏P95/P99和�
 `HddArmHooks`在arm、恢复、最终校验和收尾边界提供失败关闭的扩展点；hook时间不计入复制耗时，成功清理私有workspace，
 任一错误保留诊断现场。原性能矩阵已改用同一内核，六arm状态机及错误传播回归通过。第3/4实现步已新增显式
 `hdd-benchmark`能力：warm控制器顺序强校验预读，cold控制器强制opt-in、host-exclusive声明、非symlink内核锁、root权限、
-初始mount namespace、`syncfs`、boot身份不变及cleaf sector非零进展。前台SPI已有idle、真实`Database::query`逐次oracle比对和真实事务+
+初始mount namespace、`syncfs`、boot身份不变及leaf sector非零进展。前台SPI已有idle、真实`Database::query`逐次oracle比对和真实事务+
 `Database::checkpoint`循环；checkpoint停止后会关闭、重开并再次verify最终head。第5实现步的单sample组合状态机也已落地：它只接受
 内部封闭的持久package文件源，先用完整payload BLAKE3做cache准备，再启动前台，调用共享六arm内核，并在最终package校验前收敛前台与cache收据。
-内存页生成器无法实现该封闭源契约，内容篡改在arm计时前拒绝，任一错误保留复制workspace。模块已有小型持久路径功能测试，但完整36-case×30-sample
-报告生成器与真实双架构物理HDD报告尚未完成，因此当前环境仍没有可供最终入口认证的真实场景证据。
+内存页生成器无法实现该封闭源契约，内容篡改在arm计时前拒绝，任一错误保留复制workspace。模块已有小型持久路径功能测试。第6实现步完成
+36-case×30-sample严格报告生成器：它只接受真实单sample收据，固定current/candidate×三熵×六arm顺序，区分逻辑与实际编码bytes，保存精确线程
+schedstat、进程I/O和耐久sync区间，并以512 MiB硬上界在持久卷同目录原子create-new发布。完整合成矩阵可被独立严格读取器接受，缺case、样本过多、
+压缩后bytes/cache不一致或重复输出均失败关闭。第7实现步新增完整矩阵协调器：六个package case必须与报告配置一一匹配，按sample轮换arm和熵顺序并交替
+current/candidate先后，保证每轮36个case完整且相邻配对；每个sample重新打开并复核持久package源。checkpoint工作负载也改为跨sample单调session键，避免
+第二次运行被幂等去重。真实双架构物理HDD报告尚未完成，因此当前环境仍没有可供最终入口认证的真实场景证据。
 普通`final_sync` writer也已与可恢复writer共用observer契约：decode/CRC、payload append、精确payload file sync、manifest sync、
 staging directory sync、rename和packages directory sync分别计时，observer panic仍被隔离。因此六条arm都有非空阶段收据，不再用总发布耗时伪装payload sync。
 
@@ -54,11 +58,13 @@ staging directory sync、rename和packages directory sync分别计时，observer
 
 ### 执行器细节设计
 
-执行器是显式`hdd-benchmark`构建能力，不进入默认生产依赖图。它分为三个小模块，禁止在集成测试文件中重新实现业务逻辑：
+执行器是显式`hdd-benchmark`构建能力，不进入默认生产依赖图。它分为五个小模块，禁止在集成测试文件中重新实现业务逻辑：
 
 - `hdd_benchmark::cache`：`CacheController`SPI及warm/cold生产实现，只负责计时区间外的cache准备和收据；
 - `hdd_benchmark::foreground`：`ForegroundWorkload`SPI、单worker生命周期与query/checkpoint真实数据库实现；
-- `hdd_benchmark::scenario`：组合选择清单、cache、前台负载和六arm执行内核，只它可以生成场景报告。
+- `hdd_benchmark::scenario`：组合cache、前台负载和六arm执行内核，只它可以生成单sample场景收据；
+- `hdd_benchmark::matrix`：验证六个package case并按确定性平衡顺序执行完整配对矩阵；不编码报告schema；
+- `hdd_benchmark::report`：验证收据守恒、构造严格报告并在持久卷有界create-new发布；不执行工作负载。
 
 `CacheController::prepare`接收排序、去重、不可变的规范文件清单和预期长度/摘要，返回controller ID、单调序号、已处理bytes、
 准备前后leaf sector计数、boot ID摘要和完整性摘要。所有文件必须是同一被测根下的普通非symlink文件，打开后通过metadata再校验路径替换。
@@ -131,7 +137,8 @@ query和checkpoint报告分别求值，不合并成一个“mixed”平均值。
 ## 运行场景报告
 
 每份schema v1报告只含一个`cache_mode`和一个`interference_mode`，但覆盖选择清单中的当前默认与candidate、三种熵、六条复制arm、至少30个有序原始配对样本和
-每arm至少1 GiB逻辑payload。报告还保存：
+每arm至少1 GiB逻辑payload。每个case另存真实`encoded_payload_bytes`，必须非零、不大于逻辑payload，且每个sample的cache
+`prepared_bytes`必须与它精确相等。不得用逻辑1 GiB强制要求压缩后文件仍读取1 GiB，也不得用解压后字节冒充物理读取。报告还保存：
 
 - 选择清单、源码、原生架构、CPU/CRC backend、filesystem和完整leaf拓扑摘要；
 - cache逐样本收据与前台工作负载逐操作原始延迟；

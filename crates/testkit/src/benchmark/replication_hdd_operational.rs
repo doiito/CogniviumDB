@@ -120,6 +120,8 @@ struct CacheReceipt {
     sequence: u64,
     prepared_bytes: u64,
     physical_read_sectors: u64,
+    boot_id_digest: String,
+    content_digest: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -130,6 +132,9 @@ struct ReplicationMeasurement {
     durability_sync_ns: u64,
     retransmitted_encoded_bytes: u64,
     thread_cpu_ns: u64,
+    thread_run_delay_ns: u64,
+    thread_timeslices: u64,
+    process_read_bytes: u64,
     process_write_bytes: u64,
 }
 
@@ -142,6 +147,13 @@ struct ForegroundMeasurement {
     deadline_misses: u64,
     latency_ns: Vec<u64>,
     correctness_digest: String,
+    result_rows: u64,
+    source_calls: u64,
+    source_bytes: u64,
+    pages: u64,
+    extents: u64,
+    first_commit_seq: u64,
+    last_commit_seq: u64,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -162,6 +174,7 @@ struct OperationalCase {
     page_bytes: u64,
     requested_codec: String,
     logical_payload_bytes: u64,
+    encoded_payload_bytes: u64,
     samples: Vec<OperationalSample>,
 }
 
@@ -414,6 +427,8 @@ fn validate_operational(wire: &OperationalWire) -> io::Result<()> {
             })
             .is_err()
             || case.logical_payload_bytes < MIN_LOGICAL_BYTES
+            || case.encoded_payload_bytes == 0
+            || case.encoded_payload_bytes > case.logical_payload_bytes
             || case.samples.len() < MIN_SAMPLES
             || !keys.insert((&case.variant, &case.dataset, &case.arm))
         {
@@ -448,14 +463,20 @@ fn validate_sample(
         || !cache.success
         || cache.controller != cache_mode.controller()
         || cache.sequence == 0
-        || cache.prepared_bytes < case.logical_payload_bytes
+        || cache.prepared_bytes != case.encoded_payload_bytes
+        || validate_hex_digest(&cache.boot_id_digest).is_err()
+        || validate_hex_digest(&cache.content_digest).is_err()
         || (cache_mode == CacheMode::Cold && cache.physical_read_sectors == 0)
         || replication.total_ns == 0
         || replication.total_ns > MAX_LATENCY_NS
         || replication.durability_sync_ns == 0
         || replication.durability_sync_ns > replication.total_ns
         || replication.thread_cpu_ns > MAX_LATENCY_NS
+        || replication.thread_run_delay_ns > MAX_LATENCY_NS
+        || replication.thread_timeslices > MAX_POLICY_OPERATIONS
+        || replication.process_read_bytes > MAX_POLICY_BYTES_VALUE
         || replication.process_write_bytes == 0
+        || replication.process_write_bytes > MAX_POLICY_BYTES_VALUE
     {
         return Err(invalid("operational sample or cache receipt is invalid"));
     }
@@ -479,6 +500,13 @@ fn validate_sample(
                 || foreground.errors != 0
                 || foreground.deadline_misses != 0
                 || !foreground.latency_ns.is_empty()
+                || foreground.result_rows != 0
+                || foreground.source_calls != 0
+                || foreground.source_bytes != 0
+                || foreground.pages != 0
+                || foreground.extents != 0
+                || foreground.first_commit_seq != 0
+                || foreground.last_commit_seq != 0
             {
                 return Err(invalid("idle scenario contains foreground work"));
             }
@@ -497,6 +525,29 @@ fn validate_sample(
                 return Err(invalid("foreground workload receipt is invalid"));
             }
         }
+    }
+    match interference_mode {
+        InterferenceMode::ForegroundQueryRead => {
+            if foreground.result_rows == 0
+                || foreground.first_commit_seq != 0
+                || foreground.last_commit_seq != 0
+            {
+                return Err(invalid("query workload receipt is invalid"));
+            }
+        }
+        InterferenceMode::CheckpointWrite => {
+            if foreground.result_rows != 0
+                || foreground.source_calls != 0
+                || foreground.source_bytes != 0
+                || foreground.pages != 0
+                || foreground.extents != 0
+                || foreground.first_commit_seq == 0
+                || foreground.last_commit_seq < foreground.first_commit_seq
+            {
+                return Err(invalid("checkpoint workload receipt is invalid"));
+            }
+        }
+        InterferenceMode::IdleQd1 => {}
     }
     Ok(())
 }
@@ -1099,12 +1150,23 @@ mod tests {
                         let foreground = if interference == InterferenceMode::IdleQd1 {
                             json!({
                                 "elapsed_ns":0,"operations":0,"errors":0,"deadline_misses":0,
-                                "latency_ns":[],"correctness_digest":"e".repeat(64)
+                                "latency_ns":[],"correctness_digest":"e".repeat(64),
+                                "result_rows":0,"source_calls":0,"source_bytes":0,"pages":0,
+                                "extents":0,"first_commit_seq":0,"last_commit_seq":0
+                            })
+                        } else if interference == InterferenceMode::ForegroundQueryRead {
+                            json!({
+                                "elapsed_ns":1000,"operations":1,"errors":0,"deadline_misses":0,
+                                "latency_ns":[100],"correctness_digest":"e".repeat(64),
+                                "result_rows":1,"source_calls":1,"source_bytes":1,"pages":1,
+                                "extents":1,"first_commit_seq":0,"last_commit_seq":0
                             })
                         } else {
                             json!({
                                 "elapsed_ns":1000,"operations":1,"errors":0,"deadline_misses":0,
-                                "latency_ns":[100],"correctness_digest":"e".repeat(64)
+                                "latency_ns":[100],"correctness_digest":"e".repeat(64),
+                                "result_rows":0,"source_calls":0,"source_bytes":0,"pages":0,
+                                "extents":0,"first_commit_seq":1,"last_commit_seq":1
                             })
                         };
                         let recovery = matches!(
@@ -1116,7 +1178,8 @@ mod tests {
                             "cache":{
                                 "controller":cache.controller(),"success":true,"sequence":ordinal + 1,
                                 "prepared_bytes":MIN_LOGICAL_BYTES,
-                                "physical_read_sectors":if cache == CacheMode::Cold {1} else {0}
+                                "physical_read_sectors":if cache == CacheMode::Cold {1} else {0},
+                                "boot_id_digest":"b".repeat(64),"content_digest":"c".repeat(64)
                             },
                             "replication":{
                                 "total_ns":if variant == "candidate" {900} else {1000},
@@ -1124,6 +1187,8 @@ mod tests {
                                 "durability_sync_ns":100,
                                 "retransmitted_encoded_bytes":if arm == "resume_unledgered_tail" {1024} else {0},
                                 "thread_cpu_ns":if variant == "candidate" {450} else {500},
+                                "thread_run_delay_ns":10,"thread_timeslices":1,
+                                "process_read_bytes":MIN_LOGICAL_BYTES,
                                 "process_write_bytes":MIN_LOGICAL_BYTES
                             },
                             "foreground":foreground
@@ -1133,7 +1198,9 @@ mod tests {
                         "variant":variant,"dataset":dataset,"arm":arm,
                         "page_bytes":if variant == "candidate" {1048576} else {65536},
                         "requested_codec":if variant == "candidate" {"adaptive_lz4_fast"} else {"raw"},
-                        "logical_payload_bytes":MIN_LOGICAL_BYTES,"samples":samples
+                        "logical_payload_bytes":MIN_LOGICAL_BYTES,
+                        "encoded_payload_bytes":MIN_LOGICAL_BYTES,
+                        "samples":samples
                     }));
                 }
             }
