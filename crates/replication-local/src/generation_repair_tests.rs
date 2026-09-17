@@ -1,6 +1,6 @@
 use std::io::Cursor;
 
-use cognivium_common::{Digest, stream_io::FileIntegrity};
+use cognivium_common::{Digest, SharedMemoryBudget, stream_io::FileIntegrity};
 use cognivium_integrity_tree::{
     AlgorithmKey, MINIMUM_LEAF_BYTES, TreeBuildPlan, TreeConfiguration, TreeDifferenceLimits,
     TreeEnvelope, TreeIndex, TreeLimits, build_tree,
@@ -461,4 +461,211 @@ fn manifest_transition_and_plan_tampering_fail_closed() {
     difference_report.ranges[0].end += 1;
     invalid_report.plan_digest = invalid_report.canonical_digest();
     assert!(invalid_report.validate().is_err());
+}
+
+fn execution_environment() -> GenerationRepairExecutionEnvironment {
+    GenerationRepairExecutionEnvironment {
+        allocation_unit_bytes: 4096,
+        maximum_manifest_bytes: 8 * 1024 * 1024,
+        maximum_control_bytes: 64 * 1024,
+        maximum_io_request_bytes: 1024 * 1024,
+    }
+}
+
+fn execution_runtime() -> GenerationIntegrityRuntime {
+    GenerationIntegrityRuntime::with_builtins(
+        SharedMemoryBudget::new(512 * 1024 * 1024),
+        TreeLimits::default(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn physical_execution_plan_rounds_capacity_and_bounds_every_io_class() {
+    let fixture = fixture();
+    let logical = plan_generation_repair(
+        &fixture.basis,
+        &fixture.source,
+        fixture.differences,
+        fixture.limits,
+    )
+    .unwrap();
+    let runtime = execution_runtime();
+    let physical = plan_generation_repair_execution(
+        &logical,
+        &fixture.basis,
+        &fixture.source,
+        execution_environment(),
+        Some(&runtime),
+        GenerationRepairExecutionLimits::default(),
+    )
+    .unwrap();
+
+    physical.validate().unwrap();
+    physical
+        .validate_against(&logical, &fixture.basis, &fixture.source, Some(&runtime))
+        .unwrap();
+    assert_eq!(physical.directory_count, 4);
+    assert_eq!(physical.ledger_checkpoint_count, 12);
+    assert_eq!(physical.payload_allocation_bytes, 475_136);
+    assert_eq!(physical.sidecar_allocation_bytes, 8_192);
+    assert_eq!(physical.directory_allocation_bytes, 16_384);
+    assert_eq!(physical.basis_read_bytes, logical.basis_copy_bytes);
+    assert_eq!(physical.patch_readback_bytes, 65_536);
+    assert_eq!(physical.final_readback_bytes, logical.output_bytes);
+    assert_eq!(
+        physical.device_total_bytes,
+        physical.device_read_bytes + physical.device_write_bytes
+    );
+    assert_eq!(physical.capacity_bytes % 4096, 0);
+    assert_eq!(
+        physical.execution_digest,
+        Digest {
+            algorithm: "blake3".to_owned(),
+            value: "08bd6285972b02aae3a4780c3d4c89ed636640b7edc72404cc051275c8c0552d".to_owned(),
+        }
+    );
+
+    let encoded = serde_json::to_vec(&physical).unwrap();
+    let decoded: GenerationRepairExecutionPlan = serde_json::from_slice(&encoded).unwrap();
+    assert_eq!(decoded, physical);
+    decoded.validate().unwrap();
+
+    let mut invalid_request = physical.clone();
+    invalid_request.environment.maximum_io_request_bytes =
+        invalid_request.limits.transfer_buffer_bytes as u64 - 1;
+    invalid_request.execution_digest = invalid_request.canonical_digest();
+    assert_eq!(
+        invalid_request.validate().unwrap_err().code,
+        "REPLICA_REPAIR_EXECUTION_INVALID"
+    );
+    let mut inconsistent_io = physical;
+    inconsistent_io.device_read_bytes += 1;
+    inconsistent_io.device_total_bytes += 1;
+    inconsistent_io.execution_digest = inconsistent_io.canonical_digest();
+    assert_eq!(
+        inconsistent_io.validate().unwrap_err().code,
+        "REPLICA_REPAIR_EXECUTION_INVALID"
+    );
+}
+
+#[test]
+fn every_physical_execution_limit_is_exact_and_one_short_fails() {
+    let fixture = fixture();
+    let logical = plan_generation_repair(
+        &fixture.basis,
+        &fixture.source,
+        fixture.differences,
+        fixture.limits,
+    )
+    .unwrap();
+    let runtime = execution_runtime();
+    let physical = plan_generation_repair_execution(
+        &logical,
+        &fixture.basis,
+        &fixture.source,
+        execution_environment(),
+        Some(&runtime),
+        GenerationRepairExecutionLimits::default(),
+    )
+    .unwrap();
+    let exact = GenerationRepairExecutionLimits {
+        maximum_plan_bytes: physical.plan_document_bytes,
+        maximum_resident_bytes: physical.resident_bytes,
+        maximum_capacity_bytes: physical.capacity_bytes,
+        maximum_device_read_bytes: physical.device_read_bytes,
+        maximum_device_write_bytes: physical.device_write_bytes,
+        maximum_device_total_bytes: physical.device_total_bytes,
+        maximum_metadata_operations: physical.metadata_operation_upper_bound,
+        ..physical.limits
+    };
+    plan_generation_repair_execution(
+        &logical,
+        &fixture.basis,
+        &fixture.source,
+        execution_environment(),
+        Some(&runtime),
+        exact,
+    )
+    .unwrap();
+
+    let mut candidates = Vec::new();
+    let mut value = exact;
+    value.maximum_plan_bytes -= 1;
+    candidates.push(value);
+    let mut value = exact;
+    value.maximum_resident_bytes -= 1;
+    candidates.push(value);
+    let mut value = exact;
+    value.maximum_capacity_bytes -= 1;
+    candidates.push(value);
+    let mut value = exact;
+    value.maximum_device_read_bytes -= 1;
+    candidates.push(value);
+    let mut value = exact;
+    value.maximum_device_write_bytes -= 1;
+    candidates.push(value);
+    let mut value = exact;
+    value.maximum_device_total_bytes -= 1;
+    candidates.push(value);
+    let mut value = exact;
+    value.maximum_metadata_operations -= 1;
+    candidates.push(value);
+    for limits in candidates {
+        assert_eq!(
+            plan_generation_repair_execution(
+                &logical,
+                &fixture.basis,
+                &fixture.source,
+                execution_environment(),
+                Some(&runtime),
+                limits,
+            )
+            .unwrap_err()
+            .code,
+            "REPLICA_REPAIR_EXECUTION_LIMIT"
+        );
+    }
+}
+
+#[test]
+fn physical_execution_rejects_unavailable_tree_and_oversized_requests() {
+    let fixture = fixture();
+    let logical = plan_generation_repair(
+        &fixture.basis,
+        &fixture.source,
+        fixture.differences,
+        fixture.limits,
+    )
+    .unwrap();
+    assert_eq!(
+        plan_generation_repair_execution(
+            &logical,
+            &fixture.basis,
+            &fixture.source,
+            execution_environment(),
+            None,
+            GenerationRepairExecutionLimits::default(),
+        )
+        .unwrap_err()
+        .code,
+        "REPLICA_REPAIR_EXECUTION_CONFLICT"
+    );
+
+    let runtime = execution_runtime();
+    let mut environment = execution_environment();
+    environment.maximum_io_request_bytes = 64 * 1024;
+    assert_eq!(
+        plan_generation_repair_execution(
+            &logical,
+            &fixture.basis,
+            &fixture.source,
+            environment,
+            Some(&runtime),
+            GenerationRepairExecutionLimits::default(),
+        )
+        .unwrap_err()
+        .code,
+        "REPLICA_REPAIR_EXECUTION_LIMIT"
+    );
 }

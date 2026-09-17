@@ -1,6 +1,6 @@
 # ADR-0235：分层Merkle差异定位与不可变修复协议
 
-- 状态：Partial implementation；分层差异内核与纯generation动作计划已实现，远端修复状态机未完成
+- 状态：Partial implementation；分层差异内核、generation动作计划与物理执行准入已实现，远端修复状态机未完成
 - 日期：2026-09-18
 - 关联：ADR-0223、ADR-0227、ADR-0231、ADR-0233、ADR-0234
 
@@ -48,6 +48,19 @@
 规划器以两个有序Manifest做线性merge，不以目录扫描补全输入。完全相同的文件和sidecar才允许`ReuseWhole`；新增文件、Flat变化、算法/配置/长度/leaf shape不兼容均为`ReplaceWhole`。只有报告精确绑定basis为left、source为right的root与sidecar，范围规范且差异payload严格小于整文件时才选择`PatchMerkleRanges`；否则使用整文件替换。任何多余、重复、错路径或错方向报告均失败关闭，不能被静默忽略。
 
 本阶段的`basis_copy_bytes`包含复用文件及其sidecar、范围补丁前的完整basis payload；`payload_transfer_bytes`与`sidecar_transfer_bytes`组成精确逻辑网络字节，`output_bytes`是source payload与sidecar总量。文件系统allocation rounding、双槽ledger、Manifest/CURRENT余量、最终full proof和数据库语义verify属于执行准入计划，必须在创建staging前另行加入，不能把这里的逻辑字节冒充物理容量或设备I/O上界。
+
+#### 2.2.1 物理执行准入计划
+
+物理计划是逻辑计划之上的独立、版本化能力，不改变文件动作。输入必须包括已验证的basis/source Manifest、逻辑plan、目标文件系统allocation unit、Manifest/CURRENT控制文件上限、设备单请求上限、分页树cache参数及执行硬上限。输出必须绑定逻辑plan digest与source generation digest，并以独立规范digest覆盖以下量：
+
+- source payload与sidecar分别按allocation unit取整的输出allocation；
+- 私有目录、规范plan文档、两个耐久ledger槽、最终Manifest、CURRENT.next及目录发布余量；
+- 一次执行尝试的basis顺序读取、差异extent写后回读、最终payload/sidecar full proof、数据写入、ledger checkpoint和控制文件读写上界；
+- 文件、范围和固定阶段推导出的ledger checkpoint数，以及文件/目录/ledger/发布协议推导出的metadata操作上界；
+- plan与source Manifest常驻编码量，加上传输buffer、分页树reader和ledger编码中最大临时对象形成的父内存上界；
+- 覆盖整个能力生命周期的单调时钟deadline。
+
+容量计划保守地允许repair控制文件与完整目标generation同时存在；ledger采用两个交替槽，任何时刻只需一个已提交槽和一个候选槽，不依赖原地覆盖。设备I/O字节是单次执行尝试的上界，不把任意次数进程重启伪装成有限总量；每次恢复形成新尝试并重新准入。执行能力必须在创建任何workspace或读取basis/source payload之前，先验证CURRENT仍指向所绑定basis，再从调用方提供的父内存预算和generation store共享容量域取得不可复制permit。transfer buffer不得超过共享设备调度器的单请求上限；后续每个实际I/O仍以maintenance类别和同一deadline逐请求调度，不允许用一个长生命周期I/O permit饿死查询或checkpoint。
 
 路径新增、删除、类型/长度/算法/配置不兼容、Flat内容变化都走整文件替换。只有shape兼容且两端sidecar都已完整认证的Merkle文件才能使用分层差异；root相同只代表声明内容相同，仍需完成namespace、身份和basis文件健康证明。
 
@@ -105,13 +118,13 @@ receiver状态机执行：
 
 ## 6. 当前阶段边界
 
-本ADR先实现第1阶段分层差异内核，再实现第2A阶段纯generation动作计划。它们关闭现有逐叶`O(N)`稀疏比较及非规范动作选择缺口，但在物理执行准入、远端range协议和耐久修复状态机完成前，不得描述为“差异修复已交付”，也不改变默认V1或生产功能开关。
+本ADR先实现第1阶段分层差异内核、第2A阶段纯generation动作计划与第2B阶段物理执行准入。它们关闭现有逐叶`O(N)`稀疏比较、非规范动作选择和workspace前资源欠账，但在私有workspace、远端range协议和耐久修复状态机完成前，不得描述为“差异修复已交付”，也不改变默认V1或生产功能开关。
 
 ## 7. 第1阶段实现证据
 
 `cognivium-integrity-tree`现提供`TreeDifferenceLimits`、可序列化并自摘要的`TreeDifferenceReport`、普通与动态deadline入口；兼容入口已改为同一分层内核。实现以显式DFS栈从root子节点开始，右子节点先入栈以保证左侧优先输出；相同摘要立即剪枝，差异叶直接合并为严格升序且不相邻的规范范围。任何节点或范围预算耗尽均只返回稳定错误，不返回partial report。
 
-自动测试覆盖65叶奇数树的稀疏差异、相邻范围合并、固定报告摘要、resident/paged逐字段一致、节点与范围精确少1、过期deadline、shape不兼容、相同root零节点读取、序列化往返，以及攻击者重新计算报告摘要后仍拒绝相邻未合并区间。本节证据只关闭本地已认证sidecar之间的差异定位；后续第2A证据见下节，物理执行准入及第3～4阶段仍为开放门禁。
+自动测试覆盖65叶奇数树的稀疏差异、相邻范围合并、固定报告摘要、resident/paged逐字段一致、节点与范围精确少1、过期deadline、shape不兼容、相同root零节点读取、序列化往返，以及攻击者重新计算报告摘要后仍拒绝相邻未合并区间。本节证据只关闭本地已认证sidecar之间的差异定位；后续第2A/2B证据见下节，第3～4阶段仍为开放门禁。
 
 ## 8. 第2A阶段实现证据
 
@@ -120,3 +133,11 @@ receiver状态机执行：
 范围补丁动作携带完整`TreeDifferenceReport`而不只携带可脱离报告的范围；反序列化后会重新验证报告摘要、左右root/sidecar、算法配置摘要、leaf shape、差异叶和精确payload字节。自动测试覆盖复用、Flat替换、稠密Merkle退化整文件、稀疏补丁、新增、删除、缺失报告回退、错路径/重复/错sidecar报告、跨term/错父链、零leaf防panic、结构及摘要篡改、九类上限精确少1、JSON往返和固定plan digest。
 
 本阶段只冻结逻辑动作与字节成本，不声称已经取得文件系统allocation rounding、双槽ledger、Manifest/CURRENT余量、父内存、设备I/O与deadline执行准入，也没有创建staging或发出网络请求。后续执行器仍必须在任何I/O前完成这些物理计划，并在最终发布前执行完整payload proof和数据库语义verify。
+
+## 9. 第2B阶段实现证据
+
+`generation_store::repair_admission`现提供版本化`GenerationRepairExecutionLimits`、目标环境、物理plan及不可复制admission capability。物理plan重新验证两个Manifest和逻辑plan，将payload/sidecar逐文件按真实allocation unit取整，容量同时覆盖私有目录、规范plan文档、两个ledger槽、最终Manifest、CURRENT.next和目录发布余量；设备上界分别计入basis复制、patch写后回读、最终payload/sidecar full proof、输出写入、每文件/范围checkpoint及控制文件读写，metadata操作另有独立上限。plan与source Manifest常驻编码量再加上传输buffer、分页树reader和ledger的最大临时对象，形成父内存上界。
+
+`LocalGenerationStore::admit_generation_repair`只接受持久Manifest仍等于调用方basis且CURRENT仍指向该basis的计划；它先完成全部验证和真实文件系统容量观察，再从调用方父内存及store共享设备容量域取得permit，期间不创建staging、不读取basis/source payload。capability绑定单调deadline，drop同时归还两类资源；后续数据I/O仍必须逐请求进入现有maintenance调度，物理plan不会持有一个长期设备I/O permit。
+
+自动测试覆盖4 KiB allocation精确取整、plan/双槽ledger/Manifest/CURRENT余量、basis/patch/final读与写/metadata公式、固定execution digest、JSON往返、七类物理上限精确值与少1、未知Merkle runtime、超设备单请求、重新摘要后的环境与聚合篡改；真实store测试证明admission持有并释放父内存和共享容量，父内存少1时资源归零且staging目录数不变。本阶段尚未创建可恢复repair workspace或执行任何range，因此不能作为完整差异修复能力启用。

@@ -2,7 +2,7 @@
 
 - 日期：2026-09-18
 - 规格：[ADR-0227](adr/0227-versioned-chunk-merkle-integrity-forest.md)、[ADR-0233](adr/0233-paged-integrity-tree-reader.md)、[ADR-0234](adr/0234-bounded-external-integrity-tree-builder.md)、[ADR-0235](adr/0235-hierarchical-merkle-difference-and-immutable-repair.md)
-- 状态：通用resident/paged reader、有界external builder、分层差异报告、纯generation动作计划、generation v2、Engine接入与持久渐进scrub已实现；generation差异修复执行、物理HDD和当前提交双原生认证仍开放
+- 状态：通用resident/paged reader、有界external builder、分层差异报告、generation动作与物理准入计划、generation v2、Engine接入与持久渐进scrub已实现；generation差异修复执行、物理HDD和当前提交双原生认证仍开放
 
 ## 已实现边界
 
@@ -42,6 +42,7 @@ reader现同时提供resident与paged后端。paged打开在任何payload证明�
 14. generation容量包含最大逐层scratch取整峰值，并在叶层scratch已经落盘的Error、panic和独立进程exit后只恢复到安全私有状态；
 15. resident/paged对相同差异产生逐字段相同报告，过期deadline在节点读取前失败，规范验证拒绝可重新摘要的相邻未合并区间。
 16. generation动作计划同时覆盖复用、Flat/稠密Merkle整文件替换、稀疏Merkle范围补丁、新增与删除；差异报告错路径、重复、反向或错sidecar失败关闭，缺失报告安全退化整文件；九类逻辑上限精确值通过且少1拒绝，计划固定摘要、序列化往返、父链/receiver/term与结构篡改均拒绝。
+17. generation物理计划覆盖payload/sidecar逐文件allocation取整、私有目录、plan、双ledger槽、Manifest/CURRENT及发布余量，并分别冻结basis读取、patch回读、最终full proof、写入、metadata、分页reader与父内存上界；七类物理上限精确值通过且少1拒绝，固定execution digest、JSON往返、未知树算法、超设备请求和重新摘要篡改均失败关闭。真实admission在staging为零时取得父内存与共享容量permit，能力释放后两者归零，父内存少1不产生目录或泄漏permit。
 
 固定跨架构fixture为3个完整64 KiB leaf加17字节尾部：
 
@@ -73,7 +74,7 @@ cargo fmt --all -- --check
 ## 未完成门禁
 
 - 范围读取返回payload owner而不二次读取的上层集成；
-- generation物理容量/父内存/设备I/O执行准入、远端range传输、断点目标写后回读和不可变新generation定点修复；
+- generation私有workspace、双槽ledger执行、远端range传输、断点目标写后回读和不可变新generation定点修复；
 - `/dev-data`生产profile规模工具、独占物理HDD 1/4/16 MiB至少30对及前台P95/P99干扰；
 - 当前提交原生x86-64/ARM64逐字节fixture、互换消费和完整质量门禁。
 

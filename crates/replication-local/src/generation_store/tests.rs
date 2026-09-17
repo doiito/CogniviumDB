@@ -6,8 +6,8 @@ use cognivium_resource_governor::{DeviceIoGovernor, IoGovernorConfig};
 
 use crate::{
     FaultAction, FaultController, FaultPoint, GenerationFile, GenerationReclamationFaultController,
-    GenerationReclamationFaultPoint, LocalReceiverControl, RECEIVER_CONTROL_PATH,
-    ReplicaGenerationManifest,
+    GenerationReclamationFaultPoint, GenerationRepairExecutionLimits, GenerationRepairPlanLimits,
+    LocalReceiverControl, RECEIVER_CONTROL_PATH, ReplicaGenerationManifest, plan_generation_repair,
 };
 
 use super::*;
@@ -573,6 +573,117 @@ fn generation_store_clones_current_once_with_readback_and_capacity_lifetime() {
     assert!(governor.snapshot().unwrap().capacity.reserved_bytes > 0);
     drop(staging);
     assert_eq!(governor.snapshot().unwrap().capacity.reserved_bytes, 0);
+}
+
+#[test]
+fn generation_repair_admission_holds_parent_memory_and_capacity_without_staging_io() {
+    let temporary = persistent_test_directory();
+    let config = test_config();
+    let governor = governor();
+    let mut store =
+        LocalGenerationStore::initialize(temporary.path(), governor.clone(), config).unwrap();
+    let state = ReplicationReceiverState::from_seed(seed()).unwrap();
+    let initial = staged_generation(&store, &governor, config, &state, b"repair-basis");
+    let manifest = manifest_for(&initial, None, state);
+    let installed = store.publish(initial, &manifest).unwrap();
+
+    let next_state = next_state(&installed.manifest.receiver, b"repair-source-package");
+    let source = ReplicaGenerationManifest::new(
+        Some(installed.manifest.generation_digest.clone()),
+        next_state,
+        vec![
+            GenerationFile::new(
+                RECEIVER_CONTROL_PATH,
+                FileIntegrity {
+                    bytes: 15,
+                    digest: Digest::blake3(b"repair-receiver"),
+                },
+            )
+            .unwrap(),
+            GenerationFile::new(
+                "database/FORMAT",
+                FileIntegrity {
+                    bytes: 13,
+                    digest: Digest::blake3(b"repair-source"),
+                },
+            )
+            .unwrap(),
+        ],
+    )
+    .unwrap();
+    let logical = plan_generation_repair(
+        &installed.manifest,
+        &source,
+        Vec::new(),
+        GenerationRepairPlanLimits {
+            maximum_files: 8,
+            maximum_removed_files: 8,
+            maximum_ranges: 8,
+            maximum_differing_leaves: 8,
+            maximum_payload_transfer_bytes: 1024 * 1024,
+            maximum_sidecar_transfer_bytes: 1024 * 1024,
+            maximum_network_bytes: 2 * 1024 * 1024,
+            maximum_basis_copy_bytes: 1024 * 1024,
+            maximum_output_bytes: 1024 * 1024,
+        },
+    )
+    .unwrap();
+    let logical_for_rejection = logical.clone();
+    let parent = SharedMemoryBudget::new(512 * 1024 * 1024);
+    let staging_before = fs::read_dir(&store.staging).unwrap().count();
+    let admission = store
+        .admit_generation_repair(
+            &installed,
+            source.clone(),
+            logical,
+            GenerationRepairExecutionLimits::default(),
+            &parent,
+        )
+        .unwrap();
+    assert_eq!(
+        admission.reserved_memory_bytes(),
+        admission.execution_plan().resident_bytes
+    );
+    assert_eq!(
+        admission.reserved_capacity_bytes(),
+        admission.execution_plan().capacity_bytes
+    );
+    assert_eq!(admission.source_manifest(), &source);
+    assert_eq!(parent.usage().used, admission.reserved_memory_bytes());
+    assert_eq!(
+        governor.snapshot().unwrap().capacity.reserved_bytes,
+        admission.reserved_capacity_bytes()
+    );
+    assert_eq!(
+        fs::read_dir(&store.staging).unwrap().count(),
+        staging_before
+    );
+    admission.check_deadline().unwrap();
+    let admitted_resident_bytes = admission.execution_plan().resident_bytes;
+    drop(admission);
+    assert_eq!(parent.usage().used, 0);
+    assert_eq!(governor.snapshot().unwrap().capacity.reserved_bytes, 0);
+
+    let one_short = SharedMemoryBudget::new(admitted_resident_bytes - 1);
+    assert_eq!(
+        store
+            .admit_generation_repair(
+                &installed,
+                source,
+                logical_for_rejection,
+                GenerationRepairExecutionLimits::default(),
+                &one_short,
+            )
+            .unwrap_err()
+            .code,
+        "MEMORY_BUDGET_EXCEEDED"
+    );
+    assert_eq!(one_short.usage().used, 0);
+    assert_eq!(governor.snapshot().unwrap().capacity.reserved_bytes, 0);
+    assert_eq!(
+        fs::read_dir(&store.staging).unwrap().count(),
+        staging_before
+    );
 }
 
 #[test]

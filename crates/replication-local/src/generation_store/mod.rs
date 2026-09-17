@@ -28,6 +28,7 @@ mod integrity_tests;
 mod inventory;
 mod lock;
 mod reclamation;
+mod repair_admission;
 mod scrub;
 mod service;
 #[cfg(test)]
@@ -37,6 +38,11 @@ pub use clone::GenerationCloneReceipt;
 use inventory::VerifiedInventory;
 use lock::ReplicaRootLock;
 pub use reclamation::GenerationReclamationReceipt;
+pub use repair_admission::{
+    GENERATION_REPAIR_EXECUTION_PLAN_VERSION, GenerationRepairAdmission,
+    GenerationRepairExecutionEnvironment, GenerationRepairExecutionLimits,
+    GenerationRepairExecutionPlan, plan_generation_repair_execution,
+};
 pub use scrub::{
     GenerationScrubBatchReceipt, GenerationScrubConfig, GenerationScrubFileMode,
     GenerationScrubSession,
