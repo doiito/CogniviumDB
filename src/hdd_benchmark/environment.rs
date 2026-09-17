@@ -90,6 +90,25 @@ impl OperationalEnvironmentEvidence {
         self.topology.names().into_iter().collect()
     }
 
+    pub fn require_same_mount(&self, path: impl AsRef<Path>) -> Result<()> {
+        let path = path.as_ref();
+        let metadata = fs::symlink_metadata(path)?;
+        if metadata.file_type().is_symlink() {
+            return Err(invalid("operational path is a symbolic link"));
+        }
+        let path = fs::canonicalize(path)?;
+        let path = path
+            .to_str()
+            .ok_or_else(|| invalid("operational path is not UTF-8"))?;
+        let actual = command("findmnt", &["-T", path, "-n", "-o", "MAJ:MIN"])?;
+        if self.topology.mount_major_minor.as_deref() != Some(actual.as_str()) {
+            return Err(invalid(
+                "operational path is not on the attested block topology",
+            ));
+        }
+        Ok(())
+    }
+
     #[cfg(test)]
     pub(crate) fn synthetic(architecture: &str) -> Self {
         let raw = match architecture {

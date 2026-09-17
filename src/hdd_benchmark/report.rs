@@ -8,18 +8,19 @@ use std::path::Path;
 use cognivium_common::Digest;
 use cognivium_replication_local::hdd_benchmark::HddArm;
 use rustix::fs::RenameFlags;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::environment::OperationalEnvironmentEvidence;
 use super::scenario::ScenarioSampleReceipt;
 use crate::{Error, Result};
+use cognivium_testkit::benchmark::replication_hdd_operational::SelectionEvidence;
 
 const MIN_SAMPLES: usize = 30;
 const MIN_LOGICAL_BYTES: u64 = 1024 * 1024 * 1024;
 const MAX_REPORT_BYTES: usize = 512 * 1024 * 1024;
 const MAX_LATENCY_NS: u64 = 86_400_000_000_000;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OperationalCacheMode {
     Warm,
@@ -35,7 +36,7 @@ impl OperationalCacheMode {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OperationalInterferenceMode {
     IdleQd1,
@@ -53,7 +54,8 @@ impl OperationalInterferenceMode {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum OperationalVariant {
     Current,
     Candidate,
@@ -62,7 +64,7 @@ pub enum OperationalVariant {
 impl OperationalVariant {
     pub const ALL: [Self; 2] = [Self::Current, Self::Candidate];
 
-    const fn name(self) -> &'static str {
+    pub(crate) const fn name(self) -> &'static str {
         match self {
             Self::Current => "current",
             Self::Candidate => "candidate",
@@ -70,7 +72,8 @@ impl OperationalVariant {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum OperationalDataset {
     LowEntropy,
     Mixed,
@@ -80,7 +83,7 @@ pub enum OperationalDataset {
 impl OperationalDataset {
     pub const ALL: [Self; 3] = [Self::LowEntropy, Self::Mixed, Self::HighEntropy];
 
-    const fn name(self) -> &'static str {
+    pub(crate) const fn name(self) -> &'static str {
         match self {
             Self::LowEntropy => "low_entropy",
             Self::Mixed => "mixed",
@@ -116,23 +119,60 @@ impl OperationalConfiguration {
         }
         Ok(())
     }
+
+    pub const fn page_bytes(&self) -> u64 {
+        self.page_bytes
+    }
+
+    pub fn requested_codec(&self) -> &str {
+        &self.requested_codec
+    }
 }
 
 #[derive(Debug, Clone)]
 pub struct OperationalReportPlan {
-    pub source_revision: String,
-    pub environment: OperationalEnvironmentEvidence,
-    pub selection_digest: String,
-    pub logical_package_matrix_digest: String,
-    pub cache_mode: OperationalCacheMode,
-    pub interference_mode: OperationalInterferenceMode,
-    pub current: OperationalConfiguration,
-    pub candidate: OperationalConfiguration,
-    pub samples_per_case: usize,
-    pub logical_payload_bytes: u64,
+    source_revision: String,
+    environment: OperationalEnvironmentEvidence,
+    selection_digest: String,
+    logical_package_matrix_digest: String,
+    cache_mode: OperationalCacheMode,
+    interference_mode: OperationalInterferenceMode,
+    current: OperationalConfiguration,
+    candidate: OperationalConfiguration,
+    samples_per_case: usize,
+    logical_payload_bytes: u64,
 }
 
 impl OperationalReportPlan {
+    pub fn from_selection(
+        selection: &SelectionEvidence,
+        environment: OperationalEnvironmentEvidence,
+        logical_package_matrix_digest: impl Into<String>,
+        cache_mode: OperationalCacheMode,
+        interference_mode: OperationalInterferenceMode,
+    ) -> Result<Self> {
+        let value = Self {
+            source_revision: selection.source_revision().into(),
+            environment,
+            selection_digest: selection.digest().into(),
+            logical_package_matrix_digest: logical_package_matrix_digest.into(),
+            cache_mode,
+            interference_mode,
+            current: OperationalConfiguration::new(
+                selection.current_page_bytes(),
+                selection.current_requested_codec(),
+            )?,
+            candidate: OperationalConfiguration::new(
+                selection.candidate_page_bytes(),
+                selection.candidate_requested_codec(),
+            )?,
+            samples_per_case: selection.samples_per_case(),
+            logical_payload_bytes: selection.decoded_package_bytes(),
+        };
+        value.validate()?;
+        Ok(value)
+    }
+
     fn validate(&self) -> Result<()> {
         validate_revision(&self.source_revision)?;
         self.environment.native().require_native()?;
@@ -229,6 +269,10 @@ impl OperationalReportBuilder {
             ));
         }
         Ok(())
+    }
+
+    pub(crate) fn require_same_mount(&self, path: &Path) -> Result<()> {
+        self.plan.environment.require_same_mount(path)
     }
 
     pub fn build_json(&self) -> Result<serde_json::Value> {

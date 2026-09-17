@@ -115,6 +115,40 @@ pub struct SelectionEvidence {
     decoded_package_bytes: u64,
 }
 
+impl SelectionEvidence {
+    pub fn source_revision(&self) -> &str {
+        &self.source_revision
+    }
+
+    pub fn digest(&self) -> &str {
+        &self.digest
+    }
+
+    pub fn current_page_bytes(&self) -> u64 {
+        self.current.page_bytes
+    }
+
+    pub fn current_requested_codec(&self) -> &str {
+        &self.current.requested_codec
+    }
+
+    pub fn candidate_page_bytes(&self) -> u64 {
+        self.candidate.page_bytes
+    }
+
+    pub fn candidate_requested_codec(&self) -> &str {
+        &self.candidate.requested_codec
+    }
+
+    pub fn samples_per_case(&self) -> usize {
+        self.samples_per_case
+    }
+
+    pub fn decoded_package_bytes(&self) -> u64 {
+        self.decoded_package_bytes
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CacheReceipt {

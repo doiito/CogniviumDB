@@ -171,6 +171,10 @@ query的结果/source/page/extent和checkpoint提交范围，严格读取器逐�
 topology使用规范JSON的BLAKE3绑定；严格读取器重新计算摘要，要求设备严格排序、字段有界、明确rotational和非虚拟型号。cross-compiled身份、摘要篡改、以及将
 型号改成Virtual Disk后同步重算摘要的mutation均失败。cold/warm leaf sector采样路径也修正为`/sys/class/block/<leaf>/stat`。这只关闭证据伪造路径，
 没有生成真实物理HDD或ARM64性能结论。
+严格生产输入层现要求版本化运行清单精确列出current/candidate×三熵六个唯一package目录并绑定选择摘要。目录只允许manifest和payload两个普通文件；有界读取、
+symlink/路径逃逸/额外成员/打开竞态、package与payload摘要、逻辑bytes、页边界、codec及可压缩数据实际命中均失败关闭。生成的规范package矩阵摘要进入报告计划，
+所有输入根和执行workspace还必须与已证明物理拓扑具有相同mount major:minor，禁止跨NVMe或tmpfs喂数。小型正向、额外成员、symlink和codec漂移测试通过；功能
+fixture使用临时目录但不产出性能报告。生产CLI和真实双架构物理HDD六场景运行仍未完成。
 原普通`final_sync`基线现也以相同observer精确记录decode/CRC、append、payload sync、manifest sync、目录sync和rename；六arm均有非空阶段证据。
 
 ## 固定WAL范围基础

@@ -8,6 +8,7 @@ use cognivium_replication_api::ReplicationBatch;
 use cognivium_replication_local::hdd_benchmark::HddArm;
 
 use super::cache::CacheController;
+use super::environment::OperationalEnvironmentEvidence;
 use super::foreground::ForegroundWorkload;
 use super::report::{
     OperationalConfiguration, OperationalDataset, OperationalReportBuilder, OperationalVariant,
@@ -58,6 +59,10 @@ impl OperationalPackageCase {
     pub const fn encoded_payload_bytes(&self) -> u64 {
         self.batch.payload_bytes
     }
+
+    pub(crate) fn source_root(&self) -> &Path {
+        &self.source_root
+    }
 }
 
 pub trait OperationalSampleExecutor: std::fmt::Debug {
@@ -78,6 +83,7 @@ pub struct PersistentScenarioExecutor<'a> {
 impl<'a> PersistentScenarioExecutor<'a> {
     pub fn new(
         workspace: impl AsRef<Path>,
+        environment: &OperationalEnvironmentEvidence,
         cache: &'a dyn CacheController,
         foreground: &'a dyn ForegroundWorkload,
     ) -> Result<Self> {
@@ -87,6 +93,7 @@ impl<'a> PersistentScenarioExecutor<'a> {
                 "operational matrix workspace must be a persistent regular directory",
             ));
         }
+        environment.require_same_mount(&workspace)?;
         Ok(Self {
             workspace,
             cache,
@@ -139,6 +146,7 @@ fn validate_cases(
     let mut validated = BTreeMap::new();
     for case in cases {
         report.require_configuration(case.variant, &case.configuration)?;
+        report.require_same_mount(case.source_root())?;
         let key = (case.variant, case.dataset);
         if validated.insert(key, case).is_some() {
             return Err(invalid("operational package matrix contains a duplicate"));

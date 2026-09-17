@@ -25,6 +25,11 @@ current/candidate先后，保证每轮36个case完整且相邻配对；每个sam
 运行根自动解析filesystem、mount major:minor及递归leaf topology，要求独占声明、全部leaf明确rotational且型号非虚拟。报告保存完整topology和重算BLAKE3，
 严格读取器同时复核规范顺序、字段边界、摘要与物理介质条件；修改为Virtual Disk后即使重算摘要也无法通过。leaf block统计采样直接使用已解析设备名。
 真实双架构物理HDD报告尚未完成，因此当前环境仍没有可供最终入口认证的真实场景证据。
+第9实现步新增严格生产输入层：版本化运行清单必须精确声明current/candidate×三熵六个互异package目录并绑定选择清单摘要；每个目录只允许
+`MANIFEST.json`与`PAYLOAD.bin`两个普通文件。装载器有界读取、拒绝symlink/逃逸/额外成员和打开竞态，复核package强摘要、payload摘要、逻辑总量、
+页目标的原子record例外、所选codec及可压缩数据确实命中所选压缩路径，并生成规范逻辑package矩阵BLAKE3。环境证明同时要求package根与执行workspace的
+mount major:minor和已证明物理拓扑一致，避免用其他高速介质喂数或落目标。六包正向、额外成员、symlink及codec漂移回归已覆盖。生产CLI、超cache查询fixture
+生成和双原生物理盘运行仍未完成，因而不改变认证状态。
 普通`final_sync` writer也已与可恢复writer共用observer契约：decode/CRC、payload append、精确payload file sync、manifest sync、
 staging directory sync、rename和packages directory sync分别计时，observer panic仍被隔离。因此六条arm都有非空阶段收据，不再用总发布耗时伪装payload sync。
 
@@ -61,10 +66,11 @@ staging directory sync、rename和packages directory sync分别计时，observer
 
 ### 执行器细节设计
 
-执行器是显式`hdd-benchmark`构建能力，不进入默认生产依赖图。它分为六个小模块，禁止在集成测试文件中重新实现业务逻辑：
+执行器是显式`hdd-benchmark`构建能力，不进入默认生产依赖图。它分为七个小模块，禁止在集成测试文件中重新实现业务逻辑：
 
 - `hdd_benchmark::cache`：`CacheController`SPI及warm/cold生产实现，只负责计时区间外的cache准备和收据；
 - `hdd_benchmark::environment`：采集不可由报告参数替代的原生架构、filesystem和物理leaf topology证据；
+- `hdd_benchmark::input`：严格装载并绑定六个不可变逻辑package，拒绝路径逃逸、额外成员、格式/选择漂移及跨介质输入；
 - `hdd_benchmark::foreground`：`ForegroundWorkload`SPI、单worker生命周期与query/checkpoint真实数据库实现；
 - `hdd_benchmark::scenario`：组合cache、前台负载和六arm执行内核，只它可以生成单sample场景收据；
 - `hdd_benchmark::matrix`：验证六个package case并按确定性平衡顺序执行完整配对矩阵；不编码报告schema；
