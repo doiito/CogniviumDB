@@ -9,11 +9,17 @@ use crate::{
 
 use super::{
     GenerationRepairWorkspaceProgress,
-    file_identity::{FileIdentity, named_identity},
+    file_identity::{FileIdentity, named_identity, require_named_identity},
     integrity::absolute_sidecar_path,
 };
 
 const REPAIR_ATTEMPT_COVERAGE_VERSION: u16 = 1;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct VerifiedRepairFileIdentities {
+    pub(super) payload: FileIdentity,
+    pub(super) sidecar: Option<FileIdentity>,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct RepairAttemptCoverage {
@@ -74,6 +80,7 @@ impl RepairAttemptCoverage {
         file_ordinal: u64,
         completed_ranges: u64,
         ledger_coverage_digest: &Digest,
+        verified: VerifiedRepairFileIdentities,
         governor: &DeviceIoGovernor,
         context: IoContext,
     ) -> Result<()> {
@@ -90,12 +97,16 @@ impl RepairAttemptCoverage {
             .files
             .get(ordinal)
             .ok_or_else(|| conflict("repair attempt coverage exceeds the source manifest"))?;
-        let payload = named_identity(&root.join(&file.relative_path), governor, context)?;
-        self.append_member(file_ordinal, 1, &file.relative_path, &payload)?;
+        let payload_path = root.join(&file.relative_path);
+        require_named_identity(&payload_path, verified.payload, governor, context)?;
+        self.append_member(file_ordinal, 1, &file.relative_path, &verified.payload)?;
         if let Some(tree) = &file.merkle {
             let sidecar_path = absolute_sidecar_path(root, ordinal)?;
             let sidecar_relative = super::integrity::relative_sidecar_path(ordinal)?;
-            let sidecar = named_identity(&sidecar_path, governor, context)?;
+            let sidecar = verified.sidecar.ok_or_else(|| {
+                invalid("repair attempt coverage is missing a verified sidecar identity")
+            })?;
+            require_named_identity(&sidecar_path, sidecar, governor, context)?;
             if super::io::regular_file_length(&sidecar_path, governor, context)?
                 != tree.sidecar_bytes
             {
@@ -104,6 +115,10 @@ impl RepairAttemptCoverage {
                 ));
             }
             self.append_member(file_ordinal, 2, &sidecar_relative, &sidecar)?;
+        } else if verified.sidecar.is_some() {
+            return Err(invalid(
+                "repair flat member has an unexpected verified sidecar identity",
+            ));
         }
         self.completed_files = self
             .completed_files
@@ -357,6 +372,15 @@ mod tests {
             IoContext::maintenance(),
         )
         .unwrap();
+        assert!(
+            require_named_identity(
+                &temporary.path().join("database/data.bin"),
+                identity,
+                &governor,
+                IoContext::maintenance(),
+            )
+            .is_err()
+        );
         let after = member_identity_digest(
             &Digest::blake3(b"before"),
             &Digest::blake3(b"execution"),

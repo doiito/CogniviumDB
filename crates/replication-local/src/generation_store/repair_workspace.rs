@@ -20,7 +20,7 @@ use super::{
     repair_contract::{
         REPAIR_WORKSPACE_CONTRACT_BYTES, RepairWorkspaceContract, RepairWorkspaceContractResources,
     },
-    repair_coverage::RepairAttemptCoverage,
+    repair_coverage::{RepairAttemptCoverage, VerifiedRepairFileIdentities},
     repair_executor::{validate_repair_namespace, verify_completed_prefix},
     repair_ledger::{
         GenerationRepairWorkspacePhase, GenerationRepairWorkspaceProgress, LEDGER_FILES,
@@ -216,7 +216,11 @@ impl GenerationRepairWorkspace {
         Ok(&self.basis)
     }
 
-    pub(super) fn record_completed_file(&mut self, file_ordinal: u64) -> Result<()> {
+    pub(super) fn record_completed_file(
+        &mut self,
+        file_ordinal: u64,
+        verified: VerifiedRepairFileIdentities,
+    ) -> Result<()> {
         let Some(mut coverage) = self.attempt_coverage.take() else {
             return Ok(());
         };
@@ -226,6 +230,7 @@ impl GenerationRepairWorkspace {
             file_ordinal,
             self.ledger.progress().completed_ranges,
             &self.ledger.progress().coverage_digest,
+            verified,
             &self.governor,
             self.context,
         )?;

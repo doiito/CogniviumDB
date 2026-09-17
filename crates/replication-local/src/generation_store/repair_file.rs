@@ -18,7 +18,7 @@ use crate::{
 };
 
 use super::{
-    file_identity::{open_frozen, verify_frozen},
+    file_identity::{FileIdentity, open_frozen, verify_frozen},
     repair_source::ValidatedGenerationRepairExtent,
 };
 
@@ -26,6 +26,13 @@ use super::{
 pub(super) struct RepairFileProof {
     pub(super) integrity: FileIntegrity,
     pub(super) proof_digest: Digest,
+    pub(super) target_identity: FileIdentity,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct RepairMemberProof {
+    pub(super) integrity: FileIntegrity,
+    pub(super) target_identity: FileIdentity,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -64,8 +71,9 @@ impl<'a> RepairFileRuntime<'a> {
         let readback =
             self.install_reused_member(workspace_root, basis_root, relative_path, &expected)?;
         Ok(RepairFileProof {
-            integrity: readback.clone(),
-            proof_digest: proof_digest(RepairFileActionKind::Reuse, &readback),
+            integrity: readback.integrity.clone(),
+            proof_digest: proof_digest(RepairFileActionKind::Reuse, &readback.integrity),
+            target_identity: readback.target_identity,
         })
     }
 
@@ -75,7 +83,7 @@ impl<'a> RepairFileRuntime<'a> {
         basis_root: &Path,
         relative_path: &str,
         expected: &FileIntegrity,
-    ) -> Result<FileIntegrity> {
+    ) -> Result<RepairMemberProof> {
         self.install_reused_member_from(
             workspace_root,
             basis_root,
@@ -92,7 +100,7 @@ impl<'a> RepairFileRuntime<'a> {
         source_relative_path: &str,
         target_relative_path: &str,
         expected: &FileIntegrity,
-    ) -> Result<FileIntegrity> {
+    ) -> Result<RepairMemberProof> {
         self.check()?;
         let target = ensure_parent_directories(
             workspace_root,
@@ -143,8 +151,9 @@ impl<'a> RepairFileRuntime<'a> {
         let readback =
             self.install_replaced_member(workspace_root, relative_path, &expected, extent)?;
         Ok(RepairFileProof {
-            integrity: readback.clone(),
-            proof_digest: proof_digest(RepairFileActionKind::Replace, &readback),
+            integrity: readback.integrity.clone(),
+            proof_digest: proof_digest(RepairFileActionKind::Replace, &readback.integrity),
+            target_identity: readback.target_identity,
         })
     }
 
@@ -154,7 +163,7 @@ impl<'a> RepairFileRuntime<'a> {
         relative_path: &str,
         expected: &FileIntegrity,
         extent: ValidatedGenerationRepairExtent,
-    ) -> Result<FileIntegrity> {
+    ) -> Result<RepairMemberProof> {
         self.check()?;
         if extent.declared_digest() != &expected.digest {
             return Err(protocol(
@@ -274,10 +283,15 @@ impl<'a> RepairFileRuntime<'a> {
             self.context,
             self.deadline,
         )?;
-        require_integrity(&readback, &expected, "repair completed file readback")?;
+        require_integrity(
+            &readback.integrity,
+            &expected,
+            "repair completed file readback",
+        )?;
         Ok(RepairFileProof {
-            integrity: readback.clone(),
-            proof_digest: proof_digest(action, &readback),
+            integrity: readback.integrity.clone(),
+            proof_digest: proof_digest(action, &readback.integrity),
+            target_identity: readback.target_identity,
         })
     }
 
@@ -285,7 +299,7 @@ impl<'a> RepairFileRuntime<'a> {
         &self,
         target: &Path,
         expected: &FileIntegrity,
-    ) -> Result<FileIntegrity> {
+    ) -> Result<RepairMemberProof> {
         self.check()?;
         let readback = readback_flat(
             target,
@@ -295,7 +309,7 @@ impl<'a> RepairFileRuntime<'a> {
             self.context,
             self.deadline,
         )?;
-        require_integrity(&readback, expected, "repair target readback")?;
+        require_integrity(&readback.integrity, expected, "repair target readback")?;
         let parent = target
             .parent()
             .ok_or_else(|| invalid("repair target has no parent directory"))?;
@@ -409,7 +423,7 @@ fn readback_flat(
     governor: &DeviceIoGovernor,
     context: IoContext,
     deadline: Deadline,
-) -> Result<FileIntegrity> {
+) -> Result<RepairMemberProof> {
     let (file, identity) = open_frozen(path, bytes, governor, context)?;
     let mut reader = GovernedReader::new(file, governor.clone(), context);
     let mut sink = std::io::sink();
@@ -423,7 +437,10 @@ fn readback_flat(
     )?;
     let file = reader.into_inner();
     verify_frozen(path, &file, identity, governor, context)?;
-    Ok(integrity)
+    Ok(RepairMemberProof {
+        integrity,
+        target_identity: identity,
+    })
 }
 
 fn read_exact(

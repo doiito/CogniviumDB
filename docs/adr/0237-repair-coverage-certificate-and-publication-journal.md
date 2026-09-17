@@ -201,7 +201,11 @@ format/authority和实际I/O的receipt，以及profile/receipt跨架构固定摘
 文件身份同时成立时才能把ledger从`BuildingFiles`推进`VerifyingGeneration`；语义调用前后各复核一次身份，
 profile在调用边界漂移、receipt篡改或任一上限超额都失败关闭。137个replication-local库测试全部通过。
 
+内容proof与coverage间的descriptor闭环也已实现：Flat readback保留实际打开文件的冻结身份；Merkle full
+proof同时保留payload及已完整认证sidecar的冻结身份。ledger checkpoint后coverage只接受这些proof产生的
+身份，并再次核对规范路径仍指向同一设备/inode/mtime/ctime/长度；proof与记录之间的同长度替换会失败，
+随后语义验证前后的身份复核继续检测记录后的变化。
+
 当前仍未实现资源计划v5对语义profile的admission绑定、真实Engine语义适配、Ready/Published successor、
-publication journal或CURRENT发布。现有内容proof与随后捕获OS身份之间还需进一步收紧为同一冻结descriptor
-证据，不能把当前覆盖证书描述为对并发外部写入的最终防线。在这些实现、故障矩阵和物理门禁完成前，
-`AllFilesDurable`及`VerifyingGeneration`都不是可发布或生产就绪信号。
+publication journal或CURRENT发布。在这些实现、故障矩阵和物理门禁完成前，`AllFilesDurable`及
+`VerifyingGeneration`都不是可发布或生产就绪信号。

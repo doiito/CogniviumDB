@@ -2,12 +2,11 @@ use std::path::{Path, PathBuf};
 
 use cognivium_common::{Deadline, MemoryReservation, Result, StableError};
 use cognivium_integrity_tree::{TreeEnvelope, TreeIndex, TreePageCacheConfig};
-use cognivium_resource_governor::{
-    DeviceIoGovernor, IoContext,
-    stream_io::{GovernedReader, metadata_operation},
-};
+use cognivium_resource_governor::{DeviceIoGovernor, IoContext, stream_io::GovernedReader};
 
 use crate::{GenerationFile, GenerationIntegrityRuntime, corrupt, integrity_sidecar_path, io};
+
+use super::file_identity::{FileIdentity, open_frozen, require_named_identity};
 
 pub(super) fn relative_sidecar_path(ordinal: usize) -> Result<String> {
     let ordinal = u64::try_from(ordinal).map_err(|_| {
@@ -86,6 +85,7 @@ pub(super) fn verify_tree_only_admitted(
 pub(super) struct OpenedTree {
     // Drop the index before releasing the accounting token.
     pub(super) index: TreeIndex,
+    pub(super) sidecar_identity: FileIdentity,
     _reservation: Option<MemoryReservation>,
 }
 
@@ -194,16 +194,8 @@ fn open_tree_paged_bounded(
     };
     drop(plan);
     let sidecar_path = absolute_sidecar_path(root, ordinal)?;
-    let sidecar = io::open_regular(&sidecar_path, governor, context)?;
-    let sidecar_length = metadata_operation(governor, context, || sidecar.metadata())
-        .map_err(map_governed)?
-        .len();
-    if sidecar_length != envelope.sidecar_bytes {
-        return Err(corrupt(format!(
-            "generation integrity sidecar length differs: {}",
-            relative_sidecar_path(ordinal)?
-        )));
-    }
+    let (sidecar, sidecar_identity) =
+        open_frozen(&sidecar_path, envelope.sidecar_bytes, governor, context)?;
     check_deadline(deadline)?;
     let sidecar_reader = GovernedReader::new(sidecar, governor.clone(), context);
     let index = if let Some(deadline) = deadline {
@@ -226,9 +218,11 @@ fn open_tree_paged_bounded(
         )
         .map_err(map_integrity_error)?
     };
+    require_named_identity(&sidecar_path, sidecar_identity, governor, context)?;
     check_deadline(deadline)?;
     Ok(OpenedTree {
         index,
+        sidecar_identity,
         _reservation: reservation,
     })
 }
@@ -248,13 +242,5 @@ fn map_integrity_error(value: StableError) -> StableError {
         "INTEGRITY_TREE_ALGORITHM_UNAVAILABLE" => value,
         "REPLICATION_PACKAGE_CORRUPT" => value,
         _ => corrupt(format!("generation integrity verification failed: {value}")),
-    }
-}
-
-fn map_governed(value: StableError) -> StableError {
-    if value.code.starts_with("DEVICE_IO_") {
-        StableError::new("REPLICATION_IO", value.to_string())
-    } else {
-        value
     }
 }

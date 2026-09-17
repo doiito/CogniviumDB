@@ -10,7 +10,7 @@ use super::{
     GenerationRepairExtentRequest, GenerationRepairExtentSource,
     GenerationRepairExtentSourceIdentity, GenerationRepairWorkspace,
     GenerationRepairWorkspacePhase,
-    repair_coverage::RepairAttemptCoverage,
+    repair_coverage::{RepairAttemptCoverage, VerifiedRepairFileIdentities},
     repair_file::RepairFileRuntime,
     repair_ledger::{RepairLedger, file_coverage_digest, initial_coverage_digest},
     repair_source::GENERATION_REPAIR_MAX_RESPONSE_HEADER_BYTES,
@@ -168,7 +168,13 @@ impl GenerationRepairWorkspace {
             &proof.proof_digest,
         )?;
         self.commit_ledger(next)?;
-        self.record_completed_file(current)?;
+        self.record_completed_file(
+            current,
+            VerifiedRepairFileIdentities {
+                payload: proof.target_identity,
+                sidecar: None,
+            },
+        )?;
         self.admission.check_deadline()?;
         Ok(GenerationRepairExecutionStep::FileCompleted(
             GenerationRepairFileExecutionReceipt {
@@ -344,11 +350,12 @@ pub(super) fn verify_completed_prefix(
                     "Merkle repair recovery requires an integrity runtime",
                 )
             })?;
-            if let GenerationRepairFileAction::PatchMerkleRanges {
-                difference_report, ..
+            let identities = if let GenerationRepairFileAction::PatchMerkleRanges {
+                difference_report,
+                ..
             } = &file.action
             {
-                coverage = super::repair_merkle::recover_patch_prefix(
+                let recovered = super::repair_merkle::recover_patch_prefix(
                     workspace_path,
                     basis_path,
                     basis_manifest,
@@ -363,11 +370,15 @@ pub(super) fn verify_completed_prefix(
                     context,
                     deadline,
                 )?;
+                coverage = recovered.coverage;
                 completed_range_prefix = completed_range_prefix
                     .checked_add(difference_report.ranges.len() as u64)
                     .ok_or_else(|| executor_limit("repair completed range prefix overflows"))?;
+                recovered.completed_file_identities.ok_or_else(|| {
+                    executor_invalid("completed Merkle patch recovery has no frozen identities")
+                })?
             } else {
-                coverage = super::repair_merkle::recover_whole_file(
+                let recovered = super::repair_merkle::recover_whole_file(
                     workspace_path,
                     source_manifest,
                     execution,
@@ -378,13 +389,16 @@ pub(super) fn verify_completed_prefix(
                     context,
                     deadline,
                 )?;
-            }
+                coverage = recovered.coverage;
+                recovered.identities
+            };
             attempt.advance_file(
                 workspace_path,
                 source_manifest,
                 file.source_ordinal,
                 completed_range_prefix,
                 &coverage,
+                identities,
                 governor,
                 context,
             )?;
@@ -423,6 +437,10 @@ pub(super) fn verify_completed_prefix(
             ordinal,
             completed_range_prefix,
             &coverage,
+            VerifiedRepairFileIdentities {
+                payload: proof.target_identity,
+                sidecar: None,
+            },
             governor,
             context,
         )?;
@@ -467,7 +485,8 @@ pub(super) fn verify_completed_prefix(
                 governor,
                 context,
                 deadline,
-            )?;
+            )?
+            .coverage;
         }
     }
     if coverage != ledger.progress().coverage_digest {

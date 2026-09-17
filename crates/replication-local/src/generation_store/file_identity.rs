@@ -96,6 +96,20 @@ pub(super) fn verify_frozen(
     Ok(())
 }
 
+pub(super) fn require_named_identity(
+    path: &Path,
+    expected: FileIdentity,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+) -> Result<()> {
+    if named_identity(path, governor, context)? != expected {
+        return Err(corrupt(
+            "generation member identity changed after content proof",
+        ));
+    }
+    Ok(())
+}
+
 pub(super) fn named_identity(
     path: &Path,
     governor: &DeviceIoGovernor,

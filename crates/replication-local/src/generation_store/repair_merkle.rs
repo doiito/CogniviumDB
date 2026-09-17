@@ -18,7 +18,9 @@ use super::{
     GenerationRepairExtentSourceIdentity, GenerationRepairFileExecutionAction,
     GenerationRepairFileExecutionReceipt, GenerationRepairRangeExecutionReceipt,
     GenerationRepairWorkspace,
+    file_identity::{open_frozen, require_named_identity, verify_frozen},
     integrity::{OpenedTree, open_tree_paged_admitted_with_deadline, relative_sidecar_path},
+    repair_coverage::VerifiedRepairFileIdentities,
     repair_file::RepairFileRuntime,
     repair_ledger::{file_coverage_digest, range_coverage_digest},
     repair_source::GENERATION_REPAIR_MAX_RESPONSE_HEADER_BYTES,
@@ -29,6 +31,16 @@ pub(super) struct MerkleRepairSession {
     source_file_ordinal: u64,
     source_sidecar_digest: Digest,
     opened: OpenedTree,
+}
+
+pub(super) struct RecoveredMerklePrefix {
+    pub(super) coverage: Digest,
+    pub(super) completed_file_identities: Option<VerifiedRepairFileIdentities>,
+}
+
+pub(super) struct RecoveredMerkleFile {
+    pub(super) coverage: Digest,
+    pub(super) identities: VerifiedRepairFileIdentities,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -183,16 +195,14 @@ pub(super) fn execute_whole_step(
         tree_cache(workspace.execution_plan()),
         workspace.admission.deadline(),
     )?;
-    let payload = io::open_regular(
-        &workspace.path.join(&file.relative_path),
+    let (proof, identities) = frozen_full_proof(
+        &workspace.path,
+        file,
+        &opened,
         &workspace.governor,
         workspace.context,
+        workspace.admission.deadline(),
     )?;
-    let mut payload = GovernedReader::new(payload, workspace.governor.clone(), workspace.context);
-    let proof = opened
-        .index
-        .full_scrub_with_deadline(&mut payload, workspace.admission.deadline())
-        .map_err(map_integrity)?;
     require_full_proof(&proof, file, &source_envelope)?;
     let proof_digest = full_proof_digest(
         kind,
@@ -208,7 +218,7 @@ pub(super) fn execute_whole_step(
         &proof_digest,
     )?;
     workspace.commit_ledger(next)?;
-    workspace.record_completed_file(file.source_ordinal)?;
+    workspace.record_completed_file(file.source_ordinal, identities)?;
     Ok(GenerationRepairExecutionStep::FileCompleted(
         GenerationRepairFileExecutionReceipt {
             source_file_ordinal: file.source_ordinal,
@@ -232,7 +242,7 @@ pub(super) fn recover_whole_file(
     governor: &cognivium_resource_governor::DeviceIoGovernor,
     context: cognivium_resource_governor::IoContext,
     deadline: cognivium_common::Deadline,
-) -> Result<Digest> {
+) -> Result<RecoveredMerkleFile> {
     let kind = match file.action {
         GenerationRepairFileAction::ReuseWhole => MerkleFileProofKind::Reuse,
         GenerationRepairFileAction::ReplaceWhole => MerkleFileProofKind::Replace,
@@ -257,12 +267,8 @@ pub(super) fn recover_whole_file(
         tree_cache(execution),
         deadline,
     )?;
-    let payload = io::open_regular(&workspace_root.join(&file.relative_path), governor, context)?;
-    let mut payload = GovernedReader::new(payload, governor.clone(), context);
-    let proof = opened
-        .index
-        .full_scrub_with_deadline(&mut payload, deadline)
-        .map_err(map_integrity)?;
+    let (proof, identities) =
+        frozen_full_proof(workspace_root, file, &opened, governor, context, deadline)?;
     require_full_proof(&proof, file, &envelope)?;
     let proof_digest = full_proof_digest(
         kind,
@@ -270,14 +276,17 @@ pub(super) fn recover_whole_file(
         &proof.root_digest,
         &envelope.sidecar_digest,
     );
-    Ok(file_coverage_digest(
-        previous_coverage,
-        &execution.execution_digest,
-        file.source_ordinal,
-        file.source.bytes,
-        &file.source.file_digest,
-        &proof_digest,
-    ))
+    Ok(RecoveredMerkleFile {
+        coverage: file_coverage_digest(
+            previous_coverage,
+            &execution.execution_digest,
+            file.source_ordinal,
+            file.source.bytes,
+            &file.source.file_digest,
+            &proof_digest,
+        ),
+        identities,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -295,7 +304,7 @@ pub(super) fn recover_patch_prefix(
     governor: &cognivium_resource_governor::DeviceIoGovernor,
     context: cognivium_resource_governor::IoContext,
     deadline: cognivium_common::Deadline,
-) -> Result<Digest> {
+) -> Result<RecoveredMerklePrefix> {
     let GenerationRepairFileAction::PatchMerkleRanges {
         difference_report, ..
     } = &file.action
@@ -308,7 +317,10 @@ pub(super) fn recover_patch_prefix(
         return Err(invalid("Merkle recovery range prefix is inconsistent"));
     }
     if !file_completed && completed_ranges == 0 {
-        return Ok(previous_coverage.clone());
+        return Ok(RecoveredMerklePrefix {
+            coverage: previous_coverage.clone(),
+            completed_file_identities: None,
+        });
     }
     let source_envelope = manifest_envelope(
         source_manifest,
@@ -340,13 +352,14 @@ pub(super) fn recover_patch_prefix(
             context,
             deadline,
         )?;
-        let payload =
-            io::open_regular(&workspace_root.join(&file.relative_path), governor, context)?;
-        let mut payload = GovernedReader::new(payload, governor.clone(), context);
-        let proof = source_tree
-            .index
-            .full_scrub_with_deadline(&mut payload, deadline)
-            .map_err(map_integrity)?;
+        let (proof, identities) = frozen_full_proof(
+            workspace_root,
+            file,
+            &source_tree,
+            governor,
+            context,
+            deadline,
+        )?;
         require_full_proof(&proof, file, &source_envelope)?;
         if file_completed {
             let proof_digest = full_proof_digest(
@@ -364,7 +377,10 @@ pub(super) fn recover_patch_prefix(
                 &proof_digest,
             );
         }
-        return Ok(coverage);
+        return Ok(RecoveredMerklePrefix {
+            coverage,
+            completed_file_identities: file_completed.then_some(identities),
+        });
     }
 
     coverage = verify_hybrid_partial(
@@ -383,7 +399,10 @@ pub(super) fn recover_patch_prefix(
         context,
         deadline,
     )?;
-    Ok(coverage)
+    Ok(RecoveredMerklePrefix {
+        coverage,
+        completed_file_identities: None,
+    })
 }
 
 pub(super) fn execute_patch_step(
@@ -570,16 +589,14 @@ fn execute_with_tree(
         ));
     }
 
-    let payload = io::open_regular(
-        &workspace.path.join(&file.relative_path),
+    let (proof, identities) = frozen_full_proof(
+        &workspace.path,
+        file,
+        opened,
         &workspace.governor,
         workspace.context,
+        workspace.admission.deadline(),
     )?;
-    let mut payload = GovernedReader::new(payload, workspace.governor.clone(), workspace.context);
-    let proof = opened
-        .index
-        .full_scrub_with_deadline(&mut payload, workspace.admission.deadline())
-        .map_err(map_integrity)?;
     if proof.payload_bytes != file.source.bytes
         || proof.file_digest != file.source.file_digest
         || proof.root_digest != envelope.descriptor.root_digest
@@ -603,7 +620,7 @@ fn execute_with_tree(
         &proof_digest,
     )?;
     workspace.commit_ledger(next)?;
-    workspace.record_completed_file(file.source_ordinal)?;
+    workspace.record_completed_file(file.source_ordinal, identities)?;
     Ok(GenerationRepairExecutionStep::FileCompleted(
         GenerationRepairFileExecutionReceipt {
             source_file_ordinal: file.source_ordinal,
@@ -864,6 +881,35 @@ fn leaf_range_bytes(envelope: &TreeEnvelope, range: &LeafRange) -> Result<u64> {
         .min(envelope.descriptor.payload_bytes);
     end.checked_sub(start)
         .ok_or_else(|| invalid("Merkle recovery range is invalid"))
+}
+
+fn frozen_full_proof(
+    root: &Path,
+    file: &GenerationRepairFilePlan,
+    opened: &OpenedTree,
+    governor: &cognivium_resource_governor::DeviceIoGovernor,
+    context: cognivium_resource_governor::IoContext,
+    deadline: cognivium_common::Deadline,
+) -> Result<(FullPayloadProof, VerifiedRepairFileIdentities)> {
+    let payload_path = root.join(&file.relative_path);
+    let (payload, payload_identity) =
+        open_frozen(&payload_path, file.source.bytes, governor, context)?;
+    let mut payload = GovernedReader::new(payload, governor.clone(), context);
+    let proof = opened
+        .index
+        .full_scrub_with_deadline(&mut payload, deadline)
+        .map_err(map_integrity)?;
+    let payload = payload.into_inner();
+    verify_frozen(&payload_path, &payload, payload_identity, governor, context)?;
+    let sidecar_path = root.join(relative_sidecar_path(to_usize(file.source_ordinal)?)?);
+    require_named_identity(&sidecar_path, opened.sidecar_identity, governor, context)?;
+    Ok((
+        proof,
+        VerifiedRepairFileIdentities {
+            payload: payload_identity,
+            sidecar: Some(opened.sidecar_identity),
+        },
+    ))
 }
 
 fn require_full_proof(
