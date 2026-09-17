@@ -16,6 +16,7 @@ pub mod hdd_benchmark;
 mod io;
 mod mirror_control;
 mod package_reader;
+mod promotion_control;
 mod publication;
 mod receiver_control;
 mod reclamation;
@@ -55,6 +56,7 @@ pub use package_reader::{
     VerifiedPackageReceipt, package_reader_memory_upper_bound, visit_verified_package,
     visit_verified_raw_package,
 };
+pub use promotion_control::{LocalPromotionControl, PROMOTION_FILE};
 pub use receiver_control::{LocalReceiverControl, ReceiverStateHandle};
 pub use reclamation::PackageReclamationReceipt;
 pub use retention::{LocalRetentionControl, RETENTION_FILE, RetentionStateHandle};

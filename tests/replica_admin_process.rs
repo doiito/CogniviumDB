@@ -88,6 +88,22 @@ fn backup_seed_package_install_verify_and_replay_are_process_safe() {
         )
         .unwrap()
         .unwrap();
+    source
+        .ingest("tenant", "old-primary-divergent", observation(30))
+        .unwrap();
+    source
+        .export_replication_package(
+            ReplicationExportRequest {
+                last_commit_seq: Some(3),
+                target_page_bytes: 16 * 1024,
+                maximum_pages: 32,
+                maximum_payload_bytes: 1024 * 1024,
+                encoding: ReplicationExportEncoding::raw(),
+            },
+            Deadline::after(std::time::Duration::from_secs(60)),
+        )
+        .unwrap()
+        .unwrap();
     drop(source);
 
     let seed = success_json(run(&[
@@ -137,4 +153,113 @@ fn backup_seed_package_install_verify_and_replay_are_process_safe() {
     assert_eq!(replay["receipt"]["installed_head"], 2);
     assert_eq!(replay["receipt"]["packages"], 0);
     assert_eq!(replay["receipt"]["cloned_files"], 0);
+
+    let promoted_seed = temporary.path().join("promoted-seed");
+    let promoted_path = temporary.path().join("promoted-primary");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis();
+    let authorized_at = now.to_string();
+    let expires_at = (now + 60_000).to_string();
+    let evidence = cognivium_common::Digest::blake3(b"process-old-primary-fence-evidence");
+    let promotion = success_json(run(&[
+        "promote",
+        "--replica-root",
+        replica_path.to_str().unwrap(),
+        "--seed-backup",
+        promoted_seed.to_str().unwrap(),
+        "--target-database",
+        promoted_path.to_str().unwrap(),
+        "--next-lineage",
+        "replica-admin-promoted-lineage",
+        "--next-source",
+        "replica-admin-promoted-source",
+        "--authority-id",
+        "process-authority",
+        "--decision-id",
+        "process-decision-0001",
+        "--fence-token",
+        "7",
+        "--authorized-at-millis",
+        &authorized_at,
+        "--expires-at-millis",
+        &expires_at,
+        "--evidence-blake3",
+        &evidence.value,
+        "--confirm-old-primary-fenced",
+    ]));
+    assert_eq!(promotion["operation"], "promote");
+    assert_eq!(promotion["receipt"]["promoted_head"], 2);
+    assert_eq!(promotion["receipt"]["next_term"], 1);
+    assert_eq!(promotion["receipt"]["fence_token"], 7);
+
+    let promoted = Database::open(DatabaseConfig::new(&promoted_path)).unwrap();
+    assert_eq!(
+        promoted
+            .replication_source_status()
+            .unwrap()
+            .lineage_id
+            .as_str(),
+        "replica-admin-promoted-lineage"
+    );
+    promoted
+        .ingest("tenant", "after-promotion", observation(3))
+        .unwrap();
+    promoted
+        .export_replication_package(
+            ReplicationExportRequest {
+                last_commit_seq: Some(3),
+                target_page_bytes: 16 * 1024,
+                maximum_pages: 32,
+                maximum_payload_bytes: 1024 * 1024,
+                encoding: ReplicationExportEncoding::raw(),
+            },
+            Deadline::after(std::time::Duration::from_secs(60)),
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(promoted.verify().unwrap().commit_seq, 3);
+    drop(promoted);
+
+    let new_replica_path = temporary.path().join("promoted-replica");
+    let promoted_replica_seed = success_json(run(&[
+        "seed",
+        "--replica-root",
+        new_replica_path.to_str().unwrap(),
+        "--backup",
+        promoted_seed.to_str().unwrap(),
+        "--lineage",
+        "replica-admin-promoted-lineage",
+        "--source",
+        "replica-admin-promoted-source",
+        "--term",
+        "1",
+    ]));
+    assert_eq!(promoted_replica_seed["receipt"]["installed_head"], 2);
+
+    let rejected_old_lineage = run(&[
+        "install",
+        "--replica-root",
+        new_replica_path.to_str().unwrap(),
+        "--package-spool",
+        package_spool.to_str().unwrap(),
+        "--target-head",
+        "3",
+    ]);
+    assert!(!rejected_old_lineage.status.success());
+    assert!(
+        String::from_utf8_lossy(&rejected_old_lineage.stderr).contains("REPLICA_SOURCE_MISMATCH")
+    );
+
+    let new_lineage = success_json(run(&[
+        "install",
+        "--replica-root",
+        new_replica_path.to_str().unwrap(),
+        "--package-spool",
+        promoted_path.join("replication").to_str().unwrap(),
+        "--target-head",
+        "3",
+    ]));
+    assert_eq!(new_lineage["receipt"]["installed_head"], 3);
 }

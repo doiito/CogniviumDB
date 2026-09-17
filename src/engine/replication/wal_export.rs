@@ -3,6 +3,37 @@ use cognivium_replication_local::{RawExportPlan, RawExportReceipt};
 use super::{serialization::CanonicalRecordBuffer, *};
 
 impl Database {
+    pub(super) fn replication_promotion_record(
+        &self,
+    ) -> Result<cognivium_replication_api::ReplicationPromotionRecord> {
+        self.replication.promotion_record()
+    }
+
+    pub(super) fn initialize_promoted_replication_source(
+        &self,
+        record: cognivium_replication_api::ReplicationPromotionRecord,
+    ) -> Result<ReplicationSourceStatus> {
+        if !self.config.access_mode.writable() {
+            return Err(Error::CodedConflict {
+                code: "READ_ONLY_REPLICA".into(),
+                message: "a read-only replica cannot become a replication source".into(),
+            });
+        }
+        record.validate().map_err(replication_error)?;
+        let _operation = self.replication.begin_operation()?;
+        let mut source = self.replication.source.write().map_err(lock_error)?;
+        let _commit = self.lock_consistent_read()?;
+        let state_head = self.state.read().map_err(lock_error)?.commit_seq;
+        let wal_head = self.wal.lock().map_err(lock_error)?.snapshot().head;
+        if state_head != wal_head {
+            return Err(corrupt_message(
+                "promotion observed different state and WAL heads",
+            ));
+        }
+        self.replication
+            .initialize_promoted_locked(&mut source, record, wal_head)
+    }
+
     pub fn enable_replication_source(
         &self,
         request: ReplicationSourceEnableRequest,

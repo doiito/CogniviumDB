@@ -3,10 +3,15 @@
 use cognivium_common::{Digest, Result, StableError};
 use serde::{Deserialize, Serialize};
 
+mod promotion;
 mod receiver_state;
 mod retention_state;
 mod source_state;
 
+pub use promotion::{
+    PromotionAuthority, PromotionAuthorityId, PromotionDecisionId,
+    ReplicationPromotionAuthorization, ReplicationPromotionChallenge, ReplicationPromotionRecord,
+};
 pub use receiver_state::ReplicationReceiverState;
 pub use retention_state::{
     ReplicationAcknowledgement, ReplicationRetentionState, RetentionAdmission,

@@ -9,8 +9,8 @@ use cognivium_replication_api::{
     LineageId, ReplicaId, ReplicationAcknowledgement, ReplicationBatch, ReplicationSeed, SourceId,
 };
 use cognivium_replication_local::{
-    LocalPackageStore, LocalReplicationConfig, LocalRetentionControl, LocalSourceControl,
-    PackageReclamationReceipt, SourceStateHandle,
+    LocalPackageStore, LocalPromotionControl, LocalReplicationConfig, LocalRetentionControl,
+    LocalSourceControl, PROMOTION_FILE, PackageReclamationReceipt, SourceStateHandle,
 };
 use cognivium_resource_governor::{
     DeviceIoGovernor, IoContext, ResourceGovernor, stream_io::metadata_result_operation,
@@ -19,6 +19,8 @@ use cognivium_resource_governor::{
 use super::*;
 
 mod install;
+#[cfg(test)]
+mod promotion_tests;
 mod retention_ops;
 mod serialization;
 #[cfg(test)]
@@ -29,9 +31,9 @@ mod wal_export;
 pub use cognivium_replication_local::ReplicationExportEncoding;
 pub use install::{
     GenerationReclamationReceipt, ManagedReplicaInstallReceipt, ManagedReplicaInstallRequest,
-    ManagedReplicaQueryLease, ManagedReplicaRefreshReceipt, ManagedReplicaSeedReceipt,
-    ManagedReplicaSeedRequest, ManagedReplicaService, PackageSource, ReplicationInstallConfig,
-    ReplicationInstallPlanSummary,
+    ManagedReplicaPromotionReceipt, ManagedReplicaPromotionRequest, ManagedReplicaQueryLease,
+    ManagedReplicaRefreshReceipt, ManagedReplicaSeedReceipt, ManagedReplicaSeedRequest,
+    ManagedReplicaService, PackageSource, ReplicationInstallConfig, ReplicationInstallPlanSummary,
 };
 
 const REPLICATION_DIRECTORY: &str = "replication";
@@ -91,6 +93,7 @@ struct SourceComponents {
     control: LocalSourceControl,
     packages: LocalPackageStore,
     retention: Option<LocalRetentionControl>,
+    promotion: Option<LocalPromotionControl>,
 }
 
 #[derive(Debug)]
@@ -159,12 +162,27 @@ impl ReplicationRuntime {
             } else {
                 None
             };
+            let promotion = if promotion_present(&root, &governor)? {
+                Some(
+                    LocalPromotionControl::open(
+                        &root,
+                        governor.clone(),
+                        config.replication,
+                        control_memory.clone(),
+                        &state,
+                    )
+                    .map_err(replication_error)?,
+                )
+            } else {
+                None
+            };
             drop(state);
             drop(session);
             Some(SourceComponents {
                 control,
                 packages,
                 retention,
+                promotion,
             })
         } else {
             None
@@ -207,6 +225,9 @@ impl ReplicationRuntime {
             }
             if let Some(retention) = &components.retention {
                 files.push(retention.backup_file().map_err(replication_error)?);
+            }
+            if let Some(promotion) = &components.promotion {
+                files.push(promotion.backup_file().map_err(replication_error)?);
             }
         }
         Ok(ReplicationBackupView {
@@ -258,6 +279,72 @@ impl ReplicationRuntime {
             control,
             packages,
             retention: None,
+            promotion: None,
+        });
+        Ok(result)
+    }
+
+    fn initialize_promoted_locked(
+        &self,
+        source: &mut Option<SourceComponents>,
+        record: cognivium_replication_api::ReplicationPromotionRecord,
+        durable_head: u64,
+    ) -> Result<ReplicationSourceStatus> {
+        record.validate().map_err(replication_error)?;
+        if record.initial_source.exported_head != durable_head {
+            return Err(Error::CodedConflict {
+                code: "REPLICATION_PROMOTION_HEAD".into(),
+                message: "promotion source does not match the database durable head".into(),
+            });
+        }
+        if let Some(existing) = source.as_ref() {
+            let state = existing.control.state().map_err(replication_error)?;
+            let installed = existing
+                .promotion
+                .as_ref()
+                .ok_or_else(|| Error::CodedConflict {
+                    code: "REPLICATION_PROMOTION_CONFLICT".into(),
+                    message: "database source was not initialized by this promotion".into(),
+                })?;
+            if *state != record.initial_source || *installed.record() != record {
+                return Err(Error::CodedConflict {
+                    code: "REPLICATION_PROMOTION_CONFLICT".into(),
+                    message: "database already has another promoted source identity".into(),
+                });
+            }
+            return Ok(status(&state));
+        }
+        let packages = LocalPackageStore::open(&self.root, self.governor.clone(), self.config)
+            .map_err(replication_error)?;
+        let control = LocalSourceControl::initialize(
+            &self.root,
+            self.governor.clone(),
+            self.config,
+            self.control_memory.clone(),
+            record.initial_source.seed.clone(),
+        )
+        .map_err(replication_error)?;
+        let state = control.state().map_err(replication_error)?;
+        if *state != record.initial_source {
+            return Err(corrupt_message(
+                "promoted source initialization differs from its promotion record",
+            ));
+        }
+        let promotion = LocalPromotionControl::initialize(
+            &self.root,
+            self.governor.clone(),
+            self.config,
+            self.control_memory.clone(),
+            record,
+        )
+        .map_err(replication_error)?;
+        let result = status(&state);
+        drop(state);
+        *source = Some(SourceComponents {
+            control,
+            packages,
+            retention: None,
+            promotion: Some(promotion),
         });
         Ok(result)
     }
@@ -267,6 +354,19 @@ impl ReplicationRuntime {
         let source = source.as_ref().ok_or_else(not_configured)?;
         let state = source.control.state().map_err(replication_error)?;
         Ok(status(&state))
+    }
+
+    fn promotion_record(&self) -> Result<cognivium_replication_api::ReplicationPromotionRecord> {
+        let source = self.source.read().map_err(lock_error)?;
+        let source = source.as_ref().ok_or_else(not_configured)?;
+        let promotion = source
+            .promotion
+            .as_ref()
+            .ok_or_else(|| Error::CodedConflict {
+                code: "REPLICATION_PROMOTION_MISSING".into(),
+                message: "replication source has no promotion audit record".into(),
+            })?;
+        Ok((*promotion.record()).clone())
     }
 }
 
@@ -300,6 +400,19 @@ fn retention_present(root: &std::path::Path, governor: &DeviceIoGovernor) -> Res
         governor,
         IoContext::commit_recovery(),
         || match fs::symlink_metadata(root.join(cognivium_replication_local::RETENTION_FILE)) {
+            Ok(_) => Ok(true),
+            Err(value) if value.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(value) => Err(StableError::new("REPLICATION_IO", value.to_string())),
+        },
+    )
+    .map_err(replication_error)
+}
+
+fn promotion_present(root: &std::path::Path, governor: &DeviceIoGovernor) -> Result<bool> {
+    metadata_result_operation(
+        governor,
+        IoContext::commit_recovery(),
+        || match fs::symlink_metadata(root.join(PROMOTION_FILE)) {
             Ok(_) => Ok(true),
             Err(value) if value.kind() == std::io::ErrorKind::NotFound => Ok(false),
             Err(value) => Err(StableError::new("REPLICATION_IO", value.to_string())),

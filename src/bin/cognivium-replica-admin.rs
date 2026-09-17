@@ -3,13 +3,16 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use clap::{Args, Parser, Subcommand};
-use cognivium_common::Deadline;
-use cognivium_replication_api::{LineageId, SourceId};
+use cognivium_common::{Deadline, Digest, StableError};
+use cognivium_replication_api::{
+    LineageId, PromotionAuthority, PromotionAuthorityId, PromotionDecisionId,
+    ReplicationPromotionAuthorization, ReplicationPromotionChallenge, SourceId,
+};
 use cognivium_replication_local::LocalPackageStore;
 use cognivium_resource_governor::{DeviceIoGovernor, IoGovernorConfig};
 use cogniviumdb::engine::{
     Database, DatabaseAccessMode, DatabaseConfig, ManagedReplicaInstallRequest,
-    ManagedReplicaSeedRequest,
+    ManagedReplicaPromotionRequest, ManagedReplicaSeedRequest,
 };
 use serde::Serialize;
 
@@ -34,6 +37,8 @@ enum Command {
     Install(InstallArguments),
     /// Open and fully verify the CURRENT managed replica generation.
     Verify(VerifyArguments),
+    /// Promote a verified managed replica after an external old-primary fence.
+    Promote(PromoteArguments),
 }
 
 #[derive(Debug, Args)]
@@ -84,6 +89,34 @@ struct VerifyArguments {
     replica_root: PathBuf,
 }
 
+#[derive(Debug, Args)]
+struct PromoteArguments {
+    #[arg(long)]
+    replica_root: PathBuf,
+    #[arg(long)]
+    seed_backup: PathBuf,
+    #[arg(long)]
+    target_database: PathBuf,
+    #[arg(long)]
+    next_lineage: String,
+    #[arg(long)]
+    next_source: String,
+    #[arg(long)]
+    authority_id: String,
+    #[arg(long)]
+    decision_id: String,
+    #[arg(long)]
+    fence_token: u64,
+    #[arg(long)]
+    authorized_at_millis: i64,
+    #[arg(long)]
+    expires_at_millis: i64,
+    #[arg(long)]
+    evidence_blake3: String,
+    #[arg(long, action = clap::ArgAction::SetTrue, required = true)]
+    confirm_old_primary_fenced: bool,
+}
+
 #[derive(Debug, Serialize)]
 struct Envelope<T> {
     schema_version: u16,
@@ -103,8 +136,82 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Command::Seed(arguments) => seed(arguments)?,
         Command::Install(arguments) => install(arguments)?,
         Command::Verify(arguments) => verify(arguments)?,
+        Command::Promote(arguments) => promote(arguments)?,
     }
     Ok(())
+}
+
+#[derive(Debug)]
+struct ManualPromotionAuthority {
+    authority_id: PromotionAuthorityId,
+    decision_id: PromotionDecisionId,
+    fence_token: u64,
+    authorized_at_millis: i64,
+    expires_at_millis: i64,
+    evidence_digest: Digest,
+}
+
+impl PromotionAuthority for ManualPromotionAuthority {
+    fn authorize(
+        &self,
+        challenge: &ReplicationPromotionChallenge,
+    ) -> cognivium_common::Result<ReplicationPromotionAuthorization> {
+        Ok(ReplicationPromotionAuthorization {
+            format_version: 1,
+            challenge_digest: challenge.canonical_digest(),
+            authority_id: self.authority_id.clone(),
+            decision_id: self.decision_id.clone(),
+            fence_token: self.fence_token,
+            authorized_at_millis: self.authorized_at_millis,
+            expires_at_millis: self.expires_at_millis,
+            evidence_digest: self.evidence_digest.clone(),
+        })
+    }
+}
+
+fn promote(arguments: PromoteArguments) -> Result<(), Box<dyn std::error::Error>> {
+    if !arguments.confirm_old_primary_fenced {
+        return Err("promotion requires an explicit old-primary fencing confirmation".into());
+    }
+    let replica_root = existing_directory(&arguments.replica_root, "replica root")?;
+    let seed_backup = new_target(&arguments.seed_backup, "seed backup")?;
+    let target_database = new_target(&arguments.target_database, "target database")?;
+    let authority = ManualPromotionAuthority {
+        authority_id: PromotionAuthorityId::parse(arguments.authority_id)?,
+        decision_id: PromotionDecisionId::parse(arguments.decision_id)?,
+        fence_token: arguments.fence_token,
+        authorized_at_millis: arguments.authorized_at_millis,
+        expires_at_millis: arguments.expires_at_millis,
+        evidence_digest: parse_blake3(arguments.evidence_blake3)?,
+    };
+    let receipt = Database::promote_managed_replica(
+        replica_config(&replica_root),
+        ManagedReplicaPromotionRequest {
+            seed_backup_directory: seed_backup,
+            target_database_directory: target_database,
+            next_lineage_id: LineageId::parse(arguments.next_lineage)?,
+            next_source_id: SourceId::parse(arguments.next_source)?,
+            authority: &authority,
+        },
+    )?;
+    print_receipt("promote", receipt)
+}
+
+fn parse_blake3(value: String) -> Result<Digest, StableError> {
+    if value.len() != 64
+        || !value
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+    {
+        return Err(StableError::new(
+            "INVALID_REPLICATION",
+            "promotion evidence BLAKE3 must be 64 lowercase hexadecimal characters",
+        ));
+    }
+    Ok(Digest {
+        algorithm: "blake3".into(),
+        value,
+    })
 }
 
 fn seed(arguments: SeedArguments) -> Result<(), Box<dyn std::error::Error>> {
@@ -260,6 +367,41 @@ mod tests {
             ])
             .is_err()
         );
+        let promotion = [
+            "admin",
+            "promote",
+            "--replica-root",
+            "/replica",
+            "--seed-backup",
+            "/seed",
+            "--target-database",
+            "/primary",
+            "--next-lineage",
+            "lineage-b",
+            "--next-source",
+            "source-b",
+            "--authority-id",
+            "authority-a",
+            "--decision-id",
+            "decision-a",
+            "--fence-token",
+            "2",
+            "--authorized-at-millis",
+            "1000",
+            "--expires-at-millis",
+            "2000",
+            "--evidence-blake3",
+            "0000000000000000000000000000000000000000000000000000000000000000",
+        ];
+        assert!(Arguments::try_parse_from(promotion).is_err());
+        assert!(
+            Arguments::try_parse_from(
+                promotion
+                    .into_iter()
+                    .chain(std::iter::once("--confirm-old-primary-fenced"))
+            )
+            .is_ok()
+        );
     }
 
     #[test]
@@ -267,5 +409,7 @@ mod tests {
         assert!(absolute_utf8(Path::new("relative"), "test").is_err());
         assert!(!(MIN_DEADLINE_SECONDS..=MAX_DEADLINE_SECONDS).contains(&59));
         assert!(!(MIN_DEADLINE_SECONDS..=MAX_DEADLINE_SECONDS).contains(&86_401));
+        assert!(parse_blake3("f".repeat(64)).is_ok());
+        assert!(parse_blake3("F".repeat(64)).is_err());
     }
 }

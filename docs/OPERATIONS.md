@@ -229,7 +229,7 @@ Claim 图逻辑索引名为 `claim-graph`。生产环境应显式 build/activate
 索引维护 tick；`/health/ready` 只表示可读，是否可写必须查看 metrics 的 `writable`。`READ_ONLY_REPLICA`
 是非重试冲突，不能通过重复请求或重启绕过。服务默认每1,000ms只读取一次有界CURRENT指针，可用
 `COGNIVIUM_REPLICA_REFRESH_INTERVAL_MS`在100～300,000ms内调整；指针变化后才在blocking pool完整验证候选并切换，不能靠缩短轮询绕过HDD I/O治理。
-当前能力不包含promotion、旧主隔离或自动故障切换，禁止把同一个仍在变化的主库目录直接作为副本目录打开。
+只读服务不会自动执行promotion、远端旧主隔离或故障切换；人工晋升必须使用后述外部栅栏流程。禁止把同一个仍在变化的主库目录直接作为副本目录打开。
 未设置`COGNIVIUM_MANAGED_REPLICA`时，既有的直接数据库目录只读服务语义保持兼容，但不会观察受管根CURRENT或在线切换generation。
 
 初始副本必须先由一致物理备份执行
@@ -307,7 +307,35 @@ target/production/cognivium-replica-admin verify \
   --replica-root /data/cognivium-replica
 ```
 
-成功stdout是一行版本化JSON；非零退出码不得通过手工切换CURRENT绕过。在线服务将在下一轮观察到CURRENT变化，完整打开、verify并校验父链/身份/head后切换新请求；切换前已开始的请求持有旧generation lease直到结束。`verify`需要取得服务锁，独立全量验证时应先停服务。该流程提供异步只读generation热切换，但不提供在线promotion、旧主隔离或自动failover；旧generation也不得手工删除。
+成功stdout是一行版本化JSON；非零退出码不得通过手工切换CURRENT绕过。在线服务将在下一轮观察到CURRENT变化，完整打开、verify并校验父链/身份/head后切换新请求；切换前已开始的请求持有旧generation lease直到结束。`verify`需要取得服务锁，独立全量验证时应先停服务。该流程提供异步只读generation热切换；旧generation不得手工删除，服务本身也不会自动选主或自动晋升。
+
+### 外部栅栏约束的人工晋升
+
+只有具备停止旧主写入、隔离旧主存储或撤销旧主写租约权限的故障负责人才能执行本流程。数据库不能从本地副本证明远端旧主已停止；必须先在数据库之外完成隔离并保存可审计证据，再运行命令。`--confirm-old-primary-fenced`只是受信任操作者断言，不会发送远端隔离请求。
+
+晋升前应停止向旧主路由写流量，完成外部隔离，确认受管副本CURRENT达到选定RPO，并为新主选择全新的lineage/source。所有路径必须是绝对路径、位于持久文件系统且互不包含；seed和目标第一次执行时应不存在：
+
+```bash
+target/production/cognivium-replica-admin promote \
+  --replica-root /data/cognivium-replica \
+  --seed-backup /backup/failover-20260917-seed \
+  --target-database /data/cognivium-primary-b \
+  --next-lineage production-lineage-after-failover-20260917 \
+  --next-source primary-b \
+  --authority-id incident-coordinator \
+  --decision-id incident-20260917-0001 \
+  --fence-token 42 \
+  --authorized-at-millis 1789603200000 \
+  --expires-at-millis 1789603500000 \
+  --evidence-blake3 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef \
+  --confirm-old-primary-fenced
+```
+
+授权窗口必须覆盖最终发布时刻，`fence-token`必须来自外部authority的单调决策序列，evidence摘要应指向不可变的隔离记录。正式部署建议通过Engine的`PromotionAuthority` SPI连接仲裁、共享存储lease或签名/KMS服务；内置CLI只适用于受控人工break-glass流程。
+
+命令在受管根发布锁内完整验证CURRENT，生成或验证不可变seed，从seed构建私有可写目标，初始化全新的复制source并写入`replication/PROMOTION.json`，完成数据库与控制状态全量验证后才以no-replace rename发布。seed在授权拒绝或目标构建失败后保留，使用完全相同的decision、时间、路径和身份参数可幂等重试；不同目标内容永不覆盖。若收到`REPLICATION_PROMOTION_PUBLICATION_UNCERTAIN`，先停用该目标并用完全相同参数重试验证，禁止选择第二个目标制造两个新主。
+
+成功后先验证新主及其复制状态，再切换写流量。晋升建立新lineage，旧lineage package会被新副本拒绝；所有既有副本必须从命令产生的seed重新执行`seed`，然后只消费新主package。该流程不提供自动故障检测、自动选主、共识或零RPO同步复制，旧主也不得解除隔离后直接重新加入。
 
 ### 可恢复复制 HDD 认证
 
