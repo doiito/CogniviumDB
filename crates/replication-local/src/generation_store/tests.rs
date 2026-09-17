@@ -796,6 +796,59 @@ struct FlatRepairSource {
     calls: AtomicUsize,
 }
 
+#[derive(Debug)]
+struct FlatRepairSemanticVerifier {
+    profile: GenerationRepairSemanticProfile,
+    mutate_namespace: bool,
+}
+
+impl FlatRepairSemanticVerifier {
+    fn new() -> Self {
+        Self {
+            profile: crate::generation_repair_tests::semantic_profile(),
+            mutate_namespace: false,
+        }
+    }
+
+    fn mutating() -> Self {
+        Self {
+            mutate_namespace: true,
+            ..Self::new()
+        }
+    }
+}
+
+impl GenerationRepairSemanticVerifier for FlatRepairSemanticVerifier {
+    fn profile(&self) -> cognivium_common::Result<GenerationRepairSemanticProfile> {
+        Ok(self.profile.clone())
+    }
+
+    fn verify(
+        &self,
+        request: &GenerationRepairSemanticRequest<'_>,
+    ) -> cognivium_common::Result<GenerationRepairSemanticReceipt> {
+        let payload = fs::read(request.candidate_root.join(RECEIVER_CONTROL_PATH))
+            .map_err(crate::io_error)?;
+        if self.mutate_namespace {
+            fs::write(
+                request.candidate_root.join("database/semantic-intruder"),
+                b"mutated",
+            )
+            .map_err(crate::io_error)?;
+        }
+        GenerationRepairSemanticReceipt::new(
+            request,
+            "test-flat-database-v1",
+            Digest::blake3(&payload),
+            payload.len() as u64,
+            payload.len() as u64,
+            payload.len() as u64,
+            1,
+            1,
+        )
+    }
+}
+
 impl GenerationRepairExtentSource for FlatRepairSource {
     fn open_extent(
         &self,
@@ -974,6 +1027,159 @@ fn generation_repair_executor_retries_only_the_uncheckpointed_flat_file() {
     assert_eq!(workspace.sequence(), 4);
     assert_eq!(workspace.progress().completed_files, 1);
     assert_eq!(source.calls.load(Ordering::Relaxed), 2);
+}
+
+#[test]
+fn repair_manifest_publication_faults_resume_to_ready() {
+    for action in [FaultAction::Error, FaultAction::Panic] {
+        for point in RepairWorkspaceFaultPoint::REPAIR_MANIFEST_PUBLICATION {
+            let temporary = persistent_test_directory();
+            let config = test_config();
+            let governor = governor();
+            let mut store =
+                LocalGenerationStore::initialize(temporary.path(), governor.clone(), config)
+                    .unwrap();
+            let state = ReplicationReceiverState::from_seed(seed()).unwrap();
+            let reused = b"ready-fault-reused";
+            let initial = staged_generation(&store, &governor, config, &state, reused);
+            let manifest = manifest_for(&initial, None, state);
+            let installed = store.publish(initial, &manifest).unwrap();
+            let replacement = b"ready-fault-replacement".to_vec();
+            let (source_manifest, logical) = flat_executor_inputs(&installed, &replacement, reused);
+            let ordinal = logical
+                .files
+                .iter()
+                .find(|file| file.relative_path == RECEIVER_CONTROL_PATH)
+                .unwrap()
+                .source_ordinal;
+            let source = FlatRepairSource {
+                payloads: BTreeMap::from([(ordinal, replacement)]),
+                short_next: AtomicBool::new(false),
+                calls: AtomicUsize::new(0),
+            };
+            let parent = SharedMemoryBudget::new(512 * 1024 * 1024);
+            let admission = store
+                .admit_generation_repair(
+                    &installed,
+                    source_manifest,
+                    logical,
+                    crate::generation_repair_tests::semantic_profile(),
+                    GenerationRepairExecutionLimits::default(),
+                    &parent,
+                )
+                .unwrap();
+            let execution_digest = admission.execution_plan().execution_digest.clone();
+            let resident_bytes = admission.execution_plan().resident_bytes;
+            let controller = RepairWorkspaceFaultController::default();
+            controller.arm(point, 1, action).unwrap();
+            let mut workspace = store
+                .begin_generation_repair_workspace_with_faults(admission, controller)
+                .unwrap();
+            loop {
+                if matches!(
+                    workspace.execute_next_file(&source).unwrap(),
+                    GenerationRepairExecutionStep::AllFilesDurable { .. }
+                ) {
+                    break;
+                }
+            }
+            let verifier = FlatRepairSemanticVerifier::new();
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                workspace.prepare_generation_publication(&verifier)
+            }));
+            match action {
+                FaultAction::Error => assert!(result.unwrap().is_err(), "point={point:?}"),
+                FaultAction::Panic => assert!(result.is_err(), "point={point:?}"),
+                FaultAction::Exit => unreachable!(),
+            }
+            drop(workspace);
+            drop(store);
+
+            let store =
+                LocalGenerationStore::open(temporary.path(), governor.clone(), config).unwrap();
+            let resumed_parent = SharedMemoryBudget::new(resident_bytes);
+            let mut resumed = store
+                .resume_generation_repair_workspace(&execution_digest, &resumed_parent)
+                .unwrap();
+            resumed
+                .prepare_generation_publication(&FlatRepairSemanticVerifier::new())
+                .unwrap();
+            assert_eq!(
+                resumed.progress().phase,
+                GenerationRepairWorkspacePhase::ReadyToPublish,
+                "point={point:?}"
+            );
+            assert!(resumed.path().join(GENERATION_FILE).is_file());
+            assert!(
+                !resumed
+                    .path()
+                    .join(repair_executor::REPAIR_MANIFEST_NEXT_FILE)
+                    .exists()
+            );
+        }
+    }
+}
+
+#[test]
+fn semantic_verifier_candidate_mutation_fails_closed() {
+    let temporary = persistent_test_directory();
+    let config = test_config();
+    let governor = governor();
+    let mut store =
+        LocalGenerationStore::initialize(temporary.path(), governor.clone(), config).unwrap();
+    let state = ReplicationReceiverState::from_seed(seed()).unwrap();
+    let reused = b"semantic-mutation-reused";
+    let initial = staged_generation(&store, &governor, config, &state, reused);
+    let manifest = manifest_for(&initial, None, state);
+    let installed = store.publish(initial, &manifest).unwrap();
+    let replacement = b"semantic-mutation-replacement".to_vec();
+    let (source_manifest, logical) = flat_executor_inputs(&installed, &replacement, reused);
+    let ordinal = logical
+        .files
+        .iter()
+        .find(|file| file.relative_path == RECEIVER_CONTROL_PATH)
+        .unwrap()
+        .source_ordinal;
+    let source = FlatRepairSource {
+        payloads: BTreeMap::from([(ordinal, replacement)]),
+        short_next: AtomicBool::new(false),
+        calls: AtomicUsize::new(0),
+    };
+    let parent = SharedMemoryBudget::new(512 * 1024 * 1024);
+    let admission = store
+        .admit_generation_repair(
+            &installed,
+            source_manifest,
+            logical,
+            crate::generation_repair_tests::semantic_profile(),
+            GenerationRepairExecutionLimits::default(),
+            &parent,
+        )
+        .unwrap();
+    let mut workspace = store.begin_generation_repair_workspace(admission).unwrap();
+    loop {
+        if matches!(
+            workspace.execute_next_file(&source).unwrap(),
+            GenerationRepairExecutionStep::AllFilesDurable { .. }
+        ) {
+            break;
+        }
+    }
+    let error = workspace
+        .verify_generation_semantics(&FlatRepairSemanticVerifier::mutating())
+        .unwrap_err();
+    assert_eq!(error.code, "REPLICA_REPAIR_EXECUTOR_INVALID");
+    assert_eq!(
+        workspace.progress().phase,
+        GenerationRepairWorkspacePhase::VerifyingGeneration
+    );
+    assert!(workspace.semantic_receipt.is_none());
+    assert!(
+        workspace
+            .path()
+            .join("database/semantic-intruder")
+            .is_file()
+    );
 }
 
 #[test]

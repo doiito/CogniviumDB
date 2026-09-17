@@ -228,6 +228,9 @@ impl GenerationRepairExecutionPlan {
                     .checked_mul(2)
                     .ok_or_else(|| limit("generation repair ledger read bound overflows"))?,
                 self.manifest_document_bytes,
+                self.manifest_document_bytes
+                    .checked_mul(7)
+                    .ok_or_else(|| limit("repair manifest read bound overflows"))?,
                 self.environment.maximum_control_bytes,
                 self.semantic_profile.limits.maximum_backend_read_bytes,
             ],
@@ -569,7 +572,9 @@ pub fn plan_generation_repair_execution(
                 .maximum_ledger_slot_bytes
                 .checked_mul(2)
                 .ok_or_else(|| limit("generation repair ledger read bound overflows"))?,
-            manifest_document_bytes,
+            manifest_document_bytes
+                .checked_mul(7)
+                .ok_or_else(|| limit("repair manifest read bound overflows"))?,
             environment.maximum_control_bytes,
         ],
         "generation repair control reads",
@@ -582,6 +587,7 @@ pub fn plan_generation_repair_execution(
             final_readback_bytes,
             final_readback_bytes,
             control_read_bytes,
+            manifest_document_bytes,
             semantic_profile.limits.maximum_backend_read_bytes,
         ],
         "generation repair device reads",
@@ -644,9 +650,9 @@ pub fn plan_generation_repair_execution(
     let integrity_files = source.integrity_file_count;
     let metadata_operation_upper_bound = logical
         .file_count
-        .checked_mul(8)
-        .and_then(|value| value.checked_add(integrity_files.checked_mul(8)?))
-        .and_then(|value| value.checked_add(directory_count.checked_mul(4)?))
+        .checked_mul(24)
+        .and_then(|value| value.checked_add(integrity_files.checked_mul(24)?))
+        .and_then(|value| value.checked_add(directory_count.checked_mul(16)?))
         .and_then(|value| value.checked_add(ledger_checkpoint_count.checked_mul(6)?))
         .and_then(|value| value.checked_add(semantic_profile.limits.maximum_metadata_operations))
         .and_then(|value| value.checked_add(FIXED_METADATA_OPERATIONS))

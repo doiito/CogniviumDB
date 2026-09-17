@@ -3,11 +3,14 @@ use std::path::Path;
 use cognivium_common::{Deadline, Digest, Result, StableError};
 use cognivium_resource_governor::{DeviceIoGovernor, IoContext};
 
-use crate::{GenerationRepairFileAction, GenerationRepairPlan, error, io};
+use crate::{
+    GenerationRepairFileAction, GenerationRepairPlan, ReplicaGenerationManifest, bounded_json,
+    error, io,
+};
 
 use super::{
-    GenerationRepairExecutionPlan, GenerationRepairExtentIdentity, GenerationRepairExtentMember,
-    GenerationRepairExtentRequest, GenerationRepairExtentSource,
+    GENERATION_FILE, GenerationRepairExecutionPlan, GenerationRepairExtentIdentity,
+    GenerationRepairExtentMember, GenerationRepairExtentRequest, GenerationRepairExtentSource,
     GenerationRepairExtentSourceIdentity, GenerationRepairWorkspace,
     GenerationRepairWorkspacePhase,
     repair_coverage::{RepairAttemptCoverage, VerifiedRepairFileIdentities},
@@ -16,6 +19,8 @@ use super::{
     repair_source::GENERATION_REPAIR_MAX_RESPONSE_HEADER_BYTES,
     repair_workspace::{CONTRACT_FILE, CONTROL_DIRECTORY, PLAN_FILE, SOURCE_FILE},
 };
+
+pub(super) const REPAIR_MANIFEST_NEXT_FILE: &str = "GENERATION.json.next";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GenerationRepairFileExecutionAction {
@@ -85,6 +90,7 @@ impl GenerationRepairWorkspace {
             &self.path,
             &self.control,
             self.logical_plan(),
+            self.source_manifest(),
             self.execution_plan(),
             &self.ledger,
             &self.governor,
@@ -211,6 +217,7 @@ pub(super) fn validate_repair_namespace(
     workspace_path: &Path,
     control_path: &Path,
     logical: &GenerationRepairPlan,
+    source: &ReplicaGenerationManifest,
     execution: &GenerationRepairExecutionPlan,
     ledger: &RepairLedger,
     governor: &DeviceIoGovernor,
@@ -250,6 +257,20 @@ pub(super) fn validate_repair_namespace(
             }
             if prefix.is_empty() && name == CONTROL_DIRECTORY {
                 validate_control_directory(control_path, governor, context, &path, kind)?;
+                continue;
+            }
+            if prefix.is_empty()
+                && matches!(name.as_str(), GENERATION_FILE | REPAIR_MANIFEST_NEXT_FILE)
+            {
+                validate_publication_manifest_member(
+                    execution,
+                    ledger.progress().phase,
+                    &name,
+                    &path,
+                    kind,
+                    governor,
+                    context,
+                )?;
                 continue;
             }
             let relative = if prefix.is_empty() {
@@ -305,6 +326,72 @@ pub(super) fn validate_repair_namespace(
                 ));
             }
         }
+    }
+    let final_path = workspace_path.join(GENERATION_FILE);
+    let next_path = workspace_path.join(REPAIR_MANIFEST_NEXT_FILE);
+    let final_exists = io::path_exists(&final_path, governor, context)?;
+    let next_exists = io::path_exists(&next_path, governor, context)?;
+    if final_exists && next_exists {
+        return Err(executor_invalid(
+            "repair workspace manifest final and pending members coexist",
+        ));
+    }
+    if ledger.progress().phase == GenerationRepairWorkspacePhase::ReadyToPublish {
+        if !final_exists || next_exists {
+            return Err(executor_invalid(
+                "ready repair workspace has an incomplete manifest publication",
+            ));
+        }
+        let expected =
+            bounded_json::serialize(source, execution.environment.maximum_manifest_bytes).map_err(
+                |value| executor_limit(format!("repair source manifest encoding failed: {value}")),
+            )?;
+        let actual = io::read_bounded(
+            &final_path,
+            execution.manifest_document_bytes,
+            "ready repair generation manifest",
+            governor,
+            context,
+        )?;
+        if actual != expected {
+            return Err(executor_invalid(
+                "ready repair generation manifest differs from its source",
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn validate_publication_manifest_member(
+    execution: &GenerationRepairExecutionPlan,
+    phase: GenerationRepairWorkspacePhase,
+    name: &str,
+    path: &Path,
+    kind: std::fs::FileType,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+) -> Result<()> {
+    if !matches!(
+        phase,
+        GenerationRepairWorkspacePhase::VerifyingGeneration
+            | GenerationRepairWorkspacePhase::ReadyToPublish
+    ) || !kind.is_file()
+        || kind.is_symlink()
+    {
+        return Err(executor_invalid(
+            "repair workspace contains an unexpected manifest member",
+        ));
+    }
+    let length = io::regular_file_length(path, governor, context)?;
+    if (name == GENERATION_FILE && length != execution.manifest_document_bytes)
+        || (name == REPAIR_MANIFEST_NEXT_FILE
+            && (phase != GenerationRepairWorkspacePhase::VerifyingGeneration
+                || length > execution.manifest_document_bytes))
+    {
+        return Err(executor_invalid(
+            "repair workspace manifest member length is invalid",
+        ));
     }
     Ok(())
 }

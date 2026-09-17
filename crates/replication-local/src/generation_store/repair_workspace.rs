@@ -114,7 +114,8 @@ impl GenerationRepairWorkspace {
                 self.semantic_receipt = None;
                 Ok(())
             }
-            GenerationRepairWorkspacePhase::VerifyingGeneration => Ok(()),
+            GenerationRepairWorkspacePhase::VerifyingGeneration
+            | GenerationRepairWorkspacePhase::ReadyToPublish => Ok(()),
             _ => Err(workspace_conflict(
                 "repair workspace cannot enter generation verification from its current phase",
             )),
@@ -126,6 +127,7 @@ impl GenerationRepairWorkspace {
         verifier: &dyn GenerationRepairSemanticVerifier,
     ) -> Result<GenerationRepairSemanticReceipt> {
         self.begin_generation_verification()?;
+        let namespace_before = super::repair_publication::candidate_namespace_identity(self)?;
         let receipt = {
             let request = GenerationRepairSemanticRequest {
                 candidate_root: &self.path,
@@ -136,6 +138,12 @@ impl GenerationRepairWorkspace {
             };
             verify_repair_semantics(verifier, &request)?
         };
+        let namespace_after = super::repair_publication::candidate_namespace_identity(self)?;
+        if namespace_before != namespace_after {
+            return Err(workspace_conflict(
+                "repair semantic verifier changed the candidate namespace",
+            ));
+        }
         self.verify_current_attempt_coverage()?;
         self.semantic_receipt = Some(receipt.clone());
         Ok(receipt)
@@ -368,6 +376,7 @@ impl LocalGenerationStore {
             &path,
             &control,
             &logical,
+            &source,
             &execution,
             &ledger,
             &self.governor,

@@ -1,6 +1,6 @@
 # ADR-0237：修复覆盖证书、语义验证端口与不可变发布Journal
 
-- 状态：Partial implementation；attempt coverage、语义验证端口、资源v5语义准入及Verifying转换已实现，publication journal尚未实现
+- 状态：Partial implementation；attempt coverage、语义验证端口、资源v5语义准入及Ready转换已实现，publication journal尚未实现
 - 日期：2026-09-18
 - 关联：ADR-0223、0224、0225、0235、0236
 
@@ -103,6 +103,12 @@ BuildingFiles(all complete)
 - Ready ledger仍位于`repair-control/`，其sequence和coverage不变，只改变phase；
 - Published不能只保存在即将删除的workspace ledger中，最终结果由journal和CURRENT共同裁决。
 
+根Manifest安装使用候选目录内唯一受控的`GENERATION.json.next`：先create-new、写入规范SOURCE字节、
+sync文件，再no-replace安装为`GENERATION.json`并sync候选根。Verifying阶段只允许缺失、受限长度的next，
+或逐字节等于SOURCE的final三种状态，不允许next与final并存；Ready阶段必须只有规范final。重启遇到完整next
+可继续安装，遇到未完成next只能在完整namespace证明后删除、同步目录并重建。这样create/write/sync退出边界
+不需要覆盖或信任半文件。
+
 ledger不持久化OS文件身份或attempt证书，避免把机器相关元数据变成跨架构格式。语义receipt digest进入
 publication journal；重启后即使journal记录旧receipt，也必须重新执行语义验证并与当前候选绑定。
 
@@ -143,7 +149,8 @@ fence，必须重开裁决。slot序号、阶段及文件系统事实不一致�
 
 1. 再次确认CURRENT仍为basis，或者已经精确等于source；其他CURRENT变化为冲突；
 2. 从完整attempt覆盖证书进入Verifying，执行receiver和强制语义验证；
-3. 把`SOURCE.json`的规范字节以create-new写入根`GENERATION.json`，sync文件和候选根；
+3. 把`SOURCE.json`的规范字节经create-new `GENERATION.json.next`写入并sync，no-replace安装根
+   `GENERATION.json`后sync候选根；
 4. 发布Ready ledger，初始化并同步journal，再发布Sealed；
 5. 重新核对namespace与文件身份摘要后删除`repair-control/`，sync候选根，发布ControlRemoved；
 6. no-replace rename候选到`generations/<generation-name>`并sync `generations/`，发布GenerationMoved；
@@ -212,6 +219,10 @@ proof同时保留payload及已完整认证sidecar的冻结身份。ledger checkp
 身份，并再次核对规范路径仍指向同一设备/inode/mtime/ctime/长度；proof与记录之间的同长度替换会失败，
 随后语义验证前后的身份复核继续检测记录后的变化。
 
-当前仍未实现真实Engine语义适配、Ready/Published successor、publication journal或CURRENT发布；资源
-v5中与journal/CURRENT有关的容量和恢复I/O也随上述实现保持开放。在这些实现、故障矩阵和物理门禁完成前，`AllFilesDurable`及
-`VerifyingGeneration`都不是可发布或生产就绪信号。
+发布准备现已位于独立`repair_publication.rs`：完整namespace身份摘要包围语义调用并拒绝验证器写入；
+Manifest next/final状态严格校验，五个create/write/sync/install/directory-sync Error及panic边界都能重开恢复；
+Ready successor、Ready重开语义重验和同一attempt receipt复用均已覆盖。
+
+当前仍未实现真实Engine语义适配、Published successor、workspace外publication journal、generation移动或
+CURRENT发布；资源v5中与journal/CURRENT有关的容量和恢复I/O也随上述实现保持开放。在这些实现、故障矩阵
+和物理门禁完成前，`ReadyToPublish`不是可见或生产就绪信号。

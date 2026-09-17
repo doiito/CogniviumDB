@@ -92,6 +92,11 @@ ADR-0237的资源准入切片现已进一步落地：execution plan v5和固定7
 profile；resident峰值、backend读取、metadata和elapsed上限分别进入父内存、设备I/O、操作数和全程deadline
 门禁，resume在解析可变JSON前恢复同一profile。真实Engine适配、发布journal及其CURRENT容量/恢复I/O仍未实现。
 
+repair发布准备进一步以完整namespace文件身份摘要包围语义调用，拒绝验证器增删改候选；Manifest通过唯一
+`GENERATION.json.next`执行create/write/sync、no-replace安装和目录sync，五个Error/panic边界均可重开恢复。
+Ready ledger严格接续Verifying，重开Ready必须重做语义验证，但不会重复payload内容Hash。workspace外journal、
+generation移动与CURRENT切换仍未实现。
+
 ## 功能验收
 
 | 需求域 | 状态 | 当前证据 | 下一硬门禁 |

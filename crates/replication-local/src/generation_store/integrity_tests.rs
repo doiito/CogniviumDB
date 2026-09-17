@@ -2,7 +2,10 @@ use std::{
     fs::{self, OpenOptions},
     io::{Cursor, Seek, SeekFrom, Write},
     path::Path,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 use cognivium_common::{Digest, SharedMemoryBudget};
@@ -36,6 +39,7 @@ struct MerkleRepairSource {
 #[derive(Debug)]
 struct TestRepairSemanticVerifier {
     profile: crate::GenerationRepairSemanticProfile,
+    calls: AtomicUsize,
 }
 
 impl TestRepairSemanticVerifier {
@@ -52,6 +56,7 @@ impl TestRepairSemanticVerifier {
                 },
             )
             .unwrap(),
+            calls: AtomicUsize::new(0),
         }
     }
 }
@@ -65,6 +70,7 @@ impl crate::GenerationRepairSemanticVerifier for TestRepairSemanticVerifier {
         &self,
         request: &crate::GenerationRepairSemanticRequest<'_>,
     ) -> cognivium_common::Result<crate::GenerationRepairSemanticReceipt> {
+        self.calls.fetch_add(1, Ordering::Relaxed);
         let payload = fs::read(request.candidate_root.join(PAYLOAD_PATH)).unwrap();
         crate::GenerationRepairSemanticReceipt::new(
             request,
@@ -427,17 +433,59 @@ fn assert_merkle_whole_action(replace: bool) {
         resumed.execute_next_file(&source).unwrap(),
         GenerationRepairExecutionStep::AllFilesDurable { .. }
     ));
-    let receipt = resumed
-        .verify_generation_semantics(&TestRepairSemanticVerifier::new())
-        .unwrap();
+    let verifier = TestRepairSemanticVerifier::new();
+    let prepared = resumed.prepare_generation_publication(&verifier).unwrap();
     assert_eq!(
         resumed.progress().phase,
-        GenerationRepairWorkspacePhase::VerifyingGeneration
+        GenerationRepairWorkspacePhase::ReadyToPublish
     );
     assert_eq!(
-        receipt.generation_digest,
+        prepared.semantic_receipt.generation_digest,
         resumed.source_manifest().generation_digest
     );
+    assert_eq!(verifier.calls.load(Ordering::Relaxed), 1);
+    let repeated = resumed.prepare_generation_publication(&verifier).unwrap();
+    assert_eq!(repeated, prepared);
+    assert_eq!(verifier.calls.load(Ordering::Relaxed), 1);
+    let manifest: ReplicaGenerationManifest =
+        serde_json::from_slice(&fs::read(resumed.path().join(GENERATION_FILE)).unwrap()).unwrap();
+    assert_eq!(manifest, *resumed.source_manifest());
+    let ready_sequence = resumed.sequence();
+    drop(resumed);
+    assert_eq!(resumed_parent.usage().used, 0);
+    let ready_parent = SharedMemoryBudget::new(512 * 1024 * 1024);
+    let mut ready = store
+        .resume_generation_repair_workspace(&execution_digest, &ready_parent)
+        .unwrap();
+    assert_eq!(
+        ready.progress().phase,
+        GenerationRepairWorkspacePhase::ReadyToPublish
+    );
+    let reopened_verifier = TestRepairSemanticVerifier::new();
+    let reopened = ready
+        .prepare_generation_publication(&reopened_verifier)
+        .unwrap();
+    assert_eq!(reopened.ledger_sequence, ready_sequence);
+    assert_eq!(reopened_verifier.calls.load(Ordering::Relaxed), 1);
+    let ready_manifest = ready.path().join(GENERATION_FILE);
+    drop(ready);
+    assert_eq!(ready_parent.usage().used, 0);
+    let mut damaged_manifest = fs::read(&ready_manifest).unwrap();
+    damaged_manifest[0] ^= 1;
+    fs::write(&ready_manifest, damaged_manifest).unwrap();
+    fs::File::open(ready_manifest.parent().unwrap())
+        .unwrap()
+        .sync_all()
+        .unwrap();
+    let damaged_parent = SharedMemoryBudget::new(512 * 1024 * 1024);
+    assert_eq!(
+        store
+            .resume_generation_repair_workspace(&execution_digest, &damaged_parent)
+            .unwrap_err()
+            .code,
+        "REPLICA_REPAIR_EXECUTOR_INVALID"
+    );
+    assert_eq!(damaged_parent.usage().used, 0);
 }
 
 #[test]

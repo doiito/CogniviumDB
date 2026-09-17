@@ -538,7 +538,7 @@ fn physical_execution_plan_rounds_capacity_and_bounds_every_io_class() {
         physical.execution_digest,
         Digest {
             algorithm: "blake3".to_owned(),
-            value: "9ef5604bbcf0a637d3923945ab1de56f47590e16dfa3b60863eba2f4866db6af".to_owned(),
+            value: "2279d278b9aece32e7c7435d175ba6ea926d3f6989dd57237f1eada2b0d8cc5b".to_owned(),
         }
     );
 

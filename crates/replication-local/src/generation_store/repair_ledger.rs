@@ -285,6 +285,21 @@ impl RepairLedger {
         )
     }
 
+    pub(super) fn ready_to_publish_successor(
+        &self,
+        logical: &GenerationRepairPlan,
+        source: &ReplicaGenerationManifest,
+        execution: &GenerationRepairExecutionPlan,
+    ) -> Result<Self> {
+        self.final_phase_successor(
+            logical,
+            source,
+            execution,
+            GenerationRepairWorkspacePhase::VerifyingGeneration,
+            GenerationRepairWorkspacePhase::ReadyToPublish,
+        )
+    }
+
     fn final_phase_successor(
         &self,
         logical: &GenerationRepairPlan,
@@ -918,6 +933,21 @@ mod tests {
                 .unwrap_err()
                 .code,
             "REPLICA_REPAIR_WORKSPACE_INVALID"
+        );
+        ledger = ledger
+            .ready_to_publish_successor(&logical, &fixture.source, &execution)
+            .unwrap();
+        assert_eq!(ledger.sequence, 12);
+        assert_eq!(
+            ledger.progress.phase,
+            GenerationRepairWorkspacePhase::ReadyToPublish
+        );
+        assert_eq!(
+            ledger
+                .ready_to_publish_successor(&logical, &fixture.source, &execution)
+                .unwrap_err()
+                .code,
+            "REPLICA_REPAIR_WORKSPACE_CONFLICT"
         );
     }
 

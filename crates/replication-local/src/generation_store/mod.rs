@@ -35,6 +35,7 @@ mod repair_executor;
 mod repair_file;
 mod repair_ledger;
 mod repair_merkle;
+mod repair_publication;
 mod repair_semantic;
 mod repair_source;
 mod repair_workspace;
@@ -57,6 +58,7 @@ pub use repair_executor::{
     GenerationRepairFileExecutionReceipt, GenerationRepairRangeExecutionReceipt,
 };
 pub use repair_ledger::{GenerationRepairWorkspacePhase, GenerationRepairWorkspaceProgress};
+pub use repair_publication::GenerationRepairPreparationReceipt;
 pub use repair_semantic::{
     GENERATION_REPAIR_SEMANTIC_VERSION, GenerationRepairSemanticLimits,
     GenerationRepairSemanticProfile, GenerationRepairSemanticReceipt,

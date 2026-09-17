@@ -260,6 +260,11 @@ pub enum RepairWorkspaceFaultPoint {
     CandidateLedgerWritten,
     CandidateLedgerSynced,
     CandidateDirectorySynced,
+    ManifestNextCreated,
+    ManifestNextWritten,
+    ManifestNextSynced,
+    ManifestInstalled,
+    ManifestDirectorySynced,
 }
 
 #[cfg(any(test, feature = "fault-injection"))]
@@ -290,6 +295,14 @@ impl RepairWorkspaceFaultPoint {
         Self::CandidateLedgerWritten,
         Self::CandidateLedgerSynced,
         Self::CandidateDirectorySynced,
+    ];
+
+    pub const REPAIR_MANIFEST_PUBLICATION: [Self; 5] = [
+        Self::ManifestNextCreated,
+        Self::ManifestNextWritten,
+        Self::ManifestNextSynced,
+        Self::ManifestInstalled,
+        Self::ManifestDirectorySynced,
     ];
 }
 
