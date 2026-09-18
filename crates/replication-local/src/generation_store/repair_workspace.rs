@@ -396,7 +396,20 @@ impl LocalGenerationStore {
             self.context,
             deadline,
         )?;
-        let persisted = persisted_workspace_allocation(self, &path, &execution)?;
+        let persisted_workspace = persisted_workspace_allocation(self, &path, &execution)?;
+        let persisted_journal = super::repair_publish_journal::persisted_journal_allocation(
+            &self.staging,
+            &execution,
+            &self.governor,
+            self.context,
+            self.config,
+        )?;
+        let persisted = persisted_workspace
+            .checked_add(persisted_journal)
+            .filter(|bytes| *bytes <= execution.capacity_bytes)
+            .ok_or_else(|| {
+                workspace_invalid("repair persisted allocation exceeds its execution plan")
+            })?;
         let remaining_capacity = execution
             .capacity_bytes
             .checked_sub(persisted)

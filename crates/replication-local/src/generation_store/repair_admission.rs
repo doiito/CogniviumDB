@@ -22,11 +22,15 @@ use super::{
     repair_source::GENERATION_REPAIR_MAX_RESPONSE_HEADER_BYTES,
 };
 
-pub const GENERATION_REPAIR_EXECUTION_PLAN_VERSION: u16 = 5;
+pub const GENERATION_REPAIR_EXECUTION_PLAN_VERSION: u16 = 6;
 
 const FIXED_LEDGER_CHECKPOINTS: u64 = 5;
 const FIXED_METADATA_OPERATIONS: u64 = 64;
-const PUBLICATION_MARGIN_UNITS: u64 = 4;
+const PUBLICATION_METADATA_OPERATIONS: u64 = 128;
+const PUBLICATION_JOURNAL_SLOT_COUNT: u64 = 2;
+const PUBLICATION_JOURNAL_WRITE_COUNT: u64 = 5;
+const PUBLICATION_JOURNAL_READ_PASSES: u64 = 4;
+const PUBLICATION_CURRENT_READ_PASSES: u64 = 4;
 const MAXIMUM_EXECUTION_DEADLINE_MILLIS: u64 = 24 * 60 * 60 * 1_000;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -205,15 +209,10 @@ impl GenerationRepairExecutionPlan {
             )?,
             "generation repair control allocation",
         )?;
-        let expected_publication = checked_sum(
-            [
-                round_up(self.manifest_document_bytes, unit)?,
-                round_up(self.environment.maximum_control_bytes, unit)?,
-                unit.checked_mul(PUBLICATION_MARGIN_UNITS)
-                    .ok_or_else(|| limit("generation repair publication margin overflows"))?,
-            ],
-            "generation repair publication allocation",
-        )?;
+        let expected_publication =
+            publication_allocation_bytes(self.manifest_document_bytes, self.environment)?;
+        let publication_reads = publication_control_read_bytes(self.environment)?;
+        let publication_writes = publication_control_write_bytes(self.environment)?;
         let expected_device_read = checked_sum(
             [
                 self.basis_read_bytes,
@@ -231,7 +230,7 @@ impl GenerationRepairExecutionPlan {
                 self.manifest_document_bytes
                     .checked_mul(7)
                     .ok_or_else(|| limit("repair manifest read bound overflows"))?,
-                self.environment.maximum_control_bytes,
+                publication_reads,
                 self.semantic_profile.limits.maximum_backend_read_bytes,
             ],
             "generation repair device reads",
@@ -246,7 +245,7 @@ impl GenerationRepairExecutionPlan {
                     .checked_mul(self.limits.maximum_ledger_slot_bytes)
                     .ok_or_else(|| limit("generation repair ledger write bound overflows"))?,
                 self.manifest_document_bytes,
-                self.environment.maximum_control_bytes,
+                publication_writes,
             ],
             "generation repair device writes",
         )?;
@@ -335,7 +334,7 @@ impl GenerationRepairExecutionPlan {
 
     pub fn canonical_digest(&self) -> Digest {
         let mut hasher = blake3::Hasher::new();
-        hasher.update(b"cognivium-generation-repair-execution-plan-v5\0");
+        hasher.update(b"cognivium-generation-repair-execution-plan-v6\0");
         hasher.update(&self.format_version.to_be_bytes());
         update_digest(&mut hasher, &self.logical_plan_digest);
         update_digest(&mut hasher, &self.source_generation_digest);
@@ -520,15 +519,8 @@ pub fn plan_generation_repair_execution(
         )?,
         "generation repair control allocation",
     )?;
-    let publication_allocation_bytes = checked_sum(
-        [
-            round_up(manifest_document_bytes, unit)?,
-            round_up(environment.maximum_control_bytes, unit)?,
-            unit.checked_mul(PUBLICATION_MARGIN_UNITS)
-                .ok_or_else(|| limit("generation repair publication margin overflows"))?,
-        ],
-        "generation repair publication allocation",
-    )?;
+    let publication_allocation_bytes =
+        publication_allocation_bytes(manifest_document_bytes, environment)?;
     let capacity_bytes = checked_sum(
         [
             payload_allocation_bytes,
@@ -575,7 +567,7 @@ pub fn plan_generation_repair_execution(
             manifest_document_bytes
                 .checked_mul(7)
                 .ok_or_else(|| limit("repair manifest read bound overflows"))?,
-            environment.maximum_control_bytes,
+            publication_control_read_bytes(environment)?,
         ],
         "generation repair control reads",
     )?;
@@ -608,7 +600,7 @@ pub fn plan_generation_repair_execution(
             plan_document_bytes,
             ledger_write_bytes,
             manifest_document_bytes,
-            environment.maximum_control_bytes,
+            publication_control_write_bytes(environment)?,
         ],
         "generation repair device writes",
     )?;
@@ -656,6 +648,7 @@ pub fn plan_generation_repair_execution(
         .and_then(|value| value.checked_add(ledger_checkpoint_count.checked_mul(6)?))
         .and_then(|value| value.checked_add(semantic_profile.limits.maximum_metadata_operations))
         .and_then(|value| value.checked_add(FIXED_METADATA_OPERATIONS))
+        .and_then(|value| value.checked_add(PUBLICATION_METADATA_OPERATIONS))
         .ok_or_else(|| limit("generation repair metadata operation bound overflows"))?;
 
     let mut plan = GenerationRepairExecutionPlan {
@@ -829,6 +822,67 @@ fn round_up(bytes: u64, unit: u64) -> Result<u64> {
             "generation repair allocation rounding failed: {value}"
         ))
     })
+}
+
+fn publication_allocation_bytes(
+    manifest_document_bytes: u64,
+    environment: GenerationRepairExecutionEnvironment,
+) -> Result<u64> {
+    let unit = environment.allocation_unit_bytes;
+    let journal_slots = round_up(environment.maximum_control_bytes, unit)?
+        .checked_mul(PUBLICATION_JOURNAL_SLOT_COUNT)
+        .ok_or_else(|| limit("generation repair publication slot allocation overflows"))?;
+    checked_sum(
+        [
+            round_up(manifest_document_bytes, unit)?,
+            round_up(environment.maximum_control_bytes, unit)?,
+            round_up(
+                super::repair_publish_journal::REPAIR_PUBLICATION_BOOTSTRAP_BYTES as u64,
+                unit,
+            )?,
+            journal_slots,
+            unit,
+        ],
+        "generation repair publication allocation",
+    )
+}
+
+fn publication_control_read_bytes(
+    environment: GenerationRepairExecutionEnvironment,
+) -> Result<u64> {
+    let bootstrap = (super::repair_publish_journal::REPAIR_PUBLICATION_BOOTSTRAP_BYTES as u64)
+        .checked_mul(PUBLICATION_JOURNAL_READ_PASSES)
+        .ok_or_else(|| limit("generation repair publication bootstrap reads overflow"))?;
+    let slot_reads = environment
+        .maximum_control_bytes
+        .checked_mul(PUBLICATION_JOURNAL_SLOT_COUNT)
+        .and_then(|value| value.checked_mul(PUBLICATION_JOURNAL_READ_PASSES))
+        .ok_or_else(|| limit("generation repair publication slot reads overflow"))?;
+    let current_reads = environment
+        .maximum_control_bytes
+        .checked_mul(PUBLICATION_CURRENT_READ_PASSES)
+        .ok_or_else(|| limit("generation repair CURRENT reads overflow"))?;
+    checked_sum(
+        [bootstrap, slot_reads, current_reads],
+        "generation repair publication control reads",
+    )
+}
+
+fn publication_control_write_bytes(
+    environment: GenerationRepairExecutionEnvironment,
+) -> Result<u64> {
+    let slot_writes = environment
+        .maximum_control_bytes
+        .checked_mul(PUBLICATION_JOURNAL_WRITE_COUNT)
+        .ok_or_else(|| limit("generation repair publication slot writes overflow"))?;
+    checked_sum(
+        [
+            super::repair_publish_journal::REPAIR_PUBLICATION_BOOTSTRAP_BYTES as u64,
+            slot_writes,
+            environment.maximum_control_bytes,
+        ],
+        "generation repair publication control writes",
+    )
 }
 
 fn enforce_limits(plan: &GenerationRepairExecutionPlan) -> Result<()> {

@@ -13,7 +13,7 @@ use super::{
 
 pub(super) const REPAIR_WORKSPACE_CONTRACT_BYTES: usize = 768;
 const HASH_OFFSET: usize = REPAIR_WORKSPACE_CONTRACT_BYTES - 32;
-const FORMAT_VERSION: u16 = 2;
+const FORMAT_VERSION: u16 = 3;
 const MAGIC: &[u8] = b"COGNIVIUM-REPAIR-WORKSPACE";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -455,7 +455,7 @@ fn hex_nibble(value: u8) -> Result<u8> {
 
 fn contract_digest(bytes: &[u8]) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new();
-    hasher.update(b"cognivium-repair-workspace-contract-v2\0");
+    hasher.update(b"cognivium-repair-workspace-contract-v3\0");
     hasher.update(bytes);
     *hasher.finalize().as_bytes()
 }
@@ -532,7 +532,7 @@ mod tests {
         let bytes = contract().encode().unwrap();
         assert_eq!(
             Digest::blake3(&bytes).value,
-            "3e9d879a1e022627244e53d7330405fc00045b9b08e7a3b2f45513ee90f9720b"
+            "ab21937eb417185a78ee32253854c54eafba6eb3e09a8e4adf9bf0013942787e"
         );
     }
 }

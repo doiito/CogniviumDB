@@ -18,6 +18,8 @@ pub struct GenerationRepairPreparationReceipt {
     pub manifest_document_digest: Digest,
     pub semantic_receipt: GenerationRepairSemanticReceipt,
     pub ledger_sequence: u64,
+    pub publication_journal_digest: Digest,
+    pub publication_journal_sequence: u64,
 }
 
 impl GenerationRepairWorkspace {
@@ -63,12 +65,19 @@ impl GenerationRepairWorkspace {
         }
         validate_namespace(self)?;
         self.admission.check_deadline()?;
+        let journal = super::repair_publish_journal::initialize_sealed_journal(
+            self,
+            Digest::blake3(&manifest_bytes),
+            &semantic_receipt,
+        )?;
         Ok(GenerationRepairPreparationReceipt {
             execution_digest: self.execution_plan().execution_digest.clone(),
             generation_digest: self.source_manifest().generation_digest.clone(),
             manifest_document_digest: Digest::blake3(&manifest_bytes),
             semantic_receipt,
             ledger_sequence: self.sequence(),
+            publication_journal_digest: journal.bootstrap_digest,
+            publication_journal_sequence: journal.sequence,
         })
     }
 

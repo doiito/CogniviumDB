@@ -1,6 +1,6 @@
 # ADR-0237：修复覆盖证书、语义验证端口与不可变发布Journal
 
-- 状态：Partial implementation；attempt coverage、语义验证端口、资源v5语义准入及Ready转换已实现，publication journal尚未实现
+- 状态：Partial implementation；attempt coverage、语义验证、资源v6、Ready转换及publication journal的Sealed初始化已实现，最终发布与恢复尚未实现
 - 日期：2026-09-18
 - 关联：ADR-0223、0224、0225、0235、0236
 
@@ -170,9 +170,9 @@ no-replace返回目标已存在时，只接受目标Manifest逐字段等于sourc
 为不可恢复冲突。CURRENT不确定错误沿用store publication fence。journal缺失而出现无control repair目录、
 journal指向两个候选、source final存在但父链不符或旧/新CURRENT之外的第三状态都失败关闭并保留证据。
 
-## 8. 资源计划v5
+## 8. 资源计划v6
 
-v5在v4基础上显式增加：
+v5在v4基础上增加语义验证准入；v6进一步把publication journal从模糊余量改成以下显式合同：
 
 - 覆盖证书和文件身份摘要的常量resident字节；
 - semantic verifier声明的resident、逻辑读、backend读、metadata和deadline上限；
@@ -182,13 +182,14 @@ v5在v4基础上显式增加：
 - journal Error/panic/exit恢复需要的控制读写上界。
 
 verifier预算由实现profile在admission前给出，执行receipt必须不超过计划。未知profile、零预算、算术溢出或
-任一上限少1都在workspace I/O前失败。v5不改变SIMD、Direct I/O、`io_uring`和压缩默认策略，仍需独立物理
+任一上限少1都在workspace I/O前失败。v6不改变SIMD、Direct I/O、`io_uring`和压缩默认策略，仍需独立物理
 HDD与双原生A/B证据。
 
-当前已实现其中的语义准入部分：execution plan v5直接携带规范profile并绑定其摘要；固定768-byte
-workspace bootstrap v2携带完整profile，使resume在解析可变JSON前即可恢复相同预算。semantic resident
-峰值参与父内存reservation，backend读取与metadata上限进入设备计划，elapsed上限不得超过全程deadline。
-Manifest、journal、CURRENT和发布故障恢复对应的容量及I/O增量随publication journal实现一并完成。
+execution plan v6直接携带规范profile并绑定其摘要；固定768-byte workspace bootstrap v3携带完整profile，
+使resume在解析可变JSON前即可恢复相同预算。semantic resident峰值参与父内存reservation，backend读取与
+metadata上限进入设备计划，elapsed上限不得超过全程deadline。publication容量现在逐项计入Manifest、
+CURRENT.next、640-byte bootstrap、两个最大control slot和journal目录的allocation取整；设备计划分别计入
+bootstrap、五次slot发布、CURRENT写入及四个最坏恢复读取pass，不再使用固定allocation-unit余量冒充上界。
 
 ## 9. 验证门禁
 
@@ -211,7 +212,7 @@ Manifest、journal、CURRENT和发布故障恢复对应的容量及I/O增量随p
 语义端口现有版本化profile、五类非零上限、object-safe verifier、强绑定execution/source/receiver/database
 format/authority和实际I/O的receipt，以及profile/receipt跨架构固定摘要。workspace只有在完整coverage和当前
 文件身份同时成立时才能把ledger从`BuildingFiles`推进`VerifyingGeneration`；语义调用前后各复核一次身份，
-profile在调用边界漂移、receipt篡改或任一上限超额都失败关闭。资源v5把完整profile绑定到execution摘要及
+profile在调用边界漂移、receipt篡改或任一上限超额都失败关闭。资源v6把完整profile绑定到execution摘要及
 bootstrap，并在workspace创建前准入resident/backend读/metadata/elapsed上限。
 
 内容proof与coverage间的descriptor闭环也已实现：Flat readback保留实际打开文件的冻结身份；Merkle full
@@ -221,8 +222,12 @@ proof同时保留payload及已完整认证sidecar的冻结身份。ledger checkp
 
 发布准备现已位于独立`repair_publication.rs`：完整namespace身份摘要包围语义调用并拒绝验证器写入；
 Manifest next/final状态严格校验，五个create/write/sync/install/directory-sync Error及panic边界都能重开恢复；
-Ready successor、Ready重开语义重验和同一attempt receipt复用均已覆盖。
+Ready successor、Ready重开语义重验和同一attempt receipt复用均已覆盖。workspace外journal现以独立
+`repair_publish_journal.rs`实现640-byte固定bootstrap、Manifest长度与摘要绑定、跨架构golden、严格五阶段
+双槽successor、相邻sequence恢复选择，以及临时目录逐文件sync后no-replace安装。prepare在Ready ledger耐久
+后幂等推进journal到Sealed；普通store重开只保留完整验证的durable journal，并只清理受控的初始化残留。
+重开仍重新运行语义验证，不要求带实际耗时的最新receipt与历史receipt逐字节相同。
 
-当前仍未实现真实Engine语义适配、Published successor、workspace外publication journal、generation移动或
-CURRENT发布；资源v5中与journal/CURRENT有关的容量和恢复I/O也随上述实现保持开放。在这些实现、故障矩阵
-和物理门禁完成前，`ReadyToPublish`不是可见或生产就绪信号。
+当前仍未实现真实Engine语义适配、Published successor、ControlRemoved/GenerationMoved/CurrentVisible三个
+动作、完整发布恢复和journal故障矩阵。在这些实现、物理门禁完成前，`ReadyToPublish`和`Sealed`都不是可见
+或生产就绪信号。

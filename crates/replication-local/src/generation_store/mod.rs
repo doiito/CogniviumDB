@@ -36,6 +36,7 @@ mod repair_file;
 mod repair_ledger;
 mod repair_merkle;
 mod repair_publication;
+mod repair_publish_journal;
 mod repair_semantic;
 mod repair_source;
 mod repair_workspace;
@@ -708,14 +709,28 @@ impl LocalGenerationStore {
                     remove.push(path.clone());
                 }
                 Some(repair_workspace::PrivateRepairNamespace::Durable) => {}
-                None if name.starts_with("install-") || reclamation::is_private_gc_name(name) => {
-                    remove.push(path.clone());
-                }
-                None => {
-                    return Err(corrupt(
-                        "replica staging contains an unknown or special entry",
-                    ));
-                }
+                None => match repair_publish_journal::classify_private_namespace(
+                    name,
+                    path,
+                    &self.governor,
+                    self.context,
+                    self.config,
+                )? {
+                    Some(repair_publish_journal::PrivatePublicationNamespace::Initial) => {
+                        remove.push(path.clone());
+                    }
+                    Some(repair_publish_journal::PrivatePublicationNamespace::Durable) => {}
+                    None if name.starts_with("install-")
+                        || reclamation::is_private_gc_name(name) =>
+                    {
+                        remove.push(path.clone());
+                    }
+                    None => {
+                        return Err(corrupt(
+                            "replica staging contains an unknown or special entry",
+                        ));
+                    }
+                },
             }
         }
         for path in remove {
