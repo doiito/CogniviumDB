@@ -62,7 +62,9 @@ pub use repair_executor::{
     GenerationRepairFileExecutionReceipt, GenerationRepairRangeExecutionReceipt,
 };
 pub use repair_ledger::{GenerationRepairWorkspacePhase, GenerationRepairWorkspaceProgress};
-pub use repair_local_source::LocalGenerationRepairExtentSource;
+pub use repair_local_source::{
+    LocalGenerationRepairExtentSession, LocalGenerationRepairExtentSource,
+};
 pub use repair_publication::{
     GenerationRepairPreparationReceipt, GenerationRepairPublicationReceipt,
 };

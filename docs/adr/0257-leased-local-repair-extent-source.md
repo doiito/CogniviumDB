@@ -33,6 +33,8 @@ source identity，拒绝后不得触盘。随后获取 `ReplicaRootReadLease`；
 Reader 从请求 offset 开始，最多返回精确 `bytes`；底层读和 seek 走同一
 `DeviceIoGovernor`，每次读检查同一 deadline。短文件、额外数据、文件身份变化或
 实际字节摘要与声明不一致必须在 EOF 检查时返回错误，不能签发成功流。
+任一 deadline、设备读取或完整性错误使 Reader 永久失败并释放 fd 与租约；
+调用方不能在同一响应上重试并把后续成功误认作原始内容证明。
 完整成员的声明摘要来自 Manifest，最终仍按流中实际字节验证；Merkle 范围的
 声明摘要须在返回响应前用固定 64 KiB buffer 顺序读取该范围并复位 fd。
 这导致范围在服务端最多两次顺序读取，不能隐藏为一次 HDD 工作；后续可通过

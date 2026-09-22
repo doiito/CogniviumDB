@@ -146,6 +146,10 @@ payload/sidecar按治理I/O流式读取，Merkle范围以固定buffer预计算�
 文件身份与内容；两个独立受管root上的真实repair workspace文件执行及覆盖检查已通过。
 这只是可复用来源SPI的本地实现，不等于远端HTTP协议、真实Engine语义验证、完整
 跨进程故障矩阵、物理HDD性能或ARM64生产认证。
+ADR-0258进一步增加显式批次读会话，把同一批extent的root布局枚举与Manifest读取
+从逐请求降为一次；Reader独立延长租约直到准确EOF或关闭。持久路径三次同一extent请求的
+受观测元数据操作数严格少于逐请求打开，跨root workspace已使用批次会话。
+尚未取得真实物理HDD延迟分布、会话空闲阻塞策略或远端HTTP故障矩阵证据。
 
 repair发布准备进一步以完整namespace文件身份摘要包围语义调用，拒绝验证器增删改候选；Manifest通过唯一
 `GENERATION.json.next`执行create/write/sync、no-replace安装和目录sync，五个Error/panic边界均可重开恢复。

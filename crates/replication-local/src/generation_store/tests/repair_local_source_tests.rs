@@ -102,6 +102,94 @@ fn local_flat_extent_is_exact_and_pins_against_reclamation() {
 }
 
 #[test]
+fn batch_session_amortizes_metadata_and_reader_outlives_session_pin() {
+    let (directory, installed, governor, config) = flat_fixture();
+    let ordinal = installed
+        .manifest
+        .files
+        .iter()
+        .position(|file| file.relative_path == "database/FORMAT")
+        .unwrap();
+    let request = whole_request(&installed, ordinal, GenerationRepairExtentMember::Payload);
+    let memory = SharedMemoryBudget::new(4 * 1024 * 1024);
+    let observe = || {
+        governor
+            .observe_read_operation(
+                &memory,
+                DeviceIoOperationLimits {
+                    maximum_admitted_data_bytes: 4 * 1024 * 1024,
+                    maximum_metadata_operations: 10_000,
+                },
+                Deadline::after(Duration::from_secs(30)),
+            )
+            .unwrap()
+    };
+    let (observed, observer) = observe();
+    let standalone = source(directory.path(), &installed, observed.clone(), config);
+    for _ in 0..3 {
+        let mut body = Vec::new();
+        standalone
+            .open_extent(&request)
+            .unwrap()
+            .into_validated(&request)
+            .unwrap()
+            .into_reader()
+            .read_to_end(&mut body)
+            .unwrap();
+        assert_eq!(body, b"local-extent-format");
+    }
+    drop(standalone);
+    drop(observed);
+    let standalone_metadata = observer.seal().unwrap().metadata_operations;
+
+    let (observed, observer) = observe();
+    let batched = source(directory.path(), &installed, observed.clone(), config);
+    let session = batched
+        .begin_session(Deadline::after(Duration::from_secs(30)))
+        .unwrap();
+    for _ in 0..2 {
+        let mut body = Vec::new();
+        session
+            .open_extent(&request)
+            .unwrap()
+            .into_validated(&request)
+            .unwrap()
+            .into_reader()
+            .read_to_end(&mut body)
+            .unwrap();
+        assert_eq!(body, b"local-extent-format");
+    }
+    let mut reader = session
+        .open_extent(&request)
+        .unwrap()
+        .into_validated(&request)
+        .unwrap()
+        .into_reader();
+    drop(session);
+    assert_eq!(
+        LocalGenerationStore::open(directory.path(), governor.clone(), config)
+            .unwrap_err()
+            .code,
+        "REPLICA_ALREADY_OPEN"
+    );
+    let mut body = Vec::new();
+    reader.read_to_end(&mut body).unwrap();
+    assert_eq!(body, b"local-extent-format");
+    assert!(LocalGenerationStore::open(directory.path(), governor, config).is_ok());
+    drop(reader);
+    drop(batched);
+    drop(observed);
+    let batched_metadata = observer.seal().unwrap().metadata_operations;
+    eprintln!(
+        "repair extent metadata operations: standalone={standalone_metadata}, batched={batched_metadata}"
+    );
+    assert!(
+        batched_metadata < standalone_metadata,
+        "batch metadata {batched_metadata} must be below standalone {standalone_metadata}"
+    );
+}
+
+#[test]
 fn local_extent_rejects_wrong_identity_before_io_and_detects_mutation() {
     let (directory, installed, governor, config) = flat_fixture();
     let ordinal = installed
@@ -129,6 +217,13 @@ fn local_extent_rejects_wrong_identity_before_io_and_detects_mutation() {
     assert_eq!(
         observed_source.open_extent(&wrong).unwrap_err().code,
         "REPLICA_REPAIR_SOURCE_CONFLICT"
+    );
+    assert_eq!(
+        observed_source
+            .begin_session(Deadline::after(Duration::ZERO))
+            .unwrap_err()
+            .code,
+        "DEADLINE_EXCEEDED"
     );
     drop(observed_source);
     drop(observed);
@@ -172,6 +267,7 @@ fn local_extent_rejects_wrong_identity_before_io_and_detects_mutation() {
     fs::write(target, b"tampered-extent!!!!").unwrap();
     let mut reader = response.into_validated(&request).unwrap().into_reader();
     assert!(reader.read_to_end(&mut Vec::new()).is_err());
+    assert!(reader.read(&mut [0_u8; 1]).is_err());
 }
 
 #[test]
@@ -378,6 +474,8 @@ fn local_source_drives_durable_repair_workspace_file_execution() {
         governor,
         config,
     )
+    .unwrap()
+    .begin_session(Deadline::after(Duration::from_secs(30)))
     .unwrap();
     loop {
         if matches!(

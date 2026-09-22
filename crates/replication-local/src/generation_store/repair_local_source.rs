@@ -2,6 +2,7 @@ use std::{
     fs::File,
     io::{self, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use cognivium_common::{Deadline, Digest, Result};
@@ -13,7 +14,7 @@ use crate::{
 };
 
 use super::{
-    LocalGenerationReader,
+    InstalledGeneration, LocalGenerationReader,
     file_identity::{FileIdentity, open_frozen, verify_frozen},
     load_generation_manifest,
     repair_source::{
@@ -56,6 +57,38 @@ impl LocalGenerationRepairExtentSource {
             config: config.validate()?,
         })
     }
+
+    /// Amortizes root inventory and Manifest validation across a bounded
+    /// repair batch. Drop the session and its readers to release the root pin.
+    pub fn begin_session(&self, deadline: Deadline) -> Result<LocalGenerationRepairExtentSession> {
+        deadline.check()?;
+        let pin = LocalGenerationReader::open_verification(
+            &self.root,
+            self.governor.clone(),
+            self.config,
+        )?;
+        deadline.check()?;
+        let installed = load_generation_manifest(
+            &pin.generations,
+            &self.generation_name,
+            &pin.governor,
+            pin.context,
+            pin.config,
+        )?;
+        deadline.check()?;
+        if installed.manifest.generation_digest != self.identity.generation_digest
+            || installed.manifest.receiver_state_digest != self.identity.receiver_state_digest
+        {
+            return Err(source_conflict(
+                "repair extent generation authority differs",
+            ));
+        }
+        Ok(LocalGenerationRepairExtentSession {
+            identity: self.identity.clone(),
+            deadline,
+            state: Arc::new(SessionState { pin, installed }),
+        })
+    }
 }
 
 impl GenerationRepairExtentSource for LocalGenerationRepairExtentSource {
@@ -67,26 +100,38 @@ impl GenerationRepairExtentSource for LocalGenerationRepairExtentSource {
         if request.identity.source != self.identity {
             return Err(source_conflict("repair extent source identity differs"));
         }
-        let pin = LocalGenerationReader::open_verification(
-            &self.root,
-            self.governor.clone(),
-            self.config,
-        )?;
-        let installed = load_generation_manifest(
-            &pin.generations,
-            &self.generation_name,
-            &pin.governor,
-            pin.context,
-            pin.config,
-        )?;
-        if installed.manifest.generation_digest != request.identity.source.generation_digest
-            || installed.manifest.receiver_state_digest
-                != request.identity.source.receiver_state_digest
-        {
-            return Err(source_conflict(
-                "repair extent generation authority differs",
-            ));
+        self.begin_session(request.deadline)?.open_extent(request)
+    }
+}
+
+#[derive(Debug)]
+struct SessionState {
+    pin: LocalGenerationReader,
+    installed: InstalledGeneration,
+}
+
+/// One immutable source generation and root read lease for a repair batch.
+#[derive(Debug)]
+pub struct LocalGenerationRepairExtentSession {
+    identity: GenerationRepairExtentSourceIdentity,
+    deadline: Deadline,
+    state: Arc<SessionState>,
+}
+
+impl GenerationRepairExtentSource for LocalGenerationRepairExtentSession {
+    fn open_extent(
+        &self,
+        request: &GenerationRepairExtentRequest,
+    ) -> Result<GenerationRepairExtentResponse> {
+        request.validate()?;
+        self.deadline.check()?;
+        if request.identity.source != self.identity {
+            return Err(source_conflict("repair extent source identity differs"));
         }
+        let effective_deadline = self.deadline.min(request.deadline);
+        let state = &self.state;
+        let pin = &state.pin;
+        let installed = &state.installed;
         let ordinal = usize::try_from(request.identity.source_file_ordinal)
             .map_err(|_| source_invalid("repair extent ordinal exceeds usize"))?;
         let member = installed
@@ -110,7 +155,13 @@ impl GenerationRepairExtentSource for LocalGenerationRepairExtentSource {
                 integrity_sidecar_path(request.identity.source_file_ordinal)
             }
         };
-        let path = require_real_parent(&installed.path, &relative, &pin.governor, pin.context)?;
+        let path = require_real_parent(
+            &installed.path,
+            &relative,
+            &pin.governor,
+            pin.context,
+            effective_deadline,
+        )?;
         let member_bytes = request.identity.member_bytes()?;
         let (mut file, frozen) = open_frozen(&path, member_bytes, &pin.governor, pin.context)?;
         let digest = if request.identity.leaves.is_some() {
@@ -120,7 +171,7 @@ impl GenerationRepairExtentSource for LocalGenerationRepairExtentSource {
                 request.identity.bytes,
                 &pin.governor,
                 pin.context,
-                request.deadline,
+                effective_deadline,
             )?;
             verify_frozen(&path, &file, frozen, &pin.governor, pin.context)?;
             digest
@@ -131,22 +182,22 @@ impl GenerationRepairExtentSource for LocalGenerationRepairExtentSource {
         reader
             .seek(SeekFrom::Start(request.identity.offset))
             .map_err(crate::io_error)?;
-        request.deadline.check()?;
+        effective_deadline.check()?;
         Ok(GenerationRepairExtentResponse::new(
             request.identity.clone(),
             request.identity.bytes,
             digest.clone(),
             0,
             Box::new(LocalExtentReader {
-                reader,
-                _pin: pin,
+                reader: Some(reader),
+                pin: Some(Arc::clone(&self.state)),
                 path,
                 frozen,
                 remaining: request.identity.bytes,
                 expected_digest: digest,
                 hasher: blake3::Hasher::new(),
-                deadline: request.deadline,
-                verified: false,
+                deadline: effective_deadline,
+                state: ExtentReadState::Active,
             }),
         ))
     }
@@ -157,10 +208,12 @@ fn require_real_parent(
     relative: &str,
     governor: &DeviceIoGovernor,
     context: IoContext,
+    deadline: Deadline,
 ) -> Result<PathBuf> {
     let mut path = root.to_path_buf();
     let mut parts = relative.split('/').peekable();
     while let Some(part) = parts.next() {
+        deadline.check()?;
         path.push(part);
         if parts.peek().is_some() {
             local_io::require_real_directory(&path, governor, context)?;
@@ -200,46 +253,55 @@ fn hash_range(
 
 #[derive(Debug)]
 struct LocalExtentReader {
-    reader: GovernedReader<File>,
-    _pin: LocalGenerationReader,
+    reader: Option<GovernedReader<File>>,
+    pin: Option<Arc<SessionState>>,
     path: PathBuf,
     frozen: FileIdentity,
     remaining: u64,
     expected_digest: Digest,
     hasher: blake3::Hasher,
     deadline: Deadline,
-    verified: bool,
+    state: ExtentReadState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExtentReadState {
+    Active,
+    Verified,
+    Failed,
 }
 
 impl LocalExtentReader {
     fn finish(&mut self) -> io::Result<()> {
+        let pin = self
+            .pin
+            .as_ref()
+            .ok_or_else(|| io::Error::other("repair extent reader has no root pin"))?;
         verify_frozen(
             &self.path,
-            self.reader.as_inner(),
+            self.reader
+                .as_ref()
+                .ok_or_else(|| io::Error::other("repair extent reader is closed"))?
+                .as_inner(),
             self.frozen,
-            &self._pin.governor,
-            self._pin.context,
+            &pin.pin.governor,
+            pin.pin.context,
         )
         .map_err(io::Error::other)?;
+        self.deadline.check().map_err(io::Error::other)?;
         let actual = Digest::from_blake3_bytes(*self.hasher.finalize().as_bytes());
         if actual != self.expected_digest {
             return Err(io::Error::other(source_conflict(
                 "repair extent body digest differs from declaration",
             )));
         }
-        self.verified = true;
+        self.state = ExtentReadState::Verified;
+        self.reader = None;
+        self.pin = None;
         Ok(())
     }
-}
 
-impl Read for LocalExtentReader {
-    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        if buffer.is_empty() {
-            return Ok(0);
-        }
-        if self.verified {
-            return Ok(0);
-        }
+    fn read_active(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         self.deadline.check().map_err(io::Error::other)?;
         if self.remaining == 0 {
             self.finish()?;
@@ -247,7 +309,11 @@ impl Read for LocalExtentReader {
         }
         let length = usize::try_from(self.remaining.min(buffer.len() as u64))
             .map_err(|_| io::Error::other("repair extent read length exceeds usize"))?;
-        let read = self.reader.read(&mut buffer[..length])?;
+        let read = self
+            .reader
+            .as_mut()
+            .ok_or_else(|| io::Error::other("repair extent reader is closed"))?
+            .read(&mut buffer[..length])?;
         if read == 0 {
             return Err(io::Error::new(
                 io::ErrorKind::UnexpectedEof,
@@ -260,6 +326,30 @@ impl Read for LocalExtentReader {
             self.finish()?;
         }
         Ok(read)
+    }
+}
+
+impl Read for LocalExtentReader {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if buffer.is_empty() {
+            return Ok(0);
+        }
+        match self.state {
+            ExtentReadState::Verified => return Ok(0),
+            ExtentReadState::Failed => {
+                return Err(io::Error::other("repair extent reader has failed"));
+            }
+            ExtentReadState::Active => {}
+        }
+        match self.read_active(buffer) {
+            Ok(read) => Ok(read),
+            Err(error) => {
+                self.state = ExtentReadState::Failed;
+                self.reader = None;
+                self.pin = None;
+                Err(error)
+            }
+        }
     }
 }
 
