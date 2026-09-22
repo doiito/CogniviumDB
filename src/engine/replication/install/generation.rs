@@ -248,7 +248,7 @@ pub(super) fn freeze_generation_member(
     expected_digest: Option<Digest>,
     governor: &DeviceIoGovernor,
 ) -> Result<GenerationBuildFile> {
-    let bytes = metadata_result_operation(governor, IoContext::maintenance(), || {
+    let named = metadata_result_operation(governor, IoContext::maintenance(), || {
         let named = fs::symlink_metadata(path).map_err(replication_io)?;
         if !named.file_type().is_file() || named.file_type().is_symlink() {
             return Err(corrupt_stable(
@@ -260,25 +260,32 @@ pub(super) fn freeze_generation_member(
                 "managed replica generation member length differs from its provider proof",
             ));
         }
-        let file = fs::File::open(path).map_err(replication_io)?;
-        let opened = file.metadata().map_err(replication_io)?;
-        if !opened.is_file() || opened.len() != named.len() {
-            return Err(corrupt_stable(
-                "managed replica generation member changed while opening",
-            ));
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            if (opened.dev(), opened.ino()) != (named.dev(), named.ino()) {
-                return Err(corrupt_stable(
-                    "managed replica generation member identity changed",
-                ));
-            }
-        }
-        Ok(opened.len())
+        Ok(named)
     })
     .map_err(replication_error)?;
+    let file = metadata_result_operation(governor, IoContext::maintenance(), || {
+        fs::File::open(path).map_err(replication_io)
+    })
+    .map_err(replication_error)?;
+    let opened = metadata_result_operation(governor, IoContext::maintenance(), || {
+        file.metadata().map_err(replication_io)
+    })
+    .map_err(replication_error)?;
+    if !opened.is_file() || opened.len() != named.len() {
+        return Err(replication_error(corrupt_stable(
+            "managed replica generation member changed while opening",
+        )));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (opened.dev(), opened.ino()) != (named.dev(), named.ino()) {
+            return Err(replication_error(corrupt_stable(
+                "managed replica generation member identity changed",
+            )));
+        }
+    }
+    let bytes = opened.len();
     GenerationBuildFile::new(relative_path, bytes, expected_digest).map_err(replication_error)
 }
 
@@ -367,8 +374,13 @@ fn stream_error(value: std::io::Error) -> Error {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
+    use cognivium_common::{Deadline, SharedMemoryBudget};
     use cognivium_integrity_tree::{AlgorithmKey, IntegrityTreeRegistry, MINIMUM_LEAF_BYTES};
-    use cognivium_resource_governor::{DeviceIoGovernor, IoClass, IoGovernorConfig};
+    use cognivium_resource_governor::{
+        DeviceIoGovernor, DeviceIoOperationLimits, IoClass, IoGovernorConfig,
+    };
 
     use super::*;
 
@@ -454,5 +466,56 @@ mod tests {
         assert!(frozen.expected_digest().is_none());
         assert_eq!(after.data_admitted_total, before.data_admitted_total);
         assert!(after.metadata_admitted_total > before.metadata_admitted_total);
+    }
+
+    #[test]
+    fn frozen_member_admits_path_open_and_fd_metadata_independently() {
+        let directory = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+        let path = directory.path().join("payload.bin");
+        fs::write(&path, b"payload").unwrap();
+        let governor = DeviceIoGovernor::new(IoGovernorConfig::default()).unwrap();
+        let memory = SharedMemoryBudget::new(1024 * 1024);
+        let deadline = Deadline::after(Duration::from_secs(30));
+        let limits = |maximum_metadata_operations| DeviceIoOperationLimits {
+            maximum_admitted_data_bytes: 1024,
+            maximum_metadata_operations,
+        };
+
+        let (observed, observer) = governor
+            .observe_read_operation(&memory, limits(3), deadline)
+            .unwrap();
+        let frozen =
+            freeze_generation_member(&path, "database/payload.bin", Some(7), None, &observed)
+                .unwrap();
+        assert_eq!(frozen.bytes(), 7);
+        drop(observed);
+        let receipt = observer.seal().unwrap();
+        assert_eq!(receipt.metadata_operations, 3);
+        assert_eq!(receipt.completed_write_bytes, 0);
+
+        let (observed, observer) = governor
+            .observe_read_operation(&memory, limits(2), deadline)
+            .unwrap();
+        assert!(matches!(
+            freeze_generation_member(&path, "database/payload.bin", Some(7), None, &observed),
+            Err(Error::Backpressure { code, .. }) if code == "IO_OPERATION_LIMIT"
+        ));
+        drop(observed);
+        assert_eq!(observer.seal().unwrap().metadata_operations, 2);
+        assert_eq!(fs::read(&path).unwrap(), b"payload");
+
+        assert!(
+            freeze_generation_member(&path, "database/payload.bin", Some(8), None, &governor,)
+                .is_err()
+        );
+        #[cfg(unix)]
+        {
+            let link = directory.path().join("symlink.bin");
+            std::os::unix::fs::symlink(&path, &link).unwrap();
+            assert!(
+                freeze_generation_member(&link, "database/symlink.bin", None, None, &governor,)
+                    .is_err()
+            );
+        }
     }
 }
