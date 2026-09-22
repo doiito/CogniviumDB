@@ -546,7 +546,7 @@ fn delta(ordinal: usize, workload: Workload) -> IndexDelta {
             text.push_str(&format!("文档{ordinal:08}"));
             (DeltaOperation::Upsert, Some(text))
         }
-        Workload::DeleteNoop if ordinal % 2 == 0 => (DeltaOperation::Delete, None),
+        Workload::DeleteNoop if ordinal.is_multiple_of(2) => (DeltaOperation::Delete, None),
         Workload::DeleteNoop => (DeltaOperation::Noop, None),
     };
     IndexDelta {

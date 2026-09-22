@@ -78,10 +78,10 @@ impl LocalStorage {
             receipt.preparation_freeze = preparation_freeze;
             Ok(receipt)
         })();
-        if let Err(error) = &result {
-            if let Ok(mut state) = self.state.write() {
-                state.last_error_code = Some(error.code.clone());
-            }
+        if let Err(error) = &result
+            && let Ok(mut state) = self.state.write()
+        {
+            state.last_error_code = Some(error.code.clone());
         }
         self.best_effort_reclaim_locked();
         if let Ok(receipt) = &mut result {

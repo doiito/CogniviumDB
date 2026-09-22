@@ -359,6 +359,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "cognivium-file-lock"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
+]
+
+[[package]]
 name = "cognivium-graph-analytics-api"
 version = "0.1.0"
 dependencies = [
@@ -679,6 +686,7 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "cognivium-common",
+ "cognivium-file-lock",
  "cognivium-integrity-tree",
  "cognivium-page-codec",
  "cognivium-replication-api",
@@ -894,6 +902,7 @@ dependencies = [
  "cognivium-common",
  "cognivium-deletion-api",
  "cognivium-external-sort",
+ "cognivium-file-lock",
  "cognivium-graph-analytics-api",
  "cognivium-index-ann",
  "cognivium-index-api",

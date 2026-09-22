@@ -227,7 +227,7 @@ mod tests {
             assert_eq!(schedule.len(), 36);
             assert_eq!(schedule.iter().copied().collect::<BTreeSet<_>>().len(), 36);
             first_arms.insert(schedule[0].2);
-            for pair in schedule.chunks_exact(2) {
+            for pair in schedule.as_chunks::<2>().0 {
                 assert_eq!(pair[0].1, pair[1].1);
                 assert_eq!(pair[0].2, pair[1].2);
                 assert_ne!(pair[0].0, pair[1].0);

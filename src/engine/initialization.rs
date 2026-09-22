@@ -1,5 +1,6 @@
 //! Kernel-owned exclusion and root metadata publication after proven-empty WAL init.
 use super::*;
+use cognivium_file_lock::{FileLockMode, OwnedFileLock};
 use cognivium_resource_governor::{DeviceIoGovernor, IoContext};
 
 mod io;
@@ -7,7 +8,7 @@ mod io;
 #[derive(Debug)]
 pub(super) struct DatabaseLock {
     // Never unlink LOCK: contenders must always lock the same stable inode.
-    _file: fs::File,
+    _lock: OwnedFileLock,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -55,27 +56,28 @@ impl DatabaseLock {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
             _ => {}
         }
-        let mut file = match mode {
+        let file = match mode {
             DatabaseLockMode::WritableOwner => io::open_lock_file(&path, governor, context)?,
             DatabaseLockMode::ExistingReadOnly => {
                 io::open_existing_lock_file(&path, governor, context)?
             }
         };
-        let lock = match mode {
-            DatabaseLockMode::WritableOwner => file.try_lock(),
-            DatabaseLockMode::ExistingReadOnly => file.try_lock_shared(),
+        let lock_mode = match mode {
+            DatabaseLockMode::WritableOwner => FileLockMode::Exclusive,
+            DatabaseLockMode::ExistingReadOnly => FileLockMode::Shared,
         };
-        match lock {
-            Ok(()) => {}
+        let lock = match OwnedFileLock::try_acquire(file, lock_mode) {
+            Ok(lock) => lock,
             Err(fs::TryLockError::WouldBlock) => {
                 return Err(Error::AlreadyOpen(path.display().to_string()));
             }
             Err(fs::TryLockError::Error(error)) => return Err(error.into()),
-        }
+        };
+        let mut owner = Self { _lock: lock };
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
-            let handle = file.metadata()?;
+            let handle = owner._lock.as_file().metadata()?;
             let named = fs::symlink_metadata(&path)?;
             if !named.file_type().is_file()
                 || (handle.dev(), handle.ino()) != (named.dev(), named.ino())
@@ -84,16 +86,16 @@ impl DatabaseLock {
             }
         }
         if matches!(mode, DatabaseLockMode::WritableOwner) {
-            io::truncate(&file, governor, context)?;
+            io::truncate(owner._lock.as_file(), governor, context)?;
             io::write_all(
-                &mut file,
+                owner._lock.as_file_mut(),
                 format!("{}\n", std::process::id()).as_bytes(),
                 governor,
                 context,
             )?;
-            io::sync_file(&file, governor, context)?;
+            io::sync_file(owner._lock.as_file(), governor, context)?;
         }
-        Ok(Self { _file: file })
+        Ok(owner)
     }
 }
 

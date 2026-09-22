@@ -5,6 +5,7 @@ use std::{
 };
 
 use cognivium_common::Result;
+use cognivium_file_lock::{FileLockMode, OwnedFileLock};
 use cognivium_resource_governor::{DeviceIoGovernor, IoContext};
 
 use crate::{corrupt, error, io};
@@ -12,28 +13,14 @@ use crate::{corrupt, error, io};
 #[derive(Debug)]
 pub(super) struct ReplicaRootLock {
     // Never unlink this file: every process must lock the same stable inode.
-    _file: File,
+    _lock: OwnedFileLock,
 }
 
 /// Pins a managed root for a strictly read-only, one-shot verification.
 /// Installers and reclaimers take the exclusive lock on the same inode.
 #[derive(Debug)]
 pub(super) struct ReplicaRootReadLease {
-    _file: File,
-}
-
-impl Drop for ReplicaRootLock {
-    fn drop(&mut self) {
-        // A fork or duplicated descriptor can outlive this logical owner.
-        // Explicitly release its flock before the final OS descriptor closes.
-        let _ = self._file.unlock();
-    }
-}
-
-impl Drop for ReplicaRootReadLease {
-    fn drop(&mut self) {
-        let _ = self._file.unlock();
-    }
+    _lock: OwnedFileLock,
 }
 
 impl ReplicaRootReadLease {
@@ -45,8 +32,8 @@ impl ReplicaRootReadLease {
         io::require_real_directory(root, governor, context)?;
         let path = root.join(super::LOCK_FILE);
         let file = io::open_regular(&path, governor, context)?;
-        match file.try_lock_shared() {
-            Ok(()) => {}
+        let lock = match OwnedFileLock::try_acquire(file, FileLockMode::Shared) {
+            Ok(lock) => lock,
             Err(TryLockError::WouldBlock) => {
                 return Err(error(
                     "REPLICA_ALREADY_OPEN",
@@ -54,9 +41,9 @@ impl ReplicaRootReadLease {
                 ));
             }
             Err(TryLockError::Error(value)) => return Err(crate::io_error(value)),
-        }
-        let lease = Self { _file: file };
-        validate_identity(&path, &lease._file)?;
+        };
+        let lease = Self { _lock: lock };
+        validate_identity(&path, lease._lock.as_file())?;
         Ok(lease)
     }
 }
@@ -81,8 +68,8 @@ impl ReplicaRootLock {
             _ => {}
         }
         let file = io::open_lock_file(&path, governor, context)?;
-        match file.try_lock() {
-            Ok(()) => {}
+        let lock = match OwnedFileLock::try_acquire(file, FileLockMode::Exclusive) {
+            Ok(lock) => lock,
             Err(TryLockError::WouldBlock) => {
                 return Err(error(
                     "REPLICA_ALREADY_OPEN",
@@ -90,21 +77,22 @@ impl ReplicaRootLock {
                 ));
             }
             Err(TryLockError::Error(value)) => return Err(crate::io_error(value)),
-        }
-        let mut owner = Self { _file: file };
-        validate_identity(&path, &owner._file)?;
-        io::truncate_file(&owner._file, governor, context)?;
+        };
+        let mut owner = Self { _lock: lock };
+        validate_identity(&path, owner._lock.as_file())?;
+        io::truncate_file(owner._lock.as_file(), governor, context)?;
         owner
-            ._file
+            ._lock
+            .as_file_mut()
             .seek(SeekFrom::Start(0))
             .map_err(crate::io_error)?;
         io::write_bytes(
-            &mut owner._file,
+            owner._lock.as_file_mut(),
             format!("{}\n", std::process::id()).as_bytes(),
             governor,
             context,
         )?;
-        io::sync_file(&owner._file, governor, context)?;
+        io::sync_file(owner._lock.as_file(), governor, context)?;
         Ok(owner)
     }
 }
@@ -151,7 +139,7 @@ mod tests {
         let (directory, governor) = fixture();
         let context = IoContext::maintenance();
         let owner = ReplicaRootLock::acquire(directory.path(), &governor, context).unwrap();
-        let duplicate = owner._file.try_clone().unwrap();
+        let duplicate = owner._lock.as_file().try_clone().unwrap();
         assert_eq!(
             ReplicaRootLock::acquire(directory.path(), &governor, context)
                 .unwrap_err()
@@ -170,7 +158,7 @@ mod tests {
         let context = IoContext::maintenance();
         drop(ReplicaRootLock::acquire(directory.path(), &governor, context).unwrap());
         let reader = ReplicaRootReadLease::acquire(directory.path(), &governor, context).unwrap();
-        let duplicate = reader._file.try_clone().unwrap();
+        let duplicate = reader._lock.as_file().try_clone().unwrap();
         assert!(ReplicaRootReadLease::acquire(directory.path(), &governor, context).is_ok());
         assert_eq!(
             ReplicaRootLock::acquire(directory.path(), &governor, context)

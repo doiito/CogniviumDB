@@ -47,7 +47,9 @@ impl TypedColumnProjector for WideProjector {
         )));
         for chunk in source
             .payload
-            .chunks_exact(STRING_BYTES)
+            .as_chunks::<STRING_BYTES>()
+            .0
+            .iter()
             .take(STRING_FIELDS)
         {
             output.push(Some(TypedColumnValue::Utf8String(

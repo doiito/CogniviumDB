@@ -937,7 +937,7 @@ pub(crate) fn decode_authority_visible_headers_batch(
             .into_iter()
             .zip(types)
             .zip(schemas)
-            .zip(operations.into_iter().zip(payload_ranges.into_iter()))
+            .zip(operations.into_iter().zip(payload_ranges))
     {
         if type_url.trim().is_empty()
             || schema_version == 0
@@ -1367,9 +1367,11 @@ fn decode_u32_column(bytes: &[u8], rows: usize, dictionary_len: usize) -> Result
         return Err(corrupt("ordinal column length is invalid"));
     }
     bytes
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(|chunk| {
-            let value = u32::from_le_bytes(chunk.try_into().expect("chunk length"));
+            let value = u32::from_le_bytes(*chunk);
             if value as usize >= dictionary_len {
                 Err(corrupt("dictionary ordinal is out of range"))
             } else {

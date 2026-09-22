@@ -453,8 +453,10 @@ fn decode_block(data: &[u8], entry: BlockEntry) -> Result<Vec<u64>> {
     }
     let values = match entry.encoding {
         BLOCK_RAW => payload
-            .chunks_exact(8)
-            .map(|raw| u64::from_le_bytes(raw.try_into().unwrap()))
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(|raw| u64::from_le_bytes(*raw))
             .collect(),
         BLOCK_FOR => unpack(payload, usize::from(entry.count), entry.width)?
             .into_iter()

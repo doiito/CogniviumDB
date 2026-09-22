@@ -615,7 +615,7 @@ mod tests {
             let value = row(
                 &id,
                 seq,
-                if seed % 9 == 0 {
+                if seed.is_multiple_of(9) {
                     RowOperation::Delete
                 } else {
                     RowOperation::Put

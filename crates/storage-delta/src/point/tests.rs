@@ -205,7 +205,7 @@ fn randomized_histories_match_an_independent_oracle_at_every_snapshot() {
             seed ^= seed >> 7;
             seed ^= seed << 17;
             let id = format!("id-{}", seed % 7);
-            let operation = if seed % 5 == 0 {
+            let operation = if seed.is_multiple_of(5) {
                 RowOperation::Delete
             } else {
                 RowOperation::Put

@@ -99,8 +99,8 @@ fn validate_paged(config: &PagedAnalyticsConfig) -> Result<()> {
         || !page.is_power_of_two()
         || !(256 * 1024..=4 * 1024 * 1024).contains(&layout.extent_bytes)
         || !(layout.extent_bytes..=4 * 1024 * 1024).contains(&layout.maximum_extent_bytes)
-        || layout.extent_bytes % page != 0
-        || layout.maximum_extent_bytes % page != 0
+        || !layout.extent_bytes.is_multiple_of(page)
+        || !layout.maximum_extent_bytes.is_multiple_of(page)
         || !(64 * 1024..=64 * 1024 * 1024).contains(&layout.maximum_root_bytes)
     {
         return Err(StableError::new(

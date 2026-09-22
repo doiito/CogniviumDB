@@ -789,7 +789,7 @@ mod tests {
                     .wrapping_mul(6_364_136_223_846_793_005)
                     .wrapping_add(1_442_695_040_888_963_407);
                 values.push(
-                    (state % 11 != 0).then(|| {
+                    (!state.is_multiple_of(11)).then(|| {
                         TypedColumnValue::SignedInteger(((state >> 17) % 401) as i64 - 200)
                     }),
                 );

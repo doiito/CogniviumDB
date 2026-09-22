@@ -148,10 +148,10 @@ impl<K: Copy + Ord, V> BoundedCache<K, V> {
                 return Ok(None);
             }
             loop {
-                if state.entries.len() < self.max_entries {
-                    if let Ok(reservation) = self.budget.reserve(charge) {
-                        break reservation;
-                    }
+                if state.entries.len() < self.max_entries
+                    && let Ok(reservation) = self.budget.reserve(charge)
+                {
+                    break reservation;
                 }
                 if !state.evict_unpinned() {
                     state.usage.bypasses = state.usage.bypasses.saturating_add(1);

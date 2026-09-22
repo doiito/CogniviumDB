@@ -219,11 +219,11 @@ impl<K: Ord + Clone, V: Ord + Copy> RangeWatermarks<K, V> {
             .try_reserve_exact(capacity)
             .map_err(|_| limit("coverage allocation failed"))?;
         let mut append = |band: WatermarkBand<K, V>| -> Result<()> {
-            if let Some(last) = bands.last_mut() {
-                if last.watermark == band.watermark {
-                    last.end = band.end;
-                    return Ok(());
-                }
+            if let Some(last) = bands.last_mut()
+                && last.watermark == band.watermark
+            {
+                last.end = band.end;
+                return Ok(());
             }
             if bands.len() == self.maximum_bands {
                 return Err(limit("coverage split exceeds band limit"));

@@ -872,13 +872,12 @@ fn live_postings(
         }
     }
     for (key, document) in &overlay.changes {
-        if key.tenant == tenant {
-            if let Some(positions) = document
+        if key.tenant == tenant
+            && let Some(positions) = document
                 .as_ref()
                 .and_then(|document| document.terms.get(term))
-            {
-                values.insert(key.clone(), positions.clone());
-            }
+        {
+            values.insert(key.clone(), positions.clone());
         }
     }
     values

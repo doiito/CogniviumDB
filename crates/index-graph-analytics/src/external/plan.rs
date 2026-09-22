@@ -353,7 +353,7 @@ mod tests {
             snapshot: CommitSeq(11),
             maximum_records: records,
             maximum_input_bytes: bytes,
-            maximum_record_bytes: if records == 0 { 0 } else { bytes / records },
+            maximum_record_bytes: bytes.checked_div(records).unwrap_or(0),
             maximum_text_bytes: 0,
         }
     }

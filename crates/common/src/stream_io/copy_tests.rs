@@ -38,14 +38,14 @@ impl Write for Writer {
             return Err(io::ErrorKind::Interrupted.into());
         }
         self.interrupt = true;
-        if let Some((limit, error)) = self.stop {
-            if self.bytes.len() >= limit {
-                return if error {
-                    Err(io::Error::other("destination failed"))
-                } else {
-                    Ok(0)
-                };
-            }
+        if let Some((limit, error)) = self.stop
+            && self.bytes.len() >= limit
+        {
+            return if error {
+                Err(io::Error::other("destination failed"))
+            } else {
+                Ok(0)
+            };
         }
         let count = self.maximum.min(bytes.len());
         self.bytes.extend_from_slice(&bytes[..count]);

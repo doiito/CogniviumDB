@@ -60,7 +60,7 @@ commit_marker[8]
 
 WAL Manifest v2 增加 `current_frame_version` 与 sealed descriptor 的 `frame_version`。缺失字段只默认成 1；Manifest v1 仅允许 v1 段，Manifest v2 允许继承 v1 sealed，但 current 必须为 v2。每段同版本，解析长度由 Manifest 声明决定，不根据未校验头猜测。sealed 最小帧长度分别为 28/40 字节。两版 sealed ID 均严格递增，允许孤儿跳号；提交覆盖从 1 连续，与实际帧数和 v2 header sequence 一致。`durable_head` 等于最后 sealed 的提交，current first 是其后继；current 完整帧决定恢复 head。
 
-旧库合法 open/inspect 不升级。首次 append 先预检，再复用原子轮转发布 v2 Manifest 和新的空 v2 current，最后才写业务帧。非空旧 current 成为 v1 sealed；空旧 current 不产生 descriptor，但仍新建段并保留旧空文件。任意旧 sealed 和孤儿均不覆盖、不自动删除。v2 Manifest 在任何 v2 帧之前同步，旧 reader 先拒绝未知格式；降级必须停服务并恢复升级前验证备份，禁止原地降级 writer。根 FORMAT/CURRENT 不变。主 crate MSRV 为 1.94.1，格式不依赖 CPU 位宽或可选指令。
+旧库合法 open/inspect 不升级。首次 append 先预检，再复用原子轮转发布 v2 Manifest 和新的空 v2 current，最后才写业务帧。非空旧 current 成为 v1 sealed；空旧 current 不产生 descriptor，但仍新建段并保留旧空文件。任意旧 sealed 和孤儿均不覆盖、不自动删除。v2 Manifest 在任何 v2 帧之前同步，旧 reader 先拒绝未知格式；降级必须停服务并恢复升级前验证备份，禁止原地降级 writer。根 FORMAT/CURRENT 不变。工作区统一最低 Rust 版本为 1.98.1，格式不依赖 CPU 位宽或可选指令。
 
 ## 恢复
 

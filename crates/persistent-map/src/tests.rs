@@ -50,7 +50,7 @@ fn randomized_insert_replace_delete_floor_and_old_roots() {
     for i in 0..4000 {
         rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1);
         let key = ((rng >> 32) % 257) as u32;
-        if rng % 3 == 0 {
+        if rng.is_multiple_of(3) {
             assert_eq!(map.try_remove(&key).unwrap(), oracle.remove(&key).is_some());
         } else {
             map.try_insert_with(key, 0, || i).unwrap();

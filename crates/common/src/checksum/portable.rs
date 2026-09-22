@@ -28,8 +28,8 @@ const fn tables() -> [[u32; 256]; 8] {
 }
 
 pub(super) fn update(mut crc: u32, bytes: &[u8]) -> u32 {
-    let mut chunks = bytes.chunks_exact(8);
-    for block in &mut chunks {
+    let (chunks, remainder) = bytes.as_chunks::<8>();
+    for block in chunks {
         let low = u32::from_le_bytes(block[..4].try_into().expect("exact eight-byte chunk")) ^ crc;
         crc = TABLE[7][(low & 255) as usize]
             ^ TABLE[6][((low >> 8) & 255) as usize]
@@ -40,7 +40,7 @@ pub(super) fn update(mut crc: u32, bytes: &[u8]) -> u32 {
             ^ TABLE[1][block[6] as usize]
             ^ TABLE[0][block[7] as usize];
     }
-    for &byte in chunks.remainder() {
+    for &byte in remainder {
         crc = (crc >> 8) ^ TABLE[0][((crc ^ u32::from(byte)) & 255) as usize];
     }
     crc

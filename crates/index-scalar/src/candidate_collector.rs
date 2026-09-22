@@ -33,10 +33,10 @@ impl StableIdCollector {
 
     pub(crate) fn offer(&mut self, id: &str, budget: &ResourceBudget) -> ControlFlow<StableError> {
         self.visits = self.visits.saturating_add(1);
-        if self.visits % 256 == 0 {
-            if let Err(error) = budget.check_deadline() {
-                return ControlFlow::Break(error);
-            }
+        if self.visits.is_multiple_of(256)
+            && let Err(error) = budget.check_deadline()
+        {
+            return ControlFlow::Break(error);
         }
         if !self.selected.insert(id.to_owned()) {
             return ControlFlow::Continue(());

@@ -369,10 +369,10 @@ impl IndexCatalog {
             if record.state == LifecycleState::Reclaimed {
                 continue;
             }
-            if let Some(binding) = &record.artifact {
-                if let Err(error) = visit(id, *generation, &binding.manifest_digest) {
-                    return Ok(Err(error));
-                }
+            if let Some(binding) = &record.artifact
+                && let Err(error) = visit(id, *generation, &binding.manifest_digest)
+            {
+                return Ok(Err(error));
             }
         }
         Ok(Ok(()))

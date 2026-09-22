@@ -76,7 +76,7 @@ mod tests {
             resource_id: ResourceId::parse(id).unwrap(),
             commit_seq: CommitSeq(seq),
             type_url: type_url.into(),
-            schema_version: if seq % 3 == 0 { 2 } else { 1 },
+            schema_version: if seq.is_multiple_of(3) { 2 } else { 1 },
             operation,
             payload: if operation == RowOperation::Put {
                 format!("{id}:{seq}").into_bytes()
@@ -1203,7 +1203,7 @@ mod tests {
         for seq in 1..=300u64 {
             seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
             let id = format!("resource-{:02}", seed % 31);
-            let operation = if seed % 7 == 0 {
+            let operation = if seed.is_multiple_of(7) {
                 RowOperation::Delete
             } else {
                 RowOperation::Put

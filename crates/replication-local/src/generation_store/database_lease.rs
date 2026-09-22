@@ -4,13 +4,14 @@ use std::{
 };
 
 use cognivium_common::Result;
+use cognivium_file_lock::{FileLockMode, OwnedFileLock};
 use cognivium_resource_governor::{DeviceIoGovernor, IoContext};
 
 use crate::{corrupt, error, io};
 
 #[derive(Debug)]
 pub(super) struct DatabaseLease {
-    _file: File,
+    _lock: OwnedFileLock,
 }
 
 impl DatabaseLease {
@@ -20,8 +21,8 @@ impl DatabaseLease {
         context: IoContext,
     ) -> Result<Self> {
         let file = io::open_regular(path, governor, context)?;
-        match file.try_lock_shared() {
-            Ok(()) => {}
+        let lock = match OwnedFileLock::try_acquire(file, FileLockMode::Shared) {
+            Ok(lock) => lock,
             Err(TryLockError::WouldBlock) => {
                 return Err(error(
                     "REPLICA_DATABASE_LEASE_BUSY",
@@ -29,9 +30,10 @@ impl DatabaseLease {
                 ));
             }
             Err(TryLockError::Error(value)) => return Err(crate::io_error(value)),
-        }
-        validate_identity(path, &file)?;
-        Ok(Self { _file: file })
+        };
+        let lease = Self { _lock: lock };
+        validate_identity(path, lease._lock.as_file())?;
+        Ok(lease)
     }
 
     pub(super) fn try_acquire_exclusive(
@@ -40,13 +42,14 @@ impl DatabaseLease {
         context: IoContext,
     ) -> Result<Option<Self>> {
         let file = io::open_read_write_regular(path, governor, context)?;
-        match file.try_lock() {
-            Ok(()) => {}
+        let lock = match OwnedFileLock::try_acquire(file, FileLockMode::Exclusive) {
+            Ok(lock) => lock,
             Err(TryLockError::WouldBlock) => return Ok(None),
             Err(TryLockError::Error(value)) => return Err(crate::io_error(value)),
-        }
-        validate_identity(path, &file)?;
-        Ok(Some(Self { _file: file }))
+        };
+        let lease = Self { _lock: lock };
+        validate_identity(path, lease._lock.as_file())?;
+        Ok(Some(lease))
     }
 }
 

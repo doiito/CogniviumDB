@@ -157,7 +157,7 @@ impl<'a> ExtentReader<'a> {
 fn validate_spec(page_bytes: u32, extent_bytes: u32) -> Result<()> {
     if !(32 * 1024..=64 * 1024).contains(&page_bytes)
         || !(256 * 1024..=4 * 1024 * 1024).contains(&extent_bytes)
-        || extent_bytes % page_bytes != 0
+        || !extent_bytes.is_multiple_of(page_bytes)
     {
         return Err(limit_error("v2 extent reader specification is invalid"));
     }

@@ -9,6 +9,7 @@ use cognivium_backup_local::{
     seed_verified_snapshot_with_io, verify_with_manifest_and_governor,
 };
 use cognivium_common::{Digest, StableError};
+use cognivium_file_lock::{FileLockMode, OwnedFileLock};
 use cognivium_replication_api::{
     LineageId, PromotionAuthority, ReplicationPromotionChallenge, ReplicationPromotionRecord,
     ReplicationSeed, ReplicationSourceState, SourceId,
@@ -637,7 +638,7 @@ const PROMOTION_WORKSPACE_MARKER: &str = "PROMOTION-WORKSPACE";
 
 #[derive(Debug)]
 struct PromotionTargetLock {
-    _file: fs::File,
+    _lock: OwnedFileLock,
 }
 
 impl PromotionTargetLock {
@@ -681,8 +682,8 @@ impl PromotionTargetLock {
             Ok(file)
         })
         .map_err(replication_error)?;
-        match file.try_lock() {
-            Ok(()) => {}
+        let lock = match OwnedFileLock::try_acquire(file, FileLockMode::Exclusive) {
+            Ok(lock) => lock,
             Err(fs::TryLockError::WouldBlock) => {
                 return Err(Error::CodedConflict {
                     code: "REPLICATION_PROMOTION_ALREADY_RUNNING".into(),
@@ -690,8 +691,9 @@ impl PromotionTargetLock {
                 });
             }
             Err(fs::TryLockError::Error(value)) => return Err(value.into()),
-        }
-        validate_lock_identity(&path, &file)?;
+        };
+        let owner = Self { _lock: lock };
+        validate_lock_identity(&path, owner._lock.as_file())?;
         if !existed {
             metadata_operation(governor, IoContext::maintenance(), || {
                 fs::File::open(parent)?.sync_all()
@@ -699,7 +701,7 @@ impl PromotionTargetLock {
             .map_err(resource_error)?;
         }
         reconcile_promotion_workspaces(target, governor, maximum_entries)?;
-        Ok(Self { _file: file })
+        Ok(owner)
     }
 }
 

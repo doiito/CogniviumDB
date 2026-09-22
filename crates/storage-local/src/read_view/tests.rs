@@ -451,7 +451,10 @@ fn concurrent_readers_capture_one_generation_during_file_publication() {
                     for _ in 0..12 {
                         let head = storage.head().unwrap();
                         let current = storage.snapshot(head).unwrap().get(&id).unwrap();
-                        assert_eq!(current, (head.0 % 5 != 0).then(|| vec![head.0 as u8; 4097]));
+                        assert_eq!(
+                            current,
+                            (!head.0.is_multiple_of(5)).then(|| vec![head.0 as u8; 4097])
+                        );
                         assert_eq!(pinned.get(&id).unwrap(), Some(vec![1; 4097]));
                     }
                     barrier.wait();

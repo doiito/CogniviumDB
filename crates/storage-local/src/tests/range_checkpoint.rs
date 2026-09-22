@@ -73,12 +73,12 @@ pub(super) fn write(storage: &LocalStorage, seq: u64, ids: &[&str], oracle: &mut
             commit_seq: CommitSeq(seq),
             type_url: format!("type-{}", seq % 3),
             schema_version: (seq % 2 + 1) as u32,
-            operation: if seq % 4 == 0 {
+            operation: if seq.is_multiple_of(4) {
                 RowOperation::Delete
             } else {
                 RowOperation::Put
             },
-            payload: if seq % 4 == 0 {
+            payload: if seq.is_multiple_of(4) {
                 Vec::new()
             } else {
                 vec![seq as u8; 4097]
@@ -570,7 +570,7 @@ fn concurrent_readers_observe_complete_generations_during_local_publication() {
             while !done.load(Ordering::Acquire) {
                 let seq = storage.head().unwrap();
                 let view = storage.snapshot(seq).unwrap();
-                let expected = if seq.0 == 0 || seq.0 % 4 == 0 {
+                let expected = if seq.0 == 0 || seq.0.is_multiple_of(4) {
                     None
                 } else {
                     Some(vec![seq.0 as u8; 4097])

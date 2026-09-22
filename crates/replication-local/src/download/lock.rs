@@ -2,13 +2,14 @@ use std::fs::{self, File, TryLockError};
 use std::path::Path;
 
 use cognivium_common::Result;
+use cognivium_file_lock::{FileLockMode, OwnedFileLock};
 use cognivium_resource_governor::{DeviceIoGovernor, IoContext};
 
 use crate::{corrupt, error, io};
 
 #[derive(Debug)]
 pub(super) struct DownloadLock {
-    _file: File,
+    _lock: OwnedFileLock,
 }
 
 impl DownloadLock {
@@ -33,8 +34,8 @@ impl DownloadLock {
             _ => {}
         }
         let file = io::open_lock_file(&path, governor, context)?;
-        match file.try_lock() {
-            Ok(()) => {}
+        let lock = match OwnedFileLock::try_acquire(file, FileLockMode::Exclusive) {
+            Ok(lock) => lock,
             Err(TryLockError::WouldBlock) => {
                 return Err(error(
                     "REPLICATION_DOWNLOAD_BUSY",
@@ -42,9 +43,10 @@ impl DownloadLock {
                 ));
             }
             Err(TryLockError::Error(value)) => return Err(crate::io_error(value)),
-        }
-        validate_identity(&path, &file)?;
-        Ok(Self { _file: file })
+        };
+        let owner = Self { _lock: lock };
+        validate_identity(&path, owner._lock.as_file())?;
+        Ok(owner)
     }
 }
 

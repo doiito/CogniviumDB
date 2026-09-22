@@ -13,7 +13,7 @@ pub(crate) fn score_bytes(metric: VectorMetric, query: &[f32], vector: &[u8]) ->
 
 fn cosine_score(query: &[f32], vector: &[u8]) -> Result<f32> {
     let (mut dot, mut left_norm, mut right_norm) = (0.0_f32, 0.0_f32, 0.0_f32);
-    for (left, bytes) in query.iter().zip(vector.chunks_exact(4)) {
+    for (left, bytes) in query.iter().zip(vector.as_chunks::<4>().0.iter()) {
         let right = decode(bytes)?;
         dot += left * right;
         left_norm += left * left;
@@ -34,7 +34,7 @@ fn cosine_score(query: &[f32], vector: &[u8]) -> Result<f32> {
 fn l2_score(query: &[f32], vector: &[u8]) -> Result<f32> {
     let squared = query
         .iter()
-        .zip(vector.chunks_exact(4))
+        .zip(vector.as_chunks::<4>().0.iter())
         .try_fold(0.0_f32, |total, (left, bytes)| {
             let right = decode(bytes).ok()?;
             let difference = left - right;

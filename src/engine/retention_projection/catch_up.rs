@@ -211,7 +211,14 @@ fn decode_blake3_digest(digest: &Digest) -> Result<[u8; 32]> {
         ));
     }
     let mut output = [0_u8; 32];
-    for (index, pair) in digest.value.as_bytes().chunks_exact(2).enumerate() {
+    for (index, pair) in digest
+        .value
+        .as_bytes()
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .enumerate()
+    {
         let high = hex(pair[0])?;
         let low = hex(pair[1])?;
         output[index] = (high << 4) | low;

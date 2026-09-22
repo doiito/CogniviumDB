@@ -91,12 +91,12 @@ fn merge_round(
         if artifact.bytes != summary.file_bytes {
             return Err(corrupt("merged run bytes disagree with workspace receipt"));
         }
-        if let Some(final_plan) = emitter.data_plan() {
-            if data_plan.replace(final_plan).is_some() {
-                return Err(corrupt(
-                    "final external merge produced more than one data plan",
-                ));
-            }
+        if let Some(final_plan) = emitter.data_plan()
+            && data_plan.replace(final_plan).is_some()
+        {
+            return Err(corrupt(
+                "final external merge produced more than one data plan",
+            ));
         }
         verify_run(&artifact, spec, &summary)?;
         for input in group {

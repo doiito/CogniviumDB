@@ -150,8 +150,10 @@ fn raw_encode(values: &[u64]) -> Vec<u8> {
 fn raw_decode(bytes: &[u8]) -> Vec<u64> {
     black_box(cognivium_common::checksum::hash(bytes));
     bytes
-        .chunks_exact(8)
-        .map(|raw| u64::from_le_bytes(raw.try_into().unwrap()))
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(|raw| u64::from_le_bytes(*raw))
         .collect()
 }
 

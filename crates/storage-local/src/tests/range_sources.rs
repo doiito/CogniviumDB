@@ -29,7 +29,7 @@ fn concurrent_readers_never_capture_an_over_limit_or_partial_merge_view() {
                 while !done.load(Ordering::Acquire) {
                     let head = storage.head().unwrap();
                     let view = storage.snapshot(head).unwrap();
-                    let expected = if head.0 == 0 || head.0 % 5 == 0 {
+                    let expected = if head.0 == 0 || head.0.is_multiple_of(5) {
                         None
                     } else {
                         Some(vec![head.0 as u8; 64])
@@ -125,12 +125,12 @@ fn write(storage: &LocalStorage, seq: u64) {
         seq,
         &ResourceId::parse("shared").unwrap(),
         &format!("type-{seq}"),
-        if seq % 5 == 0 {
+        if seq.is_multiple_of(5) {
             MutationOperation::Delete
         } else {
             MutationOperation::Put
         },
-        &if seq % 5 == 0 {
+        &if seq.is_multiple_of(5) {
             Vec::new()
         } else {
             vec![seq as u8; 64]

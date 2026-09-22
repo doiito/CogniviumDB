@@ -869,10 +869,10 @@ fn seed(descriptor: &IndexDescriptor, shape: ExternalBuildSourceShape) -> Artifa
 
 fn delta(ordinal: usize, distribution: TextDistribution) -> IndexDelta {
     let mut text = String::from("common durable knowledge database ");
-    if ordinal % 1_000 == 0 {
+    if ordinal.is_multiple_of(1_000) {
         text.push_str("selective alpha beta ");
     }
-    if ordinal % 777 == 0 {
+    if ordinal.is_multiple_of(777) {
         text.push_str("知识 证据 ");
     }
     text.push_str(match ordinal % 4 {

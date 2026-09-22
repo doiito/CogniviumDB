@@ -1135,7 +1135,7 @@ fn parse_leaf_routes(
     file_bytes: u64,
     maximum_leaf_bytes: usize,
 ) -> Result<Vec<RootEntry>> {
-    if bytes.len() % ROOT_ENTRY_BYTES != 0 {
+    if !bytes.len().is_multiple_of(ROOT_ENTRY_BYTES) {
         return Err(corrupt("directory root bytes are misaligned"));
     }
     let mut roots = Vec::new();
@@ -1197,7 +1197,7 @@ fn parse_branch_routes(
     expected_leaf_count: u32,
     maximum_leaf_bytes: usize,
 ) -> Result<Vec<RootEntry>> {
-    if bytes.len() % ROOT_ENTRY_BYTES != 0 {
+    if !bytes.len().is_multiple_of(ROOT_ENTRY_BYTES) {
         return Err(corrupt("directory top root bytes are misaligned"));
     }
     let mut roots = Vec::new();

@@ -67,7 +67,9 @@ impl RunSpec {
             || self.maximum_record_bytes == 0
             || self.maximum_record_bytes > self.page_payload_bytes
             || !(256 * 1024..=4 * 1024 * 1024).contains(&self.read_extent_bytes)
-            || self.read_extent_bytes % self.page_payload_bytes != 0
+            || !self
+                .read_extent_bytes
+                .is_multiple_of(self.page_payload_bytes)
             || self.config_digest == [0; 32]
         {
             return Err(limit("graph run specification is invalid"));

@@ -125,7 +125,7 @@ impl<'a> TopologyPageSizer<'a> {
             .previous
             .as_ref()
             .is_none_or(|previous| previous.primary != edge.primary);
-        let forced_restart = self.edges % CLAIM_RESTART_INTERVAL == 0
+        let forced_restart = self.edges.is_multiple_of(CLAIM_RESTART_INTERVAL)
             || self.previous.as_ref().is_none_or(|previous| {
                 previous.primary != edge.primary || previous.neighbor != edge.neighbor
             });
@@ -399,7 +399,7 @@ fn decode_columns(
     let restart_directory = &bytes[restart_offset..];
     let claim_bytes = sections[3].1 - sections[3].0;
     let mut previous_restart = None;
-    for entry in restart_directory.chunks_exact(4) {
+    for entry in restart_directory.as_chunks::<4>().0 {
         let offset = read_u32(entry, 0)? as usize;
         if offset >= claim_bytes
             || previous_restart.is_none() && offset != 0
@@ -584,7 +584,10 @@ pub(crate) fn decode_root(
     entries
         .try_reserve_exact(routes)
         .map_err(|_| limit("topology root route allocation failed"))?;
-    for entry in bytes[ROOT_HEADER_BYTES..].chunks_exact(ROUTE_ENTRY_BYTES) {
+    for entry in bytes[ROOT_HEADER_BYTES..]
+        .as_chunks::<ROUTE_ENTRY_BYTES>()
+        .0
+    {
         if read_u16(entry, 2)? != 0 || entry[1] & !3 != 0 {
             return Err(corrupt("topology route flags or reserved field is invalid"));
         }
@@ -753,7 +756,9 @@ fn decode_claims(
     neighbors: &[u32],
 ) -> Result<Vec<String>> {
     let restarts = directory
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(|bytes| read_u32(bytes, 0))
         .collect::<Result<Vec<_>>>()?;
     if restarts.first() != Some(&0)

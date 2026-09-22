@@ -185,10 +185,7 @@ fn prune_expired_heads(
     counters: &AtomicIoCounters,
 ) {
     queues.retain(|_, queue| {
-        loop {
-            let Some(ticket) = queue.tickets.first().copied() else {
-                break;
-            };
+        while let Some(ticket) = queue.tickets.first().copied() {
             let expired_class = match waiters.get(&ticket) {
                 None => {
                     queue.tickets.pop_first();

@@ -2,6 +2,7 @@ use std::fs::{self, File, TryLockError};
 use std::path::{Path, PathBuf};
 
 use cognivium_common::{Digest, Result};
+use cognivium_file_lock::{FileLockMode, OwnedFileLock};
 use cognivium_replication_api::{LineageId, ReplicationBatch, SourceId};
 use cognivium_resource_governor::{
     DeviceCapacityPermit, DeviceIoGovernor, IoContext, filesystem_capacity,
@@ -222,7 +223,7 @@ pub struct LocalMirrorControl {
     context: IoContext,
     config: LocalReplicationConfig,
     state: MirrorState,
-    _lock: File,
+    _lock: OwnedFileLock,
 }
 
 impl LocalMirrorControl {
@@ -304,12 +305,16 @@ impl LocalMirrorControl {
     }
 }
 
-fn acquire_lock(root: &Path, governor: &DeviceIoGovernor, context: IoContext) -> Result<File> {
+fn acquire_lock(
+    root: &Path,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+) -> Result<OwnedFileLock> {
     let path = root.join(LOCK_FILE);
     reject_non_regular_if_present(&path)?;
     let file = io::open_lock_file(&path, governor, context)?;
-    match file.try_lock() {
-        Ok(()) => {}
+    let lock = match OwnedFileLock::try_acquire(file, FileLockMode::Exclusive) {
+        Ok(lock) => lock,
         Err(TryLockError::WouldBlock) => {
             return Err(error(
                 "REPLICATION_MIRROR_BUSY",
@@ -317,9 +322,9 @@ fn acquire_lock(root: &Path, governor: &DeviceIoGovernor, context: IoContext) ->
             ));
         }
         Err(TryLockError::Error(value)) => return Err(crate::io_error(value)),
-    }
-    validate_identity(&path, &file)?;
-    Ok(file)
+    };
+    validate_identity(&path, lock.as_file())?;
+    Ok(lock)
 }
 
 fn load(

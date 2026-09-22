@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1.7
-FROM rust:1.94.1-bookworm AS builder
+FROM rust:1.98.1-bookworm AS builder
 WORKDIR /build
 # The builder image already pins the compiler. Keeping rust-toolchain.toml out of
 # the image prevents rustup from performing an unnecessary network update.

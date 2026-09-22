@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 source ./scripts/lib/gates.sh
-require_gate_tools rg find sort wc cargo python3
+require_gate_tools rg find sort wc cargo python3 rustc cut
 
 max_source_lines=3000
 source_files="$(find src crates sdk scripts tests -type f \( -name '*.rs' -o -name '*.go' -o -name '*.java' -o -name '*.c' -o -name '*.h' -o -name '*.sh' -o -name '*.py' \) -print | sort)"
@@ -87,4 +87,5 @@ gate_reject_matches 'architecture violation: storage CRC must use the common che
 gate_reject_matches 'architecture violation: engine query results must use QueryRowCollector' \
   -n 'let[[:space:]]+mut[[:space:]]+rows[[:space:]]*=[[:space:]]*Vec::new\(\)' \
   src/engine/query.rs src/engine/query
+./scripts/check-rust-toolchain.sh
 echo 'ARCHITECTURE PASS: cross-language source size, dependency direction and safe-core boundaries'

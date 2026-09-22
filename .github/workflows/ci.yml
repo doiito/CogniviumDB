@@ -24,7 +24,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: 1.94.1
+          toolchain: 1.98.1
           components: rustfmt,clippy
       - name: Prove native runner and Rust host architecture
         env:
@@ -153,7 +153,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: 1.94.1
+          toolchain: 1.98.1
       - name: Prove native consumer and Rust host architecture
         env:
           COGNIVIUM_EXPECTED_NATIVE_ARCH: ${{ matrix.target }}
@@ -210,7 +210,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: 1.94.1
+          toolchain: 1.98.1
       - name: Install pinned dependency auditor
         run: cargo install cargo-audit --version 0.22.2 --locked
       - name: Record dependency auditor version

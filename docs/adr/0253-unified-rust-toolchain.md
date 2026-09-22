@@ -1,0 +1,48 @@
+# ADR-0253：统一生产构建Rust工具链版本
+
+- 状态：本机实现与质量门禁通过；原生ARM64和物理HDD认证待完成
+- 日期：2026-09-22
+- 关联：ADR-0175、0205、0232、0252
+
+## 1. 决策依据
+
+用户要求所有组件统一到Rust 1.89或更高版本，并选择长期稳定版本。Rust官方
+没有指定LTS工具链：发布通道为stable、beta、nightly，官方支持最新stable。
+截至2026-09-22，官方最新stable补丁版为1.98.1。故选用精确版本
+`1.98.1`，不使用会随时间漂移的`stable`别名。版本证据：
+https://blog.rust-lang.org/releases/ 和
+https://doc.rust-lang.org/book/appendix-07-nightly-rust.html 。
+
+## 2. 修改范围与不变量
+
+工作区每个package的`rust-version`、`rust-toolchain.toml`、CI的x86-64与
+ARM64工具链及Docker构建镜像必须同为`1.98.1`。精确钉住rustfmt和Clippy
+随同一工具链运行；不改变Rust edition、数据库线格式、API或性能参数。历史
+性能报告和当时的验证记录保留其原始编译器证据，不能机械改写成新版本。
+工具链版本门禁静态检查以上所有活配置，防止今后新增package回退到旧MSRV。
+
+## 3. 验收
+
+先在本机安装1.98.1工具链；用`rustc --version`、`cargo --version`、
+`cargo metadata`及静态门禁证明版本统一，再用该版本执行fmt、全工作区
+all-targets/all-features Clippy、文件锁/复制/Engine相关测试、production构建、
+本机HTTP E2E、架构/正式文档门禁。CI必须保留两个原生架构的同版本质量门禁，
+本机x86-64不能冒充原生ARM64通过。若本机无法取得工具链，不能声称升级已
+验证；云服务器只用于本机无法执行的测试，不用来绕过本机可修复的构建问题。
+正常测试数据和性能报告放在持久卷；专门验证拒绝`/tmp`路径的负向用例可
+显式创建`/tmp`小夹具，但不得把它的I/O或时间当成HDD性能证据。
+
+## 4. 本机验证和发布边界
+
+`rustc`/Cargo均报告1.98.1，`cargo metadata`中的全部53个工作区package
+均声明该版本；`check-rust-toolchain.sh`同时核对CI和Docker精确钉版本。
+本机已通过fmt、all-targets/all-features严格Clippy及全工作区测试、
+production全目标构建、架构/正式文档门禁、默认和自适应压缩HTTP E2E、
+Rust/Go/Java SDK、C ABI的共享/静态链接和ASan/UBSan/LSan，以及跨语言
+真实服务E2E。`rust:1.98.1-bookworm`清单包含amd64/arm64；本机amd64
+生产镜像构建、非root用户和无网络启动烟测通过。
+
+首次全工作区测试受持久卷空间耗尽阻断；清理可重建的Cargo测试缓存后
+backup包通过。另一个负向用例曾隐含`TMPDIR=/tmp`，改为显式`/tmp`拒绝
+夹具后全工作区复跑零失败。以上不证明Rust 1.98.1相对旧编译器的物理HDD
+性能无回归，也不能充当原生ARM64运行结果；这两项仍须独立认证。

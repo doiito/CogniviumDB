@@ -173,7 +173,7 @@ pub(crate) fn decode_data_page(bytes: &[u8], vertices: u32) -> Result<WeightedDa
     records
         .try_reserve_exact(record_count as usize)
         .map_err(|_| limit("weighted page record allocation failed"))?;
-    for entry in bytes[DATA_HEADER_BYTES..].chunks_exact(RECORD_BYTES) {
+    for entry in bytes[DATA_HEADER_BYTES..].as_chunks::<RECORD_BYTES>().0 {
         records.push(WeightedLevelRecord {
             source: read_u32(entry, 0)?,
             destination: read_u32(entry, 4)?,
@@ -276,7 +276,7 @@ pub(crate) fn decode_root(
     routes
         .try_reserve_exact(route_count)
         .map_err(|_| limit("weighted route allocation failed"))?;
-    for entry in bytes[ROOT_HEADER_BYTES..].chunks_exact(ROUTE_BYTES) {
+    for entry in bytes[ROOT_HEADER_BYTES..].as_chunks::<ROUTE_BYTES>().0 {
         if entry[0] & !3 != 0 {
             return Err(corrupt("weighted route flags are invalid"));
         }

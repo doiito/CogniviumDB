@@ -413,7 +413,7 @@ impl Database {
             .into_iter()
             .filter(|record| record.state == LifecycleState::Retired)
             .collect::<Vec<_>>();
-        retired.sort_by(|left, right| right.descriptor.generation.cmp(&left.descriptor.generation));
+        retired.sort_by_key(|left| std::cmp::Reverse(left.descriptor.generation));
         let mut retained_by_policy = retired.len().min(request.retain_retired_generations);
         let mut eligible = Vec::new();
         let mut leased = Vec::new();

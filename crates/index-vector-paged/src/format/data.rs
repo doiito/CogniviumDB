@@ -1628,15 +1628,11 @@ fn parse_page_records(
 }
 
 fn validate_vector_bytes(bytes: &[u8]) -> Result<()> {
-    if bytes.is_empty() || bytes.len() % 4 != 0 {
+    if bytes.is_empty() || !bytes.len().is_multiple_of(4) {
         return Err(corrupt("vector record byte shape is invalid"));
     }
-    for chunk in bytes.chunks_exact(4) {
-        let value = f32::from_bits(u32::from_le_bytes(
-            chunk
-                .try_into()
-                .map_err(|_| corrupt("vector element bytes are invalid"))?,
-        ));
+    for chunk in bytes.as_chunks::<4>().0 {
+        let value = f32::from_le_bytes(*chunk);
         if !value.is_finite() {
             return Err(corrupt("vector record contains a non-finite value"));
         }

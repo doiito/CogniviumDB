@@ -183,10 +183,10 @@ pub(crate) fn scan_physical_predicate(
             .try_reserve_exact(values.len().min(remaining))
             .map_err(|_| limit("typed predicate ordinal allocation failed"))?;
         for (ordinal, value) in values.iter().enumerate() {
-            if ordinal % 256 == 0 {
-                if let Some(deadline) = request.deadline {
-                    deadline.check()?;
-                }
+            if ordinal.is_multiple_of(256)
+                && let Some(deadline) = request.deadline
+            {
+                deadline.check()?;
             }
             receipt.rows_tested = receipt.rows_tested.saturating_add(1);
             if codecs

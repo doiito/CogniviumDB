@@ -148,7 +148,8 @@ mod tests {
 
     #[test]
     fn volatile_roots_fail_before_platform_or_device_discovery() {
-        let directory = tempfile::tempdir().unwrap();
+        // This is a rejection fixture, not a storage-performance workload.
+        let directory = tempfile::tempdir_in("/tmp").unwrap();
         assert!(matches!(
             OperationalEnvironmentEvidence::capture(directory.path(), true, "warm"),
             Err(Error::InvalidInput(message)) if message.contains("volatile")

@@ -404,7 +404,7 @@ mod tests {
                 seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
                 let source = format!("v-{}", seed % 23);
                 seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
-                let destination = (seed % 5 != 0).then(|| format!("v-{}", seed % 23));
+                let destination = (!seed.is_multiple_of(5)).then(|| format!("v-{}", seed % 23));
                 let id = format!("edge-{ordinal:03}");
                 outgoing
                     .entry(source.clone())

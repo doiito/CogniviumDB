@@ -1,5 +1,12 @@
 # 测试与发布门禁
 
+工作区统一钉住Rust 1.98.1；运行`./scripts/check-rust-toolchain.sh`会同时核对
+当前rustc/Cargo、所有Cargo manifest、CI及Docker构建镜像的精确版本，并由
+`./scripts/check-architecture.sh`强制调用。没有官方指定的Rust LTS工具链；
+版本选择和历史报告边界见[ADR-0253](adr/0253-unified-rust-toolchain.md)。
+正常测试临时数据应通过`TMPDIR`指向持久卷；只有测试拒绝`/tmp`的负向夹具
+允许显式使用该路径，其结果不能作为HDD性能数据。
+
 Typed pack v2 字段裁剪门禁设置持久非 tmpfs 的 `COGNIVIUM_TYPED_EXTENT_ROOT` 和尚不存在的 `COGNIVIUM_TYPED_EXTENT_REPORT`，执行 `cargo test --locked --offline --profile production -p cognivium-storage-columnar format_v3::typed_extent_bench::persistent_typed_extent_ab -- --ignored --exact --nocapture`。它用 30 对交替样本比较完整 pack 读取/全字段 decode 与生产 header+目录+单字段 extent 路径，逐样本核对实际 source calls/bytes，并保存 wall、线程 CPU、进程 I/O 与 paired 区间。warm 虚拟盘结果不替代物理 HDD cold/warm、混合干扰或双原生认证；详见 [Typed Extent 验证](TYPED_EXTENT_VERIFICATION.md)。
 
 Typed 候选续扫门禁设置持久非 tmpfs 的 `COGNIVIUM_TYPED_CONTINUATION_ROOT` 和尚不存在的 `COGNIVIUM_TYPED_CONTINUATION_REPORT`，执行 `cargo test --locked --offline --profile production -p cognivium-storage-local typed_scan::continuation_bench::persistent_typed_continuation_ab -- --ignored --exact --nocapture`。它对 Raw、adaptive LZ4-fast 与 adaptive Zstandard level 1 各执行 30 对交替 warm 样本，比较原子全量重扫与第二个 128-candidate continuation 页，逐次核对 authority oracle、游标整组跳过、source early-stop、source/process I/O 与 paired wall 区间。虚拟持久盘只认证算法和逻辑 I/O，不替代物理 HDD cold/warm、维护干扰或原生双架构认证；详见 [Typed Continuation 验证](TYPED_SCAN_CONTINUATION_VERIFICATION.md)。

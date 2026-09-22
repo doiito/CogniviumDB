@@ -6,6 +6,7 @@ use std::{
 };
 
 use cognivium_common::{Digest, Result};
+use cognivium_file_lock::{FileLockMode, OwnedFileLock};
 use cognivium_resource_governor::{DeviceIoGovernor, IoContext};
 
 use super::lock::ReplicaRootReadLease;
@@ -278,7 +279,7 @@ impl LocalGenerationReader {
 #[derive(Debug)]
 struct ReplicaServiceLock {
     // Never unlink: all service processes must contend on the same inode.
-    _file: File,
+    _lock: OwnedFileLock,
 }
 
 impl ReplicaServiceLock {
@@ -296,9 +297,9 @@ impl ReplicaServiceLock {
             _ => {}
         }
         let existed = path.exists();
-        let mut file = io::open_lock_file(&path, governor, context)?;
-        match file.try_lock() {
-            Ok(()) => {}
+        let file = io::open_lock_file(&path, governor, context)?;
+        let lock = match OwnedFileLock::try_acquire(file, FileLockMode::Exclusive) {
+            Ok(lock) => lock,
             Err(TryLockError::WouldBlock) => {
                 return Err(error(
                     "REPLICA_SERVICE_ALREADY_OPEN",
@@ -306,21 +307,26 @@ impl ReplicaServiceLock {
                 ));
             }
             Err(TryLockError::Error(value)) => return Err(crate::io_error(value)),
-        }
-        validate_identity(&path, &file)?;
-        io::truncate_file(&file, governor, context)?;
-        file.seek(SeekFrom::Start(0)).map_err(crate::io_error)?;
+        };
+        let mut owner = Self { _lock: lock };
+        validate_identity(&path, owner._lock.as_file())?;
+        io::truncate_file(owner._lock.as_file(), governor, context)?;
+        owner
+            ._lock
+            .as_file_mut()
+            .seek(SeekFrom::Start(0))
+            .map_err(crate::io_error)?;
         io::write_bytes(
-            &mut file,
+            owner._lock.as_file_mut(),
             format!("{}\n", std::process::id()).as_bytes(),
             governor,
             context,
         )?;
-        io::sync_file(&file, governor, context)?;
+        io::sync_file(owner._lock.as_file(), governor, context)?;
         if !existed {
             io::sync_directory(root, governor, context)?;
         }
-        Ok(Self { _file: file })
+        Ok(owner)
     }
 }
 

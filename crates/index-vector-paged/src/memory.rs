@@ -158,16 +158,16 @@ pub(crate) fn apply(
         growth.add(64)?;
         growth.add_string_len(delta.tenant.as_str().len())?;
         growth.add_string_len(delta.resource_id.as_str().len())?;
-        if delta.operation == DeltaOperation::Upsert {
-            if let Some(vector) = &delta.vector {
-                if vector.len() != usize::try_from(config.dimension).unwrap_or(usize::MAX)
-                    || vector.iter().any(|value| !value.is_finite())
-                {
-                    return Err(contract("paged vector apply input has an invalid vector"));
-                }
-                growth.add_vec_capacity(vector.len(), 4)?;
-                growth.add(16)?;
+        if delta.operation == DeltaOperation::Upsert
+            && let Some(vector) = &delta.vector
+        {
+            if vector.len() != usize::try_from(config.dimension).unwrap_or(usize::MAX)
+                || vector.iter().any(|value| !value.is_finite())
+            {
+                return Err(contract("paged vector apply input has an invalid vector"));
             }
+            growth.add_vec_capacity(vector.len(), 4)?;
+            growth.add(16)?;
         }
     }
     let retained = checked_add(current, growth.bytes())?;

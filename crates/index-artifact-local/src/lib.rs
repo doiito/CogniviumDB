@@ -126,13 +126,13 @@ impl LocalArtifactStore {
                         Err(value) if value.kind() == std::io::ErrorKind::NotFound => Ok(None),
                         Err(value) => Err(value),
                     })?;
-                if let Some(metadata) = metadata {
-                    if !metadata.is_dir() || metadata.file_type().is_symlink() {
-                        return Err(error(
-                            "ARTIFACT_CORRUPT",
-                            "read-only artifact namespace contains a non-directory member",
-                        ));
-                    }
+                if let Some(metadata) = metadata
+                    && (!metadata.is_dir() || metadata.file_type().is_symlink())
+                {
+                    return Err(error(
+                        "ARTIFACT_CORRUPT",
+                        "read-only artifact namespace contains a non-directory member",
+                    ));
                 }
             }
         } else {

@@ -39,7 +39,7 @@ impl VertexPageSizer {
     /// page. A first record that cannot fit fails because retry cannot help.
     pub(crate) fn try_push(&mut self, record: &VertexIdentity) -> Result<bool> {
         let identity = encode_identity(&record.tenant, &record.vertex)?;
-        let restart = self.records % usize::from(RESTART_INTERVAL) == 0;
+        let restart = self.records.is_multiple_of(usize::from(RESTART_INTERVAL));
         let shared = if restart {
             0
         } else {
@@ -325,7 +325,10 @@ pub(crate) fn decode_root(
     routes
         .try_reserve_exact(entries)
         .map_err(|_| limit("vertex root route allocation failed"))?;
-    for entry in bytes[ROOT_HEADER_BYTES..].chunks_exact(ROUTE_ENTRY_BYTES) {
+    for entry in bytes[ROOT_HEADER_BYTES..]
+        .as_chunks::<ROUTE_ENTRY_BYTES>()
+        .0
+    {
         routes.push(VertexRoute {
             first_ordinal: read_u32(entry, 0)?,
             last_ordinal: read_u32(entry, 4)?,
@@ -404,7 +407,7 @@ impl<'a> DataPageView<'a> {
         restarts
             .try_reserve_exact(restart_count as usize)
             .map_err(|_| limit("vertex restart allocation failed"))?;
-        for offset in directory.chunks_exact(4) {
+        for offset in directory.as_chunks::<4>().0 {
             restarts.push(read_u32(offset, 0)?);
         }
         if restarts.first() != Some(&0)

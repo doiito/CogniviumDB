@@ -3,7 +3,7 @@ name = "cognivium-replication-local"
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
-rust-version = "1.94.1"
+rust-version = "1.98.1"
 
 [features]
 fault-injection = ["dep:cognivium-testkit"]
@@ -11,6 +11,7 @@ fault-injection = ["dep:cognivium-testkit"]
 [dependencies]
 blake3 = "1.8.5"
 cognivium-common = { path = "../common" }
+cognivium-file-lock = { path = "../file-lock" }
 cognivium-integrity-tree = { path = "../integrity-tree" }
 cognivium-page-codec = { path = "../page-codec" }
 cognivium-replication-api = { path = "../replication-api" }

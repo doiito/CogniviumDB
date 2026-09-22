@@ -121,7 +121,7 @@ pub(crate) fn decode_membership_page(
     let mut rows = Vec::new();
     rows.try_reserve_exact(count)
         .map_err(|_| limit("membership row allocation failed"))?;
-    for row in bytes[header_bytes..].chunks_exact(ROW_BYTES) {
+    for row in bytes[header_bytes..].as_chunks::<ROW_BYTES>().0 {
         rows.push(MembershipRow {
             ordinal: read_u32(row, 0)?,
             community: read_u32(row, 4)?,

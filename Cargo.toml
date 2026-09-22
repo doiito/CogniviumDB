@@ -2,6 +2,7 @@
 members = [
     ".",
     "crates/common",
+    "crates/file-lock",
     "crates/integrity-tree",
     "crates/external-sort",
     "crates/page-codec",
@@ -66,7 +67,7 @@ all = "warn"
 name = "cogniviumdb"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.94.1"
+rust-version = "1.98.1"
 license = "Apache-2.0"
 description = "Evidence-first knowledge database for agents"
 
@@ -189,6 +190,7 @@ tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json"] }
 uuid = { version = "1.26.0", features = ["v7", "serde"] }
 cognivium-common = { path = "crates/common" }
+cognivium-file-lock = { path = "crates/file-lock" }
 cognivium-integrity-tree = { path = "crates/integrity-tree" }
 cognivium-graph-analytics-api = { path = "crates/graph-analytics-api" }
 cognivium-external-sort = { path = "crates/external-sort" }

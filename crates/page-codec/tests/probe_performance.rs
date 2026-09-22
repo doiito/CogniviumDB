@@ -86,11 +86,15 @@ fn legacy_should_attempt(page: &[u8]) -> bool {
     if unique <= MAX_HIGH_ENTROPY_SYMBOLS {
         return true;
     }
-    page.chunks_exact(REPETITION_BLOCK_BYTES)
+    page.as_chunks::<REPETITION_BLOCK_BYTES>()
+        .0
+        .iter()
         .take(REPETITION_BLOCKS)
         .enumerate()
         .any(|(index, block)| {
-            page.chunks_exact(REPETITION_BLOCK_BYTES)
+            page.as_chunks::<REPETITION_BLOCK_BYTES>()
+                .0
+                .iter()
                 .take(REPETITION_BLOCKS)
                 .skip(index + 1)
                 .any(|candidate| candidate == block)

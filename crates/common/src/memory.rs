@@ -77,10 +77,7 @@ impl SharedMemoryBudget {
             if current.0.prepaid.is_some() {
                 return Some(capacity);
             }
-            match current.0.parent.as_ref() {
-                Some(parent) => current = parent,
-                None => return None,
-            }
+            current = current.0.parent.as_ref()?;
         }
     }
 
