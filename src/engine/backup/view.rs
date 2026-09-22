@@ -130,35 +130,28 @@ fn add_artifacts(database: &Database, plan: &mut BackupPlan) -> Result<()> {
         .enter()
         .map_err(resource_error)?;
     let state = database.state.read().map_err(lock_error)?;
-    for id in [
-        "claim-fulltext",
-        "claim-vector",
-        "claim-graph",
-        "claim-graph-analytics",
-    ] {
-        for record in state
-            .catalog
-            .index_catalog
-            .records(&IndexId::parse(id).map_err(index_error)?)
-            .map_err(index_error)?
-        {
-            let Some(binding) = &record.artifact else {
-                continue;
-            };
-            if record.state == LifecycleState::Reclaimed {
-                continue;
-            }
-            let key = ArtifactKey {
-                index_id: record.descriptor.id,
-                generation: record.descriptor.generation,
-            };
-            add_artifact_generation(
-                plan,
-                &database.artifact_store,
-                &key,
-                &binding.manifest_digest,
-            )?;
+    for record in state
+        .catalog
+        .index_catalog
+        .all_records()
+        .map_err(index_error)?
+    {
+        let Some(binding) = &record.artifact else {
+            continue;
+        };
+        if record.state == LifecycleState::Reclaimed {
+            continue;
         }
+        let key = ArtifactKey {
+            index_id: record.descriptor.id,
+            generation: record.descriptor.generation,
+        };
+        add_artifact_generation(
+            plan,
+            &database.artifact_store,
+            &key,
+            &binding.manifest_digest,
+        )?;
     }
     for record in state
         .catalog

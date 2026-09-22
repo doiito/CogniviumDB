@@ -255,6 +255,8 @@ fn memory_search_validation_and_candidate_budget_fail_closed() {
 #[test]
 fn memory_indexes_track_commits_and_persistent_fulltext_generation_reopens() {
     let directory = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let backup_parent = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let backup = backup_parent.path().join("memory-index-backup");
     let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
     db.upsert_memory(
         "tenant-a",
@@ -401,6 +403,7 @@ fn memory_indexes_track_commits_and_persistent_fulltext_generation_reopens() {
             .delta_seq,
         CommitSeq(head)
     );
+    db.backup(&backup).unwrap();
     drop(db);
 
     let mut replica_config = DatabaseConfig::new(directory.path());
@@ -412,6 +415,35 @@ fn memory_indexes_track_commits_and_persistent_fulltext_generation_reopens() {
         2
     );
     drop(replica);
+
+    let restored = Database::open(DatabaseConfig::new(&backup)).unwrap();
+    let restored_metrics = restored.metrics().unwrap();
+    assert_eq!(restored_metrics.memory_fulltext_index_generation, 2);
+    assert_eq!(restored_metrics.memory_temporal_index_generation, 2);
+    assert_eq!(restored_metrics.index_artifact_opens_total, 1);
+    drop(restored);
+
+    let managed_parent = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let mut managed_config = DatabaseConfig::new(managed_parent.path().join("managed-memory"));
+    managed_config.access_mode = DatabaseAccessMode::ReadOnlyReplica;
+    Database::initialize_managed_replica(
+        managed_config.clone(),
+        ManagedReplicaSeedRequest {
+            backup_directory: backup,
+            lineage_id: cognivium_replication_api::LineageId::parse("memory-backup-lineage")
+                .unwrap(),
+            source_id: cognivium_replication_api::SourceId::parse("memory-backup-source").unwrap(),
+            term: 1,
+        },
+    )
+    .unwrap();
+    let managed = Database::open_managed_replica(managed_config).unwrap();
+    assert_eq!(
+        managed.metrics().unwrap().memory_fulltext_index_generation,
+        2
+    );
+    assert_eq!(managed.metrics().unwrap().index_artifact_opens_total, 1);
+    drop(managed);
 
     let reopened = Database::open(DatabaseConfig::new(directory.path())).unwrap();
     let result = reopened

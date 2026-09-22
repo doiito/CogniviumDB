@@ -5,6 +5,7 @@ use cognivium_resource_governor::ResourceGovernor;
 
 use super::super::*;
 use super::generation::ManagedGenerationRuntime;
+use super::verify::verify_generation_database_inventory;
 
 impl Database {
     /// Open the generation named by a managed replica root without modifying
@@ -84,6 +85,7 @@ impl Database {
                 "managed replica database head differs from receiver authority",
             ));
         }
+        verify_generation_database_inventory(&database, &expected.manifest)?;
         Ok(database)
     }
 }

@@ -8,7 +8,7 @@ use cognivium_resource_governor::ResourceGovernor;
 use super::super::*;
 use super::generation::{ManagedGenerationBuildSummary, ManagedGenerationRuntime};
 use super::plan::{ReplicationInstallPlanSummary, freeze};
-use super::verify::freeze_generation_files;
+use super::verify::{freeze_generation_files, verify_generation_database_inventory};
 use super::wal_apply::{WalApplyOptions, apply_frozen_plan};
 
 #[derive(Debug, Clone, Copy)]
@@ -270,6 +270,7 @@ fn verify_current_database(
             "managed replica current database head differs from receiver",
         ));
     }
+    verify_generation_database_inventory(&database, &current.manifest)?;
     drop(database);
     Ok(())
 }
