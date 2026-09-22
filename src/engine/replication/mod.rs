@@ -24,6 +24,7 @@ mod install;
 #[cfg(test)]
 mod promotion_tests;
 mod repair_candidate;
+mod repair_query_oracle;
 mod retention_ops;
 mod serialization;
 #[cfg(test)]
@@ -41,6 +42,9 @@ pub use install::{
     ReplicationInstallConfig, ReplicationInstallPlanSummary, ReplicationScrubConfig,
 };
 pub use repair_candidate::{RepairCandidateCoreProof, RepairCandidateCoreRequest};
+pub use repair_query_oracle::{
+    RepairQueryOracleLimits, RepairQueryOracleProof, RepairQueryWitness,
+};
 
 const REPLICATION_DIRECTORY: &str = "replication";
 const SOURCE_FILE: &str = "SOURCE.json";

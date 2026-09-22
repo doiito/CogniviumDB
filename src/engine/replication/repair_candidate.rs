@@ -10,15 +10,17 @@ use cognivium_resource_governor::{
 };
 
 use super::install::verify_generation_database_inventory;
+use super::repair_query_oracle::verify_repair_query_oracle;
 use super::*;
 
 /// A bounded read-only Engine proof for one candidate, not a final repair
-/// semantic receipt. In particular, direct metadata I/O and representative
-/// query work have not yet been certified by this type.
+/// semantic receipt. In particular, direct metadata I/O has not yet been
+/// certified by this type.
 #[derive(Debug)]
 pub struct RepairCandidateCoreProof {
     pub receiver_integrity: FileIntegrity,
     pub verification: VerificationReport,
+    pub query_oracle: RepairQueryOracleProof,
     pub governed_io: DeviceIoOperationReceipt,
 }
 
@@ -30,6 +32,7 @@ pub struct RepairCandidateCoreRequest<'a> {
     pub source_manifest: &'a ReplicaGenerationManifest,
     pub parent_memory: &'a SharedMemoryBudget,
     pub io_limits: DeviceIoOperationLimits,
+    pub query_limits: RepairQueryOracleLimits,
     pub deadline: Deadline,
 }
 
@@ -48,6 +51,7 @@ impl Database {
             source_manifest,
             parent_memory,
             io_limits,
+            query_limits,
             deadline,
         } = request;
         let mut config = input_config.clone();
@@ -125,6 +129,7 @@ impl Database {
             ));
         }
         verify_generation_database_inventory(&database, source_manifest)?;
+        let query_oracle = verify_repair_query_oracle(&database, query_limits, deadline)?;
         deadline.check().map_err(replication_error)?;
         drop(database);
         drop(observed_io);
@@ -132,6 +137,7 @@ impl Database {
         Ok(RepairCandidateCoreProof {
             receiver_integrity,
             verification,
+            query_oracle,
             governed_io,
         })
     }
@@ -189,6 +195,25 @@ mod tests {
         memory: &SharedMemoryBudget,
         limits: DeviceIoOperationLimits,
     ) -> Result<RepairCandidateCoreProof> {
+        verify_with_query_limits(config, candidate, manifest, memory, limits, query_limits())
+    }
+
+    fn query_limits() -> RepairQueryOracleLimits {
+        RepairQueryOracleLimits {
+            maximum_index_candidates: 64,
+            maximum_index_io_bytes: 64 * 1024 * 1024,
+            maximum_witness_bytes: 1024 * 1024,
+        }
+    }
+
+    fn verify_with_query_limits(
+        config: DatabaseConfig,
+        candidate: &Path,
+        manifest: &ReplicaGenerationManifest,
+        memory: &SharedMemoryBudget,
+        limits: DeviceIoOperationLimits,
+        query_limits: RepairQueryOracleLimits,
+    ) -> Result<RepairCandidateCoreProof> {
         Database::verify_repair_candidate_core(RepairCandidateCoreRequest {
             config: &config,
             runtime: &DatabaseRuntime::default(),
@@ -196,6 +221,7 @@ mod tests {
             source_manifest: manifest,
             parent_memory: memory,
             io_limits: limits,
+            query_limits,
             deadline: Deadline::after(Duration::from_secs(120)),
         })
     }
@@ -208,6 +234,22 @@ mod tests {
         let source = Database::open(DatabaseConfig::new(source_dir.path())).unwrap();
         source
             .ingest("repair-core", "seed", super::super::super::tests::input())
+            .unwrap();
+        source
+            .upsert_resource(
+                "repair-core",
+                "resource-seed",
+                &ResourceWriteRequest {
+                    id: Some("repair-core-resource".into()),
+                    payload: ResourcePayload::Resource {
+                        iri: "urn:repair-core".into(),
+                        types: vec![],
+                        scope: "test".into(),
+                    },
+                    attributes: BTreeMap::new(),
+                    expected_version: None,
+                },
+            )
             .unwrap();
         source.backup(&backup).unwrap();
         drop(source);
@@ -242,6 +284,15 @@ mod tests {
             manifest.receiver.installed_head
         );
         assert!(proof.verification.valid);
+        assert_eq!(proof.query_oracle.head, proof.verification.commit_seq);
+        assert_eq!(proof.query_oracle.resource_index_candidate_count, 1);
+        assert_eq!(
+            proof.query_oracle.resource.as_ref().unwrap().id,
+            "repair-core-resource"
+        );
+        assert!(proof.query_oracle.claim.is_some());
+        let repeated = verify(config.clone(), &candidate, &manifest, &prepaid, limits()).unwrap();
+        assert_eq!(proof.query_oracle.digest, repeated.query_oracle.digest);
         let receiver = manifest
             .files
             .iter()
@@ -252,6 +303,40 @@ mod tests {
         assert!(proof.governed_io.completed_read_bytes > 0);
         assert_eq!(proof.governed_io.completed_write_bytes, 0);
         assert_eq!(proof.governed_io.completed_unclassified_bytes, 0);
+        assert_eq!(namespace_bytes(&candidate), before);
+        let mut tiny_witness = query_limits();
+        tiny_witness.maximum_witness_bytes = proof
+            .query_oracle
+            .resource
+            .as_ref()
+            .unwrap()
+            .serialized_bytes
+            - 1;
+        assert!(
+            verify_with_query_limits(
+                config.clone(),
+                &candidate,
+                &manifest,
+                &prepaid,
+                limits(),
+                tiny_witness,
+            )
+            .is_err()
+        );
+        assert_eq!(namespace_bytes(&candidate), before);
+        let mut zero_index = query_limits();
+        zero_index.maximum_index_io_bytes = 0;
+        assert!(
+            verify_with_query_limits(
+                config.clone(),
+                &candidate,
+                &manifest,
+                &prepaid,
+                limits(),
+                zero_index,
+            )
+            .is_err()
+        );
         assert_eq!(namespace_bytes(&candidate), before);
 
         fs::create_dir(candidate.join("repair-control")).unwrap();
@@ -274,7 +359,7 @@ mod tests {
             lineage_id: LineageId::parse("repair-core-lineage").unwrap(),
             source_id: SourceId::parse("repair-core-source").unwrap(),
             term: 1,
-            base_commit_seq: 2,
+            base_commit_seq: 3,
             backup_manifest_digest: Digest::blake3(b"other-backup"),
         })
         .unwrap();
@@ -345,5 +430,45 @@ mod tests {
         assert_eq!(parent.usage().used, parent_limit);
         drop(prepaid);
         assert_eq!(parent.usage().used, 0);
+    }
+
+    #[test]
+    fn empty_seed_candidate_has_both_authority_empty_domain_proofs() {
+        let source_dir = persistent_directory();
+        let backup_parent = persistent_directory();
+        let backup = backup_parent.path().join("empty-repair-backup");
+        let source = Database::open(DatabaseConfig::new(source_dir.path())).unwrap();
+        source.backup(&backup).unwrap();
+        drop(source);
+
+        let replica_parent = persistent_directory();
+        let replica_root = replica_parent.path().join("empty-repair-replica");
+        let mut config = DatabaseConfig::new(&replica_root);
+        config.access_mode = DatabaseAccessMode::ReadOnlyReplica;
+        let seeded = Database::initialize_managed_replica(
+            config.clone(),
+            ManagedReplicaSeedRequest {
+                backup_directory: backup,
+                lineage_id: LineageId::parse("empty-repair-lineage").unwrap(),
+                source_id: SourceId::parse("empty-repair-source").unwrap(),
+                term: 1,
+            },
+        )
+        .unwrap();
+        let candidate = replica_root
+            .join("generations")
+            .join(seeded.generation_name);
+        let manifest: ReplicaGenerationManifest =
+            serde_json::from_slice(&fs::read(candidate.join("GENERATION.json")).unwrap()).unwrap();
+        let parent_limit = config.resources.retained_memory_hard_bytes + 128 * 1024 * 1024;
+        let parent = SharedMemoryBudget::new(parent_limit);
+        let prepaid = parent.reserve(parent_limit).unwrap().into_prepaid_budget();
+        let before = namespace_bytes(&candidate);
+        let proof = verify(config, &candidate, &manifest, &prepaid, limits()).unwrap();
+        assert!(proof.query_oracle.resource.is_none());
+        assert!(proof.query_oracle.claim.is_none());
+        assert_eq!(proof.query_oracle.resource_index_candidate_count, 0);
+        assert_eq!(proof.governed_io.completed_write_bytes, 0);
+        assert_eq!(namespace_bytes(&candidate), before);
     }
 }

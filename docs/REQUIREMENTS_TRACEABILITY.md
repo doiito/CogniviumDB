@@ -116,7 +116,9 @@ ADR-0246已把repair admission的整笔resident预留转换为原父预算赞助
 ADR-0247进一步交付内部只读Engine候选核心证明：复用候选namespace校验、单次receiver
 envelope校验、真实Engine verify、installed head和provider权威数据库清单双向比较，
 最后封闭同一governor操作账本。本机持久卷真实backup→seed测试对正常与失败分支的
-候选目录树做字节对拍。该证明不包含repair-control内容验证、代表性查询、全部
+候选目录树做字节对拍。ADR-0248在同一预检中加入固定head的Resource/Claim权威
+见证、两个领域的空域证明、资源索引`Exact(id)`候选复核及版本化摘要，本机持久卷
+真实seed覆盖正例、全空、限额及目录树对拍。该证明仍不包含repair-control内容验证、全部
 metadata/直接I/O与实际堆分配计费；不能上升为最终repair语义收据。
 
 ADR-0237的资源准入切片现已进一步落地：execution plan v6和固定768-byte bootstrap v3完整绑定语义
