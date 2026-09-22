@@ -153,6 +153,24 @@ impl ManagedGenerationRuntime {
         .map_err(replication_error)
     }
 
+    pub(super) fn open_verification_reader(
+        &self,
+        root: &Path,
+        governor: DeviceIoGovernor,
+        config: LocalReplicationConfig,
+    ) -> Result<LocalGenerationReader> {
+        match &self.integrity {
+            Some(runtime) => LocalGenerationReader::open_verification_with_integrity(
+                root,
+                governor,
+                config,
+                runtime.clone(),
+            ),
+            None => LocalGenerationReader::open_verification(root, governor, config),
+        }
+        .map_err(replication_error)
+    }
+
     pub(super) fn publish(
         &self,
         store: &mut LocalGenerationStore,

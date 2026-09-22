@@ -94,7 +94,9 @@ quarantine、符号链接和不可恢复尾部均失败关闭且不执行清理�
 已回收artifact残留在只读启动时失败关闭，同时保持可写恢复的隔离与回退。ADR-0241使物理备份按
 IndexCatalog非回收artifact枚举，Memory全文索引备份恢复E2E已验证；受管副本只读打开与安装前
 双向比较provider权威物理清单和generation Manifest的路径、长度、head及已有摘要，不重复全量
-payload Hash。该证据尚不含系统调用级零写入跟踪；真实repair workspace语义适配器、父资源/operation-local I/O
+payload Hash。ADR-0242为一次性受管副本验证提供只读共享root锁，本机持久卷V2独立进程
+`verify`的全线程系统调用跟踪与候选目录树对拍通过；此证据不覆盖repair workspace或失败分支。
+真实repair workspace语义适配器、父资源/operation-local I/O
 收据、deadline、双原生及物理HDD门禁均未完成，故此需求域仍为Partial。
 
 ADR-0237的资源准入切片现已进一步落地：execution plan v6和固定768-byte bootstrap v3完整绑定语义

@@ -280,9 +280,7 @@ fn install(arguments: InstallArguments) -> Result<(), Box<dyn std::error::Error>
 
 fn verify(arguments: VerifyArguments) -> Result<(), Box<dyn std::error::Error>> {
     let root = existing_directory(&arguments.replica_root, "replica root")?;
-    let database = Database::open_managed_replica(replica_config(&root, &arguments.generation))?;
-    let verified = database.verify()?;
-    drop(database);
+    let verified = Database::verify_managed_replica(replica_config(&root, &arguments.generation))?;
     print_receipt(
         "verify",
         VerifyReceipt {

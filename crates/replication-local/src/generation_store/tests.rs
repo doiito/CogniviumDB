@@ -231,6 +231,53 @@ fn generation_reader_coexists_with_publisher_tracks_current_and_excludes_second_
 }
 
 #[test]
+fn verification_reader_uses_existing_shared_root_lock_without_service_file() {
+    let temporary = persistent_test_directory();
+    let config = test_config();
+    let device_io = governor();
+    let store =
+        LocalGenerationStore::initialize(temporary.path(), device_io.clone(), config).unwrap();
+    drop(store);
+    let service_lock = temporary.path().join(SERVICE_LOCK_FILE);
+    assert!(!service_lock.exists());
+
+    let first =
+        LocalGenerationReader::open_verification(temporary.path(), device_io.clone(), config)
+            .unwrap();
+    let second =
+        LocalGenerationReader::open_verification(temporary.path(), device_io.clone(), config)
+            .unwrap();
+    assert!(first.current().unwrap().is_none());
+    assert!(second.current().unwrap().is_none());
+    assert!(!service_lock.exists());
+    assert_eq!(
+        LocalGenerationStore::open(temporary.path(), device_io.clone(), config)
+            .unwrap_err()
+            .code,
+        "REPLICA_ALREADY_OPEN"
+    );
+    drop(first);
+    drop(second);
+    LocalGenerationStore::open(temporary.path(), device_io.clone(), config).unwrap();
+
+    fs::remove_file(temporary.path().join(LOCK_FILE)).unwrap();
+    assert!(
+        LocalGenerationReader::open_verification(temporary.path(), device_io.clone(), config)
+            .is_err()
+    );
+    assert!(!service_lock.exists());
+
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(SERVICE_LOCK_FILE, temporary.path().join(LOCK_FILE)).unwrap();
+        assert!(
+            LocalGenerationReader::open_verification(temporary.path(), device_io, config).is_err()
+        );
+        assert!(!service_lock.exists());
+    }
+}
+
+#[test]
 fn generation_reader_bridges_missed_generations_and_reclamation_honors_database_leases() {
     let temporary = persistent_test_directory();
     let config = test_config();

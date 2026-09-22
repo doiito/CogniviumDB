@@ -8,6 +8,7 @@ use std::{
 use cognivium_common::{Digest, Result};
 use cognivium_resource_governor::{DeviceIoGovernor, IoContext};
 
+use super::lock::ReplicaRootReadLease;
 use super::{
     FORMAT_CONTENT, FORMAT_FILE, GENERATIONS_DIRECTORY, InstalledGeneration, SERVICE_LOCK_FILE,
     STAGING_DIRECTORY, current_generation, current_generation_name, load_generation,
@@ -28,7 +29,19 @@ pub struct LocalGenerationReader {
     pub(super) config: LocalReplicationConfig,
     pub(super) integrity_runtime: Option<GenerationIntegrityRuntime>,
     pub(super) scrub_hooks: ScrubHooks,
-    _lock: ReplicaServiceLock,
+    _lock: ReaderLease,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum ReaderMode {
+    OnlineService,
+    Verification,
+}
+
+#[derive(Debug)]
+enum ReaderLease {
+    OnlineService { _lock: ReplicaServiceLock },
+    Verification { _lock: ReplicaRootReadLease },
 }
 
 impl LocalGenerationReader {
@@ -37,7 +50,14 @@ impl LocalGenerationReader {
         governor: DeviceIoGovernor,
         config: LocalReplicationConfig,
     ) -> Result<Self> {
-        Self::open_inner(root, governor, config, None, ScrubHooks::default())
+        Self::open_inner(
+            root,
+            governor,
+            config,
+            None,
+            ScrubHooks::default(),
+            ReaderMode::OnlineService,
+        )
     }
 
     pub fn open_with_integrity(
@@ -52,6 +72,40 @@ impl LocalGenerationReader {
             config,
             Some(integrity_runtime),
             ScrubHooks::default(),
+            ReaderMode::OnlineService,
+        )
+    }
+
+    /// Pins an existing managed root without creating or modifying any lock.
+    /// This mode blocks concurrent installers for the duration of verification.
+    pub fn open_verification(
+        root: impl AsRef<Path>,
+        governor: DeviceIoGovernor,
+        config: LocalReplicationConfig,
+    ) -> Result<Self> {
+        Self::open_inner(
+            root,
+            governor,
+            config,
+            None,
+            ScrubHooks::default(),
+            ReaderMode::Verification,
+        )
+    }
+
+    pub fn open_verification_with_integrity(
+        root: impl AsRef<Path>,
+        governor: DeviceIoGovernor,
+        config: LocalReplicationConfig,
+        integrity_runtime: GenerationIntegrityRuntime,
+    ) -> Result<Self> {
+        Self::open_inner(
+            root,
+            governor,
+            config,
+            Some(integrity_runtime),
+            ScrubHooks::default(),
+            ReaderMode::Verification,
         )
     }
 
@@ -69,6 +123,7 @@ impl LocalGenerationReader {
             config,
             Some(integrity_runtime),
             ScrubHooks { controller },
+            ReaderMode::OnlineService,
         )
     }
 
@@ -78,6 +133,7 @@ impl LocalGenerationReader {
         config: LocalReplicationConfig,
         integrity_runtime: Option<GenerationIntegrityRuntime>,
         scrub_hooks: ScrubHooks,
+        mode: ReaderMode,
     ) -> Result<Self> {
         let root = root.as_ref().to_path_buf();
         let context = IoContext::maintenance();
@@ -94,7 +150,14 @@ impl LocalGenerationReader {
         let staging = root.join(STAGING_DIRECTORY);
         io::require_real_directory(&generations, &governor, context)?;
         io::require_real_directory(&staging, &governor, context)?;
-        let service_lock = ReplicaServiceLock::acquire(&root, &governor, context)?;
+        let lock = match mode {
+            ReaderMode::OnlineService => ReaderLease::OnlineService {
+                _lock: ReplicaServiceLock::acquire(&root, &governor, context)?,
+            },
+            ReaderMode::Verification => ReaderLease::Verification {
+                _lock: ReplicaRootReadLease::acquire(&root, &governor, context)?,
+            },
+        };
         validate_root_layout(&root, &generations, &staging, &governor, context, config)?;
         Ok(Self {
             root,
@@ -104,7 +167,7 @@ impl LocalGenerationReader {
             config,
             integrity_runtime,
             scrub_hooks,
-            _lock: service_lock,
+            _lock: lock,
         })
     }
 

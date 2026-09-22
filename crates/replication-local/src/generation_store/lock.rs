@@ -15,6 +15,37 @@ pub(super) struct ReplicaRootLock {
     _file: File,
 }
 
+/// Pins a managed root for a strictly read-only, one-shot verification.
+/// Installers and reclaimers take the exclusive lock on the same inode.
+#[derive(Debug)]
+pub(super) struct ReplicaRootReadLease {
+    _file: File,
+}
+
+impl ReplicaRootReadLease {
+    pub(super) fn acquire(
+        root: &Path,
+        governor: &DeviceIoGovernor,
+        context: IoContext,
+    ) -> Result<Self> {
+        io::require_real_directory(root, governor, context)?;
+        let path = root.join(super::LOCK_FILE);
+        let file = io::open_regular(&path, governor, context)?;
+        match file.try_lock_shared() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => {
+                return Err(error(
+                    "REPLICA_ALREADY_OPEN",
+                    "replica root is exclusively held by an installer or reclaimer",
+                ));
+            }
+            Err(TryLockError::Error(value)) => return Err(crate::io_error(value)),
+        }
+        validate_identity(&path, &file)?;
+        Ok(Self { _file: file })
+    }
+}
+
 impl ReplicaRootLock {
     pub(super) fn acquire(
         root: &Path,

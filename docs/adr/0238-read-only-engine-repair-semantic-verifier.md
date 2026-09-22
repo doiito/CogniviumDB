@@ -1,6 +1,6 @@
 # ADR-0238：只读Engine修复语义验证适配器与零写入证明
 
-- 状态：Partial implementation；WAL只读打开已实现，Engine零写入打开、父资源计量与真实适配器尚未实现
+- 状态：Partial implementation；clean受管副本verify已有系统调用级零写入证据，repair候选/失败分支、父资源计量与真实适配器尚未实现
 - 日期：2026-09-22
 - 关联：ADR-0207、0221、0225、0235、0237
 
@@ -126,5 +126,6 @@ artifact损坏升级为验证失败。Engine只读分支也不再打开投影迁
 WAL重放已按ADR-0239接入，正常候选的完整目录树字节对拍通过；
 ADR-0240已使活动索引artifact损坏/缺失及已回收artifact残留在只读启动时失败关闭，
 不再把底层拒绝隔离转成pending/fallback。每个provider的完整故障矩阵、父资源收据、source
-Manifest双向物理清单和系统调用级零写入证明仍需完成。因此真实repair语义适配器不得接入当前
+Manifest双向物理清单已由ADR-0241接入受管副本打开；ADR-0242又使clean独立CLI verify通过
+系统调用级零写入门禁，但repair候选和失败分支的同等级证明仍需完成。因此真实repair语义适配器不得接入当前
 `Database::open_inner`只读分支，直到第6节的完整零写入、资源和E2E门禁落实。
