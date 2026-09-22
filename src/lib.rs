@@ -26,7 +26,7 @@ pub use cognivium_replication_local::{
 pub use cognivium_resource_governor::{
     DEFAULT_IO_DEADLINE_SLACK_MILLIS, DEFAULT_QUERY_WIRE_MEMORY_HARD_BYTES, DeviceIdentity,
     DeviceIoOperationLimits, DeviceIoOperationObserver, DeviceIoOperationReceipt, DeviceIoRegistry,
-    DeviceIoRegistrySnapshot, IoClass, IoGovernorConfig, IoWeights,
+    DeviceIoRegistrySnapshot, IoClass, IoDirection, IoGovernorConfig, IoWeights,
     OPERATION_OBSERVER_MEMORY_BYTES, ResourceGovernorConfig,
 };
 pub use cognivium_storage_api::{CheckpointRange, RangeCheckpoint, RangeCheckpointStats};

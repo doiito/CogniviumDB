@@ -104,6 +104,10 @@ deadline、双原生及物理HDD门禁均未完成，故此需求域仍为Partia
 ADR-0244进一步将已验证artifact的`INDEX_DELTA_LIMIT`与损坏分开，只读模式受预算降级，
 本机持久卷定向测试逐字节证明候选树不变，完整E2E通过最终backup→seed→只读服务；
 未知catch-up错误和artifact损坏仍失败关闭，不将容量降级推广成任意错误吞没。
+ADR-0245将governed设备数据按read/write/unclassified分账，并在只读观测句柄的设备
+准入前拒绝write与unclassified；真实只读Engine测试的已完成governed数据均为read。
+这仍未覆盖metadata写系统调用、resolver和直接I/O，不能将该局部read计数充作完整repair
+`backend_read_bytes`或零写入认证。
 
 ADR-0237的资源准入切片现已进一步落地：execution plan v6和固定768-byte bootstrap v3完整绑定语义
 profile；resident峰值、backend读取、metadata和elapsed上限分别进入父内存、设备I/O、操作数和全程deadline

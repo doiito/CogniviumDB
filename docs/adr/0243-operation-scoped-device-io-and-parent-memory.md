@@ -71,3 +71,6 @@ permit失败/取消、未结项封闭拒绝、终态收据不可增长、deadlin
 下游直接系统调用与Storage逻辑读仍未全部纳入同一请求，
 也未把`DeviceIoOperationReceipt`提升成repair语义receipt的完整`backend_read_bytes`证明；
 当前测试不构成生产级资源认证。
+ADR-0245已给governed数据请求增加读写分类与只读准入围栏；本节早期42.2%的
+CPU对照是当时无方向账本的历史结果，最新带方向计数的对照见ADR-0245，
+不能把两次测试混作同一版本的性能结论。

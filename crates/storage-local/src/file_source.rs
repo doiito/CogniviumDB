@@ -94,7 +94,7 @@ impl FileByteSource {
             let context = current_io_context();
             let permit = match self
                 .device_io
-                .acquire_default(IoRequest::new(
+                .acquire_default(IoRequest::read(
                     context.class,
                     context.workload,
                     chunk_length as u64,

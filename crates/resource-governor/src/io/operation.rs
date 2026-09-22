@@ -6,7 +6,7 @@ use std::{
 use cognivium_common::{Deadline, MemoryReservation, Result, SharedMemoryBudget, StableError};
 use serde::Serialize;
 
-use super::{IoOutcome, IoRequest, IoRequestKind};
+use super::{IoDirection, IoOutcome, IoRequest, IoRequestKind};
 
 /// Conservative fixed charge for one observer, its Arc header and reservation
 /// ownership. There is no per-operation heap growth in this ledger.
@@ -39,6 +39,9 @@ pub struct DeviceIoOperationReceipt {
     pub admitted_data_bytes: u64,
     pub data_operations: u64,
     pub completed_data_bytes: u64,
+    pub completed_read_bytes: u64,
+    pub completed_write_bytes: u64,
+    pub completed_unclassified_bytes: u64,
     pub metadata_operations: u64,
     pub failed_operations: u64,
     pub cancelled_operations: u64,
@@ -56,6 +59,7 @@ struct OperationCounters {
 struct OperationState {
     limits: DeviceIoOperationLimits,
     deadline: Deadline,
+    read_only: bool,
     counters: Mutex<OperationCounters>,
     _reservation: MemoryReservation,
 }
@@ -75,6 +79,7 @@ impl DeviceIoOperationObserver {
         parent_memory: &SharedMemoryBudget,
         limits: DeviceIoOperationLimits,
         deadline: Deadline,
+        read_only: bool,
     ) -> Result<Self> {
         let limits = limits.validate()?;
         deadline.check().map_err(|_| deadline_error())?;
@@ -82,6 +87,7 @@ impl DeviceIoOperationObserver {
         Ok(Self(Arc::new(OperationState {
             limits,
             deadline,
+            read_only,
             counters: Mutex::new(OperationCounters::default()),
             _reservation: reservation,
         })))
@@ -116,17 +122,35 @@ impl DeviceIoOperationObserver {
         self.0.deadline
     }
 
+    pub(super) fn require_write_allowed(&self) -> Result<()> {
+        self.0.deadline.check().map_err(|_| deadline_error())?;
+        if self.0.read_only {
+            return Err(read_only_error());
+        }
+        let state = self.0.counters.lock().map_err(|_| state_error())?;
+        if state.invalid {
+            return Err(state_error());
+        }
+        if state.sealed {
+            return Err(sealed_error());
+        }
+        Ok(())
+    }
+
     pub(super) fn reserve(&self, request: IoRequest) -> Result<OperationTicket> {
         self.0.deadline.check().map_err(|_| deadline_error())?;
+        if self.0.read_only
+            && request.kind == IoRequestKind::Data
+            && request.direction != IoDirection::Read
+        {
+            return Err(read_only_error());
+        }
         let mut state = self.0.counters.lock().map_err(|_| state_error())?;
         if state.invalid {
             return Err(state_error());
         }
         if state.sealed {
-            return Err(StableError::new(
-                "IO_OPERATION_SEALED",
-                "operation I/O admission is sealed",
-            ));
+            return Err(sealed_error());
         }
         let next_outstanding = state.outstanding.checked_add(1).ok_or_else(limit_error)?;
         let receipt = &mut state.receipt;
@@ -159,6 +183,7 @@ impl DeviceIoOperationObserver {
     pub(super) fn record_finish(
         &self,
         kind: IoRequestKind,
+        direction: IoDirection,
         actual_bytes: u64,
         outcome: IoOutcome,
     ) -> Result<()> {
@@ -169,6 +194,12 @@ impl DeviceIoOperationObserver {
             receipt.data_operations = receipt.data_operations.saturating_add(1);
             receipt.completed_data_bytes =
                 receipt.completed_data_bytes.saturating_add(actual_bytes);
+            let directional = match direction {
+                IoDirection::Read => &mut receipt.completed_read_bytes,
+                IoDirection::Write => &mut receipt.completed_write_bytes,
+                IoDirection::Unclassified => &mut receipt.completed_unclassified_bytes,
+            };
+            *directional = directional.saturating_add(actual_bytes);
         }
         if outcome == IoOutcome::Failed {
             receipt.failed_operations = receipt.failed_operations.saturating_add(1);
@@ -235,6 +266,17 @@ fn deadline_error() -> StableError {
         message: "operation I/O deadline expired".into(),
         retryable: true,
     }
+}
+
+fn read_only_error() -> StableError {
+    StableError::new(
+        "IO_OPERATION_READ_ONLY",
+        "read-only operation rejects writes and unclassified data I/O",
+    )
+}
+
+fn sealed_error() -> StableError {
+    StableError::new("IO_OPERATION_SEALED", "operation I/O admission is sealed")
 }
 
 fn state_error() -> StableError {
@@ -507,6 +549,66 @@ mod tests {
     }
 
     #[test]
+    fn directional_receipt_is_exact_and_readonly_gate_rejects_unknown_or_write() {
+        let memory = SharedMemoryBudget::new(2 * OPERATION_OBSERVER_MEMORY_BYTES);
+        let governor = DeviceIoGovernor::new(IoGovernorConfig::default()).unwrap();
+        let context = (IoClass::Maintenance, WorkloadId(7));
+        let (mixed, mixed_observer) = governor
+            .observe_operation(&memory, limits(), Deadline::after(Duration::from_secs(2)))
+            .unwrap();
+        for request in [
+            IoRequest::read(context.0, context.1, 3),
+            IoRequest::write(context.0, context.1, 2),
+            IoRequest::new(context.0, context.1, 1),
+        ] {
+            mixed
+                .acquire_default(request)
+                .unwrap()
+                .finish(request.bytes, IoOutcome::Success)
+                .unwrap();
+        }
+        let mixed = mixed_observer.seal().unwrap();
+        assert_eq!(mixed.completed_data_bytes, 6);
+        assert_eq!(mixed.completed_read_bytes, 3);
+        assert_eq!(mixed.completed_write_bytes, 2);
+        assert_eq!(mixed.completed_unclassified_bytes, 1);
+
+        let (readonly, observer) = governor
+            .observe_read_operation(&memory, limits(), Deadline::after(Duration::from_secs(2)))
+            .unwrap();
+        let admitted_before = governor.snapshot().unwrap().classes[&context.0].admitted_total;
+        for request in [
+            IoRequest::write(context.0, context.1, 1),
+            IoRequest::new(context.0, context.1, 1),
+        ] {
+            assert_eq!(
+                readonly.acquire_default(request).unwrap_err().code,
+                "IO_OPERATION_READ_ONLY"
+            );
+        }
+        assert_eq!(
+            governor.snapshot().unwrap().classes[&context.0].admitted_total,
+            admitted_before
+        );
+        readonly
+            .acquire_default(IoRequest::read(context.0, context.1, 4))
+            .unwrap()
+            .finish(3, IoOutcome::Success)
+            .unwrap();
+        readonly
+            .acquire_default(IoRequest::metadata(context.0, context.1))
+            .unwrap()
+            .finish(0, IoOutcome::Success)
+            .unwrap();
+        let final_receipt = observer.seal().unwrap();
+        assert_eq!(final_receipt.admitted_data_bytes, 4);
+        assert_eq!(final_receipt.completed_read_bytes, 3);
+        assert_eq!(final_receipt.completed_write_bytes, 0);
+        assert_eq!(final_receipt.completed_unclassified_bytes, 0);
+        assert_eq!(final_receipt.metadata_operations, 1);
+    }
+
+    #[test]
     #[ignore = "requires COGNIVIUM_OPERATION_IO_BENCH_REPORT on persistent storage"]
     fn operation_observer_admission_cpu_ab() {
         const SAMPLES: usize = 30;
@@ -524,7 +626,14 @@ mod tests {
             } else {
                 [true, false]
             } {
-                let elapsed = admission_sample(arm, ITERATIONS);
+                let elapsed = admission_sample(
+                    if arm {
+                        AdmissionSampleMode::Observed
+                    } else {
+                        AdmissionSampleMode::Unobserved
+                    },
+                    ITERATIONS,
+                );
                 if arm {
                     observed.push(elapsed);
                 } else {
@@ -549,28 +658,88 @@ mod tests {
         .unwrap();
     }
 
-    fn admission_sample(observe: bool, iterations: u64) -> u64 {
+    #[test]
+    #[ignore = "requires COGNIVIUM_READONLY_IO_BENCH_REPORT on persistent storage"]
+    fn readonly_operation_admission_cpu_ab() {
+        const SAMPLES: usize = 30;
+        const ITERATIONS: u64 = 20_000;
+        let (report, mut environment) =
+            report_from_env("COGNIVIUM_READONLY_IO_BENCH_REPORT").unwrap();
+        environment["storage_scope"] = json!(
+            "report and build artifacts on persistent storage; timed loop admits CPU-only reads"
+        );
+        let mut observed = Vec::with_capacity(SAMPLES);
+        let mut readonly = Vec::with_capacity(SAMPLES);
+        for sample in 0..SAMPLES {
+            for arm in if sample % 2 == 0 {
+                [false, true]
+            } else {
+                [true, false]
+            } {
+                let elapsed = admission_sample(
+                    if arm {
+                        AdmissionSampleMode::ReadOnly
+                    } else {
+                        AdmissionSampleMode::Observed
+                    },
+                    ITERATIONS,
+                );
+                if arm {
+                    readonly.push(elapsed);
+                } else {
+                    observed.push(elapsed);
+                }
+            }
+        }
+        write_report(
+            report,
+            &json!({
+                "schema": 1,
+                "kind": "readonly-operation-device-io-admission-cpu-ab",
+                "environment": environment,
+                "iterations_per_sample": ITERATIONS,
+                "samples": SAMPLES,
+                "observed": distribution(&observed),
+                "readonly": distribution(&readonly),
+                "readonly_relative_to_observed_ci95": paired_change_ci95(&observed, &readonly),
+                "scope": "CPU-only read admission overhead; not a file read, HDD latency or full Engine proof",
+            }),
+        )
+        .unwrap();
+    }
+
+    #[derive(Clone, Copy)]
+    enum AdmissionSampleMode {
+        Unobserved,
+        Observed,
+        ReadOnly,
+    }
+
+    fn admission_sample(mode: AdmissionSampleMode, iterations: u64) -> u64 {
         let base = DeviceIoGovernor::new(IoGovernorConfig::default()).unwrap();
         let memory = SharedMemoryBudget::new(OPERATION_OBSERVER_MEMORY_BYTES);
-        let (device, receipt) = if observe {
-            let (device, receipt) = base
-                .observe_operation(
-                    &memory,
-                    DeviceIoOperationLimits {
-                        maximum_admitted_data_bytes: iterations,
-                        maximum_metadata_operations: 1,
-                    },
-                    Deadline::after(Duration::from_secs(60)),
-                )
-                .unwrap();
-            (device, Some(receipt))
-        } else {
-            (base, None)
+        let limits = DeviceIoOperationLimits {
+            maximum_admitted_data_bytes: iterations,
+            maximum_metadata_operations: 1,
+        };
+        let deadline = Deadline::after(Duration::from_secs(60));
+        let (device, receipt) = match mode {
+            AdmissionSampleMode::Unobserved => (base, None),
+            AdmissionSampleMode::Observed => {
+                let (device, receipt) = base.observe_operation(&memory, limits, deadline).unwrap();
+                (device, Some(receipt))
+            }
+            AdmissionSampleMode::ReadOnly => {
+                let (device, receipt) = base
+                    .observe_read_operation(&memory, limits, deadline)
+                    .unwrap();
+                (device, Some(receipt))
+            }
         };
         let start = Instant::now();
         for _ in 0..iterations {
             device
-                .acquire_default(request(1))
+                .acquire_default(IoRequest::read(IoClass::Maintenance, WorkloadId(7), 1))
                 .unwrap()
                 .finish(1, IoOutcome::Success)
                 .unwrap();

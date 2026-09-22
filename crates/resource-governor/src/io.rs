@@ -59,11 +59,19 @@ pub enum IoRequestKind {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IoDirection {
+    Unclassified,
+    Read,
+    Write,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IoRequest {
     pub class: IoClass,
     pub workload: WorkloadId,
     pub bytes: u64,
     pub kind: IoRequestKind,
+    pub direction: IoDirection,
 }
 
 impl IoRequest {
@@ -73,6 +81,27 @@ impl IoRequest {
             workload,
             bytes,
             kind: IoRequestKind::Data,
+            direction: IoDirection::Unclassified,
+        }
+    }
+
+    pub const fn read(class: IoClass, workload: WorkloadId, bytes: u64) -> Self {
+        Self {
+            class,
+            workload,
+            bytes,
+            kind: IoRequestKind::Data,
+            direction: IoDirection::Read,
+        }
+    }
+
+    pub const fn write(class: IoClass, workload: WorkloadId, bytes: u64) -> Self {
+        Self {
+            class,
+            workload,
+            bytes,
+            kind: IoRequestKind::Data,
+            direction: IoDirection::Write,
         }
     }
 
@@ -82,6 +111,7 @@ impl IoRequest {
             workload,
             bytes: 0,
             kind: IoRequestKind::Metadata,
+            direction: IoDirection::Unclassified,
         }
     }
 }
@@ -162,6 +192,7 @@ pub struct IoPermit {
     governor: DeviceIoGovernor,
     class: IoClass,
     kind: IoRequestKind,
+    direction: IoDirection,
     reserved_bytes: u64,
     admitted_at: Instant,
     active: bool,
@@ -196,12 +227,37 @@ impl DeviceIoGovernor {
                 "an observed device handle cannot replace its active operation observer",
             ));
         }
-        let observer = DeviceIoOperationObserver::new(parent_memory, limits, deadline)?;
+        let observer = DeviceIoOperationObserver::new(parent_memory, limits, deadline, false)?;
+        Ok((Self(self.0.clone(), Some(observer.clone())), observer))
+    }
+
+    /// Fails before device admission if a data request is not explicitly a read.
+    pub fn observe_read_operation(
+        &self,
+        parent_memory: &SharedMemoryBudget,
+        limits: DeviceIoOperationLimits,
+        deadline: Deadline,
+    ) -> Result<(Self, DeviceIoOperationObserver)> {
+        if self.1.is_some() {
+            return Err(StableError::new(
+                "IO_OPERATION_CONFIG",
+                "an observed device handle cannot replace its active operation observer",
+            ));
+        }
+        let observer = DeviceIoOperationObserver::new(parent_memory, limits, deadline, true)?;
         Ok((Self(self.0.clone(), Some(observer.clone())), observer))
     }
 
     pub fn config(&self) -> &IoGovernorConfig {
         &self.0.config
+    }
+
+    pub(crate) fn require_write_allowed(&self) -> Result<()> {
+        self.1
+            .as_ref()
+            .map(DeviceIoOperationObserver::require_write_allowed)
+            .transpose()?;
+        Ok(())
     }
 
     /// Returns whether both handles charge the exact same scheduling and
@@ -233,7 +289,8 @@ impl DeviceIoGovernor {
             return Err(lock_error());
         }
         if (request.kind == IoRequestKind::Data && request.bytes == 0)
-            || (request.kind == IoRequestKind::Metadata && request.bytes != 0)
+            || (request.kind == IoRequestKind::Metadata
+                && (request.bytes != 0 || request.direction != IoDirection::Unclassified))
             || request.bytes > self.0.config.max_request_bytes
         {
             self.0.counters.record_oversized(request.class);
@@ -495,6 +552,7 @@ impl DeviceIoGovernor {
             governor: self.clone(),
             class: request.class,
             kind: request.kind,
+            direction: request.direction,
             reserved_bytes: request.bytes,
             admitted_at: Instant::now(),
             active: true,
@@ -541,7 +599,7 @@ impl IoPermit {
         );
         self.active = false;
         if let Some(observer) = &self.governor.1 {
-            observer.record_finish(self.kind, actual_bytes, outcome)?;
+            observer.record_finish(self.kind, self.direction, actual_bytes, outcome)?;
         }
         Ok(())
     }

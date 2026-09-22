@@ -42,7 +42,7 @@ impl<W: Write> Write for GovernedWriter<W> {
         let length = buffer.len().min(maximum);
         let permit = self
             .governor
-            .acquire_default(IoRequest::new(
+            .acquire_default(IoRequest::write(
                 self.context.class,
                 self.context.workload,
                 length as u64,
@@ -71,7 +71,7 @@ impl<W: Write> Write for GovernedWriter<W> {
         let window = iovec_window(buffers, length);
         let permit = self
             .governor
-            .acquire_default(IoRequest::new(
+            .acquire_default(IoRequest::write(
                 self.context.class,
                 self.context.workload,
                 length as u64,
@@ -87,6 +87,9 @@ impl<W: Write> Write for GovernedWriter<W> {
     }
 
     fn flush(&mut self) -> io::Result<()> {
+        self.governor
+            .require_write_allowed()
+            .map_err(stable_io_error)?;
         self.inner.flush()
     }
 }
@@ -147,7 +150,7 @@ impl<R: Read> Read for GovernedReader<R> {
         let length = buffer.len().min(maximum);
         let permit = self
             .governor
-            .acquire_default(IoRequest::new(
+            .acquire_default(IoRequest::read(
                 self.context.class,
                 self.context.workload,
                 length as u64,
@@ -218,7 +221,7 @@ pub fn read_exact(
     while !buffer.is_empty() {
         let length = buffer.len().min(maximum);
         let (chunk, rest) = buffer.split_at_mut(length);
-        let permit = governor.acquire_default(IoRequest::new(
+        let permit = governor.acquire_default(IoRequest::read(
             context.class,
             context.workload,
             length as u64,
@@ -260,7 +263,7 @@ pub fn write_all(
     while !buffer.is_empty() {
         let length = buffer.len().min(maximum);
         let (chunk, rest) = buffer.split_at(length);
-        let permit = governor.acquire_default(IoRequest::new(
+        let permit = governor.acquire_default(IoRequest::write(
             context.class,
             context.workload,
             length as u64,
@@ -307,7 +310,7 @@ pub fn write_all_vectored(
     while remaining > 0 {
         let window_bytes = remaining.min(maximum);
         let mut window = iovec_window(buffers, window_bytes);
-        let permit = governor.acquire_default(IoRequest::new(
+        let permit = governor.acquire_default(IoRequest::write(
             context.class,
             context.workload,
             window_bytes as u64,
@@ -475,10 +478,92 @@ fn stable_io_error(error: StableError) -> io::Error {
 #[cfg(test)]
 mod tests {
     use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::time::Duration;
 
-    use crate::{IoClass, IoGovernorConfig, IoRequestKind, WorkloadId};
+    use cognivium_common::{Deadline, SharedMemoryBudget};
+
+    use crate::{
+        DeviceIoOperationLimits, IoClass, IoGovernorConfig, IoRequestKind,
+        OPERATION_OBSERVER_MEMORY_BYTES, WorkloadId,
+    };
 
     use super::*;
+
+    #[derive(Default)]
+    struct FlushSpy {
+        bytes: Vec<u8>,
+        flushes: usize,
+    }
+
+    impl Write for FlushSpy {
+        fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+            self.bytes.extend_from_slice(buffer);
+            Ok(buffer.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            self.flushes += 1;
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn readonly_observed_stream_rejects_writer_before_touching_inner_bytes() {
+        let memory = SharedMemoryBudget::new(OPERATION_OBSERVER_MEMORY_BYTES);
+        let base = DeviceIoGovernor::new(IoGovernorConfig::default()).unwrap();
+        let (device, observer) = base
+            .observe_read_operation(
+                &memory,
+                DeviceIoOperationLimits {
+                    maximum_admitted_data_bytes: 16,
+                    maximum_metadata_operations: 2,
+                },
+                Deadline::after(Duration::from_secs(2)),
+            )
+            .unwrap();
+        let mut writer = GovernedWriter::new(
+            FlushSpy::default(),
+            device.clone(),
+            IoContext::maintenance(),
+        );
+        assert!(writer.write_all(b"forbidden").is_err());
+        assert!(writer.flush().is_err());
+        let inner = writer.into_inner();
+        assert!(inner.bytes.is_empty());
+        assert_eq!(inner.flushes, 0);
+        let mut reader = GovernedReader::new(
+            io::Cursor::new(b"allowed".to_vec()),
+            device,
+            IoContext::maintenance(),
+        );
+        let mut bytes = [0_u8; 7];
+        reader.read_exact(&mut bytes).unwrap();
+        assert_eq!(&bytes, b"allowed");
+        let receipt = observer.seal().unwrap();
+        assert_eq!(receipt.completed_read_bytes, 7);
+        assert_eq!(receipt.completed_write_bytes, 0);
+    }
+
+    #[test]
+    fn observed_writer_cannot_flush_after_terminal_receipt_is_sealed() {
+        let memory = SharedMemoryBudget::new(OPERATION_OBSERVER_MEMORY_BYTES);
+        let base = DeviceIoGovernor::new(IoGovernorConfig::default()).unwrap();
+        let (device, observer) = base
+            .observe_operation(
+                &memory,
+                DeviceIoOperationLimits {
+                    maximum_admitted_data_bytes: 16,
+                    maximum_metadata_operations: 2,
+                },
+                Deadline::after(Duration::from_secs(2)),
+            )
+            .unwrap();
+        let mut writer = GovernedWriter::new(FlushSpy::default(), device, IoContext::maintenance());
+        writer.flush().unwrap();
+        observer.seal().unwrap();
+        assert!(writer.flush().is_err());
+        assert_eq!(writer.into_inner().flushes, 1);
+    }
 
     #[derive(Debug)]
     struct ShortReader {
@@ -656,6 +741,7 @@ mod tests {
                     workload: WorkloadId(0),
                     bytes: 1,
                     kind: IoRequestKind::Metadata,
+                    direction: crate::IoDirection::Unclassified,
                 })
                 .unwrap_err()
                 .code,

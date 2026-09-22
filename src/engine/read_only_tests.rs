@@ -270,7 +270,10 @@ fn verified_artifact_with_exhausted_delta_overlay_degrades_without_replica_write
         3
     );
     drop(replica);
-    assert!(observer.seal().unwrap().completed_data_bytes > 0);
+    let receipt = observer.seal().unwrap();
+    assert!(receipt.completed_read_bytes > 0);
+    assert_eq!(receipt.completed_write_bytes, 0);
+    assert_eq!(receipt.completed_unclassified_bytes, 0);
     drop(observer);
     assert_eq!(namespace_bytes(source.path()), before);
 }

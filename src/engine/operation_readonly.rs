@@ -26,7 +26,7 @@ impl Database {
         }
         let base_io = runtime.acquire_existing_directory(&config.data_dir, &config.resources.io)?;
         let (observed_io, observer) = base_io
-            .observe_operation(parent_memory, limits, deadline)
+            .observe_read_operation(parent_memory, limits, deadline)
             .map_err(resource_error)?;
         let runtime = runtime.with_operation_device(
             &config.data_dir,

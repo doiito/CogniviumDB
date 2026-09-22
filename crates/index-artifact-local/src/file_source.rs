@@ -130,7 +130,7 @@ impl GovernedArtifactSource {
             let context = current_io_context_or(self.fallback_context);
             let permit = self
                 .device_io
-                .acquire_default(IoRequest::new(
+                .acquire_default(IoRequest::read(
                     context.class,
                     context.workload,
                     chunk_length as u64,

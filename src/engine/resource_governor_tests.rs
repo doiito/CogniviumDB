@@ -62,6 +62,9 @@ fn readonly_engine_accepts_parent_memory_and_request_local_device_observer() {
     assert_eq!(database.verify().unwrap().commit_seq, 1);
     let receipt = observer.receipt().unwrap();
     assert!(receipt.completed_data_bytes > 0);
+    assert_eq!(receipt.completed_read_bytes, receipt.completed_data_bytes);
+    assert_eq!(receipt.completed_write_bytes, 0);
+    assert_eq!(receipt.completed_unclassified_bytes, 0);
     assert!(receipt.metadata_operations > 0);
     assert!(parent_memory.usage().peak > OPERATION_OBSERVER_MEMORY_BYTES);
     drop(database);

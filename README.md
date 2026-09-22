@@ -16,6 +16,8 @@ CogniviumDB 是面向 Agent 的证据优先知识数据库。它把实体、原�
 
 [ADR-0238](docs/adr/0238-read-only-engine-repair-semantic-verifier.md)与[ADR-0239](docs/adr/0239-immutable-storage-open-and-memory-replay.md)已交付只读WAL、索引artifact和Storage打开，以及受预算的内存WAL重放；[ADR-0240](docs/adr/0240-immutable-index-startup-integrity.md)进一步使只读候选的活动索引缺失/损坏和已回收artifact残留失败关闭。[ADR-0241](docs/adr/0241-provider-neutral-physical-inventory-binding.md)修复物理备份遗漏Memory全文索引artifact的问题，并在受管副本只读打开和安装前双向绑定provider权威清单与generation Manifest；该比较不重复payload全量Hash。[ADR-0242](docs/adr/0242-replica-zero-write-syscall-gate.md)使一次性副本验证使用现有root锁的只读共享租约，本机持久卷V2 backup→seed→独立verify已通过全线程系统调用零写入门禁和目录树对拍。[ADR-0243](docs/adr/0243-operation-scoped-device-io-and-parent-memory.md)交付共享设备域的独立操作级I/O账本、准入硬上限、同设备bootstrap路由和父内存注入，并已由真实只读Engine打开验证。[ADR-0244](docs/adr/0244-immutable-index-catch-up-capacity-degradation.md)区分已验证artifact的增量容量耗尽与完整性损坏，本机持久卷完整E2E已通过低overlay降级后的backup→seed→只读服务。真实repair语义适配器仍缺workspace回调接入、覆盖设备身份resolver与下游直接I/O的完整请求收据、repair候选及损坏分支的同等级零写入证明和双原生认证，尚不可宣称生产就绪。
 
+[ADR-0245](docs/adr/0245-directional-operation-io-and-readonly-admission.md)为操作级设备数据请求增加读写分类，并让只读观测句柄在设备准入前拒绝写入或未分类数据请求；真实只读Engine测试的governed数据完成量全部归类为读取。Metadata系统调用、直接I/O和完整repair语义收据仍需独立认证。
+
 repair发布准备实现完整候选namespace身份快照、语义验证器写入检测、可恢复的`GENERATION.json.next`安装
 和严格`ReadyToPublish` successor；workspace外journal经临时目录、逐文件sync、no-replace安装及双槽推进，
 本地发布继续到`CurrentVisible`。崩溃重开重新验证完整内容与语义并按受限文件系统事实恢复，尚不代表

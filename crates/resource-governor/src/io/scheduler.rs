@@ -268,16 +268,11 @@ mod tests {
     use std::time::Instant;
 
     use super::*;
-    use crate::{IoRequest, IoRequestKind};
+    use crate::IoRequest;
 
     fn waiter(class: IoClass, workload: u64, deadline: Deadline) -> Waiter {
         Waiter {
-            request: IoRequest {
-                class,
-                workload: WorkloadId(workload),
-                bytes: 1,
-                kind: IoRequestKind::Data,
-            },
+            request: IoRequest::new(class, WorkloadId(workload), 1),
             queued_at: Instant::now(),
             deadline,
             admitted: false,

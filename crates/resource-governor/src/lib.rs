@@ -20,8 +20,8 @@ pub use context::{IoContext, IoContextGuard, current_io_context, current_io_cont
 pub use filesystem::{FilesystemCapacity, filesystem_available_bytes, filesystem_capacity};
 pub use io::{
     DeviceIoGovernor, DeviceIoOperationLimits, DeviceIoOperationObserver, DeviceIoOperationReceipt,
-    DeviceIoSnapshot, IoClass, IoClassSnapshot, IoOutcome, IoPermit, IoRequest, IoRequestKind,
-    OPERATION_OBSERVER_MEMORY_BYTES, WorkloadId,
+    DeviceIoSnapshot, IoClass, IoClassSnapshot, IoDirection, IoOutcome, IoPermit, IoRequest,
+    IoRequestKind, OPERATION_OBSERVER_MEMORY_BYTES, WorkloadId,
 };
 pub use registry::{
     DeviceIdentity, DeviceIoRegistry, DeviceIoRegistrySnapshot, RegisteredDeviceIoSnapshot,

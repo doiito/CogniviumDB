@@ -9,7 +9,7 @@ use cognivium_testkit::benchmark::{
 use serde_json::json;
 
 use super::*;
-use crate::{IoRequest, IoRequestKind};
+use crate::IoRequest;
 
 const QUEUED: usize = 4_096;
 const ITERATIONS: usize = 128;
@@ -116,12 +116,7 @@ fn fixture(workloads: usize) -> (BTreeMap<u64, Waiter>, Scheduler) {
     for ticket in 0..QUEUED as u64 {
         let workload = WorkloadId(ticket % workloads as u64);
         let waiter = Waiter {
-            request: IoRequest {
-                class: IoClass::Interactive,
-                workload,
-                bytes: 1,
-                kind: IoRequestKind::Data,
-            },
+            request: IoRequest::new(IoClass::Interactive, workload, 1),
             queued_at: Instant::now(),
             deadline,
             admitted: false,
