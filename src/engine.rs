@@ -1048,11 +1048,19 @@ impl Database {
             )?;
         }
         let wal_health = wal.health();
-        let storage = LocalStorage::open_with_resources(
-            &config.data_dir,
-            config.storage.clone(),
-            storage_resources,
-        )
+        let storage = if config.access_mode.writable() {
+            LocalStorage::open_with_resources(
+                &config.data_dir,
+                config.storage.clone(),
+                storage_resources,
+            )
+        } else {
+            LocalStorage::open_existing_read_only_with_resources(
+                &config.data_dir,
+                config.storage.clone(),
+                storage_resources,
+            )
+        }
         .map_err(storage_error)?;
         let artifact_io_scope = IoContext::commit_recovery()
             .enter()

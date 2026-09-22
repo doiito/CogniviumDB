@@ -122,9 +122,9 @@ Engine的`ReadOnlyReplica`入口现在选择WAL `ExistingReadOnly`并跳过recov
 失败关闭，且不会创建或同步可选空目录。单元测试覆盖已有artifact可读、缺失目录不创建以及修改
 入口拒绝；但当前Engine索引恢复可能把失败的隔离操作记为pending，未来真实语义适配器还须把活动
 artifact损坏升级为验证失败。Engine只读分支也不再打开投影迁移scratch；需要迁移的旧格式因缺少
-写能力而失败关闭，本机持久卷测试证实缺失scratch不会被重新创建。启动路径的其他已确认副作用包括：
-`LocalStorage::open_with_resources`创建base目录、同步Manifest/目录并执行publication/lifecycle
-reconcile；`RecoveryProof::restore`会把WAL尾部重放进Storage且可能触发投影迁移；
-`reconcile_reclaimed_artifacts`及`build_indexes`可能尝试隔离索引artifact。每个provider须增加独立的
-只读打开与验证合同，不能仅在Engine顶层跳过一条清理调用。因此真实repair语义适配器不得接入当前
+写能力而失败关闭，本机持久卷测试证实缺失scratch不会被重新创建。Storage只读打开及有界内存
+WAL重放已按ADR-0239接入，正常候选的完整目录树字节对拍通过；
+`reconcile_reclaimed_artifacts`及`build_indexes`仍可能尝试隔离索引artifact，只是底层只读句柄
+拒绝修改并把部分失败当成pending/fallback。每个provider须完成语义级失败关闭及资源收据，不能仅
+在Engine顶层跳过一条清理调用。因此真实repair语义适配器不得接入当前
 `Database::open_inner`只读分支，直到第6节的完整零写入、资源和E2E门禁落实。

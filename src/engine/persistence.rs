@@ -33,11 +33,23 @@ pub(super) fn publish_storage_record(
     storage: &LocalStorage,
     record: &DurableRecord,
     history_complete: bool,
+    read_only: bool,
 ) -> Result<()> {
     let seq = record.commit_seq();
     let head = storage.head().map_err(storage_error)?.0;
     let authority = authority::AuthorityRepository::capture_authority(storage, head, head)?;
     let batch = storage_record_batch(record, history_complete, authority.as_ref())?;
+    if read_only {
+        return storage
+            .replay_read_only_verified(
+                &batch,
+                CommitReceipt {
+                    commit_seq: CommitSeq(seq),
+                    durable_lsn: seq,
+                },
+            )
+            .map_err(storage_error);
+    }
     let prepared = storage.prepare(&batch).map_err(storage_error)?;
     storage
         .publish(

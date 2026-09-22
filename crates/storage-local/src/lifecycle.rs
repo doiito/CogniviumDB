@@ -325,6 +325,80 @@ pub(crate) fn reconcile_startup(
     Ok(report)
 }
 
+/// Verifies an immutable storage namespace without creating quarantine,
+/// syncing files or reconciling inactive outputs.
+pub(crate) fn validate_startup_read_only(
+    directory: &Path,
+    manifest: &Manifest,
+    config: &LocalStorageConfig,
+    governor: &DeviceIoGovernor,
+    memory: &metadata_io::MetadataMemoryPool,
+) -> Result<()> {
+    let context = current_io_context();
+    match metadata_io::optional_symlink_metadata(directory, governor, context)? {
+        None if manifest == &Manifest::empty() => return Ok(()),
+        None => return Err(corrupt("read-only storage base directory is missing")),
+        Some(metadata) if metadata.file_type().is_dir() => {}
+        Some(_) => return Err(corrupt("read-only storage base is not a directory")),
+    }
+    let mut active = active_names(manifest);
+    let entries = read_entries_bounded(
+        directory,
+        config.max_directory_entries,
+        governor,
+        context,
+        memory,
+    )?;
+    let remaining = config
+        .max_directory_entries
+        .checked_sub(entries.len())
+        .ok_or_else(|| limit("storage directory entry limit exceeded"))?;
+    let mut quarantine_present = false;
+    for entry in entries {
+        let name = entry
+            .name
+            .to_str()
+            .ok_or_else(|| corrupt("storage directory contains a non-UTF-8 name"))?;
+        if name == MANIFEST_NAME {
+            if !entry.file_type.is_file() {
+                return Err(corrupt("read-only storage Manifest is not a regular file"));
+            }
+        } else if name == QUARANTINE_NAME {
+            if !entry.file_type.is_dir() {
+                return Err(corrupt("read-only storage quarantine is not a directory"));
+            }
+            quarantine_present = true;
+        } else if active.remove(name) {
+            if !entry.file_type.is_file() {
+                return Err(corrupt(
+                    "read-only storage active member is not a regular file",
+                ));
+            }
+        } else {
+            return Err(corrupt(
+                "read-only storage contains an inactive or unknown member",
+            ));
+        }
+    }
+    if !active.is_empty() {
+        return Err(corrupt("read-only storage active member is missing"));
+    }
+    if quarantine_present
+        && read_entries_bounded(
+            &directory.join(QUARANTINE_NAME),
+            remaining,
+            governor,
+            context,
+            memory,
+        )?
+        .len()
+            != 0
+    {
+        return Err(corrupt("read-only storage quarantine is not empty"));
+    }
+    Ok(())
+}
+
 pub(crate) fn active_bytes(
     directory: &Path,
     manifest: &Manifest,

@@ -88,6 +88,12 @@ symlink，输出create-new且不得写入证据目录。生产运行CLI、逻辑
 
 ADR-0227～0236已交付Generation V2、版本化分块Merkle sidecar、持久渐进scrub、分页reader、固定内存external builder、分层差异报告、generation动作计划、物理执行准入、耐久repair workspace，以及Flat/Merkle复用、替换、范围patch和混合恢复。ADR-0237继续交付常量空间attempt coverage、冻结文件身份、版本化语义profile/receipt、严格`VerifyingGeneration`/`ReadyToPublish`转换，以及workspace外journal的固定bootstrap、双槽状态机和本地最终发布/恢复。execution plan v6逐项治理journal、CURRENT及恢复读写；同一尝试不重复payload强Hash，碰撞与重启各形成一次当前尝试完整证明。29个发布持久故障case均通过Error/panic/独立进程退出与幂等恢复；真实Engine语义适配、远端传输、真实range退出矩阵和终态journal有界回收仍未实现。生产启用还必须取得物理HDD 30对及x86-64/ARM64双原生门禁证据。
 
+ADR-0238/0239已把只读WAL、索引artifact和Storage打开接入Engine，WAL尾部改为受限内存重放；本机
+持久卷测试对正常候选执行打开、verify、查询前后的完整目录树内容与成员对拍，低内存、orphan、非空
+quarantine、符号链接和不可恢复尾部均失败关闭且不执行清理。该证据尚不含系统调用级零写入跟踪，
+Engine活动索引损坏仍可能进入fallback/pending；真实repair语义适配器、父资源/operation-local I/O
+收据、deadline、双原生及物理HDD门禁均未完成，故此需求域仍为Partial。
+
 ADR-0237的资源准入切片现已进一步落地：execution plan v6和固定768-byte bootstrap v3完整绑定语义
 profile；resident峰值、backend读取、metadata和elapsed上限分别进入父内存、设备I/O、操作数和全程deadline
 门禁，resume在解析可变JSON前恢复同一profile；640-byte journal、双槽、CURRENT和最坏恢复pass已逐项进入

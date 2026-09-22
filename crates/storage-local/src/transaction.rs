@@ -44,10 +44,32 @@ pub(crate) fn pending() -> StableError {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CandidateMode {
+    DurableMaintenance,
+    MemoryOnlyReplay,
+}
+
 impl LocalStorage {
     pub(crate) fn prepare_candidate(
         &self,
         batch: &MutationBatch,
+    ) -> Result<Box<dyn PreparedWrite>> {
+        self.require_writable()?;
+        self.prepare_candidate_mode(batch, CandidateMode::DurableMaintenance)
+    }
+
+    pub(crate) fn prepare_replay_candidate(
+        &self,
+        batch: &MutationBatch,
+    ) -> Result<Box<dyn PreparedWrite>> {
+        self.prepare_candidate_mode(batch, CandidateMode::MemoryOnlyReplay)
+    }
+
+    fn prepare_candidate_mode(
+        &self,
+        batch: &MutationBatch,
+        mode: CandidateMode,
     ) -> Result<Box<dyn PreparedWrite>> {
         let _maintenance = self.lock_maintenance()?;
         let permit = self.prepared_gate.try_acquire().ok_or_else(pending)?;
@@ -91,7 +113,11 @@ impl LocalStorage {
                         permit,
                     }));
                 }
-                Err(error) if error.code == "STORAGE_BACKPRESSURE" && attempt == 0 => {
+                Err(error)
+                    if mode == CandidateMode::DurableMaintenance
+                        && error.code == "STORAGE_BACKPRESSURE"
+                        && attempt == 0 =>
+                {
                     self.compact_until_stable_locked()?;
                     if !self.freeze_locked()? {
                         return Err(error);
@@ -107,6 +133,24 @@ impl LocalStorage {
         &self,
         write: Box<dyn PreparedWrite>,
         receipt: CommitReceipt,
+    ) -> Result<()> {
+        self.require_writable()?;
+        self.publish_candidate_mode(write, receipt, CandidateMode::DurableMaintenance)
+    }
+
+    pub(crate) fn publish_replay_candidate(
+        &self,
+        write: Box<dyn PreparedWrite>,
+        receipt: CommitReceipt,
+    ) -> Result<()> {
+        self.publish_candidate_mode(write, receipt, CandidateMode::MemoryOnlyReplay)
+    }
+
+    fn publish_candidate_mode(
+        &self,
+        write: Box<dyn PreparedWrite>,
+        receipt: CommitReceipt,
+        mode: CandidateMode,
     ) -> Result<()> {
         self.ensure_write_healthy()?;
         let prepared = write.into_any().downcast::<Prepared>().map_err(|_| {
@@ -152,7 +196,8 @@ impl LocalStorage {
         drop(state);
         drop(permit);
         // Committed visibility is not rolled back if optional file maintenance fails.
-        if should_freeze
+        if mode == CandidateMode::DurableMaintenance
+            && should_freeze
             && let Err(error) = self
                 .freeze_locked()
                 .and_then(|_| self.compact_until_stable_locked().map(|_| ()))

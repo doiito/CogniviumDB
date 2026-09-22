@@ -1,6 +1,37 @@
 use super::*;
 use std::io::Write;
 
+fn namespace_bytes(root: &std::path::Path) -> std::collections::BTreeMap<String, Option<Vec<u8>>> {
+    fn visit(
+        root: &std::path::Path,
+        path: &std::path::Path,
+        files: &mut std::collections::BTreeMap<String, Option<Vec<u8>>>,
+    ) {
+        for entry in std::fs::read_dir(path).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            let relative = path
+                .strip_prefix(root)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_owned();
+            let kind = entry.file_type().unwrap();
+            assert!(!kind.is_symlink());
+            if kind.is_dir() {
+                files.insert(relative, None);
+                visit(root, &path, files);
+            } else {
+                assert!(kind.is_file());
+                files.insert(relative, Some(std::fs::read(path).unwrap()));
+            }
+        }
+    }
+    let mut files = std::collections::BTreeMap::new();
+    visit(root, root, &mut files);
+    files
+}
+
 fn assert_read_only(error: Error) {
     assert!(matches!(
         error,
@@ -136,4 +167,46 @@ fn replica_open_does_not_create_projection_scratch() {
     );
     drop(replica);
     assert!(!scratch.exists());
+}
+
+#[test]
+fn replica_replays_wal_tail_in_memory_without_changing_candidate_tree() {
+    let source = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let primary = Database::open(DatabaseConfig::new(source.path())).unwrap();
+    primary.ingest("tenant-a", "seed", tests::input()).unwrap();
+    drop(primary);
+    let before = namespace_bytes(source.path());
+
+    let mut config = DatabaseConfig::new(source.path());
+    config.access_mode = DatabaseAccessMode::ReadOnlyReplica;
+    config.storage.freeze_rows = 1;
+    let replica = Database::open(config).unwrap();
+    assert_eq!(replica.verify().unwrap().commit_seq, 1);
+    assert_eq!(
+        replica
+            .current_claims("tenant-a", 1, None, 10)
+            .unwrap()
+            .len(),
+        1
+    );
+    drop(replica);
+    assert_eq!(namespace_bytes(source.path()), before);
+}
+
+#[test]
+fn empty_replica_does_not_recreate_absent_storage_base() {
+    let source = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    drop(Database::open(DatabaseConfig::new(source.path())).unwrap());
+    let base = source.path().join("base");
+    std::fs::remove_dir(base.join("quarantine")).unwrap();
+    std::fs::remove_dir(&base).unwrap();
+    let before = namespace_bytes(source.path());
+
+    let mut config = DatabaseConfig::new(source.path());
+    config.access_mode = DatabaseAccessMode::ReadOnlyReplica;
+    let replica = Database::open(config).unwrap();
+    assert_eq!(replica.verify().unwrap().commit_seq, 0);
+    assert_eq!(replica.metrics().unwrap().commit_seq, 0);
+    drop(replica);
+    assert_eq!(namespace_bytes(source.path()), before);
 }

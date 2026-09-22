@@ -619,7 +619,7 @@ fn migration_interrupted_before_atomic_install_remains_incomplete_after_tail_flu
         .into_iter()
         .filter(|r| (3..=4).contains(&r.commit_seq()))
     {
-        publish_storage_record(&storage, &record, false).unwrap();
+        publish_storage_record(&storage, &record, false, false).unwrap();
         apply_durable_record(&mut state, record).unwrap();
         storage.flush_delta().unwrap();
     }

@@ -14,6 +14,8 @@ CogniviumDB 是面向 Agent 的证据优先知识数据库。它把实体、原�
 
 [ADR-0233](docs/adr/0233-paged-integrity-tree-reader.md)把渐进scrub改为固定槽分页缓存和有界连续叶认证。[ADR-0234](docs/adr/0234-bounded-external-integrity-tree-builder.md)交付固定内存、无seek的逐层external builder，payload只顺序扫描一次。[ADR-0235](docs/adr/0235-hierarchical-merkle-difference-and-immutable-repair.md)将差异定位改为根向下剪枝，稀疏差异目标为`O(D log N)`，并交付相邻父链绑定的动作计划、精确资源准入及固定768-byte v3 repair workspace合同。[ADR-0236](docs/adr/0236-streaming-generation-repair-executor.md)交付Flat/Merkle复用、替换、范围patch、写后回读和混合恢复。[ADR-0237](docs/adr/0237-repair-coverage-certificate-and-publication-journal.md)进一步实现attempt-local覆盖证书、强制语义验证、`VerifyingGeneration`/`ReadyToPublish`转换，以及workspace外双槽发布journal。execution plan v6逐项准入640-byte journal bootstrap、双槽、CURRENT、恢复读取、resident、backend读取、metadata和deadline；本地发布已完成control删除、generation移动、CURRENT切换、事实领先journal一个阶段的恢复及同名碰撞处理。正常发布不重复payload强Hash，碰撞和重启各只执行一次当前尝试的完整内容证明；29个持久故障case的Error/panic/独立进程退出矩阵已通过。真实Engine适配、远端传输与range退出矩阵、终态journal回收、物理HDD参数裁决和双原生性能证据仍是开放门禁。
 
+[ADR-0238](docs/adr/0238-read-only-engine-repair-semantic-verifier.md)与[ADR-0239](docs/adr/0239-immutable-storage-open-and-memory-replay.md)已交付只读WAL、索引artifact和Storage打开，以及受预算的内存WAL重放；本机持久卷测试证明正常副本打开、验证和查询后候选目录树字节不变。真实repair语义适配器仍缺活动索引损坏的强失败、父资源/operation-local I/O收据、系统调用级零写入证明和双原生认证，尚不可宣称生产就绪。
+
 repair发布准备实现完整候选namespace身份快照、语义验证器写入检测、可恢复的`GENERATION.json.next`安装
 和严格`ReadyToPublish` successor；workspace外journal经临时目录、逐文件sync、no-replace安装及双槽推进，
 本地发布继续到`CurrentVisible`。崩溃重开重新验证完整内容与语义并按受限文件系统事实恢复，尚不代表

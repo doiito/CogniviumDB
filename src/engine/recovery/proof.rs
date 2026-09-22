@@ -480,7 +480,12 @@ impl RecoveryProof {
                     projection_events.observe(&record)?;
                 }
                 if seq > head {
-                    publish_storage_record(storage, &record, !migrate)?;
+                    publish_storage_record(
+                        storage,
+                        &record,
+                        !migrate,
+                        !config.access_mode.writable(),
+                    )?;
                 }
                 apply_durable_record(&mut state, record)
             },

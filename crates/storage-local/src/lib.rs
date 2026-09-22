@@ -298,6 +298,7 @@ pub(crate) struct State {
 pub struct LocalStorage {
     directory: PathBuf,
     config: LocalStorageConfig,
+    read_only: bool,
     state: RwLock<State>,
     maintenance: Mutex<()>,
     prepared_gate: ExclusiveGate,
@@ -334,6 +335,21 @@ impl LocalStorage {
             config,
             resources,
             publication_faults::PublicationHooks::default(),
+            false,
+        )
+    }
+
+    pub fn open_existing_read_only_with_resources(
+        database_dir: &Path,
+        config: LocalStorageConfig,
+        resources: StorageResources,
+    ) -> Result<Self> {
+        Self::open_with_hooks(
+            database_dir,
+            config,
+            resources,
+            publication_faults::PublicationHooks::default(),
+            true,
         )
     }
 
@@ -359,6 +375,7 @@ impl LocalStorage {
             config,
             resources,
             publication_faults::PublicationHooks { controller },
+            false,
         )
     }
 
@@ -367,6 +384,7 @@ impl LocalStorage {
         config: LocalStorageConfig,
         resources: StorageResources,
         hooks: publication_faults::PublicationHooks,
+        read_only: bool,
     ) -> Result<Self> {
         config.validate()?;
         resources.validate(&config)?;
@@ -375,10 +393,15 @@ impl LocalStorage {
         let io_context = cognivium_resource_governor::IoContext::commit_recovery();
         let _io_context = io_context.enter()?;
         let directory = database_dir.join("base");
-        metadata_io::create_dir_all(&directory, resources.device_io(), io_context)?;
+        if !read_only {
+            metadata_io::create_dir_all(&directory, resources.device_io(), io_context)?;
+        }
         let directory_metadata =
-            metadata_io::symlink_metadata(&directory, resources.device_io(), io_context)?;
-        if !directory_metadata.file_type().is_dir() {
+            metadata_io::optional_symlink_metadata(&directory, resources.device_io(), io_context)?;
+        if directory_metadata
+            .as_ref()
+            .is_some_and(|metadata| !metadata.file_type().is_dir())
+        {
             return Err(corrupt("storage base path is not a directory"));
         }
         let row_group_cache = RowGroupCachePool::from_limits_with_memory(
@@ -405,20 +428,32 @@ impl LocalStorage {
             },
         );
         let file_view = FileReadView::new(manifest, bases, runs, &config)?;
-        publication::seal_recovery(&directory, has_manifest, &hooks, resources.device_io())?;
-        let startup = lifecycle::reconcile_startup(
-            &directory,
-            &file_view.manifest,
-            &config,
-            resources.device_io(),
-            &metadata_memory,
-        )?;
+        let startup = if read_only {
+            lifecycle::validate_startup_read_only(
+                &directory,
+                &file_view.manifest,
+                &config,
+                resources.device_io(),
+                &metadata_memory,
+            )?;
+            StorageReclaimReport::default()
+        } else {
+            publication::seal_recovery(&directory, has_manifest, &hooks, resources.device_io())?;
+            lifecycle::reconcile_startup(
+                &directory,
+                &file_view.manifest,
+                &config,
+                resources.device_io(),
+                &metadata_memory,
+            )?
+        };
         let head = file_view.manifest.durable_delta_watermark;
         let delta_budget = resources.retained_memory().clone();
         let delta = DeltaMemTable::with_budget(config.delta_limits(), delta_budget.clone())?;
         Ok(Self {
             directory,
             config,
+            read_only,
             state: RwLock::new(State {
                 head,
                 file_view,
@@ -473,6 +508,36 @@ impl LocalStorage {
         Ok(self.read_state()?.head)
     }
 
+    fn require_writable(&self) -> Result<()> {
+        if self.read_only {
+            return Err(StableError::new(
+                "STORAGE_READ_ONLY",
+                "read-only storage cannot publish or maintain files",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Replays a WAL-proven record only into the bounded in-memory delta of
+    /// an immutable storage view. The caller must first prove the WAL receipt.
+    pub fn replay_read_only_verified(
+        &self,
+        batch: &MutationBatch,
+        receipt: CommitReceipt,
+    ) -> Result<()> {
+        if !self.read_only {
+            return Err(StableError::new(
+                "STORAGE_REPLAY_MODE",
+                "memory-only replay requires read-only storage",
+            ));
+        }
+        if receipt.commit_seq.0 == 0 || receipt.durable_lsn != receipt.commit_seq.0 {
+            return Err(corrupt("memory-only replay receipt is not exact"));
+        }
+        let prepared = self.prepare_replay_candidate(batch)?;
+        self.publish_replay_candidate(prepared, receipt)
+    }
+
     pub fn backup_files(&self) -> Result<Vec<PathBuf>> {
         Ok(self.backup_view()?.files.files)
     }
@@ -511,12 +576,23 @@ impl LocalStorage {
     pub fn maintenance_snapshot(&self) -> Result<StorageMaintenanceSnapshot> {
         let _maintenance = self.lock_maintenance_raw()?;
         let _io_context = cognivium_resource_governor::IoContext::maintenance().enter()?;
-        let managed_bytes = lifecycle::managed_directory_bytes(
-            &self.directory,
-            &self.config,
-            &self.device_io,
-            &self.metadata_memory,
-        )?;
+        let managed_bytes = if self.read_only
+            && metadata_io::optional_symlink_metadata(
+                &self.directory,
+                &self.device_io,
+                cognivium_resource_governor::IoContext::maintenance(),
+            )?
+            .is_none()
+        {
+            0
+        } else {
+            lifecycle::managed_directory_bytes(
+                &self.directory,
+                &self.config,
+                &self.device_io,
+                &self.metadata_memory,
+            )?
+        };
         let state = self.read_state()?;
         let mut levels = BTreeMap::<u8, (usize, usize)>::new();
         for (binding, run) in state
@@ -901,6 +977,7 @@ impl LocalStorage {
     }
 
     pub fn flush_delta(&self) -> Result<bool> {
+        self.require_writable()?;
         let _maintenance = self.lock_maintenance()?;
         let _io_context = cognivium_resource_governor::IoContext::maintenance().enter()?;
         let flushed = self.freeze_locked()?;
@@ -909,12 +986,14 @@ impl LocalStorage {
     }
 
     pub fn compact_delta(&self) -> Result<usize> {
+        self.require_writable()?;
         let _maintenance = self.lock_maintenance()?;
         let _io_context = cognivium_resource_governor::IoContext::maintenance().enter()?;
         self.compact_until_stable_locked()
     }
 
     pub fn reclaim_storage(&self) -> Result<StorageReclaimReport> {
+        self.require_writable()?;
         let _maintenance = self.lock_maintenance()?;
         let _io_context = cognivium_resource_governor::IoContext::maintenance().enter()?;
         self.reclaim_locked()
@@ -999,14 +1078,17 @@ impl StorageEngine for LocalStorage {
     }
 
     fn prepare(&self, batch: &MutationBatch) -> Result<Box<dyn PreparedWrite>> {
+        self.require_writable()?;
         self.prepare_candidate(batch)
     }
 
     fn publish(&self, write: Box<dyn PreparedWrite>, receipt: CommitReceipt) -> Result<()> {
+        self.require_writable()?;
         self.publish_candidate(write, receipt)
     }
 
     fn checkpoint(&self, target: CommitSeq) -> Result<Checkpoint> {
+        self.require_writable()?;
         let _maintenance = self.lock_maintenance()?;
         let _io_context = cognivium_resource_governor::IoContext::maintenance().enter()?;
         let checkpoint = self.checkpoint_locked(target)?;
@@ -1019,6 +1101,7 @@ impl StorageEngine for LocalStorage {
         range: &CheckpointRange,
         target: CommitSeq,
     ) -> Result<RangeCheckpoint> {
+        self.require_writable()?;
         self.checkpoint_range_impl(range, target)
     }
 }
@@ -1042,5 +1125,7 @@ pub(crate) fn usize_to_u64(value: usize) -> Result<u64> {
     u64::try_from(value).map_err(|_| limit("storage count exceeds u64"))
 }
 
+#[cfg(test)]
+mod read_only_tests;
 #[cfg(test)]
 mod tests;
