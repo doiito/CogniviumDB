@@ -112,7 +112,12 @@ WAL已增加`ExistingReadOnly`：现有Manifest和segment只读打开，current�
 只读写入口以及retired segment不被回收，并确认同一目录的字节映射不变。普通`Existing`尾部恢复
 仍按原有协议截断。
 
-这只是WAL局部合同，不是Engine零写入证明。当前`ProjectionMigrationRuntime::open`会创建scratch
-目录并reconcile，`LocalStorage::open_with_resources`会创建base目录并执行publication/lifecycle
-reconcile；其他Engine启动provider仍须逐项审计。因此真实repair语义适配器不得接入当前
+Engine的`ReadOnlyReplica`入口现在选择WAL `ExistingReadOnly`并跳过recovery pack/WAL回收；本机
+持久卷测试证明损坏尾部被拒绝且字节保留，以及未引用WAL segment不被删除。这仍不是Engine零写入
+证明。启动路径的已确认副作用包括：`ProjectionMigrationRuntime::open`创建scratch目录并reconcile；
+`LocalStorage::open_with_resources`创建base目录、同步Manifest/目录并执行publication/lifecycle
+reconcile；`RecoveryProof::restore`会把WAL尾部重放进Storage且可能触发投影迁移；
+`LocalArtifactStore::open_with_resources`创建generations/quarantine并同步根目录；
+`reconcile_reclaimed_artifacts`及`build_indexes`可能隔离索引artifact。每个provider须增加独立的
+只读打开与验证合同，不能仅在Engine顶层跳过一条清理调用。因此真实repair语义适配器不得接入当前
 `Database::open_inner`只读分支，直到第6节的完整零写入、资源和E2E门禁落实。

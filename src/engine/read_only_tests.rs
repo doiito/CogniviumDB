@@ -1,4 +1,5 @@
 use super::*;
+use std::io::Write;
 
 fn assert_read_only(error: Error) {
     assert!(matches!(
@@ -64,4 +65,54 @@ fn replica_mode_reads_verifies_and_backs_up_but_never_advances_authority() {
     assert_eq!(after_wal.head, before_wal.head);
     assert_eq!(after_wal.current_bytes, before_wal.current_bytes);
     assert_eq!(after_wal.current_segment_id, before_wal.current_segment_id);
+}
+
+#[test]
+fn replica_open_rejects_torn_wal_tail_without_repairing_it() {
+    let source = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let primary = Database::open(DatabaseConfig::new(source.path())).unwrap();
+    primary.ingest("tenant-a", "seed", tests::input()).unwrap();
+    let current = primary
+        .wal
+        .lock()
+        .unwrap()
+        .backup_files()
+        .unwrap()
+        .pop()
+        .unwrap();
+    drop(primary);
+
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&current)
+        .unwrap();
+    file.write_all(b"incomplete frame").unwrap();
+    file.sync_all().unwrap();
+    drop(file);
+    let before = std::fs::read(&current).unwrap();
+
+    let mut config = DatabaseConfig::new(source.path());
+    config.access_mode = DatabaseAccessMode::ReadOnlyReplica;
+    assert!(Database::open(config).is_err());
+    assert_eq!(std::fs::read(&current).unwrap(), before);
+
+    drop(Database::open(DatabaseConfig::new(source.path())).unwrap());
+    assert!(std::fs::metadata(&current).unwrap().len() < before.len() as u64);
+}
+
+#[test]
+fn replica_open_does_not_reclaim_an_unreferenced_wal_segment() {
+    let source = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let primary = Database::open(DatabaseConfig::new(source.path())).unwrap();
+    primary.ingest("tenant-a", "seed", tests::input()).unwrap();
+    drop(primary);
+
+    let orphan = source.path().join("wal/WAL-999999.log");
+    std::fs::write(&orphan, b"unreferenced segment").unwrap();
+    let mut config = DatabaseConfig::new(source.path());
+    config.access_mode = DatabaseAccessMode::ReadOnlyReplica;
+    let replica = Database::open(config).unwrap();
+    assert_eq!(replica.verify().unwrap().commit_seq, 1);
+    drop(replica);
+    assert_eq!(std::fs::read(orphan).unwrap(), b"unreferenced segment");
 }

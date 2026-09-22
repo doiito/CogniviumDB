@@ -958,10 +958,16 @@ impl Database {
                 root_io_context,
             )?;
         }
-        let mode = if has_format {
-            cognivium_wal::OpenMode::Existing
-        } else {
-            cognivium_wal::OpenMode::InitializeEmpty
+        let mode = match (has_format, config.access_mode.writable()) {
+            (true, true) => cognivium_wal::OpenMode::Existing,
+            (true, false) => cognivium_wal::OpenMode::ExistingReadOnly,
+            (false, true) => cognivium_wal::OpenMode::InitializeEmpty,
+            (false, false) => {
+                return Err(Error::RecoveryRequired {
+                    code: "DATABASE_FORMAT_MISSING".into(),
+                    message: "read-only replica requires an existing database format".into(),
+                });
+            }
         };
         #[cfg(feature = "fault-injection")]
         let wal = if let Some(controller) = &config.wal_faults {
@@ -1006,15 +1012,24 @@ impl Database {
             .as_ref()
             .map(recovery_pack::descriptor_from_anchor)
             .transpose()?;
-        let pack_reclaim = recovery_pack::reconcile(
-            &config.data_dir,
-            &config.recovery.pack,
-            active_pack.as_ref(),
-            resource_governor.device_io(),
-            cognivium_resource_governor::IoContext::maintenance(),
-            &recovery_pack_namespace,
-        )?;
-        let wal_reclaim = wal.reconcile_unreferenced_segments()?;
+        let (pack_reclaim, wal_reclaim) = if config.access_mode.writable() {
+            (
+                recovery_pack::reconcile(
+                    &config.data_dir,
+                    &config.recovery.pack,
+                    active_pack.as_ref(),
+                    resource_governor.device_io(),
+                    cognivium_resource_governor::IoContext::maintenance(),
+                    &recovery_pack_namespace,
+                )?,
+                wal.reconcile_unreferenced_segments()?,
+            )
+        } else {
+            (
+                cognivium_recovery_pack_local::ReclaimReport::default(),
+                cognivium_wal::WalReclaimReport::default(),
+            )
+        };
         let projection_migration = ProjectionMigrationRuntime::open(
             &config.data_dir,
             &config.projection_migration,
