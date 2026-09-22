@@ -101,6 +101,10 @@ operation deadline及外部父内存数据库根；同设备bootstrap治理I/O�
 本机只读Engine注入和极小预算拒绝测试通过。真实repair workspace语义适配器、覆盖设备身份
 resolver及全部下游直接I/O的完整operation-local读/metadata收据、全链路
 deadline、双原生及物理HDD门禁均未完成，故此需求域仍为Partial。
+ADR-0254把 generation/repair 候选清单枚举从整棵目录一次元数据计费改为目录打开、
+每次迭代、类型与长度查询逐操作准入；持久路径的预算少一拒绝、候选字节不变及
+全工作区回归通过。这只覆盖清单的受控逻辑元数据操作，不覆盖 Engine 与 resolver
+的直接元数据调用、内存峰值或物理 syscall 收据，真实 repair 适配器仍未完成。
 ADR-0244进一步将已验证artifact的`INDEX_DELTA_LIMIT`与损坏分开，只读模式受预算降级，
 本机持久卷定向测试逐字节证明候选树不变，完整E2E通过最终backup→seed→只读服务；
 未知catch-up错误和artifact损坏仍失败关闭，不将容量降级推广成任意错误吞没。

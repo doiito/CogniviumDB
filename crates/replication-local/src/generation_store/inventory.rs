@@ -168,130 +168,171 @@ fn enumerate(
     config: LocalReplicationConfig,
     root_mode: RootMode,
 ) -> Result<EnumeratedInventory> {
-    metadata_result_operation(governor, context, || {
-        let mut files = Vec::new();
-        let mut integrity_files = Vec::new();
-        let mut directories = if root_mode == RootMode::Installed {
-            vec![root.to_path_buf()]
-        } else {
-            Vec::new()
-        };
-        let mut entries_seen = 0usize;
-        let mut saw_database = false;
-        let mut integrity_directory = None;
-        let mut stack = vec![("database".to_owned(), root.join("database"))];
+    let mut files = Vec::new();
+    let mut integrity_files = Vec::new();
+    let mut directories = if root_mode == RootMode::Installed {
+        vec![root.to_path_buf()]
+    } else {
+        Vec::new()
+    };
+    let mut entries_seen = 0usize;
+    let mut saw_database = false;
+    let mut integrity_directory = None;
+    let mut stack = vec![("database".to_owned(), root.join("database"))];
 
-        for entry in fs::read_dir(root).map_err(crate::io_error)? {
-            let entry = entry.map_err(crate::io_error)?;
+    let mut root_entries = read_directory(root, governor, context)?;
+    while let Some(entry) = next_entry(&mut root_entries, governor, context)? {
+        count(&mut entries_seen, config.max_inventory_entries)?;
+        let name = entry
+            .file_name()
+            .into_string()
+            .map_err(|_| corrupt("replica generation root entry is not UTF-8"))?;
+        let kind = entry_kind(&entry, governor, context)?;
+        match name.as_str() {
+            GENERATION_FILE if kind.is_file() && !kind.is_symlink() => {}
+            crate::RECEIVER_CONTROL_PATH if kind.is_file() && !kind.is_symlink() => {
+                let bytes = entry_bytes(&entry, governor, context)?;
+                files.push((name, entry.path(), bytes));
+            }
+            "database" if kind.is_dir() && !kind.is_symlink() => {
+                saw_database = true;
+                if root_mode == RootMode::Installed {
+                    directories.push(entry.path());
+                }
+            }
+            "integrity" if kind.is_dir() && !kind.is_symlink() => {
+                integrity_directory = Some(entry.path());
+                if root_mode == RootMode::Installed {
+                    directories.push(entry.path());
+                }
+            }
+            "repair-control"
+                if root_mode == RootMode::RepairCandidate
+                    && kind.is_dir()
+                    && !kind.is_symlink() => {}
+            "GENERATION.json.next"
+                if root_mode == RootMode::RepairCandidate
+                    && kind.is_file()
+                    && !kind.is_symlink() => {}
+            _ => {
+                return Err(corrupt(
+                    "replica generation contains an unknown or special root entry",
+                ));
+            }
+        }
+    }
+    if !saw_database {
+        return Err(corrupt("replica generation database directory is absent"));
+    }
+
+    while let Some((relative, directory)) = stack.pop() {
+        let mut entries = read_directory(&directory, governor, context)?;
+        while let Some(entry) = next_entry(&mut entries, governor, context)? {
             count(&mut entries_seen, config.max_inventory_entries)?;
             let name = entry
                 .file_name()
                 .into_string()
-                .map_err(|_| corrupt("replica generation root entry is not UTF-8"))?;
-            let kind = entry.file_type().map_err(crate::io_error)?;
-            match name.as_str() {
-                GENERATION_FILE if kind.is_file() && !kind.is_symlink() => {}
-                crate::RECEIVER_CONTROL_PATH if kind.is_file() && !kind.is_symlink() => {
-                    let bytes = entry.metadata().map_err(crate::io_error)?.len();
-                    files.push((name, entry.path(), bytes));
+                .map_err(|_| corrupt("replica generation database entry is not UTF-8"))?;
+            if name.is_empty()
+                || name == "."
+                || name == ".."
+                || name.contains('\\')
+                || name.bytes().any(|byte| byte.is_ascii_control())
+            {
+                return Err(corrupt("replica generation database path is invalid"));
+            }
+            let child_relative = format!("{relative}/{name}");
+            if child_relative.len() > crate::MAX_GENERATION_PATH_BYTES {
+                return Err(corrupt("replica generation database path is too long"));
+            }
+            let kind = entry_kind(&entry, governor, context)?;
+            if kind.is_file() && !kind.is_symlink() {
+                let bytes = entry_bytes(&entry, governor, context)?;
+                files.push((child_relative, entry.path(), bytes));
+            } else if kind.is_dir() && !kind.is_symlink() {
+                if root_mode == RootMode::Installed {
+                    directories.push(entry.path());
                 }
-                "database" if kind.is_dir() && !kind.is_symlink() => {
-                    saw_database = true;
-                    if root_mode == RootMode::Installed {
-                        directories.push(entry.path());
-                    }
-                }
-                "integrity" if kind.is_dir() && !kind.is_symlink() => {
-                    integrity_directory = Some(entry.path());
-                    if root_mode == RootMode::Installed {
-                        directories.push(entry.path());
-                    }
-                }
-                "repair-control"
-                    if root_mode == RootMode::RepairCandidate
-                        && kind.is_dir()
-                        && !kind.is_symlink() => {}
-                "GENERATION.json.next"
-                    if root_mode == RootMode::RepairCandidate
-                        && kind.is_file()
-                        && !kind.is_symlink() => {}
-                _ => {
-                    return Err(corrupt(
-                        "replica generation contains an unknown or special root entry",
-                    ));
-                }
+                stack.push((child_relative, entry.path()));
+            } else {
+                return Err(corrupt(
+                    "replica generation contains a symbolic link or special member",
+                ));
             }
         }
-        if !saw_database {
-            return Err(corrupt("replica generation database directory is absent"));
+    }
+    if let Some(directory) = &integrity_directory {
+        let mut entries = read_directory(directory, governor, context)?;
+        while let Some(entry) = next_entry(&mut entries, governor, context)? {
+            count(&mut entries_seen, config.max_inventory_entries)?;
+            let name = entry
+                .file_name()
+                .into_string()
+                .map_err(|_| corrupt("replica generation integrity entry is not UTF-8"))?;
+            let kind = entry_kind(&entry, governor, context)?;
+            if !kind.is_file() || kind.is_symlink() {
+                return Err(corrupt(
+                    "replica generation integrity namespace contains a special member",
+                ));
+            }
+            let relative = format!("integrity/{name}");
+            if relative.len() > crate::MAX_GENERATION_PATH_BYTES {
+                return Err(corrupt("replica generation integrity path is too long"));
+            }
+            let bytes = entry_bytes(&entry, governor, context)?;
+            integrity_files.push((relative, entry.path(), bytes));
         }
+    }
+    files.sort_by(|left, right| left.0.cmp(&right.0));
+    integrity_files.sort_by(|left, right| left.0.cmp(&right.0));
+    Ok(EnumeratedInventory {
+        files,
+        integrity_files,
+        directories,
+        has_integrity_directory: integrity_directory.is_some(),
+    })
+}
 
-        while let Some((relative, directory)) = stack.pop() {
-            for entry in fs::read_dir(&directory).map_err(crate::io_error)? {
-                let entry = entry.map_err(crate::io_error)?;
-                count(&mut entries_seen, config.max_inventory_entries)?;
-                let name = entry
-                    .file_name()
-                    .into_string()
-                    .map_err(|_| corrupt("replica generation database entry is not UTF-8"))?;
-                if name.is_empty()
-                    || name == "."
-                    || name == ".."
-                    || name.contains('\\')
-                    || name.bytes().any(|byte| byte.is_ascii_control())
-                {
-                    return Err(corrupt("replica generation database path is invalid"));
-                }
-                let child_relative = format!("{relative}/{name}");
-                if child_relative.len() > crate::MAX_GENERATION_PATH_BYTES {
-                    return Err(corrupt("replica generation database path is too long"));
-                }
-                let kind = entry.file_type().map_err(crate::io_error)?;
-                if kind.is_file() && !kind.is_symlink() {
-                    let bytes = entry.metadata().map_err(crate::io_error)?.len();
-                    files.push((child_relative, entry.path(), bytes));
-                } else if kind.is_dir() && !kind.is_symlink() {
-                    if root_mode == RootMode::Installed {
-                        directories.push(entry.path());
-                    }
-                    stack.push((child_relative, entry.path()));
-                } else {
-                    return Err(corrupt(
-                        "replica generation contains a symbolic link or special member",
-                    ));
-                }
-            }
-        }
-        if let Some(directory) = &integrity_directory {
-            for entry in fs::read_dir(directory).map_err(crate::io_error)? {
-                let entry = entry.map_err(crate::io_error)?;
-                count(&mut entries_seen, config.max_inventory_entries)?;
-                let name = entry
-                    .file_name()
-                    .into_string()
-                    .map_err(|_| corrupt("replica generation integrity entry is not UTF-8"))?;
-                let kind = entry.file_type().map_err(crate::io_error)?;
-                if !kind.is_file() || kind.is_symlink() {
-                    return Err(corrupt(
-                        "replica generation integrity namespace contains a special member",
-                    ));
-                }
-                let relative = format!("integrity/{name}");
-                if relative.len() > crate::MAX_GENERATION_PATH_BYTES {
-                    return Err(corrupt("replica generation integrity path is too long"));
-                }
-                let bytes = entry.metadata().map_err(crate::io_error)?.len();
-                integrity_files.push((relative, entry.path(), bytes));
-            }
-        }
-        files.sort_by(|left, right| left.0.cmp(&right.0));
-        integrity_files.sort_by(|left, right| left.0.cmp(&right.0));
-        Ok(EnumeratedInventory {
-            files,
-            integrity_files,
-            directories,
-            has_integrity_directory: integrity_directory.is_some(),
-        })
+fn read_directory(
+    path: &Path,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+) -> Result<fs::ReadDir> {
+    metadata_result_operation(governor, context, || {
+        fs::read_dir(path).map_err(crate::io_error)
+    })
+}
+
+fn next_entry(
+    entries: &mut fs::ReadDir,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+) -> Result<Option<fs::DirEntry>> {
+    metadata_result_operation(governor, context, || {
+        entries.next().transpose().map_err(crate::io_error)
+    })
+}
+
+fn entry_kind(
+    entry: &fs::DirEntry,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+) -> Result<fs::FileType> {
+    metadata_result_operation(governor, context, || {
+        entry.file_type().map_err(crate::io_error)
+    })
+}
+
+fn entry_bytes(
+    entry: &fs::DirEntry,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+) -> Result<u64> {
+    metadata_result_operation(governor, context, || {
+        entry
+            .metadata()
+            .map(|metadata| metadata.len())
+            .map_err(crate::io_error)
     })
 }
 

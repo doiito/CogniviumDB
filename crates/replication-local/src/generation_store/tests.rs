@@ -6,9 +6,13 @@ use std::{
     sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
 };
 
-use cognivium_common::{Digest, SharedMemoryBudget, StableError, stream_io::FileIntegrity};
+use cognivium_common::{
+    Deadline, Digest, SharedMemoryBudget, StableError, stream_io::FileIntegrity,
+};
 use cognivium_replication_api::{LineageId, ReplicationReceiverState, ReplicationSeed, SourceId};
-use cognivium_resource_governor::{DeviceIoGovernor, IoClass, IoGovernorConfig};
+use cognivium_resource_governor::{
+    DeviceIoGovernor, DeviceIoOperationLimits, IoClass, IoContext, IoGovernorConfig,
+};
 
 use crate::{
     FaultAction, FaultController, FaultPoint, GenerationFile, GenerationReclamationFaultController,
@@ -18,6 +22,129 @@ use crate::{
 };
 
 use super::*;
+
+#[test]
+fn generation_inventory_admits_each_metadata_step_and_fails_before_limit() {
+    let temporary = persistent_test_directory();
+    let config = test_config();
+    let governor = governor();
+    let store =
+        LocalGenerationStore::initialize(temporary.path(), governor.clone(), config).unwrap();
+    let state = ReplicationReceiverState::from_seed(seed()).unwrap();
+    let staging = staged_generation(&store, &governor, config, &state, b"format");
+    fs::create_dir(staging.database_path().join("nested")).unwrap();
+    fs::write(staging.database_path().join("nested/PAYLOAD"), b"payload").unwrap();
+    let manifest = manifest_for_members(
+        &staging,
+        None,
+        state,
+        &[
+            RECEIVER_CONTROL_PATH,
+            "database/FORMAT",
+            "database/nested/PAYLOAD",
+        ],
+    );
+    let before = [
+        fs::read(staging.path().join(RECEIVER_CONTROL_PATH)).unwrap(),
+        fs::read(staging.database_path().join("FORMAT")).unwrap(),
+        fs::read(staging.database_path().join("nested/PAYLOAD")).unwrap(),
+    ];
+    let parent = SharedMemoryBudget::new(1024 * 1024);
+    let deadline = Deadline::after(std::time::Duration::from_secs(30));
+    let limits = |maximum_metadata_operations| DeviceIoOperationLimits {
+        maximum_admitted_data_bytes: 1024 * 1024,
+        maximum_metadata_operations,
+    };
+
+    let (observed, observer) = governor
+        .observe_read_operation(&parent, limits(100), deadline)
+        .unwrap();
+    inventory::verify_repair_candidate_namespace(
+        staging.path(),
+        &manifest,
+        &observed,
+        IoContext::maintenance(),
+        config,
+    )
+    .unwrap();
+    drop(observed);
+    let needed = observer.seal().unwrap().metadata_operations;
+    assert!(
+        needed > 10,
+        "directory iteration must not count as one operation"
+    );
+
+    let (observed, observer) = governor
+        .observe_read_operation(&parent, limits(100), deadline)
+        .unwrap();
+    inventory::verify_namespace(
+        staging.path(),
+        &manifest,
+        &observed,
+        IoContext::maintenance(),
+        config,
+    )
+    .unwrap();
+    drop(observed);
+    assert!(observer.seal().unwrap().metadata_operations >= needed);
+
+    for maximum in [1, needed - 1] {
+        let (observed, observer) = governor
+            .observe_read_operation(&parent, limits(maximum), deadline)
+            .unwrap();
+        let failure = inventory::verify_repair_candidate_namespace(
+            staging.path(),
+            &manifest,
+            &observed,
+            IoContext::maintenance(),
+            config,
+        )
+        .unwrap_err();
+        assert_eq!(failure.code, "IO_OPERATION_LIMIT");
+        drop(observed);
+        let receipt = observer.seal().unwrap();
+        assert_eq!(receipt.metadata_operations, maximum);
+        assert_eq!(receipt.completed_write_bytes, 0);
+    }
+    assert_eq!(
+        fs::read(staging.path().join(RECEIVER_CONTROL_PATH)).unwrap(),
+        before[0]
+    );
+    assert_eq!(
+        fs::read(staging.database_path().join("FORMAT")).unwrap(),
+        before[1]
+    );
+    assert_eq!(
+        fs::read(staging.database_path().join("nested/PAYLOAD")).unwrap(),
+        before[2]
+    );
+
+    let unknown = staging.database_path().join("nested/UNKNOWN");
+    fs::write(&unknown, b"extra").unwrap();
+    assert!(
+        inventory::verify_repair_candidate_namespace(
+            staging.path(),
+            &manifest,
+            &governor,
+            IoContext::maintenance(),
+            config,
+        )
+        .is_err()
+    );
+    fs::remove_file(unknown).unwrap();
+    fs::create_dir(staging.path().join("integrity")).unwrap();
+    fs::write(staging.path().join("integrity/UNKNOWN"), b"extra").unwrap();
+    assert!(
+        inventory::verify_repair_candidate_namespace(
+            staging.path(),
+            &manifest,
+            &governor,
+            IoContext::maintenance(),
+            config,
+        )
+        .is_err()
+    );
+}
 
 #[test]
 fn generation_parent_allows_upgrade_and_rejects_downgrade() {
