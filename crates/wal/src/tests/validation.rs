@@ -44,6 +44,58 @@ fn wal_readonly_missing_state_is_never_created_or_repaired() {
 }
 
 #[test]
+fn immutable_wal_open_rejects_writes_and_torn_tail_without_mutation() {
+    let directory = tempfile::tempdir().unwrap();
+    let writer = seed(directory.path());
+    let current = writer.current_path();
+    let expected_head = writer.head();
+    writer.sync().unwrap();
+    drop(writer);
+    let before = bytes(directory.path());
+    let (mut readonly, frames) =
+        SegmentedWal::open_with_config(directory.path(), config(), OpenMode::ExistingReadOnly)
+            .unwrap();
+    assert_eq!(readonly.head(), expected_head);
+    assert_eq!(frames.len(), expected_head as usize);
+    readonly.sync().unwrap();
+    assert_eq!(
+        readonly
+            .append(expected_head + 1, b"forbidden")
+            .unwrap_err()
+            .code,
+        "WAL_READ_ONLY"
+    );
+    assert_eq!(
+        readonly
+            .append_offline_deferred(expected_head + 1, b"forbidden")
+            .unwrap_err()
+            .code,
+        "WAL_READ_ONLY"
+    );
+    assert_eq!(readonly.rotate().unwrap_err().code, "WAL_READ_ONLY");
+    assert_eq!(
+        readonly.reconcile_unreferenced_segments().unwrap_err().code,
+        "WAL_READ_ONLY"
+    );
+    drop(readonly);
+    assert_eq!(bytes(directory.path()), before);
+
+    let mut current_file = OpenOptions::new().append(true).open(&current).unwrap();
+    current_file.write_all(b"incomplete").unwrap();
+    current_file.sync_all().unwrap();
+    let torn = bytes(directory.path());
+    assert_eq!(
+        SegmentedWal::open_with_config(directory.path(), config(), OpenMode::ExistingReadOnly,)
+            .unwrap_err()
+            .code,
+        "WAL_READ_ONLY_TAIL"
+    );
+    assert_eq!(bytes(directory.path()), torn);
+    drop(SegmentedWal::open_with_config(directory.path(), config(), OpenMode::Existing).unwrap());
+    assert_eq!(bytes(directory.path()), before);
+}
+
+#[test]
 fn wal_manifest_structure_and_actual_coverage_fail_closed_without_mutation() {
     for case in 0..26 {
         let directory = tempfile::tempdir().unwrap();

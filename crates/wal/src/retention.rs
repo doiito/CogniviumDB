@@ -16,6 +16,7 @@ impl SegmentedWal {
         &mut self,
         anchor: WalRetentionAnchor,
     ) -> Result<WalRetentionPublication> {
+        self.require_writable()?;
         self.health.ensure_healthy()?;
         if self.manifest.retention_anchor.as_ref() == Some(&anchor)
             && anchor.commit_seq == self.last_seq

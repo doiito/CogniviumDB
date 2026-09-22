@@ -81,6 +81,9 @@ mod tests {
 pub enum OpenMode {
     /// Requires every active file. Never recreates missing WAL state.
     Existing,
+    /// Requires complete durable state and never modifies the WAL namespace.
+    /// Recoverable tail bytes are rejected instead of truncated.
+    ExistingReadOnly,
     /// Root FORMAT is absent: only a proven empty initialization can resume.
     InitializeEmpty,
     /// Standalone API: may initialize an absent, proven empty WAL namespace.

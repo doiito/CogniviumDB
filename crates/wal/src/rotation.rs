@@ -16,6 +16,7 @@ use std::io::{Seek, SeekFrom};
 
 impl SegmentedWal {
     pub(crate) fn rotate(&mut self) -> Result<()> {
+        self.require_writable()?;
         self.health.ensure_healthy()?;
         let seal_current = self.valid_len != 0;
         if !seal_current && self.manifest.format_version == 2 {

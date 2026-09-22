@@ -27,6 +27,32 @@ fn populated(path: &Path) -> SegmentedWal {
 }
 
 #[test]
+fn readonly_open_preserves_retired_segments_and_rejects_retention_publication() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut writer = populated(directory.path());
+    let retired = writer.advance_retention(anchor(20)).unwrap();
+    assert!(!retired.retired_segments.is_empty());
+    drop(writer);
+
+    let before = bytes(directory.path());
+    let (mut readonly, frames) =
+        SegmentedWal::open_with_config(directory.path(), config(), OpenMode::ExistingReadOnly)
+            .unwrap();
+    assert_eq!(readonly.head(), 20);
+    assert!(frames.is_empty());
+    assert_eq!(
+        readonly.advance_retention(anchor(20)).unwrap_err().code,
+        "WAL_READ_ONLY"
+    );
+    assert_eq!(
+        readonly.reconcile_unreferenced_segments().unwrap_err().code,
+        "WAL_READ_ONLY"
+    );
+    drop(readonly);
+    assert_eq!(bytes(directory.path()), before);
+}
+
+#[test]
 fn retention_manifest_re_roots_contiguous_tail_and_survives_rotations() {
     let directory = tempfile::tempdir().unwrap();
     let mut wal = populated(directory.path());

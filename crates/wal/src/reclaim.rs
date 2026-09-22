@@ -6,6 +6,7 @@ impl SegmentedWal {
     /// Reclaim only segment IDs absent from the installed Manifest. The Engine
     /// must validate every retention-anchor dependency before invoking this.
     pub fn reconcile_unreferenced_segments(&self) -> Result<WalReclaimReport> {
+        self.require_writable()?;
         self.health.ensure_healthy()?;
         let context = IoContext::maintenance();
         let mut report = crate::namespace::reconcile(

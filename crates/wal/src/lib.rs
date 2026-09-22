@@ -3,7 +3,7 @@
 //! Read-only inspection likewise requires an externally stable directory view.
 #![forbid(unsafe_code)]
 
-use cognivium_common::Result;
+use cognivium_common::{Result, StableError};
 use cognivium_resource_governor::{DeviceIoGovernor, IoContext, IoGovernorConfig};
 use std::{
     fs::File,
@@ -57,6 +57,7 @@ pub struct SegmentedWal {
     capacity: capacity::WalCapacityState,
     namespace: Arc<namespace::WalNamespaceCounters>,
     recovery_memory: WalRecoveryMemory,
+    read_only: bool,
 }
 
 impl SegmentedWal {
@@ -336,7 +337,17 @@ impl SegmentedWal {
             capacity: capacity::WalCapacityState::default(),
             namespace,
             recovery_memory,
+            read_only: mode == OpenMode::ExistingReadOnly,
         })
+    }
+    pub(crate) fn require_writable(&self) -> Result<()> {
+        if self.read_only {
+            return Err(StableError::new(
+                "WAL_READ_ONLY",
+                "read-only WAL cannot publish, append, rotate or reclaim",
+            ));
+        }
+        Ok(())
     }
     /// Payload-aware callers may cross-check, but never override, the frame ordinal.
     pub fn set_recovered_head(&mut self, commit_seq: u64) -> Result<()> {

@@ -21,6 +21,7 @@ impl SegmentedWal {
     }
 
     fn append_inner(&mut self, commit_seq: u64, payload: &[u8], sync_frame: bool) -> Result<()> {
+        self.require_writable()?;
         self.health.ensure_healthy()?;
         let expected = recovery::next_head(self.last_seq)?;
         if commit_seq != expected {
@@ -103,6 +104,9 @@ impl SegmentedWal {
 
     pub fn sync(&self) -> Result<()> {
         self.health.ensure_healthy()?;
+        if self.read_only {
+            return Ok(());
+        }
         let result = (|| {
             let attempt = self.health.fence.begin_io(PublicationPhase::DataSync)?;
             self.hooks.hit(FaultPoint::BeforeDataSync)?;

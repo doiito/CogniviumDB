@@ -140,6 +140,9 @@ pub(crate) fn recovery_required(message: impl Into<String>) -> StableError {
 pub(crate) fn corrupt(message: impl Into<String>) -> StableError {
     StableError::new("WAL_CORRUPT", message)
 }
+pub(crate) fn read_only_tail(message: impl Into<String>) -> StableError {
+    StableError::new("WAL_READ_ONLY_TAIL", message)
+}
 pub(crate) fn limit(message: impl Into<String>) -> StableError {
     StableError {
         code: "WAL_BACKPRESSURE".into(),

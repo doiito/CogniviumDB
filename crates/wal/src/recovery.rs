@@ -183,12 +183,12 @@ pub(crate) fn open(
     } = resources;
     config.validate()?;
     let context = IoContext::commit_recovery();
-    if mode != OpenMode::Existing {
+    if !matches!(mode, OpenMode::Existing | OpenMode::ExistingReadOnly) {
         crate::namespace::create_directories(database_dir, governor, context, namespace)?;
     }
     crate::namespace::ensure_directory(database_dir, governor, context, namespace)?;
     let directory = database_dir.join("wal");
-    if mode != OpenMode::Existing
+    if !matches!(mode, OpenMode::Existing | OpenMode::ExistingReadOnly)
         && !crate::namespace::path_exists(&directory, governor, context, namespace)?
     {
         crate::namespace::create_directory(&directory, governor, context, namespace)?;
@@ -208,7 +208,7 @@ pub(crate) fn open(
         namespace,
     )?;
     if !has_manifest {
-        if mode == OpenMode::Existing {
+        if matches!(mode, OpenMode::Existing | OpenMode::ExistingReadOnly) {
             return Err(corrupt("active WAL Manifest is missing"));
         }
         if !inventory.initialization_only {
@@ -222,7 +222,7 @@ pub(crate) fn open(
     let mut scanned = scan_with(
         &directory,
         config,
-        true,
+        mode != OpenMode::ExistingReadOnly,
         ScanResources {
             governor,
             context: IoContext::commit_recovery(),
@@ -239,6 +239,14 @@ pub(crate) fn open(
         return Err(corrupt(
             "missing root FORMAT with nonempty WAL cannot initialize",
         ));
+    }
+    if mode == OpenMode::ExistingReadOnly {
+        if scanned.inspection.observed_current_bytes != scanned.inspection.valid_current_bytes {
+            return Err(crate::model::read_only_tail(
+                "read-only WAL has an uncommitted current-segment tail",
+            ));
+        }
+        return Ok(scanned);
     }
     let result = (|| {
         let mut attempt = health.fence.begin_io(PublicationPhase::RecoverySync)?;
