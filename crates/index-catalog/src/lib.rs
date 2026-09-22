@@ -357,6 +357,27 @@ impl IndexCatalog {
         Ok(self.read()?.entries.values().cloned().collect())
     }
 
+    /// Visits each catalog-bound physical artifact without cloning full
+    /// generation records. The callback runs under a read lock and must not
+    /// re-enter a catalog mutation path.
+    pub fn visit_bound_artifacts<E>(
+        &self,
+        mut visit: impl FnMut(&IndexId, Generation, &Digest) -> std::result::Result<(), E>,
+    ) -> Result<std::result::Result<(), E>> {
+        let state = self.read()?;
+        for ((id, generation), record) in &state.entries {
+            if record.state == LifecycleState::Reclaimed {
+                continue;
+            }
+            if let Some(binding) = &record.artifact {
+                if let Err(error) = visit(id, *generation, &binding.manifest_digest) {
+                    return Ok(Err(error));
+                }
+            }
+        }
+        Ok(Ok(()))
+    }
+
     fn read(&self) -> Result<std::sync::RwLockReadGuard<'_, State>> {
         self.state
             .read()
@@ -464,6 +485,61 @@ mod tests {
             reclaimed_at: None,
             failure_code: None,
         }
+    }
+
+    #[test]
+    fn bound_artifact_visitor_is_ordered_skips_reclaimed_and_stops_on_error() {
+        let catalog = IndexCatalog::default();
+        let id = IndexId::parse("claim-current").unwrap();
+        {
+            let mut state = catalog.write().unwrap();
+            for generation in 1..=5 {
+                let mut entry = record(generation, 1);
+                entry.state = if generation == 3 {
+                    LifecycleState::Reclaimed
+                } else {
+                    LifecycleState::Ready
+                };
+                if generation != 5 {
+                    entry.artifact = Some(GenerationArtifact {
+                        manifest_digest: Digest::blake3(&generation.to_be_bytes()),
+                        watermark: entry.watermark,
+                        total_bytes: 1,
+                        verification: IndexVerificationReport {
+                            checked_files: 1,
+                            ..IndexVerificationReport::default()
+                        },
+                    });
+                }
+                state
+                    .entries
+                    .insert((id.clone(), Generation(generation)), entry);
+            }
+        }
+
+        let mut visited = Vec::new();
+        catalog
+            .visit_bound_artifacts(|_, generation, _| {
+                visited.push(generation.0);
+                Ok::<(), ()>(())
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(visited, [1, 2, 4]);
+
+        visited.clear();
+        let stopped = catalog
+            .visit_bound_artifacts(|_, generation, _| {
+                visited.push(generation.0);
+                if generation.0 == 2 {
+                    Err("stop")
+                } else {
+                    Ok(())
+                }
+            })
+            .unwrap();
+        assert_eq!(stopped, Err("stop"));
+        assert_eq!(visited, [1, 2]);
     }
 
     #[test]

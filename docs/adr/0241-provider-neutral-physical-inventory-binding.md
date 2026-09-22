@@ -14,7 +14,10 @@ temporal等catalog记录因此可能
 
 ## 2. 枚举修正
 
-物理备份从`IndexCatalog::all_records()`遍历每个非`Reclaimed`且带artifact绑定的记录，
+物理备份通过`IndexCatalog::visit_bound_artifacts`按key顺序遍历每个非`Reclaimed`且带artifact
+绑定的记录；visitor在catalog只读锁下消费借用的身份与摘要，遇错立即停止，不预先克隆
+完整`GenerationRecord`集合。外层一致性读屏障和Engine state读锁原本已覆盖artifact导出I/O，
+新增catalog只读锁不改变提交可见性；visitor不得反向调用catalog写入口。
 按catalog中的IndexId/generation构造唯一ArtifactKey，沿用现有`add_artifact_generation`的
 Manifest与文件强校验、预算和重复路径拒绝。retention artifact继续由独立catalog枚举，防止
 两个catalog的身份域混淆。没有artifact的内存索引不产生物理成员。该规则不按provider名字
