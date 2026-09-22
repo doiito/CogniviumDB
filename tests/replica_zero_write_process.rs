@@ -27,6 +27,9 @@ enum TreeMember {
         bytes: u64,
         digest: Digest,
     },
+    SymbolicLink {
+        target: std::path::PathBuf,
+    },
 }
 
 fn snapshot(root: &Path) -> BTreeMap<String, TreeMember> {
@@ -41,7 +44,11 @@ fn snapshot(root: &Path) -> BTreeMap<String, TreeMember> {
                 .to_owned();
             let metadata = fs::symlink_metadata(&path).unwrap();
             let mode = metadata.permissions().mode();
-            let member = if metadata.is_dir() {
+            let member = if metadata.file_type().is_symlink() {
+                TreeMember::SymbolicLink {
+                    target: fs::read_link(&path).unwrap(),
+                }
+            } else if metadata.is_dir() {
                 visit(root, &path, members);
                 TreeMember::Directory { mode }
             } else {
@@ -221,6 +228,19 @@ fn assert_trace_is_read_only(parent: &Path, prefix: &str, candidate: &Path) {
     assert!(opens > 0, "strace did not record any file opens");
 }
 
+fn trace_verify(binary: &str, replica: &Path, trace: &Path) -> std::process::Output {
+    Command::new("strace")
+        .args(["-ff", "-qq", "-yy", "-s", "256", "-e", "trace=all", "-o"])
+        .arg(trace)
+        .arg(binary)
+        .arg("verify")
+        .arg("--replica-root")
+        .arg(replica)
+        .args(GENERATION_OPTIONS)
+        .output()
+        .unwrap()
+}
+
 #[test]
 fn syscall_classifier_rejects_mutation_and_allows_read_only_io() {
     let root = "/persistent/replica";
@@ -290,16 +310,7 @@ fn managed_replica_verify_makes_no_write_syscalls() {
 
     let before = snapshot(&replica);
     let trace = temporary.path().join("verify.trace");
-    let verified = Command::new("strace")
-        .args(["-ff", "-qq", "-yy", "-s", "256", "-e", "trace=all", "-o"])
-        .arg(&trace)
-        .arg(binary)
-        .arg("verify")
-        .arg("--replica-root")
-        .arg(&replica)
-        .args(GENERATION_OPTIONS)
-        .output()
-        .unwrap();
+    let verified = trace_verify(binary, &replica, &trace);
     assert!(
         verified.status.success(),
         "traced verify failed: {}",
@@ -310,4 +321,20 @@ fn managed_replica_verify_makes_no_write_syscalls() {
     assert_eq!(report["receipt"]["verified_head"], 1);
     assert_trace_is_read_only(temporary.path(), "verify.trace.", &replica);
     assert_eq!(before, snapshot(&replica));
+
+    fs::remove_file(replica.join("REPLICA-LOCK")).unwrap();
+    let missing_lock = snapshot(&replica);
+    let trace = temporary.path().join("missing-lock.trace");
+    let failed = trace_verify(binary, &replica, &trace);
+    assert!(!failed.status.success(), "missing root lock was accepted");
+    assert_trace_is_read_only(temporary.path(), "missing-lock.trace.", &replica);
+    assert_eq!(missing_lock, snapshot(&replica));
+
+    std::os::unix::fs::symlink("REPLICA-SERVICE-LOCK", replica.join("REPLICA-LOCK")).unwrap();
+    let symbolic_lock = snapshot(&replica);
+    let trace = temporary.path().join("symbolic-lock.trace");
+    let failed = trace_verify(binary, &replica, &trace);
+    assert!(!failed.status.success(), "symbolic root lock was accepted");
+    assert_trace_is_read_only(temporary.path(), "symbolic-lock.trace.", &replica);
+    assert_eq!(symbolic_lock, snapshot(&replica));
 }

@@ -1,6 +1,6 @@
 # ADR-0242：受管副本只读验证的系统调用级零写入门禁
 
-- 状态：Partial（clean受管副本verify已通过本机独立进程系统调用门禁）
+- 状态：Partial（clean、缺失和符号链接root锁的受管副本verify已通过本机独立进程系统调用门禁）
 - 日期：2026-09-22
 - 关联：ADR-0238、0239、0240、0241
 
@@ -47,9 +47,10 @@ Engine暴露专用只读验证打开入口，CLI仅在`verify`子命令使用它
 
 ## 5. 当前证据
 
-本机持久卷上的V2 backup→seed→独立`verify`已用所有线程的全系统调用trace及前后目录树
+本机持久卷上的V2 backup→seed→独立`verify`，以及缺失/符号链接root锁的失败分支，已用所有线程的
+全系统调用trace及前后目录树
 成员/权限/长度/内容摘要对拍通过。第一轮门禁实际捕获了服务reader以`O_RDWR|O_CREAT`
 打开服务锁的问题；专用验证reader改用现有root锁的只读共享租约后通过。纯解析器反例测试、
 root共享锁并发/缺失/符号链接测试及原replica-admin进程E2E均通过。CLI现在直接返回打开时的
-`VerificationReport`，消除同一请求中第二次`Database::verify()`完整扫描。该结果只认证clean CLI入口；
-repair workspace和失败分支尚未取得同等级证据。
+`VerificationReport`，消除同一请求中第二次`Database::verify()`完整扫描。该结果只认证上述
+三个CLI场景；repair workspace、WAL/索引损坏及其他失败分支尚未取得同等级证据。
