@@ -71,6 +71,8 @@ impl GenerationRepairSemanticVerifier for TestSemanticVerifier {
     ) -> cognivium_common::Result<GenerationRepairSemanticReceipt> {
         let payload = fs::read(request.candidate_root.join(RECEIVER_CONTROL_PATH))
             .map_err(crate::io_error)?;
+        let accounted = request.memory.reserve(payload.len())?;
+        drop(accounted);
         GenerationRepairSemanticReceipt::new(
             request,
             "test-publication-database-v1",

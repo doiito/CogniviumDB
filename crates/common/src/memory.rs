@@ -11,6 +11,7 @@ struct Budget {
     used: AtomicUsize,
     peak: AtomicUsize,
     parent: Option<SharedMemoryBudget>,
+    prepaid: Option<Box<MemoryReservation>>,
 }
 
 #[derive(Debug, Clone)]
@@ -30,6 +31,7 @@ impl SharedMemoryBudget {
             used: AtomicUsize::new(0),
             peak: AtomicUsize::new(0),
             parent: None,
+            prepaid: None,
         }))
     }
 
@@ -42,6 +44,7 @@ impl SharedMemoryBudget {
             used: AtomicUsize::new(0),
             peak: AtomicUsize::new(0),
             parent: Some(self.clone()),
+            prepaid: None,
         }))
     }
 
@@ -56,6 +59,29 @@ impl SharedMemoryBudget {
 
     pub fn shares_account(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
+    }
+
+    /// True only when this budget or an ancestor owns a prior reservation.
+    pub fn is_prepaid(&self) -> bool {
+        self.prepaid_capacity().is_some()
+    }
+
+    /// Returns the usable cap along the path to an already-charged sponsor.
+    /// A child may advertise a larger limit than its parent; that excess is
+    /// not funded and must not be accepted as an admission guarantee.
+    pub fn prepaid_capacity(&self) -> Option<usize> {
+        let mut current = self;
+        let mut capacity = usize::MAX;
+        loop {
+            capacity = capacity.min(current.0.limit);
+            if current.0.prepaid.is_some() {
+                return Some(capacity);
+            }
+            match current.0.parent.as_ref() {
+                Some(parent) => current = parent,
+                None => return None,
+            }
+        }
     }
 
     pub fn reserve(&self, bytes: usize) -> Result<MemoryReservation> {
@@ -102,6 +128,20 @@ impl Drop for MemoryReservation {
 impl MemoryReservation {
     pub const fn bytes(&self) -> usize {
         self.bytes
+    }
+
+    /// Delegates this already-charged capacity to a bounded subledger. The
+    /// original charge outlives every clone, child and allocation of the new
+    /// budget; downstream reservations do not charge its original parent twice.
+    pub fn into_prepaid_budget(self) -> SharedMemoryBudget {
+        let limit = self.bytes;
+        SharedMemoryBudget(Arc::new(Budget {
+            limit,
+            used: AtomicUsize::new(0),
+            peak: AtomicUsize::new(0),
+            parent: None,
+            prepaid: Some(Box::new(self)),
+        }))
     }
 
     /// Extends this non-cloneable owner without creating a second token.
@@ -235,6 +275,36 @@ mod tests {
         assert!(root.shares_account(&root.clone()));
         assert!(!root.shares_account(&root.child(1024)));
         assert!(!root.shares_account(&SharedMemoryBudget::new(1024)));
+    }
+
+    #[test]
+    fn prepaid_child_spends_one_parent_charge_and_outlives_its_creator() {
+        let parent = SharedMemoryBudget::new(100);
+        let admission = parent.child(80);
+        assert!(!parent.is_prepaid());
+        let prepaid = admission.reserve(60).unwrap().into_prepaid_budget();
+        assert!(prepaid.is_prepaid());
+        assert_eq!(parent.usage().used, 60);
+        assert_eq!(prepaid.usage().limit, 60);
+        assert!(prepaid.reserve(61).is_err());
+        assert_eq!(parent.usage().used, 60);
+
+        let semantic = prepaid.child(40);
+        assert!(semantic.is_prepaid());
+        assert_eq!(semantic.prepaid_capacity(), Some(40));
+        assert_eq!(prepaid.child(80).prepaid_capacity(), Some(60));
+        let held = semantic.reserve(40).unwrap();
+        assert_eq!(semantic.usage().used, 40);
+        assert_eq!(prepaid.usage().used, 40);
+        assert_eq!(parent.usage().used, 60);
+        assert!(semantic.reserve(1).is_err());
+        assert_eq!(parent.usage().used, 60);
+        drop(prepaid);
+        drop(semantic);
+        assert_eq!(parent.usage().used, 60);
+        drop(held);
+        assert_eq!(parent.usage().used, 0);
+        assert_eq!(admission.usage().used, 0);
     }
 
     #[test]

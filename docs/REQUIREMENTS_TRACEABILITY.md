@@ -108,6 +108,11 @@ ADR-0245将governed设备数据按read/write/unclassified分账，并在只读�
 准入前拒绝write与unclassified；真实只读Engine测试的已完成governed数据均为read。
 这仍未覆盖metadata写系统调用、resolver和直接I/O，不能将该局部read计数充作完整repair
 `backend_read_bytes`或零写入认证。
+ADR-0246已把repair admission的整笔resident预留转换为原父预算赞助的预付费子账本，
+正常验证、恢复和同名碰撞共享同一父能力而每次调用独立计量峰值；通用端口拒绝独立根、
+低报峰值或验证器返回后仍持有allocation。common及replication-local单元和发布故障
+矩阵验证此合同。真实Engine验证器的所有堆分配、metadata和直接I/O尚未接入完整收据，
+故不能据此认定全链路资源或生产级repair已完成。
 
 ADR-0237的资源准入切片现已进一步落地：execution plan v6和固定768-byte bootstrap v3完整绑定语义
 profile；resident峰值、backend读取、metadata和elapsed上限分别进入父内存、设备I/O、操作数和全程deadline

@@ -715,7 +715,23 @@ fn generation_repair_admission_holds_parent_memory_and_capacity_without_staging_
     );
     admission.check_deadline().unwrap();
     let admitted_resident_bytes = admission.execution_plan().resident_bytes;
+    let semantic_memory = admission.semantic_memory.clone();
+    assert!(semantic_memory.is_prepaid());
+    assert_eq!(
+        semantic_memory.usage().limit as u64,
+        admission
+            .execution_plan()
+            .semantic_profile
+            .limits
+            .maximum_resident_bytes
+    );
+    let held = semantic_memory.reserve(1).unwrap();
+    assert_eq!(parent.usage().used, admitted_resident_bytes);
     drop(admission);
+    assert_eq!(parent.usage().used, admitted_resident_bytes);
+    drop(semantic_memory);
+    assert_eq!(parent.usage().used, admitted_resident_bytes);
+    drop(held);
     assert_eq!(parent.usage().used, 0);
     assert_eq!(governor.snapshot().unwrap().capacity.reserved_bytes, 0);
 

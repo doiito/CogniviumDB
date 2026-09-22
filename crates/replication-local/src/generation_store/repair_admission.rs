@@ -377,7 +377,7 @@ pub struct GenerationRepairAdmission {
     source_manifest: ReplicaGenerationManifest,
     execution_plan: GenerationRepairExecutionPlan,
     deadline: Deadline,
-    memory: MemoryReservation,
+    pub(super) semantic_memory: SharedMemoryBudget,
     capacity: DeviceCapacityPermit,
 }
 
@@ -401,13 +401,14 @@ impl GenerationRepairAdmission {
             ));
         }
         deadline.check().map_err(|_| timeout())?;
+        let semantic_memory = semantic_memory_scope(memory, &execution_plan)?;
         Ok(Self {
             root,
             logical_plan,
             source_manifest,
             execution_plan,
             deadline,
-            memory,
+            semantic_memory,
             capacity,
         })
     }
@@ -429,7 +430,7 @@ impl GenerationRepairAdmission {
     }
 
     pub const fn reserved_memory_bytes(&self) -> usize {
-        self.memory.bytes()
+        self.execution_plan.resident_bytes
     }
 
     pub fn reserved_capacity_bytes(&self) -> u64 {
@@ -750,16 +751,36 @@ impl LocalGenerationStore {
             self.config.capacity_emergency_reserve_bytes,
         )?;
         deadline.check().map_err(|_| timeout())?;
+        let semantic_memory = semantic_memory_scope(memory, &execution_plan)?;
         Ok(GenerationRepairAdmission {
             root: self.root.clone(),
             logical_plan,
             source_manifest: source,
             execution_plan,
             deadline,
-            memory,
+            semantic_memory,
             capacity,
         })
     }
+}
+
+fn semantic_memory_scope(
+    memory: MemoryReservation,
+    execution_plan: &GenerationRepairExecutionPlan,
+) -> Result<SharedMemoryBudget> {
+    let limit = usize::try_from(
+        execution_plan
+            .semantic_profile
+            .limits
+            .maximum_resident_bytes,
+    )
+    .map_err(|_| limit("repair semantic resident bytes exceed address space"))?;
+    if limit > memory.bytes() {
+        return Err(invalid(
+            "repair semantic resident limit exceeds its prepaid admission",
+        ));
+    }
+    Ok(memory.into_prepaid_budget().child(limit))
 }
 
 fn maximum_tree_reader_bytes(

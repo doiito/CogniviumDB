@@ -135,6 +135,7 @@ impl GenerationRepairWorkspace {
                 execution_digest: &self.execution_plan().execution_digest,
                 profile: &self.execution_plan().semantic_profile,
                 deadline: self.admission.deadline(),
+                memory: &self.admission.semantic_memory,
             };
             verify_repair_semantics(verifier, &request)?
         };

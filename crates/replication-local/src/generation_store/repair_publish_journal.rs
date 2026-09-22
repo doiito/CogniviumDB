@@ -679,6 +679,7 @@ pub(super) fn initialize_sealed_journal(
         execution_digest: &workspace.execution_plan().execution_digest,
         profile: &workspace.execution_plan().semantic_profile,
         deadline: workspace.admission.deadline(),
+        memory: &workspace.admission.semantic_memory,
     })?;
     let staging = workspace
         .path

@@ -134,6 +134,7 @@ impl GenerationRepairWorkspace {
                 execution_digest: &self.execution_plan().execution_digest,
                 profile: &self.execution_plan().semantic_profile,
                 deadline: self.admission.deadline(),
+                memory: &self.admission.semantic_memory,
             };
             receipt.validate_against(&request)?;
             self.verify_current_attempt_coverage()?;
@@ -249,6 +250,7 @@ impl LocalGenerationStore {
                     &execution.semantic_profile,
                     verifier,
                     workspace.admission.deadline(),
+                    &workspace.admission.semantic_memory,
                 )?;
                 io::remove_directory_all(&candidate_path, &self.governor, self.context)?;
                 hooks.hit(RepairPublicationFaultPoint::CollisionCandidateRemoved)?;
@@ -382,7 +384,9 @@ impl LocalGenerationStore {
             return self.publish_generation_repair_inner(workspace, verifier, hooks);
         }
 
-        let _memory = memory.reserve(inspection.resident_bytes()?)?;
+        let prepaid_memory = memory
+            .reserve(inspection.resident_bytes()?)?
+            .into_prepaid_budget();
         let deadline = Deadline::after(std::time::Duration::from_millis(
             inspection.deadline_millis(),
         ));
@@ -394,6 +398,14 @@ impl LocalGenerationStore {
                 "repair recovery semantic profile differs from its journal",
             ));
         }
+        let semantic_limit = usize::try_from(profile.limits.maximum_resident_bytes)
+            .map_err(|_| limit("repair recovery semantic memory exceeds address space"))?;
+        if semantic_limit > prepaid_memory.usage().limit {
+            return Err(limit(
+                "repair recovery semantic memory exceeds its prepaid admission",
+            ));
+        }
+        let semantic_memory = prepaid_memory.child(semantic_limit);
         let _capacity = if inspection.observed_phase == RepairPublicationPhase::CurrentVisible {
             None
         } else {
@@ -409,6 +421,7 @@ impl LocalGenerationStore {
             execution_digest,
             profile: &profile,
             deadline,
+            memory: &semantic_memory,
         };
         let mut semantic_receipt = verify_repair_semantics(verifier, &request)?;
         let identity_after = generation_namespace_identity(
@@ -473,6 +486,7 @@ impl LocalGenerationStore {
                         &profile,
                         verifier,
                         deadline,
+                        &semantic_memory,
                     )?;
                     io::remove_directory_all(&candidate, &self.governor, self.context)?;
                     hooks.hit(RepairPublicationFaultPoint::CollisionCandidateRemoved)?;
@@ -611,6 +625,7 @@ fn validate_existing_target(
     profile: &super::GenerationRepairSemanticProfile,
     verifier: &dyn GenerationRepairSemanticVerifier,
     deadline: cognivium_common::Deadline,
+    semantic_memory: &SharedMemoryBudget,
 ) -> Result<GenerationRepairSemanticReceipt> {
     let before = load_generation_manifest(
         &store.generations,
@@ -632,6 +647,7 @@ fn validate_existing_target(
         execution_digest,
         profile,
         deadline,
+        memory: semantic_memory,
     };
     let receipt = verify_repair_semantics(verifier, &request)?;
     let identity_after = generation_namespace_identity(

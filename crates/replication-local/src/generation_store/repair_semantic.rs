@@ -1,6 +1,6 @@
 use std::{fmt::Debug, path::Path};
 
-use cognivium_common::{Deadline, Digest, Result, StableError};
+use cognivium_common::{Deadline, Digest, Result, SharedMemoryBudget, StableError};
 use serde::{Deserialize, Serialize};
 
 use crate::{ReplicaGenerationManifest, error, generation_manifest::validate_digest};
@@ -93,6 +93,8 @@ pub struct GenerationRepairSemanticRequest<'a> {
     pub execution_digest: &'a Digest,
     pub profile: &'a GenerationRepairSemanticProfile,
     pub deadline: Deadline,
+    /// Live verifier execution requires a parent-prepaid semantic memory capability.
+    pub memory: &'a SharedMemoryBudget,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -235,8 +237,56 @@ pub fn verify_repair_semantics(
             "repair semantic verifier profile differs from admission",
         ));
     }
-    let receipt = verifier.verify(request)?;
+    let memory = request.memory;
+    let requested_limit = request.profile.limits.maximum_resident_bytes;
+    if u64::try_from(memory.usage().limit).ok() != Some(requested_limit)
+        || memory
+            .prepaid_capacity()
+            .and_then(|funded| u64::try_from(funded).ok())
+            != Some(requested_limit)
+    {
+        return Err(error(
+            "REPLICA_REPAIR_SEMANTIC_RESOURCE",
+            "repair semantic memory is not bounded by its prepaid profile",
+        ));
+    }
+    // A recovered publication can verify more than one candidate under the
+    // same prepaid admission. Keep each receipt's peak local to its call.
+    // Atomically fence the entire semantic allowance against another verifier
+    // sharing this admission. This is an internal charge to the prepaid
+    // subledger, not a second charge to the caller's original parent.
+    let invocation_memory = memory
+        .reserve(memory.usage().limit)
+        .map_err(|cause| {
+            error(
+                "REPLICA_REPAIR_SEMANTIC_RESOURCE",
+                format!("repair semantic allowance is already in use: {cause}"),
+            )
+        })?
+        .into_prepaid_budget();
+    let invocation = GenerationRepairSemanticRequest {
+        candidate_root: request.candidate_root,
+        source_manifest: request.source_manifest,
+        execution_digest: request.execution_digest,
+        profile: request.profile,
+        deadline: request.deadline,
+        memory: &invocation_memory,
+    };
+    let receipt = verifier.verify(&invocation)?;
     request.deadline.check()?;
+    let measured = invocation_memory.usage();
+    if measured.used != 0 {
+        return Err(error(
+            "REPLICA_REPAIR_SEMANTIC_RESOURCE",
+            "repair semantic verifier retained live memory after its receipt",
+        ));
+    }
+    if receipt.resident_bytes < u64::try_from(measured.peak).unwrap_or(u64::MAX) {
+        return Err(error(
+            "REPLICA_REPAIR_SEMANTIC_RESOURCE",
+            "repair semantic receipt understates measured resident memory",
+        ));
+    }
     receipt.validate_against(request)?;
     Ok(receipt)
 }
@@ -289,6 +339,11 @@ fn conflict(message: impl Into<String>) -> StableError {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{
+        Mutex,
+        atomic::{AtomicUsize, Ordering},
+    };
+
     use super::*;
 
     fn limits() -> GenerationRepairSemanticLimits {
@@ -327,6 +382,42 @@ mod tests {
     #[derive(Debug)]
     struct CompileOnlyVerifier;
 
+    #[derive(Debug)]
+    struct MemoryVerifier {
+        allocated_bytes: usize,
+        reported_bytes: u64,
+        calls: AtomicUsize,
+        retain: bool,
+        live: Mutex<Option<cognivium_common::MemoryReservation>>,
+    }
+
+    impl GenerationRepairSemanticVerifier for MemoryVerifier {
+        fn profile(&self) -> Result<GenerationRepairSemanticProfile> {
+            GenerationRepairSemanticProfile::new("engine-v1", limits())
+        }
+
+        fn verify(
+            &self,
+            request: &GenerationRepairSemanticRequest<'_>,
+        ) -> Result<GenerationRepairSemanticReceipt> {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            let held = request.memory.reserve(self.allocated_bytes)?;
+            if self.retain {
+                *self.live.lock().expect("test verifier lock") = Some(held);
+            }
+            GenerationRepairSemanticReceipt::new(
+                request,
+                "database-v1",
+                Digest::blake3(b"measured-memory-authority"),
+                self.reported_bytes,
+                0,
+                0,
+                0,
+                0,
+            )
+        }
+    }
+
     impl GenerationRepairSemanticVerifier for CompileOnlyVerifier {
         fn profile(&self) -> Result<GenerationRepairSemanticProfile> {
             GenerationRepairSemanticProfile::new("compile-only", limits())
@@ -347,12 +438,14 @@ mod tests {
         let fixture = crate::generation_repair_tests::fixture();
         let admitted = GenerationRepairSemanticProfile::new("engine-v1", limits()).unwrap();
         let execution = Digest::blake3(b"semantic-profile-mismatch");
+        let memory = SharedMemoryBudget::new(50);
         let request = GenerationRepairSemanticRequest {
             candidate_root: Path::new("candidate"),
             source_manifest: &fixture.source,
             execution_digest: &execution,
             profile: &admitted,
             deadline: Deadline::after(std::time::Duration::from_secs(1)),
+            memory: &memory,
         };
         assert_eq!(
             verify_repair_semantics(&CompileOnlyVerifier, &request)
@@ -363,16 +456,132 @@ mod tests {
     }
 
     #[test]
+    fn semantic_verifier_requires_prepaid_parent_and_cannot_understate_peak() {
+        let fixture = crate::generation_repair_tests::fixture();
+        let profile = GenerationRepairSemanticProfile::new("engine-v1", limits()).unwrap();
+        let execution = Digest::blake3(b"semantic-memory-binding");
+        let independent = SharedMemoryBudget::new(50);
+        let verifier = MemoryVerifier {
+            allocated_bytes: 10,
+            reported_bytes: 10,
+            calls: AtomicUsize::new(0),
+            retain: false,
+            live: Mutex::new(None),
+        };
+        let request = GenerationRepairSemanticRequest {
+            candidate_root: Path::new("candidate"),
+            source_manifest: &fixture.source,
+            execution_digest: &execution,
+            profile: &profile,
+            deadline: Deadline::after(std::time::Duration::from_secs(2)),
+            memory: &independent,
+        };
+        assert_eq!(
+            verify_repair_semantics(&verifier, &request)
+                .unwrap_err()
+                .code,
+            "REPLICA_REPAIR_SEMANTIC_RESOURCE"
+        );
+        assert_eq!(verifier.calls.load(Ordering::Relaxed), 0);
+
+        let underfunded_parent = SharedMemoryBudget::new(1);
+        let underfunded_prepaid = underfunded_parent.reserve(1).unwrap().into_prepaid_budget();
+        let underfunded_child = underfunded_prepaid.child(50);
+        let underfunded_request = GenerationRepairSemanticRequest {
+            candidate_root: request.candidate_root,
+            source_manifest: request.source_manifest,
+            execution_digest: request.execution_digest,
+            profile: request.profile,
+            deadline: request.deadline,
+            memory: &underfunded_child,
+        };
+        assert_eq!(
+            verify_repair_semantics(&verifier, &underfunded_request)
+                .unwrap_err()
+                .code,
+            "REPLICA_REPAIR_SEMANTIC_RESOURCE"
+        );
+        assert_eq!(verifier.calls.load(Ordering::Relaxed), 0);
+
+        let parent = SharedMemoryBudget::new(50);
+        let prepaid = parent.reserve(50).unwrap().into_prepaid_budget();
+        let semantic = prepaid.child(50);
+        let request = GenerationRepairSemanticRequest {
+            memory: &semantic,
+            ..request
+        };
+        let competing = semantic.reserve(1).unwrap();
+        assert_eq!(
+            verify_repair_semantics(&verifier, &request)
+                .unwrap_err()
+                .code,
+            "REPLICA_REPAIR_SEMANTIC_RESOURCE"
+        );
+        drop(competing);
+        let understatement = MemoryVerifier {
+            allocated_bytes: 10,
+            reported_bytes: 9,
+            calls: AtomicUsize::new(0),
+            retain: false,
+            live: Mutex::new(None),
+        };
+        assert_eq!(
+            verify_repair_semantics(&understatement, &request)
+                .unwrap_err()
+                .code,
+            "REPLICA_REPAIR_SEMANTIC_RESOURCE"
+        );
+        assert_eq!(understatement.calls.load(Ordering::Relaxed), 1);
+        assert_eq!(semantic.usage().peak, 50);
+        assert_eq!(parent.usage().used, 50);
+        assert_eq!(
+            verify_repair_semantics(&verifier, &request)
+                .unwrap()
+                .resident_bytes,
+            10
+        );
+        let later_smaller_call = MemoryVerifier {
+            allocated_bytes: 5,
+            reported_bytes: 5,
+            calls: AtomicUsize::new(0),
+            retain: false,
+            live: Mutex::new(None),
+        };
+        assert!(verify_repair_semantics(&later_smaller_call, &request).is_ok());
+        let retained = MemoryVerifier {
+            allocated_bytes: 10,
+            reported_bytes: 10,
+            calls: AtomicUsize::new(0),
+            retain: true,
+            live: Mutex::new(None),
+        };
+        assert_eq!(
+            verify_repair_semantics(&retained, &request)
+                .unwrap_err()
+                .code,
+            "REPLICA_REPAIR_SEMANTIC_RESOURCE"
+        );
+        assert_eq!(semantic.usage().used, 50);
+        drop(retained);
+        assert_eq!(semantic.usage().used, 0);
+        drop(semantic);
+        drop(prepaid);
+        assert_eq!(parent.usage().used, 0);
+    }
+
+    #[test]
     fn receipt_digest_is_stable_and_limits_fail_closed() {
         let fixture = crate::generation_repair_tests::fixture();
         let profile = GenerationRepairSemanticProfile::new("engine-v1", limits()).unwrap();
         let execution = Digest::blake3(b"semantic-execution");
+        let memory = SharedMemoryBudget::new(50);
         let request = GenerationRepairSemanticRequest {
             candidate_root: Path::new("candidate"),
             source_manifest: &fixture.source,
             execution_digest: &execution,
             profile: &profile,
             deadline: Deadline::after(std::time::Duration::from_secs(1)),
+            memory: &memory,
         };
         let receipt = GenerationRepairSemanticReceipt::new(
             &request,
