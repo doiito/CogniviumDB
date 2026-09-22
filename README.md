@@ -24,6 +24,8 @@ CogniviumDB 是面向 Agent 的证据优先知识数据库。它把实体、原�
 
 [ADR-0250](docs/adr/0250-repair-verification-deadline-propagation.md)让repair预检的索引、Storage、到期表及WAL/pack验证共享请求绝对deadline；打开阶段和单页解码的CPU粒度仍需认证。
 
+[ADR-0251](docs/adr/0251-replica-root-lock-owner-release.md)将副本根锁和只读验证租约改为按逻辑所有者显式释放，避免继承/克隆的文件描述符延迟关锁；本机持久卷独占/共享克隆描述符测试和8/32线程各三轮完整复制包通过。其他文件锁仍需分别审计，虚拟盘结果不充当物理HDD认证。
+
 repair发布准备实现完整候选namespace身份快照、语义验证器写入检测、可恢复的`GENERATION.json.next`安装
 和严格`ReadyToPublish` successor；workspace外journal经临时目录、逐文件sync、no-replace安装及双槽推进，
 本地发布继续到`CurrentVisible`。崩溃重开重新验证完整内容与语义并按受限文件系统事实恢复，尚不代表
