@@ -11,6 +11,8 @@ mod serve;
 mod verify;
 mod wal_apply;
 
+pub(super) use verify::verify_generation_database_inventory;
+
 pub use advance::{ManagedReplicaInstallReceipt, ManagedReplicaInstallRequest};
 pub use cognivium_replication_api::PackageSource;
 pub use cognivium_replication_local::GenerationReclamationReceipt;

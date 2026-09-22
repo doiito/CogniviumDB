@@ -82,6 +82,24 @@ pub use scrub::{
 };
 pub use service::LocalGenerationReader;
 
+/// Checks exact immutable member names and lengths without another payload
+/// hash pass. Content proof remains the caller's separate responsibility.
+pub fn verify_repair_candidate_namespace(
+    root: &Path,
+    manifest: &ReplicaGenerationManifest,
+    governor: &DeviceIoGovernor,
+    config: LocalReplicationConfig,
+) -> Result<()> {
+    inventory::verify_repair_candidate_namespace(
+        root,
+        manifest,
+        governor,
+        IoContext::maintenance(),
+        config.validate()?,
+    )
+    .map(|_| ())
+}
+
 const FORMAT_FILE: &str = "REPLICA-FORMAT";
 const FORMAT_INITIAL_FILE: &str = "REPLICA-FORMAT.init";
 const FORMAT_CONTENT: &[u8] = b"cognivium-replica-generation-store\nformat-version=1\n";

@@ -113,6 +113,11 @@ ADR-0246已把repair admission的整笔resident预留转换为原父预算赞助
 低报峰值或验证器返回后仍持有allocation。common及replication-local单元和发布故障
 矩阵验证此合同。真实Engine验证器的所有堆分配、metadata和直接I/O尚未接入完整收据，
 故不能据此认定全链路资源或生产级repair已完成。
+ADR-0247进一步交付内部只读Engine候选核心证明：复用候选namespace校验、单次receiver
+envelope校验、真实Engine verify、installed head和provider权威数据库清单双向比较，
+最后封闭同一governor操作账本。本机持久卷真实backup→seed测试对正常与失败分支的
+候选目录树做字节对拍。该证明不包含repair-control内容验证、代表性查询、全部
+metadata/直接I/O与实际堆分配计费；不能上升为最终repair语义收据。
 
 ADR-0237的资源准入切片现已进一步落地：execution plan v6和固定768-byte bootstrap v3完整绑定语义
 profile；resident峰值、backend读取、metadata和elapsed上限分别进入父内存、设备I/O、操作数和全程deadline

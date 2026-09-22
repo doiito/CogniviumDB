@@ -135,6 +135,21 @@ impl LocalReceiverControl {
         })
     }
 
+    /// Validates one immutable generation control without retaining a second
+    /// resident state or reading the same control file twice.
+    pub fn verify_immutable_state(
+        root: impl AsRef<Path>,
+        governor: &DeviceIoGovernor,
+        config: LocalReplicationConfig,
+        expected: &ReplicationReceiverState,
+    ) -> Result<FileIntegrity> {
+        let root = root.as_ref();
+        let context = IoContext::maintenance();
+        let config = config.validate()?;
+        io::require_real_directory(root, governor, context)?;
+        verify_state_at(root, governor, context, config, expected)
+    }
+
     pub fn state(&self) -> ReceiverStateHandle {
         self.state.clone()
     }

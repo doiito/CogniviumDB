@@ -124,7 +124,7 @@ pub(super) fn bind_generation_database_inventory(
     Ok(())
 }
 
-pub(super) fn verify_generation_database_inventory(
+pub(in crate::engine::replication) fn verify_generation_database_inventory(
     database: &Database,
     manifest: &ReplicaGenerationManifest,
 ) -> Result<()> {

@@ -132,3 +132,6 @@ Manifest双向物理清单已由ADR-0241接入受管副本打开；ADR-0242又�
 ADR-0243已提供可注入的父内存数据库根和隔离的设备操作账本；现有只读Engine测试证明该注入
 可用且极小操作预算失败关闭；同设备bootstrap治理I/O可通过严格runtime路由归属，设备
 身份resolver及直接I/O尚未全部归属到同一receipt。
+ADR-0247已交付不授权发布的只读候选核心预检：候选数据namespace、receiver、真实Engine
+verify、installed head和provider清单在同一预付费内存/观测设备范围内核验。本ADR要求的
+代表性查询、完整全链路资源收据、repair发布/恢复真实适配器及零写入故障矩阵仍未完成。

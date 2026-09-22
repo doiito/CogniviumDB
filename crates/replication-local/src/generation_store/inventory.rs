@@ -28,6 +28,12 @@ struct EnumeratedInventory {
     has_integrity_directory: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RootMode {
+    Installed,
+    RepairCandidate,
+}
+
 pub(super) fn verify(
     root: &Path,
     manifest: &ReplicaGenerationManifest,
@@ -38,7 +44,7 @@ pub(super) fn verify(
 ) -> Result<VerifiedInventory> {
     manifest.validate()?;
     io::require_real_directory(root, governor, context)?;
-    let mut inventory = enumerate(root, governor, context, config)?;
+    let mut inventory = enumerate(root, governor, context, config, RootMode::Installed)?;
     verify_inventory_shape(&inventory, manifest)?;
     for (ordinal, ((relative_path, path, bytes), expected)) in
         inventory.files.iter().zip(&manifest.files).enumerate()
@@ -96,9 +102,47 @@ pub(super) fn verify_namespace(
     context: IoContext,
     config: LocalReplicationConfig,
 ) -> Result<VerifiedInventory> {
+    verify_namespace_with_mode(
+        root,
+        manifest,
+        governor,
+        context,
+        config,
+        RootMode::Installed,
+    )
+}
+
+/// Candidate data namespace only. The publication control subtree is checked
+/// by its repair workspace owner, not by the generation payload inventory.
+pub(super) fn verify_repair_candidate_namespace(
+    root: &Path,
+    manifest: &ReplicaGenerationManifest,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+    config: LocalReplicationConfig,
+) -> Result<()> {
+    verify_namespace_with_mode(
+        root,
+        manifest,
+        governor,
+        context,
+        config,
+        RootMode::RepairCandidate,
+    )
+    .map(|_| ())
+}
+
+fn verify_namespace_with_mode(
+    root: &Path,
+    manifest: &ReplicaGenerationManifest,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+    config: LocalReplicationConfig,
+    root_mode: RootMode,
+) -> Result<VerifiedInventory> {
     manifest.validate()?;
     io::require_real_directory(root, governor, context)?;
-    let mut inventory = enumerate(root, governor, context, config)?;
+    let mut inventory = enumerate(root, governor, context, config, root_mode)?;
     verify_inventory_shape(&inventory, manifest)?;
     for ((relative_path, _, bytes), expected) in inventory.files.iter().zip(&manifest.files) {
         if relative_path != &expected.relative_path || *bytes != expected.bytes {
@@ -107,9 +151,11 @@ pub(super) fn verify_namespace(
             ));
         }
     }
-    inventory
-        .directories
-        .sort_by_key(|path| std::cmp::Reverse(path.components().count()));
+    if root_mode == RootMode::Installed {
+        inventory
+            .directories
+            .sort_by_key(|path| std::cmp::Reverse(path.components().count()));
+    }
     Ok(VerifiedInventory {
         directories_deepest_first: inventory.directories,
     })
@@ -120,11 +166,16 @@ fn enumerate(
     governor: &DeviceIoGovernor,
     context: IoContext,
     config: LocalReplicationConfig,
+    root_mode: RootMode,
 ) -> Result<EnumeratedInventory> {
     metadata_result_operation(governor, context, || {
         let mut files = Vec::new();
         let mut integrity_files = Vec::new();
-        let mut directories = vec![root.to_path_buf()];
+        let mut directories = if root_mode == RootMode::Installed {
+            vec![root.to_path_buf()]
+        } else {
+            Vec::new()
+        };
         let mut entries_seen = 0usize;
         let mut saw_database = false;
         let mut integrity_directory = None;
@@ -146,12 +197,24 @@ fn enumerate(
                 }
                 "database" if kind.is_dir() && !kind.is_symlink() => {
                     saw_database = true;
-                    directories.push(entry.path());
+                    if root_mode == RootMode::Installed {
+                        directories.push(entry.path());
+                    }
                 }
                 "integrity" if kind.is_dir() && !kind.is_symlink() => {
                     integrity_directory = Some(entry.path());
-                    directories.push(entry.path());
+                    if root_mode == RootMode::Installed {
+                        directories.push(entry.path());
+                    }
                 }
+                "repair-control"
+                    if root_mode == RootMode::RepairCandidate
+                        && kind.is_dir()
+                        && !kind.is_symlink() => {}
+                "GENERATION.json.next"
+                    if root_mode == RootMode::RepairCandidate
+                        && kind.is_file()
+                        && !kind.is_symlink() => {}
                 _ => {
                     return Err(corrupt(
                         "replica generation contains an unknown or special root entry",
@@ -188,7 +251,9 @@ fn enumerate(
                     let bytes = entry.metadata().map_err(crate::io_error)?.len();
                     files.push((child_relative, entry.path(), bytes));
                 } else if kind.is_dir() && !kind.is_symlink() {
-                    directories.push(entry.path());
+                    if root_mode == RootMode::Installed {
+                        directories.push(entry.path());
+                    }
                     stack.push((child_relative, entry.path()));
                 } else {
                     return Err(corrupt(

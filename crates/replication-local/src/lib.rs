@@ -82,7 +82,7 @@ pub use generation_store::{
     GenerationRepairWorkspaceProgress, GenerationScrubBatchReceipt, GenerationScrubConfig,
     GenerationScrubFileMode, GenerationScrubSession, GenerationStaging, InstalledGeneration,
     LocalGenerationReader, LocalGenerationStore, ValidatedGenerationRepairExtent,
-    plan_generation_repair_execution, verify_repair_semantics,
+    plan_generation_repair_execution, verify_repair_candidate_namespace, verify_repair_semantics,
 };
 pub use mirror_control::{LocalMirrorControl, MirrorState};
 pub use package_reader::{

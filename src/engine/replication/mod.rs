@@ -23,6 +23,7 @@ mod generation_tests;
 mod install;
 #[cfg(test)]
 mod promotion_tests;
+mod repair_candidate;
 mod retention_ops;
 mod serialization;
 #[cfg(test)]
@@ -39,6 +40,7 @@ pub use install::{
     ManagedReplicaService, PackageSource, ReplicationGenerationConfig, ReplicationGenerationFormat,
     ReplicationInstallConfig, ReplicationInstallPlanSummary, ReplicationScrubConfig,
 };
+pub use repair_candidate::{RepairCandidateCoreProof, RepairCandidateCoreRequest};
 
 const REPLICATION_DIRECTORY: &str = "replication";
 const SOURCE_FILE: &str = "SOURCE.json";

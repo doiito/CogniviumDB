@@ -109,10 +109,11 @@ pub use self::replication::{
     ManagedReplicaInstallRequest, ManagedReplicaPromotionReceipt, ManagedReplicaPromotionRequest,
     ManagedReplicaQueryLease, ManagedReplicaRefreshReceipt, ManagedReplicaScrubReceipt,
     ManagedReplicaScrubStatus, ManagedReplicaSeedReceipt, ManagedReplicaSeedRequest,
-    ManagedReplicaService, PackageSource, ReplicationExportEncoding, ReplicationExportRequest,
-    ReplicationGenerationConfig, ReplicationGenerationFormat, ReplicationInstallConfig,
-    ReplicationInstallPlanSummary, ReplicationRetentionStatus, ReplicationScrubConfig,
-    ReplicationSourceEnableRequest, ReplicationSourceStatus,
+    ManagedReplicaService, PackageSource, RepairCandidateCoreProof, RepairCandidateCoreRequest,
+    ReplicationExportEncoding, ReplicationExportRequest, ReplicationGenerationConfig,
+    ReplicationGenerationFormat, ReplicationInstallConfig, ReplicationInstallPlanSummary,
+    ReplicationRetentionStatus, ReplicationScrubConfig, ReplicationSourceEnableRequest,
+    ReplicationSourceStatus,
 };
 #[cfg(test)]
 mod graph_analytics_tests;
