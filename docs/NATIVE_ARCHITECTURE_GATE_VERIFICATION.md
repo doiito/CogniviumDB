@@ -1,6 +1,7 @@
 # 双原生架构质量门禁验证记录
 
 日期：2026-09-15  
+最新状态核验：2026-09-22
 设计：[ADR-0175](adr/0175-native-dual-architecture-quality-gate.md)、[ADR-0205](adr/0205-graph-v2-native-cross-architecture-artifact-gate.md)、[ADR-0232](adr/0232-generation-scrub-native-interchange-gate.md)
 
 ## 门禁结构
@@ -84,3 +85,15 @@ x86-64与持久ext4的结果不能关闭双原生门禁。
 `quality-x86-64`和`quality-arm64`仍全部为`steps=[]`，三个check annotation均说明近期账户付款失败或spending
 limit需要提高；portable consumer因此跳过。没有产品命令被执行，本地workspace、strict Clippy、production构建和
 持久ext4 E2E结果不替代该提交的ARM64原生认证。
+
+2026-09-22工具链统一提交`eb344e6`触发
+[GitHub Actions run 35729268418](https://github.com/doiito/CogniviumDB/actions/runs/35729268418)。
+`audit`、`quality-x86-64`、`quality-arm64`均在数秒内结束且`steps=[]`；
+quality check的官方annotation明确说明近期账户付款失败或spending limit不足，
+portable consumer因此跳过。该run没有执行仓库构建或测试步骤，不能记为
+Rust 1.98.1双原生认证，也不是产品测试失败。
+
+用户提供的云服务器经只读探测为`x86_64`；`lsblk`报告块设备型号
+`LOGICAL VOLUME`、`ROTA=1`。旋转标志不能证明底层是可独占的物理HDD，
+该机器也不能承担原生ARM64 producer/consumer。因此未在其上重复本机
+已通过的x86-64测试；原生ARM64和物理HDD发布门禁继续开放。

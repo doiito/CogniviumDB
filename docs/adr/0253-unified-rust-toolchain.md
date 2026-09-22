@@ -46,3 +46,7 @@ Rust/Go/Java SDK、C ABI的共享/静态链接和ASan/UBSan/LSan，以及跨语�
 backup包通过。另一个负向用例曾隐含`TMPDIR=/tmp`，改为显式`/tmp`拒绝
 夹具后全工作区复跑零失败。以上不证明Rust 1.98.1相对旧编译器的物理HDD
 性能无回归，也不能充当原生ARM64运行结果；这两项仍须独立认证。
+本提交的CI原生质量作业因账户付款或spending limit在runner分配前失败，
+`steps=[]`；所提供云机为x86-64且块设备型号是`LOGICAL VOLUME`，不满足
+补齐原生ARM64或物理HDD认证的条件。详见
+[双原生架构验证记录](../NATIVE_ARCHITECTURE_GATE_VERIFICATION.md)。
