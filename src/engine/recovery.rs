@@ -204,9 +204,11 @@ pub(super) fn verify_stream(
     recovery_memory: &cognivium_wal::WalRecoveryMemory,
     page_codecs: &PageCodecRuntime,
     namespace_counters: Option<&RecoveryPackNamespaceCounters>,
+    deadline: Option<Deadline>,
 ) -> Result<VerificationReport> {
+    verification::check_deadline(deadline)?;
     let mut state = State::default();
-    visit_validated_records(
+    let history = visit_validated_records(
         config,
         expected,
         HistoryResources {
@@ -217,10 +219,14 @@ pub(super) fn verify_stream(
             namespace_counters,
         },
         |record| {
+            verification::check_deadline(deadline)?;
             validate_semantic_record(&record)?;
-            apply_durable_record(&mut state, record)
+            apply_durable_record(&mut state, record)?;
+            verification::check_deadline(deadline)
         },
-    )?;
+    );
+    verification::check_deadline(deadline)?;
+    history?;
     Ok(VerificationReport {
         valid: true,
         transaction_count: usize::try_from(state.commit_seq)

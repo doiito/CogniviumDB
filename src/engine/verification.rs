@@ -46,7 +46,19 @@ pub(super) fn validate_config(config: &DatabaseConfig) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn scrub_active_indexes(database: &Database) -> Result<IndexScrubAggregate> {
+pub(super) fn check_deadline(deadline: Option<Deadline>) -> Result<()> {
+    deadline
+        .map(Deadline::check)
+        .transpose()
+        .map_err(|_| Error::DeadlineExceeded)?;
+    Ok(())
+}
+
+pub(super) fn scrub_active_indexes(
+    database: &Database,
+    deadline: Option<Deadline>,
+) -> Result<IndexScrubAggregate> {
+    check_deadline(deadline)?;
     let mut indexes = freeze_active_indexes(database)?;
     indexes.sort_by(|left, right| {
         left.descriptor()
@@ -63,19 +75,29 @@ pub(super) fn scrub_active_indexes(database: &Database) -> Result<IndexScrubAggr
             && left.descriptor().generation == right.descriptor().generation
     });
 
+    let scrub_deadline = Deadline::after(Duration::from_millis(
+        database.config.index_scrub_timeout_millis,
+    ));
+    let effective_deadline = deadline.map_or(scrub_deadline, |value| value.min(scrub_deadline));
     let mut budget = ResourceBudget::new(
         usize::MAX,
         database.config.index_scrub_io_budget_bytes,
-        Deadline::after(Duration::from_millis(
-            database.config.index_scrub_timeout_millis,
-        )),
+        effective_deadline,
     );
     let _io_scope = IoContext::maintenance().enter().map_err(resource_error)?;
     let mut aggregate = IndexScrubAggregate::default();
     aggregate.indexes.reserve(indexes.len());
     for index in indexes {
+        check_deadline(Some(effective_deadline))?;
         let descriptor = index.descriptor();
-        let result = index.scrub(&mut budget).map_err(index_error)?;
+        let result = index.scrub(&mut budget).map_err(|error| {
+            if error.code == "DEADLINE_EXCEEDED" || effective_deadline.check().is_err() {
+                Error::DeadlineExceeded
+            } else {
+                index_error(error)
+            }
+        })?;
+        check_deadline(Some(effective_deadline))?;
         aggregate.checked_files = checked_add(
             aggregate.checked_files,
             u64::from(result.checked_files),
@@ -94,6 +116,7 @@ pub(super) fn scrub_active_indexes(database: &Database) -> Result<IndexScrubAggr
             integrity: result,
         });
     }
+    check_deadline(Some(effective_deadline))?;
     Ok(aggregate)
 }
 
@@ -136,4 +159,120 @@ fn freeze_active_indexes(database: &Database) -> Result<Vec<Arc<dyn MutableIndex
 fn checked_add(left: u64, right: u64, kind: &str) -> Result<u64> {
     left.checked_add(right)
         .ok_or_else(|| corrupt_message(format!("Index scrub checked {kind} count overflow")))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use cognivium_index_api::{IndexStatistics, IndexWatermark};
+
+    use super::*;
+
+    #[derive(Debug)]
+    struct SlowScrubIndex {
+        inner: Arc<dyn MutableIndex>,
+        called: Arc<AtomicBool>,
+    }
+
+    impl Index for SlowScrubIndex {
+        fn descriptor(&self) -> &IndexDescriptor {
+            self.inner.descriptor()
+        }
+
+        fn watermark(&self) -> IndexWatermark {
+            self.inner.watermark()
+        }
+
+        fn search(
+            &self,
+            query: &IndexQuery,
+            budget: &mut ResourceBudget,
+        ) -> cognivium_common::Result<cognivium_types::CandidateSet> {
+            self.inner.search(query, budget)
+        }
+
+        fn statistics(&self) -> cognivium_common::Result<IndexStatistics> {
+            self.inner.statistics()
+        }
+
+        fn verify(&self) -> cognivium_common::Result<()> {
+            self.inner.verify()
+        }
+
+        fn scrub(
+            &self,
+            _budget: &mut ResourceBudget,
+        ) -> cognivium_common::Result<IndexScrubReport> {
+            self.called.store(true, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(200));
+            Ok(IndexScrubReport {
+                depth: cognivium_index_api::IndexIntegrityDepth::Structural,
+                checked_files: 0,
+                checked_entries: 0,
+                checked_pages: 0,
+                checked_bytes: 0,
+            })
+        }
+
+        fn resident_memory_bytes(&self) -> cognivium_common::Result<u64> {
+            self.inner.resident_memory_bytes()
+        }
+    }
+
+    impl MutableIndex for SlowScrubIndex {
+        fn apply_memory(
+            &self,
+            deltas: &[IndexDelta],
+        ) -> cognivium_common::Result<cognivium_index_api::memory::IndexMemoryEstimate> {
+            self.inner.apply_memory(deltas)
+        }
+
+        fn apply(&self, deltas: &[IndexDelta]) -> cognivium_common::Result<IndexWatermark> {
+            self.inner.apply(deltas)
+        }
+
+        fn flush(&self) -> cognivium_common::Result<IndexWatermark> {
+            self.inner.flush()
+        }
+    }
+
+    #[test]
+    fn scoped_verification_rejects_a_provider_that_returns_after_deadline() {
+        let directory = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+        let database = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+        let called = Arc::new(AtomicBool::new(false));
+        let original = database.resource_index.read().unwrap().clone();
+        *database.resource_index.write().unwrap() = Arc::new(SlowScrubIndex {
+            inner: original,
+            called: called.clone(),
+        });
+        let result = database.verify_with_deadline(Deadline::after(Duration::from_millis(100)));
+        assert!(called.load(Ordering::SeqCst));
+        assert!(matches!(result, Err(Error::DeadlineExceeded)));
+    }
+
+    #[test]
+    fn storage_and_observation_scans_reject_expired_deadlines() {
+        let directory = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+        let database = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+        let expired = Deadline::after(Duration::ZERO);
+        assert_eq!(
+            database
+                .storage
+                .verify_active_files_with_deadline(expired)
+                .unwrap_err()
+                .code,
+            "DEADLINE_EXCEEDED"
+        );
+        let state = database.state.read().unwrap();
+        assert!(matches!(
+            observation_quarantine::verify_persistent_schedule_with_deadline(
+                &database.storage,
+                &state,
+                expired,
+            ),
+            Err(Error::DeadlineExceeded)
+        ));
+    }
 }

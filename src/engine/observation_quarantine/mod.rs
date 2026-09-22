@@ -18,7 +18,9 @@ pub(in crate::engine) use policy::{
     validate_observation_shape,
 };
 pub(in crate::engine) use reaper::internal_idempotency_prefix;
-pub(in crate::engine) use verify::verify_persistent_schedule;
+pub(in crate::engine) use verify::{
+    verify_persistent_schedule, verify_persistent_schedule_with_deadline,
+};
 
 #[cfg(test)]
 mod tests;

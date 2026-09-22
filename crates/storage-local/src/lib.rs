@@ -37,7 +37,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard};
 
-use cognivium_common::{ExclusiveGate, Result, SharedMemoryBudget, StableError};
+use cognivium_common::{Deadline, ExclusiveGate, Result, SharedMemoryBudget, StableError};
 use cognivium_storage_api::{
     Checkpoint, CheckpointRange, CommitReceipt, MutationBatch, MutationOperation, PreparedWrite,
     RangeCheckpoint, RangeCheckpointStats, SnapshotReader, StorageEngine,
@@ -561,15 +561,32 @@ impl LocalStorage {
     /// Fully verifies every immutable file in one pinned active generation.
     /// This read-only scrub never publishes, repairs or reclaims storage.
     pub fn verify_active_files(&self) -> Result<()> {
+        self.verify_active_files_inner(None)
+    }
+
+    /// Shares the caller's absolute deadline across the immutable file scan.
+    /// Each underlying governed read is separately fenced by its operation.
+    pub fn verify_active_files_with_deadline(&self, deadline: Deadline) -> Result<()> {
+        self.verify_active_files_inner(Some(deadline))
+    }
+
+    fn verify_active_files_inner(&self, deadline: Option<Deadline>) -> Result<()> {
+        deadline.map(Deadline::check).transpose()?;
         let _maintenance = self.lock_maintenance_raw()?;
+        deadline.map(Deadline::check).transpose()?;
         let _io_context = cognivium_resource_governor::IoContext::maintenance().enter()?;
         let view = self.read_state()?.file_view.clone();
         for base in &view.bases {
+            deadline.map(Deadline::check).transpose()?;
             base.verify()?;
+            deadline.map(Deadline::check).transpose()?;
         }
         for run in &view.runs {
+            deadline.map(Deadline::check).transpose()?;
             run.verify()?;
+            deadline.map(Deadline::check).transpose()?;
         }
+        deadline.map(Deadline::check).transpose()?;
         Ok(())
     }
 

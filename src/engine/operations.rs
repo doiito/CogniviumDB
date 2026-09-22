@@ -760,18 +760,51 @@ impl Database {
     }
 
     pub fn verify(&self) -> Result<VerificationReport> {
+        self.verify_internal(None)
+    }
+
+    pub(crate) fn verify_with_deadline(&self, deadline: Deadline) -> Result<VerificationReport> {
+        self.verify_internal(Some(deadline))
+    }
+
+    fn verify_internal(&self, deadline: Option<Deadline>) -> Result<VerificationReport> {
+        verification::check_deadline(deadline)?;
         let _commit_guard = self.lock_consistent_read()?;
+        verification::check_deadline(deadline)?;
         let (expected, recovery_memory) = {
             let wal = self.wal.lock().map_err(lock_error)?;
             wal.sync()?;
             (wal.snapshot(), wal.recovery_memory().clone())
         };
-        let index_scrubs = verification::scrub_active_indexes(self)?;
-        self.storage.verify_active_files().map_err(storage_error)?;
+        verification::check_deadline(deadline)?;
+        let index_scrubs = verification::scrub_active_indexes(self, deadline)?;
+        verification::check_deadline(deadline)?;
+        match deadline {
+            Some(deadline) => self
+                .storage
+                .verify_active_files_with_deadline(deadline)
+                .map_err(|error| {
+                    if error.code == "DEADLINE_EXCEEDED" || deadline.check().is_err() {
+                        Error::DeadlineExceeded
+                    } else {
+                        storage_error(error)
+                    }
+                })?,
+            None => self.storage.verify_active_files().map_err(storage_error)?,
+        }
+        verification::check_deadline(deadline)?;
         {
             let state = self.state.read().map_err(lock_error)?;
-            observation_quarantine::verify_persistent_schedule(&self.storage, &state)?;
+            match deadline {
+                Some(deadline) => observation_quarantine::verify_persistent_schedule_with_deadline(
+                    &self.storage,
+                    &state,
+                    deadline,
+                )?,
+                None => observation_quarantine::verify_persistent_schedule(&self.storage, &state)?,
+            }
         }
+        verification::check_deadline(deadline)?;
         let mut report = recovery::verify_stream(
             &self.config,
             &expected,
@@ -779,7 +812,9 @@ impl Database {
             &recovery_memory,
             &self.page_codecs,
             Some(&self.recovery_pack_namespace),
+            deadline,
         )?;
+        verification::check_deadline(deadline)?;
         report.index_checked_files = index_scrubs.checked_files;
         report.index_checked_entries = index_scrubs.checked_entries;
         report.index_checked_pages = index_scrubs.checked_pages;

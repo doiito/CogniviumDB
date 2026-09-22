@@ -22,6 +22,8 @@ CogniviumDB 是面向 Agent 的证据优先知识数据库。它把实体、原�
 
 [ADR-0247](docs/adr/0247-repair-candidate-readonly-core-proof.md)接通真实候选的只读核心预检：在同一预付费内存和设备操作账本下核验receiver、候选数据namespace、Engine完整性、installed head和provider权威物理清单；本机持久卷backup→seed测试覆盖损坏、错头和低预算拒绝。[ADR-0248](docs/adr/0248-repair-representative-query-oracle.md)又加入固定head的Resource/Claim权威见证、空域证明和`Exact(id)`索引候选复核。[ADR-0249](docs/adr/0249-repair-database-authority-digest.md)将已验证格式、数据库文件身份、Engine/索引校验及查询见证绑定为版本化数据库权威摘要，不重复payload全量Hash。这仍是局部证明，不签发最终repair语义收据；发布控制状态与完整请求资源证明仍待完成。
 
+[ADR-0250](docs/adr/0250-repair-verification-deadline-propagation.md)让repair预检的索引、Storage、到期表及WAL/pack验证共享请求绝对deadline；打开阶段和单页解码的CPU粒度仍需认证。
+
 repair发布准备实现完整候选namespace身份快照、语义验证器写入检测、可恢复的`GENERATION.json.next`安装
 和严格`ReadyToPublish` successor；workspace外journal经临时目录、逐文件sync、no-replace安装及双槽推进，
 本地发布继续到`CurrentVisible`。崩溃重开重新验证完整内容与语义并按受限文件系统事实恢复，尚不代表

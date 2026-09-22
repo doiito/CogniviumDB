@@ -137,4 +137,7 @@ verify、installed head和provider清单在同一预付费内存/观测设备范
 ADR-0248已补固定head的Resource/Claim权威见证、空域证明和资源索引精确候选oracle；
 ADR-0249将已验证格式、数据库成员摘要、Engine/索引校验和查询oracle绑定为局部
 数据库权威身份，不重复payload全量Hash。
+ADR-0250令repair预检的Engine verify内部阶段共享绝对deadline，索引scrub取
+请求与配置超时之较早值，Storage逐活跃成员、到期表逐对象及WAL/pack逐记录检查；
+单页解码CPU和打开阶段的所有循环仍未完成硬门禁。
 完整全链路资源收据、repair发布/恢复真实适配器及零写入故障矩阵仍未完成。

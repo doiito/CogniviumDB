@@ -123,7 +123,7 @@ impl Database {
             Some(resources),
         )?;
         deadline.check().map_err(replication_error)?;
-        let verification = database.verify()?;
+        let verification = database.verify_with_deadline(deadline)?;
         if !verification.valid || verification.commit_seq != source_manifest.receiver.installed_head
         {
             return Err(corrupt_message(
@@ -304,6 +304,20 @@ mod tests {
         let repeated = verify(config.clone(), &candidate, &manifest, &prepaid, limits()).unwrap();
         assert_eq!(proof.query_oracle.digest, repeated.query_oracle.digest);
         assert_eq!(proof.authority, repeated.authority);
+        assert!(matches!(
+            Database::verify_repair_candidate_core(RepairCandidateCoreRequest {
+                config: &config,
+                runtime: &DatabaseRuntime::default(),
+                candidate_root: &candidate,
+                source_manifest: &manifest,
+                parent_memory: &prepaid,
+                io_limits: limits(),
+                query_limits: query_limits(),
+                deadline: Deadline::after(Duration::ZERO),
+            }),
+            Err(Error::DeadlineExceeded)
+        ));
+        assert_eq!(namespace_bytes(&candidate), before);
         let receiver = manifest
             .files
             .iter()

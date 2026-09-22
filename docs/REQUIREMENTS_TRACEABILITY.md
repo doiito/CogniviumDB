@@ -122,6 +122,8 @@ envelope校验、真实Engine verify、installed head和provider权威数据库�
 Manifest中已验证数据库成员、Engine/索引scrub和查询见证绑定为版本化数据库
 权威身份，仅增量Hash成员元数据。该证明仍不包含repair-control内容验证、全部
 metadata/直接I/O与实际堆分配计费；不能上升为最终repair语义收据。
+ADR-0250将repair核心预检的同一绝对deadline传播到索引scrub、Storage活跃文件、
+观察到期表及WAL/pack历史记录循环；打开阶段和单页CPU仍需单独覆盖。
 
 ADR-0237的资源准入切片现已进一步落地：execution plan v6和固定768-byte bootstrap v3完整绑定语义
 profile；resident峰值、backend读取、metadata和elapsed上限分别进入父内存、设备I/O、操作数和全程deadline
