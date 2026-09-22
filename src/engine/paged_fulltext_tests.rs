@@ -467,6 +467,12 @@ fn corrupted_paged_fulltext_artifact_is_quarantined_and_falls_back_exactly() {
     .unwrap();
     drop(db);
 
+    let mut healthy_replica_config = DatabaseConfig::new(directory.path());
+    healthy_replica_config.access_mode = DatabaseAccessMode::ReadOnlyReplica;
+    let healthy_replica = Database::open(healthy_replica_config).unwrap();
+    assert_eq!(healthy_replica.verify().unwrap().commit_seq, 3);
+    drop(healthy_replica);
+
     let data = files_below(&directory.path().join("index-artifacts/generations"))
         .into_iter()
         .find(|path| {
@@ -474,7 +480,12 @@ fn corrupted_paged_fulltext_artifact_is_quarantined_and_falls_back_exactly() {
                 .is_some_and(|name| name == "fulltext.data.bin")
         })
         .unwrap();
-    fs::write(data, b"tampered").unwrap();
+    fs::write(&data, b"tampered").unwrap();
+
+    let mut replica_config = DatabaseConfig::new(directory.path());
+    replica_config.access_mode = DatabaseAccessMode::ReadOnlyReplica;
+    assert!(Database::open(replica_config).is_err());
+    assert_eq!(fs::read(&data).unwrap(), b"tampered");
 
     let reopened = Database::open(DatabaseConfig::new(directory.path())).unwrap();
     let metrics = reopened.metrics().unwrap();

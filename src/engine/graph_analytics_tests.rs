@@ -51,8 +51,8 @@ fn paged_config() -> serde_json::Value {
 
 #[test]
 fn analytics_generation_invalidates_rebuilds_recovers_and_never_creates_claims() {
-    let directory = tempfile::tempdir().unwrap();
-    let backup_parent = tempfile::tempdir().unwrap();
+    let directory = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let backup_parent = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
     let backup = backup_parent.path().join("analytics-backup");
     let db = Database::open(test_config::bounded_database_fixture(directory.path())).unwrap();
     for (key, source, destination) in [
@@ -117,8 +117,41 @@ fn analytics_generation_invalidates_rebuilds_recovers_and_never_creates_claims()
     assert_eq!(rebuilt.result_generation, Generation(3));
     assert_eq!(db.metrics().unwrap().claims, claims_before + 1);
 
+    let active = db
+        .index_generations("system", "claim-graph-analytics")
+        .unwrap()
+        .into_iter()
+        .find(|record| record.state == LifecycleState::Active)
+        .unwrap();
+    let binding = active.artifact.unwrap();
+    let key = ArtifactKey {
+        index_id: active.descriptor.id,
+        generation: active.descriptor.generation,
+    };
+    let artifact_file = db
+        .artifact_store
+        .export_view(&key, &binding.manifest_digest)
+        .unwrap()
+        .files
+        .values()
+        .next()
+        .unwrap()
+        .0
+        .clone();
+
     db.backup(&backup).unwrap();
     drop(db);
+    let mut replica_config = test_config::bounded_database_fixture(directory.path());
+    replica_config.access_mode = DatabaseAccessMode::ReadOnlyReplica;
+    let replica = Database::open(replica_config).unwrap();
+    assert_eq!(
+        replica
+            .graph_analytics("tenant-a", &read("pagerank", Some(6)))
+            .unwrap()
+            .result_generation,
+        Generation(3)
+    );
+    drop(replica);
     let reopened = Database::open(test_config::bounded_database_fixture(directory.path())).unwrap();
     assert_eq!(
         reopened
@@ -138,6 +171,12 @@ fn analytics_generation_invalidates_rebuilds_recovers_and_never_creates_claims()
             .len(),
         4
     );
+    drop(restored);
+    std::fs::write(&artifact_file, b"tampered").unwrap();
+    let mut damaged_replica_config = test_config::bounded_database_fixture(directory.path());
+    damaged_replica_config.access_mode = DatabaseAccessMode::ReadOnlyReplica;
+    assert!(Database::open(damaged_replica_config).is_err());
+    assert_eq!(std::fs::read(artifact_file).unwrap(), b"tampered");
 }
 
 #[test]

@@ -267,6 +267,13 @@ fn paged_vector_generation_activates_queries_and_reopens_from_range_artifact() {
     assert_eq!(metrics.paged_vector_io.checksum_failures, 0);
     drop(db);
 
+    let mut replica_config = DatabaseConfig::new(directory.path());
+    replica_config.access_mode = DatabaseAccessMode::ReadOnlyReplica;
+    let replica = Database::open(replica_config).unwrap();
+    assert_eq!(replica.verify().unwrap().commit_seq, metrics.commit_seq);
+    assert_eq!(replica.metrics().unwrap().claim_vector_index_generation, 2);
+    drop(replica);
+
     let reopened = Database::open(DatabaseConfig::new(directory.path())).unwrap();
     let metrics = reopened.metrics().unwrap();
     assert_eq!(metrics.index_artifact_opens_total, 1);
@@ -358,6 +365,12 @@ fn database_verify_rejects_active_paged_vector_damage_after_activation() {
 
     let error = db.verify().unwrap_err();
     assert!(error.to_string().contains("PAGED_VECTOR_CORRUPT"));
+    drop(db);
+    let damaged = fs::read(data_path).unwrap();
+    let mut replica_config = DatabaseConfig::new(directory.path());
+    replica_config.access_mode = DatabaseAccessMode::ReadOnlyReplica;
+    assert!(Database::open(replica_config).is_err());
+    assert_eq!(fs::read(data_path).unwrap(), damaged);
 }
 
 #[test]

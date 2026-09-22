@@ -124,7 +124,7 @@ Engine的`ReadOnlyReplica`入口现在选择WAL `ExistingReadOnly`并跳过recov
 artifact损坏升级为验证失败。Engine只读分支也不再打开投影迁移scratch；需要迁移的旧格式因缺少
 写能力而失败关闭，本机持久卷测试证实缺失scratch不会被重新创建。Storage只读打开及有界内存
 WAL重放已按ADR-0239接入，正常候选的完整目录树字节对拍通过；
-`reconcile_reclaimed_artifacts`及`build_indexes`仍可能尝试隔离索引artifact，只是底层只读句柄
-拒绝修改并把部分失败当成pending/fallback。每个provider须完成语义级失败关闭及资源收据，不能仅
-在Engine顶层跳过一条清理调用。因此真实repair语义适配器不得接入当前
+ADR-0240已使活动索引artifact损坏/缺失及已回收artifact残留在只读启动时失败关闭，
+不再把底层拒绝隔离转成pending/fallback。每个provider的完整故障矩阵、父资源收据、source
+Manifest双向物理清单和系统调用级零写入证明仍需完成。因此真实repair语义适配器不得接入当前
 `Database::open_inner`只读分支，直到第6节的完整零写入、资源和E2E门禁落实。

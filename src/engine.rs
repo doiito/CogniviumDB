@@ -1096,8 +1096,14 @@ impl Database {
         let replication =
             replication::ReplicationRuntime::open(&config, &resource_governor, wal_snapshot.head)?;
         observation_quarantine::verify_persistent_schedule(&storage, &state)?;
+        let index_startup_mode = if config.access_mode.writable() {
+            IndexStartupMode::WritableRecovery
+        } else {
+            IndexStartupMode::ImmutableReplica
+        };
         let artifact_recovery =
-            reconcile_reclaimed_artifacts(&state, &artifact_store, None).map_err(index_error)?;
+            reconcile_reclaimed_artifacts(&state, &artifact_store, None, index_startup_mode)
+                .map_err(index_error)?;
         let paged_vector_resources = PagedVectorResources {
             page_codecs: page_codecs.clone(),
             query_memory: paged_vector_query_memory.clone(),
@@ -1116,6 +1122,7 @@ impl Database {
             &index_memory,
             &paged_vector_resources,
             &paged_fulltext_resources,
+            index_startup_mode,
         )?;
         // Absence is normal. An invalid or temporarily unavailable Active
         // generation is retained as an observable runtime error while the

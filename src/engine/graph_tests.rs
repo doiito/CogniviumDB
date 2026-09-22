@@ -44,8 +44,8 @@ fn fact_ids(bundle: &EvidenceBundle) -> BTreeSet<String> {
 
 #[test]
 fn graph_provider_matches_authority_activates_catches_up_and_recovers() {
-    let directory = tempfile::tempdir().unwrap();
-    let backup_parent = tempfile::tempdir().unwrap();
+    let directory = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let backup_parent = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
     let backup = backup_parent.path().join("graph-backup");
     let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
     let seed = db
@@ -150,8 +150,39 @@ fn graph_provider_matches_authority_activates_catches_up_and_recovers() {
             .iter()
             .any(|record| record.state == LifecycleState::Active && record.artifact.is_some())
     );
+    let active_graph = db
+        .index_generations("system", "claim-graph")
+        .unwrap()
+        .into_iter()
+        .find(|record| record.state == LifecycleState::Active)
+        .unwrap();
+    let graph_binding = active_graph.artifact.unwrap();
+    let graph_key = ArtifactKey {
+        index_id: active_graph.descriptor.id,
+        generation: active_graph.descriptor.generation,
+    };
+    let graph_file = db
+        .artifact_store
+        .export_view(&graph_key, &graph_binding.manifest_digest)
+        .unwrap()
+        .files
+        .values()
+        .next()
+        .unwrap()
+        .0
+        .clone();
     db.backup(&backup).unwrap();
     drop(db);
+
+    let mut replica_config = DatabaseConfig::new(directory.path());
+    replica_config.access_mode = DatabaseAccessMode::ReadOnlyReplica;
+    let replica = Database::open(replica_config).unwrap();
+    assert_eq!(replica.metrics().unwrap().claim_graph_index_generation, 2);
+    assert_eq!(
+        fact_ids(&replica.retrieve("tenant-a", &request(None)).unwrap()),
+        fact_ids(&caught_up)
+    );
+    drop(replica);
 
     let reopened = Database::open(DatabaseConfig::new(directory.path())).unwrap();
     let recovered = reopened.retrieve("tenant-a", &request(None)).unwrap();
@@ -171,4 +202,11 @@ fn graph_provider_matches_authority_activates_catches_up_and_recovers() {
     assert_eq!(fact_ids(&recovered_backup), fact_ids(&caught_up));
     assert_eq!(recovered_backup.trace.graph_index_generation, 2);
     assert_eq!(restored.metrics().unwrap().index_artifact_opens_total, 1);
+    drop(restored);
+
+    std::fs::write(&graph_file, b"tampered").unwrap();
+    let mut damaged_replica_config = DatabaseConfig::new(directory.path());
+    damaged_replica_config.access_mode = DatabaseAccessMode::ReadOnlyReplica;
+    assert!(Database::open(damaged_replica_config).is_err());
+    assert_eq!(std::fs::read(graph_file).unwrap(), b"tampered");
 }

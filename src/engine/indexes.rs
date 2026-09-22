@@ -13,6 +13,12 @@ pub(in crate::engine) use memory::build_memory_fallback;
 use memory::memory_index_delta;
 use sync::sync_indexes;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum IndexStartupMode {
+    WritableRecovery,
+    ImmutableReplica,
+}
+
 impl Database {
     pub fn graph_analytics(
         &self,
@@ -483,9 +489,13 @@ impl Database {
         quarantine_grace_seconds: u64,
     ) -> Result<IndexReclaimResponse> {
         let state = self.state.read().map_err(lock_error)?;
-        let reconciliation =
-            reconcile_reclaimed_artifacts(&state, &self.artifact_store, Some(index_id))
-                .map_err(index_error)?;
+        let reconciliation = reconcile_reclaimed_artifacts(
+            &state,
+            &self.artifact_store,
+            Some(index_id),
+            IndexStartupMode::WritableRecovery,
+        )
+        .map_err(index_error)?;
         drop(state);
         self.metrics
             .index_artifact_quarantines
@@ -985,6 +995,7 @@ pub(super) fn reconcile_reclaimed_artifacts(
     state: &State,
     artifact_store: &dyn ArtifactStore,
     index_id: Option<&IndexId>,
+    mode: IndexStartupMode,
 ) -> cognivium_common::Result<ArtifactReconcileReport> {
     let mut report = ArtifactReconcileReport::default();
     for record in state
@@ -1003,6 +1014,12 @@ pub(super) fn reconcile_reclaimed_artifacts(
             generation: record.descriptor.generation,
         };
         match artifact_store.contains(&key) {
+            Ok(true) if mode == IndexStartupMode::ImmutableReplica => {
+                return Err(cognivium_common::StableError::new(
+                    "INDEX_RECLAIMED_ARTIFACT_PRESENT",
+                    "immutable replica contains a catalog-reclaimed index artifact",
+                ));
+            }
             Ok(true) => match artifact_store.quarantine(&key, "catalog reclaimed") {
                 Ok(receipt) => {
                     report.quarantined = report.quarantined.saturating_add(1);
@@ -1012,6 +1029,7 @@ pub(super) fn reconcile_reclaimed_artifacts(
                 Err(_) => report.physical_pending = report.physical_pending.saturating_add(1),
             },
             Ok(false) => {}
+            Err(error) if mode == IndexStartupMode::ImmutableReplica => return Err(error),
             Err(_) => report.physical_pending = report.physical_pending.saturating_add(1),
         }
     }
@@ -1048,6 +1066,7 @@ pub(super) fn build_indexes(
     index_memory: &IndexMemoryRuntime,
     paged_vector_resources: &PagedVectorResources,
     paged_fulltext_resources: &PagedFullTextResources,
+    mode: IndexStartupMode,
 ) -> Result<BuiltIndexes> {
     let registry = Arc::new(IndexRegistry::default());
     let provider_id = ProviderId::parse("builtin.memory.hybrid").map_err(index_error)?;
@@ -1117,6 +1136,11 @@ pub(super) fn build_indexes(
         .map_err(index_error)?
     {
         validate_index_generation(&active)?;
+        if mode == IndexStartupMode::ImmutableReplica && active.artifact.is_some() {
+            return Err(corrupt_message(
+                "immutable claim-current index has an unverified artifact binding",
+            ));
+        }
         descriptor = active.descriptor;
         provider_config = active.provider_config;
     }
@@ -1151,7 +1175,9 @@ pub(super) fn build_indexes(
                 *target = index;
                 artifact_opens = artifact_opens.saturating_add(1);
             }
-            Err(failure) if failure.is_memory_pressure() => {
+            Err(failure)
+                if mode == IndexStartupMode::ImmutableReplica || failure.is_memory_pressure() =>
+            {
                 return Err(failure.into_error());
             }
             Err(failure) => {
@@ -1208,7 +1234,9 @@ pub(super) fn build_indexes(
                 artifact_opens = artifact_opens.saturating_add(1);
                 index
             }
-            Err(failure) if failure.is_memory_pressure() => {
+            Err(failure)
+                if mode == IndexStartupMode::ImmutableReplica || failure.is_memory_pressure() =>
+            {
                 return Err(failure.into_error());
             }
             Err(failure) => {
@@ -1286,7 +1314,9 @@ pub(super) fn build_indexes(
                 }
                 Some(index)
             }
-            Err(failure) if failure.is_memory_pressure() => {
+            Err(failure)
+                if mode == IndexStartupMode::ImmutableReplica || failure.is_memory_pressure() =>
+            {
                 return Err(failure.into_error());
             }
             Err(failure) => {
@@ -1344,6 +1374,11 @@ pub(super) fn build_indexes(
         .map_err(index_error)?
     {
         validate_index_generation(&active)?;
+        if mode == IndexStartupMode::ImmutableReplica && active.artifact.is_some() {
+            return Err(corrupt_message(
+                "immutable resource-current index has an unverified artifact binding",
+            ));
+        }
         descriptor = active.descriptor;
         provider_config = active.provider_config;
     }
@@ -1392,7 +1427,9 @@ pub(super) fn build_indexes(
                     artifact_opens = artifact_opens.saturating_add(1);
                 }
             }
-            Err(failure) if failure.is_memory_pressure() => {
+            Err(failure)
+                if mode == IndexStartupMode::ImmutableReplica || failure.is_memory_pressure() =>
+            {
                 return Err(failure.into_error());
             }
             Err(failure) => {

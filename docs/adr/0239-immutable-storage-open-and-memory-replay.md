@@ -55,6 +55,6 @@ Engine的`RecoveryProof::restore`对只读候选改走该入口。Storage新增�
 阈值重放、内存不足、错receipt、orphan、非空quarantine和符号链接；Engine在本机持久卷对
 候选完整文件内容与目录成员做打开/verify前后对拍，并确认WAL尾部可查询。
 
-这些是功能与末态不变证明，不是系统调用级零写入证明。尚需把活动索引损坏从startup fallback
-升级为只读验证错误，完成Engine适配器的父资源/operation-local I/O收据、deadline以及独立进程
+这些是功能与末态不变证明，不是系统调用级零写入证明。活动索引损坏的只读失败语义由ADR-0240
+另行实现；尚需完成Engine适配器的父资源/operation-local I/O收据、deadline以及独立进程
 故障和双架构门禁。未完成前不得宣称ADR-0238的真实repair语义验证器生产就绪。

@@ -90,8 +90,8 @@ ADR-0227～0236已交付Generation V2、版本化分块Merkle sidecar、持久�
 
 ADR-0238/0239已把只读WAL、索引artifact和Storage打开接入Engine，WAL尾部改为受限内存重放；本机
 持久卷测试对正常候选执行打开、verify、查询前后的完整目录树内容与成员对拍，低内存、orphan、非空
-quarantine、符号链接和不可恢复尾部均失败关闭且不执行清理。该证据尚不含系统调用级零写入跟踪，
-Engine活动索引损坏仍可能进入fallback/pending；真实repair语义适配器、父资源/operation-local I/O
+quarantine、符号链接和不可恢复尾部均失败关闭且不执行清理。ADR-0240又使活动索引缺失/损坏和
+已回收artifact残留在只读启动时失败关闭，同时保持可写恢复的隔离与回退。该证据尚不含系统调用级零写入跟踪；真实repair语义适配器、父资源/operation-local I/O
 收据、deadline、双原生及物理HDD门禁均未完成，故此需求域仍为Partial。
 
 ADR-0237的资源准入切片现已进一步落地：execution plan v6和固定768-byte bootstrap v3完整绑定语义

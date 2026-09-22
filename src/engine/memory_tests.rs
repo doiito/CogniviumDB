@@ -254,7 +254,7 @@ fn memory_search_validation_and_candidate_budget_fail_closed() {
 
 #[test]
 fn memory_indexes_track_commits_and_persistent_fulltext_generation_reopens() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
     let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
     db.upsert_memory(
         "tenant-a",
@@ -403,6 +403,16 @@ fn memory_indexes_track_commits_and_persistent_fulltext_generation_reopens() {
     );
     drop(db);
 
+    let mut replica_config = DatabaseConfig::new(directory.path());
+    replica_config.access_mode = DatabaseAccessMode::ReadOnlyReplica;
+    let replica = Database::open(replica_config).unwrap();
+    assert_eq!(replica.verify().unwrap().commit_seq, head);
+    assert_eq!(
+        replica.metrics().unwrap().memory_fulltext_index_generation,
+        2
+    );
+    drop(replica);
+
     let reopened = Database::open(DatabaseConfig::new(directory.path())).unwrap();
     let result = reopened
         .search_memories(
@@ -434,6 +444,33 @@ fn memory_indexes_track_commits_and_persistent_fulltext_generation_reopens() {
             && record.status == IndexHealthStatus::Healthy
             && record.runtime_generation == 2
     }));
+    let active = reopened
+        .index_generations("system", "memory-fulltext")
+        .unwrap()
+        .into_iter()
+        .find(|record| record.state == LifecycleState::Active)
+        .unwrap();
+    let binding = active.artifact.unwrap();
+    let key = ArtifactKey {
+        index_id: active.descriptor.id,
+        generation: active.descriptor.generation,
+    };
+    let artifact_file = reopened
+        .artifact_store
+        .export_view(&key, &binding.manifest_digest)
+        .unwrap()
+        .files
+        .values()
+        .next()
+        .unwrap()
+        .0
+        .clone();
+    drop(reopened);
+    std::fs::write(&artifact_file, b"tampered").unwrap();
+    let mut damaged_replica_config = DatabaseConfig::new(directory.path());
+    damaged_replica_config.access_mode = DatabaseAccessMode::ReadOnlyReplica;
+    assert!(Database::open(damaged_replica_config).is_err());
+    assert_eq!(std::fs::read(artifact_file).unwrap(), b"tampered");
 }
 
 #[test]

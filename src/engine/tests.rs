@@ -1365,7 +1365,7 @@ fn persistent_bm25_and_ann_activate_catch_up_restart_and_backup_restore() {
 
 #[test]
 fn corrupt_active_artifact_is_quarantined_and_exact_fallback_remains_correct() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
     let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
     db.ingest("tenant-a", "corrupt-artifact-claim", input())
         .unwrap();
@@ -1391,6 +1391,12 @@ fn corrupt_active_artifact_is_quarantined_and_exact_fallback_remains_correct() {
     .unwrap();
     drop(db);
 
+    let mut healthy_replica_config = DatabaseConfig::new(directory.path());
+    healthy_replica_config.access_mode = DatabaseAccessMode::ReadOnlyReplica;
+    let healthy_replica = Database::open(healthy_replica_config).unwrap();
+    assert_eq!(healthy_replica.verify().unwrap().commit_seq, 3);
+    drop(healthy_replica);
+
     let artifact_root = directory.path().join("index-artifacts");
     let document_file = regular_files_below(&artifact_root.join("generations"))
         .unwrap()
@@ -1400,7 +1406,26 @@ fn corrupt_active_artifact_is_quarantined_and_exact_fallback_remains_correct() {
                 .is_some_and(|name| name == "bm25.documents.bin")
         })
         .unwrap();
-    fs::write(document_file, b"tampered").unwrap();
+    let missing_hold = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let held_document = missing_hold.path().join("bm25.documents.bin");
+    fs::rename(&document_file, &held_document).unwrap();
+    let mut replica_config = DatabaseConfig::new(directory.path());
+    replica_config.access_mode = DatabaseAccessMode::ReadOnlyReplica;
+    assert!(Database::open(replica_config).is_err());
+    assert!(!document_file.exists());
+    fs::rename(held_document, &document_file).unwrap();
+    fs::write(&document_file, b"tampered").unwrap();
+
+    let mut replica_config = DatabaseConfig::new(directory.path());
+    replica_config.access_mode = DatabaseAccessMode::ReadOnlyReplica;
+    assert!(Database::open(replica_config).is_err());
+    assert_eq!(fs::read(&document_file).unwrap(), b"tampered");
+    assert_eq!(
+        fs::read_dir(artifact_root.join("quarantine"))
+            .unwrap()
+            .count(),
+        0
+    );
 
     let reopened = Database::open(DatabaseConfig::new(directory.path())).unwrap();
     let metrics = reopened.metrics().unwrap();
@@ -1677,6 +1702,11 @@ fn artifact_reclamation_respects_reader_lease_and_is_durable() {
     ));
     fs::rename(quarantined_generation, &recovered_orphan).unwrap();
     drop(db);
+
+    let mut replica_config = DatabaseConfig::new(directory.path());
+    replica_config.access_mode = DatabaseAccessMode::ReadOnlyReplica;
+    assert!(Database::open(replica_config).is_err());
+    assert!(recovered_orphan.exists());
 
     let reopened = Database::open(DatabaseConfig::new(directory.path())).unwrap();
     assert!(!recovered_orphan.exists());
