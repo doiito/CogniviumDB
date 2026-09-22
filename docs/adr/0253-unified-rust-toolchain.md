@@ -11,7 +11,11 @@
 截至2026-09-22，官方最新stable补丁版为1.98.1。故选用精确版本
 `1.98.1`，不使用会随时间漂移的`stable`别名。版本证据：
 https://blog.rust-lang.org/releases/ 和
-https://doc.rust-lang.org/book/appendix-07-nightly-rust.html 。
+https://doc.rust-lang.org/book/appendix-07-nightly-rust.html ；安全支持范围见
+https://rust-lang.org/policies/security/ 。用户选择长期支持版本的意图在Rust
+没有官方LTS的前提下落实为：生产构建精确固定最新已验证stable补丁版，定期
+评估新版及安全公告，升级时重跑全部质量、双原生架构和性能门禁；不能把旧
+固定版本称为持续获得官方安全维护的LTS。
 
 ## 2. 修改范围与不变量
 

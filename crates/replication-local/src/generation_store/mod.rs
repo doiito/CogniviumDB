@@ -34,6 +34,7 @@ mod repair_coverage;
 mod repair_executor;
 mod repair_file;
 mod repair_ledger;
+mod repair_local_source;
 mod repair_merkle;
 mod repair_publication;
 #[cfg(test)]
@@ -61,6 +62,7 @@ pub use repair_executor::{
     GenerationRepairFileExecutionReceipt, GenerationRepairRangeExecutionReceipt,
 };
 pub use repair_ledger::{GenerationRepairWorkspacePhase, GenerationRepairWorkspaceProgress};
+pub use repair_local_source::LocalGenerationRepairExtentSource;
 pub use repair_publication::{
     GenerationRepairPreparationReceipt, GenerationRepairPublicationReceipt,
 };

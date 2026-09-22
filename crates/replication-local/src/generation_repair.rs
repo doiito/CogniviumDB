@@ -139,7 +139,7 @@ pub struct GenerationRepairFileIdentity {
 }
 
 impl GenerationRepairFileIdentity {
-    fn from_file(file: &GenerationFile) -> Self {
+    pub(crate) fn from_file(file: &GenerationFile) -> Self {
         Self {
             bytes: file.bytes,
             file_digest: file.digest.clone(),

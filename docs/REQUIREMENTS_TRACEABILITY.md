@@ -141,6 +141,12 @@ profile；resident峰值、backend读取、metadata和elapsed上限分别进入�
 门禁，resume在解析可变JSON前恢复同一profile；640-byte journal、双槽、CURRENT和最坏恢复pass已逐项进入
 allocation与设备读写上界，不再使用固定余量。真实Engine适配与物理/双原生性能认证仍未完成。
 
+ADR-0257新增持读租约的本地generation repair extent来源：请求必须匹配Manifest成员身份，
+payload/sidecar按治理I/O流式读取，Merkle范围以固定buffer预计算声明摘要，流末复核
+文件身份与内容；两个独立受管root上的真实repair workspace文件执行及覆盖检查已通过。
+这只是可复用来源SPI的本地实现，不等于远端HTTP协议、真实Engine语义验证、完整
+跨进程故障矩阵、物理HDD性能或ARM64生产认证。
+
 repair发布准备进一步以完整namespace文件身份摘要包围语义调用，拒绝验证器增删改候选；Manifest通过唯一
 `GENERATION.json.next`执行create/write/sync、no-replace安装和目录sync，五个Error/panic边界均可重开恢复。
 Ready ledger严格接续Verifying，重开Ready必须重做语义验证，但不会在同一尝试重复payload内容Hash。

@@ -23,6 +23,8 @@ use crate::{
 
 use super::*;
 
+mod repair_local_source_tests;
+
 #[test]
 fn generation_inventory_admits_each_metadata_step_and_fails_before_limit() {
     let temporary = persistent_test_directory();

@@ -135,6 +135,10 @@ impl<R> GovernedReader<R> {
         }
     }
 
+    pub fn as_inner(&self) -> &R {
+        &self.inner
+    }
+
     pub fn into_inner(self) -> R {
         self.inner
     }
