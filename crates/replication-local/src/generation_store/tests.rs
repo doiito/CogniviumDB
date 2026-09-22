@@ -3,12 +3,12 @@ use std::{
     fs,
     io::Cursor,
     path::Path,
-    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+    sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
 };
 
 use cognivium_common::{Digest, SharedMemoryBudget, StableError, stream_io::FileIntegrity};
 use cognivium_replication_api::{LineageId, ReplicationReceiverState, ReplicationSeed, SourceId};
-use cognivium_resource_governor::{DeviceIoGovernor, IoGovernorConfig};
+use cognivium_resource_governor::{DeviceIoGovernor, IoClass, IoGovernorConfig};
 
 use crate::{
     FaultAction, FaultController, FaultPoint, GenerationFile, GenerationReclamationFaultController,
@@ -802,6 +802,13 @@ struct FlatRepairSemanticVerifier {
     mutate_namespace: bool,
 }
 
+#[derive(Debug)]
+struct RecordingRepairSemanticVerifier {
+    inner: FlatRepairSemanticVerifier,
+    governor: DeviceIoGovernor,
+    completed_bytes_at_verify: AtomicU64,
+}
+
 impl FlatRepairSemanticVerifier {
     fn new() -> Self {
         Self {
@@ -846,6 +853,33 @@ impl GenerationRepairSemanticVerifier for FlatRepairSemanticVerifier {
             1,
             1,
         )
+    }
+}
+
+impl RecordingRepairSemanticVerifier {
+    fn new(governor: DeviceIoGovernor) -> Self {
+        Self {
+            inner: FlatRepairSemanticVerifier::new(),
+            governor,
+            completed_bytes_at_verify: AtomicU64::new(0),
+        }
+    }
+}
+
+impl GenerationRepairSemanticVerifier for RecordingRepairSemanticVerifier {
+    fn profile(&self) -> cognivium_common::Result<GenerationRepairSemanticProfile> {
+        self.inner.profile()
+    }
+
+    fn verify(
+        &self,
+        request: &GenerationRepairSemanticRequest<'_>,
+    ) -> cognivium_common::Result<GenerationRepairSemanticReceipt> {
+        self.completed_bytes_at_verify.store(
+            maintenance_completed_bytes(&self.governor),
+            Ordering::Relaxed,
+        );
+        self.inner.verify(request)
     }
 }
 
@@ -1180,6 +1214,352 @@ fn semantic_verifier_candidate_mutation_fails_closed() {
             .join("database/semantic-intruder")
             .is_file()
     );
+}
+
+#[test]
+fn repair_publication_moves_generation_switches_current_and_reopens() {
+    let temporary = persistent_test_directory();
+    let config = test_config();
+    let governor = governor();
+    let mut store =
+        LocalGenerationStore::initialize(temporary.path(), governor.clone(), config).unwrap();
+    let state = ReplicationReceiverState::from_seed(seed()).unwrap();
+    let reused = b"publication-reused";
+    let initial = staged_generation(&store, &governor, config, &state, reused);
+    let manifest = manifest_for(&initial, None, state);
+    let installed = store.publish(initial, &manifest).unwrap();
+    let basis_name = installed.manifest.generation_name().unwrap();
+    let source_state = next_state(
+        &installed.manifest.receiver,
+        b"flat-executor-source-package",
+    );
+    let source_staging = staged_generation(&store, &governor, config, &source_state, reused);
+    let replacement = fs::read(source_staging.path().join(RECEIVER_CONTROL_PATH)).unwrap();
+    let expected_source = manifest_for(
+        &source_staging,
+        Some(installed.manifest.generation_digest.clone()),
+        source_state,
+    );
+    let (source_manifest, logical) = flat_executor_inputs(&installed, &replacement, reused);
+    assert_eq!(source_manifest, expected_source);
+    drop(source_staging);
+    let source_name = source_manifest.generation_name().unwrap();
+    let ordinal = logical
+        .files
+        .iter()
+        .find(|file| file.relative_path == RECEIVER_CONTROL_PATH)
+        .unwrap()
+        .source_ordinal;
+    let source = FlatRepairSource {
+        payloads: BTreeMap::from([(ordinal, replacement)]),
+        short_next: AtomicBool::new(false),
+        calls: AtomicUsize::new(0),
+    };
+    let parent = SharedMemoryBudget::new(512 * 1024 * 1024);
+    let admission = store
+        .admit_generation_repair(
+            &installed,
+            source_manifest.clone(),
+            logical,
+            crate::generation_repair_tests::semantic_profile(),
+            GenerationRepairExecutionLimits::default(),
+            &parent,
+        )
+        .unwrap();
+    let mut workspace = store.begin_generation_repair_workspace(admission).unwrap();
+    loop {
+        if matches!(
+            workspace.execute_next_file(&source).unwrap(),
+            GenerationRepairExecutionStep::AllFilesDurable { .. }
+        ) {
+            break;
+        }
+    }
+    let receipt = store
+        .publish_generation_repair(workspace, &FlatRepairSemanticVerifier::new())
+        .unwrap();
+    assert_eq!(receipt.previous_generation_name, basis_name);
+    assert_eq!(receipt.installed.manifest, source_manifest);
+    assert_eq!(receipt.publication_journal_sequence, 5);
+    assert_eq!(
+        current_generation_name(
+            temporary.path(),
+            &governor,
+            IoContext::maintenance(),
+            config
+        )
+        .unwrap()
+        .as_deref(),
+        Some(source_name.as_str())
+    );
+    assert!(
+        temporary
+            .path()
+            .join("generations")
+            .join(&basis_name)
+            .is_dir()
+    );
+    assert!(
+        temporary
+            .path()
+            .join("generations")
+            .join(&source_name)
+            .is_dir()
+    );
+    assert_eq!(parent.usage().used, 0);
+    drop(store);
+
+    let reopened = LocalGenerationStore::open(temporary.path(), governor, config).unwrap();
+    let current = reopened.current().unwrap().unwrap();
+    assert_eq!(current.manifest, source_manifest);
+}
+
+#[test]
+fn repair_publication_existing_target_scans_payload_once() {
+    let temporary = persistent_test_directory();
+    let config = test_config();
+    let governor = governor();
+    let mut store =
+        LocalGenerationStore::initialize(temporary.path(), governor.clone(), config).unwrap();
+    let state = ReplicationReceiverState::from_seed(seed()).unwrap();
+    let reused = vec![0x5a; 512 * 1024];
+    let initial = staged_generation(&store, &governor, config, &state, &reused);
+    let manifest = manifest_for(&initial, None, state);
+    let installed = store.publish(initial, &manifest).unwrap();
+    let source_state = next_state(
+        &installed.manifest.receiver,
+        b"flat-executor-source-package",
+    );
+    let source_staging = staged_generation(&store, &governor, config, &source_state, &reused);
+    let replacement = fs::read(source_staging.path().join(RECEIVER_CONTROL_PATH)).unwrap();
+    let expected_source = manifest_for(
+        &source_staging,
+        Some(installed.manifest.generation_digest.clone()),
+        source_state,
+    );
+    let (source_manifest, logical) = flat_executor_inputs(&installed, &replacement, &reused);
+    assert_eq!(source_manifest, expected_source);
+    drop(source_staging);
+    let source_name = source_manifest.generation_name().unwrap();
+    let ordinal = logical
+        .files
+        .iter()
+        .find(|file| file.relative_path == RECEIVER_CONTROL_PATH)
+        .unwrap()
+        .source_ordinal;
+    let source = FlatRepairSource {
+        payloads: BTreeMap::from([(ordinal, replacement)]),
+        short_next: AtomicBool::new(false),
+        calls: AtomicUsize::new(0),
+    };
+    let parent = SharedMemoryBudget::new(512 * 1024 * 1024);
+    let admission = store
+        .admit_generation_repair(
+            &installed,
+            source_manifest.clone(),
+            logical,
+            crate::generation_repair_tests::semantic_profile(),
+            GenerationRepairExecutionLimits::default(),
+            &parent,
+        )
+        .unwrap();
+    let mut workspace = store.begin_generation_repair_workspace(admission).unwrap();
+    loop {
+        if matches!(
+            workspace.execute_next_file(&source).unwrap(),
+            GenerationRepairExecutionStep::AllFilesDurable { .. }
+        ) {
+            break;
+        }
+    }
+
+    let verifier = RecordingRepairSemanticVerifier::new(governor.clone());
+    workspace.prepare_generation_publication(&verifier).unwrap();
+    let candidate = workspace.path().to_path_buf();
+    let final_path = store.generations.join(&source_name);
+    fs::create_dir(&final_path).unwrap();
+    fs::create_dir(final_path.join("database")).unwrap();
+    for relative in [RECEIVER_CONTROL_PATH, "database/FORMAT", GENERATION_FILE] {
+        let target = final_path.join(relative);
+        fs::copy(candidate.join(relative), &target).unwrap();
+        fs::File::open(target).unwrap().sync_all().unwrap();
+    }
+    fs::File::open(final_path.join("database"))
+        .unwrap()
+        .sync_all()
+        .unwrap();
+    fs::File::open(&final_path).unwrap().sync_all().unwrap();
+    fs::File::open(&store.generations)
+        .unwrap()
+        .sync_all()
+        .unwrap();
+
+    let completed_before = maintenance_completed_bytes(&governor);
+    let receipt = store
+        .publish_generation_repair(workspace, &verifier)
+        .unwrap();
+    let completed_at_semantic = verifier.completed_bytes_at_verify.load(Ordering::Relaxed);
+    let completed_after = maintenance_completed_bytes(&governor);
+    let before_semantic = completed_at_semantic - completed_before;
+    let after_semantic = completed_after - completed_at_semantic;
+    assert!(
+        before_semantic >= reused.len() as u64,
+        "the collision target must receive one complete content proof"
+    );
+    assert!(
+        before_semantic < (reused.len() as u64) * 2,
+        "the collision target was scanned more than once before semantic verification"
+    );
+    assert!(
+        after_semantic < (reused.len() as u64) / 2,
+        "publication performed a second payload scan after semantic verification: {after_semantic}"
+    );
+    assert_eq!(receipt.installed.manifest, source_manifest);
+    assert!(!candidate.exists());
+    assert_eq!(parent.usage().used, 0);
+}
+
+#[test]
+fn repair_publication_recovers_each_fact_ahead_of_its_journal() {
+    for crash_case in 0..3 {
+        let temporary = persistent_test_directory();
+        let config = test_config();
+        let governor = governor();
+        let mut store =
+            LocalGenerationStore::initialize(temporary.path(), governor.clone(), config).unwrap();
+        let state = ReplicationReceiverState::from_seed(seed()).unwrap();
+        let reused = b"publication-recovery-reused";
+        let initial = staged_generation(&store, &governor, config, &state, reused);
+        let manifest = manifest_for(&initial, None, state);
+        let installed = store.publish(initial, &manifest).unwrap();
+        let source_state = next_state(
+            &installed.manifest.receiver,
+            b"flat-executor-source-package",
+        );
+        let source_staging = staged_generation(&store, &governor, config, &source_state, reused);
+        let replacement = fs::read(source_staging.path().join(RECEIVER_CONTROL_PATH)).unwrap();
+        let expected_source = manifest_for(
+            &source_staging,
+            Some(installed.manifest.generation_digest.clone()),
+            source_state,
+        );
+        let (source_manifest, logical) = flat_executor_inputs(&installed, &replacement, reused);
+        assert_eq!(source_manifest, expected_source);
+        drop(source_staging);
+        let source_name = source_manifest.generation_name().unwrap();
+        let ordinal = logical
+            .files
+            .iter()
+            .find(|file| file.relative_path == RECEIVER_CONTROL_PATH)
+            .unwrap()
+            .source_ordinal;
+        let source = FlatRepairSource {
+            payloads: BTreeMap::from([(ordinal, replacement)]),
+            short_next: AtomicBool::new(false),
+            calls: AtomicUsize::new(0),
+        };
+        let parent = SharedMemoryBudget::new(512 * 1024 * 1024);
+        let admission = store
+            .admit_generation_repair(
+                &installed,
+                source_manifest.clone(),
+                logical,
+                crate::generation_repair_tests::semantic_profile(),
+                GenerationRepairExecutionLimits::default(),
+                &parent,
+            )
+            .unwrap();
+        let execution_digest = admission.execution_plan().execution_digest.clone();
+        let mut workspace = store.begin_generation_repair_workspace(admission).unwrap();
+        loop {
+            if matches!(
+                workspace.execute_next_file(&source).unwrap(),
+                GenerationRepairExecutionStep::AllFilesDurable { .. }
+            ) {
+                break;
+            }
+        }
+        let prepared = workspace
+            .prepare_generation_publication(&FlatRepairSemanticVerifier::new())
+            .unwrap();
+        let execution = workspace.execution_plan().clone();
+        let candidate = workspace.path().to_path_buf();
+        io::remove_directory_all(
+            &candidate.join(repair_workspace::CONTROL_DIRECTORY),
+            &governor,
+            IoContext::maintenance(),
+        )
+        .unwrap();
+        io::sync_directory(&candidate, &governor, IoContext::maintenance()).unwrap();
+
+        if crash_case >= 1 {
+            let control_removed = repair_publish_journal::advance_journal(
+                &store.staging,
+                &execution,
+                &prepared.publication_journal_digest,
+                repair_publish_journal::RepairPublicationPhase::Sealed,
+                &governor,
+                IoContext::maintenance(),
+                config,
+                &crate::faults::RepairPublicationHooks::default(),
+            )
+            .unwrap();
+            assert_eq!(
+                control_removed.phase,
+                repair_publish_journal::RepairPublicationPhase::ControlRemoved
+            );
+            let final_path = store.generations.join(&source_name);
+            assert!(
+                io::rename_no_replace(
+                    &candidate,
+                    &final_path,
+                    &governor,
+                    IoContext::maintenance(),
+                )
+                .unwrap()
+            );
+            io::sync_directory(&store.generations, &governor, IoContext::maintenance()).unwrap();
+        }
+        if crash_case >= 2 {
+            let generation_moved = repair_publish_journal::advance_journal(
+                &store.staging,
+                &execution,
+                &prepared.publication_journal_digest,
+                repair_publish_journal::RepairPublicationPhase::ControlRemoved,
+                &governor,
+                IoContext::maintenance(),
+                config,
+                &crate::faults::RepairPublicationHooks::default(),
+            )
+            .unwrap();
+            assert_eq!(
+                generation_moved.phase,
+                repair_publish_journal::RepairPublicationPhase::GenerationMoved
+            );
+            store.publish_current(&source_name).unwrap();
+        }
+        drop(workspace);
+        drop(store);
+        assert_eq!(parent.usage().used, 0);
+
+        let mut reopened = LocalGenerationStore::open(temporary.path(), governor.clone(), config)
+            .unwrap_or_else(|value| panic!("case={crash_case}: {value}"));
+        let recovery_memory = SharedMemoryBudget::new(512 * 1024 * 1024);
+        let receipt = reopened
+            .recover_generation_repair_publication(
+                &execution_digest,
+                &FlatRepairSemanticVerifier::new(),
+                &recovery_memory,
+            )
+            .unwrap_or_else(|value| panic!("case={crash_case}: {value}"));
+        assert_eq!(receipt.installed.manifest, source_manifest);
+        assert_eq!(receipt.publication_journal_sequence, 5);
+        assert_eq!(recovery_memory.usage().used, 0);
+        assert_eq!(
+            reopened.current().unwrap().unwrap().manifest,
+            source_manifest
+        );
+    }
 }
 
 #[test]
@@ -2185,6 +2565,16 @@ fn seed() -> ReplicationSeed {
 
 fn governor() -> DeviceIoGovernor {
     DeviceIoGovernor::new(IoGovernorConfig::default()).unwrap()
+}
+
+fn maintenance_completed_bytes(governor: &DeviceIoGovernor) -> u64 {
+    governor
+        .snapshot()
+        .unwrap()
+        .classes
+        .get(&IoClass::Maintenance)
+        .unwrap()
+        .completed_bytes_total
 }
 
 fn test_config() -> LocalReplicationConfig {

@@ -41,9 +41,10 @@ pub use export::{
 pub use faults::{
     DownloadFaultController, DownloadFaultPoint, FaultAction, FaultController, FaultPoint,
     GenerationReclamationFaultController, GenerationReclamationFaultPoint,
-    ReclamationFaultController, ReclamationFaultPoint, RepairWorkspaceFaultController,
-    RepairWorkspaceFaultPoint, RetentionFaultController, RetentionFaultPoint, ScrubFaultController,
-    ScrubFaultPoint, SourceFaultController, SourceFaultPoint,
+    ReclamationFaultController, ReclamationFaultPoint, RepairPublicationFaultController,
+    RepairPublicationFaultPoint, RepairWorkspaceFaultController, RepairWorkspaceFaultPoint,
+    RetentionFaultController, RetentionFaultPoint, ScrubFaultController, ScrubFaultPoint,
+    SourceFaultController, SourceFaultPoint,
 };
 pub use format::{
     EncodedRawPage, ReplicationRecord, encode_raw_page, validate_raw_page, visit_raw_page,
@@ -74,13 +75,14 @@ pub use generation_store::{
     GenerationRepairExtentResponse, GenerationRepairExtentSource,
     GenerationRepairExtentSourceIdentity, GenerationRepairFileExecutionAction,
     GenerationRepairFileExecutionReceipt, GenerationRepairPreparationReceipt,
-    GenerationRepairRangeExecutionReceipt, GenerationRepairSemanticLimits,
-    GenerationRepairSemanticProfile, GenerationRepairSemanticReceipt,
-    GenerationRepairSemanticRequest, GenerationRepairSemanticVerifier, GenerationRepairWorkspace,
-    GenerationRepairWorkspacePhase, GenerationRepairWorkspaceProgress, GenerationScrubBatchReceipt,
-    GenerationScrubConfig, GenerationScrubFileMode, GenerationScrubSession, GenerationStaging,
-    InstalledGeneration, LocalGenerationReader, LocalGenerationStore,
-    ValidatedGenerationRepairExtent, plan_generation_repair_execution, verify_repair_semantics,
+    GenerationRepairPublicationReceipt, GenerationRepairRangeExecutionReceipt,
+    GenerationRepairSemanticLimits, GenerationRepairSemanticProfile,
+    GenerationRepairSemanticReceipt, GenerationRepairSemanticRequest,
+    GenerationRepairSemanticVerifier, GenerationRepairWorkspace, GenerationRepairWorkspacePhase,
+    GenerationRepairWorkspaceProgress, GenerationScrubBatchReceipt, GenerationScrubConfig,
+    GenerationScrubFileMode, GenerationScrubSession, GenerationStaging, InstalledGeneration,
+    LocalGenerationReader, LocalGenerationStore, ValidatedGenerationRepairExtent,
+    plan_generation_repair_execution, verify_repair_semantics,
 };
 pub use mirror_control::{LocalMirrorControl, MirrorState};
 pub use package_reader::{

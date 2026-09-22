@@ -86,17 +86,20 @@ ADR-0219冻结下一门禁的模块与证据契约：基础矩阵只负责广度
 最终合并状态机与opt-in脚本已实现：严格基础聚合、双向互换、选择清单、两个架构六场景全集和部署SLO全部成功时才允许生产标志为true；规范场景目录拒绝缺失、额外文件和
 symlink，输出create-new且不得写入证据目录。生产运行CLI、逻辑package与超cache查询fixture生成均已完成，物理宿主运行尚未完成；当前没有真实报告可通过该状态机，整体仍为Partial。ADR-0221另增加受管副本离线seed/install/verify CLI，真实backup→seed→package apply→verify进程E2E与重复安装幂等已通过；ADR-0222再增加来源身份与摘要链绑定的耐久HTTP镜像、整包预算、单写者锁和单次/常驻CLI，真实服务→独立进程spool的首次、零包重复与后续推进E2E已通过。ADR-0223～0225继续交付在线query lease、多代认证Manifest链追赶、跨进程数据库锁pin、可恢复旧generation回收，以及namespace删除证明与完整payload scrub分层；这些能力仍不代表在线failover。
 
-ADR-0227～0236已交付Generation V2、版本化分块Merkle sidecar、持久渐进scrub、分页reader、固定内存external builder、分层差异报告、generation动作计划、物理执行准入、耐久repair workspace，以及Flat/Merkle复用、替换、范围patch和混合恢复。ADR-0237继续交付常量空间attempt coverage、冻结文件身份、版本化语义profile/receipt、严格`VerifyingGeneration`/`ReadyToPublish`转换，以及workspace外journal的固定bootstrap、双槽状态机和Sealed耐久初始化。execution plan v6逐项治理journal、CURRENT及恢复读写；真实Engine适配与最终三个发布阶段仍未实现。当前软件缺口为最终不可变发布与恢复、远端传输及真实range退出矩阵；生产启用还必须取得物理HDD 30对及x86-64/ARM64双原生门禁证据。
+ADR-0227～0236已交付Generation V2、版本化分块Merkle sidecar、持久渐进scrub、分页reader、固定内存external builder、分层差异报告、generation动作计划、物理执行准入、耐久repair workspace，以及Flat/Merkle复用、替换、范围patch和混合恢复。ADR-0237继续交付常量空间attempt coverage、冻结文件身份、版本化语义profile/receipt、严格`VerifyingGeneration`/`ReadyToPublish`转换，以及workspace外journal的固定bootstrap、双槽状态机和本地最终发布/恢复。execution plan v6逐项治理journal、CURRENT及恢复读写；同一尝试不重复payload强Hash，碰撞与重启各形成一次当前尝试完整证明。29个发布持久故障case均通过Error/panic/独立进程退出与幂等恢复；真实Engine语义适配、远端传输、真实range退出矩阵和终态journal有界回收仍未实现。生产启用还必须取得物理HDD 30对及x86-64/ARM64双原生门禁证据。
 
 ADR-0237的资源准入切片现已进一步落地：execution plan v6和固定768-byte bootstrap v3完整绑定语义
 profile；resident峰值、backend读取、metadata和elapsed上限分别进入父内存、设备I/O、操作数和全程deadline
 门禁，resume在解析可变JSON前恢复同一profile；640-byte journal、双槽、CURRENT和最坏恢复pass已逐项进入
-allocation与设备读写上界，不再使用固定余量。真实Engine适配和最终发布恢复仍未实现。
+allocation与设备读写上界，不再使用固定余量。真实Engine适配与物理/双原生性能认证仍未完成。
 
 repair发布准备进一步以完整namespace文件身份摘要包围语义调用，拒绝验证器增删改候选；Manifest通过唯一
 `GENERATION.json.next`执行create/write/sync、no-replace安装和目录sync，五个Error/panic边界均可重开恢复。
-Ready ledger严格接续Verifying，重开Ready必须重做语义验证，但不会重复payload内容Hash。workspace外journal已
-通过固定bootstrap与严格双槽幂等初始化到Sealed；control删除、generation移动与CURRENT切换仍未实现。
+Ready ledger严格接续Verifying，重开Ready必须重做语义验证，但不会在同一尝试重复payload内容Hash。
+workspace外journal通过固定bootstrap与严格双槽推进到`CurrentVisible`；control删除、generation移动与
+CURRENT切换的合法一阶段事实领先窗口可由真实重开恢复。对目标同名碰撞先校验Manifest/namespace，再对
+内容和语义形成独立完整证明；同长度损坏与跨两阶段跳跃拒绝切换CURRENT。终态journal的审计确认和有界
+回收仍是开放门禁。
 
 ## 功能验收
 

@@ -1,6 +1,6 @@
 # ADR-0237：修复覆盖证书、语义验证端口与不可变发布Journal
 
-- 状态：Partial implementation；attempt coverage、语义验证、资源v6、Ready转换及publication journal的Sealed初始化已实现，最终发布与恢复尚未实现
+- 状态：Partial implementation；本地最终发布、journal恢复和发布边界Error/panic/真实进程退出矩阵已实现；真实Engine适配、远端传输、物理HDD及双原生认证仍开放
 - 日期：2026-09-18
 - 关联：ADR-0223、0224、0225、0235、0236
 
@@ -94,14 +94,16 @@ Engine适配器必须以只读方式打开候选，执行格式/Manifest交叉�
 BuildingFiles(all complete)
   -> VerifyingGeneration
   -> ReadyToPublish
-  -> Published
+
+publication journal: Prepared -> Sealed -> ControlRemoved -> GenerationMoved -> CurrentVisible
 ```
 
 - `verifying_successor`只接受完整文件/range/字节prefix，sequence加1；
 - Verifying阶段允许重复执行namespace、覆盖证书重建和语义验证，不把调用开始视为成功；
 - `ready_successor`只在覆盖证书完整、语义receipt有效、根目录Manifest已create-new并同步后发布；
 - Ready ledger仍位于`repair-control/`，其sequence和coverage不变，只改变phase；
-- Published不能只保存在即将删除的workspace ledger中，最终结果由journal和CURRENT共同裁决。
+- workspace ledger中的`Published`枚举保留为格式兼容值，但不得在即将删除的control目录中写入并依赖它；
+  本地可见的发布事实由外部journal的`CurrentVisible`与CURRENT共同裁决。
 
 根Manifest安装使用候选目录内唯一受控的`GENERATION.json.next`：先create-new、写入规范SOURCE字节、
 sync文件，再no-replace安装为`GENERATION.json`并sync候选根。Verifying阶段只允许缺失、受限长度的next，
@@ -145,6 +147,23 @@ CurrentVisible  CURRENT已替换并同步root
 每一步先完成被描述的文件系统事实，再发布下一journal slot。journal发布错误后当前store和workspace同时
 fence，必须重开裁决。slot序号、阶段及文件系统事实不一致时失败关闭，不通过“选择看起来更靠后”修复。
 
+### 6.3 故障注入边界与恢复合同
+
+最终发布使用独立的`RepairPublicationFaultPoint`、controller和显式传递的operation-local hooks，不复用
+普通generation发布或workspace构建controller，也不把测试控制器保存到持久格式或进程全局状态。默认构建
+中的hooks为空操作；只有测试或显式`fault-injection`功能暴露controller入口。
+
+初始化journal逐一覆盖：临时目录创建，bootstrap create/write/sync，首slot create/write/sync，临时目录
+sync，no-replace rename及`staging/` sync。后续每个slot推进逐一覆盖：旧目标slot删除、删除后的目录sync，
+候选slot create/write/sync及journal目录sync。最终文件系统事实逐一覆盖：control删除、候选根sync、
+generation rename、`generations/` sync、同名幂等分支的候选删除与`staging/` sync，以及CURRENT发布调用前后。
+CURRENT.next自身六个耐久边界继续复用已独立认证的共通CURRENT协议，不复制第二套实现。
+
+同一point可按命中序号精确选择某一次slot推进，使Prepared到CurrentVisible的四次推进都可单独验证。Error与
+panic在同进程测试；`exit(86)`必须由独立测试进程执行，父进程随后只通过真实store reopen、journal事实
+裁决和公开恢复API收敛。故障发生在首个不可逆事实后，原store必须保持fence；测试不得在同一handle上继续
+调用来掩盖不确定结果。每个case最终只能得到完整旧CURRENT或完整新CURRENT，且重新执行恢复后必须幂等。
+
 ## 7. 发布协议与崩溃恢复
 
 1. 再次确认CURRENT仍为basis，或者已经精确等于source；其他CURRENT变化为冲突；
@@ -156,13 +175,14 @@ fence，必须重开裁决。slot序号、阶段及文件系统事实不一致�
 6. no-replace rename候选到`generations/<generation-name>`并sync `generations/`，发布GenerationMoved；
 7. 从最终namespace重新验证Manifest、精确namespace和文件身份，不重复payload内容Hash；
 8. 复用CURRENT.next create/write/sync、replace和root sync fence，发布CurrentVisible；
-9. 返回绑定source、旧/新CURRENT、semantic receipt和journal sequence的发布receipt；journal只在外部调用方
-   已取得receipt后清理，清理失败不改变CURRENT正确性。
+9. 返回绑定source、旧/新CURRENT、semantic receipt和journal sequence的发布receipt；当前实现保留终态journal
+   供审计和幂等恢复，后续需要独立、有界的审计确认与回收协议，不能在返回receipt前直接删除。
 
 恢复必须先完整枚举root、staging、generations和journal，再进行任何删除。每个journal阶段只接受以下事实：
 
-- Prepared/Sealed：候选仍在staging，final不存在；
-- ControlRemoved：候选无control但有规范Manifest，final不存在；
+- Prepared/Sealed：候选仍在staging；final通常不存在，但同名no-replace碰撞允许目标同时存在，前提是目标
+  Manifest及精确namespace都严格绑定source，恢复时仍须重新完整验证目标内容和语义；
+- ControlRemoved：候选无control但有规范Manifest；同名碰撞时允许上述受限final并存；
 - GenerationMoved：staging候选不存在，final存在且CURRENT仍为basis或已为source；
 - CurrentVisible：final存在且CURRENT精确为source。
 
@@ -228,6 +248,21 @@ Ready successor、Ready重开语义重验和同一attempt receipt复用均已覆
 后幂等推进journal到Sealed；普通store重开只保留完整验证的durable journal，并只清理受控的初始化残留。
 重开仍重新运行语义验证，不要求带实际耗时的最新receipt与历史receipt逐字节相同。
 
-当前仍未实现真实Engine语义适配、Published successor、ControlRemoved/GenerationMoved/CurrentVisible三个
-动作、完整发布恢复和journal故障矩阵。在这些实现、物理门禁完成前，`ReadyToPublish`和`Sealed`都不是可见
-或生产就绪信号。
+本地最终发布现已实现：control删除并同步、候选no-replace移动、`generations/`同步、共通CURRENT切换、
+双槽journal依次推进到`CurrentVisible`，随后返回绑定旧/新generation和语义receipt的发布收据。正常尝试
+沿用覆盖证书，不在rename后再次读取payload；同名目标碰撞和重启恢复共享私有单次内容证明内核：先冻结
+Manifest/精确namespace/OS文件身份，再执行一次Flat强摘要或Merkle full scrub，语义调用后只重读Manifest和
+身份。当前尝试的身份摘要绝不跨进程复用；重启后必须重新全读一次。碰撞目标与候选短暂并存时，启动先
+要求两边Manifest和namespace都绑定同一source，恢复时再对目标执行完整内容和语义验证；冲突、同长度
+损坏、跨两个journal阶段跳跃及第三CURRENT状态均失败关闭。
+
+发布路径现有独立`RepairPublicationFaultPoint`，在测试/显式故障功能外不携带controller。journal临时目录
+create/write/sync/rename、每次双槽推进、control删除、generation移动、碰撞候选清理和CURRENT前后共29个
+故障case，均已分别通过Error、panic和独立进程`exit(86)`后的真实store重开与幂等恢复；共通CURRENT.next
+的内部边界沿用已认证的普通发布协议。相关测试位于独立`repair_publication_tests.rs`，源码文件仍低于
+3,000行。此证据是`/dev-data`持久虚拟盘的功能/故障证明，不能冒充物理HDD性能或原生ARM64认证。
+
+仍开放：真实Engine语义适配、远端range传输/真实range退出矩阵、终态journal的审计确认与有界回收、
+物理HDD leaf大小与加速策略A/B、双原生x86-64/ARM64生产/恢复/字节互换、在线reader和旧代lease端到端
+认证。因此`ReadyToPublish`和`Sealed`均不是可见或生产就绪信号；仅`CurrentVisible`配合CURRENT可作为
+本地发布完成事实。

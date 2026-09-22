@@ -4,12 +4,18 @@ use cognivium_common::{Digest, Result, StableError};
 use cognivium_resource_governor::{DeviceIoGovernor, IoContext};
 use serde::{Deserialize, Serialize};
 
-use crate::{bounded_json, generation_manifest::validate_digest, io};
+use crate::{
+    bounded_json,
+    faults::{RepairPublicationFaultPoint, RepairPublicationHooks},
+    generation_manifest::validate_digest,
+    io,
+};
 
 use super::{
-    FORMAT_CONTENT, GenerationRepairExecutionPlan, GenerationRepairSemanticReceipt,
-    GenerationRepairWorkspace, LocalReplicationConfig, ReplicaGenerationManifest, read_directory,
-    validate_generation_name,
+    FORMAT_CONTENT, GENERATION_FILE, GenerationRepairExecutionPlan,
+    GenerationRepairSemanticReceipt, GenerationRepairWorkspace, LocalGenerationStore,
+    LocalReplicationConfig, ReplicaGenerationManifest, current_generation_name, inventory,
+    load_generation_manifest, read_directory, validate_generation_name,
 };
 
 pub(super) const REPAIR_PUBLICATION_BOOTSTRAP_BYTES: usize = 640;
@@ -595,10 +601,66 @@ pub(super) struct RepairPublicationJournalState {
     pub(super) phase: RepairPublicationPhase,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct RepairPublicationJournalInspection {
+    pub(super) execution_digest: Digest,
+    pub(super) phase: RepairPublicationPhase,
+    pub(super) observed_phase: RepairPublicationPhase,
+    bootstrap: RepairPublicationBootstrap,
+    sequence: u64,
+}
+
+impl RepairPublicationJournalInspection {
+    pub(super) fn target_generation_name(&self) -> &str {
+        &self.bootstrap.target_generation_name
+    }
+
+    pub(super) fn basis_generation_digest(&self) -> &Digest {
+        &self.bootstrap.basis_generation_digest
+    }
+
+    pub(super) fn semantic_profile_digest(&self) -> &Digest {
+        &self.bootstrap.semantic_profile_digest
+    }
+
+    pub(super) fn bootstrap_digest(&self) -> Result<Digest> {
+        self.bootstrap.document_digest()
+    }
+
+    pub(super) fn sequence(&self) -> u64 {
+        self.sequence
+    }
+
+    pub(super) fn resident_bytes(&self) -> Result<usize> {
+        usize::try_from(self.bootstrap.resources.resident_bytes)
+            .map_err(|_| limit("repair publication resident bytes exceed address space"))
+    }
+
+    pub(super) fn deadline_millis(&self) -> u64 {
+        self.bootstrap.resources.deadline_millis
+    }
+
+    pub(super) fn source_root(&self, store: &LocalGenerationStore) -> Result<PathBuf> {
+        match self.observed_phase {
+            RepairPublicationPhase::Prepared
+            | RepairPublicationPhase::Sealed
+            | RepairPublicationPhase::ControlRemoved => {
+                Ok(store.staging.join(workspace_name(&self.execution_digest)?))
+            }
+            RepairPublicationPhase::GenerationMoved | RepairPublicationPhase::CurrentVisible => {
+                Ok(store
+                    .generations
+                    .join(&self.bootstrap.target_generation_name))
+            }
+        }
+    }
+}
+
 pub(super) fn initialize_sealed_journal(
     workspace: &mut GenerationRepairWorkspace,
     manifest_document_digest: Digest,
     semantic_receipt: &GenerationRepairSemanticReceipt,
+    hooks: &RepairPublicationHooks,
 ) -> Result<RepairPublicationJournalState> {
     workspace.require_usable()?;
     workspace.admission.check_deadline()?;
@@ -630,6 +692,7 @@ pub(super) fn initialize_sealed_journal(
             &workspace.governor,
             workspace.context,
             workspace.config,
+            hooks,
         )?;
         if slot.phase() == RepairPublicationPhase::Prepared {
             let next = slot.successor(&bootstrap)?;
@@ -639,6 +702,7 @@ pub(super) fn initialize_sealed_journal(
                 &bootstrap,
                 &workspace.governor,
                 workspace.context,
+                hooks,
             )?;
             slot = next;
         }
@@ -661,6 +725,241 @@ pub(super) fn initialize_sealed_journal(
     result
 }
 
+#[allow(clippy::too_many_arguments)]
+pub(super) fn advance_journal(
+    staging: &Path,
+    execution: &GenerationRepairExecutionPlan,
+    expected_bootstrap_digest: &Digest,
+    expected_phase: RepairPublicationPhase,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+    config: LocalReplicationConfig,
+    hooks: &RepairPublicationHooks,
+) -> Result<RepairPublicationJournalState> {
+    require_blake3(expected_bootstrap_digest, "publication bootstrap")?;
+    let path = staging.join(publication_name(&execution.execution_digest)?);
+    let (bootstrap, slot) = open_journal(&path, governor, context, config)?;
+    bootstrap.validate_execution(execution)?;
+    if bootstrap.document_digest()? != *expected_bootstrap_digest || slot.phase() != expected_phase
+    {
+        return Err(conflict(
+            "repair publication journal differs from its expected phase",
+        ));
+    }
+    let next = slot.successor(&bootstrap)?;
+    publish_slot(&path, &next, &bootstrap, governor, context, hooks)?;
+    Ok(RepairPublicationJournalState {
+        bootstrap_digest: bootstrap.document_digest()?,
+        sequence: next.sequence(),
+        phase: next.phase(),
+    })
+}
+
+pub(super) fn inspect_journal(
+    staging: &Path,
+    execution_digest: &Digest,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+    config: LocalReplicationConfig,
+) -> Result<RepairPublicationJournalInspection> {
+    let path = staging.join(publication_name(execution_digest)?);
+    let (bootstrap, slot) = open_journal(&path, governor, context, config)?;
+    if bootstrap.execution_digest() != execution_digest {
+        return Err(conflict(
+            "repair publication journal name differs from its execution",
+        ));
+    }
+    Ok(RepairPublicationJournalInspection {
+        execution_digest: execution_digest.clone(),
+        phase: slot.phase(),
+        observed_phase: slot.phase(),
+        bootstrap,
+        sequence: slot.sequence(),
+    })
+}
+
+pub(super) fn validate_journal_filesystem_facts(
+    store: &LocalGenerationStore,
+    inspection: &RepairPublicationJournalInspection,
+) -> Result<RepairPublicationPhase> {
+    let candidate = store
+        .staging
+        .join(workspace_name(&inspection.execution_digest)?);
+    let final_path = store
+        .generations
+        .join(&inspection.bootstrap.target_generation_name);
+    let candidate_exists = io::path_exists(&candidate, &store.governor, store.context)?;
+    let final_exists = io::path_exists(&final_path, &store.governor, store.context)?;
+    let observed_phase = if candidate_exists {
+        // A no-replace collision can leave both namespaces present until the
+        // already-existing target has received its own full content and
+        // semantic proof. The journal still describes the candidate phase;
+        // merely observing the target must never advance that phase.
+        if final_exists {
+            validate_bound_manifest(store, &final_path, &inspection.bootstrap, true)?;
+        }
+        validate_bound_manifest(store, &candidate, &inspection.bootstrap, false)?;
+        if io::path_exists(
+            &candidate.join(super::repair_workspace::CONTROL_DIRECTORY),
+            &store.governor,
+            store.context,
+        )? {
+            io::require_real_directory(
+                &candidate.join(super::repair_workspace::CONTROL_DIRECTORY),
+                &store.governor,
+                store.context,
+            )?;
+            RepairPublicationPhase::Sealed
+        } else {
+            validate_bound_manifest(store, &candidate, &inspection.bootstrap, true)?;
+            RepairPublicationPhase::ControlRemoved
+        }
+    } else if !candidate_exists && final_exists {
+        validate_bound_manifest(store, &final_path, &inspection.bootstrap, true)?;
+        RepairPublicationPhase::GenerationMoved
+    } else {
+        return Err(conflict(
+            "repair publication candidate/final facts are ambiguous",
+        ));
+    };
+
+    let current_name =
+        current_generation_name(&store.root, &store.governor, store.context, store.config)?
+            .ok_or_else(|| conflict("repair publication CURRENT is absent"))?;
+    let current = load_generation_manifest(
+        &store.generations,
+        &current_name,
+        &store.governor,
+        store.context,
+        store.config,
+    )?;
+    let current_is_basis =
+        current.manifest.generation_digest == inspection.bootstrap.basis_generation_digest;
+    let current_is_source = current_name == inspection.bootstrap.target_generation_name
+        && current.manifest.generation_digest == inspection.bootstrap.source_generation_digest;
+    let observed_phase = match observed_phase {
+        RepairPublicationPhase::Sealed | RepairPublicationPhase::ControlRemoved => {
+            if !current_is_basis {
+                return Err(conflict(
+                    "repair publication pre-move CURRENT differs from its basis",
+                ));
+            }
+            observed_phase
+        }
+        RepairPublicationPhase::GenerationMoved if current_is_source => {
+            RepairPublicationPhase::CurrentVisible
+        }
+        RepairPublicationPhase::GenerationMoved if current_is_basis => {
+            RepairPublicationPhase::GenerationMoved
+        }
+        RepairPublicationPhase::GenerationMoved => {
+            return Err(conflict(
+                "repair publication moved CURRENT is neither basis nor source",
+            ));
+        }
+        RepairPublicationPhase::Prepared | RepairPublicationPhase::CurrentVisible => {
+            unreachable!("observed publication facts have only three physical shapes")
+        }
+    };
+    if inspection.phase != observed_phase
+        && inspection.phase.successor() != Some(observed_phase)
+        && !(inspection.phase == RepairPublicationPhase::Prepared
+            && observed_phase == RepairPublicationPhase::Sealed)
+    {
+        return Err(conflict(
+            "repair publication facts are not the journal phase or its successor",
+        ));
+    }
+    Ok(observed_phase)
+}
+
+pub(super) fn advance_inspected_journal(
+    staging: &Path,
+    inspection: &RepairPublicationJournalInspection,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+    config: LocalReplicationConfig,
+    hooks: &RepairPublicationHooks,
+) -> Result<RepairPublicationJournalInspection> {
+    let path = staging.join(publication_name(&inspection.execution_digest)?);
+    let (bootstrap, slot) = open_journal(&path, governor, context, config)?;
+    if bootstrap != inspection.bootstrap
+        || slot.phase() != inspection.phase
+        || slot.sequence() != inspection.sequence
+    {
+        return Err(conflict(
+            "repair publication journal changed during recovery",
+        ));
+    }
+    let next = slot.successor(&bootstrap)?;
+    publish_slot(&path, &next, &bootstrap, governor, context, hooks)?;
+    Ok(RepairPublicationJournalInspection {
+        execution_digest: inspection.execution_digest.clone(),
+        phase: next.phase(),
+        observed_phase: inspection.observed_phase,
+        bootstrap,
+        sequence: next.sequence(),
+    })
+}
+
+fn validate_bound_manifest(
+    store: &LocalGenerationStore,
+    root: &Path,
+    bootstrap: &RepairPublicationBootstrap,
+    require_generation_namespace: bool,
+) -> Result<ReplicaGenerationManifest> {
+    let bytes = io::read_bounded(
+        &root.join(GENERATION_FILE),
+        bootstrap.manifest_document_bytes,
+        "repair publication generation manifest",
+        &store.governor,
+        store.context,
+    )?;
+    if bytes.len() as u64 != bootstrap.manifest_document_bytes
+        || Digest::blake3(&bytes) != bootstrap.manifest_document_digest
+    {
+        return Err(invalid(
+            "repair publication manifest document differs from its bootstrap",
+        ));
+    }
+    let manifest: ReplicaGenerationManifest = serde_json::from_slice(&bytes)
+        .map_err(|value| invalid(format!("repair publication manifest is invalid: {value}")))?;
+    manifest.validate().map_err(map_invalid)?;
+    if manifest.generation_digest != bootstrap.source_generation_digest
+        || manifest.receiver_state_digest != bootstrap.source_receiver_state_digest
+        || manifest.generation_name()? != bootstrap.target_generation_name
+        || bounded_json::serialize(&manifest, bootstrap.resources.maximum_manifest_bytes).map_err(
+            |value| {
+                invalid(format!(
+                    "repair publication manifest canonical encoding failed: {value}"
+                ))
+            },
+        )? != bytes
+    {
+        return Err(invalid(
+            "repair publication manifest identity differs from its bootstrap",
+        ));
+    }
+    if require_generation_namespace {
+        inventory::verify_namespace(
+            root,
+            &manifest,
+            &store.governor,
+            store.context,
+            store.config,
+        )?;
+    }
+    Ok(manifest)
+}
+
+pub(super) fn source_manifest_for_inspection(
+    store: &LocalGenerationStore,
+    inspection: &RepairPublicationJournalInspection,
+) -> Result<ReplicaGenerationManifest> {
+    let root = inspection.source_root(store)?;
+    validate_bound_manifest(store, &root, &inspection.bootstrap, true)
+}
+
 fn initialize_or_open(
     staging: &Path,
     bootstrap: &RepairPublicationBootstrap,
@@ -668,6 +967,7 @@ fn initialize_or_open(
     governor: &DeviceIoGovernor,
     context: IoContext,
     config: LocalReplicationConfig,
+    hooks: &RepairPublicationHooks,
 ) -> Result<(PathBuf, RepairPublicationSlot)> {
     io::require_real_directory(staging, governor, context)?;
     let final_path = staging.join(publication_name(bootstrap.execution_digest())?);
@@ -686,6 +986,7 @@ fn initialize_or_open(
         uuid::Uuid::now_v7()
     ));
     io::create_directory(&initial_path, governor, context)?;
+    hooks.hit(RepairPublicationFaultPoint::InitialDirectoryCreated)?;
     let mut pending = PendingJournal::new(initial_path.clone());
     let bootstrap_bytes = bootstrap.encode()?;
     let mut bootstrap_file = io::create_new_file(
@@ -693,8 +994,11 @@ fn initialize_or_open(
         governor,
         context,
     )?;
+    hooks.hit(RepairPublicationFaultPoint::BootstrapCreated)?;
     io::write_bytes(&mut bootstrap_file, &bootstrap_bytes, governor, context)?;
+    hooks.hit(RepairPublicationFaultPoint::BootstrapWritten)?;
     io::sync_file(&bootstrap_file, governor, context)?;
+    hooks.hit(RepairPublicationFaultPoint::BootstrapSynced)?;
     drop(bootstrap_file);
 
     let slot = RepairPublicationSlot::initial(bootstrap, semantic_receipt_digest)?;
@@ -704,13 +1008,19 @@ fn initialize_or_open(
         governor,
         context,
     )?;
+    hooks.hit(RepairPublicationFaultPoint::InitialSlotCreated)?;
     io::write_bytes(&mut slot_file, &slot_bytes, governor, context)?;
+    hooks.hit(RepairPublicationFaultPoint::InitialSlotWritten)?;
     io::sync_file(&slot_file, governor, context)?;
+    hooks.hit(RepairPublicationFaultPoint::InitialSlotSynced)?;
     drop(slot_file);
     io::sync_directory(&initial_path, governor, context)?;
+    hooks.hit(RepairPublicationFaultPoint::InitialDirectorySynced)?;
     if io::rename_no_replace(&initial_path, &final_path, governor, context)? {
         pending.installed = true;
+        hooks.hit(RepairPublicationFaultPoint::JournalRenamed)?;
         io::sync_directory(staging, governor, context)?;
+        hooks.hit(RepairPublicationFaultPoint::StagingDirectorySynced)?;
         return Ok((final_path, slot));
     }
 
@@ -842,18 +1152,25 @@ fn publish_slot(
     bootstrap: &RepairPublicationBootstrap,
     governor: &DeviceIoGovernor,
     context: IoContext,
+    hooks: &RepairPublicationHooks,
 ) -> Result<()> {
     let slot_path = path.join(REPAIR_PUBLICATION_SLOT_FILES[slot_for_sequence(slot.sequence())]);
     if io::path_exists(&slot_path, governor, context)? {
         io::remove_file(&slot_path, governor, context)?;
+        hooks.hit(RepairPublicationFaultPoint::ObsoleteSlotRemoved)?;
         io::sync_directory(path, governor, context)?;
+        hooks.hit(RepairPublicationFaultPoint::SlotRemovalDirectorySynced)?;
     }
     let bytes = slot.encode(bootstrap)?;
     let mut file = io::create_new_file(&slot_path, governor, context)?;
+    hooks.hit(RepairPublicationFaultPoint::CandidateSlotCreated)?;
     io::write_bytes(&mut file, &bytes, governor, context)?;
+    hooks.hit(RepairPublicationFaultPoint::CandidateSlotWritten)?;
     io::sync_file(&file, governor, context)?;
+    hooks.hit(RepairPublicationFaultPoint::CandidateSlotSynced)?;
     drop(file);
-    io::sync_directory(path, governor, context)
+    io::sync_directory(path, governor, context)?;
+    hooks.hit(RepairPublicationFaultPoint::JournalDirectorySynced)
 }
 
 pub(super) enum PrivatePublicationNamespace {
@@ -927,6 +1244,20 @@ fn validate_journal_inventory(
 fn publication_name(digest: &Digest) -> Result<String> {
     require_blake3(digest, "publication execution")?;
     Ok(format!("{REPAIR_PUBLICATION_PREFIX}{}", digest.value))
+}
+
+fn workspace_name(digest: &Digest) -> Result<String> {
+    require_blake3(digest, "publication execution")?;
+    Ok(format!("repair-{}", digest.value))
+}
+
+pub(super) fn execution_digest_from_workspace_name(name: &str) -> Option<Digest> {
+    name.strip_prefix("repair-")
+        .filter(|value| valid_lower_blake3_hex(value))
+        .map(|value| Digest {
+            algorithm: "blake3".to_owned(),
+            value: value.to_owned(),
+        })
 }
 
 fn valid_publication_name(name: &str) -> bool {
@@ -1285,6 +1616,7 @@ mod tests {
             capacity_emergency_reserve_bytes: 0,
             ..LocalReplicationConfig::default()
         };
+        let hooks = RepairPublicationHooks::default();
         let bootstrap = fixture();
         let receipt = Digest::blake3(b"semantic-receipt");
         let (path, prepared) = initialize_or_open(
@@ -1294,11 +1626,12 @@ mod tests {
             &governor,
             context,
             config,
+            &hooks,
         )
         .unwrap();
         assert_eq!(prepared.phase(), RepairPublicationPhase::Prepared);
         let sealed = prepared.successor(&bootstrap).unwrap();
-        publish_slot(&path, &sealed, &bootstrap, &governor, context).unwrap();
+        publish_slot(&path, &sealed, &bootstrap, &governor, context, &hooks).unwrap();
         let (same_path, selected) = initialize_or_open(
             &staging,
             &bootstrap,
@@ -1306,6 +1639,7 @@ mod tests {
             &governor,
             context,
             config,
+            &hooks,
         )
         .unwrap();
         assert_eq!(same_path, path);

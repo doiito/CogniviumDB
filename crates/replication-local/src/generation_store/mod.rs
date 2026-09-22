@@ -36,6 +36,8 @@ mod repair_file;
 mod repair_ledger;
 mod repair_merkle;
 mod repair_publication;
+#[cfg(test)]
+mod repair_publication_tests;
 mod repair_publish_journal;
 mod repair_semantic;
 mod repair_source;
@@ -59,7 +61,9 @@ pub use repair_executor::{
     GenerationRepairFileExecutionReceipt, GenerationRepairRangeExecutionReceipt,
 };
 pub use repair_ledger::{GenerationRepairWorkspacePhase, GenerationRepairWorkspaceProgress};
-pub use repair_publication::GenerationRepairPreparationReceipt;
+pub use repair_publication::{
+    GenerationRepairPreparationReceipt, GenerationRepairPublicationReceipt,
+};
 pub use repair_semantic::{
     GENERATION_REPAIR_SEMANTIC_VERSION, GenerationRepairSemanticLimits,
     GenerationRepairSemanticProfile, GenerationRepairSemanticReceipt,
@@ -691,12 +695,79 @@ impl LocalGenerationStore {
             ));
         }
         let mut remove = Vec::new();
+        let mut publication_journals = std::collections::BTreeMap::new();
+        for (name, path, kind) in &entries {
+            if !kind.is_dir() || kind.is_symlink() {
+                return Err(corrupt(
+                    "replica staging contains an unknown or special entry",
+                ));
+            }
+            match repair_publish_journal::classify_private_namespace(
+                name,
+                path,
+                &self.governor,
+                self.context,
+                self.config,
+            )? {
+                Some(repair_publish_journal::PrivatePublicationNamespace::Initial) => {
+                    remove.push(path.clone());
+                }
+                Some(repair_publish_journal::PrivatePublicationNamespace::Durable) => {
+                    let digest = name
+                        .strip_prefix(repair_publish_journal::REPAIR_PUBLICATION_PREFIX)
+                        .ok_or_else(|| corrupt("repair publication journal name is invalid"))?;
+                    let execution = Digest {
+                        algorithm: "blake3".to_owned(),
+                        value: digest.to_owned(),
+                    };
+                    let inspection = repair_publish_journal::inspect_journal(
+                        &self.staging,
+                        &execution,
+                        &self.governor,
+                        self.context,
+                        self.config,
+                    )?;
+                    if publication_journals
+                        .insert(digest.to_owned(), inspection)
+                        .is_some()
+                    {
+                        return Err(corrupt(
+                            "replica staging contains duplicate publication journals",
+                        ));
+                    }
+                }
+                None => {}
+            }
+        }
+        for inspection in publication_journals.values_mut() {
+            inspection.observed_phase =
+                repair_publish_journal::validate_journal_filesystem_facts(self, inspection)?;
+        }
         // Prove the complete private namespace before the first deletion.
         for (name, path, kind) in &entries {
             if !kind.is_dir() || kind.is_symlink() {
                 return Err(corrupt(
                     "replica staging contains an unknown or special entry",
                 ));
+            }
+            if repair_publish_journal::classify_private_namespace(
+                name,
+                path,
+                &self.governor,
+                self.context,
+                self.config,
+            )?
+            .is_some()
+            {
+                continue;
+            }
+            let publication = repair_publish_journal::execution_digest_from_workspace_name(name)
+                .and_then(|digest| publication_journals.get(&digest.value));
+            if publication.is_some_and(|journal| {
+                journal.observed_phase
+                    == repair_publish_journal::RepairPublicationPhase::ControlRemoved
+            }) {
+                continue;
             }
             match repair_workspace::classify_private_namespace(
                 name,
@@ -709,28 +780,14 @@ impl LocalGenerationStore {
                     remove.push(path.clone());
                 }
                 Some(repair_workspace::PrivateRepairNamespace::Durable) => {}
-                None => match repair_publish_journal::classify_private_namespace(
-                    name,
-                    path,
-                    &self.governor,
-                    self.context,
-                    self.config,
-                )? {
-                    Some(repair_publish_journal::PrivatePublicationNamespace::Initial) => {
-                        remove.push(path.clone());
-                    }
-                    Some(repair_publish_journal::PrivatePublicationNamespace::Durable) => {}
-                    None if name.starts_with("install-")
-                        || reclamation::is_private_gc_name(name) =>
-                    {
-                        remove.push(path.clone());
-                    }
-                    None => {
-                        return Err(corrupt(
-                            "replica staging contains an unknown or special entry",
-                        ));
-                    }
-                },
+                None if name.starts_with("install-") || reclamation::is_private_gc_name(name) => {
+                    remove.push(path.clone());
+                }
+                None => {
+                    return Err(corrupt(
+                        "replica staging contains an unknown or special entry",
+                    ));
+                }
             }
         }
         for path in remove {

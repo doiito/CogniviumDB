@@ -312,6 +312,75 @@ pub type RepairWorkspaceFaultController =
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum RepairPublicationFaultPoint {
+    InitialDirectoryCreated,
+    BootstrapCreated,
+    BootstrapWritten,
+    BootstrapSynced,
+    InitialSlotCreated,
+    InitialSlotWritten,
+    InitialSlotSynced,
+    InitialDirectorySynced,
+    JournalRenamed,
+    StagingDirectorySynced,
+    ObsoleteSlotRemoved,
+    SlotRemovalDirectorySynced,
+    CandidateSlotCreated,
+    CandidateSlotWritten,
+    CandidateSlotSynced,
+    JournalDirectorySynced,
+    ControlDirectoryRemoved,
+    CandidateDirectorySynced,
+    GenerationRenamed,
+    GenerationsDirectorySynced,
+    CollisionCandidateRemoved,
+    CollisionStagingDirectorySynced,
+    BeforeCurrentPublish,
+    CurrentPublished,
+}
+
+#[cfg(any(test, feature = "fault-injection"))]
+impl RepairPublicationFaultPoint {
+    pub const INITIAL_JOURNAL: [Self; 10] = [
+        Self::InitialDirectoryCreated,
+        Self::BootstrapCreated,
+        Self::BootstrapWritten,
+        Self::BootstrapSynced,
+        Self::InitialSlotCreated,
+        Self::InitialSlotWritten,
+        Self::InitialSlotSynced,
+        Self::InitialDirectorySynced,
+        Self::JournalRenamed,
+        Self::StagingDirectorySynced,
+    ];
+
+    pub const SLOT_PUBLICATION: [Self; 6] = [
+        Self::ObsoleteSlotRemoved,
+        Self::SlotRemovalDirectorySynced,
+        Self::CandidateSlotCreated,
+        Self::CandidateSlotWritten,
+        Self::CandidateSlotSynced,
+        Self::JournalDirectorySynced,
+    ];
+
+    pub const FINAL_PUBLICATION: [Self; 8] = [
+        Self::ControlDirectoryRemoved,
+        Self::CandidateDirectorySynced,
+        Self::GenerationRenamed,
+        Self::GenerationsDirectorySynced,
+        Self::CollisionCandidateRemoved,
+        Self::CollisionStagingDirectorySynced,
+        Self::BeforeCurrentPublish,
+        Self::CurrentPublished,
+    ];
+}
+
+#[cfg(any(test, feature = "fault-injection"))]
+pub type RepairPublicationFaultController =
+    cognivium_testkit::fault::FaultController<RepairPublicationFaultPoint>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum DownloadFaultPoint {
     InitialDirectoryCreated,
     InitialManifestCreated,
@@ -458,6 +527,22 @@ pub(crate) struct ScrubHooks {
 pub(crate) struct RepairWorkspaceHooks {
     #[cfg(any(test, feature = "fault-injection"))]
     pub(crate) controller: RepairWorkspaceFaultController,
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct RepairPublicationHooks {
+    #[cfg(any(test, feature = "fault-injection"))]
+    pub(crate) controller: RepairPublicationFaultController,
+}
+
+impl RepairPublicationHooks {
+    pub(crate) fn hit(&self, _point: RepairPublicationFaultPoint) -> Result<()> {
+        #[cfg(any(test, feature = "fault-injection"))]
+        self.controller
+            .hit(_point)
+            .map_err(|error| StableError::new("INJECTED_IO_ERROR", error.to_string()))?;
+        Ok(())
+    }
 }
 
 impl RepairWorkspaceHooks {

@@ -35,6 +35,10 @@ pub(super) struct RepairAttemptCoverage {
 }
 
 impl RepairAttemptCoverage {
+    pub(super) fn execution_digest(&self) -> &Digest {
+        &self.execution_digest
+    }
+
     pub(super) fn initial(
         logical: &GenerationRepairPlan,
         source: &ReplicaGenerationManifest,
