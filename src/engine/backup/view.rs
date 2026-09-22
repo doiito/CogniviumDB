@@ -31,7 +31,11 @@ impl Database {
         let mut plan = BackupPlan::new(BackupLimits::default()).map_err(backup_error)?;
         add_fixed_files(self, &mut plan)?;
         add_wal_files(self, &mut plan, &wal_snapshot, wal_files)?;
-        add_storage_files(&mut plan, &storage_backup)?;
+        add_storage_files(
+            &mut plan,
+            &storage_backup,
+            self.resource_governor.device_io(),
+        )?;
         for file in &replication_backup.files {
             add_source(
                 &mut plan,
@@ -41,6 +45,7 @@ impl Database {
                     .into_owned(),
                 file.source.clone(),
                 Some(&file.integrity),
+                self.resource_governor.device_io(),
             )?;
         }
         add_artifacts(self, &mut plan)?;
@@ -75,6 +80,7 @@ fn add_fixed_files(database: &Database, plan: &mut BackupPlan) -> Result<()> {
                     .map_err(|_| Error::InvalidInput("fixed file length exceeds u64".into()))?,
                 digest: Digest::blake3(bytes),
             }),
+            database.resource_governor.device_io(),
         )?;
     }
     Ok(())
@@ -96,6 +102,7 @@ fn add_wal_files(
                 bytes: descriptor.bytes,
                 digest: descriptor.digest,
             }),
+            database.resource_governor.device_io(),
         )?;
     }
     for source in wal_files {
@@ -103,7 +110,13 @@ fn add_wal_files(
             .file_name()
             .and_then(|value| value.to_str())
             .ok_or_else(|| corrupt_message("invalid WAL backup name"))?;
-        add_source(plan, format!("wal/{name}"), source, None)?;
+        add_source(
+            plan,
+            format!("wal/{name}"),
+            source,
+            None,
+            database.resource_governor.device_io(),
+        )?;
     }
     Ok(())
 }
@@ -111,6 +124,7 @@ fn add_wal_files(
 fn add_storage_files(
     plan: &mut BackupPlan,
     storage: &cognivium_storage_local::StorageBackupLease<'_>,
+    governor: &DeviceIoGovernor,
 ) -> Result<()> {
     for source in storage.files() {
         let name = source
@@ -120,7 +134,13 @@ fn add_storage_files(
         let proof = storage
             .integrity(source)
             .ok_or_else(|| corrupt_message("storage backup lacks integrity proof"))?;
-        add_source(plan, format!("base/{name}"), source.clone(), Some(proof))?;
+        add_source(
+            plan,
+            format!("base/{name}"),
+            source.clone(),
+            Some(proof),
+            governor,
+        )?;
     }
     Ok(())
 }
@@ -138,7 +158,13 @@ fn add_artifacts(database: &Database, plan: &mut BackupPlan) -> Result<()> {
                 index_id: id.clone(),
                 generation,
             };
-            add_artifact_generation(plan, &database.artifact_store, &key, manifest_digest)
+            add_artifact_generation(
+                plan,
+                &database.artifact_store,
+                &key,
+                manifest_digest,
+                database.resource_governor.device_io(),
+            )
         })
         .map_err(index_error)??;
     for record in state
@@ -163,6 +189,7 @@ fn add_artifacts(database: &Database, plan: &mut BackupPlan) -> Result<()> {
             &database.artifact_store,
             &key,
             &binding.manifest_digest,
+            database.resource_governor.device_io(),
         )?;
     }
     drop(state);

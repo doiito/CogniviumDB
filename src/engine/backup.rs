@@ -2,6 +2,9 @@
 use super::*;
 use cognivium_backup_local::{BackupIo, BackupLimits, BackupPlan, BackupSource};
 use cognivium_common::{StableError, stream_io::FileIntegrity};
+use cognivium_resource_governor::{
+    DeviceIoGovernor, IoContext, stream_io::metadata_result_operation,
+};
 
 pub(super) mod view;
 
@@ -89,6 +92,7 @@ fn add_artifact_generation(
     store: &LocalArtifactStore,
     key: &ArtifactKey,
     expected_manifest: &Digest,
+    governor: &DeviceIoGovernor,
 ) -> Result<()> {
     let view = store.export_view(key, expected_manifest).map_err(|error| {
         let code = error.code.clone();
@@ -111,6 +115,7 @@ fn add_artifact_generation(
             format!("index-artifacts/{relative}"),
             source,
             Some(&integrity),
+            governor,
         )?;
     }
     Ok(())
@@ -121,11 +126,23 @@ fn add_source(
     name: String,
     source: PathBuf,
     integrity: Option<&FileIntegrity>,
+    governor: &DeviceIoGovernor,
 ) -> Result<()> {
-    let bytes = integrity.map_or_else(
-        || fs::metadata(&source).map(|m| m.len()),
-        |proof| Ok(proof.bytes),
-    )?;
+    let bytes = match integrity {
+        Some(proof) => proof.bytes,
+        None => metadata_result_operation(governor, IoContext::maintenance(), || {
+            let metadata = fs::symlink_metadata(&source)
+                .map_err(|error| StableError::new("BACKUP_SOURCE_IO", error.to_string()))?;
+            if !metadata.file_type().is_file() || metadata.file_type().is_symlink() {
+                return Err(StableError::new(
+                    "BACKUP_SOURCE_INVALID",
+                    "backup source is not a real regular file",
+                ));
+            }
+            Ok(metadata.len())
+        })
+        .map_err(backup_error)?,
+    };
     plan.add(
         name,
         BackupSource {
@@ -148,6 +165,88 @@ pub(super) fn backup_error(error: StableError) -> Error {
         Error::Corruption {
             offset: 0,
             reason: format!("{}: {}", error.code, error.message),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use cognivium_common::{Deadline, SharedMemoryBudget};
+    use cognivium_resource_governor::{DeviceIoOperationLimits, IoGovernorConfig};
+
+    use super::*;
+
+    #[test]
+    fn unproven_backup_source_metadata_uses_the_readonly_operation_budget() {
+        let directory = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+        let source = directory.path().join("wal-segment");
+        fs::write(&source, b"source").unwrap();
+        let governor = DeviceIoGovernor::new(IoGovernorConfig::default()).unwrap();
+        let memory = SharedMemoryBudget::new(1024 * 1024);
+        let limits = DeviceIoOperationLimits {
+            maximum_admitted_data_bytes: 1024,
+            maximum_metadata_operations: 1,
+        };
+        let (observed, observer) = governor
+            .observe_read_operation(&memory, limits, Deadline::after(Duration::from_secs(30)))
+            .unwrap();
+        let mut plan = BackupPlan::new(BackupLimits::default()).unwrap();
+        add_source(
+            &mut plan,
+            "wal/first".into(),
+            source.clone(),
+            None,
+            &observed,
+        )
+        .unwrap();
+        assert!(matches!(
+            add_source(&mut plan, "wal/second".into(), source.clone(), None, &observed),
+            Err(Error::Backpressure { code, .. }) if code == "IO_OPERATION_LIMIT"
+        ));
+        assert_eq!(plan.sources().len(), 1);
+        assert_eq!(plan.sources()["wal/first"].bytes, 6);
+        drop(observed);
+        let receipt = observer.seal().unwrap();
+        assert_eq!(receipt.metadata_operations, 1);
+        assert_eq!(receipt.completed_write_bytes, 0);
+        assert_eq!(fs::read(&source).unwrap(), b"source");
+
+        let proof = FileIntegrity {
+            bytes: 6,
+            digest: Digest::blake3(b"source"),
+        };
+        let (observed, observer) = governor
+            .observe_read_operation(&memory, limits, Deadline::after(Duration::from_secs(30)))
+            .unwrap();
+        let mut proven = BackupPlan::new(BackupLimits::default()).unwrap();
+        add_source(
+            &mut proven,
+            "wal/proven".into(),
+            source.clone(),
+            Some(&proof),
+            &observed,
+        )
+        .unwrap();
+        drop(observed);
+        assert_eq!(observer.seal().unwrap().metadata_operations, 0);
+
+        assert!(
+            add_source(
+                &mut proven,
+                "wal/directory".into(),
+                directory.path().to_path_buf(),
+                None,
+                &governor,
+            )
+            .is_err()
+        );
+        #[cfg(unix)]
+        {
+            let link = directory.path().join("linked-segment");
+            std::os::unix::fs::symlink(&source, &link).unwrap();
+            assert!(add_source(&mut proven, "wal/link".into(), link, None, &governor).is_err());
         }
     }
 }
