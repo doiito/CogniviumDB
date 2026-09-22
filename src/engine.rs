@@ -703,7 +703,7 @@ pub struct Database {
     retained_indexes: Mutex<RetainedIndexHandles>,
     rebuild_queue: Mutex<BTreeMap<IndexId, PendingRebuild>>,
     storage: LocalStorage,
-    projection_migration: ProjectionMigrationRuntime,
+    projection_migration: Option<ProjectionMigrationRuntime>,
     replication: replication::ReplicationRuntime,
     _lock: DatabaseLock,
     // Must be dropped last so the managed-root lease outlives every database handle.
@@ -1030,12 +1030,16 @@ impl Database {
                 cognivium_wal::WalReclaimReport::default(),
             )
         };
-        let projection_migration = ProjectionMigrationRuntime::open(
-            &config.data_dir,
-            &config.projection_migration,
-            &resource_governor,
-            page_codecs.clone(),
-        )?;
+        let projection_migration = if config.access_mode.writable() {
+            Some(ProjectionMigrationRuntime::open(
+                &config.data_dir,
+                &config.projection_migration,
+                &resource_governor,
+                page_codecs.clone(),
+            )?)
+        } else {
+            None
+        };
         if !has_format {
             initialize_directory(
                 &config.data_dir,
@@ -1053,11 +1057,20 @@ impl Database {
         let artifact_io_scope = IoContext::commit_recovery()
             .enter()
             .map_err(resource_error)?;
-        let artifact_store = LocalArtifactStore::open_with_resources(
-            config.data_dir.join("index-artifacts"),
-            resource_governor.device_io().clone(),
-            artifact_load_memory,
-        )
+        let artifact_root = config.data_dir.join("index-artifacts");
+        let artifact_store = if config.access_mode.writable() {
+            LocalArtifactStore::open_with_resources(
+                artifact_root,
+                resource_governor.device_io().clone(),
+                artifact_load_memory,
+            )
+        } else {
+            LocalArtifactStore::open_existing_read_only_with_resources(
+                artifact_root,
+                resource_governor.device_io().clone(),
+                artifact_load_memory,
+            )
+        }
         .and_then(|store| {
             store.with_limits(
                 config.index_artifact_max_file_bytes,
@@ -1071,7 +1084,7 @@ impl Database {
         })
         .map_err(index_error)?;
         let (state, recovery_stats) =
-            proof.restore(&config, &wal, &storage, Some(&projection_migration))?;
+            proof.restore(&config, &wal, &storage, projection_migration.as_ref())?;
         let replication =
             replication::ReplicationRuntime::open(&config, &resource_governor, wal_snapshot.head)?;
         observation_quarantine::verify_persistent_schedule(&storage, &state)?;

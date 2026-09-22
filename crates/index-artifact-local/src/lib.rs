@@ -57,6 +57,7 @@ pub struct LocalArtifactStore {
     range_read_metrics: range_metrics::ArtifactRangeReadMetrics,
     load_memory: ArtifactLoadMemory,
     fallback_io_context: IoContext,
+    read_only: bool,
     #[cfg(test)]
     failure: Mutex<Option<PublishFailurePoint>>,
 }
@@ -94,16 +95,55 @@ impl LocalArtifactStore {
         device_io: DeviceIoGovernor,
         load_memory: ArtifactLoadMemory,
     ) -> Result<Self> {
-        let root = root.into();
+        Self::open_with_mode(root.into(), device_io, load_memory, false)
+    }
+
+    /// Opens an existing artifact namespace without creating or syncing any
+    /// member. Empty optional directories may be absent in a backup image.
+    pub fn open_existing_read_only_with_resources(
+        root: impl Into<PathBuf>,
+        device_io: DeviceIoGovernor,
+        load_memory: ArtifactLoadMemory,
+    ) -> Result<Self> {
+        Self::open_with_mode(root.into(), device_io, load_memory, true)
+    }
+
+    fn open_with_mode(
+        root: PathBuf,
+        device_io: DeviceIoGovernor,
+        load_memory: ArtifactLoadMemory,
+        read_only: bool,
+    ) -> Result<Self> {
         let fallback_io_context = IoContext::maintenance();
         let context = current_io_context_or(fallback_io_context);
-        io::metadata(&device_io, context, || {
-            fs::create_dir_all(root.join("generations"))
-        })?;
-        io::metadata(&device_io, context, || {
-            fs::create_dir_all(root.join("quarantine"))
-        })?;
-        io::sync_directory(&root, &device_io, context)?;
+        if read_only {
+            let generations = root.join("generations");
+            let quarantine = root.join("quarantine");
+            for path in [root.as_path(), generations.as_path(), quarantine.as_path()] {
+                let metadata =
+                    io::metadata(&device_io, context, || match fs::symlink_metadata(path) {
+                        Ok(metadata) => Ok(Some(metadata)),
+                        Err(value) if value.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                        Err(value) => Err(value),
+                    })?;
+                if let Some(metadata) = metadata {
+                    if !metadata.is_dir() || metadata.file_type().is_symlink() {
+                        return Err(error(
+                            "ARTIFACT_CORRUPT",
+                            "read-only artifact namespace contains a non-directory member",
+                        ));
+                    }
+                }
+            }
+        } else {
+            io::metadata(&device_io, context, || {
+                fs::create_dir_all(root.join("generations"))
+            })?;
+            io::metadata(&device_io, context, || {
+                fs::create_dir_all(root.join("quarantine"))
+            })?;
+            io::sync_directory(&root, &device_io, context)?;
+        }
         Ok(Self {
             root,
             max_file_bytes: DEFAULT_MAX_ARTIFACT_FILE_BYTES,
@@ -114,6 +154,7 @@ impl LocalArtifactStore {
             range_read_metrics: range_metrics::ArtifactRangeReadMetrics::default(),
             load_memory,
             fallback_io_context,
+            read_only,
             #[cfg(test)]
             failure: Mutex::new(None),
         })
@@ -121,6 +162,16 @@ impl LocalArtifactStore {
 
     fn io_context(&self) -> IoContext {
         current_io_context_or(self.fallback_io_context)
+    }
+
+    fn require_writable(&self) -> Result<()> {
+        if self.read_only {
+            return Err(error(
+                "ARTIFACT_READ_ONLY",
+                "read-only artifact namespace cannot be modified",
+            ));
+        }
+        Ok(())
     }
 
     pub fn load_memory_snapshot(&self) -> ArtifactLoadMemorySnapshot {
@@ -206,6 +257,7 @@ impl ArtifactStore for LocalArtifactStore {
         seed: ArtifactManifestSeed,
         files: BTreeMap<String, Vec<u8>>,
     ) -> Result<ArtifactManifest> {
+        self.require_writable()?;
         let context = self.io_context();
         validate_key(&seed.key)?;
         validate_digest(&seed.descriptor_digest)?;
@@ -323,6 +375,7 @@ impl ArtifactStore for LocalArtifactStore {
         seed: ArtifactManifestSeed,
         producer: Box<dyn cognivium_index_api::ArtifactSetProducer>,
     ) -> Result<ArtifactManifest> {
+        self.require_writable()?;
         self.publish_streaming_generation(seed, producer)
     }
 
@@ -333,6 +386,7 @@ impl ArtifactStore for LocalArtifactStore {
         plan: cognivium_index_api::ExternalBuildPlan,
         builder: Box<dyn cognivium_index_api::ExternalIndexBuilder>,
     ) -> Result<cognivium_index_api::ExternalPublishedArtifacts> {
+        self.require_writable()?;
         self.publish_external_generation(seed, source, plan, builder)
     }
 
@@ -341,6 +395,7 @@ impl ArtifactStore for LocalArtifactStore {
         seed: ArtifactManifestSeed,
         producer: Box<dyn cognivium_index_api::ArtifactWorkspaceProducer>,
     ) -> Result<cognivium_index_api::ArtifactWorkspacePublishedArtifacts> {
+        self.require_writable()?;
         self.publish_workspace_generation(seed, producer)
     }
 
@@ -405,6 +460,7 @@ impl ArtifactStore for LocalArtifactStore {
     }
 
     fn quarantine(&self, key: &ArtifactKey, reason: &str) -> Result<ArtifactQuarantineReceipt> {
+        self.require_writable()?;
         let context = self.io_context();
         if reason.trim().is_empty() || reason.len() > 1024 {
             return Err(error("INVALID_QUARANTINE", "bounded reason is required"));
@@ -440,6 +496,7 @@ impl ArtifactStore for LocalArtifactStore {
     }
 
     fn sweep_quarantine(&self, before_unix_millis: u64, limit: u32) -> Result<ArtifactSweepReport> {
+        self.require_writable()?;
         let context = self.io_context();
         if limit == 0 || limit > MAX_SWEEP_ENTRIES {
             return Err(error(
@@ -636,6 +693,61 @@ mod tests {
             ("dictionary.bin".to_owned(), b"alpha\nbeta".to_vec()),
             ("postings.bin".to_owned(), vec![1, 2, 3, 5, 8]),
         ])
+    }
+
+    #[test]
+    fn readonly_artifact_open_never_creates_or_mutates_members() {
+        let parent = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+        let absent = parent.path().join("absent");
+        let governor = DeviceIoGovernor::new(Default::default()).unwrap();
+        let memory = ArtifactLoadMemory::isolated(DEFAULT_ARTIFACT_LOAD_MEMORY_BYTES);
+        let empty = LocalArtifactStore::open_existing_read_only_with_resources(
+            &absent,
+            governor.clone(),
+            memory.clone(),
+        )
+        .unwrap();
+        assert!(!empty.contains(&artifact_key(1)).unwrap());
+        assert!(!absent.exists());
+
+        let root = parent.path().join("artifacts");
+        let writer =
+            LocalArtifactStore::open_with_resources(&root, governor.clone(), memory.clone())
+                .unwrap();
+        let manifest = writer.publish(seed(1), files()).unwrap();
+        let manifest_path = writer
+            .generation_path(&artifact_key(1))
+            .unwrap()
+            .join(MANIFEST_FILE);
+        drop(writer);
+        let before = std::fs::read(&manifest_path).unwrap();
+        let reader =
+            LocalArtifactStore::open_existing_read_only_with_resources(&root, governor, memory)
+                .unwrap();
+        assert_eq!(
+            reader
+                .open(&artifact_key(1), &manifest.manifest_digest)
+                .unwrap()
+                .files,
+            files()
+        );
+        assert_eq!(
+            reader.publish(seed(2), files()).unwrap_err().code,
+            "ARTIFACT_READ_ONLY"
+        );
+        assert_eq!(
+            reader
+                .quarantine(&artifact_key(1), "test")
+                .unwrap_err()
+                .code,
+            "ARTIFACT_READ_ONLY"
+        );
+        assert_eq!(
+            reader.sweep_quarantine(0, 1).unwrap_err().code,
+            "ARTIFACT_READ_ONLY"
+        );
+        assert_eq!(std::fs::read(manifest_path).unwrap(), before);
+        assert!(!reader.generation_path(&artifact_key(2)).unwrap().exists());
     }
 
     #[test]

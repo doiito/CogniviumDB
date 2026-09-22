@@ -203,10 +203,30 @@ impl Database {
         let paged_fulltext_query_memory = self.paged_fulltext_query_memory.snapshot();
         let paged_fulltext_io = self.paged_fulltext_metrics.snapshot();
         let retention_runtime = self.retention_runtime.snapshot()?;
-        let projection_migration_memory = self.projection_migration.memory().usage();
-        let projection_migration_execution = self.projection_migration.stats()?;
-        let projection_scratch_limits = self.projection_migration.scratch().limits();
-        let projection_reconciliation = self.projection_migration.reconciliation();
+        let (
+            projection_migration_memory,
+            projection_migration_execution,
+            projection_scratch_limits,
+            projection_reconciliation,
+        ) = if let Some(runtime) = &self.projection_migration {
+            (
+                runtime.memory().usage(),
+                runtime.stats()?,
+                runtime.scratch().limits(),
+                runtime.reconciliation(),
+            )
+        } else {
+            (
+                cognivium_common::MemoryUsage {
+                    used: 0,
+                    peak: 0,
+                    limit: self.config.projection_migration.memory_hard_bytes,
+                },
+                ProjectionMigrationStats::default(),
+                self.config.projection_migration.scratch_limits,
+                cognivium_external_sort::ScratchReconcileReport::default(),
+            )
+        };
         Ok(MetricsSnapshot {
             access_mode: self.config.access_mode,
             writable: self.config.access_mode.writable(),

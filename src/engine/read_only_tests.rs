@@ -116,3 +116,24 @@ fn replica_open_does_not_reclaim_an_unreferenced_wal_segment() {
     drop(replica);
     assert_eq!(std::fs::read(orphan).unwrap(), b"unreferenced segment");
 }
+
+#[test]
+fn replica_open_does_not_create_projection_scratch() {
+    let source = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let primary = Database::open(DatabaseConfig::new(source.path())).unwrap();
+    primary.ingest("tenant-a", "seed", tests::input()).unwrap();
+    drop(primary);
+
+    let scratch = source.path().join("projection-scratch");
+    std::fs::remove_dir(&scratch).unwrap();
+    let mut config = DatabaseConfig::new(source.path());
+    config.access_mode = DatabaseAccessMode::ReadOnlyReplica;
+    let replica = Database::open(config).unwrap();
+    assert_eq!(replica.verify().unwrap().commit_seq, 1);
+    assert_eq!(
+        replica.metrics().unwrap().projection_migration_memory.used,
+        0
+    );
+    drop(replica);
+    assert!(!scratch.exists());
+}

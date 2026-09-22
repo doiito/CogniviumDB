@@ -49,6 +49,10 @@ crates/resource-governor/src/
 4. Engine只读打开跳过有删除副作用的recovery pack/WAL reconcile，改为严格只读inventory和
    active依赖检查；未知、符号链接和损坏成员失败关闭，不自动删除。其他会修改候选的启动维护
    同样必须被逐项审计、禁用或替换。
+   索引artifact provider另设`open_existing_read_only_with_resources`：只验证已存在目录，不创建
+   空目录也不sync；缺失的可选空目录允许，但活动artifact的读取仍须由catalog验证。provider句柄
+   对publish、streaming/external/workspace发布、quarantine及sweep在任何I/O前拒绝，避免上层
+   索引恢复路径意外修改候选。这个底层拒绝不能替代Engine对损坏活动artifact的失败关闭。
 5. `LOCK`文件只以共享读锁打开，不截断、不写PID；验证前后对Manifest列出的全部文件及
    `LOCK`、目录成员再次取得身份。跨进程真正不可变依赖generation隔离与外部写者排除；
    元数据身份只能检测同一尝试的意外修改，不代替内容校验。
@@ -114,10 +118,13 @@ WAL已增加`ExistingReadOnly`：现有Manifest和segment只读打开，current�
 
 Engine的`ReadOnlyReplica`入口现在选择WAL `ExistingReadOnly`并跳过recovery pack/WAL回收；本机
 持久卷测试证明损坏尾部被拒绝且字节保留，以及未引用WAL segment不被删除。这仍不是Engine零写入
-证明。启动路径的已确认副作用包括：`ProjectionMigrationRuntime::open`创建scratch目录并reconcile；
+证明。索引artifact provider已增加只读打开，Engine只读分支使用它；provider在发布、隔离、清扫前
+失败关闭，且不会创建或同步可选空目录。单元测试覆盖已有artifact可读、缺失目录不创建以及修改
+入口拒绝；但当前Engine索引恢复可能把失败的隔离操作记为pending，未来真实语义适配器还须把活动
+artifact损坏升级为验证失败。Engine只读分支也不再打开投影迁移scratch；需要迁移的旧格式因缺少
+写能力而失败关闭，本机持久卷测试证实缺失scratch不会被重新创建。启动路径的其他已确认副作用包括：
 `LocalStorage::open_with_resources`创建base目录、同步Manifest/目录并执行publication/lifecycle
 reconcile；`RecoveryProof::restore`会把WAL尾部重放进Storage且可能触发投影迁移；
-`LocalArtifactStore::open_with_resources`创建generations/quarantine并同步根目录；
-`reconcile_reclaimed_artifacts`及`build_indexes`可能隔离索引artifact。每个provider须增加独立的
+`reconcile_reclaimed_artifacts`及`build_indexes`可能尝试隔离索引artifact。每个provider须增加独立的
 只读打开与验证合同，不能仅在Engine顶层跳过一条清理调用。因此真实repair语义适配器不得接入当前
 `Database::open_inner`只读分支，直到第6节的完整零写入、资源和E2E门禁落实。
