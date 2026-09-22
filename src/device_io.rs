@@ -48,6 +48,13 @@ pub struct DatabaseRuntime {
     registry: DeviceIoRegistry,
     resolver: Arc<dyn DeviceIdentityResolver>,
     integrity_registry: Arc<IntegrityTreeRegistry>,
+    operation_device: Option<OperationDeviceBinding>,
+}
+
+#[derive(Debug, Clone)]
+struct OperationDeviceBinding {
+    identity: DeviceIdentity,
+    governor: DeviceIoGovernor,
 }
 
 impl DatabaseRuntime {
@@ -56,7 +63,35 @@ impl DatabaseRuntime {
             registry,
             resolver,
             integrity_registry: Arc::new(IntegrityTreeRegistry::with_builtins()),
+            operation_device: None,
         }
+    }
+
+    /// Routes one operation's bootstrap and downstream device acquisitions
+    /// through its observed handle. Unexpected device identities fail closed.
+    pub(crate) fn with_operation_device(
+        mut self,
+        path: &Path,
+        config: &IoGovernorConfig,
+        governor: DeviceIoGovernor,
+    ) -> Result<Self> {
+        if self.operation_device.is_some() || governor.config() != config {
+            return Err(Error::InvalidInput(
+                "operation device is already bound or its policy differs".into(),
+            ));
+        }
+        let identity = self.resolver.identify_directory(path)?;
+        let registered = self
+            .registry
+            .acquire(identity.clone(), config)
+            .map_err(registry_error)?;
+        if !registered.shares_domain(&governor) {
+            return Err(Error::InvalidInput(
+                "operation device does not share the registered scheduling domain".into(),
+            ));
+        }
+        self.operation_device = Some(OperationDeviceBinding { identity, governor });
+        Ok(self)
     }
 
     pub fn with_integrity_tree_registry(
@@ -90,6 +125,14 @@ impl DatabaseRuntime {
         config: &IoGovernorConfig,
     ) -> Result<DeviceIoGovernor> {
         let identity = self.resolver.identify_directory(path)?;
+        if let Some(binding) = &self.operation_device {
+            if binding.identity != identity || binding.governor.config() != config {
+                return Err(Error::InvalidInput(
+                    "operation requested an unbound device or I/O policy".into(),
+                ));
+            }
+            return Ok(binding.governor.clone());
+        }
         self.registry
             .acquire(identity, config)
             .map_err(registry_error)
@@ -159,7 +202,73 @@ fn registry_error(error: cognivium_common::StableError) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cognivium_resource_governor::{IoClass, IoOutcome, IoRequest, WorkloadId};
+    use cognivium_common::{Deadline, SharedMemoryBudget};
+    use cognivium_resource_governor::{
+        DeviceIoOperationLimits, IoClass, IoOutcome, IoRequest, OPERATION_OBSERVER_MEMORY_BYTES,
+        WorkloadId,
+    };
+    use std::time::Duration;
+
+    #[test]
+    fn operation_runtime_routes_only_its_bound_device_domain() {
+        #[derive(Debug)]
+        struct NameResolver;
+
+        impl DeviceIdentityResolver for NameResolver {
+            fn identify_directory(&self, path: &Path) -> Result<DeviceIdentity> {
+                DeviceIdentity::parse(path.display().to_string()).map_err(registry_error)
+            }
+        }
+
+        let runtime =
+            DatabaseRuntime::new(DeviceIoRegistry::new(2).unwrap(), Arc::new(NameResolver));
+        let config = IoGovernorConfig::default();
+        let first = Path::new("first");
+        let original = runtime.acquire_existing_directory(first, &config).unwrap();
+        let memory = SharedMemoryBudget::new(OPERATION_OBSERVER_MEMORY_BYTES);
+        let (observed, receipt) = original
+            .observe_operation(
+                &memory,
+                DeviceIoOperationLimits {
+                    maximum_admitted_data_bytes: 8,
+                    maximum_metadata_operations: 2,
+                },
+                Deadline::after(Duration::from_secs(2)),
+            )
+            .unwrap();
+        let scoped = runtime
+            .clone()
+            .with_operation_device(first, &config, observed.clone())
+            .unwrap();
+        scoped
+            .acquire_existing_directory(first, &config)
+            .unwrap()
+            .acquire_default(IoRequest::new(IoClass::Maintenance, WorkloadId(1), 7))
+            .unwrap()
+            .finish(7, IoOutcome::Success)
+            .unwrap();
+        assert_eq!(receipt.receipt().unwrap().completed_data_bytes, 7);
+        assert!(
+            scoped
+                .acquire_existing_directory(Path::new("second"), &config)
+                .is_err()
+        );
+        assert!(
+            scoped
+                .clone()
+                .with_operation_device(first, &config, observed)
+                .is_err()
+        );
+        assert!(
+            runtime
+                .with_operation_device(
+                    first,
+                    &config,
+                    DeviceIoGovernor::new(config.clone()).unwrap()
+                )
+                .is_err()
+        );
+    }
 
     #[test]
     fn runtime_reuses_same_filesystem_domain_and_keeps_snapshot_sorted() {

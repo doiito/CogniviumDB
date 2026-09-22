@@ -18,6 +18,12 @@ impl PersistentOpenFailure {
         }
     }
 
+    /// A verified artifact may still outrun its bounded mutable delta overlay.
+    /// That is a degraded index, not a corrupted immutable replica namespace.
+    pub(super) fn permits_immutable_degradation(&self) -> bool {
+        matches!(self, Self::CatchUp { reason_code, .. } if reason_code == "INDEX_DELTA_LIMIT")
+    }
+
     pub(super) fn reason_code(&self) -> &str {
         match self {
             Self::CatchUp { reason_code, .. } => reason_code,

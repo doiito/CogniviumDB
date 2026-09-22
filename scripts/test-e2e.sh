@@ -6,11 +6,16 @@ test_root="$(mktemp -d "${test_parent%/}/cognivium-e2e.XXXXXX")"
 export_backup="${COGNIVIUM_E2E_EXPORT_BACKUP:-}"
 server_pid=""
 cleanup() {
+  local exit_status=$?
   if [[ -n "${server_pid}" ]]; then
     kill -TERM "${server_pid}" 2>/dev/null || true
     wait "${server_pid}" 2>/dev/null || true
   fi
-  rm -rf "${test_root}"
+  if [[ "${COGNIVIUM_E2E_KEEP_FAILURE:-0}" = 1 && "${exit_status}" -ne 0 ]]; then
+    echo "E2E preserved failed workspace: ${test_root}" >&2
+  else
+    rm -rf "${test_root}"
+  fi
 }
 trap cleanup EXIT
 

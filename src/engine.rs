@@ -139,6 +139,7 @@ mod memory_ttl_bench;
 #[cfg(test)]
 mod memory_ttl_tests;
 mod observation_quarantine;
+mod operation_readonly;
 mod operations;
 pub use observation_quarantine::ObservationQuarantineConfig;
 #[cfg(test)]

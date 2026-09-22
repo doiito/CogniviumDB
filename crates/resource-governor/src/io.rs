@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use cognivium_common::{Deadline, Result, StableError};
+use cognivium_common::{Deadline, Result, SharedMemoryBudget, StableError};
 use serde::{Deserialize, Serialize};
 
 use crate::IoGovernorConfig;
@@ -11,6 +11,12 @@ use crate::{DeviceCapacityPermit, DeviceCapacitySnapshot};
 
 mod counters;
 use counters::AtomicIoCounters;
+mod operation;
+use operation::OperationTicket;
+pub use operation::{
+    DeviceIoOperationLimits, DeviceIoOperationObserver, DeviceIoOperationReceipt,
+    OPERATION_OBSERVER_MEMORY_BYTES,
+};
 mod scheduler;
 use scheduler::{Scheduler, select_waiter};
 
@@ -125,7 +131,7 @@ pub struct DeviceIoSnapshot {
 }
 
 #[derive(Debug, Clone)]
-pub struct DeviceIoGovernor(Arc<Inner>);
+pub struct DeviceIoGovernor(Arc<Inner>, Option<DeviceIoOperationObserver>);
 
 #[derive(Debug)]
 struct Inner {
@@ -155,6 +161,7 @@ struct State {
 pub struct IoPermit {
     governor: DeviceIoGovernor,
     class: IoClass,
+    kind: IoRequestKind,
     reserved_bytes: u64,
     admitted_at: Instant,
     active: bool,
@@ -163,13 +170,34 @@ pub struct IoPermit {
 impl DeviceIoGovernor {
     pub fn new(config: IoGovernorConfig) -> Result<Self> {
         config.validate()?;
-        Ok(Self(Arc::new(Inner {
-            config,
-            state: Mutex::new(State::default()),
-            changed: Condvar::new(),
-            counters: AtomicIoCounters::default(),
-            capacity: DeviceCapacityGovernor::default(),
-        })))
+        Ok(Self(
+            Arc::new(Inner {
+                config,
+                state: Mutex::new(State::default()),
+                changed: Condvar::new(),
+                counters: AtomicIoCounters::default(),
+                capacity: DeviceCapacityGovernor::default(),
+            }),
+            None,
+        ))
+    }
+
+    /// Shares this device's scheduling domain, but isolates one operation's
+    /// cumulative I/O admission and completion counters under parent memory.
+    pub fn observe_operation(
+        &self,
+        parent_memory: &SharedMemoryBudget,
+        limits: DeviceIoOperationLimits,
+        deadline: Deadline,
+    ) -> Result<(Self, DeviceIoOperationObserver)> {
+        if self.1.is_some() {
+            return Err(StableError::new(
+                "IO_OPERATION_CONFIG",
+                "an observed device handle cannot replace its active operation observer",
+            ));
+        }
+        let observer = DeviceIoOperationObserver::new(parent_memory, limits, deadline)?;
+        Ok((Self(self.0.clone(), Some(observer.clone())), observer))
     }
 
     pub fn config(&self) -> &IoGovernorConfig {
@@ -214,6 +242,15 @@ impl DeviceIoGovernor {
                 "I/O request is empty or exceeds the configured device request limit",
             ));
         }
+        let mut operation_ticket = self
+            .1
+            .as_ref()
+            .map(|observer| observer.reserve(request))
+            .transpose()?;
+        let deadline = self
+            .1
+            .as_ref()
+            .map_or(deadline, |observer| deadline.min(observer.deadline()));
         deadline.check().map_err(|_| {
             retryable(
                 "IO_ADMISSION_TIMEOUT",
@@ -231,7 +268,11 @@ impl DeviceIoGovernor {
                 self.0
                     .counters
                     .record_admission(request.class, request.kind, request.bytes, 0);
-                return Ok(self.permit(request));
+                if deadline.check().is_err() {
+                    self.release(request.class, request.bytes, None);
+                    return Err(admission_timeout());
+                }
+                return Ok(self.permit(request, operation_ticket.take()));
             }
             self.0.counters.rollback_reservation(request.bytes);
         }
@@ -298,7 +339,12 @@ impl DeviceIoGovernor {
                 let waiter = state.waiters.remove(&ticket).ok_or_else(|| {
                     StableError::new("IO_GOVERNOR_STATE", "admitted I/O waiter disappeared")
                 })?;
-                return Ok(self.permit(waiter.request));
+                drop(state);
+                if deadline.check().is_err() {
+                    self.release(waiter.request.class, waiter.request.bytes, None);
+                    return Err(admission_timeout());
+                }
+                return Ok(self.permit(waiter.request, operation_ticket.take()));
             }
             let remaining = deadline.remaining();
             if remaining.is_zero() {
@@ -441,10 +487,14 @@ impl DeviceIoGovernor {
         }
     }
 
-    fn permit(&self, request: IoRequest) -> IoPermit {
+    fn permit(&self, request: IoRequest, ticket: Option<OperationTicket>) -> IoPermit {
+        if let Some(ticket) = ticket {
+            ticket.commit();
+        }
         IoPermit {
             governor: self.clone(),
             class: request.class,
+            kind: request.kind,
             reserved_bytes: request.bytes,
             admitted_at: Instant::now(),
             active: true,
@@ -490,6 +540,9 @@ impl IoPermit {
             Some((actual_bytes, outcome, service_micros)),
         );
         self.active = false;
+        if let Some(observer) = &self.governor.1 {
+            observer.record_finish(self.kind, actual_bytes, outcome)?;
+        }
         Ok(())
     }
 }
@@ -499,6 +552,9 @@ impl Drop for IoPermit {
         if self.active {
             self.governor.release(self.class, self.reserved_bytes, None);
             self.active = false;
+            if let Some(observer) = &self.governor.1 {
+                let _ = observer.record_cancelled();
+            }
         }
     }
 }
@@ -513,6 +569,13 @@ fn retryable(code: &'static str, message: &'static str) -> StableError {
         message: message.into(),
         retryable: true,
     }
+}
+
+fn admission_timeout() -> StableError {
+    retryable(
+        "IO_ADMISSION_TIMEOUT",
+        "device I/O admission deadline expired",
+    )
 }
 
 fn lock_error() -> StableError {

@@ -129,3 +129,6 @@ ADR-0240已使活动索引artifact损坏/缺失及已回收artifact残留在只�
 Manifest双向物理清单已由ADR-0241接入受管副本打开；ADR-0242又使clean独立CLI verify通过
 系统调用级零写入门禁，但repair候选和失败分支的同等级证明仍需完成。因此真实repair语义适配器不得接入当前
 `Database::open_inner`只读分支，直到第6节的完整零写入、资源和E2E门禁落实。
+ADR-0243已提供可注入的父内存数据库根和隔离的设备操作账本；现有只读Engine测试证明该注入
+可用且极小操作预算失败关闭；同设备bootstrap治理I/O可通过严格runtime路由归属，设备
+身份resolver及直接I/O尚未全部归属到同一receipt。

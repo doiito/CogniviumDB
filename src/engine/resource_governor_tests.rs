@@ -2,7 +2,10 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use cognivium_resource_governor::{DeviceIdentity, DeviceIoRegistry, IoClass};
+use cognivium_resource_governor::{
+    DeviceIdentity, DeviceIoOperationLimits, DeviceIoRegistry, IoClass,
+    OPERATION_OBSERVER_MEMORY_BYTES,
+};
 
 use crate::device_io::{DatabaseRuntime, DeviceIdentityResolver};
 
@@ -28,6 +31,69 @@ fn input() -> ObservationInput {
         context_hash: None,
         attributes: BTreeMap::new(),
     }
+}
+
+#[test]
+fn readonly_engine_accepts_parent_memory_and_request_local_device_observer() {
+    let directory = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let writable = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+    writable
+        .ingest("tenant", "operation-observer", input())
+        .unwrap();
+    drop(writable);
+
+    let mut config = DatabaseConfig::new(directory.path());
+    config.access_mode = DatabaseAccessMode::ReadOnlyReplica;
+    let parent_memory = cognivium_common::SharedMemoryBudget::new(
+        config.resources.retained_memory_hard_bytes + OPERATION_OBSERVER_MEMORY_BYTES,
+    );
+    let runtime = DatabaseRuntime::default();
+    let (database, observer) = Database::open_read_only_observed(
+        config.clone(),
+        runtime.clone(),
+        &parent_memory,
+        DeviceIoOperationLimits {
+            maximum_admitted_data_bytes: 128 * 1024 * 1024,
+            maximum_metadata_operations: 1_000_000,
+        },
+        Deadline::after(Duration::from_secs(30)),
+    )
+    .unwrap();
+    assert_eq!(database.verify().unwrap().commit_seq, 1);
+    let receipt = observer.receipt().unwrap();
+    assert!(receipt.completed_data_bytes > 0);
+    assert!(receipt.metadata_operations > 0);
+    assert!(parent_memory.usage().peak > OPERATION_OBSERVER_MEMORY_BYTES);
+    drop(database);
+    assert_eq!(observer.seal().unwrap(), receipt);
+    drop(observer);
+    assert_eq!(parent_memory.usage().used, 0);
+
+    let bounded = Database::open_read_only_observed(
+        config.clone(),
+        runtime,
+        &parent_memory,
+        DeviceIoOperationLimits {
+            maximum_admitted_data_bytes: 1,
+            maximum_metadata_operations: 1,
+        },
+        Deadline::after(Duration::from_secs(30)),
+    );
+    assert!(bounded.is_err());
+    assert!(
+        Database::open_read_only_observed(
+            DatabaseConfig::new(directory.path()),
+            DatabaseRuntime::default(),
+            &parent_memory,
+            DeviceIoOperationLimits {
+                maximum_admitted_data_bytes: 1,
+                maximum_metadata_operations: 1,
+            },
+            Deadline::after(Duration::from_secs(30)),
+        )
+        .is_err()
+    );
+    assert_eq!(parent_memory.usage().used, 0);
 }
 
 #[test]

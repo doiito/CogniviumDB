@@ -1176,7 +1176,9 @@ pub(super) fn build_indexes(
                 artifact_opens = artifact_opens.saturating_add(1);
             }
             Err(failure)
-                if mode == IndexStartupMode::ImmutableReplica || failure.is_memory_pressure() =>
+                if failure.is_memory_pressure()
+                    || (mode == IndexStartupMode::ImmutableReplica
+                        && !failure.permits_immutable_degradation()) =>
             {
                 return Err(failure.into_error());
             }
@@ -1235,7 +1237,9 @@ pub(super) fn build_indexes(
                 index
             }
             Err(failure)
-                if mode == IndexStartupMode::ImmutableReplica || failure.is_memory_pressure() =>
+                if failure.is_memory_pressure()
+                    || (mode == IndexStartupMode::ImmutableReplica
+                        && !failure.permits_immutable_degradation()) =>
             {
                 return Err(failure.into_error());
             }
@@ -1315,7 +1319,9 @@ pub(super) fn build_indexes(
                 Some(index)
             }
             Err(failure)
-                if mode == IndexStartupMode::ImmutableReplica || failure.is_memory_pressure() =>
+                if failure.is_memory_pressure()
+                    || (mode == IndexStartupMode::ImmutableReplica
+                        && !failure.permits_immutable_degradation()) =>
             {
                 return Err(failure.into_error());
             }
@@ -1428,7 +1434,9 @@ pub(super) fn build_indexes(
                 }
             }
             Err(failure)
-                if mode == IndexStartupMode::ImmutableReplica || failure.is_memory_pressure() =>
+                if failure.is_memory_pressure()
+                    || (mode == IndexStartupMode::ImmutableReplica
+                        && !failure.permits_immutable_degradation()) =>
             {
                 return Err(failure.into_error());
             }

@@ -95,9 +95,15 @@ quarantine、符号链接和不可恢复尾部均失败关闭且不执行清理�
 IndexCatalog非回收artifact枚举，Memory全文索引备份恢复E2E已验证；受管副本只读打开与安装前
 双向比较provider权威物理清单和generation Manifest的路径、长度、head及已有摘要，不重复全量
 payload Hash。ADR-0242为一次性受管副本验证提供只读共享root锁，本机持久卷V2独立进程
-`verify`的全线程系统调用跟踪与候选目录树对拍通过；此证据不覆盖repair workspace或失败分支。
-真实repair workspace语义适配器、父资源/operation-local I/O
-收据、deadline、双原生及物理HDD门禁均未完成，故此需求域仍为Partial。
+`verify`的clean、缺失/符号链接root锁全线程系统调用跟踪与候选目录树对拍通过；此证据不覆盖
+repair workspace或WAL/索引损坏分支。ADR-0243交付同设备域独立操作I/O账本、累计准入硬上限、
+operation deadline及外部父内存数据库根；同设备bootstrap治理I/O可通过严格operation runtime归属，
+本机只读Engine注入和极小预算拒绝测试通过。真实repair workspace语义适配器、覆盖设备身份
+resolver及全部下游直接I/O的完整operation-local读/metadata收据、全链路
+deadline、双原生及物理HDD门禁均未完成，故此需求域仍为Partial。
+ADR-0244进一步将已验证artifact的`INDEX_DELTA_LIMIT`与损坏分开，只读模式受预算降级，
+本机持久卷定向测试逐字节证明候选树不变，完整E2E通过最终backup→seed→只读服务；
+未知catch-up错误和artifact损坏仍失败关闭，不将容量降级推广成任意错误吞没。
 
 ADR-0237的资源准入切片现已进一步落地：execution plan v6和固定768-byte bootstrap v3完整绑定语义
 profile；resident峰值、backend读取、metadata和elapsed上限分别进入父内存、设备I/O、操作数和全程deadline

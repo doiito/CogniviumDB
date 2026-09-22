@@ -19,8 +19,9 @@ pub use config::{
 pub use context::{IoContext, IoContextGuard, current_io_context, current_io_context_or};
 pub use filesystem::{FilesystemCapacity, filesystem_available_bytes, filesystem_capacity};
 pub use io::{
-    DeviceIoGovernor, DeviceIoSnapshot, IoClass, IoClassSnapshot, IoOutcome, IoPermit, IoRequest,
-    IoRequestKind, WorkloadId,
+    DeviceIoGovernor, DeviceIoOperationLimits, DeviceIoOperationObserver, DeviceIoOperationReceipt,
+    DeviceIoSnapshot, IoClass, IoClassSnapshot, IoOutcome, IoPermit, IoRequest, IoRequestKind,
+    OPERATION_OBSERVER_MEMORY_BYTES, WorkloadId,
 };
 pub use registry::{
     DeviceIdentity, DeviceIoRegistry, DeviceIoRegistrySnapshot, RegisteredDeviceIoSnapshot,
@@ -51,6 +52,33 @@ impl ResourceGovernor {
         config: ResourceGovernorConfig,
         device_io: DeviceIoGovernor,
     ) -> Result<Self> {
+        let retained_memory = SharedMemoryBudget::new(config.retained_memory_hard_bytes);
+        Self::with_parts(config, device_io, retained_memory)
+    }
+
+    /// Binds every database child memory pool to an already-admitted parent
+    /// rather than creating an unrelated process root.
+    pub fn with_device_io_and_parent_memory(
+        config: ResourceGovernorConfig,
+        device_io: DeviceIoGovernor,
+        parent_memory: &SharedMemoryBudget,
+    ) -> Result<Self> {
+        config.validate()?;
+        if config.retained_memory_hard_bytes > parent_memory.usage().limit {
+            return Err(StableError::new(
+                "RESOURCE_GOVERNOR_CONFIG",
+                "database retained memory limit exceeds its supplied parent",
+            ));
+        }
+        let retained_memory = parent_memory.child(config.retained_memory_hard_bytes);
+        Self::with_parts(config, device_io, retained_memory)
+    }
+
+    fn with_parts(
+        config: ResourceGovernorConfig,
+        device_io: DeviceIoGovernor,
+        retained_memory: SharedMemoryBudget,
+    ) -> Result<Self> {
         config.validate()?;
         if device_io.config() != &config.io {
             return Err(StableError::new(
@@ -64,7 +92,6 @@ impl ResourceGovernor {
                 format!("resource governor config serialization failed: {error}"),
             )
         })?;
-        let retained_memory = SharedMemoryBudget::new(config.retained_memory_hard_bytes);
         Ok(Self {
             config,
             config_digest: Digest::blake3(&encoded),
@@ -124,6 +151,34 @@ mod tests {
         assert_eq!(governor.snapshot().unwrap().retained_memory.used, 200);
         drop(held);
         assert_eq!(governor.snapshot().unwrap().retained_memory.used, 0);
+    }
+
+    #[test]
+    fn database_memory_root_can_be_bound_to_an_existing_parent() {
+        let config = ResourceGovernorConfig::default();
+        let device_io = DeviceIoGovernor::new(config.io.clone()).unwrap();
+        let too_small = SharedMemoryBudget::new(config.retained_memory_hard_bytes - 1);
+        assert_eq!(
+            ResourceGovernor::with_device_io_and_parent_memory(
+                config.clone(),
+                device_io.clone(),
+                &too_small,
+            )
+            .unwrap_err()
+            .code,
+            "RESOURCE_GOVERNOR_CONFIG"
+        );
+        assert_eq!(too_small.usage().used, 0);
+
+        let parent = SharedMemoryBudget::new(config.retained_memory_hard_bytes);
+        let governor =
+            ResourceGovernor::with_device_io_and_parent_memory(config, device_io, &parent).unwrap();
+        let pool = governor.memory_pool(1024).unwrap();
+        let held = pool.reserve(127).unwrap();
+        assert_eq!(parent.usage().used, 127);
+        assert_eq!(governor.snapshot().unwrap().retained_memory.used, 127);
+        drop(held);
+        assert_eq!(parent.usage().used, 0);
     }
 
     #[test]

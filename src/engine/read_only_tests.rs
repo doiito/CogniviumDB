@@ -194,6 +194,88 @@ fn replica_replays_wal_tail_in_memory_without_changing_candidate_tree() {
 }
 
 #[test]
+fn verified_artifact_with_exhausted_delta_overlay_degrades_without_replica_writes() {
+    let source = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let primary = Database::open(DatabaseConfig::new(source.path())).unwrap();
+    primary
+        .ingest("tenant-a", "overlay-base", tests::input())
+        .unwrap();
+    primary
+        .build_index_generation(
+            "system",
+            "overlay-build",
+            &IndexBuildRequest {
+                index_id: "claim-fulltext".into(),
+                provider: "builtin.bm25".into(),
+                config: serde_json::json!({"max_overlay_documents": 1}),
+            },
+        )
+        .unwrap();
+    primary
+        .activate_index_generation(
+            "system",
+            "claim-fulltext",
+            "overlay-activate",
+            &IndexActivationRequest {
+                generation: 2,
+                expected_active_generation: None,
+            },
+        )
+        .unwrap();
+    for number in 0..2 {
+        let mut input = tests::input();
+        input.subject = format!("entity:overlay-{number}");
+        input.text = format!("overlay delta {number}");
+        primary
+            .ingest("tenant-a", &format!("overlay-delta-{number}"), input)
+            .unwrap();
+    }
+    drop(primary);
+    let before = namespace_bytes(source.path());
+
+    let mut config = DatabaseConfig::new(source.path());
+    config.access_mode = DatabaseAccessMode::ReadOnlyReplica;
+    let parent_memory = cognivium_common::SharedMemoryBudget::new(
+        config.resources.retained_memory_hard_bytes
+            + cognivium_resource_governor::OPERATION_OBSERVER_MEMORY_BYTES,
+    );
+    let (replica, observer) = Database::open_read_only_observed(
+        config,
+        DatabaseRuntime::default(),
+        &parent_memory,
+        cognivium_resource_governor::DeviceIoOperationLimits {
+            maximum_admitted_data_bytes: 1024 * 1024 * 1024,
+            maximum_metadata_operations: 1_000_000,
+        },
+        Deadline::after(Duration::from_secs(30)),
+    )
+    .unwrap();
+    let health = replica
+        .index_health("system")
+        .unwrap()
+        .into_iter()
+        .find(|record| record.index_id == "claim-fulltext")
+        .unwrap();
+    assert_eq!(health.status, IndexHealthStatus::RebuildPending);
+    assert_eq!(health.reason_code.as_deref(), Some("INDEX_DELTA_LIMIT"));
+    assert_eq!(
+        replica.metrics().unwrap().index_artifact_quarantines_total,
+        0
+    );
+    assert_eq!(
+        replica
+            .current_claims("tenant-a", 1, None, 20)
+            .unwrap()
+            .len(),
+        3
+    );
+    drop(replica);
+    assert!(observer.seal().unwrap().completed_data_bytes > 0);
+    drop(observer);
+    assert_eq!(namespace_bytes(source.path()), before);
+}
+
+#[test]
 fn empty_replica_does_not_recreate_absent_storage_base() {
     let source = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
     drop(Database::open(DatabaseConfig::new(source.path())).unwrap());
