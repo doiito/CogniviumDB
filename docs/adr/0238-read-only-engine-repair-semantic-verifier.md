@@ -133,6 +133,8 @@ ADR-0243已提供可注入的父内存数据库根和隔离的设备操作账本
 可用且极小操作预算失败关闭；同设备bootstrap治理I/O可通过严格runtime路由归属，设备
 身份resolver及直接I/O尚未全部归属到同一receipt。
 ADR-0247已交付不授权发布的只读候选核心预检：候选数据namespace、receiver、真实Engine
-verify、installed head和provider清单在同一预付费内存/观测设备范围内核验。本ADR要求的
+verify、installed head和provider清单在同一预付费内存/观测设备范围内核验。
 ADR-0248已补固定head的Resource/Claim权威见证、空域证明和资源索引精确候选oracle；
+ADR-0249将已验证格式、数据库成员摘要、Engine/索引校验和查询oracle绑定为局部
+数据库权威身份，不重复payload全量Hash。
 完整全链路资源收据、repair发布/恢复真实适配器及零写入故障矩阵仍未完成。

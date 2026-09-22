@@ -109,11 +109,12 @@ pub use self::replication::{
     ManagedReplicaInstallRequest, ManagedReplicaPromotionReceipt, ManagedReplicaPromotionRequest,
     ManagedReplicaQueryLease, ManagedReplicaRefreshReceipt, ManagedReplicaScrubReceipt,
     ManagedReplicaScrubStatus, ManagedReplicaSeedReceipt, ManagedReplicaSeedRequest,
-    ManagedReplicaService, PackageSource, RepairCandidateCoreProof, RepairCandidateCoreRequest,
-    RepairQueryOracleLimits, RepairQueryOracleProof, RepairQueryWitness, ReplicationExportEncoding,
-    ReplicationExportRequest, ReplicationGenerationConfig, ReplicationGenerationFormat,
-    ReplicationInstallConfig, ReplicationInstallPlanSummary, ReplicationRetentionStatus,
-    ReplicationScrubConfig, ReplicationSourceEnableRequest, ReplicationSourceStatus,
+    ManagedReplicaService, PackageSource, RepairAuthorityProof, RepairCandidateCoreProof,
+    RepairCandidateCoreRequest, RepairQueryOracleLimits, RepairQueryOracleProof,
+    RepairQueryWitness, ReplicationExportEncoding, ReplicationExportRequest,
+    ReplicationGenerationConfig, ReplicationGenerationFormat, ReplicationInstallConfig,
+    ReplicationInstallPlanSummary, ReplicationRetentionStatus, ReplicationScrubConfig,
+    ReplicationSourceEnableRequest, ReplicationSourceStatus,
 };
 #[cfg(test)]
 mod graph_analytics_tests;

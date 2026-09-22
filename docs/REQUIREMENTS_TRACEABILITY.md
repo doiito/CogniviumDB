@@ -118,7 +118,9 @@ envelope校验、真实Engine verify、installed head和provider权威数据库�
 最后封闭同一governor操作账本。本机持久卷真实backup→seed测试对正常与失败分支的
 候选目录树做字节对拍。ADR-0248在同一预检中加入固定head的Resource/Claim权威
 见证、两个领域的空域证明、资源索引`Exact(id)`候选复核及版本化摘要，本机持久卷
-真实seed覆盖正例、全空、限额及目录树对拍。该证明仍不包含repair-control内容验证、全部
+真实seed覆盖正例、全空、限额及目录树对拍。ADR-0249进一步把真实格式、
+Manifest中已验证数据库成员、Engine/索引scrub和查询见证绑定为版本化数据库
+权威身份，仅增量Hash成员元数据。该证明仍不包含repair-control内容验证、全部
 metadata/直接I/O与实际堆分配计费；不能上升为最终repair语义收据。
 
 ADR-0237的资源准入切片现已进一步落地：execution plan v6和固定768-byte bootstrap v3完整绑定语义

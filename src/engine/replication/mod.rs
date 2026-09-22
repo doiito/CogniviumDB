@@ -23,6 +23,7 @@ mod generation_tests;
 mod install;
 #[cfg(test)]
 mod promotion_tests;
+mod repair_authority;
 mod repair_candidate;
 mod repair_query_oracle;
 mod retention_ops;
@@ -41,6 +42,7 @@ pub use install::{
     ManagedReplicaService, PackageSource, ReplicationGenerationConfig, ReplicationGenerationFormat,
     ReplicationInstallConfig, ReplicationInstallPlanSummary, ReplicationScrubConfig,
 };
+pub use repair_authority::RepairAuthorityProof;
 pub use repair_candidate::{RepairCandidateCoreProof, RepairCandidateCoreRequest};
 pub use repair_query_oracle::{
     RepairQueryOracleLimits, RepairQueryOracleProof, RepairQueryWitness,

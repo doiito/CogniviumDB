@@ -10,6 +10,7 @@ use cognivium_resource_governor::{
 };
 
 use super::install::verify_generation_database_inventory;
+use super::repair_authority::prove_repair_authority;
 use super::repair_query_oracle::verify_repair_query_oracle;
 use super::*;
 
@@ -21,6 +22,7 @@ pub struct RepairCandidateCoreProof {
     pub receiver_integrity: FileIntegrity,
     pub verification: VerificationReport,
     pub query_oracle: RepairQueryOracleProof,
+    pub authority: RepairAuthorityProof,
     pub governed_io: DeviceIoOperationReceipt,
 }
 
@@ -130,6 +132,8 @@ impl Database {
         }
         verify_generation_database_inventory(&database, source_manifest)?;
         let query_oracle = verify_repair_query_oracle(&database, query_limits, deadline)?;
+        let authority =
+            prove_repair_authority(source_manifest, &verification, &query_oracle, deadline)?;
         deadline.check().map_err(replication_error)?;
         drop(database);
         drop(observed_io);
@@ -138,6 +142,7 @@ impl Database {
             receiver_integrity,
             verification,
             query_oracle,
+            authority,
             governed_io,
         })
     }
@@ -291,8 +296,14 @@ mod tests {
             "repair-core-resource"
         );
         assert!(proof.query_oracle.claim.is_some());
+        assert_eq!(
+            proof.authority.database_format,
+            "cogniviumdb/format-1/wal-1"
+        );
+        assert!(proof.authority.database_member_count > 0);
         let repeated = verify(config.clone(), &candidate, &manifest, &prepaid, limits()).unwrap();
         assert_eq!(proof.query_oracle.digest, repeated.query_oracle.digest);
+        assert_eq!(proof.authority, repeated.authority);
         let receiver = manifest
             .files
             .iter()
@@ -468,6 +479,7 @@ mod tests {
         assert!(proof.query_oracle.resource.is_none());
         assert!(proof.query_oracle.claim.is_none());
         assert_eq!(proof.query_oracle.resource_index_candidate_count, 0);
+        assert!(proof.authority.database_member_count > 0);
         assert_eq!(proof.governed_io.completed_write_bytes, 0);
         assert_eq!(namespace_bytes(&candidate), before);
     }
