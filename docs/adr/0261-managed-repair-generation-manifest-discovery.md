@@ -54,4 +54,4 @@ receipt，最后通过 journal/CURRENT 发布并只读重开。
 
 ADR-0262已在该发现/extent身份之上交付有界远端Merkle sidecar规划；本阶段仍不把 loopback 当作
 跨主机 TLS/运营证书、物理 HDD 性能、系统调用级零写或原生x86-64/ARM64认证，也不声称已完成
-自动重试/编排 CLI、真实range执行退出矩阵和终态journal回收；这些继续作为生产硬门禁。
+真实range执行退出矩阵和终态journal回收；自动发现、恢复和发布编排由ADR-0263交付，其余项目继续作为生产硬门禁。

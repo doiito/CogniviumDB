@@ -8,17 +8,22 @@ use cognivium_replication_api::{
     LineageId, PromotionAuthority, PromotionAuthorityId, PromotionDecisionId,
     ReplicationPromotionAuthorization, ReplicationPromotionChallenge, SourceId,
 };
+use cognivium_replication_http::{HttpGenerationRepairExtentSource, ReplicationHttpConfig};
 use cognivium_replication_local::LocalPackageStore;
 use cognivium_resource_governor::{DeviceIoGovernor, IoGovernorConfig};
 use cogniviumdb::engine::{
     Database, DatabaseAccessMode, DatabaseConfig, ManagedReplicaInstallRequest,
-    ManagedReplicaPromotionRequest, ManagedReplicaSeedRequest,
+    ManagedReplicaPromotionRequest, ManagedReplicaRepairConfig, ManagedReplicaRepairRequest,
+    ManagedReplicaSeedRequest,
 };
 use serde::Serialize;
 
 #[path = "shared/generation_options.rs"]
 mod generation_options;
 use generation_options::GenerationOptions;
+#[path = "shared/secret_file.rs"]
+mod secret_file;
+use secret_file::read_private_token;
 
 const MIN_DEADLINE_SECONDS: u64 = 60;
 const MAX_DEADLINE_SECONDS: u64 = 24 * 60 * 60;
@@ -41,6 +46,8 @@ enum Command {
     Install(InstallArguments),
     /// Open and fully verify the CURRENT managed replica generation.
     Verify(VerifyArguments),
+    /// Repair an offline managed replica from a remote immutable generation.
+    Repair(RepairArguments),
     /// Promote a verified managed replica after an external old-primary fence.
     Promote(PromoteArguments),
 }
@@ -100,6 +107,29 @@ struct VerifyArguments {
 }
 
 #[derive(Debug, Args)]
+struct RepairArguments {
+    #[arg(long)]
+    replica_root: PathBuf,
+    /// HTTPS origin of the managed read-only source service.
+    #[arg(long)]
+    source_url: String,
+    /// Absolute path to a private regular file containing only the bearer token.
+    #[arg(long)]
+    bearer_token_file: PathBuf,
+    #[arg(long, default_value_t = 60 * 60)]
+    deadline_seconds: u64,
+    #[arg(long, default_value_t = 5)]
+    connect_timeout_seconds: u64,
+    #[arg(long, default_value_t = 30)]
+    request_timeout_seconds: u64,
+    /// Permit plaintext HTTP only when the source origin is loopback.
+    #[arg(long, action = clap::ArgAction::SetTrue)]
+    allow_insecure_loopback: bool,
+    #[command(flatten)]
+    generation: GenerationOptions,
+}
+
+#[derive(Debug, Args)]
 struct PromoteArguments {
     #[arg(long)]
     replica_root: PathBuf,
@@ -148,6 +178,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Command::Seed(arguments) => seed(arguments)?,
         Command::Install(arguments) => install(arguments)?,
         Command::Verify(arguments) => verify(arguments)?,
+        Command::Repair(arguments) => repair(arguments)?,
         Command::Promote(arguments) => promote(arguments)?,
     }
     Ok(())
@@ -290,6 +321,39 @@ fn verify(arguments: VerifyArguments) -> Result<(), Box<dyn std::error::Error>> 
     )
 }
 
+fn repair(arguments: RepairArguments) -> Result<(), Box<dyn std::error::Error>> {
+    let root = existing_directory(&arguments.replica_root, "replica root")?;
+    if !(MIN_DEADLINE_SECONDS..=MAX_DEADLINE_SECONDS).contains(&arguments.deadline_seconds) {
+        return Err("deadline seconds are outside 60..=86400".into());
+    }
+    for (name, value) in [
+        ("connect timeout", arguments.connect_timeout_seconds),
+        ("request timeout", arguments.request_timeout_seconds),
+    ] {
+        if !(1..=300).contains(&value) {
+            return Err(format!("{name} seconds are outside 1..=300").into());
+        }
+    }
+    let token = read_private_token(&arguments.bearer_token_file, "bearer token file")?;
+    let http = ReplicationHttpConfig::builder(arguments.source_url, token)
+        .connect_timeout(Duration::from_secs(arguments.connect_timeout_seconds))
+        .request_timeout(Duration::from_secs(arguments.request_timeout_seconds))
+        .allow_insecure_loopback(arguments.allow_insecure_loopback)
+        .build()?;
+    let source = HttpGenerationRepairExtentSource::new(http)?;
+    let config = replica_config(&root, &arguments.generation);
+    let repair = ManagedReplicaRepairConfig::for_database(&config)?;
+    let receipt = Database::repair_managed_replica(
+        config,
+        ManagedReplicaRepairRequest {
+            source: &source,
+            config: repair,
+            deadline: Deadline::after(Duration::from_secs(arguments.deadline_seconds)),
+        },
+    )?;
+    print_receipt("repair", receipt)
+}
+
 fn replica_config(path: &Path, generation: &GenerationOptions) -> DatabaseConfig {
     let mut config = DatabaseConfig::new(path);
     config.access_mode = DatabaseAccessMode::ReadOnlyReplica;
@@ -370,6 +434,19 @@ mod tests {
         assert!(
             Arguments::try_parse_from([
                 "admin",
+                "repair",
+                "--replica-root",
+                "/replica",
+                "--source-url",
+                "https://replica.example",
+                "--bearer-token-file",
+                "/run/secrets/repair-token",
+            ])
+            .is_ok()
+        );
+        assert!(
+            Arguments::try_parse_from([
+                "admin",
                 "install",
                 "--replica-root",
                 "/replica",
@@ -422,6 +499,28 @@ mod tests {
         assert!(!(MIN_DEADLINE_SECONDS..=MAX_DEADLINE_SECONDS).contains(&86_401));
         assert!(parse_blake3("f".repeat(64)).is_ok());
         assert!(parse_blake3("F".repeat(64)).is_err());
+    }
+
+    #[test]
+    fn bearer_token_file_is_bounded_private_and_newline_tolerant() {
+        let directory = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+        let path = directory.path().join("repair-token");
+        fs::write(&path, b"private-repair-token\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        assert_eq!(
+            read_private_token(&path, "bearer token file").unwrap(),
+            "private-repair-token"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+            assert!(read_private_token(&path, "bearer token file").is_err());
+        }
     }
 
     #[test]

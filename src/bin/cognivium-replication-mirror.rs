@@ -1,5 +1,4 @@
 use std::fs;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -13,7 +12,10 @@ use serde::Serialize;
 
 const MIN_DEADLINE_SECONDS: u64 = 60;
 const MAX_DEADLINE_SECONDS: u64 = 24 * 60 * 60;
-const MAX_TOKEN_FILE_BYTES: u64 = 16 * 1024 + 2;
+
+#[path = "shared/secret_file.rs"]
+mod secret_file;
+use secret_file::read_private_token;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -162,7 +164,7 @@ async fn run(arguments: RunArguments) -> Result<(), Box<dyn std::error::Error>> 
 async fn open_session(arguments: MirrorArguments) -> Result<MirrorSession, MirrorError> {
     let spool = existing_directory(&arguments.spool, "spool")
         .map_err(|value| MirrorError::Configuration(value.to_string()))?;
-    let token = read_token(&arguments.token_file)
+    let token = read_private_token(&arguments.token_file, "token file")
         .map_err(|value| MirrorError::Configuration(value.to_string()))?;
     let http = ReplicationHttpConfig::builder(arguments.source_url, token)
         .connect_timeout(Duration::from_secs(arguments.connect_timeout_seconds))
@@ -203,58 +205,6 @@ fn validate_run(arguments: &RunArguments) -> Result<(), Box<dyn std::error::Erro
         return Err("poll/retry seconds are outside their safe bounds".into());
     }
     Ok(())
-}
-
-fn read_token(path: &Path) -> Result<String, Box<dyn std::error::Error>> {
-    absolute_utf8(path, "token file")?;
-    let named = fs::symlink_metadata(path)?;
-    if named.file_type().is_symlink() || !named.is_file() {
-        return Err("token file must be an existing non-symlink regular file".into());
-    }
-    #[cfg(unix)]
-    let file = {
-        use std::fs::File;
-        use std::os::unix::fs::MetadataExt;
-
-        let descriptor = rustix::fs::openat(
-            rustix::fs::CWD,
-            path,
-            rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::CLOEXEC | rustix::fs::OFlags::NOFOLLOW,
-            rustix::fs::Mode::empty(),
-        )?;
-        let file = File::from(descriptor);
-        let opened = file.metadata()?;
-        if !opened.is_file() || (opened.dev(), opened.ino()) != (named.dev(), named.ino()) {
-            return Err("token file identity changed while opening".into());
-        }
-        file
-    };
-    #[cfg(not(unix))]
-    let file = fs::File::open(path)?;
-    let metadata = file.metadata()?;
-    if metadata.len() > MAX_TOKEN_FILE_BYTES {
-        return Err("token file exceeds 16 KiB".into());
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if metadata.mode() & 0o077 != 0 {
-            return Err("token file must not be accessible by group or other users".into());
-        }
-    }
-    let mut bytes = Vec::with_capacity(metadata.len() as usize);
-    file.take(MAX_TOKEN_FILE_BYTES + 1)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > MAX_TOKEN_FILE_BYTES {
-        return Err("token file exceeds 16 KiB".into());
-    }
-    if bytes.last() == Some(&b'\n') {
-        bytes.pop();
-        if bytes.last() == Some(&b'\r') {
-            bytes.pop();
-        }
-    }
-    Ok(String::from_utf8(bytes)?)
 }
 
 fn absolute_utf8(path: &Path, name: &str) -> Result<(), Box<dyn std::error::Error>> {

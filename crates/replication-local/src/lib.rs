@@ -79,12 +79,12 @@ pub use generation_store::{
     GenerationRepairPublicationReceipt, GenerationRepairRangeExecutionReceipt,
     GenerationRepairSemanticLimits, GenerationRepairSemanticProfile,
     GenerationRepairSemanticReceipt, GenerationRepairSemanticRequest,
-    GenerationRepairSemanticVerifier, GenerationRepairWorkspace, GenerationRepairWorkspacePhase,
-    GenerationRepairWorkspaceProgress, GenerationScrubBatchReceipt, GenerationScrubConfig,
-    GenerationScrubFileMode, GenerationScrubSession, GenerationStaging, InstalledGeneration,
-    LocalGenerationReader, LocalGenerationRepairExtentSession, LocalGenerationRepairExtentSource,
-    LocalGenerationStore, ValidatedGenerationRepairExtent, plan_generation_repair_execution,
-    verify_repair_candidate_namespace, verify_repair_semantics,
+    GenerationRepairSemanticVerifier, GenerationRepairSource, GenerationRepairWorkspace,
+    GenerationRepairWorkspacePhase, GenerationRepairWorkspaceProgress, GenerationScrubBatchReceipt,
+    GenerationScrubConfig, GenerationScrubFileMode, GenerationScrubSession, GenerationStaging,
+    InstalledGeneration, LocalGenerationReader, LocalGenerationRepairExtentSession,
+    LocalGenerationRepairExtentSource, LocalGenerationStore, ValidatedGenerationRepairExtent,
+    plan_generation_repair_execution, verify_repair_candidate_namespace, verify_repair_semantics,
 };
 pub use mirror_control::{LocalMirrorControl, MirrorState};
 pub use package_reader::{

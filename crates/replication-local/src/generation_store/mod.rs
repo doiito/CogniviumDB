@@ -79,7 +79,7 @@ pub use repair_source::{
     GENERATION_REPAIR_EXTENT_FORMAT_VERSION, GENERATION_REPAIR_MAX_RESPONSE_HEADER_BYTES,
     GenerationRepairExtentIdentity, GenerationRepairExtentMember, GenerationRepairExtentReader,
     GenerationRepairExtentRequest, GenerationRepairExtentResponse, GenerationRepairExtentSource,
-    GenerationRepairExtentSourceIdentity, ValidatedGenerationRepairExtent,
+    GenerationRepairExtentSourceIdentity, GenerationRepairSource, ValidatedGenerationRepairExtent,
 };
 pub use repair_workspace::GenerationRepairWorkspace;
 pub use scrub::{

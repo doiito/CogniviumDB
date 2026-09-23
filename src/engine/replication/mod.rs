@@ -25,6 +25,7 @@ mod install;
 mod promotion_tests;
 mod repair_authority;
 mod repair_candidate;
+mod repair_orchestrator;
 mod repair_query_oracle;
 mod repair_semantic;
 mod repair_transport;
@@ -46,6 +47,10 @@ pub use install::{
 };
 pub use repair_authority::RepairAuthorityProof;
 pub use repair_candidate::{RepairCandidateCoreProof, RepairCandidateCoreRequest};
+pub use repair_orchestrator::{
+    ManagedReplicaRepairConfig, ManagedReplicaRepairPublishedReceipt, ManagedReplicaRepairReceipt,
+    ManagedReplicaRepairRequest,
+};
 pub use repair_query_oracle::{
     RepairQueryOracleLimits, RepairQueryOracleProof, RepairQueryWitness,
 };

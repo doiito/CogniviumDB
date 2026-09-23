@@ -108,13 +108,15 @@ pub use self::replication::{
     EngineRepairSemanticConfig, EngineRepairSemanticVerifier, GenerationReclamationReceipt,
     ManagedGenerationBuildSummary, ManagedReplicaInstallReceipt, ManagedReplicaInstallRequest,
     ManagedReplicaPromotionReceipt, ManagedReplicaPromotionRequest, ManagedReplicaQueryLease,
-    ManagedReplicaRefreshReceipt, ManagedReplicaScrubReceipt, ManagedReplicaScrubStatus,
-    ManagedReplicaSeedReceipt, ManagedReplicaSeedRequest, ManagedReplicaService, PackageSource,
-    RepairAuthorityProof, RepairCandidateCoreProof, RepairCandidateCoreRequest,
-    RepairQueryOracleLimits, RepairQueryOracleProof, RepairQueryWitness, ReplicationExportEncoding,
-    ReplicationExportRequest, ReplicationGenerationConfig, ReplicationGenerationFormat,
-    ReplicationInstallConfig, ReplicationInstallPlanSummary, ReplicationRetentionStatus,
-    ReplicationScrubConfig, ReplicationSourceEnableRequest, ReplicationSourceStatus,
+    ManagedReplicaRefreshReceipt, ManagedReplicaRepairConfig, ManagedReplicaRepairPublishedReceipt,
+    ManagedReplicaRepairReceipt, ManagedReplicaRepairRequest, ManagedReplicaScrubReceipt,
+    ManagedReplicaScrubStatus, ManagedReplicaSeedReceipt, ManagedReplicaSeedRequest,
+    ManagedReplicaService, PackageSource, RepairAuthorityProof, RepairCandidateCoreProof,
+    RepairCandidateCoreRequest, RepairQueryOracleLimits, RepairQueryOracleProof,
+    RepairQueryWitness, ReplicationExportEncoding, ReplicationExportRequest,
+    ReplicationGenerationConfig, ReplicationGenerationFormat, ReplicationInstallConfig,
+    ReplicationInstallPlanSummary, ReplicationRetentionStatus, ReplicationScrubConfig,
+    ReplicationSourceEnableRequest, ReplicationSourceStatus,
 };
 #[cfg(test)]
 mod graph_analytics_tests;

@@ -3,7 +3,11 @@ use std::{
     fs,
     io::{Read, Write},
     path::Path,
-    sync::Arc,
+    process::Command,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 
@@ -13,7 +17,7 @@ use axum::extract::Json;
 use axum::http::header::{CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE};
 use axum::http::{HeaderName, HeaderValue, StatusCode};
 use axum::routing::{get, post};
-use cognivium_common::{Deadline, Digest, SharedMemoryBudget};
+use cognivium_common::{Deadline, Digest, SharedMemoryBudget, StableError};
 use cognivium_integrity_tree::{AlgorithmKey, LeafRange, MINIMUM_LEAF_BYTES};
 use cognivium_replication_api::{LineageId, ReplicationReceiverState, ReplicationSeed, SourceId};
 use cognivium_replication_http::{
@@ -27,23 +31,19 @@ use cognivium_replication_http::{
 };
 use cognivium_replication_local::{
     GENERATION_REPAIR_MAX_RESPONSE_HEADER_BYTES, GenerationBuildFile, GenerationIntegrityPolicy,
-    GenerationIntegrityRuntime, GenerationRepairExecutionLimits, GenerationRepairExecutionStep,
-    GenerationRepairExtentIdentity, GenerationRepairExtentMember, GenerationRepairExtentRequest,
-    GenerationRepairExtentSource, GenerationRepairExtentSourceIdentity,
-    GenerationRepairFileIdentity, GenerationRepairPlanLimits, GenerationRepairPlanningLimits,
-    GenerationRepairSemanticLimits, GenerationStaging, LocalGenerationStore, LocalPackageStore,
-    LocalReceiverControl, RECEIVER_CONTROL_PATH, ReplicaGenerationManifest, integrity_sidecar_path,
-    plan_generation_repair,
+    GenerationIntegrityRuntime, GenerationRepairExtentIdentity, GenerationRepairExtentMember,
+    GenerationRepairExtentRequest, GenerationRepairExtentSource,
+    GenerationRepairExtentSourceIdentity, GenerationRepairFileIdentity, GenerationRepairPlanLimits,
+    GenerationRepairPlanningLimits, GenerationRepairSource, GenerationStaging,
+    LocalGenerationStore, LocalPackageStore, LocalReceiverControl, RECEIVER_CONTROL_PATH,
+    ReplicaGenerationManifest, integrity_sidecar_path,
 };
-use cognivium_resource_governor::{
-    DeviceIoGovernor, DeviceIoOperationLimits, OPERATION_OBSERVER_MEMORY_BYTES,
-};
-use cogniviumdb::DatabaseRuntime;
+use cognivium_resource_governor::DeviceIoGovernor;
 use cogniviumdb::api::{ApiKeys, router};
 use cogniviumdb::engine::{
-    Database, DatabaseAccessMode, DatabaseConfig, EngineRepairSemanticConfig,
-    EngineRepairSemanticVerifier, ManagedReplicaInstallRequest, ManagedReplicaSeedRequest,
-    RepairQueryOracleLimits, ReplicationExportEncoding, ReplicationExportRequest,
+    Database, DatabaseAccessMode, DatabaseConfig, ManagedReplicaInstallRequest,
+    ManagedReplicaRepairConfig, ManagedReplicaRepairReceipt, ManagedReplicaRepairRequest,
+    ManagedReplicaSeedRequest, ReplicationExportEncoding, ReplicationExportRequest,
     ReplicationGenerationConfig, ReplicationGenerationFormat, ReplicationSourceEnableRequest,
 };
 use cogniviumdb::model::{EvidenceInput, ObservationInput, TypedValue};
@@ -71,6 +71,37 @@ fn observation() -> ObservationInput {
         embedding: vec![1.0, 0.0],
         context_hash: None,
         attributes: BTreeMap::new(),
+    }
+}
+
+#[derive(Debug, Clone)]
+struct FailFirstExtentSource {
+    inner: HttpGenerationRepairExtentSource,
+    attempts: Arc<AtomicU64>,
+}
+
+impl GenerationRepairExtentSource for FailFirstExtentSource {
+    fn open_extent(
+        &self,
+        request: &GenerationRepairExtentRequest,
+    ) -> cognivium_common::Result<cognivium_replication_local::GenerationRepairExtentResponse> {
+        if self.attempts.fetch_add(1, Ordering::SeqCst) == 0 {
+            return Err(StableError {
+                code: "TEST_REPAIR_EXTENT_INTERRUPTED".into(),
+                message: "injected repair extent interruption".into(),
+                retryable: true,
+            });
+        }
+        self.inner.open_extent(request)
+    }
+}
+
+impl GenerationRepairSource for FailFirstExtentSource {
+    fn current_manifest(
+        &self,
+        deadline: Deadline,
+    ) -> cognivium_common::Result<ReplicaGenerationManifest> {
+        self.inner.current_manifest(deadline)
     }
 }
 
@@ -180,31 +211,6 @@ fn identity(manifest: &ReplicaGenerationManifest) -> GenerationRepairExtentSourc
         manifest.receiver_state_digest.clone(),
     )
     .unwrap()
-}
-
-fn semantic_config(database: &DatabaseConfig) -> EngineRepairSemanticConfig {
-    let io_limits = DeviceIoOperationLimits {
-        maximum_admitted_data_bytes: 1024 * 1024 * 1024,
-        maximum_metadata_operations: 1_000_000,
-    };
-    EngineRepairSemanticConfig {
-        limits: GenerationRepairSemanticLimits {
-            maximum_resident_bytes: u64::try_from(
-                database.resources.retained_memory_hard_bytes + OPERATION_OBSERVER_MEMORY_BYTES,
-            )
-            .unwrap(),
-            maximum_logical_read_bytes: io_limits.maximum_admitted_data_bytes,
-            maximum_backend_read_bytes: io_limits.maximum_admitted_data_bytes,
-            maximum_metadata_operations: io_limits.maximum_metadata_operations,
-            maximum_elapsed_micros: 120_000_000,
-        },
-        io_limits,
-        query_limits: RepairQueryOracleLimits {
-            maximum_index_candidates: 64,
-            maximum_index_io_bytes: 64 * 1024 * 1024,
-            maximum_witness_bytes: 1024 * 1024,
-        },
-    }
 }
 
 fn whole_request(
@@ -1309,7 +1315,8 @@ async fn remote_manifest_and_extents_publish_with_real_engine_receipt() {
     );
     let remote_before = snapshot(&remote_root);
     let (address, server) = start_protocol_server(app).await;
-    let http = ReplicationHttpConfig::builder(format!("http://{address}"), "replica-secret")
+    let source_url = format!("http://{address}");
+    let http = ReplicationHttpConfig::builder(&source_url, "replica-secret")
         .allow_insecure_loopback(true)
         .request_timeout(Duration::from_secs(120))
         .build()
@@ -1318,87 +1325,96 @@ async fn remote_manifest_and_extents_publish_with_real_engine_receipt() {
         .await
         .unwrap()
         .unwrap();
+    let token_file = replicas_parent.path().join("repair-token");
+    fs::write(&token_file, b"replica-secret\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&token_file, fs::Permissions::from_mode(0o600)).unwrap();
+    }
 
     let target_for_reopen = target_config.clone();
     let repaired = tokio::task::spawn_blocking(move || {
-        let source_manifest = client
-            .current_manifest(Deadline::after(Duration::from_secs(120)))
+        let repair = ManagedReplicaRepairConfig::for_database(&target_config)
             .map_err(|error| error.to_string())?;
-        assert_eq!(source_manifest.receiver.installed_head, 2);
-        let io = DeviceIoGovernor::new(target_config.resources.io.clone())
+        let interrupted = FailFirstExtentSource {
+            inner: client.clone(),
+            attempts: Arc::new(AtomicU64::new(0)),
+        };
+        let error = Database::repair_managed_replica(
+            target_config.clone(),
+            ManagedReplicaRepairRequest {
+                source: &interrupted,
+                config: repair,
+                deadline: Deadline::after(Duration::from_secs(3_600)),
+            },
+        )
+        .unwrap_err();
+        assert!(matches!(
+            error,
+            cogniviumdb::Error::Backpressure { ref code, .. }
+                if code == "TEST_REPAIR_EXTENT_INTERRUPTED"
+        ));
+        let output = Command::new(env!("CARGO_BIN_EXE_cognivium-replica-admin"))
+            .args([
+                "repair",
+                "--replica-root",
+                target_root.to_str().unwrap(),
+                "--source-url",
+                &source_url,
+                "--bearer-token-file",
+                token_file.to_str().unwrap(),
+                "--deadline-seconds",
+                "3600",
+                "--allow-insecure-loopback",
+            ])
+            .output()
             .map_err(|error| error.to_string())?;
-        let mut store = LocalGenerationStore::open(&target_root, io, target_config.replication)
-            .map_err(|error| error.to_string())?;
-        let basis = store
-            .current()
-            .map_err(|error| error.to_string())?
-            .ok_or_else(|| "target generation is absent".to_owned())?;
-        assert_eq!(basis.manifest.receiver.installed_head, 1);
-        let logical = plan_generation_repair(
-            &basis.manifest,
-            &source_manifest,
-            Vec::new(),
-            GenerationRepairPlanLimits {
-                maximum_files: 65_536,
-                maximum_removed_files: 65_536,
-                maximum_ranges: 65_536,
-                maximum_differing_leaves: 65_536,
-                maximum_payload_transfer_bytes: 1024 * 1024 * 1024,
-                maximum_sidecar_transfer_bytes: 1024 * 1024 * 1024,
-                maximum_network_bytes: 2 * 1024 * 1024 * 1024,
-                maximum_basis_copy_bytes: 1024 * 1024 * 1024,
-                maximum_output_bytes: 2 * 1024 * 1024 * 1024,
+        if !output.status.success() {
+            return Err(String::from_utf8_lossy(&output.stderr).into_owned());
+        }
+        assert!(
+            !output
+                .stdout
+                .windows(b"replica-secret".len())
+                .any(|window| { window == b"replica-secret" })
+        );
+        assert!(
+            !output
+                .stderr
+                .windows(b"replica-secret".len())
+                .any(|window| { window == b"replica-secret" })
+        );
+        let published: serde_json::Value =
+            serde_json::from_slice(&output.stdout).map_err(|error| error.to_string())?;
+        assert_eq!(published["operation"], "repair");
+        assert_eq!(published["receipt"]["outcome"], "published");
+        assert_eq!(published["receipt"]["installed_head"], 2);
+        assert_eq!(published["receipt"]["resumed_workspace"], true);
+        assert_eq!(
+            published["receipt"]["progress_before"]["phase"],
+            "building_files"
+        );
+        assert!(
+            published["receipt"]["execution_steps"]
+                .as_u64()
+                .is_some_and(|steps| steps > 0)
+        );
+        assert!(
+            published["receipt"]["semantic_receipt"]["backend_read_bytes"]
+                .as_u64()
+                .is_some_and(|bytes| bytes > 0)
+        );
+        let repeated = Database::repair_managed_replica(
+            target_config,
+            ManagedReplicaRepairRequest {
+                source: &client,
+                config: repair,
+                deadline: Deadline::after(Duration::from_secs(30)),
             },
         )
         .map_err(|error| error.to_string())?;
-        let semantic = semantic_config(&target_config);
-        let verifier = EngineRepairSemanticVerifier::new(
-            target_config.clone(),
-            DatabaseRuntime::default(),
-            &source_manifest,
-            semantic,
-        )
-        .map_err(|error| error.to_string())?;
-        let execution_limits = GenerationRepairExecutionLimits {
-            maximum_resident_bytes: usize::try_from(
-                semantic.limits.maximum_resident_bytes + 512 * 1024 * 1024,
-            )
-            .unwrap(),
-            deadline_millis: 10 * 60 * 1_000,
-            ..GenerationRepairExecutionLimits::default()
-        };
-        let parent = SharedMemoryBudget::new(execution_limits.maximum_resident_bytes);
-        let admission = store
-            .admit_generation_repair(
-                &basis,
-                source_manifest.clone(),
-                logical,
-                verifier.semantic_profile().clone(),
-                execution_limits,
-                &parent,
-            )
-            .map_err(|error| error.to_string())?;
-        let mut workspace = store
-            .begin_generation_repair_workspace(admission)
-            .map_err(|error| error.to_string())?;
-        loop {
-            if matches!(
-                workspace
-                    .execute_next_file(&client)
-                    .map_err(|error| error.to_string())?,
-                GenerationRepairExecutionStep::AllFilesDurable { .. }
-            ) {
-                break;
-            }
-        }
-        let publication = store
-            .publish_generation_repair(workspace, &verifier)
-            .map_err(|error| error.to_string())?;
-        assert_eq!(publication.installed.manifest, source_manifest);
-        assert!(publication.semantic_receipt.backend_read_bytes > 0);
-        drop(store);
-        assert_eq!(parent.usage().used, 0);
-        Ok::<_, String>(source_manifest)
+        Ok::<_, String>((published, repeated))
     })
     .await
     .unwrap()
@@ -1414,6 +1430,9 @@ async fn remote_manifest_and_extents_publish_with_real_engine_receipt() {
             .len(),
         2
     );
-    assert_eq!(repaired.receiver.installed_head, 2);
+    assert!(matches!(
+        repaired.1,
+        ManagedReplicaRepairReceipt::AlreadyCurrent { head: 2, .. }
+    ));
     server.abort();
 }

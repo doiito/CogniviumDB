@@ -263,8 +263,8 @@ create/write/sync/rename、每次双槽推进、control删除、generation移动
 3,000行。此证据是`/dev-data`持久虚拟盘的功能/故障证明，不能冒充物理HDD性能或原生ARM64认证。
 
 ADR-0260已接入真实Engine语义适配并通过完整Flat repair发布E2E；ADR-0261进一步以真实socket
-组合远端Manifest/extent、语义收据和最终发布；ADR-0262又交付有界远端Merkle规划。仍开放：
-全链路资源与repair候选系统调用零写、自动运行入口、真实range执行退出矩阵、终态journal的审计确认与有界回收、
+组合远端Manifest/extent、语义收据和最终发布；ADR-0262又交付有界远端Merkle规划，ADR-0263交付
+可恢复的一次调用库/CLI编排。仍开放：全链路资源与repair候选系统调用零写、真实range执行退出矩阵、终态journal的审计确认与有界回收、
 物理HDD leaf大小与加速策略A/B、双原生x86-64/ARM64生产/恢复/字节互换、在线reader和旧代lease端到端
 认证。因此`ReadyToPublish`和`Sealed`均不是可见或生产就绪信号；仅`CurrentVisible`配合CURRENT可作为
 本地发布完成事实。

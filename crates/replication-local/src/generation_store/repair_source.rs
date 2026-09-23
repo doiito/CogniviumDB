@@ -5,7 +5,7 @@ use cognivium_integrity_tree::LeafRange;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    GenerationRepairFileIdentity, error,
+    GenerationRepairFileIdentity, ReplicaGenerationManifest, error,
     generation_manifest::{validate_digest, validate_path},
 };
 
@@ -407,6 +407,12 @@ pub trait GenerationRepairExtentSource: Send + Sync + fmt::Debug {
         &self,
         request: &GenerationRepairExtentRequest,
     ) -> Result<GenerationRepairExtentResponse>;
+}
+
+/// Complete transport-neutral source used by managed repair orchestration.
+/// Manifest discovery and every later extent must refer to the same authority.
+pub trait GenerationRepairSource: GenerationRepairExtentSource {
+    fn current_manifest(&self, deadline: Deadline) -> Result<ReplicaGenerationManifest>;
 }
 
 fn member_bytes(

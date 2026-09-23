@@ -249,6 +249,18 @@ impl GenerationRepairWorkspace {
 }
 
 impl LocalGenerationStore {
+    /// Reports whether the deterministic workspace identity already has a
+    /// durable namespace. Opening and validating it remains the responsibility
+    /// of [`Self::resume_generation_repair_workspace`].
+    pub fn generation_repair_workspace_exists(&self, execution_digest: &Digest) -> Result<bool> {
+        self.require_healthy()?;
+        io::path_exists(
+            &self.staging.join(workspace_name(execution_digest)?),
+            &self.governor,
+            self.context,
+        )
+    }
+
     pub fn begin_generation_repair_workspace(
         &self,
         admission: GenerationRepairAdmission,

@@ -689,6 +689,40 @@ pub fn plan_generation_repair_execution(
 }
 
 impl LocalGenerationStore {
+    /// Reconstructs the deterministic execution contract without reserving
+    /// memory or capacity. This is only an identity preview; callers must
+    /// still admit a new workspace or resume its authenticated bootstrap.
+    pub fn preview_generation_repair_execution(
+        &self,
+        basis: &InstalledGeneration,
+        source: &ReplicaGenerationManifest,
+        logical_plan: &GenerationRepairPlan,
+        semantic_profile: GenerationRepairSemanticProfile,
+        limits: GenerationRepairExecutionLimits,
+    ) -> Result<GenerationRepairExecutionPlan> {
+        self.require_healthy()?;
+        self.require_repair_basis(basis)?;
+        logical_plan.validate_against(&basis.manifest, source)?;
+        let filesystem = metadata_result_operation(&self.governor, self.context, || {
+            filesystem_capacity(&self.root)
+        })?;
+        let environment = GenerationRepairExecutionEnvironment {
+            allocation_unit_bytes: filesystem.allocation_unit_bytes,
+            maximum_manifest_bytes: self.config.max_manifest_bytes,
+            maximum_control_bytes: self.config.max_control_bytes,
+            maximum_io_request_bytes: self.governor.config().max_request_bytes,
+        };
+        plan_generation_repair_execution(
+            logical_plan,
+            &basis.manifest,
+            source,
+            environment,
+            self.integrity_runtime.as_ref(),
+            semantic_profile,
+            limits,
+        )
+    }
+
     pub fn admit_generation_repair(
         &self,
         basis: &InstalledGeneration,
@@ -698,7 +732,39 @@ impl LocalGenerationStore {
         limits: GenerationRepairExecutionLimits,
         memory: &SharedMemoryBudget,
     ) -> Result<GenerationRepairAdmission> {
-        self.require_healthy()?;
+        let execution_plan = self.preview_generation_repair_execution(
+            basis,
+            &source,
+            &logical_plan,
+            semantic_profile,
+            limits,
+        )?;
+        let filesystem = metadata_result_operation(&self.governor, self.context, || {
+            filesystem_capacity(&self.root)
+        })?;
+        let deadline = Deadline::after(Duration::from_millis(limits.deadline_millis));
+        deadline.check().map_err(|_| timeout())?;
+        let memory = memory.reserve(execution_plan.resident_bytes)?;
+        deadline.check().map_err(|_| timeout())?;
+        let capacity = self.governor.reserve_capacity(
+            filesystem.available_bytes,
+            execution_plan.capacity_bytes,
+            self.config.capacity_emergency_reserve_bytes,
+        )?;
+        deadline.check().map_err(|_| timeout())?;
+        let semantic_memory = semantic_memory_scope(memory, &execution_plan)?;
+        Ok(GenerationRepairAdmission {
+            root: self.root.clone(),
+            logical_plan,
+            source_manifest: source,
+            execution_plan,
+            deadline,
+            semantic_memory,
+            capacity,
+        })
+    }
+
+    fn require_repair_basis(&self, basis: &InstalledGeneration) -> Result<()> {
         let expected_name = basis.manifest.generation_name()?;
         if basis.path != self.generations.join(&expected_name)
             || current_generation_name(&self.root, &self.governor, self.context, self.config)?
@@ -721,46 +787,7 @@ impl LocalGenerationStore {
                 "generation repair basis differs from its persisted manifest",
             ));
         }
-        logical_plan.validate_against(&basis.manifest, &source)?;
-
-        let filesystem = metadata_result_operation(&self.governor, self.context, || {
-            filesystem_capacity(&self.root)
-        })?;
-        let environment = GenerationRepairExecutionEnvironment {
-            allocation_unit_bytes: filesystem.allocation_unit_bytes,
-            maximum_manifest_bytes: self.config.max_manifest_bytes,
-            maximum_control_bytes: self.config.max_control_bytes,
-            maximum_io_request_bytes: self.governor.config().max_request_bytes,
-        };
-        let execution_plan = plan_generation_repair_execution(
-            &logical_plan,
-            &basis.manifest,
-            &source,
-            environment,
-            self.integrity_runtime.as_ref(),
-            semantic_profile,
-            limits,
-        )?;
-        let deadline = Deadline::after(Duration::from_millis(limits.deadline_millis));
-        deadline.check().map_err(|_| timeout())?;
-        let memory = memory.reserve(execution_plan.resident_bytes)?;
-        deadline.check().map_err(|_| timeout())?;
-        let capacity = self.governor.reserve_capacity(
-            filesystem.available_bytes,
-            execution_plan.capacity_bytes,
-            self.config.capacity_emergency_reserve_bytes,
-        )?;
-        deadline.check().map_err(|_| timeout())?;
-        let semantic_memory = semantic_memory_scope(memory, &execution_plan)?;
-        Ok(GenerationRepairAdmission {
-            root: self.root.clone(),
-            logical_plan,
-            source_manifest: source,
-            execution_plan,
-            deadline,
-            semantic_memory,
-            capacity,
-        })
+        Ok(())
     }
 }
 

@@ -316,6 +316,22 @@ target/production/cognivium-replica-admin install \
 命令冻结连续package计划，先准入package/record/page/encoded/decoded、plan/apply memory及新generation增长上限，再在私有clone中应用WAL、正常恢复、
 完整校验并原子推进CURRENT。target落在包中间、链断裂、身份或term漂移、资源不足、目录重叠和锁竞争都会失败关闭。重复安装到相同head返回零package幂等回执。
 
+来源不提供本地package spool、但运行受管只读服务时，可在停止目标副本服务后执行远端差异修复。来源API key必须具备`replica`角色；来源origin默认必须为HTTPS。凭据只能放入绝对路径、非符号链接、仅owner可读的regular file，命令行不接受明文token：
+
+```bash
+install -m 0600 /dev/null /run/secrets/cognivium-repair-token
+# 通过部署系统把token写入上面的secret文件，避免shell历史和进程参数泄露。
+target/production/cognivium-replica-admin repair \
+  --replica-root /data/cognivium-replica \
+  --source-url https://replica-source.internal.example \
+  --bearer-token-file /run/secrets/cognivium-repair-token \
+  --deadline-seconds 3600 \
+  --connect-timeout-seconds 5 \
+  --request-timeout-seconds 30
+```
+
+`repair`在一个离线独占锁内完成远端Manifest发现、Merkle差异规划、资源准入、耐久文件执行、真实Engine只读语义证明和journal/CURRENT发布。相同execution digest的未完成workspace按固定合同恢复，只预留未落盘容量；重复指向已经成为CURRENT的完整相同Manifest会返回`already_current`。stdout是一行不含凭据的版本化JSON。来源只服务当前代，因此来源在恢复期间继续前进会按身份冲突失败；不得删除目标`staging/repair-*`绕过恢复证据。`--allow-insecure-loopback`只允许本机隔离测试，远端明文HTTP始终被拒绝。V2副本必须追加与seed一致的generation参数。
+
 发布或启动服务前可执行只读全量验证：
 
 ```bash

@@ -72,13 +72,13 @@ impl ReplicationGenerationConfig {
 }
 
 #[derive(Debug, Clone)]
-pub(super) struct ManagedGenerationRuntime {
+pub(in crate::engine::replication) struct ManagedGenerationRuntime {
     format: ReplicationGenerationFormat,
     integrity: Option<GenerationIntegrityRuntime>,
 }
 
 impl ManagedGenerationRuntime {
-    pub(super) fn new(
+    pub(in crate::engine::replication) fn new(
         config: &ReplicationGenerationConfig,
         resources: &ResourceGovernor,
         registry: Arc<IntegrityTreeRegistry>,
@@ -123,7 +123,7 @@ impl ManagedGenerationRuntime {
         .map_err(replication_error)
     }
 
-    pub(super) fn open_store(
+    pub(in crate::engine::replication) fn open_store(
         &self,
         root: &Path,
         governor: DeviceIoGovernor,

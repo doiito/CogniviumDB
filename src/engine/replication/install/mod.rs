@@ -11,6 +11,7 @@ mod serve;
 mod verify;
 mod wal_apply;
 
+pub(super) use generation::ManagedGenerationRuntime;
 pub(super) use verify::verify_generation_database_inventory;
 
 pub use advance::{ManagedReplicaInstallReceipt, ManagedReplicaInstallRequest};

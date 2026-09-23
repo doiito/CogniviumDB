@@ -262,5 +262,5 @@ ADR-0262增加独立`repair_planner.rs`。规划器先固定CURRENT basis与相�
 本机持久路径真实socket测试使用65叶代际并只修改第3、61叶：规划产生2个range、比较节点少于65、
 payload传输量小于整文件，规划前后目标root逐字节一致；sidecar网络少1和父内存回收也失败关闭。
 该证据关闭“远端差异只能全量payload扫描或全文件替换”的缺口，但规划报告仍不是发布证明；执行期
-range proof、完整读回、Engine语义验证及journal/CURRENT发布边界保持不变。自动发现到发布的一键
-Engine/CLI编排、真实range跨进程退出矩阵、物理HDD 30对和双原生认证仍是开放门禁。
+range proof、完整读回、Engine语义验证及journal/CURRENT发布边界保持不变。ADR-0263已增加自动发现到发布的
+可恢复Engine/CLI编排；真实range跨进程退出矩阵、物理HDD 30对和双原生认证仍是开放门禁。

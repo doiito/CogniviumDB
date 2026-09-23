@@ -8,6 +8,7 @@ use cognivium_common::{Deadline, Digest, Result, StableError};
 use cognivium_replication_local::{
     GENERATION_REPAIR_MAX_RESPONSE_HEADER_BYTES, GenerationRepairExtentIdentity,
     GenerationRepairExtentRequest, GenerationRepairExtentResponse, GenerationRepairExtentSource,
+    GenerationRepairSource,
 };
 use reqwest::blocking::{Client, Response};
 use reqwest::header::{
@@ -145,6 +146,15 @@ impl HttpGenerationRepairExtentSource {
     /// Discovers and verifies the immutable generation Manifest served by the
     /// same repair origin before the caller builds its extent identities.
     pub fn current_manifest(
+        &self,
+        deadline: Deadline,
+    ) -> Result<cognivium_replication_local::ReplicaGenerationManifest> {
+        GenerationRepairSource::current_manifest(self, deadline)
+    }
+}
+
+impl GenerationRepairSource for HttpGenerationRepairExtentSource {
+    fn current_manifest(
         &self,
         deadline: Deadline,
     ) -> Result<cognivium_replication_local::ReplicaGenerationManifest> {
