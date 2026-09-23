@@ -31,10 +31,13 @@ use cognivium_replication_http::{
 };
 use cognivium_replication_local::{
     GENERATION_REPAIR_MAX_RESPONSE_HEADER_BYTES, GenerationBuildFile, GenerationIntegrityPolicy,
-    GenerationIntegrityRuntime, GenerationRepairExtentIdentity, GenerationRepairExtentMember,
-    GenerationRepairExtentRequest, GenerationRepairExtentSource,
-    GenerationRepairExtentSourceIdentity, GenerationRepairFileIdentity, GenerationRepairPlanLimits,
-    GenerationRepairPlanningLimits, GenerationRepairSource, GenerationStaging,
+    GenerationIntegrityRuntime, GenerationRepairExecutionLimits, GenerationRepairExecutionStep,
+    GenerationRepairExtentIdentity, GenerationRepairExtentMember, GenerationRepairExtentRequest,
+    GenerationRepairExtentSource, GenerationRepairExtentSourceIdentity,
+    GenerationRepairFileIdentity, GenerationRepairPlanLimits, GenerationRepairPlanningLimits,
+    GenerationRepairSemanticLimits, GenerationRepairSemanticProfile,
+    GenerationRepairSemanticReceipt, GenerationRepairSemanticRequest,
+    GenerationRepairSemanticVerifier, GenerationRepairSource, GenerationStaging,
     LocalGenerationStore, LocalPackageStore, LocalReceiverControl, RECEIVER_CONTROL_PATH,
     ReplicaGenerationManifest, integrity_sidecar_path,
 };
@@ -102,6 +105,55 @@ impl GenerationRepairSource for FailFirstExtentSource {
         deadline: Deadline,
     ) -> cognivium_common::Result<ReplicaGenerationManifest> {
         self.inner.current_manifest(deadline)
+    }
+}
+
+#[derive(Debug)]
+struct ManifestSemanticVerifier {
+    profile: GenerationRepairSemanticProfile,
+}
+
+impl ManifestSemanticVerifier {
+    fn new() -> Self {
+        Self {
+            profile: GenerationRepairSemanticProfile::new(
+                "repair-http-merkle-test-v1",
+                GenerationRepairSemanticLimits {
+                    maximum_resident_bytes: 1024 * 1024,
+                    maximum_logical_read_bytes: 1024 * 1024,
+                    maximum_backend_read_bytes: 1024 * 1024,
+                    maximum_metadata_operations: 128,
+                    maximum_elapsed_micros: 30_000_000,
+                },
+            )
+            .unwrap(),
+        }
+    }
+}
+
+impl GenerationRepairSemanticVerifier for ManifestSemanticVerifier {
+    fn profile(&self) -> cognivium_common::Result<GenerationRepairSemanticProfile> {
+        Ok(self.profile.clone())
+    }
+
+    fn verify(
+        &self,
+        request: &GenerationRepairSemanticRequest<'_>,
+    ) -> cognivium_common::Result<GenerationRepairSemanticReceipt> {
+        let control = fs::read(request.candidate_root.join(RECEIVER_CONTROL_PATH))
+            .map_err(|error| StableError::new("TEST_REPAIR_SEMANTIC_IO", error.to_string()))?;
+        let held = request.memory.reserve(control.len())?;
+        drop(held);
+        GenerationRepairSemanticReceipt::new(
+            request,
+            "repair-http-merkle-test-v1",
+            Digest::blake3(&control),
+            control.len() as u64,
+            control.len() as u64,
+            control.len() as u64,
+            1,
+            1,
+        )
     }
 }
 
@@ -1080,7 +1132,7 @@ async fn writable_database_cannot_expose_repair_extent_namespace() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn remote_merkle_planner_uses_sparse_http_sidecars_without_writing_target() {
+async fn remote_merkle_planner_and_executor_publish_sparse_http_ranges() {
     let target_root = persistent_directory();
     let source_root = persistent_directory();
     let config = cognivium_replication_local::LocalReplicationConfig {
@@ -1147,20 +1199,60 @@ async fn remote_merkle_planner_uses_sparse_http_sidecars_without_writing_target(
         .iter()
         .position(|file| file.relative_path == PLANNING_PAYLOAD_PATH)
         .unwrap();
-    let sidecar = Arc::new(source_sidecar);
-    let response_sidecar = Arc::clone(&sidecar);
-    let expected_generation = source_manifest.generation_digest.clone();
+    let sidecar_bytes = source_sidecar.len() as u64;
+    let source_members = Arc::new(
+        source_manifest
+            .files
+            .iter()
+            .enumerate()
+            .map(|(ordinal, file)| {
+                let payload = fs::read(source_staging.path().join(&file.relative_path)).unwrap();
+                let sidecar = file.merkle.as_ref().map(|_| {
+                    fs::read(
+                        source_staging
+                            .path()
+                            .join(integrity_sidecar_path(ordinal as u64)),
+                    )
+                    .unwrap()
+                });
+                (payload, sidecar)
+            })
+            .collect::<Vec<_>>(),
+    );
+    assert_eq!(
+        source_members[source_ordinal].1.as_deref(),
+        Some(source_sidecar.as_slice())
+    );
+    let expected_manifest = Arc::new(source_manifest.clone());
     let app = Router::new().route(
         "/v1/replication/repair/extents/current",
         post(move |Json(wire): Json<RepairExtentWireRequest>| {
-            let body = response_sidecar.as_ref().clone();
-            let expected_generation = expected_generation.clone();
+            let members = Arc::clone(&source_members);
+            let expected = Arc::clone(&expected_manifest);
             async move {
                 wire.validate().unwrap();
-                assert_eq!(wire.identity.member, GenerationRepairExtentMember::Sidecar);
-                assert_eq!(wire.identity.source_file_ordinal, source_ordinal as u64);
-                assert_eq!(wire.identity.source.generation_digest, expected_generation);
-                assert_eq!(wire.identity.bytes, body.len() as u64);
+                assert_eq!(
+                    wire.identity.source.generation_digest,
+                    expected.generation_digest
+                );
+                assert_eq!(
+                    wire.identity.source.receiver_state_digest,
+                    expected.receiver_state_digest
+                );
+                let ordinal = usize::try_from(wire.identity.source_file_ordinal).unwrap();
+                let file = &expected.files[ordinal];
+                assert_eq!(wire.identity.relative_path, file.relative_path);
+                assert_eq!(
+                    wire.identity.file,
+                    GenerationRepairFileIdentity::from_file(file)
+                );
+                let member = match wire.identity.member {
+                    GenerationRepairExtentMember::Payload => &members[ordinal].0,
+                    GenerationRepairExtentMember::Sidecar => members[ordinal].1.as_ref().unwrap(),
+                };
+                let start = usize::try_from(wire.identity.offset).unwrap();
+                let end = usize::try_from(wire.identity.offset + wire.identity.bytes).unwrap();
+                let body = member[start..end].to_vec();
                 let request_digest = wire.identity.request_digest;
                 let body_digest = Digest::blake3(&body);
                 protocol_fixture(body, wire.identity.bytes, request_digest, body_digest).await
@@ -1170,9 +1262,9 @@ async fn remote_merkle_planner_uses_sparse_http_sidecars_without_writing_target(
     let (address, server) = start_protocol_server(app).await;
     let client = protocol_client(address, GENERATION_REPAIR_MAX_RESPONSE_HEADER_BYTES).await;
     let before = snapshot(target_root.path());
-    let sidecar_bytes = sidecar.len() as u64;
+    let target_path = target_root.path().to_path_buf();
     let source_payload_bytes = source_payload.len() as u64;
-    let planning = tokio::task::spawn_blocking(move || {
+    let outcome = tokio::task::spawn_blocking(move || {
         let logical_limits = GenerationRepairPlanLimits {
             maximum_files: 8,
             maximum_removed_files: 8,
@@ -1196,7 +1288,7 @@ async fn remote_merkle_planner_uses_sparse_http_sidecars_without_writing_target(
             ..GenerationRepairPlanningLimits::default()
         };
         let memory = SharedMemoryBudget::new(64 * 1024 * 1024);
-        let receipt = target
+        let planning = target
             .plan_generation_repair_from_source(
                 &basis,
                 &source_manifest,
@@ -1223,12 +1315,42 @@ async fn remote_merkle_planner_uses_sparse_http_sidecars_without_writing_target(
             .unwrap_err();
         assert_eq!(error.code, "REPLICA_REPAIR_PLANNING_LIMIT");
         assert_eq!(memory.usage().used, 0);
+        assert_eq!(before, snapshot(&target_path));
+
+        let verifier = ManifestSemanticVerifier::new();
+        let execution_memory = SharedMemoryBudget::new(512 * 1024 * 1024);
+        let admission = target
+            .admit_generation_repair(
+                &basis,
+                source_manifest.clone(),
+                planning.plan.clone(),
+                verifier.profile().unwrap(),
+                GenerationRepairExecutionLimits::default(),
+                &execution_memory,
+            )
+            .unwrap();
+        let mut workspace = target.begin_generation_repair_workspace(admission).unwrap();
+        let mut range_steps = 0_u64;
+        loop {
+            match workspace.execute_next_file(&client).unwrap() {
+                GenerationRepairExecutionStep::RangeCompleted(_) => range_steps += 1,
+                GenerationRepairExecutionStep::FileCompleted(_) => {}
+                GenerationRepairExecutionStep::AllFilesDurable { .. } => break,
+            }
+        }
+        let publication = target
+            .publish_generation_repair(workspace, &verifier)
+            .unwrap();
+        assert_eq!(publication.installed.manifest, source_manifest);
+        assert_eq!(target.current().unwrap().unwrap().manifest, source_manifest);
         drop(source_staging);
         drop(source_store);
-        receipt
+        assert_eq!(execution_memory.usage().used, 0);
+        (planning, range_steps, publication)
     })
     .await
     .unwrap();
+    let planning = outcome.0;
     assert_eq!(planning.candidate_file_count, 1);
     assert_eq!(planning.patch_file_count, 1);
     assert_eq!(planning.range_count, 2);
@@ -1236,7 +1358,8 @@ async fn remote_merkle_planner_uses_sparse_http_sidecars_without_writing_target(
     assert!(planning.compared_nodes < 65);
     assert_eq!(planning.source_sidecar_bytes, sidecar_bytes);
     assert!(planning.plan.payload_transfer_bytes < source_payload_bytes);
-    assert_eq!(before, snapshot(target_root.path()));
+    assert_eq!(outcome.1, 2);
+    assert_eq!(outcome.2.installed.manifest.receiver.installed_head, 8);
     server.abort();
 }
 

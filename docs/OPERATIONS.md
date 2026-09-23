@@ -332,6 +332,11 @@ target/production/cognivium-replica-admin repair \
 
 `repair`在一个离线独占锁内完成远端Manifest发现、Merkle差异规划、资源准入、耐久文件执行、真实Engine只读语义证明和journal/CURRENT发布。相同execution digest的未完成workspace按固定合同恢复，只预留未落盘容量；重复指向已经成为CURRENT的完整相同Manifest会返回`already_current`。stdout是一行不含凭据的版本化JSON。来源只服务当前代，因此来源在恢复期间继续前进会按身份冲突失败；不得删除目标`staging/repair-*`绕过恢复证据。`--allow-insecure-loopback`只允许本机隔离测试，远端明文HTTP始终被拒绝。V2副本必须追加与seed一致的generation参数。
 
+Merkle range恢复以双槽ledger记录为完成下界。崩溃时payload可能已经写入但尚未记账一个canonical下一
+range；重开会重新证明已记账前缀和更后续basis范围，再完整重拉、覆盖并同步该下一range。不要手工回滚
+payload、编辑ledger或把工作目录复制成可见generation；超过一个range的写前、未来范围变化或sidecar身份
+漂移都会失败关闭并保留现场。
+
 发布或启动服务前可执行只读全量验证：
 
 ```bash

@@ -263,4 +263,5 @@ ADR-0262增加独立`repair_planner.rs`。规划器先固定CURRENT basis与相�
 payload传输量小于整文件，规划前后目标root逐字节一致；sidecar网络少1和父内存回收也失败关闭。
 该证据关闭“远端差异只能全量payload扫描或全文件替换”的缺口，但规划报告仍不是发布证明；执行期
 range proof、完整读回、Engine语义验证及journal/CURRENT发布边界保持不变。ADR-0263已增加自动发现到发布的
-可恢复Engine/CLI编排；真实range跨进程退出矩阵、物理HDD 30对和双原生认证仍是开放门禁。
+可恢复Engine/CLI编排；ADR-0264又以真实HTTP执行和36个独立进程exit case关闭range执行恢复矩阵。
+物理HDD 30对和双原生认证仍是开放门禁。

@@ -260,6 +260,12 @@ pub enum RepairWorkspaceFaultPoint {
     CandidateLedgerWritten,
     CandidateLedgerSynced,
     CandidateDirectorySynced,
+    MerkleBasisPayloadDurable,
+    MerkleSourceSidecarDurable,
+    MerkleRangeBodyWritten,
+    MerkleRangePayloadSynced,
+    MerkleRangeVerified,
+    MerkleFileVerified,
     ManifestNextCreated,
     ManifestNextWritten,
     ManifestNextSynced,
@@ -295,6 +301,15 @@ impl RepairWorkspaceFaultPoint {
         Self::CandidateLedgerWritten,
         Self::CandidateLedgerSynced,
         Self::CandidateDirectorySynced,
+    ];
+
+    pub const MERKLE_RANGE_EXECUTION: [Self; 6] = [
+        Self::MerkleBasisPayloadDurable,
+        Self::MerkleSourceSidecarDurable,
+        Self::MerkleRangeBodyWritten,
+        Self::MerkleRangePayloadSynced,
+        Self::MerkleRangeVerified,
+        Self::MerkleFileVerified,
     ];
 
     pub const REPAIR_MANIFEST_PUBLICATION: [Self; 5] = [

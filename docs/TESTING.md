@@ -186,6 +186,15 @@ CLI 的 E2E 断言必须先等待命令成功并完整捕获 stdout，再检查 
 
 依赖安全审计按 [ADR-0035](adr/0035-reproducible-dependency-audit-gate.md) 固定审计器版本并锁定其安装依赖，再扫描仓库 `Cargo.lock`。工具安装、advisory database 获取和扫描任一失败都阻断合并；不得用忽略列表把工具链漂移或未知扫描状态转换为绿灯。
 
+## Merkle range 修复退出恢复
+
+ADR-0264 的默认门禁在项目持久 `target-test-data` 目录生成三处不相邻差异的多叶代际。6个执行故障点
+分别执行Error/panic恢复；36个子进程case覆盖basis、source sidecar、三个range的write/fsync/proof、
+双槽ledger删除/create/write/file-sync/directory-sync及最终file checkpoint。每个子进程以固定退出码终止，
+父进程新开store后只请求未记账range，完成语义证明、journal发布并核对CURRENT精确等于source。另有负例
+同时把两个未来range写前，要求重开失败关闭；真实loopback HTTP测试执行2个稀疏range并完成最终发布。
+这些是持久虚拟盘功能/进程退出证据，不是物理断电或HDD性能证据。
+
 ## 尚需外部认证
 
 30 天混合负载、断电级故障、磁盘满、文件系统差异、KMS/密钥轮换、漏洞扫描、渗透测试和跨版本滚动升级需要独立环境与时间窗口。通过这些门禁前版本标识保持 Production Preview。

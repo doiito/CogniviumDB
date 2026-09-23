@@ -13,6 +13,7 @@ use cognivium_resource_governor::{
 
 use crate::{
     GenerationRepairFileIdentity, error,
+    faults::{RepairWorkspaceFaultPoint, RepairWorkspaceHooks},
     generation_manifest::{integrity_sidecar_path, validate_path},
     io,
 };
@@ -216,6 +217,7 @@ impl<'a> RepairFileRuntime<'a> {
         offset: u64,
         bytes: u64,
         extent: ValidatedGenerationRepairExtent,
+        hooks: &RepairWorkspaceHooks,
     ) -> Result<FileIntegrity> {
         self.check()?;
         let mut file = io::open_read_write_regular(target, self.governor, self.context)?;
@@ -245,8 +247,10 @@ impl<'a> RepairFileRuntime<'a> {
                 "repair range body digest differs from its declaration",
             ));
         }
+        hooks.hit(RepairWorkspaceFaultPoint::MerkleRangeBodyWritten)?;
         file = writer.into_inner();
         io::sync_file(&file, self.governor, self.context)?;
+        hooks.hit(RepairWorkspaceFaultPoint::MerkleRangePayloadSynced)?;
         self.check()?;
         Ok(observed)
     }

@@ -276,6 +276,33 @@ impl LocalGenerationStore {
         execution_digest: &Digest,
         memory: &SharedMemoryBudget,
     ) -> Result<GenerationRepairWorkspace> {
+        self.resume_generation_repair_workspace_inner(
+            execution_digest,
+            memory,
+            RepairWorkspaceHooks::default(),
+        )
+    }
+
+    #[cfg(any(test, feature = "fault-injection"))]
+    pub fn resume_generation_repair_workspace_with_faults(
+        &self,
+        execution_digest: &Digest,
+        memory: &SharedMemoryBudget,
+        controller: crate::RepairWorkspaceFaultController,
+    ) -> Result<GenerationRepairWorkspace> {
+        self.resume_generation_repair_workspace_inner(
+            execution_digest,
+            memory,
+            RepairWorkspaceHooks { controller },
+        )
+    }
+
+    fn resume_generation_repair_workspace_inner(
+        &self,
+        execution_digest: &Digest,
+        memory: &SharedMemoryBudget,
+        hooks: RepairWorkspaceHooks,
+    ) -> Result<GenerationRepairWorkspace> {
         self.require_healthy()?;
         let path = self.staging.join(workspace_name(execution_digest)?);
         if !io::path_exists(&path, &self.governor, self.context)? {
@@ -452,7 +479,7 @@ impl LocalGenerationStore {
             ledger,
             governor: self.governor.clone(),
             context: self.context,
-            hooks: RepairWorkspaceHooks::default(),
+            hooks,
             poisoned: false,
             basis,
             config: self.config,

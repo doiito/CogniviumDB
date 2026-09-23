@@ -52,6 +52,7 @@ receipt，最后通过 journal/CURRENT 发布并只读重开。
 受管 root 经真实 socket 发现 head 2，并使用 HTTP extent、真实 Engine receipt、journal/CURRENT
 把目标 head 1 发布到 2，来源 generation 树逐字节不变。
 
-ADR-0262已在该发现/extent身份之上交付有界远端Merkle sidecar规划；本阶段仍不把 loopback 当作
-跨主机 TLS/运营证书、物理 HDD 性能、系统调用级零写或原生x86-64/ARM64认证，也不声称已完成
-真实range执行退出矩阵和终态journal回收；自动发现、恢复和发布编排由ADR-0263交付，其余项目继续作为生产硬门禁。
+ADR-0262已在该发现/extent身份之上交付有界远端Merkle sidecar规划，ADR-0263交付自动发现、恢复和
+发布编排，ADR-0264交付真实HTTP稀疏range发布与独立进程退出恢复矩阵。本阶段仍不把 loopback 当作
+跨主机 TLS/运营证书、物理 HDD 性能、系统调用级零写或原生x86-64/ARM64认证；终态journal回收等
+其余项目继续作为生产硬门禁。

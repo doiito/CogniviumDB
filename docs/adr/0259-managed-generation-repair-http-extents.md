@@ -56,4 +56,5 @@ x86-64/ARM64门禁仍另行认证，不能由本机socket功能测试替代。
 
 该端点只交付extent传输层；ADR-0260已独立交付真实Engine语义适配和本地发布，ADR-0261再以
 受认证Manifest发现把二者组合成真实socket Flat repair发布E2E，ADR-0262复用同一sidecar extent
-完成有界远端Merkle差异规划，ADR-0263再完成可恢复的一次调用库/CLI入口。真实range执行退出矩阵、远端身份运营证书及终态journal回收仍不能冒充为完成。
+完成有界远端Merkle差异规划，ADR-0263再完成可恢复的一次调用库/CLI入口，ADR-0264完成真实HTTP
+稀疏range执行/发布与独立进程退出恢复矩阵。远端身份运营证书及终态journal回收仍不能冒充为完成。

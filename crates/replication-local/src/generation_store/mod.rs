@@ -36,6 +36,8 @@ mod repair_file;
 mod repair_ledger;
 mod repair_local_source;
 mod repair_merkle;
+#[cfg(test)]
+mod repair_merkle_process_tests;
 mod repair_planner;
 mod repair_publication;
 #[cfg(test)]
