@@ -195,7 +195,7 @@ impl GenerationRepairExtentSource for HttpGenerationRepairExtentSource {
         let request_body_bytes = u64::try_from(body.len())
             .map_err(|_| protocol("repair HTTP request length exceeds u64"))?;
         request.deadline.check()?;
-        let response = self
+        let outbound = self
             .client
             .post(self.url()?)
             .timeout(timeout)
@@ -208,8 +208,15 @@ impl GenerationRepairExtentSource for HttpGenerationRepairExtentSource {
             .header(ACCEPT_ENCODING, "identity")
             .header(CONTENT_TYPE, "application/json")
             .body(body)
-            .send()
-            .map_err(transport)?;
+            .build()
+            .map_err(|_| protocol("repair HTTP extent request construction failed"))?;
+        let request_header_bytes = header_bytes(outbound.headers())?;
+        if request_header_bytes > self.config.maximum_repair_request_header_bytes {
+            return Err(protocol(
+                "repair extent request headers exceed configured limit",
+            ));
+        }
+        let response = self.client.execute(outbound).map_err(transport)?;
         if response.status() != StatusCode::OK {
             let status = response.status();
             return Err(StableError {
@@ -269,6 +276,7 @@ impl GenerationRepairExtentSource for HttpGenerationRepairExtentSource {
             request.identity.clone(),
             request.identity.bytes,
             declared_digest.clone(),
+            request_header_bytes,
             request_body_bytes,
             header_bytes,
             Box::new(HttpExtentReader {

@@ -40,15 +40,22 @@ pub(crate) fn fetch_current_manifest(
         .base_url
         .join(REPAIR_MANIFEST_PATH)
         .map_err(|_| protocol("repair HTTP manifest endpoint URL is invalid"))?;
-    let mut response = client
+    let request = client
         .get(url)
         .timeout(timeout)
         .header(AUTHORIZATION, format!("Bearer {}", config.bearer_token))
         .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
         .header(ACCEPT, REPAIR_MANIFEST_CONTENT_TYPE)
         .header(ACCEPT_ENCODING, "identity")
-        .send()
-        .map_err(transport)?;
+        .build()
+        .map_err(|_| protocol("repair HTTP manifest request construction failed"))?;
+    let request_header_bytes = header_bytes(request.headers())?;
+    if request_header_bytes > config.maximum_repair_request_header_bytes {
+        return Err(protocol(
+            "repair generation manifest request headers exceed configured limit",
+        ));
+    }
+    let mut response = client.execute(request).map_err(transport)?;
     if response.status() != StatusCode::OK {
         let status = response.status();
         return Err(StableError {
@@ -150,6 +157,7 @@ pub(crate) fn fetch_current_manifest(
     GenerationRepairManifestResponse::new(
         manifest,
         GenerationRepairTransferReceipt::http_application(
+            request_header_bytes,
             0,
             response_header_bytes,
             declared_body_bytes,

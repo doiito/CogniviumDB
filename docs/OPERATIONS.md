@@ -334,17 +334,17 @@ target/production/cognivium-replica-admin repair \
 
 `repair`在一个离线独占锁内完成远端Manifest发现、Merkle差异规划、资源准入、耐久文件执行、真实Engine只读语义证明和journal/CURRENT发布。相同execution digest的未完成workspace按固定合同恢复，只预留未落盘容量；重复指向已经成为CURRENT的完整相同Manifest会返回`already_current`。发布成功先原子写入并读回根目录`REPLICA-REPAIR-AUDIT.json`，再把终态journal改名为严格的私有GC名称并按最多三个成员有界删除；该文件仅保存最近一次修复确认，长期审计须持久化stdout receipt。重开会删除不确定的`.next`、完成已确认GC，并迁移最多256个旧终态journal；未知成员、损坏audit或非认证CURRENT后代均零删除失败。禁止手工删除或修改audit、`staging/repair-*`、`repair-publish-*`和`repair-publish-gc-*`来绕过恢复证据。stdout是一行不含凭据的版本化JSON。来源只服务当前代，因此来源在恢复期间继续前进会按身份冲突失败；`--allow-insecure-loopback`只允许本机隔离测试，远端明文HTTP始终被拒绝。V2副本必须追加与seed一致的generation参数。
 
-资源子回执封印本次调用的本地读写I/O、metadata、operation父内存峰值、来源Manifest/extent请求数、请求body及成功
-响应header/body字节，并与只读语义收据分阶段保存。HTTP来源还返回排除Bearer的配置摘要、
+资源子回执封印本次调用的本地读写I/O、metadata、operation父内存峰值、来源Manifest/extent请求数，以及请求
+header/body和成功响应header/body字节，并与只读语义收据分阶段保存。HTTP来源还返回排除Bearer的配置摘要、
 `transfer_layer=http_application`和`http_application_complete=true`；该标记只证明协议代码构造或核验的应用层分项。
-资源格式3另保存`local_resolver`、`bootstrap_metadata_operations`、两阶段总量及
+资源格式4另保存`local_resolver`、`bootstrap_metadata_operations`、两阶段总量及
 `resolver_bootstrap_complete`。首次设备身份解析受deadline和次数上限约束，但因设备域尚未知不会伪装成已经过设备
 队列；域建立后的resolver调用进入governed metadata。两者之和受同一个`repair-io-max-metadata-operations`硬上限。
 两个`repair-io-max-*`参数省略时使用策略派生的
 保守默认值，设为0会在CLI解析阶段拒绝；新workspace的完整execution上界必须适配剩余请求预算。
 `already_current`先持共享只读租约完成Manifest比较和内容认证，本地写与extent请求都必须为0。回执中的
-`transport_wire_complete=false`表示自动生成的完整请求header、DNS/TCP/TLS、重传及socket buffer尚未由通用SPI计量，
-不得把HTTP应用层或extent逻辑字节解释为完整网络开销。
+`transport_wire_complete=false`表示Host/代理自动字段、HTTP framing/压缩、DNS/TCP/TLS、重传及socket buffer尚未由
+通用SPI计量，不得把已封印的Request HeaderMap、HTTP应用层或extent逻辑字节解释为完整网络开销。
 
 发布前后可独立执行与repair完全相同的Engine语义证明，而不创建workspace或修改当前代：
 

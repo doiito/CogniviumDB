@@ -11,7 +11,8 @@ use crate::{
 
 pub const GENERATION_REPAIR_EXTENT_FORMAT_VERSION: u16 = 1;
 pub const GENERATION_REPAIR_MAX_RESPONSE_HEADER_BYTES: u64 = 64 * 1024;
-pub const GENERATION_REPAIR_TRANSFER_FORMAT_VERSION: u16 = 1;
+const LEGACY_GENERATION_REPAIR_TRANSFER_FORMAT_VERSION: u16 = 1;
+pub const GENERATION_REPAIR_TRANSFER_FORMAT_VERSION: u16 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -25,6 +26,8 @@ pub enum GenerationRepairTransferLayer {
 pub struct GenerationRepairTransferReceipt {
     pub format_version: u16,
     pub layer: GenerationRepairTransferLayer,
+    #[serde(default)]
+    pub request_header_bytes: u64,
     pub request_body_bytes: u64,
     pub response_header_bytes: u64,
     pub response_body_bytes: u64,
@@ -35,6 +38,7 @@ impl GenerationRepairTransferReceipt {
         Self {
             format_version: GENERATION_REPAIR_TRANSFER_FORMAT_VERSION,
             layer: GenerationRepairTransferLayer::Logical,
+            request_header_bytes: 0,
             request_body_bytes: 0,
             response_header_bytes: 0,
             response_body_bytes,
@@ -42,6 +46,7 @@ impl GenerationRepairTransferReceipt {
     }
 
     pub fn http_application(
+        request_header_bytes: u64,
         request_body_bytes: u64,
         response_header_bytes: u64,
         response_body_bytes: u64,
@@ -49,6 +54,7 @@ impl GenerationRepairTransferReceipt {
         let receipt = Self {
             format_version: GENERATION_REPAIR_TRANSFER_FORMAT_VERSION,
             layer: GenerationRepairTransferLayer::HttpApplication,
+            request_header_bytes,
             request_body_bytes,
             response_header_bytes,
             response_body_bytes,
@@ -58,21 +64,33 @@ impl GenerationRepairTransferReceipt {
     }
 
     pub fn validate(&self) -> Result<()> {
-        if self.format_version != GENERATION_REPAIR_TRANSFER_FORMAT_VERSION {
+        if !matches!(
+            self.format_version,
+            LEGACY_GENERATION_REPAIR_TRANSFER_FORMAT_VERSION
+                | GENERATION_REPAIR_TRANSFER_FORMAT_VERSION
+        ) || (self.format_version == LEGACY_GENERATION_REPAIR_TRANSFER_FORMAT_VERSION
+            && self.request_header_bytes != 0)
+        {
             return Err(protocol("repair transfer receipt format is unsupported"));
         }
         match self.layer {
             GenerationRepairTransferLayer::Logical => {
-                if self.request_body_bytes != 0 || self.response_header_bytes != 0 {
+                if self.request_header_bytes != 0
+                    || self.request_body_bytes != 0
+                    || self.response_header_bytes != 0
+                {
                     return Err(protocol(
                         "logical repair transfer cannot report HTTP application bytes",
                     ));
                 }
             }
             GenerationRepairTransferLayer::HttpApplication => {
-                if self.response_header_bytes == 0 {
+                if self.response_header_bytes == 0
+                    || (self.format_version == GENERATION_REPAIR_TRANSFER_FORMAT_VERSION
+                        && self.request_header_bytes == 0)
+                {
                     return Err(protocol(
-                        "HTTP application repair transfer must report response headers",
+                        "HTTP application repair transfer must report application headers",
                     ));
                 }
             }
@@ -452,11 +470,13 @@ impl GenerationRepairExtentResponse {
         identity: GenerationRepairExtentIdentity,
         declared_bytes: u64,
         declared_digest: Digest,
+        request_header_bytes: u64,
         request_body_bytes: u64,
         response_header_bytes: u64,
         reader: GenerationRepairExtentReader,
     ) -> Result<Self> {
         let transfer = GenerationRepairTransferReceipt::http_application(
+            request_header_bytes,
             request_body_bytes,
             response_header_bytes,
             declared_bytes,
@@ -808,6 +828,7 @@ mod tests {
             identity.clone(),
             identity.bytes,
             identity.file.file_digest.clone(),
+            64,
             1,
             1025,
             Box::new(Cursor::new(body)),
@@ -824,11 +845,13 @@ mod tests {
         let logical = GenerationRepairTransferReceipt::logical(4096);
         logical.validate().unwrap();
         assert_eq!(logical.layer, GenerationRepairTransferLayer::Logical);
+        assert_eq!(logical.request_header_bytes, 0);
         assert_eq!(logical.request_body_bytes, 0);
         assert_eq!(logical.response_header_bytes, 0);
 
-        let http = GenerationRepairTransferReceipt::http_application(173, 521, 4096).unwrap();
+        let http = GenerationRepairTransferReceipt::http_application(257, 173, 521, 4096).unwrap();
         assert_eq!(http.layer, GenerationRepairTransferLayer::HttpApplication);
+        assert_eq!(http.request_header_bytes, 257);
         assert_eq!(http.request_body_bytes, 173);
         assert_eq!(http.response_header_bytes, 521);
         assert_eq!(http.response_body_bytes, 4096);
@@ -837,6 +860,26 @@ mod tests {
             serde_json::from_slice::<GenerationRepairTransferReceipt>(&encoded).unwrap(),
             http
         );
+        let mut legacy = http;
+        legacy.format_version = LEGACY_GENERATION_REPAIR_TRANSFER_FORMAT_VERSION;
+        legacy.request_header_bytes = 0;
+        let mut legacy_json = serde_json::to_value(legacy).unwrap();
+        legacy_json
+            .as_object_mut()
+            .unwrap()
+            .remove("request_header_bytes");
+        let legacy: GenerationRepairTransferReceipt = serde_json::from_value(legacy_json).unwrap();
+        legacy.validate().unwrap();
+
+        let mut unsupported = http;
+        unsupported.format_version = GENERATION_REPAIR_TRANSFER_FORMAT_VERSION + 1;
+        assert!(unsupported.validate().is_err());
+        let mut legacy_with_new_evidence = http;
+        legacy_with_new_evidence.format_version = LEGACY_GENERATION_REPAIR_TRANSFER_FORMAT_VERSION;
+        assert!(legacy_with_new_evidence.validate().is_err());
+        let mut missing_v2_request_headers = http;
+        missing_v2_request_headers.request_header_bytes = 0;
+        assert!(missing_v2_request_headers.validate().is_err());
 
         let mut invalid_logical = logical;
         invalid_logical.response_header_bytes = 1;
@@ -844,7 +887,7 @@ mod tests {
             invalid_logical.validate().unwrap_err().code,
             "REPLICA_REPAIR_SOURCE_PROTOCOL"
         );
-        assert!(GenerationRepairTransferReceipt::http_application(0, 0, 1).is_err());
+        assert!(GenerationRepairTransferReceipt::http_application(0, 0, 1, 1).is_err());
     }
 
     #[test]
@@ -861,6 +904,7 @@ mod tests {
             identity.clone(),
             identity.bytes,
             identity.file.file_digest.clone(),
+            257,
             173,
             521,
             Box::new(Cursor::new(Vec::<u8>::new())),
@@ -868,7 +912,8 @@ mod tests {
         .unwrap();
         assert_eq!(
             response.transfer_receipt(),
-            GenerationRepairTransferReceipt::http_application(173, 521, identity.bytes).unwrap()
+            GenerationRepairTransferReceipt::http_application(257, 173, 521, identity.bytes)
+                .unwrap()
         );
     }
 

@@ -10,7 +10,10 @@ mod repair_manifest;
 mod repair_protocol;
 
 pub use client::{EncodedReplicationPage, RemoteSourceStatus, ReplicationHttpClient};
-pub use config::{ReplicationHttpConfig, ReplicationHttpConfigBuilder};
+pub use config::{
+    MAX_REPAIR_APPLICATION_REQUEST_HEADER_BYTES, ReplicationHttpConfig,
+    ReplicationHttpConfigBuilder,
+};
 pub use error::{ReplicationHttpError, ServerFailure, TransportFailure};
 pub use mirror::ReplicationMirrorError;
 pub use repair_extent::{

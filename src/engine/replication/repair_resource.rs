@@ -15,17 +15,19 @@ use crate::DeviceIdentityResolutionReceipt;
 
 use super::*;
 
-const REPAIR_RESOURCE_FORMAT_VERSION: u16 = 3;
+const REPAIR_RESOURCE_FORMAT_VERSION: u16 = 4;
 
 #[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
 pub struct ManagedReplicaRepairSourceReceipt {
     pub source_configuration_digest: Option<Digest>,
     pub transfer_layer: Option<GenerationRepairTransferLayer>,
     pub manifest_requests: u64,
+    pub manifest_request_header_bytes: u64,
     pub manifest_request_body_bytes: u64,
     pub manifest_response_header_bytes: u64,
     pub manifest_response_body_bytes: u64,
     pub extent_requests: u64,
+    pub extent_request_header_bytes: u64,
     pub extent_request_body_bytes: u64,
     pub extent_response_header_bytes: u64,
     pub extent_response_body_bytes: u64,
@@ -94,7 +96,10 @@ impl<'a> ObservedRepairSource<'a> {
             receipt.transfer_layer,
             Some(GenerationRepairTransferLayer::HttpApplication)
         ) && receipt.source_configuration_digest.is_some()
-            && receipt.manifest_requests == 1;
+            && receipt.manifest_requests == 1
+            && receipt.manifest_request_header_bytes > 0
+            && receipt.manifest_response_header_bytes > 0
+            && (receipt.extent_requests == 0 || receipt.extent_request_header_bytes > 0);
         Ok(receipt)
     }
 
@@ -126,6 +131,10 @@ impl<'a> ObservedRepairSource<'a> {
             ));
         }
         let manifest_requests = checked_source_add(counters.manifest_requests, 1)?;
+        let manifest_request_header_bytes = checked_source_add(
+            counters.manifest_request_header_bytes,
+            transfer.request_header_bytes,
+        )?;
         let manifest_request_body_bytes = checked_source_add(
             counters.manifest_request_body_bytes,
             transfer.request_body_bytes,
@@ -140,6 +149,7 @@ impl<'a> ObservedRepairSource<'a> {
         )?;
         counters.transfer_layer = transfer_layer;
         counters.manifest_requests = manifest_requests;
+        counters.manifest_request_header_bytes = manifest_request_header_bytes;
         counters.manifest_request_body_bytes = manifest_request_body_bytes;
         counters.manifest_response_header_bytes = manifest_response_header_bytes;
         counters.manifest_response_body_bytes = manifest_response_body_bytes;
@@ -162,6 +172,10 @@ impl<'a> ObservedRepairSource<'a> {
             ));
         }
         let extent_requests = checked_source_add(counters.extent_requests, 1)?;
+        let extent_request_header_bytes = checked_source_add(
+            counters.extent_request_header_bytes,
+            transfer.request_header_bytes,
+        )?;
         let extent_request_body_bytes = checked_source_add(
             counters.extent_request_body_bytes,
             transfer.request_body_bytes,
@@ -176,6 +190,7 @@ impl<'a> ObservedRepairSource<'a> {
         )?;
         counters.transfer_layer = transfer_layer;
         counters.extent_requests = extent_requests;
+        counters.extent_request_header_bytes = extent_request_header_bytes;
         counters.extent_request_body_bytes = extent_request_body_bytes;
         counters.extent_response_header_bytes = extent_response_header_bytes;
         counters.extent_response_body_bytes = extent_response_body_bytes;
@@ -427,6 +442,84 @@ mod tests {
     }
 
     #[test]
+    fn request_header_counter_failure_is_atomic() {
+        let source = MutableConfigurationSource {
+            configuration: Mutex::new(Some(Digest::blake3(b"source-a"))),
+        };
+        let observed = ObservedRepairSource::new(&source);
+        observed
+            .counters
+            .lock()
+            .unwrap()
+            .extent_request_header_bytes = u64::MAX;
+        let transfer = GenerationRepairTransferReceipt::http_application(1, 32, 64, 128).unwrap();
+        assert_eq!(
+            observed.record_extent(transfer).unwrap_err().code,
+            "REPAIR_RESOURCE_LIMIT"
+        );
+        let receipt = observed.receipt().unwrap();
+        assert_eq!(receipt.extent_requests, 0);
+        assert_eq!(receipt.extent_request_header_bytes, u64::MAX);
+        assert_eq!(receipt.extent_request_body_bytes, 0);
+        assert_eq!(receipt.extent_response_header_bytes, 0);
+        assert_eq!(receipt.extent_response_body_bytes, 0);
+        assert_eq!(receipt.transfer_layer, None);
+    }
+
+    #[test]
+    fn application_completeness_requires_manifest_and_extent_request_headers() {
+        let source = MutableConfigurationSource {
+            configuration: Mutex::new(Some(Digest::blake3(b"source-a"))),
+        };
+        let observed = ObservedRepairSource::new(&source);
+        observed
+            .record_manifest(
+                GenerationRepairTransferReceipt::http_application(64, 0, 128, 256).unwrap(),
+            )
+            .unwrap();
+        let manifest_only = observed.receipt().unwrap();
+        assert_eq!(manifest_only.manifest_request_header_bytes, 64);
+        assert!(manifest_only.http_application_complete);
+
+        observed
+            .record_extent(
+                GenerationRepairTransferReceipt::http_application(96, 32, 192, 512).unwrap(),
+            )
+            .unwrap();
+        observed
+            .record_extent(
+                GenerationRepairTransferReceipt::http_application(97, 33, 193, 513).unwrap(),
+            )
+            .unwrap();
+        let with_extent = observed.receipt().unwrap();
+        assert_eq!(with_extent.extent_requests, 2);
+        assert_eq!(with_extent.extent_request_header_bytes, 193);
+        assert_eq!(with_extent.extent_request_body_bytes, 65);
+        assert_eq!(with_extent.extent_response_header_bytes, 385);
+        assert_eq!(with_extent.extent_response_body_bytes, 1025);
+        assert!(with_extent.http_application_complete);
+    }
+
+    #[test]
+    fn legacy_http_evidence_cannot_claim_current_application_completeness() {
+        let source = MutableConfigurationSource {
+            configuration: Mutex::new(Some(Digest::blake3(b"source-a"))),
+        };
+        let observed = ObservedRepairSource::new(&source);
+        observed
+            .record_manifest(GenerationRepairTransferReceipt {
+                format_version: 1,
+                layer: GenerationRepairTransferLayer::HttpApplication,
+                request_header_bytes: 0,
+                request_body_bytes: 0,
+                response_header_bytes: 128,
+                response_body_bytes: 256,
+            })
+            .unwrap();
+        assert!(!observed.receipt().unwrap().http_application_complete);
+    }
+
+    #[test]
     fn transfer_layer_drift_is_fail_closed() {
         let layer = merged_layer(None, GenerationRepairTransferLayer::Logical).unwrap();
         assert_eq!(
@@ -453,7 +546,8 @@ mod tests {
             configuration: Mutex::new(None),
         };
         let observed = ObservedRepairSource::new(&source);
-        let transfer = GenerationRepairTransferReceipt::http_application(128, 256, 512).unwrap();
+        let transfer =
+            GenerationRepairTransferReceipt::http_application(64, 128, 256, 512).unwrap();
         assert_eq!(
             observed.record_extent(transfer).unwrap_err().code,
             "REPAIR_RESOURCE_PROTOCOL"

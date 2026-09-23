@@ -37,9 +37,9 @@ use cognivium_replication_local::{
     GenerationRepairFileIdentity, GenerationRepairPlanLimits, GenerationRepairPlanningLimits,
     GenerationRepairSemanticLimits, GenerationRepairSemanticProfile,
     GenerationRepairSemanticReceipt, GenerationRepairSemanticRequest,
-    GenerationRepairSemanticVerifier, GenerationRepairSource, GenerationStaging,
-    LocalGenerationStore, LocalPackageStore, LocalReceiverControl, RECEIVER_CONTROL_PATH,
-    ReplicaGenerationManifest, integrity_sidecar_path,
+    GenerationRepairSemanticVerifier, GenerationRepairSource, GenerationRepairTransferReceipt,
+    GenerationStaging, LocalGenerationStore, LocalPackageStore, LocalReceiverControl,
+    RECEIVER_CONTROL_PATH, ReplicaGenerationManifest, integrity_sidecar_path,
 };
 use cognivium_resource_governor::DeviceIoGovernor;
 use cogniviumdb::api::{ApiKeys, router};
@@ -297,12 +297,20 @@ async fn body(
     client: HttpGenerationRepairExtentSource,
     request: GenerationRepairExtentRequest,
 ) -> Vec<u8> {
+    body_with_transfer(client, request).await.0
+}
+
+async fn body_with_transfer(
+    client: HttpGenerationRepairExtentSource,
+    request: GenerationRepairExtentRequest,
+) -> (Vec<u8>, GenerationRepairTransferReceipt) {
     tokio::task::spawn_blocking(move || {
         let response = client.open_extent(&request).unwrap();
+        let transfer = response.transfer_receipt();
         let mut reader = response.into_validated(&request).unwrap().into_reader();
         let mut bytes = Vec::new();
         reader.read_to_end(&mut bytes).unwrap();
-        bytes
+        (bytes, transfer)
     })
     .await
     .unwrap()
@@ -653,6 +661,7 @@ async fn managed_replica_socket_serves_exact_flat_merkle_and_sidecar_extents() {
         transfer.layer,
         cognivium_replication_local::GenerationRepairTransferLayer::HttpApplication
     );
+    assert!(transfer.request_header_bytes > 0);
     assert_eq!(transfer.request_body_bytes, 0);
     assert!(transfer.response_header_bytes > 0);
     assert_eq!(
@@ -667,10 +676,14 @@ async fn managed_replica_socket_serves_exact_flat_merkle_and_sidecar_extents() {
         flat_ordinal,
         GenerationRepairExtentMember::Payload,
     );
+    let (flat_body, flat_transfer) = body_with_transfer(client.clone(), flat).await;
     assert_eq!(
-        body(client.clone(), flat).await,
+        flat_body,
         fs::read(generation.join("database/FORMAT")).unwrap()
     );
+    assert!(flat_transfer.request_header_bytes > 0);
+    assert!(flat_transfer.request_body_bytes > 0);
+    assert!(flat_transfer.response_header_bytes > 0);
     let sidecar = whole_request(
         &manifest,
         merkle_ordinal,
@@ -743,6 +756,51 @@ async fn managed_replica_socket_serves_exact_flat_merkle_and_sidecar_extents() {
         .await
         .unwrap();
     server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn repair_request_header_limit_rejects_manifest_and_extent_before_connect() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let config = ReplicationHttpConfig::builder(format!("http://{address}"), "replica-secret")
+        .allow_insecure_loopback(true)
+        .maximum_repair_request_header_bytes(1)
+        .build()
+        .unwrap();
+    let client = tokio::task::spawn_blocking(move || HttpGenerationRepairExtentSource::new(config))
+        .await
+        .unwrap()
+        .unwrap();
+
+    let error = tokio::task::spawn_blocking({
+        let client = client.clone();
+        move || {
+            GenerationRepairSource::current_manifest(
+                &client,
+                Deadline::after(Duration::from_secs(5)),
+            )
+            .unwrap_err()
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(error.code, "REPLICA_REPAIR_HTTP_PROTOCOL");
+
+    let request = protocol_request(b"bounded-request-header");
+    let error = tokio::task::spawn_blocking({
+        let client = client.clone();
+        move || client.open_extent(&request).unwrap_err()
+    })
+    .await
+    .unwrap();
+    assert_eq!(error.code, "REPLICA_REPAIR_HTTP_PROTOCOL");
+
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), listener.accept())
+            .await
+            .is_err(),
+        "request-header admission must fail before opening a connection"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1567,7 +1625,7 @@ async fn remote_manifest_and_extents_publish_with_real_engine_receipt() {
                 .as_u64()
                 .is_some_and(|bytes| bytes > 0)
         );
-        assert_eq!(published["receipt"]["resources"]["format_version"], 3);
+        assert_eq!(published["receipt"]["resources"]["format_version"], 4);
         assert_eq!(
             published["receipt"]["resources"]["resolver_bootstrap_complete"],
             true
@@ -1603,6 +1661,11 @@ async fn remote_manifest_and_extents_publish_with_real_engine_receipt() {
             0
         );
         assert!(
+            published["receipt"]["resources"]["source"]["manifest_request_header_bytes"]
+                .as_u64()
+                .is_some_and(|bytes| bytes > 0)
+        );
+        assert!(
             published["receipt"]["resources"]["source"]["manifest_response_header_bytes"]
                 .as_u64()
                 .is_some_and(|bytes| bytes > 0)
@@ -1614,6 +1677,11 @@ async fn remote_manifest_and_extents_publish_with_real_engine_receipt() {
         );
         assert!(
             published["receipt"]["resources"]["source"]["extent_request_body_bytes"]
+                .as_u64()
+                .is_some_and(|bytes| bytes > 0)
+        );
+        assert!(
+            published["receipt"]["resources"]["source"]["extent_request_header_bytes"]
                 .as_u64()
                 .is_some_and(|bytes| bytes > 0)
         );
@@ -1659,7 +1727,7 @@ async fn remote_manifest_and_extents_publish_with_real_engine_receipt() {
                 assert_eq!(resources.local_io.completed_write_bytes, 0);
                 assert_eq!(resources.source.manifest_requests, 1);
                 assert_eq!(resources.source.extent_requests, 0);
-                assert_eq!(resources.format_version, 3);
+                assert_eq!(resources.format_version, 4);
                 assert_eq!(resources.local_io.bootstrap_metadata_operations, 1);
                 assert_eq!(resources.local_resolver.metadata_operations, 1);
                 assert!(resources.local_resolver.complete);
@@ -1672,10 +1740,12 @@ async fn remote_manifest_and_extents_publish_with_real_engine_receipt() {
                     )
                 );
                 assert!(resources.source.source_configuration_digest.is_some());
+                assert!(resources.source.manifest_request_header_bytes > 0);
                 assert_eq!(resources.source.manifest_request_body_bytes, 0);
                 assert!(resources.source.manifest_response_header_bytes > 0);
                 assert!(resources.source.manifest_response_body_bytes > 0);
                 assert_eq!(resources.source.extent_request_body_bytes, 0);
+                assert_eq!(resources.source.extent_request_header_bytes, 0);
                 assert!(resources.source.http_application_complete);
                 assert!(!resources.semantic_included);
                 assert!(!resources.transport_wire_complete);

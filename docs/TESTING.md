@@ -221,16 +221,18 @@ ADR-0266的production profile `strace`测试继续覆盖相同入口，确保新
 
 ## 完整修复请求资源回执
 
-ADR-0268/0269由`remote_manifest_and_extents_publish_with_real_engine_receipt`在持久项目目录和真实loopback socket
-完成中断后workspace恢复、独立CLI发布及重复幂等调用。发布JSON必须报告非零本地写、Manifest零请求body和非零
-响应header/body、非零extent请求/响应body及响应header、HTTP应用层、非密钥配置摘要、独立语义阶段和非零父内存峰值；
+ADR-0268/0269/0271由`remote_manifest_and_extents_publish_with_real_engine_receipt`在持久项目目录和真实loopback socket
+完成中断后workspace恢复、独立CLI发布及重复幂等调用。发布JSON必须报告非零本地写、Manifest非零请求header、零请求body和非零
+响应header/body、非零extent请求header/body及响应header/body、HTTP应用层、非密钥配置摘要、独立语义阶段和非零父内存峰值；
 幂等回执必须为一次Manifest请求、零extent、零本地写且不包含语义阶段。两条成功路径都必须精确核对总逻辑读取守恒，
 并报告`http_application_complete=true`。
 随后将幂等路径实际data或metadata计数分别减1，必须得到`IO_OPERATION_LIMIT`；父内存少一个observer额度必须
-在root内容I/O前拒绝，三个负例前后目标目录逐字节相同。`transport_wire_complete`必须保持false，直到完整请求header、
-DNS、socket/TLS/TCP、重传和内核缓冲进入经过验证的传输收据；HTTP应用层完成不能替代该门禁。
+在root内容I/O前拒绝，三个负例前后目标目录逐字节相同。独立
+`repair_request_header_limit_rejects_manifest_and_extent_before_connect`必须证明Manifest与extent请求头超限均在TCP连接前拒绝。
+`transport_wire_complete`必须保持false，直到Host/代理自动字段、HTTP framing/压缩、DNS、socket/TLS/TCP、重传和内核缓冲进入
+经过验证的传输收据；HTTP应用层完成不能替代该门禁。
 
-ADR-0270在相同E2E中继续要求资源格式3、`local_resolver.complete=true`、本地和语义bootstrap均为非零且
+ADR-0270/0271在相同E2E中继续要求资源格式4、`local_resolver.complete=true`、本地和语义bootstrap均为非零且
 `resolver_bootstrap_complete=true`；幂等路径没有语义阶段，其bootstrap总量必须精确等于本地resolver计数。
 `device_io`单元门禁证明零额度和过期deadline在resolver执行前拒绝、两次metadata在一次额度下只执行第一次；
 resource-governor门禁证明bootstrap计数原子采纳、总额度少一拒绝且后续governed metadata不增加bootstrap分项。
