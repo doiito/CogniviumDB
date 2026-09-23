@@ -37,6 +37,12 @@ public final class ClientContractTest {
         String source = new String(Files.readAllBytes(Paths.get(path)), StandardCharsets.UTF_8);
         Map<String, Object> root = JsonObjectParser.parse(source);
         equal("1", root.get("protocol_version"), "protocol version");
+        Endpoint queryPage = Endpoint.queryPage();
+        equal("POST", queryPage.method(), "query page method");
+        equal("/v1/query/pages", queryPage.pathAndQuery(), "query page path");
+        if (queryPage.requiresIdempotency()) {
+            throw new AssertionError("query page must not require an idempotency key");
+        }
         @SuppressWarnings("unchecked")
         Map<String, Object> resource = (Map<String, Object>) root.get("resource_path");
         Endpoint endpoint = Endpoint.getResource((String) resource.get("id"),

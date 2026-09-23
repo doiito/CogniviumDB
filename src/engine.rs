@@ -160,6 +160,8 @@ mod projection_sync;
 mod publication_tests;
 mod query;
 #[cfg(test)]
+mod query_page_tests;
+#[cfg(test)]
 mod query_tests;
 mod query_wire;
 #[cfg(test)]
@@ -194,6 +196,7 @@ use self::projection_migration::ProjectionMigrationRuntime;
 pub use self::projection_migration::{
     ProjectionMigrationConfig, ProjectionMigrationStats, ProjectionSortPlanStats,
 };
+pub use self::query::QueryPageConfig;
 use self::query::*;
 use self::resources::*;
 pub use self::retention_runtime::{
@@ -232,6 +235,7 @@ pub struct DatabaseConfig {
     pub wal: cognivium_wal::WalConfig,
     pub recovery: RecoveryConfig,
     pub resources: ResourceGovernorConfig,
+    pub query_pages: QueryPageConfig,
     pub projection_migration: ProjectionMigrationConfig,
     pub retention_runtime: RetentionRuntimeConfig,
     pub index_artifact_max_file_bytes: u64,
@@ -270,6 +274,7 @@ impl DatabaseConfig {
             wal: cognivium_wal::WalConfig::default(),
             recovery: RecoveryConfig::default(),
             resources: ResourceGovernorConfig::default(),
+            query_pages: QueryPageConfig::default(),
             projection_migration: ProjectionMigrationConfig::default(),
             retention_runtime: RetentionRuntimeConfig::default(),
             index_artifact_max_file_bytes: DEFAULT_MAX_ARTIFACT_FILE_BYTES,
@@ -433,6 +438,13 @@ pub struct MetricsSnapshot {
     pub query_wire_allocation_failures_total: u64,
     pub query_wire_serialization_failures_total: u64,
     pub query_wire_contract_failures_total: u64,
+    pub query_page_active_sessions: usize,
+    pub query_page_active_tokens: usize,
+    pub query_page_issued_sessions_total: u64,
+    pub query_page_issued_tokens_total: u64,
+    pub query_page_replayed_pages_total: u64,
+    pub query_page_expired_sessions_total: u64,
+    pub query_page_capacity_rejections_total: u64,
     pub paged_vector_query_memory: cognivium_common::MemoryUsage,
     pub paged_vector_query_memory_admissions_total: u64,
     pub paged_vector_query_memory_rejections: u64,
@@ -704,6 +716,7 @@ pub struct Database {
     index_memory: IndexMemoryRuntime,
     query_result_memory: query::result_memory::QueryResultMemory,
     query_wire_memory: query_wire::QueryWireMemory,
+    query_pages: query::page::QueryPageRegistry,
     paged_vector_query_memory: PagedVectorQueryMemory,
     paged_vector_metrics: PagedVectorMetrics,
     paged_fulltext_query_memory: PagedFullTextQueryMemory,
@@ -916,6 +929,7 @@ impl Database {
                 .memory_pool(config.resources.query_wire_memory_hard_bytes)
                 .map_err(resource_error)?,
         );
+        let query_pages = query::page::QueryPageRegistry::new(config.query_pages)?;
         let paged_vector_query_memory =
             index_resources::paged_vector_query_memory(&resource_governor, &config)?;
         let paged_fulltext_query_memory =
@@ -1233,6 +1247,7 @@ impl Database {
             index_memory,
             query_result_memory,
             query_wire_memory,
+            query_pages,
             paged_vector_query_memory,
             paged_vector_metrics,
             paged_fulltext_query_memory,

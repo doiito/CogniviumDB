@@ -6,7 +6,6 @@ use cognivium_common::{MemoryReservation, MemoryUsage, SharedMemoryBudget, Stabl
 use cognivium_query::BoundQuery;
 use serde::Serialize;
 
-use crate::model::QueryResponse;
 use crate::model::QueryResultLease;
 use crate::{Error, Result};
 
@@ -97,10 +96,55 @@ impl QueryResultMemory {
     }
 }
 
+pub(super) fn clone_response_rows(
+    source: &[serde_json::Value],
+    result_memory: &QueryResultMemory,
+) -> Result<(Vec<serde_json::Value>, QueryResultSession)> {
+    let slots = source
+        .len()
+        .checked_mul(mem::size_of::<serde_json::Value>())
+        .ok_or_else(memory_size_error)?;
+    let admitted =
+        source
+            .iter()
+            .try_fold(allocation_bytes(slots)?, |total, value| -> Result<usize> {
+                total
+                    .checked_add(owned_json_heap_upper_bytes(value)?)
+                    .ok_or_else(memory_size_error)
+            })?;
+    let mut memory = result_memory.begin()?;
+    memory.grow(admitted)?;
+    let mut page_rows = Vec::new();
+    if page_rows.try_reserve_exact(source.len()).is_err() {
+        memory.counters.rejections.fetch_add(1, Ordering::Relaxed);
+        return Err(allocation_error());
+    }
+    page_rows.extend_from_slice(source);
+    let retained_slots = page_rows
+        .capacity()
+        .checked_mul(mem::size_of::<serde_json::Value>())
+        .ok_or_else(memory_size_error)?;
+    let retained = page_rows.iter().try_fold(
+        allocation_bytes(retained_slots)?,
+        |total, value| -> Result<usize> {
+            total
+                .checked_add(owned_json_heap_upper_bytes(value)?)
+                .ok_or_else(memory_size_error)
+        },
+    )?;
+    if retained > admitted {
+        return Err(memory_contract(
+            "cloned query page rows exceeded their admitted upper bound",
+        ));
+    }
+    memory.reconcile(retained)?;
+    Ok((page_rows, memory))
+}
+
 impl QueryResultSession {
-    pub(super) fn admit_response(&mut self, response: &QueryResponse) -> Result<usize> {
+    pub(super) fn admit_response<T: Serialize>(&mut self, response: &T) -> Result<usize> {
         let encoded_bytes = encoded_len(response)?;
-        let retained = mem::size_of::<QueryResponse>()
+        let retained = mem::size_of::<T>()
             .checked_add(
                 encoded_bytes
                     .checked_mul(64)
@@ -765,6 +809,29 @@ mod tests {
         })];
         let encoded = serde_json::to_vec(&rows).unwrap();
         assert_eq!(encoded_len(&rows).unwrap(), encoded.len());
+    }
+
+    #[test]
+    fn query_page_row_clone_is_parent_governed_and_releases_exactly() {
+        let source = vec![serde_json::json!({
+            "unicode": "分页结果",
+            "nested": [1, 2, {"value": "owned"}]
+        })];
+        let rejected = QueryResultMemory::new(SharedMemoryBudget::new(1));
+        let error = clone_response_rows(&source, &rejected).unwrap_err();
+        assert!(
+            matches!(error, Error::Backpressure { ref code, .. } if code == "QUERY_RESULT_MEMORY")
+        );
+        assert_eq!(rejected.snapshot().memory.used, 0);
+
+        let accepted = QueryResultMemory::new(SharedMemoryBudget::new(1024 * 1024));
+        let (rows, session) = clone_response_rows(&source, &accepted).unwrap();
+        assert_eq!(rows, source);
+        assert!(session.bytes() > 0);
+        assert_eq!(accepted.snapshot().memory.used, session.bytes());
+        drop(rows);
+        drop(session);
+        assert_eq!(accepted.snapshot().memory.used, 0);
     }
 
     #[test]

@@ -128,6 +128,15 @@ impl Endpoint {
         Self::fixed(HttpMethod::Post, "/v1/query", false, BodyPolicy::Required)
     }
 
+    pub fn query_page() -> Self {
+        Self::fixed(
+            HttpMethod::Post,
+            "/v1/query/pages",
+            false,
+            BodyPolicy::Required,
+        )
+    }
+
     pub fn upsert_resource() -> Self {
         Self::fixed(
             HttpMethod::Post,
@@ -426,6 +435,8 @@ mod tests {
             "/v1/knowledge/claims/batch-transitions"
         );
         assert!(!Endpoint::query().requires_idempotency());
+        assert_eq!(Endpoint::query_page().path_and_query(), "/v1/query/pages");
+        assert!(!Endpoint::query_page().requires_idempotency());
         assert!(
             !Endpoint::get_resource("id", None)
                 .unwrap()

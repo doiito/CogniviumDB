@@ -13,8 +13,11 @@ ADR-0177 的[Engine Typed 分页验证](ENGINE_TYPED_PAGINATION_VERIFICATION.md)
 分页串联到 Resource/Claim authority 查询，COUNT 不保留行，默认顺序用逻辑 ID 全局 Top-N，显式
 排序继续受 `max_sort_rows` 限制；跨页 work 求和、内存峰值、backend unknown 和 continuation trace
 均有独立合同。300 行高位 `SKIP` 回归及全量测试通过；4,096 行三 codec×七场景×30 对持久虚拟盘
-报告实际形成2～5页且无 admission fallback。该项仍为 Partial：wire分页、Engine结果父内存、索引失败
-后二级typed路由、物理HDD cold/mixed和当前提交双原生认证尚未完成。
+报告实际形成2～5页且无 admission fallback。ADR-0272再交付有界HTTP结果分页：只执行一次原子查询，
+在既有结果父池内持有最终有序结果，以tenant绑定、绝对TTL、容量上限、幂等重放和两代token回收的随机
+capability切片；默认顺序、显式排序、关系、聚合与SKIP/LIMIT均与原查询一致，wire编码失败回滚新会话。
+该项仍为 Partial：按业务逻辑键边执行边输出的常量内存分页、失败partial receipt、物理HDD cold/mixed
+和当前提交双原生认证尚未完成。
 
 ADR-0178 的[Authority Key-Space 准入验证](AUTHORITY_KEYSPACE_ADMISSION_VERIFICATION.md)将内部物理键
 grammar和字节公式绑定到typed schema/version；未知合同在I/O前回退，collector继续核对实际分配。

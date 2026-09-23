@@ -79,6 +79,10 @@ public final class Endpoint {
         return fixed("POST", "/v1/query", false, BodyPolicy.REQUIRED);
     }
 
+    public static Endpoint queryPage() {
+        return fixed("POST", "/v1/query/pages", false, BodyPolicy.REQUIRED);
+    }
+
     public static Endpoint upsertResource() {
         return fixed("POST", "/v1/resources", true, BodyPolicy.REQUIRED);
     }

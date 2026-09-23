@@ -38,6 +38,18 @@ impl Client {
             .await
     }
 
+    pub async fn query_page<Request, Response>(
+        &self,
+        request: &Request,
+    ) -> Result<Response, ClientError>
+    where
+        Request: Serialize + ?Sized,
+        Response: DeserializeOwned,
+    {
+        self.send_json(Endpoint::query_page(), request, RequestOptions::default())
+            .await
+    }
+
     pub async fn verify_answer<Request, Response>(
         &self,
         request: &Request,

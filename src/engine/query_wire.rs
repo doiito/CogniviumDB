@@ -6,7 +6,7 @@ use bytes::Bytes;
 use cognivium_common::{MemoryReservation, MemoryUsage, SharedMemoryBudget, StableError};
 use serde::Serialize;
 
-use crate::model::QueryResponse;
+use crate::model::{QueryPageResponse, QueryResponse};
 use crate::{Error, Result};
 
 const OWNER_POLICY_BYTES: usize = 256;
@@ -137,6 +137,10 @@ impl QueryWireMemory {
 impl super::Database {
     pub(crate) fn encode_query_response(&self, response: QueryResponse) -> Result<Bytes> {
         self.query_wire_memory.encode(&response)
+    }
+
+    pub(crate) fn encode_query_page_response(&self, response: &QueryPageResponse) -> Result<Bytes> {
+        self.query_wire_memory.encode(response)
     }
 }
 

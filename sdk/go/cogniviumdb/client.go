@@ -183,6 +183,10 @@ func (client *Client) Query(ctx context.Context, request, destination any) error
 	return client.DoJSON(ctx, QueryEndpoint(), request, destination, RequestOptions{})
 }
 
+func (client *Client) QueryPage(ctx context.Context, request, destination any) error {
+	return client.DoJSON(ctx, QueryPageEndpoint(), request, destination, RequestOptions{})
+}
+
 func (client *Client) GraphRAG(ctx context.Context, request, destination any) error {
 	return client.DoJSON(ctx, GraphRAGEndpoint(), request, destination, RequestOptions{})
 }

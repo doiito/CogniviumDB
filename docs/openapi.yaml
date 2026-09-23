@@ -1169,6 +1169,77 @@ paths:
         "400": { description: Invalid, unsupported, unbound or over-budget query }
         "401": { description: Missing or invalid authentication }
         "408": { description: Query deadline exceeded }
+  /v1/query/pages:
+    post:
+      summary: Execute once and page an immutable, snapshot-pinned query result
+      description: The first request carries query; continuation requests carry only the opaque process-local capability. A session retains the already ordered final result under the query-result memory hard limit until its absolute TTL.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - type: object
+                  required: [query]
+                  additionalProperties: false
+                  properties:
+                    query:
+                      type: object
+                      required: [cypher]
+                      properties:
+                        cypher: { type: string, maxLength: 65536 }
+                        parameters: { type: object, additionalProperties: true }
+                        valid_time: { type: [integer, "null"], format: int64 }
+                        max_rows: { type: integer, minimum: 1, maximum: 10000, default: 1000 }
+                        max_scan_rows: { type: integer, minimum: 1, maximum: 10000000, default: 1000000 }
+                        max_join_build_rows: { type: integer, minimum: 1, maximum: 1000000, default: 100000 }
+                        max_path_frontier: { type: integer, minimum: 1, maximum: 1000000, default: 100000 }
+                        max_expanded_edges: { type: integer, minimum: 1, maximum: 10000000, default: 1000000 }
+                        max_sort_rows: { type: integer, minimum: 1, maximum: 1000000, default: 100000 }
+                        deadline_ms: { type: integer, minimum: 1, maximum: 30000, default: 1000 }
+                        consistency: { type: string, enum: [strict], default: strict }
+                    page_rows: { type: integer, minimum: 1, maximum: 4096 }
+                - type: object
+                  required: [continuation]
+                  additionalProperties: false
+                  properties:
+                    continuation: { type: string, format: uuid, minLength: 36, maxLength: 64 }
+                    page_rows: { type: integer, minimum: 1, maximum: 4096, description: If supplied, must equal the first request. }
+      responses:
+        "200":
+          description: One exact slice of the immutable final query result and an optional opaque continuation capability
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [mode, snapshot_seq, valid_time, rows, complete, receipt]
+                properties:
+                  mode: { type: string, enum: [execute, explain, analyze] }
+                  snapshot_seq: { type: integer, minimum: 0 }
+                  valid_time: { type: integer, format: int64 }
+                  rows: { type: array, items: {} }
+                  continuation: { type: [string, "null"], format: uuid }
+                  complete: { type: boolean }
+                  receipt:
+                    type: object
+                    required: [ordinal, row_offset, next_row_offset, total_rows, source_plan_digest, source_physical_plan_digest, result_admitted_bytes, result_retained_bytes]
+                    properties:
+                      ordinal: { type: integer, minimum: 0 }
+                      row_offset: { type: integer, minimum: 0 }
+                      next_row_offset: { type: integer, minimum: 0 }
+                      total_rows: { type: integer, minimum: 0 }
+                      source_plan_digest: { type: string }
+                      source_physical_plan_digest: { type: string }
+                      source_scanned_rows: { type: [integer, "null"], minimum: 0 }
+                      storage_typed_scan: { type: [object, "null"] }
+                      result_admitted_bytes: { type: integer, minimum: 0 }
+                      result_retained_bytes: { type: integer, minimum: 0 }
+        "400": { description: Invalid JSON or source query }
+        "401": { description: Missing or invalid authentication }
+        "408": { description: Initial query deadline exceeded }
+        "409": { description: Invalid request shape or page size, or an expired, reclaimed, cross-tenant or restarted capability }
+        "503": { description: Session, query-result memory or wire-memory capacity exhausted }
   /v1/indexes/generations:
     post:
       summary: Build and durably publish a ready shadow generation

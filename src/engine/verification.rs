@@ -36,6 +36,7 @@ pub(super) struct IndexScrubAggregate {
 }
 
 pub(super) fn validate_config(config: &DatabaseConfig) -> Result<()> {
+    config.query_pages.validate()?;
     if config.index_scrub_io_budget_bytes == 0
         || !(1..=MAX_INDEX_SCRUB_TIMEOUT_MILLIS).contains(&config.index_scrub_timeout_millis)
     {

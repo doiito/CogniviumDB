@@ -63,6 +63,13 @@ type goldenContract struct {
 	} `json:"server_error"`
 }
 
+func TestQueryPageEndpoint(t *testing.T) {
+	endpoint := QueryPageEndpoint()
+	if endpoint.method != http.MethodPost || endpoint.pathAndQuery != "/v1/query/pages" || endpoint.requiresIdempotency || endpoint.bodyPolicy != bodyRequired {
+		t.Fatalf("unexpected query page endpoint: %#v", endpoint)
+	}
+}
+
 func loadGolden(t *testing.T) goldenContract {
 	t.Helper()
 	data, err := os.ReadFile("../../contract/v1-golden.json")

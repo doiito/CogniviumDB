@@ -133,6 +133,10 @@ public final class CogniviumClient implements AutoCloseable {
         return execute(Endpoint.query(), jsonBody, RequestOptions.defaults());
     }
 
+    public Response queryPage(String jsonBody) throws ClientException, ApiException {
+        return execute(Endpoint.queryPage(), jsonBody, RequestOptions.defaults());
+    }
+
     public Response graphRag(String jsonBody) throws ClientException, ApiException {
         return execute(Endpoint.graphRag(), jsonBody, RequestOptions.defaults());
     }

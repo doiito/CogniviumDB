@@ -90,6 +90,10 @@ func QueryEndpoint() Endpoint {
 	return fixed(http.MethodPost, "/v1/query", false, bodyRequired)
 }
 
+func QueryPageEndpoint() Endpoint {
+	return fixed(http.MethodPost, "/v1/query/pages", false, bodyRequired)
+}
+
 func UpsertResourceEndpoint() Endpoint {
 	return fixed(http.MethodPost, "/v1/resources", true, bodyRequired)
 }

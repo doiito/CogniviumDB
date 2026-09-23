@@ -183,6 +183,7 @@ fn router_with_authorizer_and_readiness(
         .route("/v1/events/outbox", get(outbox))
         .route("/v1/events/outbox/ack", post(ack_outbox))
         .route("/v1/query", post(query_language))
+        .route("/v1/query/pages", post(query_language_page))
         .route("/v1/graph/analytics", post(graph_analytics))
         .route("/v1/indexes/generations", post(build_index_generation))
         .route("/v1/indexes/health", get(index_health))
@@ -1007,6 +1008,33 @@ async fn query_language(
     Ok(response)
 }
 
+async fn query_language_page(
+    State(state): State<AppState>,
+    auth: QueryExecute,
+    Json(request): Json<QueryPageRequest>,
+) -> Result<Response, ApiError> {
+    let tenant = auth.tenant();
+    let response = state.db.query_page(tenant, &request)?;
+    let bytes = match state.db.encode_query_page_response(&response) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            state.db.rollback_query_page_response(&response);
+            return Err(error.into());
+        }
+    };
+    let length =
+        HeaderValue::from_str(&bytes.len().to_string()).map_err(|error| Error::Corruption {
+            offset: 0,
+            reason: format!("query page wire content length is invalid: {error}"),
+        })?;
+    let mut response = Response::new(Body::from(bytes));
+    response
+        .headers_mut()
+        .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    response.headers_mut().insert(CONTENT_LENGTH, length);
+    Ok(response)
+}
+
 async fn graph_analytics(
     State(state): State<AppState>,
     auth: KnowledgeRead,
@@ -1336,6 +1364,150 @@ mod tests {
         assert_eq!(metrics.query_wire_memory.used, 0);
         assert_eq!(metrics.query_wire_memory_rejections, 1);
         assert_eq!(metrics.query_wire_encoded_responses_total, 0);
+    }
+
+    #[tokio::test]
+    async fn query_page_http_contract_preserves_order_and_exact_content_length() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Arc::new(Database::open(DatabaseConfig::new(dir.path())).unwrap());
+        for number in 0..3 {
+            db.upsert_resource(
+                "tenant-a",
+                &format!("query-page-http-{number}"),
+                &ResourceWriteRequest {
+                    id: Some(format!("query-page-http-{number}")),
+                    payload: ResourcePayload::Resource {
+                        iri: format!("urn:query-page-http:{number}"),
+                        types: vec!["query-page-http".into()],
+                        scope: "test".into(),
+                    },
+                    attributes: BTreeMap::new(),
+                    expected_version: None,
+                },
+            )
+            .unwrap();
+        }
+        let query = query_request_for_http("MATCH (r:Resource) RETURN r.id LIMIT 3");
+        let expected = db.query("tenant-a", &query).unwrap().rows;
+        let app = query_app(db.clone());
+        let first_request = serde_json::to_vec(&QueryPageRequest {
+            query: Some(query),
+            continuation: None,
+            page_rows: Some(1),
+        })
+        .unwrap();
+        let first = app
+            .clone()
+            .oneshot(query_page_http_request(first_request))
+            .await
+            .unwrap();
+        assert_eq!(first.status(), StatusCode::OK);
+        let declared: usize = first
+            .headers()
+            .get(CONTENT_LENGTH)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        let bytes = to_bytes(first.into_body(), 1024 * 1024).await.unwrap();
+        assert_eq!(bytes.len(), declared);
+        let first: QueryPageResponse = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(first.rows, expected[..1]);
+        assert!(!first.complete);
+        assert_eq!(first.receipt.row_offset, 0);
+        assert_eq!(first.receipt.next_row_offset, 1);
+        let second_request = serde_json::to_vec(&QueryPageRequest {
+            query: None,
+            continuation: first.continuation,
+            page_rows: None,
+        })
+        .unwrap();
+        drop(bytes);
+        assert_eq!(db.metrics().unwrap().query_wire_memory.used, 0);
+        let second = app
+            .oneshot(query_page_http_request(second_request))
+            .await
+            .unwrap();
+        assert_eq!(second.status(), StatusCode::OK);
+        let bytes = to_bytes(second.into_body(), 1024 * 1024).await.unwrap();
+        let second: QueryPageResponse = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(second.rows, expected[1..2]);
+        assert_eq!(second.receipt.ordinal, 1);
+        assert!(db.metrics().unwrap().query_page_active_sessions > 0);
+    }
+
+    #[tokio::test]
+    async fn query_page_wire_rejection_rolls_back_new_session_and_memory() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = DatabaseConfig::new(dir.path());
+        config.resources.query_wire_memory_hard_bytes = 1;
+        config.query_pages.maximum_sessions = 1;
+        let db = Arc::new(Database::open(config).unwrap());
+        for number in 0..2 {
+            db.upsert_resource(
+                "tenant-a",
+                &format!("query-page-wire-failure-{number}"),
+                &ResourceWriteRequest {
+                    id: Some(format!("query-page-wire-failure-{number}")),
+                    payload: ResourcePayload::Resource {
+                        iri: format!("urn:query-page-wire-failure:{number}"),
+                        types: vec!["query-page-wire-failure".into()],
+                        scope: "test".into(),
+                    },
+                    attributes: BTreeMap::new(),
+                    expected_version: None,
+                },
+            )
+            .unwrap();
+        }
+        let request = serde_json::to_vec(&QueryPageRequest {
+            query: Some(query_request_for_http(
+                "MATCH (r:Resource) RETURN r.id LIMIT 2",
+            )),
+            continuation: None,
+            page_rows: Some(1),
+        })
+        .unwrap();
+        let response = query_app(db.clone())
+            .oneshot(query_page_http_request(request))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+        let error: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(error["code"], "QUERY_WIRE_MEMORY");
+        let metrics = db.metrics().unwrap();
+        assert_eq!(metrics.query_page_active_sessions, 0);
+        assert_eq!(metrics.query_page_active_tokens, 0);
+        assert_eq!(metrics.query_result_memory.used, 0);
+        assert_eq!(metrics.query_wire_memory.used, 0);
+    }
+
+    fn query_request_for_http(cypher: &str) -> QueryRequest {
+        QueryRequest {
+            cypher: cypher.into(),
+            parameters: BTreeMap::new(),
+            valid_time: Some(1),
+            max_rows: 100,
+            max_scan_rows: 1_000,
+            max_join_build_rows: 1_000,
+            max_path_frontier: 1_000,
+            max_expanded_edges: 1_000,
+            max_sort_rows: 1_000,
+            deadline_ms: 1_000,
+            consistency: "strict".into(),
+        }
+    }
+
+    fn query_page_http_request(body: Vec<u8>) -> Request<Body> {
+        Request::builder()
+            .method("POST")
+            .uri("/v1/query/pages")
+            .header("content-type", "application/json")
+            .header("authorization", "Bearer query-key")
+            .body(Body::from(body))
+            .unwrap()
     }
 
     #[tokio::test]
@@ -2129,6 +2301,7 @@ mod tests {
             ("GET", "/v1/events/outbox"),
             ("POST", "/v1/events/outbox/ack"),
             ("POST", "/v1/query"),
+            ("POST", "/v1/query/pages"),
             ("POST", "/v1/indexes/generations"),
             ("GET", "/v1/indexes/health"),
             ("POST", "/v1/indexes/maintenance/run"),

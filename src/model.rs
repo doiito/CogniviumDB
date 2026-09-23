@@ -1164,6 +1164,51 @@ pub struct QueryResponse {
     pub(crate) _result_memory: Option<QueryResultLease>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QueryPageRequest {
+    #[serde(default)]
+    pub query: Option<QueryRequest>,
+    #[serde(default)]
+    pub continuation: Option<String>,
+    #[serde(default)]
+    pub page_rows: Option<usize>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct QueryPageReceipt {
+    pub ordinal: u64,
+    pub row_offset: usize,
+    pub next_row_offset: usize,
+    pub total_rows: usize,
+    pub source_plan_digest: String,
+    pub source_physical_plan_digest: String,
+    pub source_scanned_rows: Option<usize>,
+    #[serde(default)]
+    pub storage_typed_scan: Option<StorageTypedScanTrace>,
+    #[serde(default)]
+    pub result_admitted_bytes: usize,
+    #[serde(default)]
+    pub result_retained_bytes: usize,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct QueryPageResponse {
+    pub mode: ExplainMode,
+    pub snapshot_seq: u64,
+    pub valid_time: TimestampMillis,
+    pub rows: Vec<serde_json::Value>,
+    pub continuation: Option<String>,
+    pub complete: bool,
+    pub receipt: QueryPageReceipt,
+    #[serde(skip)]
+    pub(crate) _result_memory: Option<QueryResultLease>,
+    #[serde(skip)]
+    pub(crate) _continuation_newly_published: bool,
+    #[serde(skip)]
+    pub(crate) _predecessor: Option<String>,
+}
+
 #[derive(Debug)]
 pub(crate) struct QueryResultLease {
     _reservation: MemoryReservation,

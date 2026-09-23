@@ -166,6 +166,8 @@ retained/child/process峰值和最后owner释放归零。阻断阈值为governed
 绝对增量不超过每个encoded byte 10 ns，两项必须同时满足。数据驻留CPU，持久目录只保存证据报告，
 因此该实验不得表述为HDD I/O或HTTP socket性能。
 
+查询分页capability的自动化门禁位于`engine::query_page_tests`与`api::tests::query_page_*`：必须覆盖原子查询顺序oracle、显式排序、SKIP/LIMIT、同token顺序/并发重放、tenant fence、前驱回收、checkpoint及后续写入后的固定快照、绝对TTL、重启失效、session容量、精确Content-Length，以及wire拒绝时新会话/结果/wire内存全部回滚。Rust、Go、Java SDK门禁还必须验证`POST /v1/query/pages`为非幂等键、body-required endpoint。该切片不产生HDD性能结论；若后续实现按逻辑键流式访问，必须在非tmpfs持久介质上另做30对oracle和I/O证据，不能复用本功能测试。
+
 手动文件点查 A/B：设置 `COGNIVIUM_POINT_BENCH_ROOT` 为持久盘目录、`COGNIVIUM_POINT_BENCH_REPORT` 为尚不存在的 JSON 路径，运行 `cargo test --locked --offline -p cognivium-storage-local --profile production point_bench::persistent_point_history_ab -- --ignored --nocapture`。使用生产 positioned source，20 个配置各含 30 组交替次序的 eager/planned 对照；每组 128 次 point，逐次与预先生成的完整行对拍。报告包括原始批次纳秒、P50/P95/P99、配对 bootstrap 区间、source/metadata/encoded/decoded bytes、结果及文件摘要和介质环境。每个 reader 集合使用独立 512 MiB 父预算；可缓存 case 报告 resident used/peak，1-byte cache case 在计时后执行完整 transient cursor probe，要求 1,024 行 oracle、peak 非零且 used 回到基线。ADR-0069 后报告还必须保存 source/lazy extent/lazy decode 三个域的 used/peak/limit/rejections，并在 workload 和 probe 返回后断言 used 为零。这个 ignored 测试必须显式执行，普通 CI 的测试总数不能充当其性能证据。
 
 ADR-0069 的单元/集成门禁覆盖：文件 source 额度拒绝早于 `read_exact_at` 且释放竞争额度后可重试；内存 source 不产生重复 charge；v2/v3 open、verify、full-group、lazy metadata 和 payload extent 共用显式 read-memory context；metadata/extent/page scratch 任一拒绝都不安装半成品或污染文件；cache hit 不重复 reserve，extent 替换和最后 lazy owner drop 后归零；source/decoder error 与 unwind 不泄漏。Engine 启动负例要求在创建目录前拒绝不足以容纳一个最大 source block 的父预算。完整证据见 [SOURCE_LAZY_MEMORY_VERIFICATION.md](SOURCE_LAZY_MEMORY_VERIFICATION.md)。

@@ -2,6 +2,7 @@ use super::*;
 
 mod access;
 mod authority_scan;
+pub(crate) mod page;
 mod relationship_access;
 pub(super) mod result_memory;
 mod route;
@@ -13,46 +14,15 @@ use cognivium_scalar::{OrderedNumber, OrderedScalar};
 use relationship_access::*;
 use scalar_access::*;
 
+pub use page::QueryPageConfig;
+
 impl Database {
     pub fn query(&self, tenant: &str, request: &QueryRequest) -> Result<QueryResponse> {
-        if tenant.trim().is_empty() {
-            return Err(Error::Unauthorized);
-        }
-        if request.consistency != "strict" {
-            return Err(Error::InvalidInput(
-                "query v1 supports only strict consistency".into(),
-            ));
-        }
-        if request.deadline_ms == 0 || request.deadline_ms > 30_000 {
-            return Err(Error::InvalidInput(
-                "deadline_ms must be within 1..30000".into(),
-            ));
-        }
-        if request.max_scan_rows == 0 || request.max_scan_rows > 10_000_000 {
-            return Err(Error::InvalidInput(
-                "max_scan_rows must be within 1..10000000".into(),
-            ));
-        }
-        if request.max_join_build_rows == 0 || request.max_join_build_rows > 1_000_000 {
-            return Err(Error::InvalidInput(
-                "max_join_build_rows must be within 1..1000000".into(),
-            ));
-        }
-        if request.max_path_frontier == 0 || request.max_path_frontier > 1_000_000 {
-            return Err(Error::InvalidInput(
-                "max_path_frontier must be within 1..1000000".into(),
-            ));
-        }
-        if request.max_expanded_edges == 0 || request.max_expanded_edges > 10_000_000 {
-            return Err(Error::InvalidInput(
-                "max_expanded_edges must be within 1..10000000".into(),
-            ));
-        }
-        if request.max_sort_rows == 0 || request.max_sort_rows > 1_000_000 {
-            return Err(Error::InvalidInput(
-                "max_sort_rows must be within 1..1000000".into(),
-            ));
-        }
+        validate_query_request(tenant, request)?;
+        self.query_validated(tenant, request)
+    }
+
+    fn query_validated(&self, tenant: &str, request: &QueryRequest) -> Result<QueryResponse> {
         let state = self.state.read().map_err(lock_error)?;
         let (query, logical_plan) = cognivium_query::compile(
             &request.cypher,
@@ -211,6 +181,48 @@ impl Database {
         response._result_memory = Some(memory.finish());
         Ok(response)
     }
+}
+
+pub(super) fn validate_query_request(tenant: &str, request: &QueryRequest) -> Result<()> {
+    if tenant.trim().is_empty() {
+        return Err(Error::Unauthorized);
+    }
+    if request.consistency != "strict" {
+        return Err(Error::InvalidInput(
+            "query v1 supports only strict consistency".into(),
+        ));
+    }
+    if request.deadline_ms == 0 || request.deadline_ms > 30_000 {
+        return Err(Error::InvalidInput(
+            "deadline_ms must be within 1..30000".into(),
+        ));
+    }
+    if request.max_scan_rows == 0 || request.max_scan_rows > 10_000_000 {
+        return Err(Error::InvalidInput(
+            "max_scan_rows must be within 1..10000000".into(),
+        ));
+    }
+    if request.max_join_build_rows == 0 || request.max_join_build_rows > 1_000_000 {
+        return Err(Error::InvalidInput(
+            "max_join_build_rows must be within 1..1000000".into(),
+        ));
+    }
+    if request.max_path_frontier == 0 || request.max_path_frontier > 1_000_000 {
+        return Err(Error::InvalidInput(
+            "max_path_frontier must be within 1..1000000".into(),
+        ));
+    }
+    if request.max_expanded_edges == 0 || request.max_expanded_edges > 10_000_000 {
+        return Err(Error::InvalidInput(
+            "max_expanded_edges must be within 1..10000000".into(),
+        ));
+    }
+    if request.max_sort_rows == 0 || request.max_sort_rows > 1_000_000 {
+        return Err(Error::InvalidInput(
+            "max_sort_rows must be within 1..1000000".into(),
+        ));
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy)]

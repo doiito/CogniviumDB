@@ -343,6 +343,14 @@ mod cli_tests {
             "234881024",
             "--query-wire-memory-bytes",
             "218103808",
+            "--query-page-maximum-sessions",
+            "37",
+            "--query-page-maximum-rows",
+            "73",
+            "--query-page-session-ttl-millis",
+            "4567",
+            "--query-page-maximum-token-bytes",
+            "48",
             "--replication-transfer-memory-bytes",
             "201326592",
             "--replication-transfer-max-concurrent-requests",
@@ -423,6 +431,10 @@ mod cli_tests {
         assert_eq!(config.wal.recovery_memory_hard_bytes, 100_663_296);
         assert_eq!(config.replication_transfer_memory_hard_bytes, 201_326_592);
         assert_eq!(config.replication_transfer_max_concurrent_requests, 7);
+        assert_eq!(config.query_pages.maximum_sessions, 37);
+        assert_eq!(config.query_pages.maximum_page_rows, 73);
+        assert_eq!(config.query_pages.session_ttl_millis, 4_567);
+        assert_eq!(config.query_pages.maximum_token_bytes, 48);
         let resources = config.resources;
         assert_eq!(resources.retained_memory_hard_bytes, 3_221_225_472);
         assert_eq!(resources.query_result_memory_hard_bytes, 234_881_024);
@@ -766,6 +778,26 @@ struct StorageTuning {
         default_value_t = 256_usize * 1024 * 1024
     )]
     query_wire_memory_bytes: usize,
+    #[arg(
+        long,
+        env = "COGNIVIUM_QUERY_PAGE_MAXIMUM_SESSIONS",
+        default_value_t = 128
+    )]
+    query_page_maximum_sessions: usize,
+    #[arg(long, env = "COGNIVIUM_QUERY_PAGE_MAXIMUM_ROWS", default_value_t = 256)]
+    query_page_maximum_rows: usize,
+    #[arg(
+        long,
+        env = "COGNIVIUM_QUERY_PAGE_SESSION_TTL_MILLIS",
+        default_value_t = 30_000
+    )]
+    query_page_session_ttl_millis: u64,
+    #[arg(
+        long,
+        env = "COGNIVIUM_QUERY_PAGE_MAXIMUM_TOKEN_BYTES",
+        default_value_t = 64
+    )]
+    query_page_maximum_token_bytes: usize,
     #[arg(
         long,
         env = "COGNIVIUM_REPLICATION_TRANSFER_MEMORY_BYTES",
@@ -1429,6 +1461,10 @@ fn database_config(data_dir: PathBuf, tuning: &StorageTuning) -> DatabaseConfig 
     config.resources.retained_memory_hard_bytes = tuning.process_retained_memory_bytes;
     config.resources.query_result_memory_hard_bytes = tuning.query_result_memory_bytes;
     config.resources.query_wire_memory_hard_bytes = tuning.query_wire_memory_bytes;
+    config.query_pages.maximum_sessions = tuning.query_page_maximum_sessions;
+    config.query_pages.maximum_page_rows = tuning.query_page_maximum_rows;
+    config.query_pages.session_ttl_millis = tuning.query_page_session_ttl_millis;
+    config.query_pages.maximum_token_bytes = tuning.query_page_maximum_token_bytes;
     config.replication_transfer_memory_hard_bytes = tuning.replication_transfer_memory_bytes;
     config.replication_transfer_max_concurrent_requests =
         tuning.replication_transfer_max_concurrent_requests;

@@ -4,6 +4,8 @@
 
 共同的路径转义、错误 envelope 和未知字段保真样例位于 `contract/v1-golden.json`。Claim批量终态转换已提供三语言endpoint helper，并明确要求原始`Idempotency-Key`；其1..64项请求模型与服务端OpenAPI保持一致。其他写操作 helper 同样强制调用方提供原始幂等键，读操作拒绝无意义的幂等键。bearer token、Authorization 和请求正文不会进入 SDK 的字符串表示。
 
+三语言客户端均提供`query_page`/`QueryPage` helper，固定调用`POST /v1/query/pages`且不发送幂等键。首请求正文包含`query`与可选`page_rows`，续页只原样返回不透明`continuation`；SDK不解析、记录或跨进程保存capability。`complete`而非空`rows`是终止依据，409/`QUERY_PAGE_EXPIRED`表示TTL、回收、tenant或服务进程已经变化，调用方必须重新开始完整查询。
+
 ## Rust
 
 workspace crate 名为 `cognivium-client`。`Client` 提供异步 helper 和低层 `execute`，`Transport` trait 可用于测试、代理或受控运行时集成；默认 transport 使用平台信任根、TLS 1.2+、连接池、有界流式响应读取和单次调用语义。
