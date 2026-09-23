@@ -2,7 +2,7 @@
 
 - 状态：Implemented；本地自动化与远端原生x86-64认证通过，ARM64原生CI结果待取得
 - 日期：2026-09-23
-- 关联：ADR-0238、0242、0243、0247、0260、0265
+- 关联：ADR-0238、0242、0243、0247、0260、0265；资源封套后继ADR-0267
 
 ## 1. 问题与范围
 
@@ -74,7 +74,8 @@ root lock都必须保持零写。
 ## 6. 未关闭范围
 
 - planning、extent transfer、workspace执行和publication按设计包含写操作，其资源/写入收据另行建模；
-- device resolver和仍绕过operation observer的直接metadata、普通堆/RSS、TLS/socket buffer与远端服务资源；
+- device resolver、普通堆/RSS、TLS/socket buffer与远端服务资源；CURRENT/Manifest/generation读取已由
+  ADR-0267纳入独立只读observer，但完整repair各阶段仍未形成单一终态收据；
 - 物理HDD吞吐/尾延迟、cold/warm/mixed、长稳，以及当前提交尚未取得的外部双原生运行结果；
 - 任何`io_uring`、Direct I/O、额外SIMD或默认codec变更，仍须独立性能与恢复决策。
 

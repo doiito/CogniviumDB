@@ -3,19 +3,35 @@ use cognivium_replication_local::{
     GenerationRepairSemanticReceipt, GenerationRepairSemanticRequest, verify_repair_semantics,
 };
 use cognivium_resource_governor::ResourceGovernor;
+use cognivium_resource_governor::{DeviceIoOperationLimits, DeviceIoOperationReceipt};
 use serde::Serialize;
 
 use super::install::ManagedGenerationRuntime;
 use super::*;
 
 const CERTIFICATION_FORMAT_VERSION: u16 = 1;
+const CERTIFICATION_RESOURCE_FORMAT_VERSION: u16 = 1;
 const CERTIFICATION_EXECUTION_DOMAIN: &[u8] =
     b"cognivium-managed-repair-semantic-certification-v1\0";
 
 #[derive(Debug, Clone, Copy)]
 pub struct ManagedReplicaRepairSemanticCertificationRequest {
     pub config: ManagedReplicaRepairConfig,
+    pub generation_io_limits: DeviceIoOperationLimits,
     pub deadline: Deadline,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct ManagedReplicaRepairSemanticCertificationResourceReceipt {
+    pub format_version: u16,
+    pub generation_maximum_admitted_data_bytes: u64,
+    pub generation_maximum_metadata_operations: u64,
+    pub generation_io: DeviceIoOperationReceipt,
+    pub total_logical_read_bytes: u64,
+    pub total_backend_read_bytes: u64,
+    pub total_metadata_operations: u64,
+    pub operation_memory_limit_bytes: usize,
+    pub operation_memory_peak_bytes: usize,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -27,6 +43,7 @@ pub struct ManagedReplicaRepairSemanticCertificationReceipt {
     pub semantic_profile_digest: Digest,
     pub proof_execution_digest: Digest,
     pub semantic_receipt: GenerationRepairSemanticReceipt,
+    pub resources: ManagedReplicaRepairSemanticCertificationResourceReceipt,
 }
 
 impl Database {
@@ -54,6 +71,10 @@ impl Database {
             ));
         }
         request.deadline.check().map_err(replication_error)?;
+        request
+            .generation_io_limits
+            .validate()
+            .map_err(resource_error)?;
         let repair = request.config.validate(&database)?;
         let semantic_bytes = usize::try_from(repair.semantic.limits.maximum_resident_bytes)
             .map_err(|_| {
@@ -67,6 +88,13 @@ impl Database {
             root_io.clone(),
         )
         .map_err(resource_error)?;
+        let (generation_io, generation_observer) = root_io
+            .observe_read_operation(
+                resources.retained_memory(),
+                request.generation_io_limits,
+                request.deadline,
+            )
+            .map_err(resource_error)?;
         let generation_runtime = ManagedGenerationRuntime::new(
             &database.replication_generation,
             &resources,
@@ -77,7 +105,7 @@ impl Database {
             .map_err(resource_error)?;
         let reader = generation_runtime.open_verification_reader(
             &managed_root,
-            root_io,
+            generation_io,
             database.replication,
         )?;
         let current = reader
@@ -128,6 +156,36 @@ impl Database {
                 "managed replica current changed during repair semantic certification",
             ));
         }
+        drop(reader);
+        let generation_io = generation_observer.seal().map_err(resource_error)?;
+        if generation_io.completed_write_bytes != 0
+            || generation_io.completed_unclassified_bytes != 0
+            || generation_io.completed_data_bytes != generation_io.completed_read_bytes
+            || generation_io.completed_read_bytes > generation_io.admitted_data_bytes
+            || generation_io.failed_operations != 0
+            || generation_io.cancelled_operations != 0
+        {
+            return Err(corrupt_message(
+                "repair certification generation proof has inconsistent device I/O",
+            ));
+        }
+        drop(generation_observer);
+        drop(semantic_memory);
+        drop(semantic_pool);
+        drop(generation_runtime);
+        let operation_memory = resources.retained_memory().usage();
+        if operation_memory.used != 0 {
+            return Err(corrupt_message(
+                "repair certification retained memory was not fully released",
+            ));
+        }
+        let resource_receipt = certification_resource_receipt(
+            request.generation_io_limits,
+            generation_io,
+            &semantic_receipt,
+            operation_memory.limit,
+            operation_memory.peak,
+        )?;
         Ok(ManagedReplicaRepairSemanticCertificationReceipt {
             format_version: CERTIFICATION_FORMAT_VERSION,
             generation_name,
@@ -136,8 +194,41 @@ impl Database {
             semantic_profile_digest: profile.profile_digest,
             proof_execution_digest,
             semantic_receipt,
+            resources: resource_receipt,
         })
     }
+}
+
+fn certification_resource_receipt(
+    generation_limits: DeviceIoOperationLimits,
+    generation_io: DeviceIoOperationReceipt,
+    semantic: &GenerationRepairSemanticReceipt,
+    operation_memory_limit_bytes: usize,
+    operation_memory_peak_bytes: usize,
+) -> Result<ManagedReplicaRepairSemanticCertificationResourceReceipt> {
+    let total_logical_read_bytes = generation_io
+        .admitted_data_bytes
+        .checked_add(semantic.logical_read_bytes)
+        .ok_or_else(|| corrupt_message("repair certification logical read receipt overflows"))?;
+    let total_backend_read_bytes = generation_io
+        .completed_read_bytes
+        .checked_add(semantic.backend_read_bytes)
+        .ok_or_else(|| corrupt_message("repair certification backend read receipt overflows"))?;
+    let total_metadata_operations = generation_io
+        .metadata_operations
+        .checked_add(semantic.metadata_operations)
+        .ok_or_else(|| corrupt_message("repair certification metadata receipt overflows"))?;
+    Ok(ManagedReplicaRepairSemanticCertificationResourceReceipt {
+        format_version: CERTIFICATION_RESOURCE_FORMAT_VERSION,
+        generation_maximum_admitted_data_bytes: generation_limits.maximum_admitted_data_bytes,
+        generation_maximum_metadata_operations: generation_limits.maximum_metadata_operations,
+        generation_io,
+        total_logical_read_bytes,
+        total_backend_read_bytes,
+        total_metadata_operations,
+        operation_memory_limit_bytes,
+        operation_memory_peak_bytes,
+    })
 }
 
 fn certification_execution_digest(
@@ -244,18 +335,18 @@ mod tests {
         .unwrap();
         let repair = ManagedReplicaRepairConfig::for_database(&database).unwrap();
         let before = snapshot(&replica_root);
-        let certify = || {
+        let certify_with = |generation_io_limits| {
             Database::certify_managed_replica_repair_semantics(
                 database.clone(),
                 ManagedReplicaRepairSemanticCertificationRequest {
                     config: repair,
+                    generation_io_limits,
                     deadline: Deadline::after(Duration::from_secs(120)),
                 },
             )
-            .unwrap()
         };
-        let first = certify();
-        let second = certify();
+        let first = certify_with(repair.semantic.io_limits).unwrap();
+        let second = certify_with(repair.semantic.io_limits).unwrap();
         assert_eq!(first.format_version, CERTIFICATION_FORMAT_VERSION);
         assert_eq!(first.generation_name, seeded.generation_name);
         assert_eq!(first.generation_digest, second.generation_digest);
@@ -271,6 +362,70 @@ mod tests {
         );
         assert!(first.semantic_receipt.backend_read_bytes > 0);
         assert!(first.semantic_receipt.metadata_operations > 0);
+        assert!(first.resources.generation_io.completed_read_bytes > 0);
+        assert!(first.resources.generation_io.metadata_operations > 0);
+        assert_eq!(first.resources.generation_io.completed_write_bytes, 0);
+        assert_eq!(
+            first.resources.generation_io.completed_unclassified_bytes,
+            0
+        );
+        assert_eq!(first.resources.generation_io.failed_operations, 0);
+        assert_eq!(first.resources.generation_io.cancelled_operations, 0);
+        assert!(
+            first.resources.total_backend_read_bytes >= first.semantic_receipt.backend_read_bytes
+        );
+        assert_eq!(
+            first.resources.operation_memory_limit_bytes,
+            repair.operation_memory_hard_bytes
+        );
+        assert!(first.resources.operation_memory_peak_bytes > 0);
+        assert!(
+            first.resources.operation_memory_peak_bytes
+                <= first.resources.operation_memory_limit_bytes
+        );
+
+        let data_one_short = DeviceIoOperationLimits {
+            maximum_admitted_data_bytes: first
+                .resources
+                .generation_io
+                .admitted_data_bytes
+                .checked_sub(1)
+                .filter(|bytes| *bytes != 0)
+                .unwrap(),
+            maximum_metadata_operations: repair.semantic.io_limits.maximum_metadata_operations,
+        };
+        assert!(matches!(
+            certify_with(data_one_short),
+            Err(Error::Backpressure { code, .. }) if code == "IO_OPERATION_LIMIT"
+        ));
+        let metadata_one_short = DeviceIoOperationLimits {
+            maximum_admitted_data_bytes: repair.semantic.io_limits.maximum_admitted_data_bytes,
+            maximum_metadata_operations: first
+                .resources
+                .generation_io
+                .metadata_operations
+                .checked_sub(1)
+                .filter(|operations| *operations != 0)
+                .unwrap(),
+        };
+        assert!(matches!(
+            certify_with(metadata_one_short),
+            Err(Error::Backpressure { code, .. }) if code == "IO_OPERATION_LIMIT"
+        ));
+
+        let mut underfunded = repair;
+        underfunded.operation_memory_hard_bytes -= 1;
+        assert!(matches!(
+            Database::certify_managed_replica_repair_semantics(
+                database,
+                ManagedReplicaRepairSemanticCertificationRequest {
+                    config: underfunded,
+                    generation_io_limits: repair.semantic.io_limits,
+                    deadline: Deadline::after(Duration::from_secs(120)),
+                },
+            ),
+            Err(Error::InvalidInput(message)) if message.contains("observer")
+        ));
         assert_eq!(snapshot(&replica_root), before);
     }
 }

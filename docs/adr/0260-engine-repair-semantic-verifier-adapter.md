@@ -59,6 +59,6 @@ receipt；候选目录字节不变；错误来源绑定、可写配置、资源�
 构建及架构/正式文档门禁在本提交前必须通过。
 
 ADR-0265已完成终态journal回收；ADR-0266又以独立认证入口和有界syscall审计完成原生x86-64的
-repair语义成功/损坏/锁负路径零写矩阵。未治理资源通道、物理HDD 30对与当前提交ARM64结果仍是后续硬门禁，不能由本机功能测试替代。ADR-0261已在真实socket Flat
+repair语义成功/损坏/锁负路径零写矩阵，ADR-0267继续封印CURRENT/Manifest/generation验证I/O和operation父内存峰值。resolver、完整repair网络/写入资源、物理HDD 30对与当前提交ARM64结果仍是后续硬门禁，不能由本机功能测试替代。ADR-0261已在真实socket Flat
 repair中复用本适配器完成发布，ADR-0262已交付远端Merkle规划，ADR-0263交付自动入口，ADR-0264
 完成真实HTTP range发布和退出恢复矩阵。

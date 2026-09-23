@@ -125,6 +125,8 @@ impl EngineRepairSemanticVerifier {
             || io.completed_unclassified_bytes != 0
             || io.completed_data_bytes != io.completed_read_bytes
             || io.completed_read_bytes > io.admitted_data_bytes
+            || io.failed_operations != 0
+            || io.cancelled_operations != 0
         {
             return Err(stable_invalid(
                 "repair semantic proof contains non-read or inconsistent device I/O",

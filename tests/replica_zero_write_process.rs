@@ -250,6 +250,26 @@ fn managed_replica_verify_and_repair_semantics_make_no_write_syscalls() {
         report["receipt"]["semantic_receipt"]["generation_digest"]["algorithm"],
         "blake3"
     );
+    assert_eq!(
+        report["receipt"]["resources"]["generation_io"]["completed_write_bytes"],
+        0
+    );
+    assert_eq!(
+        report["receipt"]["resources"]["generation_io"]["completed_unclassified_bytes"],
+        0
+    );
+    assert!(
+        report["receipt"]["resources"]["generation_io"]["completed_read_bytes"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
+    assert!(
+        report["receipt"]["resources"]["operation_memory_peak_bytes"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
     assert_trace_is_read_only(temporary.path(), "repair-semantic.trace.", &replica);
     assert_eq!(semantic_before, snapshot(&replica));
 

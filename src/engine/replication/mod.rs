@@ -51,6 +51,7 @@ pub use repair_candidate::{RepairCandidateCoreProof, RepairCandidateCoreRequest}
 pub use repair_certification::{
     ManagedReplicaRepairSemanticCertificationReceipt,
     ManagedReplicaRepairSemanticCertificationRequest,
+    ManagedReplicaRepairSemanticCertificationResourceReceipt,
 };
 pub use repair_orchestrator::{
     ManagedReplicaRepairConfig, ManagedReplicaRepairPublishedReceipt, ManagedReplicaRepairReceipt,

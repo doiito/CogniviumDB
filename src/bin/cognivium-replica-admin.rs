@@ -137,6 +137,12 @@ struct CertifyRepairSemanticsArguments {
     replica_root: PathBuf,
     #[arg(long, default_value_t = 30 * 60)]
     deadline_seconds: u64,
+    /// Hard cap for generation-selection and integrity data-read admission.
+    #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
+    generation_io_max_data_bytes: Option<u64>,
+    /// Hard cap for generation-selection and integrity metadata operations.
+    #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
+    generation_io_max_metadata_operations: Option<u64>,
     #[command(flatten)]
     generation: GenerationOptions,
 }
@@ -376,10 +382,18 @@ fn certify_repair_semantics(
     }
     let database = replica_config(&root, &arguments.generation);
     let repair = ManagedReplicaRepairConfig::for_database(&database)?;
+    let mut generation_io_limits = repair.semantic.io_limits;
+    if let Some(bytes) = arguments.generation_io_max_data_bytes {
+        generation_io_limits.maximum_admitted_data_bytes = bytes;
+    }
+    if let Some(operations) = arguments.generation_io_max_metadata_operations {
+        generation_io_limits.maximum_metadata_operations = operations;
+    }
     let receipt = Database::certify_managed_replica_repair_semantics(
         database,
         ManagedReplicaRepairSemanticCertificationRequest {
             config: repair,
+            generation_io_limits,
             deadline: Deadline::after(Duration::from_secs(arguments.deadline_seconds)),
         },
     )?;
@@ -469,6 +483,21 @@ mod tests {
                 "certify-repair-semantics",
                 "--replica-root",
                 "/replica",
+                "--generation-io-max-data-bytes",
+                "0",
+            ])
+            .is_err()
+        );
+        assert!(
+            Arguments::try_parse_from([
+                "admin",
+                "certify-repair-semantics",
+                "--replica-root",
+                "/replica",
+                "--generation-io-max-data-bytes",
+                "1024",
+                "--generation-io-max-metadata-operations",
+                "32",
             ])
             .is_ok()
         );

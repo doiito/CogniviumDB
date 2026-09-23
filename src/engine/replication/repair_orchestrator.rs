@@ -51,6 +51,7 @@ impl ManagedReplicaRepairConfig {
             .ok_or_else(|| Error::InvalidInput("repair execution memory overflows".into()))?;
         let operation_memory_hard_bytes = execution_memory_hard_bytes
             .checked_add(database.replication_generation.memory_hard_bytes)
+            .and_then(|bytes| bytes.checked_add(OPERATION_OBSERVER_MEMORY_BYTES))
             .ok_or_else(|| Error::InvalidInput("repair operation memory overflows".into()))?;
         let io_limits = DeviceIoOperationLimits {
             maximum_admitted_data_bytes: DEFAULT_SEMANTIC_IO_BYTES,
@@ -158,10 +159,12 @@ impl ManagedReplicaRepairConfig {
             .max(self.execution_memory_hard_bytes);
         let required_operation = maximum_phase
             .checked_add(database.replication_generation.memory_hard_bytes)
+            .and_then(|bytes| bytes.checked_add(OPERATION_OBSERVER_MEMORY_BYTES))
             .ok_or_else(|| Error::InvalidInput("repair operation memory overflows".into()))?;
         if self.operation_memory_hard_bytes < required_operation {
             return Err(Error::InvalidInput(
-                "repair operation memory does not cover one phase plus integrity memory".into(),
+                "repair operation memory does not cover one phase, integrity memory and observer"
+                    .into(),
             ));
         }
         let operation_resources = self.operation_resources(database)?;

@@ -337,10 +337,12 @@ target/production/cognivium-replica-admin repair \
 ```bash
 target/production/cognivium-replica-admin certify-repair-semantics \
   --replica-root /data/cognivium-replica \
-  --deadline-seconds 1800
+  --deadline-seconds 1800 \
+  --generation-io-max-data-bytes 274877906944 \
+  --generation-io-max-metadata-operations 10000000
 ```
 
-命令持有共享root租约，冻结CURRENT、完整执行receiver/namespace/Engine/provider/query/authority证明，并输出绑定generation、profile和确定性proof execution的JSON receipt。V2副本必须追加与seed一致的generation参数。该命令可在共享租约可取得时运行，但不是repair成功的替代条件，也不授权手工切换CURRENT。系统调用认证入口为`COGNIVIUM_EXPECTED_NATIVE_ARCH=x86-64|arm64 ./scripts/test-repair-semantic-zero-write.sh`；它拒绝`/tmp`、tmpfs、缺失`strace`、架构不符、ptrace受限或任一写/同步/异步I/O系统调用。
+命令持有共享root租约，冻结CURRENT、完整执行receiver/namespace/Engine/provider/query/authority证明，并输出绑定generation、profile和确定性proof execution的JSON receipt。资源子回执分别保存CURRENT/Manifest/generation验证的只读I/O账本、Engine语义收据、两阶段checked读/metadata总量及operation父内存limit/peak；成功返回前要求observer封印且父池当前使用量归零。两个`generation-io-max-*`参数省略时使用数据库派生的保守默认值，设置为0会在CLI解析阶段拒绝。V2副本必须追加与seed一致的generation参数。该命令可在共享租约可取得时运行，但不是repair成功的替代条件，也不授权手工切换CURRENT。系统调用认证入口为`COGNIVIUM_EXPECTED_NATIVE_ARCH=x86-64|arm64 ./scripts/test-repair-semantic-zero-write.sh`；它拒绝`/tmp`、tmpfs、缺失`strace`、架构不符、ptrace受限或任一写/同步/异步I/O系统调用。
 
 Merkle range恢复以双槽ledger记录为完成下界。崩溃时payload可能已经写入但尚未记账一个canonical下一
 range；重开会重新证明已记账前缀和更后续basis范围，再完整重拉、覆盖并同步该下一range。不要手工回滚

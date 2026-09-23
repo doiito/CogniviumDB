@@ -210,6 +210,15 @@ CURRENT认证后代迁移均为默认单元门禁。execution plan v7的控制�
 少1必须在workspace I/O前拒绝。默认测试仍位于项目持久`target-test-data`，不把`/tmp`或tmpfs结果解释为
 HDD性能；物理断电、机械盘30对及ARM64原生结果仍须单独取得。
 
+## 修复语义认证资源封套
+
+ADR-0267要求`current_generation_certification_is_repeatable_and_read_only`通过真实backup→seed副本连续认证，
+除稳定的generation/profile/proof/authority身份外，还必须断言generation observer只有read、没有write或
+unclassified、失败和取消，父内存peak非零且不超过limit，并在返回前释放到零。随后分别把上一轮实际
+generation admitted data和metadata计数减1，必须得到`IO_OPERATION_LIMIT`且候选树逐字节不变；operation
+父内存比“最大阶段+完整性+observer”少1必须在root I/O前拒绝。CLI解析还须拒绝两个显式I/O上限为0。
+ADR-0266的production profile `strace`测试继续覆盖相同入口，确保新增账本没有引入写系统调用。
+
 ## 尚需外部认证
 
 30 天混合负载、断电级故障、磁盘满、文件系统差异、KMS/密钥轮换、漏洞扫描、渗透测试和跨版本滚动升级需要独立环境与时间窗口。通过这些门禁前版本标识保持 Production Preview。
