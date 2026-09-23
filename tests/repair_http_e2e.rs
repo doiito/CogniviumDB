@@ -9,13 +9,16 @@ use std::{
 
 use axum::Router;
 use axum::body::Body;
+use axum::extract::Json;
 use axum::http::header::{CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE};
 use axum::http::{HeaderName, HeaderValue, StatusCode};
 use axum::routing::{get, post};
 use cognivium_common::{Deadline, Digest, SharedMemoryBudget};
 use cognivium_integrity_tree::{AlgorithmKey, LeafRange, MINIMUM_LEAF_BYTES};
-use cognivium_replication_api::{LineageId, SourceId};
-use cognivium_replication_http::{HttpGenerationRepairExtentSource, ReplicationHttpConfig};
+use cognivium_replication_api::{LineageId, ReplicationReceiverState, ReplicationSeed, SourceId};
+use cognivium_replication_http::{
+    HttpGenerationRepairExtentSource, RepairExtentWireRequest, ReplicationHttpConfig,
+};
 use cognivium_replication_http::{
     PROTOCOL_VERSION as HTTP_PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER as HTTP_PROTOCOL_HEADER,
     REPAIR_BODY_DIGEST_HEADER, REPAIR_EXTENT_CONTENT_TYPE, REPAIR_GENERATION_DIGEST_HEADER,
@@ -23,12 +26,14 @@ use cognivium_replication_http::{
     REPAIR_RECEIVER_STATE_DIGEST_HEADER, REPAIR_REQUEST_DIGEST_HEADER,
 };
 use cognivium_replication_local::{
-    GENERATION_REPAIR_MAX_RESPONSE_HEADER_BYTES, GenerationIntegrityPolicy,
-    GenerationRepairExecutionLimits, GenerationRepairExecutionStep, GenerationRepairExtentIdentity,
-    GenerationRepairExtentMember, GenerationRepairExtentRequest, GenerationRepairExtentSource,
-    GenerationRepairExtentSourceIdentity, GenerationRepairFileIdentity, GenerationRepairPlanLimits,
-    GenerationRepairSemanticLimits, LocalGenerationStore, LocalPackageStore,
-    ReplicaGenerationManifest, integrity_sidecar_path, plan_generation_repair,
+    GENERATION_REPAIR_MAX_RESPONSE_HEADER_BYTES, GenerationBuildFile, GenerationIntegrityPolicy,
+    GenerationIntegrityRuntime, GenerationRepairExecutionLimits, GenerationRepairExecutionStep,
+    GenerationRepairExtentIdentity, GenerationRepairExtentMember, GenerationRepairExtentRequest,
+    GenerationRepairExtentSource, GenerationRepairExtentSourceIdentity,
+    GenerationRepairFileIdentity, GenerationRepairPlanLimits, GenerationRepairPlanningLimits,
+    GenerationRepairSemanticLimits, GenerationStaging, LocalGenerationStore, LocalPackageStore,
+    LocalReceiverControl, RECEIVER_CONTROL_PATH, ReplicaGenerationManifest, integrity_sidecar_path,
+    plan_generation_repair,
 };
 use cognivium_resource_governor::{
     DeviceIoGovernor, DeviceIoOperationLimits, OPERATION_OBSERVER_MEMORY_BYTES,
@@ -67,6 +72,78 @@ fn observation() -> ObservationInput {
         context_hash: None,
         attributes: BTreeMap::new(),
     }
+}
+
+const PLANNING_PAYLOAD_PATH: &str = "database/PLANNING.bin";
+
+fn planning_seed() -> ReplicationSeed {
+    ReplicationSeed {
+        lineage_id: LineageId::parse("repair-planning-lineage").unwrap(),
+        source_id: SourceId::parse("repair-planning-source").unwrap(),
+        term: 1,
+        base_commit_seq: 7,
+        backup_manifest_digest: Digest::blake3(b"repair-planning-backup"),
+    }
+}
+
+fn next_planning_state(current: &ReplicationReceiverState) -> ReplicationReceiverState {
+    let mut next = current.clone();
+    next.installed_head += 1;
+    next.revision += 1;
+    next.last_package_digest = Digest::blake3(b"repair-planning-next-package");
+    next.validate().unwrap();
+    next
+}
+
+#[allow(clippy::too_many_arguments)]
+fn stage_planning_generation(
+    store: &LocalGenerationStore,
+    governor: &DeviceIoGovernor,
+    config: cognivium_replication_local::LocalReplicationConfig,
+    parent: Option<Digest>,
+    receiver: ReplicationReceiverState,
+    payload: &[u8],
+) -> (GenerationStaging, ReplicaGenerationManifest, Vec<u8>) {
+    let mut staging = store.begin_staging().unwrap();
+    fs::create_dir(staging.database_path()).unwrap();
+    let control = LocalReceiverControl::initialize(
+        staging.path(),
+        governor.clone(),
+        config,
+        SharedMemoryBudget::new(1024 * 1024),
+        receiver.clone(),
+    )
+    .unwrap();
+    let receiver_file = control.backup_file().unwrap();
+    drop(control);
+    fs::write(staging.path().join(PLANNING_PAYLOAD_PATH), payload).unwrap();
+    let files = vec![
+        GenerationBuildFile::new(
+            RECEIVER_CONTROL_PATH,
+            receiver_file.integrity.bytes,
+            Some(receiver_file.integrity.digest),
+        )
+        .unwrap(),
+        GenerationBuildFile::new(PLANNING_PAYLOAD_PATH, payload.len() as u64, None).unwrap(),
+    ];
+    let policy = GenerationIntegrityPolicy::merkle_v1(
+        AlgorithmKey::blake3_binary_v1(),
+        MINIMUM_LEAF_BYTES,
+        Vec::new(),
+        1,
+        64 * 1024 * 1024,
+    )
+    .unwrap();
+    let (manifest, _) = store
+        .prepare_v2_manifest(&mut staging, parent, receiver, files, policy)
+        .unwrap();
+    let ordinal = manifest
+        .files
+        .iter()
+        .position(|file| file.relative_path == PLANNING_PAYLOAD_PATH)
+        .unwrap();
+    let sidecar = fs::read(staging.path().join(integrity_sidecar_path(ordinal as u64))).unwrap();
+    (staging, manifest, sidecar)
 }
 
 fn snapshot(root: &Path) -> BTreeMap<String, Option<Vec<u8>>> {
@@ -993,6 +1070,167 @@ async fn writable_database_cannot_expose_repair_extent_namespace() {
     tokio::task::spawn_blocking(move || drop(client))
         .await
         .unwrap();
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn remote_merkle_planner_uses_sparse_http_sidecars_without_writing_target() {
+    let target_root = persistent_directory();
+    let source_root = persistent_directory();
+    let config = cognivium_replication_local::LocalReplicationConfig {
+        capacity_emergency_reserve_bytes: 0,
+        ..cognivium_replication_local::LocalReplicationConfig::default()
+    };
+    let target_governor = DeviceIoGovernor::new(Default::default()).unwrap();
+    let target_runtime = GenerationIntegrityRuntime::with_builtins(
+        SharedMemoryBudget::new(128 * 1024 * 1024),
+        Default::default(),
+    )
+    .unwrap();
+    let mut target = LocalGenerationStore::initialize_with_integrity(
+        target_root.path(),
+        target_governor.clone(),
+        config,
+        target_runtime,
+    )
+    .unwrap();
+    let mut basis_payload = vec![0_u8; MINIMUM_LEAF_BYTES as usize * 65];
+    for (ordinal, byte) in basis_payload.iter_mut().enumerate() {
+        *byte = (ordinal as u64)
+            .wrapping_mul(0x9e37_79b9_7f4a_7c15)
+            .rotate_left((ordinal % 63) as u32) as u8;
+    }
+    let basis_state = ReplicationReceiverState::from_seed(planning_seed()).unwrap();
+    let (basis_staging, basis_manifest, _) = stage_planning_generation(
+        &target,
+        &target_governor,
+        config,
+        None,
+        basis_state.clone(),
+        &basis_payload,
+    );
+    let basis = target.publish(basis_staging, &basis_manifest).unwrap();
+
+    let source_governor = DeviceIoGovernor::new(Default::default()).unwrap();
+    let source_runtime = GenerationIntegrityRuntime::with_builtins(
+        SharedMemoryBudget::new(128 * 1024 * 1024),
+        Default::default(),
+    )
+    .unwrap();
+    let source_store = LocalGenerationStore::initialize_with_integrity(
+        source_root.path(),
+        source_governor.clone(),
+        config,
+        source_runtime,
+    )
+    .unwrap();
+    let mut source_payload = basis_payload;
+    for leaf in [3_usize, 61] {
+        source_payload[leaf * MINIMUM_LEAF_BYTES as usize + 17] ^= 0x80;
+    }
+    let (source_staging, source_manifest, source_sidecar) = stage_planning_generation(
+        &source_store,
+        &source_governor,
+        config,
+        Some(basis.manifest.generation_digest.clone()),
+        next_planning_state(&basis_state),
+        &source_payload,
+    );
+    let source_ordinal = source_manifest
+        .files
+        .iter()
+        .position(|file| file.relative_path == PLANNING_PAYLOAD_PATH)
+        .unwrap();
+    let sidecar = Arc::new(source_sidecar);
+    let response_sidecar = Arc::clone(&sidecar);
+    let expected_generation = source_manifest.generation_digest.clone();
+    let app = Router::new().route(
+        "/v1/replication/repair/extents/current",
+        post(move |Json(wire): Json<RepairExtentWireRequest>| {
+            let body = response_sidecar.as_ref().clone();
+            let expected_generation = expected_generation.clone();
+            async move {
+                wire.validate().unwrap();
+                assert_eq!(wire.identity.member, GenerationRepairExtentMember::Sidecar);
+                assert_eq!(wire.identity.source_file_ordinal, source_ordinal as u64);
+                assert_eq!(wire.identity.source.generation_digest, expected_generation);
+                assert_eq!(wire.identity.bytes, body.len() as u64);
+                let request_digest = wire.identity.request_digest;
+                let body_digest = Digest::blake3(&body);
+                protocol_fixture(body, wire.identity.bytes, request_digest, body_digest).await
+            }
+        }),
+    );
+    let (address, server) = start_protocol_server(app).await;
+    let client = protocol_client(address, GENERATION_REPAIR_MAX_RESPONSE_HEADER_BYTES).await;
+    let before = snapshot(target_root.path());
+    let sidecar_bytes = sidecar.len() as u64;
+    let source_payload_bytes = source_payload.len() as u64;
+    let planning = tokio::task::spawn_blocking(move || {
+        let logical_limits = GenerationRepairPlanLimits {
+            maximum_files: 8,
+            maximum_removed_files: 8,
+            maximum_ranges: 8,
+            maximum_differing_leaves: 8,
+            maximum_payload_transfer_bytes: source_payload_bytes,
+            maximum_sidecar_transfer_bytes: 1024 * 1024,
+            maximum_network_bytes: source_payload_bytes + 1024 * 1024,
+            maximum_basis_copy_bytes: source_payload_bytes + 1024 * 1024,
+            maximum_output_bytes: source_payload_bytes + 1024 * 1024,
+        };
+        let planning_limits = GenerationRepairPlanningLimits {
+            maximum_candidate_files: 2,
+            maximum_source_sidecar_bytes: 1024 * 1024,
+            maximum_network_bytes: 1024 * 1024,
+            maximum_ranges: 8,
+            maximum_differing_leaves: 8,
+            maximum_compared_nodes: 512,
+            maximum_resident_bytes: 64 * 1024 * 1024,
+            deadline_millis: 30_000,
+            ..GenerationRepairPlanningLimits::default()
+        };
+        let memory = SharedMemoryBudget::new(64 * 1024 * 1024);
+        let receipt = target
+            .plan_generation_repair_from_source(
+                &basis,
+                &source_manifest,
+                &client,
+                logical_limits,
+                planning_limits,
+                &memory,
+            )
+            .unwrap();
+        assert_eq!(memory.usage().used, 0);
+        let constrained = GenerationRepairPlanningLimits {
+            maximum_network_bytes: sidecar_bytes - 1,
+            ..planning_limits
+        };
+        let error = target
+            .plan_generation_repair_from_source(
+                &basis,
+                &source_manifest,
+                &client,
+                logical_limits,
+                constrained,
+                &memory,
+            )
+            .unwrap_err();
+        assert_eq!(error.code, "REPLICA_REPAIR_PLANNING_LIMIT");
+        assert_eq!(memory.usage().used, 0);
+        drop(source_staging);
+        drop(source_store);
+        receipt
+    })
+    .await
+    .unwrap();
+    assert_eq!(planning.candidate_file_count, 1);
+    assert_eq!(planning.patch_file_count, 1);
+    assert_eq!(planning.range_count, 2);
+    assert_eq!(planning.differing_leaf_count, 2);
+    assert!(planning.compared_nodes < 65);
+    assert_eq!(planning.source_sidecar_bytes, sidecar_bytes);
+    assert!(planning.plan.payload_transfer_bytes < source_payload_bytes);
+    assert_eq!(before, snapshot(target_root.path()));
     server.abort();
 }
 

@@ -36,6 +36,7 @@ mod repair_file;
 mod repair_ledger;
 mod repair_local_source;
 mod repair_merkle;
+mod repair_planner;
 mod repair_publication;
 #[cfg(test)]
 mod repair_publication_tests;
@@ -65,6 +66,7 @@ pub use repair_ledger::{GenerationRepairWorkspacePhase, GenerationRepairWorkspac
 pub use repair_local_source::{
     LocalGenerationRepairExtentSession, LocalGenerationRepairExtentSource,
 };
+pub use repair_planner::{GenerationRepairPlanningLimits, GenerationRepairPlanningReceipt};
 pub use repair_publication::{
     GenerationRepairPreparationReceipt, GenerationRepairPublicationReceipt,
 };

@@ -11,17 +11,16 @@ use std::{
 use cognivium_common::{Digest, SharedMemoryBudget};
 use cognivium_integrity_tree::{
     AlgorithmKey, FIRST_EXTENSION_ALGORITHM_ID, IntegrityTreeAlgorithm, IntegrityTreeRegistry,
-    MINIMUM_LEAF_BYTES, TreeBuildPlan, TreeConfiguration, TreeDifferenceLimits, TreeIndex,
-    TreeLimits, build_tree,
+    MINIMUM_LEAF_BYTES, TreeBuildPlan, TreeConfiguration, TreeLimits, build_tree,
 };
 use cognivium_replication_api::{LineageId, ReplicationReceiverState, ReplicationSeed, SourceId};
 use cognivium_resource_governor::{DeviceIoGovernor, IoGovernorConfig};
 
 use crate::{
     FaultAction, FaultController, FaultPoint, GenerationBuildFile, GenerationFile,
-    GenerationIntegrityPolicy, GenerationIntegrityRuntime, GenerationRepairDifference,
-    GenerationRepairExecutionLimits, GenerationRepairExtentMember, GenerationRepairExtentRequest,
-    GenerationRepairExtentResponse, GenerationRepairExtentSource, GenerationRepairPlanLimits,
+    GenerationIntegrityPolicy, GenerationIntegrityRuntime, GenerationRepairExecutionLimits,
+    GenerationRepairExtentMember, GenerationRepairExtentRequest, GenerationRepairExtentResponse,
+    GenerationRepairExtentSource, GenerationRepairPlanLimits, GenerationRepairPlanningLimits,
     LocalReceiverControl, RECEIVER_CONTROL_PATH, ReplicaGenerationManifest, plan_generation_repair,
 };
 
@@ -131,16 +130,15 @@ fn merkle_patch_caches_tree_across_ranges_then_completes_full_file_proof() {
     let state = ReplicationReceiverState::from_seed(seed()).unwrap();
     let mut larger_payload = deterministic_payload();
     larger_payload.resize(MINIMUM_LEAF_BYTES as usize * 4 + 17, 0xa5);
-    let (basis_staging, basis_manifest, basis_sidecar, basis_payload) =
-        staged_merkle_generation_with_payload(
-            &store,
-            &governor,
-            config,
-            None,
-            state,
-            AlgorithmKey::blake3_binary_v1(),
-            larger_payload,
-        );
+    let (basis_staging, basis_manifest, _, basis_payload) = staged_merkle_generation_with_payload(
+        &store,
+        &governor,
+        config,
+        None,
+        state,
+        AlgorithmKey::blake3_binary_v1(),
+        larger_payload,
+    );
     let installed = store.publish(basis_staging, &basis_manifest).unwrap();
     let mut source_payload = basis_payload.clone();
     source_payload[17] ^= 0x40;
@@ -162,58 +160,6 @@ fn merkle_patch_caches_tree_across_ranges_then_completes_full_file_proof() {
         .iter()
         .position(|file| file.relative_path == PAYLOAD_PATH)
         .unwrap();
-    let basis_envelope = installed.manifest.files[payload_ordinal]
-        .merkle
-        .as_ref()
-        .unwrap();
-    let source_envelope = source_manifest.files[payload_ordinal]
-        .merkle
-        .as_ref()
-        .unwrap();
-    let left = TreeIndex::open(
-        &mut Cursor::new(basis_sidecar),
-        basis_envelope.clone(),
-        runtime.registry(),
-        runtime.limits(),
-    )
-    .unwrap();
-    let right = TreeIndex::open(
-        &mut Cursor::new(source_sidecar.clone()),
-        source_envelope.clone(),
-        runtime.registry(),
-        runtime.limits(),
-    )
-    .unwrap();
-    let report = left
-        .difference_report(
-            &right,
-            TreeDifferenceLimits {
-                maximum_ranges: 8,
-                maximum_compared_nodes: 128,
-            },
-        )
-        .unwrap();
-    assert_eq!(report.ranges.len(), 3);
-    let logical = plan_generation_repair(
-        &installed.manifest,
-        &source_manifest,
-        vec![GenerationRepairDifference {
-            relative_path: PAYLOAD_PATH.to_owned(),
-            report,
-        }],
-        GenerationRepairPlanLimits {
-            maximum_files: 8,
-            maximum_removed_files: 8,
-            maximum_ranges: 8,
-            maximum_differing_leaves: 8,
-            maximum_payload_transfer_bytes: 4 * 1024 * 1024,
-            maximum_sidecar_transfer_bytes: 4 * 1024 * 1024,
-            maximum_network_bytes: 8 * 1024 * 1024,
-            maximum_basis_copy_bytes: 8 * 1024 * 1024,
-            maximum_output_bytes: 16 * 1024 * 1024,
-        },
-    )
-    .unwrap();
     let payloads = source_manifest
         .files
         .iter()
@@ -224,6 +170,52 @@ fn merkle_patch_caches_tree_across_ranges_then_completes_full_file_proof() {
         sidecar_ordinal: payload_ordinal as u64,
         sidecar: source_sidecar,
     };
+    let planning_memory = SharedMemoryBudget::new(64 * 1024 * 1024);
+    let planning = store
+        .plan_generation_repair_from_source(
+            &installed,
+            &source_manifest,
+            &source,
+            GenerationRepairPlanLimits {
+                maximum_files: 8,
+                maximum_removed_files: 8,
+                maximum_ranges: 8,
+                maximum_differing_leaves: 8,
+                maximum_payload_transfer_bytes: 4 * 1024 * 1024,
+                maximum_sidecar_transfer_bytes: 4 * 1024 * 1024,
+                maximum_network_bytes: 8 * 1024 * 1024,
+                maximum_basis_copy_bytes: 8 * 1024 * 1024,
+                maximum_output_bytes: 16 * 1024 * 1024,
+            },
+            GenerationRepairPlanningLimits {
+                maximum_candidate_files: 2,
+                maximum_source_sidecar_bytes: 1024 * 1024,
+                maximum_network_bytes: 1024 * 1024,
+                maximum_ranges: 8,
+                maximum_differing_leaves: 8,
+                maximum_compared_nodes: 128,
+                maximum_resident_bytes: 32 * 1024 * 1024,
+                deadline_millis: 60_000,
+                ..GenerationRepairPlanningLimits::default()
+            },
+            &planning_memory,
+        )
+        .unwrap();
+    assert_eq!(planning.candidate_file_count, 1);
+    assert_eq!(planning.patch_file_count, 1);
+    assert_eq!(planning.range_count, 3);
+    assert_eq!(planning.differing_leaf_count, 3);
+    assert!((1..=128).contains(&planning.compared_nodes));
+    assert_eq!(
+        planning.source_sidecar_bytes,
+        source_manifest.files[payload_ordinal]
+            .merkle
+            .as_ref()
+            .unwrap()
+            .sidecar_bytes
+    );
+    assert_eq!(planning_memory.usage().used, 0);
+    let logical = planning.plan;
     drop(source_staging);
     let parent = SharedMemoryBudget::new(512 * 1024 * 1024);
     let admission = store

@@ -171,6 +171,48 @@ fn build_open_range_full_and_difference_proofs_are_exact() {
 }
 
 #[test]
+fn owned_sidecar_open_matches_reader_and_is_deadline_bounded() {
+    let bytes = payload(MINIMUM_LEAF_BYTES as usize * 9 + 17);
+    let (_, receipt, sidecar) = build(&bytes);
+    let reader = open(&receipt, &sidecar);
+    let owned = TreeIndex::open_owned_with_deadline(
+        sidecar.clone(),
+        receipt.envelope.clone(),
+        &IntegrityTreeRegistry::with_builtins(),
+        TreeLimits::default(),
+        Deadline::after(Duration::from_secs(1)),
+    )
+    .unwrap();
+    assert_eq!(
+        reader.full_scrub(&mut Cursor::new(&bytes)).unwrap(),
+        owned.full_scrub(&mut Cursor::new(&bytes)).unwrap()
+    );
+
+    let expired = TreeIndex::open_owned_with_deadline(
+        sidecar.clone(),
+        receipt.envelope.clone(),
+        &IntegrityTreeRegistry::with_builtins(),
+        TreeLimits::default(),
+        Deadline::after(Duration::ZERO),
+    )
+    .unwrap_err();
+    assert_eq!(expired.code, "DEADLINE_EXCEEDED");
+
+    let mut corrupt = sidecar;
+    let last = corrupt.len() - 1;
+    corrupt[last] ^= 0x80;
+    assert!(
+        TreeIndex::open_owned(
+            corrupt,
+            receipt.envelope,
+            &IntegrityTreeRegistry::with_builtins(),
+            TreeLimits::default(),
+        )
+        .is_err()
+    );
+}
+
+#[test]
 fn paged_reader_matches_resident_and_uses_a_strict_smaller_memory_plan() {
     let leaf = MINIMUM_LEAF_BYTES as usize;
     let bytes = payload(leaf * 193 + 17);

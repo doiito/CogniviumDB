@@ -559,7 +559,7 @@ fn choose_action(
     })
 }
 
-fn compatible_merkle_files(left: &GenerationFile, right: &GenerationFile) -> bool {
+pub(crate) fn compatible_merkle_files(left: &GenerationFile, right: &GenerationFile) -> bool {
     let (Some(left), Some(right)) = (&left.merkle, &right.merkle) else {
         return false;
     };
@@ -782,7 +782,7 @@ fn range_payload_bytes(ranges: &[LeafRange], payload_bytes: u64, leaf_bytes: u64
     Ok(bytes)
 }
 
-fn validate_manifest_transition(
+pub(crate) fn validate_manifest_transition(
     basis: &ReplicaGenerationManifest,
     source: &ReplicaGenerationManifest,
 ) -> Result<()> {

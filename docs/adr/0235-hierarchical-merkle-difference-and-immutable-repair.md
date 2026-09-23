@@ -1,6 +1,6 @@
 # ADR-0235：分层Merkle差异定位与不可变修复协议
 
-- 状态：Partial implementation；分层差异内核、generation动作计划、物理执行准入、耐久workspace初始化及有界重开已实现，payload/range执行与远端修复状态机未完成
+- 状态：核心协议已实现；远端Merkle规划已交付，自动运维编排与平台认证仍为Partial
 - 日期：2026-09-18
 - 关联：ADR-0223、ADR-0227、ADR-0231、ADR-0233、ADR-0234
 
@@ -250,3 +250,17 @@ PLAN/SOURCE和实际存在的ledger槽，仅为`capacity_bytes - persisted_alloc
 归零。自动测试覆盖无旧admission的真实store重开、精确剩余容量、完整resident父预算少1、重新计算后的
 执行计划逐字段相同、重新签名的环境漂移和CURRENT basis变化；固定合同还具有跨架构golden并对magic、
 版本、保留位、字段区和尾部摘要损坏失败关闭。
+
+## 12. 远端规划实现证据
+
+ADR-0262增加独立`repair_planner.rs`。规划器先固定CURRENT basis与相邻source身份，在任何网络和
+文件读取前验证限额并从调用方父预算预留resident能力；Flat、新增及不兼容树仍确定性进入完整替换。
+兼容且变化的Merkle文件逐个拉取摘要绑定的完整source sidecar，basis sidecar以受设备治理的固定槽
+分页reader打开，分层差异完成后立即释放该source tree。`TreeIndex::open_owned_with_deadline`接管已
+有界读取的buffer，避免第二份sidecar尺寸复制，并重新验证长度、摘要、header和全部父节点。
+
+本机持久路径真实socket测试使用65叶代际并只修改第3、61叶：规划产生2个range、比较节点少于65、
+payload传输量小于整文件，规划前后目标root逐字节一致；sidecar网络少1和父内存回收也失败关闭。
+该证据关闭“远端差异只能全量payload扫描或全文件替换”的缺口，但规划报告仍不是发布证明；执行期
+range proof、完整读回、Engine语义验证及journal/CURRENT发布边界保持不变。自动发现到发布的一键
+Engine/CLI编排、真实range跨进程退出矩阵、物理HDD 30对和双原生认证仍是开放门禁。

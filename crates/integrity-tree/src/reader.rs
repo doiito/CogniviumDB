@@ -102,6 +102,73 @@ impl TreeIndex {
         sidecar.resize(length, 0_u8);
         reader.read_exact(&mut sidecar).map_err(io_error)?;
         require_eof(reader)?;
+        Self::finish_open_owned(sidecar, envelope, registry, plan, None)
+    }
+
+    /// Opens a resident tree by taking ownership of an already bounded
+    /// sidecar buffer. This avoids a second sidecar-sized allocation for
+    /// transports that must first validate an exact response body.
+    pub fn open_owned(
+        sidecar: Vec<u8>,
+        envelope: TreeEnvelope,
+        registry: &IntegrityTreeRegistry,
+        limits: TreeLimits,
+    ) -> Result<Self> {
+        Self::open_owned_bounded(sidecar, envelope, registry, limits, None)
+    }
+
+    /// Deadline-aware form of [`Self::open_owned`].
+    pub fn open_owned_with_deadline(
+        sidecar: Vec<u8>,
+        envelope: TreeEnvelope,
+        registry: &IntegrityTreeRegistry,
+        limits: TreeLimits,
+        deadline: Deadline,
+    ) -> Result<Self> {
+        Self::open_owned_bounded(sidecar, envelope, registry, limits, Some(deadline))
+    }
+
+    fn open_owned_bounded(
+        sidecar: Vec<u8>,
+        envelope: TreeEnvelope,
+        registry: &IntegrityTreeRegistry,
+        limits: TreeLimits,
+        deadline: Option<Deadline>,
+    ) -> Result<Self> {
+        check_deadline(deadline)?;
+        envelope.validate()?;
+        let configuration = crate::TreeConfiguration::new(
+            envelope.descriptor.algorithm,
+            envelope.descriptor.leaf_bytes,
+            envelope.descriptor.algorithm_config.clone(),
+        )?;
+        let plan = TreeBuildPlan::new(
+            envelope.descriptor.payload_bytes,
+            configuration,
+            registry,
+            limits,
+        )?;
+        if envelope.sidecar_bytes != plan.sidecar_bytes
+            || envelope.descriptor.leaf_count != plan.leaf_count
+            || envelope.descriptor.node_count != plan.node_count
+            || envelope.descriptor.level_count != plan.level_counts.len() as u32
+            || u64::try_from(sidecar.len()).ok() != Some(envelope.sidecar_bytes)
+        {
+            return Err(corrupt(
+                "integrity owned sidecar shape differs from its canonical plan",
+            ));
+        }
+        Self::finish_open_owned(sidecar, envelope, registry, plan, deadline)
+    }
+
+    fn finish_open_owned(
+        sidecar: Vec<u8>,
+        envelope: TreeEnvelope,
+        registry: &IntegrityTreeRegistry,
+        plan: TreeBuildPlan,
+        deadline: Option<Deadline>,
+    ) -> Result<Self> {
+        check_deadline(deadline)?;
         if Digest::blake3(&sidecar) != envelope.sidecar_digest {
             return Err(corrupt("integrity sidecar digest differs"));
         }
@@ -116,7 +183,7 @@ impl TreeIndex {
             algorithm,
             config_digest,
         };
-        index.verify_stored_tree(None)?;
+        index.verify_stored_tree(deadline)?;
         Ok(index)
     }
 
