@@ -8,7 +8,7 @@ use cognivium_common::{Deadline, Digest, Result, StableError};
 use cognivium_replication_local::{
     GENERATION_REPAIR_MAX_RESPONSE_HEADER_BYTES, GenerationRepairExtentIdentity,
     GenerationRepairExtentRequest, GenerationRepairExtentResponse, GenerationRepairExtentSource,
-    GenerationRepairSource,
+    GenerationRepairManifestResponse, GenerationRepairSource,
 };
 use reqwest::blocking::{Client, Response};
 use reqwest::header::{
@@ -150,15 +150,17 @@ impl HttpGenerationRepairExtentSource {
         deadline: Deadline,
     ) -> Result<cognivium_replication_local::ReplicaGenerationManifest> {
         GenerationRepairSource::current_manifest(self, deadline)
+            .map(GenerationRepairManifestResponse::into_manifest)
     }
 }
 
 impl GenerationRepairSource for HttpGenerationRepairExtentSource {
-    fn current_manifest(
-        &self,
-        deadline: Deadline,
-    ) -> Result<cognivium_replication_local::ReplicaGenerationManifest> {
+    fn current_manifest(&self, deadline: Deadline) -> Result<GenerationRepairManifestResponse> {
         fetch_current_manifest(&self.config, &self.client, deadline)
+    }
+
+    fn source_configuration_digest(&self) -> Option<Digest> {
+        Some(self.config.repair_source_configuration_digest().clone())
     }
 }
 
@@ -190,6 +192,8 @@ impl GenerationRepairExtentSource for HttpGenerationRepairExtentSource {
         if body.len() > MAX_REPAIR_REQUEST_BYTES {
             return Err(protocol("repair HTTP request exceeds the body limit"));
         }
+        let request_body_bytes = u64::try_from(body.len())
+            .map_err(|_| protocol("repair HTTP request length exceeds u64"))?;
         request.deadline.check()?;
         let response = self
             .client
@@ -261,10 +265,11 @@ impl GenerationRepairExtentSource for HttpGenerationRepairExtentSource {
             required(response.headers(), REPAIR_BODY_DIGEST_HEADER).map_err(protocol_header)?,
         )?;
         request.deadline.check()?;
-        Ok(GenerationRepairExtentResponse::new(
+        GenerationRepairExtentResponse::new_http_application(
             request.identity.clone(),
             request.identity.bytes,
             declared_digest.clone(),
+            request_body_bytes,
             header_bytes,
             Box::new(HttpExtentReader {
                 response: Some(response),
@@ -274,7 +279,7 @@ impl GenerationRepairExtentSource for HttpGenerationRepairExtentSource {
                 deadline: request.deadline,
                 state: ReadState::Active,
             }),
-        ))
+        )
     }
 }
 

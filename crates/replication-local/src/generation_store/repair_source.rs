@@ -11,6 +11,113 @@ use crate::{
 
 pub const GENERATION_REPAIR_EXTENT_FORMAT_VERSION: u16 = 1;
 pub const GENERATION_REPAIR_MAX_RESPONSE_HEADER_BYTES: u64 = 64 * 1024;
+pub const GENERATION_REPAIR_TRANSFER_FORMAT_VERSION: u16 = 1;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GenerationRepairTransferLayer {
+    Logical,
+    HttpApplication,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GenerationRepairTransferReceipt {
+    pub format_version: u16,
+    pub layer: GenerationRepairTransferLayer,
+    pub request_body_bytes: u64,
+    pub response_header_bytes: u64,
+    pub response_body_bytes: u64,
+}
+
+impl GenerationRepairTransferReceipt {
+    pub const fn logical(response_body_bytes: u64) -> Self {
+        Self {
+            format_version: GENERATION_REPAIR_TRANSFER_FORMAT_VERSION,
+            layer: GenerationRepairTransferLayer::Logical,
+            request_body_bytes: 0,
+            response_header_bytes: 0,
+            response_body_bytes,
+        }
+    }
+
+    pub fn http_application(
+        request_body_bytes: u64,
+        response_header_bytes: u64,
+        response_body_bytes: u64,
+    ) -> Result<Self> {
+        let receipt = Self {
+            format_version: GENERATION_REPAIR_TRANSFER_FORMAT_VERSION,
+            layer: GenerationRepairTransferLayer::HttpApplication,
+            request_body_bytes,
+            response_header_bytes,
+            response_body_bytes,
+        };
+        receipt.validate()?;
+        Ok(receipt)
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        if self.format_version != GENERATION_REPAIR_TRANSFER_FORMAT_VERSION {
+            return Err(protocol("repair transfer receipt format is unsupported"));
+        }
+        match self.layer {
+            GenerationRepairTransferLayer::Logical => {
+                if self.request_body_bytes != 0 || self.response_header_bytes != 0 {
+                    return Err(protocol(
+                        "logical repair transfer cannot report HTTP application bytes",
+                    ));
+                }
+            }
+            GenerationRepairTransferLayer::HttpApplication => {
+                if self.response_header_bytes == 0 {
+                    return Err(protocol(
+                        "HTTP application repair transfer must report response headers",
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GenerationRepairManifestResponse {
+    manifest: ReplicaGenerationManifest,
+    transfer: GenerationRepairTransferReceipt,
+}
+
+impl GenerationRepairManifestResponse {
+    pub fn new(
+        manifest: ReplicaGenerationManifest,
+        transfer: GenerationRepairTransferReceipt,
+    ) -> Result<Self> {
+        manifest.validate()?;
+        transfer.validate()?;
+        if transfer.response_body_bytes == 0 {
+            return Err(protocol(
+                "repair manifest transfer must report a non-empty response body",
+            ));
+        }
+        Ok(Self { manifest, transfer })
+    }
+
+    pub fn manifest(&self) -> &ReplicaGenerationManifest {
+        &self.manifest
+    }
+
+    pub const fn transfer_receipt(&self) -> GenerationRepairTransferReceipt {
+        self.transfer
+    }
+
+    pub fn into_manifest(self) -> ReplicaGenerationManifest {
+        self.manifest
+    }
+
+    pub fn into_parts(self) -> (ReplicaGenerationManifest, GenerationRepairTransferReceipt) {
+        (self.manifest, self.transfer)
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -309,7 +416,7 @@ pub struct GenerationRepairExtentResponse {
     identity: GenerationRepairExtentIdentity,
     declared_bytes: u64,
     declared_digest: Digest,
-    response_header_bytes: u64,
+    transfer: GenerationRepairTransferReceipt,
     reader: GenerationRepairExtentReader,
 }
 
@@ -320,32 +427,51 @@ impl fmt::Debug for GenerationRepairExtentResponse {
             .field("identity", &self.identity)
             .field("declared_bytes", &self.declared_bytes)
             .field("declared_digest", &self.declared_digest)
-            .field("response_header_bytes", &self.response_header_bytes)
+            .field("transfer", &self.transfer)
             .finish_non_exhaustive()
     }
 }
 
 impl GenerationRepairExtentResponse {
-    pub fn new(
+    pub fn new_logical(
         identity: GenerationRepairExtentIdentity,
         declared_bytes: u64,
         declared_digest: Digest,
-        response_header_bytes: u64,
         reader: GenerationRepairExtentReader,
     ) -> Self {
         Self {
             identity,
             declared_bytes,
             declared_digest,
-            response_header_bytes,
+            transfer: GenerationRepairTransferReceipt::logical(declared_bytes),
             reader,
         }
     }
 
-    /// Returns the transport-reported response-header footprint so an outer
-    /// orchestration layer can issue a transport-neutral resource receipt.
-    pub const fn response_header_bytes(&self) -> u64 {
-        self.response_header_bytes
+    pub fn new_http_application(
+        identity: GenerationRepairExtentIdentity,
+        declared_bytes: u64,
+        declared_digest: Digest,
+        request_body_bytes: u64,
+        response_header_bytes: u64,
+        reader: GenerationRepairExtentReader,
+    ) -> Result<Self> {
+        let transfer = GenerationRepairTransferReceipt::http_application(
+            request_body_bytes,
+            response_header_bytes,
+            declared_bytes,
+        )?;
+        Ok(Self {
+            identity,
+            declared_bytes,
+            declared_digest,
+            transfer,
+            reader,
+        })
+    }
+
+    pub const fn transfer_receipt(&self) -> GenerationRepairTransferReceipt {
+        self.transfer
     }
 
     pub fn into_validated(
@@ -353,11 +479,13 @@ impl GenerationRepairExtentResponse {
         request: &GenerationRepairExtentRequest,
     ) -> Result<ValidatedGenerationRepairExtent> {
         request.validate()?;
+        self.transfer.validate()?;
         validate_digest(&self.declared_digest, "repair extent response").map_err(protocol_input)?;
         if self.identity != request.identity
             || self.declared_bytes != request.identity.bytes
             || self.declared_bytes > request.maximum_response_body_bytes
-            || self.response_header_bytes > request.maximum_response_header_bytes
+            || self.transfer.response_body_bytes != self.declared_bytes
+            || self.transfer.response_header_bytes > request.maximum_response_header_bytes
         {
             return Err(protocol("repair extent response identity or bounds differ"));
         }
@@ -418,7 +546,11 @@ pub trait GenerationRepairExtentSource: Send + Sync + fmt::Debug {
 /// Complete transport-neutral source used by managed repair orchestration.
 /// Manifest discovery and every later extent must refer to the same authority.
 pub trait GenerationRepairSource: GenerationRepairExtentSource {
-    fn current_manifest(&self, deadline: Deadline) -> Result<ReplicaGenerationManifest>;
+    fn current_manifest(&self, deadline: Deadline) -> Result<GenerationRepairManifestResponse>;
+
+    fn source_configuration_digest(&self) -> Option<Digest> {
+        None
+    }
 }
 
 fn member_bytes(
@@ -650,11 +782,10 @@ mod tests {
         .unwrap();
         let body = vec![0_u8; 1];
 
-        let wrong_length = GenerationRepairExtentResponse::new(
+        let wrong_length = GenerationRepairExtentResponse::new_logical(
             identity.clone(),
             identity.bytes - 1,
             identity.file.file_digest.clone(),
-            100,
             Box::new(Cursor::new(body.clone())),
         );
         assert_eq!(
@@ -662,11 +793,10 @@ mod tests {
             "REPLICA_REPAIR_SOURCE_PROTOCOL"
         );
 
-        let wrong_digest = GenerationRepairExtentResponse::new(
+        let wrong_digest = GenerationRepairExtentResponse::new_logical(
             identity.clone(),
             identity.bytes,
             Digest::blake3(b"wrong"),
-            100,
             Box::new(Cursor::new(body.clone())),
         );
         assert_eq!(
@@ -674,16 +804,71 @@ mod tests {
             "REPLICA_REPAIR_SOURCE_PROTOCOL"
         );
 
-        let excessive_headers = GenerationRepairExtentResponse::new(
+        let excessive_headers = GenerationRepairExtentResponse::new_http_application(
             identity.clone(),
             identity.bytes,
             identity.file.file_digest.clone(),
+            1,
             1025,
             Box::new(Cursor::new(body)),
-        );
+        )
+        .unwrap();
         assert_eq!(
             excessive_headers.into_validated(&request).unwrap_err().code,
             "REPLICA_REPAIR_SOURCE_PROTOCOL"
+        );
+    }
+
+    #[test]
+    fn transfer_receipts_separate_logical_and_http_application_layers() {
+        let logical = GenerationRepairTransferReceipt::logical(4096);
+        logical.validate().unwrap();
+        assert_eq!(logical.layer, GenerationRepairTransferLayer::Logical);
+        assert_eq!(logical.request_body_bytes, 0);
+        assert_eq!(logical.response_header_bytes, 0);
+
+        let http = GenerationRepairTransferReceipt::http_application(173, 521, 4096).unwrap();
+        assert_eq!(http.layer, GenerationRepairTransferLayer::HttpApplication);
+        assert_eq!(http.request_body_bytes, 173);
+        assert_eq!(http.response_header_bytes, 521);
+        assert_eq!(http.response_body_bytes, 4096);
+        let encoded = serde_json::to_vec(&http).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<GenerationRepairTransferReceipt>(&encoded).unwrap(),
+            http
+        );
+
+        let mut invalid_logical = logical;
+        invalid_logical.response_header_bytes = 1;
+        assert_eq!(
+            invalid_logical.validate().unwrap_err().code,
+            "REPLICA_REPAIR_SOURCE_PROTOCOL"
+        );
+        assert!(GenerationRepairTransferReceipt::http_application(0, 0, 1).is_err());
+    }
+
+    #[test]
+    fn http_extent_response_retains_application_request_evidence() {
+        let identity = GenerationRepairExtentIdentity::whole(
+            source_identity(),
+            7,
+            "database/data.bin",
+            merkle_file(),
+            GenerationRepairExtentMember::Payload,
+        )
+        .unwrap();
+        let response = GenerationRepairExtentResponse::new_http_application(
+            identity.clone(),
+            identity.bytes,
+            identity.file.file_digest.clone(),
+            173,
+            521,
+            Box::new(Cursor::new(Vec::<u8>::new())),
+        )
+        .unwrap();
+        assert_eq!(
+            response.transfer_receipt(),
+            GenerationRepairTransferReceipt::http_application(173, 521, identity.bytes).unwrap()
         );
     }
 
@@ -695,11 +880,10 @@ mod tests {
             &self,
             request: &GenerationRepairExtentRequest,
         ) -> Result<GenerationRepairExtentResponse> {
-            Ok(GenerationRepairExtentResponse::new(
+            Ok(GenerationRepairExtentResponse::new_logical(
                 request.identity.clone(),
                 request.identity.bytes,
                 request.identity.member_digest()?.clone(),
-                0,
                 Box::new(Cursor::new(Vec::<u8>::new())),
             ))
         }

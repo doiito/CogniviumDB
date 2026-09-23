@@ -37,11 +37,10 @@ impl GenerationRepairExtentSource for TestExtentSource {
             .get(&request.identity.source_file_ordinal)
             .cloned()
             .ok_or_else(|| StableError::new("TEST_SOURCE_MISSING", "test payload is absent"))?;
-        Ok(GenerationRepairExtentResponse::new(
+        Ok(GenerationRepairExtentResponse::new_logical(
             request.identity.clone(),
             request.identity.bytes,
             request.identity.member_digest()?.clone(),
-            128,
             Box::new(Cursor::new(body)),
         ))
     }

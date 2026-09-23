@@ -291,7 +291,8 @@ impl Database {
         request.deadline.check().map_err(replication_error)?;
         let source_manifest = observed_source
             .current_manifest(request.deadline)
-            .map_err(replication_error)?;
+            .map_err(replication_error)?
+            .into_manifest();
         source_manifest.validate().map_err(replication_error)?;
         let basis_name = reader
             .current_name()

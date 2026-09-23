@@ -1,9 +1,10 @@
 use std::{fmt, sync::Mutex};
 
-use cognivium_common::{Deadline, Result as StableResult, StableError};
+use cognivium_common::{Deadline, Digest, Result as StableResult, StableError};
 use cognivium_replication_local::{
     GenerationRepairExtentRequest, GenerationRepairExtentResponse, GenerationRepairExtentSource,
-    GenerationRepairSemanticReceipt, GenerationRepairSource, ReplicaGenerationManifest,
+    GenerationRepairManifestResponse, GenerationRepairSemanticReceipt, GenerationRepairSource,
+    GenerationRepairTransferLayer, GenerationRepairTransferReceipt,
 };
 use cognivium_resource_governor::{
     DeviceIoOperationLimits, DeviceIoOperationObserver, DeviceIoOperationReceipt, ResourceGovernor,
@@ -12,14 +13,21 @@ use serde::Serialize;
 
 use super::*;
 
-const REPAIR_RESOURCE_FORMAT_VERSION: u16 = 1;
+const REPAIR_RESOURCE_FORMAT_VERSION: u16 = 2;
 
-#[derive(Debug, Clone, Copy, Default, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
 pub struct ManagedReplicaRepairSourceReceipt {
+    pub source_configuration_digest: Option<Digest>,
+    pub transfer_layer: Option<GenerationRepairTransferLayer>,
     pub manifest_requests: u64,
+    pub manifest_request_body_bytes: u64,
+    pub manifest_response_header_bytes: u64,
+    pub manifest_response_body_bytes: u64,
     pub extent_requests: u64,
+    pub extent_request_body_bytes: u64,
     pub extent_response_header_bytes: u64,
     pub extent_response_body_bytes: u64,
+    pub http_application_complete: bool,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -55,32 +63,117 @@ impl fmt::Debug for ObservedRepairSource<'_> {
 
 impl<'a> ObservedRepairSource<'a> {
     pub(super) fn new(inner: &'a dyn GenerationRepairSource) -> Self {
+        let counters = ManagedReplicaRepairSourceReceipt {
+            source_configuration_digest: inner.source_configuration_digest(),
+            ..ManagedReplicaRepairSourceReceipt::default()
+        };
         Self {
             inner,
-            counters: Mutex::new(ManagedReplicaRepairSourceReceipt::default()),
+            counters: Mutex::new(counters),
         }
     }
 
     pub(super) fn receipt(&self) -> Result<ManagedReplicaRepairSourceReceipt> {
-        self.counters
+        let current_configuration = self.inner.source_configuration_digest();
+        let mut receipt = self
+            .counters
             .lock()
-            .map(|counters| *counters)
-            .map_err(|_| corrupt_message("repair source resource ledger is poisoned"))
+            .map_err(|_| corrupt_message("repair source resource ledger is poisoned"))?
+            .clone();
+        if current_configuration != receipt.source_configuration_digest {
+            return Err(corrupt_message(
+                "repair source configuration changed before resource sealing",
+            ));
+        }
+        receipt.http_application_complete = matches!(
+            receipt.transfer_layer,
+            Some(GenerationRepairTransferLayer::HttpApplication)
+        ) && receipt.source_configuration_digest.is_some()
+            && receipt.manifest_requests == 1;
+        Ok(receipt)
     }
 
-    fn record_manifest(&self) -> StableResult<()> {
-        let mut counters = self.counters.lock().map_err(|_| source_state_error())?;
-        counters.manifest_requests = checked_source_add(counters.manifest_requests, 1)?;
+    fn verify_source_configuration(&self) -> StableResult<()> {
+        let current = self.inner.source_configuration_digest();
+        let counters = self.counters.lock().map_err(|_| source_state_error())?;
+        if current != counters.source_configuration_digest {
+            return Err(StableError::new(
+                "REPAIR_SOURCE_CONFIGURATION_CHANGED",
+                "repair source configuration changed during one managed operation",
+            ));
+        }
         Ok(())
     }
 
-    fn record_extent(&self, header_bytes: u64, body_bytes: u64) -> StableResult<()> {
+    fn record_manifest(&self, transfer: GenerationRepairTransferReceipt) -> StableResult<()> {
+        transfer.validate()?;
+        self.verify_source_configuration()?;
         let mut counters = self.counters.lock().map_err(|_| source_state_error())?;
-        counters.extent_requests = checked_source_add(counters.extent_requests, 1)?;
-        counters.extent_response_header_bytes =
-            checked_source_add(counters.extent_response_header_bytes, header_bytes)?;
-        counters.extent_response_body_bytes =
-            checked_source_add(counters.extent_response_body_bytes, body_bytes)?;
+        let transfer_layer = merged_layer(counters.transfer_layer, transfer.layer)?;
+        if matches!(
+            transfer.layer,
+            GenerationRepairTransferLayer::HttpApplication
+        ) && (transfer.request_body_bytes != 0 || counters.source_configuration_digest.is_none())
+        {
+            return Err(StableError::new(
+                "REPAIR_RESOURCE_PROTOCOL",
+                "repair HTTP manifest evidence or configuration identity is invalid",
+            ));
+        }
+        let manifest_requests = checked_source_add(counters.manifest_requests, 1)?;
+        let manifest_request_body_bytes = checked_source_add(
+            counters.manifest_request_body_bytes,
+            transfer.request_body_bytes,
+        )?;
+        let manifest_response_header_bytes = checked_source_add(
+            counters.manifest_response_header_bytes,
+            transfer.response_header_bytes,
+        )?;
+        let manifest_response_body_bytes = checked_source_add(
+            counters.manifest_response_body_bytes,
+            transfer.response_body_bytes,
+        )?;
+        counters.transfer_layer = transfer_layer;
+        counters.manifest_requests = manifest_requests;
+        counters.manifest_request_body_bytes = manifest_request_body_bytes;
+        counters.manifest_response_header_bytes = manifest_response_header_bytes;
+        counters.manifest_response_body_bytes = manifest_response_body_bytes;
+        Ok(())
+    }
+
+    fn record_extent(&self, transfer: GenerationRepairTransferReceipt) -> StableResult<()> {
+        transfer.validate()?;
+        self.verify_source_configuration()?;
+        let mut counters = self.counters.lock().map_err(|_| source_state_error())?;
+        let transfer_layer = merged_layer(counters.transfer_layer, transfer.layer)?;
+        if matches!(
+            transfer.layer,
+            GenerationRepairTransferLayer::HttpApplication
+        ) && (transfer.request_body_bytes == 0 || counters.source_configuration_digest.is_none())
+        {
+            return Err(StableError::new(
+                "REPAIR_RESOURCE_PROTOCOL",
+                "repair HTTP extent evidence or configuration identity is invalid",
+            ));
+        }
+        let extent_requests = checked_source_add(counters.extent_requests, 1)?;
+        let extent_request_body_bytes = checked_source_add(
+            counters.extent_request_body_bytes,
+            transfer.request_body_bytes,
+        )?;
+        let extent_response_header_bytes = checked_source_add(
+            counters.extent_response_header_bytes,
+            transfer.response_header_bytes,
+        )?;
+        let extent_response_body_bytes = checked_source_add(
+            counters.extent_response_body_bytes,
+            transfer.response_body_bytes,
+        )?;
+        counters.transfer_layer = transfer_layer;
+        counters.extent_requests = extent_requests;
+        counters.extent_request_body_bytes = extent_request_body_bytes;
+        counters.extent_response_header_bytes = extent_response_header_bytes;
+        counters.extent_response_body_bytes = extent_response_body_bytes;
         Ok(())
     }
 }
@@ -90,20 +183,40 @@ impl GenerationRepairExtentSource for ObservedRepairSource<'_> {
         &self,
         request: &GenerationRepairExtentRequest,
     ) -> StableResult<GenerationRepairExtentResponse> {
+        self.verify_source_configuration()?;
         let response = self.inner.open_extent(request)?;
-        self.record_extent(
-            response.response_header_bytes(),
-            request.maximum_response_body_bytes,
-        )?;
+        self.record_extent(response.transfer_receipt())?;
         Ok(response)
     }
 }
 
 impl GenerationRepairSource for ObservedRepairSource<'_> {
-    fn current_manifest(&self, deadline: Deadline) -> StableResult<ReplicaGenerationManifest> {
-        let manifest = self.inner.current_manifest(deadline)?;
-        self.record_manifest()?;
-        Ok(manifest)
+    fn current_manifest(
+        &self,
+        deadline: Deadline,
+    ) -> StableResult<GenerationRepairManifestResponse> {
+        self.verify_source_configuration()?;
+        let response = self.inner.current_manifest(deadline)?;
+        self.record_manifest(response.transfer_receipt())?;
+        Ok(response)
+    }
+
+    fn source_configuration_digest(&self) -> Option<Digest> {
+        self.inner.source_configuration_digest()
+    }
+}
+
+fn merged_layer(
+    recorded: Option<GenerationRepairTransferLayer>,
+    layer: GenerationRepairTransferLayer,
+) -> StableResult<Option<GenerationRepairTransferLayer>> {
+    match recorded {
+        Some(recorded) if recorded != layer => Err(StableError::new(
+            "REPAIR_SOURCE_LAYER_CHANGED",
+            "repair source transfer layer changed during one managed operation",
+        )),
+        Some(recorded) => Ok(Some(recorded)),
+        None => Ok(Some(layer)),
     }
 }
 
@@ -172,7 +285,11 @@ pub(super) fn finalize_repair_resources(
     let semantic_metadata = semantic.map_or(0, |receipt| receipt.metadata_operations);
     let total_logical_read_bytes = checked_receipt_add(
         checked_receipt_add(
-            local_io.completed_read_bytes,
+            checked_receipt_add(
+                local_io.completed_read_bytes,
+                source.manifest_response_body_bytes,
+                "repair logical read receipt",
+            )?,
             source.extent_response_body_bytes,
             "repair logical read receipt",
         )?,
@@ -231,8 +348,95 @@ fn source_state_error() -> StableError {
 mod tests {
     use super::*;
 
+    #[derive(Debug)]
+    struct MutableConfigurationSource {
+        configuration: Mutex<Option<Digest>>,
+    }
+
+    impl GenerationRepairExtentSource for MutableConfigurationSource {
+        fn open_extent(
+            &self,
+            _request: &GenerationRepairExtentRequest,
+        ) -> StableResult<GenerationRepairExtentResponse> {
+            Err(StableError::new(
+                "TEST_UNUSED",
+                "test source was not called",
+            ))
+        }
+    }
+
+    impl GenerationRepairSource for MutableConfigurationSource {
+        fn current_manifest(
+            &self,
+            _deadline: Deadline,
+        ) -> StableResult<GenerationRepairManifestResponse> {
+            Err(StableError::new(
+                "TEST_UNUSED",
+                "test source was not called",
+            ))
+        }
+
+        fn source_configuration_digest(&self) -> Option<Digest> {
+            self.configuration.lock().unwrap().clone()
+        }
+    }
+
     #[test]
     fn source_counter_overflow_is_fail_closed() {
         assert!(checked_source_add(u64::MAX, 1).is_err());
+    }
+
+    #[test]
+    fn source_counter_failure_is_atomic() {
+        let source = MutableConfigurationSource {
+            configuration: Mutex::new(None),
+        };
+        let observed = ObservedRepairSource::new(&source);
+        observed.counters.lock().unwrap().extent_requests = u64::MAX;
+        assert_eq!(
+            observed
+                .record_extent(GenerationRepairTransferReceipt::logical(1))
+                .unwrap_err()
+                .code,
+            "REPAIR_RESOURCE_LIMIT"
+        );
+        let receipt = observed.receipt().unwrap();
+        assert_eq!(receipt.extent_requests, u64::MAX);
+        assert_eq!(receipt.extent_response_body_bytes, 0);
+        assert_eq!(receipt.transfer_layer, None);
+    }
+
+    #[test]
+    fn transfer_layer_drift_is_fail_closed() {
+        let layer = merged_layer(None, GenerationRepairTransferLayer::Logical).unwrap();
+        assert_eq!(
+            merged_layer(layer, GenerationRepairTransferLayer::HttpApplication)
+                .unwrap_err()
+                .code,
+            "REPAIR_SOURCE_LAYER_CHANGED"
+        );
+    }
+
+    #[test]
+    fn source_configuration_drift_is_rejected_at_seal() {
+        let source = MutableConfigurationSource {
+            configuration: Mutex::new(Some(Digest::blake3(b"source-a"))),
+        };
+        let observed = ObservedRepairSource::new(&source);
+        *source.configuration.lock().unwrap() = Some(Digest::blake3(b"source-b"));
+        assert!(observed.receipt().is_err());
+    }
+
+    #[test]
+    fn http_evidence_requires_a_non_secret_configuration_identity() {
+        let source = MutableConfigurationSource {
+            configuration: Mutex::new(None),
+        };
+        let observed = ObservedRepairSource::new(&source);
+        let transfer = GenerationRepairTransferReceipt::http_application(128, 256, 512).unwrap();
+        assert_eq!(
+            observed.record_extent(transfer).unwrap_err().code,
+            "REPAIR_RESOURCE_PROTOCOL"
+        );
     }
 }

@@ -96,3 +96,10 @@ EOF验证，因此成功回执中的body字节等于本次调用实际接受的�
   拒绝，所有负例前后目标目录逐字节相同；CLI拒绝显式0上限；
 - 全workspace/all-targets/all-features测试、strict Clippy、默认特性检查、完整release构建、架构/文件规模、
   正式文档及Rust 1.98.1统一门禁均通过；GitHub runner若因账户付款/额度未启动，不得记录为x86-64或ARM64通过。
+
+## 8. 后续细化
+
+ADR-0269已在不改变本决策本地I/O和父内存边界的前提下，将来源回执升级为Manifest与extent统一的HTTP应用层请求body、
+响应header/body分项及非密钥配置摘要。因此本决策中“Manifest真实wire尚未计量”现应精确理解为：Manifest应用层响应
+header/body已经计量，但完整请求header、DNS、TCP/TLS、重传、socket buffer及物理网络字节仍未计量，
+`transport_wire_complete`继续为false。

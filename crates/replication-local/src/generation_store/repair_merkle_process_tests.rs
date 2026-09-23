@@ -96,11 +96,10 @@ impl GenerationRepairExtentSource for FileExtentSource {
             .ok_or_else(|| test_error("test extent exceeds its member"))?
             .to_vec();
         self.calls.lock().unwrap().push(request.identity.clone());
-        Ok(GenerationRepairExtentResponse::new(
+        Ok(GenerationRepairExtentResponse::new_logical(
             request.identity.clone(),
             body.len() as u64,
             Digest::blake3(&body),
-            0,
             Box::new(Cursor::new(body)),
         ))
     }

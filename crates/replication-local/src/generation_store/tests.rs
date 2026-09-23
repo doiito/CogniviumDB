@@ -1090,11 +1090,10 @@ impl GenerationRepairExtentSource for FlatRepairSource {
         if self.short_next.swap(false, Ordering::Relaxed) {
             body.pop();
         }
-        Ok(GenerationRepairExtentResponse::new(
+        Ok(GenerationRepairExtentResponse::new_logical(
             request.identity.clone(),
             request.identity.bytes,
             request.identity.member_digest()?.clone(),
-            128,
             Box::new(Cursor::new(body)),
         ))
     }

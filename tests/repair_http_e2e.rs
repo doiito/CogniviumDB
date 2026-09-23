@@ -103,8 +103,13 @@ impl GenerationRepairSource for FailFirstExtentSource {
     fn current_manifest(
         &self,
         deadline: Deadline,
-    ) -> cognivium_common::Result<ReplicaGenerationManifest> {
-        self.inner.current_manifest(deadline)
+    ) -> cognivium_common::Result<cognivium_replication_local::GenerationRepairManifestResponse>
+    {
+        GenerationRepairSource::current_manifest(&self.inner, deadline)
+    }
+
+    fn source_configuration_digest(&self) -> Option<cognivium_common::Digest> {
+        self.inner.source_configuration_digest()
     }
 }
 
@@ -631,12 +636,29 @@ async fn managed_replica_socket_serves_exact_flat_merkle_and_sidecar_extents() {
         .unwrap();
     let discovered = tokio::task::spawn_blocking({
         let client = client.clone();
-        move || client.current_manifest(Deadline::after(Duration::from_secs(30)))
+        move || {
+            GenerationRepairSource::current_manifest(
+                &client,
+                Deadline::after(Duration::from_secs(30)),
+            )
+        }
     })
     .await
     .unwrap()
     .unwrap();
-    assert_eq!(discovered, manifest);
+    let transfer = discovered.transfer_receipt();
+    assert_eq!(
+        transfer.layer,
+        cognivium_replication_local::GenerationRepairTransferLayer::HttpApplication
+    );
+    assert_eq!(transfer.request_body_bytes, 0);
+    assert!(transfer.response_header_bytes > 0);
+    assert_eq!(
+        transfer.response_body_bytes,
+        u64::try_from(serde_json::to_vec(&manifest).unwrap().len()).unwrap()
+    );
+    assert!(client.source_configuration_digest().is_some());
+    assert_eq!(discovered.into_manifest(), manifest);
 
     let flat = whole_request(
         &manifest,
@@ -1543,6 +1565,60 @@ async fn remote_manifest_and_extents_publish_with_real_engine_receipt() {
                 .as_u64()
                 .is_some_and(|bytes| bytes > 0)
         );
+        assert_eq!(published["receipt"]["resources"]["format_version"], 2);
+        assert_eq!(
+            published["receipt"]["resources"]["source"]["transfer_layer"],
+            "http_application"
+        );
+        assert!(
+            published["receipt"]["resources"]["source"]["source_configuration_digest"]["value"]
+                .as_str()
+                .is_some_and(|value| value.len() == 64)
+        );
+        assert_eq!(
+            published["receipt"]["resources"]["source"]["manifest_requests"],
+            1
+        );
+        assert_eq!(
+            published["receipt"]["resources"]["source"]["manifest_request_body_bytes"],
+            0
+        );
+        assert!(
+            published["receipt"]["resources"]["source"]["manifest_response_header_bytes"]
+                .as_u64()
+                .is_some_and(|bytes| bytes > 0)
+        );
+        assert!(
+            published["receipt"]["resources"]["source"]["manifest_response_body_bytes"]
+                .as_u64()
+                .is_some_and(|bytes| bytes > 0)
+        );
+        assert!(
+            published["receipt"]["resources"]["source"]["extent_request_body_bytes"]
+                .as_u64()
+                .is_some_and(|bytes| bytes > 0)
+        );
+        assert_eq!(
+            published["receipt"]["resources"]["source"]["http_application_complete"],
+            true
+        );
+        let resources = &published["receipt"]["resources"];
+        let expected_logical_read_bytes = resources["local_io"]["completed_read_bytes"]
+            .as_u64()
+            .unwrap()
+            + resources["source"]["manifest_response_body_bytes"]
+                .as_u64()
+                .unwrap()
+            + resources["source"]["extent_response_body_bytes"]
+                .as_u64()
+                .unwrap()
+            + published["receipt"]["semantic_receipt"]["logical_read_bytes"]
+                .as_u64()
+                .unwrap();
+        assert_eq!(
+            resources["total_logical_read_bytes"],
+            expected_logical_read_bytes
+        );
         assert_eq!(published["receipt"]["resources"]["semantic_included"], true);
         assert_eq!(
             published["receipt"]["resources"]["transport_wire_complete"],
@@ -1564,8 +1640,26 @@ async fn remote_manifest_and_extents_publish_with_real_engine_receipt() {
                 assert_eq!(resources.local_io.completed_write_bytes, 0);
                 assert_eq!(resources.source.manifest_requests, 1);
                 assert_eq!(resources.source.extent_requests, 0);
+                assert_eq!(resources.format_version, 2);
+                assert_eq!(
+                    resources.source.transfer_layer,
+                    Some(
+                        cognivium_replication_local::GenerationRepairTransferLayer::HttpApplication
+                    )
+                );
+                assert!(resources.source.source_configuration_digest.is_some());
+                assert_eq!(resources.source.manifest_request_body_bytes, 0);
+                assert!(resources.source.manifest_response_header_bytes > 0);
+                assert!(resources.source.manifest_response_body_bytes > 0);
+                assert_eq!(resources.source.extent_request_body_bytes, 0);
+                assert!(resources.source.http_application_complete);
                 assert!(!resources.semantic_included);
                 assert!(!resources.transport_wire_complete);
+                assert_eq!(
+                    resources.total_logical_read_bytes,
+                    resources.local_io.completed_read_bytes
+                        + resources.source.manifest_response_body_bytes
+                );
                 assert!(resources.operation_memory_peak_bytes > 0);
                 (
                     resources.local_io.admitted_data_bytes,

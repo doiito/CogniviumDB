@@ -183,11 +183,10 @@ impl GenerationRepairExtentSource for LocalGenerationRepairExtentSession {
             .seek(SeekFrom::Start(request.identity.offset))
             .map_err(crate::io_error)?;
         effective_deadline.check()?;
-        Ok(GenerationRepairExtentResponse::new(
+        Ok(GenerationRepairExtentResponse::new_logical(
             request.identity.clone(),
             request.identity.bytes,
             digest.clone(),
-            0,
             Box::new(LocalExtentReader {
                 reader: Some(reader),
                 pin: Some(Arc::clone(&self.state)),

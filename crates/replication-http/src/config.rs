@@ -1,6 +1,7 @@
 use std::fmt;
 use std::time::Duration;
 
+use cognivium_common::Digest;
 use reqwest::Url;
 
 use crate::ReplicationHttpError;
@@ -20,6 +21,7 @@ pub struct ReplicationHttpConfig {
     pub(crate) max_manifest_bytes: usize,
     pub(crate) user_agent: String,
     pub(crate) maximum_repair_response_header_bytes: u64,
+    repair_source_configuration_digest: Digest,
 }
 
 impl fmt::Debug for ReplicationHttpConfig {
@@ -36,6 +38,10 @@ impl fmt::Debug for ReplicationHttpConfig {
                 &self.maximum_repair_response_header_bytes,
             )
             .field("user_agent", &self.user_agent)
+            .field(
+                "repair_source_configuration_digest",
+                &self.repair_source_configuration_digest,
+            )
             .finish()
     }
 }
@@ -60,6 +66,10 @@ impl ReplicationHttpConfig {
 
     pub fn base_url(&self) -> &Url {
         &self.base_url
+    }
+
+    pub fn repair_source_configuration_digest(&self) -> &Digest {
+        &self.repair_source_configuration_digest
     }
 }
 
@@ -165,6 +175,14 @@ impl ReplicationHttpConfigBuilder {
             ));
         }
         base_url.set_path("");
+        let repair_source_configuration_digest = repair_source_configuration_digest(
+            &base_url,
+            self.connect_timeout,
+            self.request_timeout,
+            self.max_manifest_bytes,
+            &self.user_agent,
+            self.maximum_repair_response_header_bytes,
+        );
         Ok(ReplicationHttpConfig {
             base_url,
             bearer_token: self.bearer_token,
@@ -173,8 +191,38 @@ impl ReplicationHttpConfigBuilder {
             max_manifest_bytes: self.max_manifest_bytes,
             user_agent: self.user_agent,
             maximum_repair_response_header_bytes: self.maximum_repair_response_header_bytes,
+            repair_source_configuration_digest,
         })
     }
+}
+
+fn repair_source_configuration_digest(
+    base_url: &Url,
+    connect_timeout: Duration,
+    request_timeout: Duration,
+    max_manifest_bytes: usize,
+    user_agent: &str,
+    maximum_repair_response_header_bytes: u64,
+) -> Digest {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"cognivium-repair-http-source-configuration-v1\0");
+    update_bytes(&mut hasher, base_url.as_str().as_bytes());
+    update_duration(&mut hasher, connect_timeout);
+    update_duration(&mut hasher, request_timeout);
+    hasher.update(&(max_manifest_bytes as u64).to_be_bytes());
+    update_bytes(&mut hasher, user_agent.as_bytes());
+    hasher.update(&maximum_repair_response_header_bytes.to_be_bytes());
+    Digest::from_blake3_bytes(*hasher.finalize().as_bytes())
+}
+
+fn update_duration(hasher: &mut blake3::Hasher, duration: Duration) {
+    hasher.update(&duration.as_secs().to_be_bytes());
+    hasher.update(&duration.subsec_nanos().to_be_bytes());
+}
+
+fn update_bytes(hasher: &mut blake3::Hasher, bytes: &[u8]) {
+    hasher.update(&(bytes.len() as u64).to_be_bytes());
+    hasher.update(bytes);
 }
 
 fn validate_timeout(name: &str, value: Duration) -> Result<(), ReplicationHttpError> {
@@ -245,5 +293,54 @@ mod tests {
                 .build()
                 .is_err()
         );
+    }
+
+    #[test]
+    fn source_configuration_digest_excludes_credentials_and_binds_public_policy() {
+        let base = ReplicationHttpConfig::builder("https://example.com", "first-secret")
+            .build()
+            .unwrap();
+        let rotated = ReplicationHttpConfig::builder("https://example.com", "second-secret")
+            .build()
+            .unwrap();
+        assert_eq!(
+            base.repair_source_configuration_digest(),
+            rotated.repair_source_configuration_digest()
+        );
+
+        let changed = [
+            ReplicationHttpConfig::builder("https://other.example.com", "first-secret")
+                .build()
+                .unwrap(),
+            ReplicationHttpConfig::builder("https://example.com", "first-secret")
+                .connect_timeout(Duration::from_secs(6))
+                .build()
+                .unwrap(),
+            ReplicationHttpConfig::builder("https://example.com", "first-secret")
+                .request_timeout(Duration::from_secs(31))
+                .build()
+                .unwrap(),
+            ReplicationHttpConfig::builder("https://example.com", "first-secret")
+                .max_manifest_bytes(DEFAULT_MAX_MANIFEST_BYTES - 1)
+                .build()
+                .unwrap(),
+            ReplicationHttpConfig::builder("https://example.com", "first-secret")
+                .user_agent("different-agent")
+                .build()
+                .unwrap(),
+            ReplicationHttpConfig::builder("https://example.com", "first-secret")
+                .maximum_repair_response_header_bytes(
+                    cognivium_replication_local::GENERATION_REPAIR_MAX_RESPONSE_HEADER_BYTES - 1,
+                )
+                .build()
+                .unwrap(),
+        ];
+        for config in changed {
+            assert_ne!(
+                base.repair_source_configuration_digest(),
+                config.repair_source_configuration_digest()
+            );
+        }
+        assert!(!format!("{base:?}").contains("first-secret"));
     }
 }

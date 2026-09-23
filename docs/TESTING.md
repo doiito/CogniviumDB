@@ -221,12 +221,14 @@ ADR-0266的production profile `strace`测试继续覆盖相同入口，确保新
 
 ## 完整修复请求资源回执
 
-ADR-0268由`remote_manifest_and_extents_publish_with_real_engine_receipt`在持久项目目录和真实loopback socket
-完成中断后workspace恢复、独立CLI发布及重复幂等调用。发布JSON必须报告非零本地写、非零来源extent/header/body、
-独立语义阶段和非零父内存峰值；幂等回执必须为一次Manifest请求、零extent、零本地写且不包含语义阶段。
+ADR-0268/0269由`remote_manifest_and_extents_publish_with_real_engine_receipt`在持久项目目录和真实loopback socket
+完成中断后workspace恢复、独立CLI发布及重复幂等调用。发布JSON必须报告非零本地写、Manifest零请求body和非零
+响应header/body、非零extent请求/响应body及响应header、HTTP应用层、非密钥配置摘要、独立语义阶段和非零父内存峰值；
+幂等回执必须为一次Manifest请求、零extent、零本地写且不包含语义阶段。两条成功路径都必须精确核对总逻辑读取守恒，
+并报告`http_application_complete=true`。
 随后将幂等路径实际data或metadata计数分别减1，必须得到`IO_OPERATION_LIMIT`；父内存少一个observer额度必须
-在root内容I/O前拒绝，三个负例前后目标目录逐字节相同。`transport_wire_complete`必须保持false，直到来源Manifest、
-socket/TLS和内核缓冲进入经过验证的传输收据。
+在root内容I/O前拒绝，三个负例前后目标目录逐字节相同。`transport_wire_complete`必须保持false，直到完整请求header、
+DNS、socket/TLS/TCP、重传和内核缓冲进入经过验证的传输收据；HTTP应用层完成不能替代该门禁。
 
 ## 尚需外部认证
 

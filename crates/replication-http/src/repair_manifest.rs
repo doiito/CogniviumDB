@@ -1,7 +1,9 @@
 use std::io::{self, Read};
 
 use cognivium_common::{Deadline, Digest, Result, StableError};
-use cognivium_replication_local::ReplicaGenerationManifest;
+use cognivium_replication_local::{
+    GenerationRepairManifestResponse, GenerationRepairTransferReceipt, ReplicaGenerationManifest,
+};
 use reqwest::StatusCode;
 use reqwest::blocking::Client;
 use reqwest::header::{
@@ -25,7 +27,7 @@ pub(crate) fn fetch_current_manifest(
     config: &ReplicationHttpConfig,
     client: &Client,
     deadline: Deadline,
-) -> Result<ReplicaGenerationManifest> {
+) -> Result<GenerationRepairManifestResponse> {
     deadline.check()?;
     let timeout = deadline.remaining().min(config.request_timeout);
     if timeout.is_zero() {
@@ -58,7 +60,8 @@ pub(crate) fn fetch_current_manifest(
             retryable: retryable_status(status),
         });
     }
-    if header_bytes(response.headers())? > config.maximum_repair_response_header_bytes {
+    let response_header_bytes = header_bytes(response.headers())?;
+    if response_header_bytes > config.maximum_repair_response_header_bytes {
         return Err(protocol(
             "repair generation manifest response headers exceed configured limit",
         ));
@@ -87,9 +90,9 @@ pub(crate) fn fetch_current_manifest(
         )
         .map_err(protocol_header)?;
     }
-    let declared =
+    let declared_body_bytes =
         required_u64(response.headers(), CONTENT_LENGTH.as_str()).map_err(protocol_header)?;
-    let declared = usize::try_from(declared)
+    let declared = usize::try_from(declared_body_bytes)
         .ok()
         .filter(|bytes| (1..=config.max_manifest_bytes).contains(bytes))
         .ok_or_else(|| protocol("repair generation manifest body length is invalid"))?;
@@ -144,7 +147,14 @@ pub(crate) fn fetch_current_manifest(
             "repair generation manifest JSON encoding is not canonical",
         ));
     }
-    Ok(manifest)
+    GenerationRepairManifestResponse::new(
+        manifest,
+        GenerationRepairTransferReceipt::http_application(
+            0,
+            response_header_bytes,
+            declared_body_bytes,
+        )?,
+    )
 }
 
 fn parse_required_digest(

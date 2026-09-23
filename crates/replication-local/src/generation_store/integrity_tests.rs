@@ -100,11 +100,10 @@ impl GenerationRepairExtentSource for MerkleRepairSource {
         let start = usize::try_from(request.identity.offset).unwrap();
         let end = usize::try_from(request.identity.offset + request.identity.bytes).unwrap();
         let body = member[start..end].to_vec();
-        Ok(GenerationRepairExtentResponse::new(
+        Ok(GenerationRepairExtentResponse::new_logical(
             request.identity.clone(),
             request.identity.bytes,
             Digest::blake3(&body),
-            128,
             Box::new(Cursor::new(body)),
         ))
     }

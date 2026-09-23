@@ -80,9 +80,12 @@ pub use repair_semantic::{
 };
 pub use repair_source::{
     GENERATION_REPAIR_EXTENT_FORMAT_VERSION, GENERATION_REPAIR_MAX_RESPONSE_HEADER_BYTES,
-    GenerationRepairExtentIdentity, GenerationRepairExtentMember, GenerationRepairExtentReader,
-    GenerationRepairExtentRequest, GenerationRepairExtentResponse, GenerationRepairExtentSource,
-    GenerationRepairExtentSourceIdentity, GenerationRepairSource, ValidatedGenerationRepairExtent,
+    GENERATION_REPAIR_TRANSFER_FORMAT_VERSION, GenerationRepairExtentIdentity,
+    GenerationRepairExtentMember, GenerationRepairExtentReader, GenerationRepairExtentRequest,
+    GenerationRepairExtentResponse, GenerationRepairExtentSource,
+    GenerationRepairExtentSourceIdentity, GenerationRepairManifestResponse, GenerationRepairSource,
+    GenerationRepairTransferLayer, GenerationRepairTransferReceipt,
+    ValidatedGenerationRepairExtent,
 };
 pub use repair_workspace::GenerationRepairWorkspace;
 pub use scrub::{
