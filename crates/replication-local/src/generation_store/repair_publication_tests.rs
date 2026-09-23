@@ -217,6 +217,7 @@ fn fault_cases() -> Vec<FaultCase> {
             RepairPublicationFaultPoint::BeforeCurrentPublish,
             RepairPublicationFaultPoint::CurrentPublished,
         ])
+        .chain(RepairPublicationFaultPoint::AUDIT_AND_RECLAMATION)
         .map(|point| FaultCase {
             point,
             occurrence: 1,
@@ -433,6 +434,145 @@ fn repair_publication_collision_payload_corruption_never_switches_current() {
     assert_eq!(recovery_memory.usage().used, 0);
 }
 
+#[test]
+fn retired_journal_with_unknown_member_fails_without_deletion() {
+    let template = PublicationTemplate::new();
+    let (root, governor, config, mut store, memory, workspace) = template.instantiate();
+    let controller = RepairPublicationFaultController::default();
+    controller
+        .arm(
+            RepairPublicationFaultPoint::JournalRetired,
+            1,
+            FaultAction::Error,
+        )
+        .unwrap();
+    assert!(
+        store
+            .publish_generation_repair_with_faults(
+                workspace,
+                &TestSemanticVerifier::new(),
+                controller,
+            )
+            .is_err()
+    );
+    drop(store);
+    assert_eq!(memory.usage().used, 0);
+    let retired = fs::read_dir(root.path().join(STAGING_DIRECTORY))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(super::repair_publish_audit::is_retired_journal_name)
+        })
+        .unwrap();
+    let unknown = retired.join("UNKNOWN");
+    fs::write(&unknown, b"must-not-delete").unwrap();
+    fs::File::open(&unknown).unwrap().sync_all().unwrap();
+    fs::File::open(&retired).unwrap().sync_all().unwrap();
+
+    let error = LocalGenerationStore::open(root.path(), governor, config).unwrap_err();
+    assert_eq!(error.code, "REPLICA_REPAIR_PUBLICATION_AUDIT_LIMIT");
+    assert_eq!(fs::read(unknown).unwrap(), b"must-not-delete");
+}
+
+#[test]
+fn audit_corruption_fails_closed_without_removing_visible_generation() {
+    let template = PublicationTemplate::new();
+    let (root, governor, config, mut store, memory, workspace) = template.instantiate();
+    store
+        .publish_generation_repair(workspace, &TestSemanticVerifier::new())
+        .unwrap();
+    drop(store);
+    assert_eq!(memory.usage().used, 0);
+    let audit = root
+        .path()
+        .join(super::repair_publish_audit::REPAIR_AUDIT_FILE);
+    let mut bytes = fs::read(&audit).unwrap();
+    bytes.push(b'\n');
+    fs::write(&audit, bytes).unwrap();
+    fs::File::open(&audit).unwrap().sync_all().unwrap();
+
+    let error = LocalGenerationStore::open(root.path(), governor, config).unwrap_err();
+    assert_eq!(error.code, "REPLICA_REPAIR_PUBLICATION_AUDIT_INVALID");
+    assert!(
+        root.path()
+            .join(GENERATIONS_DIRECTORY)
+            .join(template.source_manifest.generation_name().unwrap())
+            .is_dir()
+    );
+}
+
+#[test]
+fn legacy_terminal_journal_is_reclaimed_after_current_advances_to_descendant() {
+    let template = PublicationTemplate::new();
+    let (root, governor, config, mut store, memory, workspace) = template.instantiate();
+    let controller = RepairPublicationFaultController::default();
+    controller
+        .arm(
+            RepairPublicationFaultPoint::AuditNextCreated,
+            1,
+            FaultAction::Error,
+        )
+        .unwrap();
+    assert!(
+        store
+            .publish_generation_repair_with_faults(
+                workspace,
+                &TestSemanticVerifier::new(),
+                controller,
+            )
+            .is_err()
+    );
+    drop(store);
+    assert_eq!(memory.usage().used, 0);
+
+    let journal = root.path().join(STAGING_DIRECTORY).join(format!(
+        "{}{}",
+        super::repair_publish_journal::REPAIR_PUBLICATION_PREFIX,
+        template.execution_digest.value
+    ));
+    let held_root = persistent_test_directory();
+    let held = held_root.path().join("terminal-journal");
+    fs::rename(&journal, &held).unwrap();
+    fs::File::open(root.path().join(STAGING_DIRECTORY))
+        .unwrap()
+        .sync_all()
+        .unwrap();
+
+    let mut store = LocalGenerationStore::open(root.path(), governor.clone(), config).unwrap();
+    let current = store.current().unwrap().unwrap();
+    assert_eq!(current.manifest, template.source_manifest);
+    let state = next_state(&current.manifest.receiver, b"post-repair-descendant");
+    let staging = staged_generation(
+        &store,
+        &governor,
+        config,
+        &state,
+        b"repair-publication-fault-format",
+    );
+    let descendant = manifest_for(
+        &staging,
+        Some(current.manifest.generation_digest.clone()),
+        state,
+    );
+    store.publish(staging, &descendant).unwrap();
+    drop(store);
+
+    fs::rename(&held, &journal).unwrap();
+    fs::File::open(root.path().join(STAGING_DIRECTORY))
+        .unwrap()
+        .sync_all()
+        .unwrap();
+    let reopened = LocalGenerationStore::open(root.path(), governor, config).unwrap();
+    assert_eq!(reopened.current().unwrap().unwrap().manifest, descendant);
+    assert!(!journal.exists());
+    let audit = super::repair_publish_audit::read(&reopened)
+        .unwrap()
+        .unwrap();
+    assert_eq!(audit.execution_digest(), &template.execution_digest);
+}
+
 fn run_in_process_fault_matrix(action: FaultAction) {
     let template = PublicationTemplate::new();
     for case in fault_cases() {
@@ -506,7 +646,10 @@ fn finish_after_fault(
         super::repair_publish_journal::REPAIR_PUBLICATION_PREFIX,
         execution_digest.value
     ));
-    let receipt = if journal.is_dir() {
+    let audited = super::repair_publish_audit::read(&store)
+        .unwrap()
+        .is_some_and(|audit| audit.execution_digest() == execution_digest);
+    let receipt = if journal.is_dir() || audited {
         store
             .recover_generation_repair_publication(
                 execution_digest,
@@ -535,6 +678,19 @@ fn finish_after_fault(
     assert_eq!(
         again.publication_journal_sequence,
         receipt.publication_journal_sequence
+    );
+    assert_eq!(
+        again.publication_audit_digest,
+        receipt.publication_audit_digest
+    );
+    assert_eq!(
+        again.publication_audit_sequence,
+        receipt.publication_audit_sequence
+    );
+    assert!(!journal.exists());
+    assert!(
+        root.join(super::repair_publish_audit::REPAIR_AUDIT_FILE)
+            .is_file()
     );
     assert_eq!(memory.usage().used, 0);
 }

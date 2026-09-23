@@ -473,6 +473,10 @@ impl RepairPublicationSlot {
         &self.semantic_receipt_digest
     }
 
+    pub(super) fn slot_digest(&self) -> &Digest {
+        &self.slot_digest
+    }
+
     pub(super) fn encode(&self, bootstrap: &RepairPublicationBootstrap) -> Result<Vec<u8>> {
         self.validate(bootstrap)?;
         bounded_json::serialize(self, bootstrap.maximum_slot_bytes())
@@ -608,6 +612,8 @@ pub(super) struct RepairPublicationJournalInspection {
     pub(super) observed_phase: RepairPublicationPhase,
     bootstrap: RepairPublicationBootstrap,
     sequence: u64,
+    semantic_receipt_digest: Digest,
+    slot_digest: Digest,
 }
 
 impl RepairPublicationJournalInspection {
@@ -621,6 +627,26 @@ impl RepairPublicationJournalInspection {
 
     pub(super) fn semantic_profile_digest(&self) -> &Digest {
         &self.bootstrap.semantic_profile_digest
+    }
+
+    pub(super) fn source_generation_digest(&self) -> &Digest {
+        &self.bootstrap.source_generation_digest
+    }
+
+    pub(super) fn source_receiver_state_digest(&self) -> &Digest {
+        &self.bootstrap.source_receiver_state_digest
+    }
+
+    pub(super) fn manifest_document_digest(&self) -> &Digest {
+        &self.bootstrap.manifest_document_digest
+    }
+
+    pub(super) fn semantic_receipt_digest(&self) -> &Digest {
+        &self.semantic_receipt_digest
+    }
+
+    pub(super) fn slot_digest(&self) -> &Digest {
+        &self.slot_digest
     }
 
     pub(super) fn bootstrap_digest(&self) -> Result<Digest> {
@@ -776,12 +802,22 @@ pub(super) fn inspect_journal(
         observed_phase: slot.phase(),
         bootstrap,
         sequence: slot.sequence(),
+        semantic_receipt_digest: slot.semantic_receipt_digest().clone(),
+        slot_digest: slot.slot_digest().clone(),
     })
 }
 
 pub(super) fn validate_journal_filesystem_facts(
     store: &LocalGenerationStore,
     inspection: &RepairPublicationJournalInspection,
+) -> Result<RepairPublicationPhase> {
+    validate_journal_filesystem_facts_with_ancestry(store, inspection, None)
+}
+
+pub(super) fn validate_journal_filesystem_facts_with_ancestry(
+    store: &LocalGenerationStore,
+    inspection: &RepairPublicationJournalInspection,
+    current_ancestry: Option<&std::collections::BTreeSet<String>>,
 ) -> Result<RepairPublicationPhase> {
     let candidate = store
         .staging
@@ -850,6 +886,25 @@ pub(super) fn validate_journal_filesystem_facts(
         RepairPublicationPhase::GenerationMoved if current_is_source => {
             RepairPublicationPhase::CurrentVisible
         }
+        RepairPublicationPhase::GenerationMoved
+            if inspection.phase == RepairPublicationPhase::CurrentVisible
+                && current_ancestry.is_some_and(|ancestry| {
+                    ancestry.contains(&inspection.bootstrap.source_generation_digest.value)
+                }) =>
+        {
+            RepairPublicationPhase::CurrentVisible
+        }
+        RepairPublicationPhase::GenerationMoved
+            if inspection.phase == RepairPublicationPhase::CurrentVisible
+                && current_ancestry.is_none()
+                && current_descends_from(
+                    store,
+                    &current.manifest,
+                    &inspection.bootstrap.source_generation_digest,
+                )? =>
+        {
+            RepairPublicationPhase::CurrentVisible
+        }
         RepairPublicationPhase::GenerationMoved if current_is_basis => {
             RepairPublicationPhase::GenerationMoved
         }
@@ -872,6 +927,73 @@ pub(super) fn validate_journal_filesystem_facts(
         ));
     }
     Ok(observed_phase)
+}
+
+pub(super) fn authenticated_current_ancestry(
+    store: &LocalGenerationStore,
+) -> Result<std::collections::BTreeSet<String>> {
+    let current_name =
+        current_generation_name(&store.root, &store.governor, store.context, store.config)?
+            .ok_or_else(|| conflict("repair publication CURRENT is absent"))?;
+    let current = load_generation_manifest(
+        &store.generations,
+        &current_name,
+        &store.governor,
+        store.context,
+        store.config,
+    )?;
+    current_ancestry(store, &current.manifest)
+}
+
+fn current_descends_from(
+    store: &LocalGenerationStore,
+    current: &ReplicaGenerationManifest,
+    ancestor: &Digest,
+) -> Result<bool> {
+    Ok(current_ancestry(store, current)?.contains(&ancestor.value))
+}
+
+fn current_ancestry(
+    store: &LocalGenerationStore,
+    current: &ReplicaGenerationManifest,
+) -> Result<std::collections::BTreeSet<String>> {
+    let entries = super::validated_generation_entries(
+        &store.generations,
+        &store.governor,
+        store.context,
+        store.config,
+    )?;
+    let mut manifests = std::collections::BTreeMap::new();
+    for (name, _, _) in entries {
+        let installed = load_generation_manifest(
+            &store.generations,
+            &name,
+            &store.governor,
+            store.context,
+            store.config,
+        )?;
+        let key = installed.manifest.generation_digest.value.clone();
+        if manifests.insert(key, installed.manifest).is_some() {
+            return Err(conflict(
+                "repair publication generation chain contains duplicate digests",
+            ));
+        }
+    }
+    let mut cursor = current;
+    let mut seen = std::collections::BTreeSet::new();
+    loop {
+        if !seen.insert(cursor.generation_digest.value.clone()) {
+            return Err(conflict(
+                "repair publication generation chain contains a cycle",
+            ));
+        }
+        let Some(parent) = cursor.parent_generation_digest.as_ref() else {
+            return Ok(seen);
+        };
+        cursor = manifests.get(&parent.value).ok_or_else(|| {
+            conflict("repair publication generation chain is missing an ancestor")
+        })?;
+    }
 }
 
 pub(super) fn advance_inspected_journal(
@@ -900,7 +1022,13 @@ pub(super) fn advance_inspected_journal(
         observed_phase: inspection.observed_phase,
         bootstrap,
         sequence: next.sequence(),
+        semantic_receipt_digest: next.semantic_receipt_digest().clone(),
+        slot_digest: next.slot_digest().clone(),
     })
+}
+
+pub(super) fn journal_path(staging: &Path, execution_digest: &Digest) -> Result<PathBuf> {
+    Ok(staging.join(publication_name(execution_digest)?))
 }
 
 fn validate_bound_manifest(
@@ -1511,11 +1639,11 @@ mod tests {
         let first_bytes = first.encode(&bootstrap).unwrap();
         assert_eq!(
             Digest::blake3(&bootstrap_bytes).value,
-            "457d1fb80ca8162d5fe4a608ba2a8391e4c4078808668e2d85711aebd9ee89ac"
+            "f2102414176eaf934de2cfcf20c4e1f25f3f84e6a672bae057e5a6ed137da81c"
         );
         assert_eq!(
             Digest::blake3(&first_bytes).value,
-            "700fd3c87b3031c76cb7af4c1a52f9616c0f443a5b165e757e7546a91cf7ba96"
+            "e3d981bf696a399cacad008ad00543c291c6c2a67edf9fe28117505fbff460c9"
         );
     }
 

@@ -195,6 +195,17 @@ ADR-0264 的默认门禁在项目持久 `target-test-data` 目录生成三处不
 同时把两个未来range写前，要求重开失败关闭；真实loopback HTTP测试执行2个稀疏range并完成最终发布。
 这些是持久虚拟盘功能/进程退出证据，不是物理断电或HDD性能证据。
 
+## 修复发布审计与Journal回收
+
+ADR-0265把发布故障矩阵扩展为41个case：原journal/CURRENT边界继续覆盖，新增audit next的
+create/write/file-sync/replace/root-sync/readback，以及journal私有rename、staging sync、逐成员删除、
+目录删除和最终sync。每个case分别执行Error、panic和独立子进程`exit(86)`，父进程只通过真实store重开、
+公开恢复API和重新语义验证收敛；最终必须保留规范`REPLICA-REPAIR-AUDIT.json`，且journal和GC目录均消失。
+固定codec golden、逐字段篡改、未知字段、UUID版本、256/257回收边界、特殊GC成员零删除、audit损坏和
+CURRENT认证后代迁移均为默认单元门禁。execution plan v7的控制读取、audit独立写入及metadata任一总上限
+少1必须在workspace I/O前拒绝。默认测试仍位于项目持久`target-test-data`，不把`/tmp`或tmpfs结果解释为
+HDD性能；物理断电、机械盘30对及ARM64原生结果仍须单独取得。
+
 ## 尚需外部认证
 
 30 天混合负载、断电级故障、磁盘满、文件系统差异、KMS/密钥轮换、漏洞扫描、渗透测试和跨版本滚动升级需要独立环境与时间窗口。通过这些门禁前版本标识保持 Production Preview。

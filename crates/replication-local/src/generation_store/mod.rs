@@ -42,6 +42,7 @@ mod repair_planner;
 mod repair_publication;
 #[cfg(test)]
 mod repair_publication_tests;
+mod repair_publish_audit;
 mod repair_publish_journal;
 mod repair_semantic;
 mod repair_source;
@@ -713,6 +714,7 @@ impl LocalGenerationStore {
             io::remove_file(&next, &self.governor, self.context)?;
             io::sync_directory(&self.root, &self.governor, self.context)?;
         }
+        repair_publish_audit::discard_pending(self)?;
         let entries = read_directory(&self.staging, &self.governor, self.context)?;
         if entries.len() > self.config.max_inventory_entries {
             return Err(error(
@@ -721,6 +723,7 @@ impl LocalGenerationStore {
             ));
         }
         let mut remove = Vec::new();
+        let mut retired_journals = Vec::new();
         let mut publication_journals = std::collections::BTreeMap::new();
         for (name, path, kind) in &entries {
             if !kind.is_dir() || kind.is_symlink() {
@@ -762,12 +765,29 @@ impl LocalGenerationStore {
                         ));
                     }
                 }
-                None => {}
+                None => {
+                    if repair_publish_audit::is_retired_journal_name(name) {
+                        let execution =
+                            repair_publish_audit::validate_retired_namespace(name, path, self)?;
+                        retired_journals.push((path.clone(), execution));
+                    }
+                }
             }
         }
+        let current_ancestry = publication_journals
+            .values()
+            .any(|inspection| {
+                inspection.phase == repair_publish_journal::RepairPublicationPhase::CurrentVisible
+            })
+            .then(|| repair_publish_journal::authenticated_current_ancestry(self))
+            .transpose()?;
         for inspection in publication_journals.values_mut() {
             inspection.observed_phase =
-                repair_publish_journal::validate_journal_filesystem_facts(self, inspection)?;
+                repair_publish_journal::validate_journal_filesystem_facts_with_ancestry(
+                    self,
+                    inspection,
+                    current_ancestry.as_ref(),
+                )?;
         }
         // Prove the complete private namespace before the first deletion.
         for (name, path, kind) in &entries {
@@ -785,6 +805,9 @@ impl LocalGenerationStore {
             )?
             .is_some()
             {
+                continue;
+            }
+            if repair_publish_audit::is_retired_journal_name(name) {
                 continue;
             }
             let publication = repair_publish_journal::execution_digest_from_workspace_name(name)
@@ -816,8 +839,64 @@ impl LocalGenerationStore {
                 }
             }
         }
+        let mut terminal = publication_journals
+            .values()
+            .filter(|inspection| {
+                inspection.phase == repair_publish_journal::RepairPublicationPhase::CurrentVisible
+                    && inspection.observed_phase
+                        == repair_publish_journal::RepairPublicationPhase::CurrentVisible
+            })
+            .cloned()
+            .map(|inspection| {
+                let source =
+                    repair_publish_journal::source_manifest_for_inspection(self, &inspection)?;
+                Ok((
+                    source.receiver.installed_head,
+                    inspection.target_generation_name().to_owned(),
+                    inspection.execution_digest.value.clone(),
+                    inspection,
+                ))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let _ = repair_publish_audit::validate_terminal_reclaim_count(
+            terminal.len(),
+            retired_journals.len(),
+        )?;
+        let latest_audit = repair_publish_audit::read(self)?;
+        for (_, execution) in &retired_journals {
+            if latest_audit
+                .as_ref()
+                .is_none_or(|audit| audit.execution_digest() != execution)
+            {
+                return Err(corrupt(
+                    "repair retired journal is not bound to the latest durable audit",
+                ));
+            }
+        }
         for path in remove {
             io::remove_directory_all(&path, &self.governor, self.context)?;
+        }
+        for (path, _) in retired_journals {
+            repair_publish_audit::remove_retired_namespace(
+                self,
+                &path,
+                &crate::faults::RepairPublicationHooks::default(),
+            )?;
+        }
+        terminal.sort_by(|left, right| {
+            (&left.0, &left.1, &left.2).cmp(&(&right.0, &right.1, &right.2))
+        });
+        for (_, _, _, inspection) in terminal {
+            let previous_generation_name = repair_publication::generation_name_for_digest(
+                self,
+                inspection.basis_generation_digest(),
+            )?;
+            repair_publish_audit::confirm_and_reclaim(
+                self,
+                &inspection,
+                &previous_generation_name,
+                &crate::faults::RepairPublicationHooks::default(),
+            )?;
         }
         io::sync_directory(&self.staging, &self.governor, self.context)
     }
@@ -874,9 +953,11 @@ fn validate_root_container(
     }
     for (name, _, kind) in entries {
         let valid = match name.as_str() {
-            FORMAT_FILE | LOCK_FILE | SERVICE_LOCK_FILE | CURRENT_FILE => {
-                kind.is_file() && !kind.is_symlink()
-            }
+            FORMAT_FILE
+            | LOCK_FILE
+            | SERVICE_LOCK_FILE
+            | CURRENT_FILE
+            | repair_publish_audit::REPAIR_AUDIT_FILE => kind.is_file() && !kind.is_symlink(),
             GENERATIONS_DIRECTORY | STAGING_DIRECTORY => kind.is_dir() && !kind.is_symlink(),
             scrub::storage::MAINTENANCE_DIRECTORY => kind.is_dir() && !kind.is_symlink(),
             _ => false,

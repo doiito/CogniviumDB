@@ -1473,6 +1473,25 @@ fn repair_publication_moves_generation_switches_current_and_reopens() {
     assert_eq!(receipt.previous_generation_name, basis_name);
     assert_eq!(receipt.installed.manifest, source_manifest);
     assert_eq!(receipt.publication_journal_sequence, 5);
+    assert_eq!(receipt.publication_audit_sequence, 1);
+    assert!(
+        crate::generation_manifest::validate_digest(
+            &receipt.publication_audit_digest,
+            "publication audit",
+        )
+        .is_ok()
+    );
+    assert!(
+        temporary
+            .path()
+            .join(super::repair_publish_audit::REPAIR_AUDIT_FILE)
+            .is_file()
+    );
+    assert!(
+        read_directory(&store.staging, &store.governor, store.context)
+            .unwrap()
+            .is_empty()
+    );
     assert_eq!(
         current_generation_name(
             temporary.path(),

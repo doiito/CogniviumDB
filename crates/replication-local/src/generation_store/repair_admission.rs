@@ -22,15 +22,16 @@ use super::{
     repair_source::GENERATION_REPAIR_MAX_RESPONSE_HEADER_BYTES,
 };
 
-pub const GENERATION_REPAIR_EXECUTION_PLAN_VERSION: u16 = 6;
+pub const GENERATION_REPAIR_EXECUTION_PLAN_VERSION: u16 = 7;
 
 const FIXED_LEDGER_CHECKPOINTS: u64 = 5;
 const FIXED_METADATA_OPERATIONS: u64 = 64;
-const PUBLICATION_METADATA_OPERATIONS: u64 = 128;
+const PUBLICATION_METADATA_OPERATIONS: u64 = 160;
 const PUBLICATION_JOURNAL_SLOT_COUNT: u64 = 2;
 const PUBLICATION_JOURNAL_WRITE_COUNT: u64 = 5;
 const PUBLICATION_JOURNAL_READ_PASSES: u64 = 4;
 const PUBLICATION_CURRENT_READ_PASSES: u64 = 4;
+const PUBLICATION_AUDIT_READ_PASSES: u64 = 2;
 const MAXIMUM_EXECUTION_DEADLINE_MILLIS: u64 = 24 * 60 * 60 * 1_000;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -274,6 +275,7 @@ impl GenerationRepairExecutionPlan {
             REPAIR_WORKSPACE_CONTRACT_BYTES,
             usize::try_from(self.plan_document_bytes).unwrap_or(usize::MAX),
             usize::try_from(self.manifest_document_bytes).unwrap_or(usize::MAX),
+            usize::try_from(self.environment.maximum_control_bytes).unwrap_or(usize::MAX),
             usize::try_from(self.semantic_profile.limits.maximum_resident_bytes)
                 .unwrap_or(usize::MAX),
         ]
@@ -334,7 +336,7 @@ impl GenerationRepairExecutionPlan {
 
     pub fn canonical_digest(&self) -> Digest {
         let mut hasher = blake3::Hasher::new();
-        hasher.update(b"cognivium-generation-repair-execution-plan-v6\0");
+        hasher.update(b"cognivium-generation-repair-execution-plan-v7\0");
         hasher.update(&self.format_version.to_be_bytes());
         update_digest(&mut hasher, &self.logical_plan_digest);
         update_digest(&mut hasher, &self.source_generation_digest);
@@ -628,6 +630,7 @@ pub fn plan_generation_repair_execution(
         REPAIR_WORKSPACE_CONTRACT_BYTES,
         plan_document.len(),
         manifest_document.len(),
+        usize::try_from(environment.maximum_control_bytes).unwrap_or(usize::MAX),
         usize::try_from(semantic_profile.limits.maximum_resident_bytes)
             .map_err(|_| limit("repair semantic resident bytes exceed address space"))?,
     ]
@@ -910,8 +913,12 @@ fn publication_control_read_bytes(
         .maximum_control_bytes
         .checked_mul(PUBLICATION_CURRENT_READ_PASSES)
         .ok_or_else(|| limit("generation repair CURRENT reads overflow"))?;
+    let audit_reads = environment
+        .maximum_control_bytes
+        .checked_mul(PUBLICATION_AUDIT_READ_PASSES)
+        .ok_or_else(|| limit("generation repair audit reads overflow"))?;
     checked_sum(
-        [bootstrap, slot_reads, current_reads],
+        [bootstrap, slot_reads, current_reads, audit_reads],
         "generation repair publication control reads",
     )
 }
@@ -927,6 +934,7 @@ fn publication_control_write_bytes(
         [
             super::repair_publish_journal::REPAIR_PUBLICATION_BOOTSTRAP_BYTES as u64,
             slot_writes,
+            environment.maximum_control_bytes,
             environment.maximum_control_bytes,
         ],
         "generation repair publication control writes",

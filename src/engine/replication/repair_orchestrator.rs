@@ -238,6 +238,8 @@ pub struct ManagedReplicaRepairPublishedReceipt {
     pub semantic_receipt: GenerationRepairSemanticReceipt,
     pub publication_journal_digest: Digest,
     pub publication_journal_sequence: u64,
+    pub publication_audit_digest: Digest,
+    pub publication_audit_sequence: u64,
 }
 
 impl Database {
@@ -440,6 +442,8 @@ impl Database {
                 semantic_receipt: publication.semantic_receipt,
                 publication_journal_digest: publication.publication_journal_digest,
                 publication_journal_sequence: publication.publication_journal_sequence,
+                publication_audit_digest: publication.publication_audit_digest,
+                publication_audit_sequence: publication.publication_audit_sequence,
             },
         )))
     }

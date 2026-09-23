@@ -14,6 +14,7 @@ use super::{
     file_identity::named_identity,
     inventory, load_generation_manifest, read_directory,
     repair_executor::{REPAIR_MANIFEST_NEXT_FILE, validate_repair_namespace},
+    repair_publish_audit,
     repair_publish_journal::{
         RepairPublicationPhase, advance_inspected_journal, advance_journal, inspect_journal,
         source_manifest_for_inspection, validate_journal_filesystem_facts,
@@ -39,6 +40,8 @@ pub struct GenerationRepairPublicationReceipt {
     pub semantic_receipt: GenerationRepairSemanticReceipt,
     pub publication_journal_digest: Digest,
     pub publication_journal_sequence: u64,
+    pub publication_audit_digest: Digest,
+    pub publication_audit_sequence: u64,
 }
 
 impl GenerationRepairWorkspace {
@@ -310,12 +313,28 @@ impl LocalGenerationStore {
                     "repair publication final facts do not match its journal",
                 ));
             }
+            let mut inspection = inspect_journal(
+                &self.staging,
+                &execution.execution_digest,
+                &self.governor,
+                self.context,
+                self.config,
+            )?;
+            inspection.observed_phase = validate_journal_filesystem_facts(self, &inspection)?;
+            let audit = repair_publish_audit::confirm_and_reclaim(
+                self,
+                &inspection,
+                &previous_generation_name,
+                &hooks,
+            )?;
             Ok(GenerationRepairPublicationReceipt {
                 previous_generation_name,
                 installed,
                 semantic_receipt,
                 publication_journal_digest: journal_digest,
                 publication_journal_sequence: current_visible.sequence,
+                publication_audit_digest: audit.audit_digest().clone(),
+                publication_audit_sequence: audit.sequence(),
             })
         })();
         match publication {
@@ -368,6 +387,15 @@ impl LocalGenerationStore {
         hooks: RepairPublicationHooks,
     ) -> Result<GenerationRepairPublicationReceipt> {
         self.require_healthy()?;
+        let journal_path =
+            super::repair_publish_journal::journal_path(&self.staging, execution_digest)?;
+        if !io::path_exists(&journal_path, &self.governor, self.context)? {
+            return self.recover_audited_generation_repair_publication(
+                execution_digest,
+                verifier,
+                memory,
+            );
+        }
         let mut inspection = inspect_journal(
             &self.staging,
             execution_digest,
@@ -541,12 +569,28 @@ impl LocalGenerationStore {
                     "repair recovery did not converge to a visible generation",
                 ));
             }
+            let mut terminal = inspect_journal(
+                &self.staging,
+                execution_digest,
+                &self.governor,
+                self.context,
+                self.config,
+            )?;
+            terminal.observed_phase = validate_journal_filesystem_facts(self, &terminal)?;
+            let audit = repair_publish_audit::confirm_and_reclaim(
+                self,
+                &terminal,
+                &previous_generation_name,
+                &hooks,
+            )?;
             Ok(GenerationRepairPublicationReceipt {
                 previous_generation_name,
                 installed,
                 semantic_receipt,
                 publication_journal_digest: journal_digest,
                 publication_journal_sequence: inspection.sequence(),
+                publication_audit_digest: audit.audit_digest().clone(),
+                publication_audit_sequence: audit.sequence(),
             })
         })();
         match publication {
@@ -559,6 +603,101 @@ impl LocalGenerationStore {
                 Err(super::publication_uncertain(value))
             }
         }
+    }
+
+    fn recover_audited_generation_repair_publication(
+        &self,
+        execution_digest: &Digest,
+        verifier: &dyn GenerationRepairSemanticVerifier,
+        memory: &SharedMemoryBudget,
+    ) -> Result<GenerationRepairPublicationReceipt> {
+        let audit = repair_publish_audit::read(self)?.ok_or_else(|| {
+            conflict("repair publication journal and latest audit are both absent")
+        })?;
+        if audit.execution_digest() != execution_digest {
+            return Err(conflict(
+                "repair publication local idempotency window has advanced",
+            ));
+        }
+        let previous_path = self.generations.join(audit.previous_generation_name());
+        if io::path_exists(&previous_path, &self.governor, self.context)? {
+            let previous = load_generation_manifest(
+                &self.generations,
+                audit.previous_generation_name(),
+                &self.governor,
+                self.context,
+                self.config,
+            )?;
+            if previous.manifest.generation_digest != *audit.basis_generation_digest() {
+                return Err(conflict(
+                    "audited repair basis generation differs from its terminal record",
+                ));
+            }
+        }
+        let source = load_generation_manifest(
+            &self.generations,
+            audit.target_generation_name(),
+            &self.governor,
+            self.context,
+            self.config,
+        )?;
+        let manifest_bytes =
+            bounded_json::serialize(&source.manifest, self.config.max_manifest_bytes)
+                .map_err(|value| limit(format!("repair manifest encoding failed: {value}")))?;
+        if source.manifest.generation_digest != *audit.source_generation_digest()
+            || source.manifest.receiver_state_digest != *audit.source_receiver_state_digest()
+            || Digest::blake3(&manifest_bytes) != *audit.manifest_document_digest()
+        {
+            return Err(conflict(
+                "audited repair generation differs from its terminal record",
+            ));
+        }
+        let profile = verifier.profile()?;
+        profile.validate()?;
+        if profile.profile_digest != *audit.semantic_profile_digest() {
+            return Err(conflict(
+                "repair audit semantic profile differs from the verifier",
+            ));
+        }
+        let semantic_limit = usize::try_from(profile.limits.maximum_resident_bytes)
+            .map_err(|_| limit("repair audit semantic memory exceeds address space"))?;
+        let semantic_memory = memory.reserve(semantic_limit)?.into_prepaid_budget();
+        let deadline = Deadline::after(std::time::Duration::from_millis(audit.deadline_millis()));
+        deadline.check()?;
+        let identity_before =
+            verify_generation_content_once(self, &source.path, &source.manifest, execution_digest)?;
+        let request = GenerationRepairSemanticRequest {
+            candidate_root: &source.path,
+            source_manifest: &source.manifest,
+            execution_digest,
+            profile: &profile,
+            deadline,
+            memory: &semantic_memory,
+        };
+        let semantic_receipt = verify_repair_semantics(verifier, &request)?;
+        let identity_after = generation_namespace_identity(
+            &source.path,
+            &source.manifest,
+            execution_digest,
+            &self.governor,
+            self.context,
+            self.config,
+        )?;
+        if identity_before != identity_after {
+            return Err(conflict(
+                "repair audit semantic verifier changed the generation namespace",
+            ));
+        }
+        deadline.check()?;
+        Ok(GenerationRepairPublicationReceipt {
+            previous_generation_name: audit.previous_generation_name().to_owned(),
+            installed: source,
+            semantic_receipt,
+            publication_journal_digest: audit.publication_bootstrap_digest().clone(),
+            publication_journal_sequence: audit.publication_journal_sequence(),
+            publication_audit_digest: audit.audit_digest().clone(),
+            publication_audit_sequence: audit.sequence(),
+        })
     }
 }
 
@@ -716,7 +855,10 @@ fn verify_generation_content_once(
     Ok(identity_after)
 }
 
-fn generation_name_for_digest(store: &LocalGenerationStore, digest: &Digest) -> Result<String> {
+pub(super) fn generation_name_for_digest(
+    store: &LocalGenerationStore,
+    digest: &Digest,
+) -> Result<String> {
     let entries = super::validated_generation_entries(
         &store.generations,
         &store.governor,

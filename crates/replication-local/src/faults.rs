@@ -352,6 +352,18 @@ pub enum RepairPublicationFaultPoint {
     CollisionStagingDirectorySynced,
     BeforeCurrentPublish,
     CurrentPublished,
+    AuditNextCreated,
+    AuditNextWritten,
+    AuditNextSynced,
+    BeforeAuditReplace,
+    AuditReplaced,
+    AuditRootSynced,
+    AuditReadBack,
+    JournalRetired,
+    RetirementStagingSynced,
+    RetiredMemberRemoved,
+    RetirementDirectoryRemoved,
+    RetirementDirectorySynced,
 }
 
 #[cfg(any(test, feature = "fault-injection"))]
@@ -387,6 +399,21 @@ impl RepairPublicationFaultPoint {
         Self::CollisionStagingDirectorySynced,
         Self::BeforeCurrentPublish,
         Self::CurrentPublished,
+    ];
+
+    pub const AUDIT_AND_RECLAMATION: [Self; 12] = [
+        Self::AuditNextCreated,
+        Self::AuditNextWritten,
+        Self::AuditNextSynced,
+        Self::BeforeAuditReplace,
+        Self::AuditReplaced,
+        Self::AuditRootSynced,
+        Self::AuditReadBack,
+        Self::JournalRetired,
+        Self::RetirementStagingSynced,
+        Self::RetiredMemberRemoved,
+        Self::RetirementDirectoryRemoved,
+        Self::RetirementDirectorySynced,
     ];
 }
 

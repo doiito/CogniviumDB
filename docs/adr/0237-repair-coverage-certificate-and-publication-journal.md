@@ -1,6 +1,6 @@
 # ADR-0237：修复覆盖证书、语义验证端口与不可变发布Journal
 
-- 状态：Partial implementation；本地最终发布、journal恢复、真实Engine适配和发布故障矩阵已实现；完整资源/零写、远端一体化、物理HDD及双原生认证仍开放
+- 状态：Superseded in part by ADR-0265；本地最终发布、journal恢复、真实Engine适配、终态audit/回收和发布故障矩阵已实现；完整资源/零写、物理HDD及双原生认证仍开放
 - 日期：2026-09-18
 - 关联：ADR-0223、0224、0225、0235、0236
 
@@ -175,8 +175,8 @@ panic在同进程测试；`exit(86)`必须由独立测试进程执行，父进�
 6. no-replace rename候选到`generations/<generation-name>`并sync `generations/`，发布GenerationMoved；
 7. 从最终namespace重新验证Manifest、精确namespace和文件身份，不重复payload内容Hash；
 8. 复用CURRENT.next create/write/sync、replace和root sync fence，发布CurrentVisible；
-9. 返回绑定source、旧/新CURRENT、semantic receipt和journal sequence的发布receipt；当前实现保留终态journal
-   供审计和幂等恢复，后续需要独立、有界的审计确认与回收协议，不能在返回receipt前直接删除。
+9. 返回绑定source、旧/新CURRENT、semantic receipt和journal sequence的发布receipt；ADR-0265在此后先发布
+   固定最新audit并读回，再以私有rename和有界成员删除退休终态journal，不能在audit耐久前直接删除。
 
 恢复必须先完整枚举root、staging、generations和journal，再进行任何删除。每个journal阶段只接受以下事实：
 
@@ -210,6 +210,7 @@ execution plan v6直接携带规范profile并绑定其摘要；固定768-byte wo
 metadata上限进入设备计划，elapsed上限不得超过全程deadline。publication容量现在逐项计入Manifest、
 CURRENT.next、640-byte bootstrap、两个最大control slot和journal目录的allocation取整；设备计划分别计入
 bootstrap、五次slot发布、CURRENT写入及四个最坏恢复读取pass，不再使用固定allocation-unit余量冒充上界。
+ADR-0265将后继计划升级为v7并补入audit旧值/读回、独立写入及回收metadata；本节保留v6历史合同。
 
 ## 9. 验证门禁
 
@@ -257,15 +258,15 @@ Manifest/精确namespace/OS文件身份，再执行一次Flat强摘要或Merkle 
 损坏、跨两个journal阶段跳跃及第三CURRENT状态均失败关闭。
 
 发布路径现有独立`RepairPublicationFaultPoint`，在测试/显式故障功能外不携带controller。journal临时目录
-create/write/sync/rename、每次双槽推进、control删除、generation移动、碰撞候选清理和CURRENT前后共29个
-故障case，均已分别通过Error、panic和独立进程`exit(86)`后的真实store重开与幂等恢复；共通CURRENT.next
+create/write/sync/rename、每次双槽推进、control删除、generation移动、碰撞候选清理和CURRENT前后原29个
+故障case已由ADR-0265扩展为包含audit/回收边界的41个case，均已分别通过Error、panic和独立进程`exit(86)`后的真实store重开与幂等恢复；共通CURRENT.next
 的内部边界沿用已认证的普通发布协议。相关测试位于独立`repair_publication_tests.rs`，源码文件仍低于
 3,000行。此证据是`/dev-data`持久虚拟盘的功能/故障证明，不能冒充物理HDD性能或原生ARM64认证。
 
 ADR-0260已接入真实Engine语义适配并通过完整Flat repair发布E2E；ADR-0261进一步以真实socket
 组合远端Manifest/extent、语义收据和最终发布；ADR-0262又交付有界远端Merkle规划，ADR-0263交付
 可恢复的一次调用库/CLI编排，ADR-0264交付真实HTTP稀疏range发布及36个独立进程退出恢复case。
-仍开放：全链路资源与repair候选系统调用零写、终态journal的审计确认与有界回收、
-物理HDD leaf大小与加速策略A/B、双原生x86-64/ARM64生产/恢复/字节互换、在线reader和旧代lease端到端
+仍开放：全链路资源与repair候选系统调用零写、物理HDD leaf大小与加速策略A/B、
+双原生x86-64/ARM64生产/恢复/字节互换、在线reader和旧代lease端到端
 认证。因此`ReadyToPublish`和`Sealed`均不是可见或生产就绪信号；仅`CurrentVisible`配合CURRENT可作为
 本地发布完成事实。

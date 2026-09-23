@@ -86,7 +86,7 @@ ADR-0219冻结下一门禁的模块与证据契约：基础矩阵只负责广度
 最终合并状态机与opt-in脚本已实现：严格基础聚合、双向互换、选择清单、两个架构六场景全集和部署SLO全部成功时才允许生产标志为true；规范场景目录拒绝缺失、额外文件和
 symlink，输出create-new且不得写入证据目录。生产运行CLI、逻辑package与超cache查询fixture生成均已完成，物理宿主运行尚未完成；当前没有真实报告可通过该状态机，整体仍为Partial。ADR-0221另增加受管副本离线seed/install/verify CLI，真实backup→seed→package apply→verify进程E2E与重复安装幂等已通过；ADR-0222再增加来源身份与摘要链绑定的耐久HTTP镜像、整包预算、单写者锁和单次/常驻CLI，真实服务→独立进程spool的首次、零包重复与后续推进E2E已通过。ADR-0223～0225继续交付在线query lease、多代认证Manifest链追赶、跨进程数据库锁pin、可恢复旧generation回收，以及namespace删除证明与完整payload scrub分层；这些能力仍不代表在线failover。
 
-ADR-0227～0236已交付Generation V2、版本化分块Merkle sidecar、持久渐进scrub、分页reader、固定内存external builder、分层差异报告、generation动作计划、物理执行准入、耐久repair workspace，以及Flat/Merkle复用、替换、范围patch和混合恢复。ADR-0237继续交付常量空间attempt coverage、冻结文件身份、版本化语义profile/receipt、严格`VerifyingGeneration`/`ReadyToPublish`转换，以及workspace外journal的固定bootstrap、双槽状态机和本地最终发布/恢复。execution plan v6逐项治理journal、CURRENT及恢复读写；同一尝试不重复payload强Hash，碰撞与重启各形成一次当前尝试完整证明。29个发布持久故障case均通过Error/panic/独立进程退出与幂等恢复；ADR-0260～0262进一步交付真实Engine适配器、远端Manifest/HTTP extent和有界Merkle规划。ADR-0263增加单一库/CLI编排、确定性workspace恢复和全局deadline约束，真实socket在首个extent中断后由独立CLI恢复并只读重开。ADR-0264又以6个执行故障点的Error/panic和36个独立进程exit case证明三个稀疏range、最终文件checkpoint及双槽边界均可恢复，并完成真实HTTP range执行/语义证明/发布。全链路资源/零写和终态journal有界回收仍未实现。生产启用还必须取得物理HDD 30对及x86-64/ARM64双原生门禁证据。
+ADR-0227～0236已交付Generation V2、版本化分块Merkle sidecar、持久渐进scrub、分页reader、固定内存external builder、分层差异报告、generation动作计划、物理执行准入、耐久repair workspace，以及Flat/Merkle复用、替换、范围patch和混合恢复。ADR-0237继续交付常量空间attempt coverage、冻结文件身份、版本化语义profile/receipt、严格`VerifyingGeneration`/`ReadyToPublish`转换，以及workspace外journal的固定bootstrap、双槽状态机和本地最终发布/恢复；ADR-0265将execution plan升级为v7，新增固定最新audit原子发布/readback、journal私有rename、三成员有界删除、256项启动上限和认证后代迁移。同一尝试不重复payload强Hash，碰撞与重启各形成一次当前尝试完整证明；41个发布持久故障case均通过Error/panic/独立进程退出与幂等恢复。ADR-0260～0262进一步交付真实Engine适配器、远端Manifest/HTTP extent和有界Merkle规划。ADR-0263增加单一库/CLI编排、确定性workspace恢复和全局deadline约束，真实socket在首个extent中断后由独立CLI恢复并只读重开。ADR-0264又以6个执行故障点的Error/panic和36个独立进程exit case证明三个稀疏range、最终文件checkpoint及双槽边界均可恢复，并完成真实HTTP range执行/语义证明/发布。全链路资源/零写仍未实现。生产启用还必须取得物理HDD 30对及x86-64/ARM64双原生门禁证据。
 
 ADR-0238/0239已把只读WAL、索引artifact和Storage打开接入Engine，WAL尾部改为受限内存重放；本机
 持久卷测试对正常候选执行打开、verify、查询前后的完整目录树内容与成员对拍，低内存、orphan、非空
@@ -137,10 +137,10 @@ metadata/直接I/O与实际堆分配计费；ADR-0260虽将它封装为发布所
 ADR-0250将repair核心预检的同一绝对deadline传播到索引scrub、Storage活跃文件、
 观察到期表及WAL/pack历史记录循环；打开阶段和单页CPU仍需单独覆盖。
 
-ADR-0237的资源准入切片现已进一步落地：execution plan v6和固定768-byte bootstrap v3完整绑定语义
+ADR-0237的资源准入切片现已进一步落地，ADR-0265再将execution plan升级为v7：固定768-byte bootstrap v3完整绑定语义
 profile；resident峰值、backend读取、metadata和elapsed上限分别进入父内存、设备I/O、操作数和全程deadline
 门禁，resume在解析可变JSON前恢复同一profile；640-byte journal、双槽、CURRENT和最坏恢复pass已逐项进入
-allocation与设备读写上界，不再使用固定余量。ADR-0260已完成真实Engine适配；全资源、物理/双原生性能认证仍未完成。
+allocation与设备读写上界；v7再计入audit旧值/读回、独立写入及回收metadata，不再使用固定余量。ADR-0260已完成真实Engine适配；全资源、物理/双原生性能认证仍未完成。
 
 ADR-0257新增持读租约的本地generation repair extent来源：请求必须匹配Manifest成员身份，
 payload/sidecar按治理I/O流式读取，Merkle范围以固定buffer预计算声明摘要，流末复核
@@ -168,8 +168,8 @@ repair发布准备进一步以完整namespace文件身份摘要包围语义调�
 Ready ledger严格接续Verifying，重开Ready必须重做语义验证，但不会在同一尝试重复payload内容Hash。
 workspace外journal通过固定bootstrap与严格双槽推进到`CurrentVisible`；control删除、generation移动与
 CURRENT切换的合法一阶段事实领先窗口可由真实重开恢复。对目标同名碰撞先校验Manifest/namespace，再对
-内容和语义形成独立完整证明；同长度损坏与跨两阶段跳跃拒绝切换CURRENT。终态journal的审计确认和有界
-回收仍是开放门禁。
+内容和语义形成独立完整证明；同长度损坏与跨两阶段跳跃拒绝切换CURRENT。ADR-0265已以固定最新audit、
+原子replace/readback和严格私有GC关闭终态journal的无界累积，并覆盖41个Error/panic/exit发布case、损坏负例与认证后代迁移。
 
 ## 功能验收
 
