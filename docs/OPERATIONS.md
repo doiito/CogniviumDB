@@ -337,6 +337,9 @@ target/production/cognivium-replica-admin repair \
 资源子回执封印本次调用的本地读写I/O、metadata、operation父内存峰值、来源Manifest/extent请求数、请求body及成功
 响应header/body字节，并与只读语义收据分阶段保存。HTTP来源还返回排除Bearer的配置摘要、
 `transfer_layer=http_application`和`http_application_complete=true`；该标记只证明协议代码构造或核验的应用层分项。
+资源格式3另保存`local_resolver`、`bootstrap_metadata_operations`、两阶段总量及
+`resolver_bootstrap_complete`。首次设备身份解析受deadline和次数上限约束，但因设备域尚未知不会伪装成已经过设备
+队列；域建立后的resolver调用进入governed metadata。两者之和受同一个`repair-io-max-metadata-operations`硬上限。
 两个`repair-io-max-*`参数省略时使用策略派生的
 保守默认值，设为0会在CLI解析阶段拒绝；新workspace的完整execution上界必须适配剩余请求预算。
 `already_current`先持共享只读租约完成Manifest比较和内容认证，本地写与extent请求都必须为0。回执中的

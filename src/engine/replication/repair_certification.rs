@@ -6,11 +6,13 @@ use cognivium_resource_governor::ResourceGovernor;
 use cognivium_resource_governor::{DeviceIoOperationLimits, DeviceIoOperationReceipt};
 use serde::Serialize;
 
+use crate::DeviceIdentityResolutionReceipt;
+
 use super::install::ManagedGenerationRuntime;
 use super::*;
 
 const CERTIFICATION_FORMAT_VERSION: u16 = 1;
-const CERTIFICATION_RESOURCE_FORMAT_VERSION: u16 = 1;
+const CERTIFICATION_RESOURCE_FORMAT_VERSION: u16 = 2;
 const CERTIFICATION_EXECUTION_DOMAIN: &[u8] =
     b"cognivium-managed-repair-semantic-certification-v1\0";
 
@@ -26,10 +28,13 @@ pub struct ManagedReplicaRepairSemanticCertificationResourceReceipt {
     pub format_version: u16,
     pub generation_maximum_admitted_data_bytes: u64,
     pub generation_maximum_metadata_operations: u64,
+    pub generation_resolver: DeviceIdentityResolutionReceipt,
     pub generation_io: DeviceIoOperationReceipt,
     pub total_logical_read_bytes: u64,
     pub total_backend_read_bytes: u64,
     pub total_metadata_operations: u64,
+    pub total_bootstrap_metadata_operations: u64,
+    pub resolver_bootstrap_complete: bool,
     pub operation_memory_limit_bytes: usize,
     pub operation_memory_peak_bytes: usize,
 }
@@ -82,17 +87,24 @@ impl Database {
             })?;
 
         let managed_root = database.data_dir.clone();
-        let root_io = runtime.acquire_existing_directory(&managed_root, &database.resources.io)?;
+        let resolved = runtime.resolve_operation_device(
+            &managed_root,
+            &database.resources.io,
+            request.generation_io_limits,
+            request.deadline,
+        )?;
+        let root_io = resolved.governor().clone();
         let resources = ResourceGovernor::with_device_io(
             repair.operation_resources(&database)?,
             root_io.clone(),
         )
         .map_err(resource_error)?;
         let (generation_io, generation_observer) = root_io
-            .observe_read_operation(
+            .observe_read_operation_with_bootstrap_metadata(
                 resources.retained_memory(),
                 request.generation_io_limits,
                 request.deadline,
+                resolved.receipt().metadata_operations,
             )
             .map_err(resource_error)?;
         let generation_runtime = ManagedGenerationRuntime::new(
@@ -181,6 +193,7 @@ impl Database {
         }
         let resource_receipt = certification_resource_receipt(
             request.generation_io_limits,
+            resolved.receipt(),
             generation_io,
             &semantic_receipt,
             operation_memory.limit,
@@ -201,11 +214,18 @@ impl Database {
 
 fn certification_resource_receipt(
     generation_limits: DeviceIoOperationLimits,
+    generation_resolver: DeviceIdentityResolutionReceipt,
     generation_io: DeviceIoOperationReceipt,
     semantic: &GenerationRepairSemanticReceipt,
     operation_memory_limit_bytes: usize,
     operation_memory_peak_bytes: usize,
 ) -> Result<ManagedReplicaRepairSemanticCertificationResourceReceipt> {
+    let generation_resolver = generation_resolver.validate()?;
+    if generation_io.bootstrap_metadata_operations != generation_resolver.metadata_operations {
+        return Err(corrupt_message(
+            "repair certification resolver and operation receipts differ",
+        ));
+    }
     let total_logical_read_bytes = generation_io
         .admitted_data_bytes
         .checked_add(semantic.logical_read_bytes)
@@ -218,14 +238,25 @@ fn certification_resource_receipt(
         .metadata_operations
         .checked_add(semantic.metadata_operations)
         .ok_or_else(|| corrupt_message("repair certification metadata receipt overflows"))?;
+    let total_bootstrap_metadata_operations = generation_io
+        .bootstrap_metadata_operations
+        .checked_add(semantic.bootstrap_metadata_operations)
+        .ok_or_else(|| {
+            corrupt_message("repair certification bootstrap metadata receipt overflows")
+        })?;
+    let resolver_bootstrap_complete =
+        generation_resolver.complete && semantic.resolver_bootstrap_complete;
     Ok(ManagedReplicaRepairSemanticCertificationResourceReceipt {
         format_version: CERTIFICATION_RESOURCE_FORMAT_VERSION,
         generation_maximum_admitted_data_bytes: generation_limits.maximum_admitted_data_bytes,
         generation_maximum_metadata_operations: generation_limits.maximum_metadata_operations,
+        generation_resolver,
         generation_io,
         total_logical_read_bytes,
         total_backend_read_bytes,
         total_metadata_operations,
+        total_bootstrap_metadata_operations,
+        resolver_bootstrap_complete,
         operation_memory_limit_bytes,
         operation_memory_peak_bytes,
     })
@@ -362,8 +393,17 @@ mod tests {
         );
         assert!(first.semantic_receipt.backend_read_bytes > 0);
         assert!(first.semantic_receipt.metadata_operations > 0);
+        assert_eq!(first.semantic_receipt.bootstrap_metadata_operations, 1);
         assert!(first.resources.generation_io.completed_read_bytes > 0);
         assert!(first.resources.generation_io.metadata_operations > 0);
+        assert_eq!(
+            first.resources.generation_io.bootstrap_metadata_operations,
+            1
+        );
+        assert_eq!(first.resources.generation_resolver.metadata_operations, 1);
+        assert!(first.resources.generation_resolver.complete);
+        assert_eq!(first.resources.total_bootstrap_metadata_operations, 2);
+        assert!(first.resources.resolver_bootstrap_complete);
         assert_eq!(first.resources.generation_io.completed_write_bytes, 0);
         assert_eq!(
             first.resources.generation_io.completed_unclassified_bytes,

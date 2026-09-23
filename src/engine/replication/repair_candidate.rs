@@ -9,20 +9,23 @@ use cognivium_resource_governor::{
     DeviceIoOperationLimits, DeviceIoOperationReceipt, ResourceGovernor,
 };
 
+use crate::DeviceIdentityResolutionReceipt;
+
 use super::install::verify_generation_database_inventory;
 use super::repair_authority::prove_repair_authority;
 use super::repair_query_oracle::verify_repair_query_oracle;
 use super::*;
 
 /// A bounded read-only Engine proof for one candidate, not a final repair
-/// semantic receipt. In particular, direct metadata I/O has not yet been
-/// certified by this type.
+/// semantic receipt. Resolver bootstrap and operation-bound metadata are
+/// represented in `governed_io`; unrelated process metadata is out of scope.
 #[derive(Debug)]
 pub struct RepairCandidateCoreProof {
     pub receiver_integrity: FileIntegrity,
     pub verification: VerificationReport,
     pub query_oracle: RepairQueryOracleProof,
     pub authority: RepairAuthorityProof,
+    pub resolver: DeviceIdentityResolutionReceipt,
     pub governed_io: DeviceIoOperationReceipt,
 }
 
@@ -76,12 +79,23 @@ impl Database {
             .find(|member| member.relative_path == RECEIVER_CONTROL_PATH)
             .ok_or_else(|| corrupt_message("repair generation receiver member is absent"))?;
 
-        let base_io = runtime.acquire_existing_directory(candidate_root, &config.resources.io)?;
-        let (observed_io, observer) = base_io
-            .observe_read_operation(parent_memory, io_limits, deadline)
-            .map_err(resource_error)?;
-        let scoped_runtime = runtime.with_operation_device(
+        let resolved = runtime.resolve_operation_device(
             candidate_root,
+            &config.resources.io,
+            io_limits,
+            deadline,
+        )?;
+        let (observed_io, observer) = resolved
+            .governor()
+            .observe_read_operation_with_bootstrap_metadata(
+                parent_memory,
+                io_limits,
+                deadline,
+                resolved.receipt().metadata_operations,
+            )
+            .map_err(resource_error)?;
+        let scoped_runtime = runtime.with_resolved_operation_device(
+            resolved.identity().clone(),
             &config.resources.io,
             observed_io.clone(),
         )?;
@@ -138,11 +152,18 @@ impl Database {
         drop(database);
         drop(observed_io);
         let governed_io = observer.seal().map_err(resource_error)?;
+        let resolver = resolved.receipt().validate()?;
+        if governed_io.bootstrap_metadata_operations != resolver.metadata_operations {
+            return Err(corrupt_message(
+                "repair candidate resolver and operation receipts differ",
+            ));
+        }
         Ok(RepairCandidateCoreProof {
             receiver_integrity,
             verification,
             query_oracle,
             authority,
+            resolver,
             governed_io,
         })
     }

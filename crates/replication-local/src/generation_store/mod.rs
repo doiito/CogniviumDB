@@ -74,9 +74,10 @@ pub use repair_publication::{
     GenerationRepairPreparationReceipt, GenerationRepairPublicationReceipt,
 };
 pub use repair_semantic::{
-    GENERATION_REPAIR_SEMANTIC_VERSION, GenerationRepairSemanticLimits,
-    GenerationRepairSemanticProfile, GenerationRepairSemanticReceipt,
-    GenerationRepairSemanticRequest, GenerationRepairSemanticVerifier, verify_repair_semantics,
+    GENERATION_REPAIR_SEMANTIC_RECEIPT_VERSION, GENERATION_REPAIR_SEMANTIC_VERSION,
+    GenerationRepairSemanticLimits, GenerationRepairSemanticProfile,
+    GenerationRepairSemanticReceipt, GenerationRepairSemanticRequest,
+    GenerationRepairSemanticVerifier, verify_repair_semantics,
 };
 pub use repair_source::{
     GENERATION_REPAIR_EXTENT_FORMAT_VERSION, GENERATION_REPAIR_MAX_RESPONSE_HEADER_BYTES,

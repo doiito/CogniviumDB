@@ -497,7 +497,11 @@ fn checkpoint_and_reopen_charge_page_codec_sessions_to_the_process_root() {
 struct FixedDevice;
 
 impl DeviceIdentityResolver for FixedDevice {
-    fn identify_directory(&self, _path: &Path) -> Result<DeviceIdentity> {
+    fn identify_directory(
+        &self,
+        _path: &Path,
+        _context: &crate::DeviceIdentityResolutionContext<'_>,
+    ) -> Result<DeviceIdentity> {
         DeviceIdentity::parse("fixed-device").map_err(resource_error)
     }
 }
@@ -555,7 +559,11 @@ struct SplitDevice {
 }
 
 impl DeviceIdentityResolver for SplitDevice {
-    fn identify_directory(&self, path: &Path) -> Result<DeviceIdentity> {
+    fn identify_directory(
+        &self,
+        path: &Path,
+        _context: &crate::DeviceIdentityResolutionContext<'_>,
+    ) -> Result<DeviceIdentity> {
         let identity = if path.starts_with(&self.destination) {
             "destination-device"
         } else {

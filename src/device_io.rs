@@ -1,45 +1,43 @@
-use std::fmt::Debug;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
+use cognivium_common::Deadline;
 use cognivium_integrity_tree::IntegrityTreeRegistry;
 use cognivium_resource_governor::{
-    DeviceIdentity, DeviceIoGovernor, DeviceIoRegistry, DeviceIoRegistrySnapshot, IoGovernorConfig,
+    DeviceIdentity, DeviceIoGovernor, DeviceIoOperationLimits, DeviceIoRegistry,
+    DeviceIoRegistrySnapshot, IoGovernorConfig,
 };
 
 use crate::error::{Error, Result};
 
 const DEFAULT_REGISTRY_DEVICES: usize = 64;
+const DEFAULT_UNOBSERVED_RESOLUTION_OPERATIONS: u64 = 64;
 
-pub trait DeviceIdentityResolver: Debug + Send + Sync {
-    /// Resolves one existing, real directory to a stable scheduling domain.
-    fn identify_directory(&self, path: &Path) -> Result<DeviceIdentity>;
+mod resolution;
+pub use resolution::{
+    DEVICE_IDENTITY_RESOLUTION_RECEIPT_VERSION, DeviceIdentityResolutionContext,
+    DeviceIdentityResolutionReceipt, DeviceIdentityResolver, FilesystemDeviceIdentityResolver,
+};
+
+#[derive(Debug, Clone)]
+pub(crate) struct ResolvedOperationDevice {
+    identity: DeviceIdentity,
+    governor: DeviceIoGovernor,
+    receipt: DeviceIdentityResolutionReceipt,
 }
 
-#[derive(Debug, Clone, Copy, Default)]
-pub struct FilesystemDeviceIdentityResolver;
+impl ResolvedOperationDevice {
+    pub(crate) fn governor(&self) -> &DeviceIoGovernor {
+        &self.governor
+    }
 
-impl DeviceIdentityResolver for FilesystemDeviceIdentityResolver {
-    fn identify_directory(&self, path: &Path) -> Result<DeviceIdentity> {
-        let metadata = std::fs::symlink_metadata(path)?;
-        if !metadata.file_type().is_dir() || metadata.file_type().is_symlink() {
-            return Err(Error::InvalidInput(format!(
-                "device identity path must be a real directory: {}",
-                path.display()
-            )));
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            DeviceIdentity::parse(format!("unix-dev:{}", metadata.dev())).map_err(registry_error)
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = metadata;
-            Err(Error::InvalidInput(
-                "default device identity resolution is unsupported on this platform".into(),
-            ))
-        }
+    pub(crate) fn identity(&self) -> &DeviceIdentity {
+        &self.identity
+    }
+
+    pub(crate) fn receipt(&self) -> DeviceIdentityResolutionReceipt {
+        self.receipt
     }
 }
 
@@ -67,11 +65,9 @@ impl DatabaseRuntime {
         }
     }
 
-    /// Routes one operation's bootstrap and downstream device acquisitions
-    /// through its observed handle. Unexpected device identities fail closed.
-    pub(crate) fn with_operation_device(
+    pub(crate) fn with_resolved_operation_device(
         mut self,
-        path: &Path,
+        identity: DeviceIdentity,
         config: &IoGovernorConfig,
         governor: DeviceIoGovernor,
     ) -> Result<Self> {
@@ -80,7 +76,6 @@ impl DatabaseRuntime {
                 "operation device is already bound or its policy differs".into(),
             ));
         }
-        let identity = self.resolver.identify_directory(path)?;
         let registered = self
             .registry
             .acquire(identity.clone(), config)
@@ -92,6 +87,31 @@ impl DatabaseRuntime {
         }
         self.operation_device = Some(OperationDeviceBinding { identity, governor });
         Ok(self)
+    }
+
+    pub(crate) fn resolve_operation_device(
+        &self,
+        path: &Path,
+        config: &IoGovernorConfig,
+        limits: DeviceIoOperationLimits,
+        deadline: Deadline,
+    ) -> Result<ResolvedOperationDevice> {
+        let limits = limits.validate().map_err(registry_error)?;
+        let context = DeviceIdentityResolutionContext::bootstrap(
+            limits.maximum_metadata_operations,
+            deadline,
+        )?;
+        let identity = self.resolver.identify_directory(path, &context)?;
+        let receipt = context.finish_bootstrap()?;
+        let governor = self
+            .registry
+            .acquire(identity.clone(), config)
+            .map_err(registry_error)?;
+        Ok(ResolvedOperationDevice {
+            identity,
+            governor,
+            receipt,
+        })
     }
 
     pub fn with_integrity_tree_registry(
@@ -124,8 +144,12 @@ impl DatabaseRuntime {
         path: &Path,
         config: &IoGovernorConfig,
     ) -> Result<DeviceIoGovernor> {
-        let identity = self.resolver.identify_directory(path)?;
         if let Some(binding) = &self.operation_device {
+            let context = DeviceIdentityResolutionContext::governed(
+                &binding.governor,
+                Deadline::after(Duration::from_millis(config.default_wait_millis)),
+            );
+            let identity = self.resolver.identify_directory(path, &context)?;
             if binding.identity != identity || binding.governor.config() != config {
                 return Err(Error::InvalidInput(
                     "operation requested an unbound device or I/O policy".into(),
@@ -133,6 +157,12 @@ impl DatabaseRuntime {
             }
             return Ok(binding.governor.clone());
         }
+        let context = DeviceIdentityResolutionContext::bootstrap(
+            DEFAULT_UNOBSERVED_RESOLUTION_OPERATIONS,
+            Deadline::after(Duration::from_millis(config.default_wait_millis)),
+        )?;
+        let identity = self.resolver.identify_directory(path, &context)?;
+        context.finish_bootstrap()?;
         self.registry
             .acquire(identity, config)
             .map_err(registry_error)
@@ -204,10 +234,16 @@ mod tests {
     use super::*;
     use cognivium_common::{Deadline, SharedMemoryBudget};
     use cognivium_resource_governor::{
-        DeviceIoOperationLimits, IoClass, IoOutcome, IoRequest, OPERATION_OBSERVER_MEMORY_BYTES,
-        WorkloadId,
+        IoClass, IoOutcome, IoRequest, OPERATION_OBSERVER_MEMORY_BYTES, WorkloadId,
     };
     use std::time::Duration;
+
+    fn operation_limits(maximum_metadata_operations: u64) -> DeviceIoOperationLimits {
+        DeviceIoOperationLimits {
+            maximum_admitted_data_bytes: 8,
+            maximum_metadata_operations,
+        }
+    }
 
     #[test]
     fn operation_runtime_routes_only_its_bound_device_domain() {
@@ -215,7 +251,12 @@ mod tests {
         struct NameResolver;
 
         impl DeviceIdentityResolver for NameResolver {
-            fn identify_directory(&self, path: &Path) -> Result<DeviceIdentity> {
+            fn identify_directory(
+                &self,
+                path: &Path,
+                context: &DeviceIdentityResolutionContext<'_>,
+            ) -> Result<DeviceIdentity> {
+                context.metadata_operation(|| std::fs::symlink_metadata("."))?;
                 DeviceIdentity::parse(path.display().to_string()).map_err(registry_error)
             }
         }
@@ -224,21 +265,30 @@ mod tests {
             DatabaseRuntime::new(DeviceIoRegistry::new(2).unwrap(), Arc::new(NameResolver));
         let config = IoGovernorConfig::default();
         let first = Path::new("first");
-        let original = runtime.acquire_existing_directory(first, &config).unwrap();
+        let resolved = runtime
+            .resolve_operation_device(
+                first,
+                &config,
+                operation_limits(2),
+                Deadline::after(Duration::from_secs(2)),
+            )
+            .unwrap();
+        let original = resolved.governor().clone();
         let memory = SharedMemoryBudget::new(OPERATION_OBSERVER_MEMORY_BYTES);
         let (observed, receipt) = original
-            .observe_operation(
+            .observe_operation_with_bootstrap_metadata(
                 &memory,
                 DeviceIoOperationLimits {
                     maximum_admitted_data_bytes: 8,
                     maximum_metadata_operations: 2,
                 },
                 Deadline::after(Duration::from_secs(2)),
+                resolved.receipt().metadata_operations,
             )
             .unwrap();
         let scoped = runtime
             .clone()
-            .with_operation_device(first, &config, observed.clone())
+            .with_resolved_operation_device(resolved.identity().clone(), &config, observed.clone())
             .unwrap();
         scoped
             .acquire_existing_directory(first, &config)
@@ -248,6 +298,8 @@ mod tests {
             .finish(7, IoOutcome::Success)
             .unwrap();
         assert_eq!(receipt.receipt().unwrap().completed_data_bytes, 7);
+        assert_eq!(receipt.receipt().unwrap().metadata_operations, 2);
+        assert_eq!(receipt.receipt().unwrap().bootstrap_metadata_operations, 1);
         assert!(
             scoped
                 .acquire_existing_directory(Path::new("second"), &config)
@@ -256,13 +308,13 @@ mod tests {
         assert!(
             scoped
                 .clone()
-                .with_operation_device(first, &config, observed)
+                .with_resolved_operation_device(resolved.identity().clone(), &config, observed)
                 .is_err()
         );
         assert!(
             runtime
-                .with_operation_device(
-                    first,
+                .with_resolved_operation_device(
+                    resolved.identity().clone(),
                     &config,
                     DeviceIoGovernor::new(config.clone()).unwrap()
                 )
@@ -310,10 +362,16 @@ mod tests {
         let link = root.path().join("link");
         symlink(root.path(), &link).unwrap();
         let resolver = FilesystemDeviceIdentityResolver;
-        assert!(resolver.identify_directory(&link).is_err());
+        let context =
+            DeviceIdentityResolutionContext::bootstrap(1, Deadline::after(Duration::from_secs(1)))
+                .unwrap();
+        assert!(resolver.identify_directory(&link, &context).is_err());
         let file = root.path().join("file");
         std::fs::write(&file, b"x").unwrap();
-        assert!(resolver.identify_directory(&file).is_err());
+        let context =
+            DeviceIdentityResolutionContext::bootstrap(1, Deadline::after(Duration::from_secs(1)))
+                .unwrap();
+        assert!(resolver.identify_directory(&file, &context).is_err());
     }
 
     #[test]
@@ -322,7 +380,12 @@ mod tests {
         struct PathResolver;
 
         impl DeviceIdentityResolver for PathResolver {
-            fn identify_directory(&self, path: &Path) -> Result<DeviceIdentity> {
+            fn identify_directory(
+                &self,
+                path: &Path,
+                context: &DeviceIdentityResolutionContext<'_>,
+            ) -> Result<DeviceIdentity> {
+                context.metadata_operation(|| std::fs::symlink_metadata("."))?;
                 DeviceIdentity::parse(path.display().to_string()).map_err(registry_error)
             }
         }
@@ -340,5 +403,151 @@ mod tests {
                 .is_err()
         );
         assert_eq!(runtime.snapshot().unwrap().max_devices, 1);
+    }
+
+    #[test]
+    fn operation_resolution_is_bounded_before_resolver_execution() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        #[derive(Debug)]
+        struct CountingResolver(Arc<AtomicUsize>);
+
+        impl DeviceIdentityResolver for CountingResolver {
+            fn identify_directory(
+                &self,
+                _path: &Path,
+                context: &DeviceIdentityResolutionContext<'_>,
+            ) -> Result<DeviceIdentity> {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                context.metadata_operation(|| std::fs::symlink_metadata("."))?;
+                DeviceIdentity::parse("counted").map_err(registry_error)
+            }
+        }
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let runtime = DatabaseRuntime::new(
+            DeviceIoRegistry::new(1).unwrap(),
+            Arc::new(CountingResolver(calls.clone())),
+        );
+        let error = runtime
+            .resolve_operation_device(
+                Path::new("unused"),
+                &IoGovernorConfig::default(),
+                operation_limits(0),
+                Deadline::after(Duration::from_secs(1)),
+            )
+            .unwrap_err();
+        assert!(matches!(error, Error::InvalidInput(_)));
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
+
+        let error = runtime
+            .resolve_operation_device(
+                Path::new("unused"),
+                &IoGovernorConfig::default(),
+                DeviceIoOperationLimits {
+                    maximum_admitted_data_bytes: 0,
+                    maximum_metadata_operations: 1,
+                },
+                Deadline::after(Duration::from_secs(1)),
+            )
+            .unwrap_err();
+        assert!(matches!(error, Error::InvalidInput(_)));
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
+
+        let resolved = runtime
+            .resolve_operation_device(
+                Path::new("unused"),
+                &IoGovernorConfig::default(),
+                operation_limits(1),
+                Deadline::after(Duration::from_secs(1)),
+            )
+            .unwrap();
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        assert_eq!(resolved.receipt().metadata_operations, 1);
+        assert_eq!(resolved.receipt().failed_operations, 0);
+        assert!(resolved.receipt().complete);
+
+        let error = runtime
+            .resolve_operation_device(
+                Path::new("unused"),
+                &IoGovernorConfig::default(),
+                operation_limits(1),
+                Deadline::after(Duration::ZERO),
+            )
+            .unwrap_err();
+        assert!(matches!(error, Error::DeadlineExceeded));
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn pure_configuration_resolver_completes_without_fabricated_metadata() {
+        #[derive(Debug)]
+        struct ConfiguredResolver;
+
+        impl DeviceIdentityResolver for ConfiguredResolver {
+            fn identify_directory(
+                &self,
+                _path: &Path,
+                _context: &DeviceIdentityResolutionContext<'_>,
+            ) -> Result<DeviceIdentity> {
+                DeviceIdentity::parse("configured-device").map_err(registry_error)
+            }
+        }
+
+        let runtime = DatabaseRuntime::new(
+            DeviceIoRegistry::new(1).unwrap(),
+            Arc::new(ConfiguredResolver),
+        );
+        let resolved = runtime
+            .resolve_operation_device(
+                Path::new("not-observed"),
+                &IoGovernorConfig::default(),
+                operation_limits(1),
+                Deadline::after(Duration::from_secs(1)),
+            )
+            .unwrap();
+        assert_eq!(resolved.receipt().metadata_operations, 0);
+        assert_eq!(resolved.receipt().failed_operations, 0);
+        assert!(resolved.receipt().complete);
+    }
+
+    #[test]
+    fn bootstrap_limit_rejects_the_next_metadata_call_before_execution() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        #[derive(Debug)]
+        struct TwoCallResolver(Arc<AtomicUsize>);
+
+        impl DeviceIdentityResolver for TwoCallResolver {
+            fn identify_directory(
+                &self,
+                _path: &Path,
+                context: &DeviceIdentityResolutionContext<'_>,
+            ) -> Result<DeviceIdentity> {
+                for _ in 0..2 {
+                    context.metadata_operation(|| {
+                        self.0.fetch_add(1, Ordering::Relaxed);
+                        std::fs::symlink_metadata(".")
+                    })?;
+                }
+                DeviceIdentity::parse("two-call").map_err(registry_error)
+            }
+        }
+
+        let executed = Arc::new(AtomicUsize::new(0));
+        let runtime = DatabaseRuntime::new(
+            DeviceIoRegistry::new(1).unwrap(),
+            Arc::new(TwoCallResolver(executed.clone())),
+        );
+        assert!(matches!(
+            runtime.resolve_operation_device(
+                Path::new("unused"),
+                &IoGovernorConfig::default(),
+                operation_limits(1),
+                Deadline::after(Duration::from_secs(1)),
+            ),
+            Err(Error::Backpressure { ref code, .. }) if code == "DEVICE_IDENTITY_RESOLUTION_LIMIT"
+        ));
+        assert_eq!(executed.load(Ordering::Relaxed), 1);
     }
 }

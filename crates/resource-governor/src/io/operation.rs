@@ -43,6 +43,10 @@ pub struct DeviceIoOperationReceipt {
     pub completed_write_bytes: u64,
     pub completed_unclassified_bytes: u64,
     pub metadata_operations: u64,
+    /// Metadata operations admitted before the device scheduling domain could
+    /// be resolved. They are included in `metadata_operations`, but did not
+    /// pass through the device queue.
+    pub bootstrap_metadata_operations: u64,
     pub failed_operations: u64,
     pub cancelled_operations: u64,
 }
@@ -80,15 +84,27 @@ impl DeviceIoOperationObserver {
         limits: DeviceIoOperationLimits,
         deadline: Deadline,
         read_only: bool,
+        bootstrap_metadata_operations: u64,
     ) -> Result<Self> {
         let limits = limits.validate()?;
         deadline.check().map_err(|_| deadline_error())?;
+        if bootstrap_metadata_operations > limits.maximum_metadata_operations {
+            return Err(limit_error());
+        }
         let reservation = parent_memory.reserve(OPERATION_OBSERVER_MEMORY_BYTES)?;
+        let counters = OperationCounters {
+            receipt: DeviceIoOperationReceipt {
+                metadata_operations: bootstrap_metadata_operations,
+                bootstrap_metadata_operations,
+                ..DeviceIoOperationReceipt::default()
+            },
+            ..OperationCounters::default()
+        };
         Ok(Self(Arc::new(OperationState {
             limits,
             deadline,
             read_only,
-            counters: Mutex::new(OperationCounters::default()),
+            counters: Mutex::new(counters),
             _reservation: reservation,
         })))
     }
@@ -447,6 +463,55 @@ mod tests {
             "IO_OPERATION_CONFIG"
         );
         assert_eq!(enough.usage().used, 0);
+    }
+
+    #[test]
+    fn bootstrap_metadata_is_adopted_atomically_and_remains_distinguishable() {
+        let governor = DeviceIoGovernor::new(IoGovernorConfig::default()).unwrap();
+        let memory = SharedMemoryBudget::new(OPERATION_OBSERVER_MEMORY_BYTES);
+        let (observed, observer) = governor
+            .observe_read_operation_with_bootstrap_metadata(
+                &memory,
+                limits(),
+                Deadline::after(Duration::from_secs(1)),
+                2,
+            )
+            .unwrap();
+        let initial = observer.receipt().unwrap();
+        assert_eq!(initial.metadata_operations, 2);
+        assert_eq!(initial.bootstrap_metadata_operations, 2);
+        observed
+            .acquire_default(IoRequest::metadata(IoClass::Maintenance, WorkloadId(8)))
+            .unwrap()
+            .finish(0, IoOutcome::Success)
+            .unwrap();
+        assert_eq!(
+            observed
+                .acquire_default(IoRequest::metadata(IoClass::Maintenance, WorkloadId(8)))
+                .unwrap_err()
+                .code,
+            "IO_OPERATION_LIMIT"
+        );
+        let terminal = observer.seal().unwrap();
+        assert_eq!(terminal.metadata_operations, 3);
+        assert_eq!(terminal.bootstrap_metadata_operations, 2);
+        drop(observed);
+        drop(observer);
+        assert_eq!(memory.usage().used, 0);
+
+        assert_eq!(
+            governor
+                .observe_operation_with_bootstrap_metadata(
+                    &memory,
+                    limits(),
+                    Deadline::after(Duration::from_secs(1)),
+                    4,
+                )
+                .unwrap_err()
+                .code,
+            "IO_OPERATION_LIMIT"
+        );
+        assert_eq!(memory.usage().used, 0);
     }
 
     #[test]

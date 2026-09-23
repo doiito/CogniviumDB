@@ -125,6 +125,9 @@ impl EngineRepairSemanticVerifier {
             || io.completed_unclassified_bytes != 0
             || io.completed_data_bytes != io.completed_read_bytes
             || io.completed_read_bytes > io.admitted_data_bytes
+            || io.bootstrap_metadata_operations > io.metadata_operations
+            || io.bootstrap_metadata_operations != proof.resolver.metadata_operations
+            || !proof.resolver.complete
             || io.failed_operations != 0
             || io.cancelled_operations != 0
         {
@@ -146,6 +149,8 @@ impl EngineRepairSemanticVerifier {
             io.admitted_data_bytes,
             io.completed_read_bytes,
             io.metadata_operations,
+            io.bootstrap_metadata_operations,
+            proof.resolver.complete,
             elapsed_micros,
         )
     }
@@ -364,6 +369,7 @@ mod tests {
         assert!(receipt.logical_read_bytes >= receipt.backend_read_bytes);
         assert!(receipt.backend_read_bytes > 0);
         assert!(receipt.metadata_operations > 0);
+        assert_eq!(receipt.bootstrap_metadata_operations, 1);
         assert_eq!(snapshot(&candidate), before);
         assert_eq!(memory.usage().used, 0);
 

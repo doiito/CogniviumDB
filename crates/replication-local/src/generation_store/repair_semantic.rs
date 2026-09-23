@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::{ReplicaGenerationManifest, error, generation_manifest::validate_digest};
 
 pub const GENERATION_REPAIR_SEMANTIC_VERSION: u16 = 2;
+pub const GENERATION_REPAIR_SEMANTIC_RECEIPT_VERSION: u16 = 3;
 pub(super) const MAXIMUM_SEMANTIC_IDENTITY_BYTES: usize = 128;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -111,6 +112,10 @@ pub struct GenerationRepairSemanticReceipt {
     pub logical_read_bytes: u64,
     pub backend_read_bytes: u64,
     pub metadata_operations: u64,
+    #[serde(default)]
+    pub bootstrap_metadata_operations: u64,
+    #[serde(default)]
+    pub resolver_bootstrap_complete: bool,
     pub elapsed_micros: u64,
     pub receipt_digest: Digest,
 }
@@ -125,10 +130,12 @@ impl GenerationRepairSemanticReceipt {
         logical_read_bytes: u64,
         backend_read_bytes: u64,
         metadata_operations: u64,
+        bootstrap_metadata_operations: u64,
+        resolver_bootstrap_complete: bool,
         elapsed_micros: u64,
     ) -> Result<Self> {
         let mut receipt = Self {
-            format_version: GENERATION_REPAIR_SEMANTIC_VERSION,
+            format_version: GENERATION_REPAIR_SEMANTIC_RECEIPT_VERSION,
             profile_id: request.profile.profile_id.clone(),
             execution_digest: request.execution_digest.clone(),
             generation_digest: request.source_manifest.generation_digest.clone(),
@@ -139,6 +146,8 @@ impl GenerationRepairSemanticReceipt {
             logical_read_bytes,
             backend_read_bytes,
             metadata_operations,
+            bootstrap_metadata_operations,
+            resolver_bootstrap_complete,
             elapsed_micros,
             receipt_digest: Digest::blake3(b"pending-repair-semantic-receipt"),
         };
@@ -158,7 +167,11 @@ impl GenerationRepairSemanticReceipt {
 
     pub fn canonical_digest(&self) -> Digest {
         let mut hasher = blake3::Hasher::new();
-        hasher.update(b"cognivium-generation-repair-semantic-receipt-v2\0");
+        if self.format_version == GENERATION_REPAIR_SEMANTIC_VERSION {
+            hasher.update(b"cognivium-generation-repair-semantic-receipt-v2\0");
+        } else {
+            hasher.update(b"cognivium-generation-repair-semantic-receipt-v3\0");
+        }
         hasher.update(&self.format_version.to_be_bytes());
         update_bytes(&mut hasher, self.profile_id.as_bytes());
         for digest in [
@@ -170,15 +183,20 @@ impl GenerationRepairSemanticReceipt {
         }
         update_bytes(&mut hasher, self.database_format.as_bytes());
         update_digest(&mut hasher, &self.authority_digest);
-        for value in [
+        let values = [
             self.resident_bytes,
             self.logical_read_bytes,
             self.backend_read_bytes,
             self.metadata_operations,
-            self.elapsed_micros,
-        ] {
+        ];
+        for value in values {
             hasher.update(&value.to_be_bytes());
         }
+        if self.format_version >= GENERATION_REPAIR_SEMANTIC_RECEIPT_VERSION {
+            hasher.update(&self.bootstrap_metadata_operations.to_be_bytes());
+            hasher.update(&[u8::from(self.resolver_bootstrap_complete)]);
+        }
+        hasher.update(&self.elapsed_micros.to_be_bytes());
         Digest::from_blake3_bytes(*hasher.finalize().as_bytes())
     }
 
@@ -194,8 +212,10 @@ impl GenerationRepairSemanticReceipt {
         ] {
             validate_digest(digest, label).map_err(map_invalid)?;
         }
-        if self.format_version != GENERATION_REPAIR_SEMANTIC_VERSION
-            || self.profile_id != request.profile.profile_id
+        if !matches!(
+            self.format_version,
+            GENERATION_REPAIR_SEMANTIC_VERSION | GENERATION_REPAIR_SEMANTIC_RECEIPT_VERSION
+        ) || self.profile_id != request.profile.profile_id
             || self.execution_digest != *request.execution_digest
             || self.generation_digest != request.source_manifest.generation_digest
             || self.receiver_state_digest != request.source_manifest.receiver_state_digest
@@ -208,6 +228,9 @@ impl GenerationRepairSemanticReceipt {
             || self.logical_read_bytes > limits.maximum_logical_read_bytes
             || self.backend_read_bytes > limits.maximum_backend_read_bytes
             || self.metadata_operations > limits.maximum_metadata_operations
+            || self.bootstrap_metadata_operations > self.metadata_operations
+            || (self.format_version == GENERATION_REPAIR_SEMANTIC_VERSION
+                && (self.bootstrap_metadata_operations != 0 || self.resolver_bootstrap_complete))
             || self.elapsed_micros > limits.maximum_elapsed_micros
         {
             return Err(limit("repair semantic receipt exceeds its admitted limits"));
@@ -414,6 +437,8 @@ mod tests {
                 0,
                 0,
                 0,
+                false,
+                0,
             )
         }
     }
@@ -591,14 +616,37 @@ mod tests {
             80,
             160,
             20,
+            3,
+            true,
             300,
         )
         .unwrap();
         assert_eq!(
             receipt.receipt_digest.value,
-            "f9af07a505b6cff916b9b8cda26fe4a93994b91d6ca85a529e9c371390098ba1"
+            "fadc5a29bb14819edeb529b81316372609de5f2fb030a5e93d2d7366c1179015"
         );
         receipt.validate_against(&request).unwrap();
+
+        let mut legacy = receipt.clone();
+        legacy.format_version = GENERATION_REPAIR_SEMANTIC_VERSION;
+        legacy.bootstrap_metadata_operations = 0;
+        legacy.resolver_bootstrap_complete = false;
+        legacy.receipt_digest = legacy.canonical_digest();
+        assert_eq!(
+            legacy.receipt_digest.value,
+            "f9af07a505b6cff916b9b8cda26fe4a93994b91d6ca85a529e9c371390098ba1"
+        );
+        let mut legacy_json = serde_json::to_value(&legacy).unwrap();
+        legacy_json
+            .as_object_mut()
+            .unwrap()
+            .remove("bootstrap_metadata_operations");
+        legacy_json
+            .as_object_mut()
+            .unwrap()
+            .remove("resolver_bootstrap_complete");
+        let legacy: GenerationRepairSemanticReceipt = serde_json::from_value(legacy_json).unwrap();
+        legacy.validate_against(&request).unwrap();
 
         let mut over = receipt.clone();
         over.backend_read_bytes = 201;
@@ -612,6 +660,16 @@ mod tests {
         over_resident.receipt_digest = over_resident.canonical_digest();
         assert_eq!(
             over_resident.validate_against(&request).unwrap_err().code,
+            "REPLICA_REPAIR_SEMANTIC_LIMIT"
+        );
+        let mut invalid_bootstrap = receipt.clone();
+        invalid_bootstrap.bootstrap_metadata_operations = 21;
+        invalid_bootstrap.receipt_digest = invalid_bootstrap.canonical_digest();
+        assert_eq!(
+            invalid_bootstrap
+                .validate_against(&request)
+                .unwrap_err()
+                .code,
             "REPLICA_REPAIR_SEMANTIC_LIMIT"
         );
         let mut rebound = receipt;

@@ -33,7 +33,10 @@ pub use cognivium_storage_api::{CheckpointRange, RangeCheckpoint, RangeCheckpoin
 pub use cognivium_storage_columnar::PayloadCompression;
 pub use cognivium_storage_local::LocalStorageConfig;
 pub use cognivium_wal::WalConfig;
-pub use device_io::{DatabaseRuntime, DeviceIdentityResolver, FilesystemDeviceIdentityResolver};
+pub use device_io::{
+    DEVICE_IDENTITY_RESOLUTION_RECEIPT_VERSION, DatabaseRuntime, DeviceIdentityResolutionContext,
+    DeviceIdentityResolutionReceipt, DeviceIdentityResolver, FilesystemDeviceIdentityResolver,
+};
 pub use engine::{
     Database, DatabaseAccessMode, DatabaseConfig, DeletionGovernanceApproval,
     DeletionHoldReleaseRequest, DeletionHoldRequest, DeletionReconcileReceipt,

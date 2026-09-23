@@ -137,6 +137,8 @@ impl GenerationRepairSemanticVerifier for TestSemanticVerifier {
             control.len() as u64,
             control.len() as u64,
             1,
+            0,
+            false,
             1,
         )
     }

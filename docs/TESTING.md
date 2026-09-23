@@ -230,6 +230,12 @@ ADR-0268/0269由`remote_manifest_and_extents_publish_with_real_engine_receipt`�
 在root内容I/O前拒绝，三个负例前后目标目录逐字节相同。`transport_wire_complete`必须保持false，直到完整请求header、
 DNS、socket/TLS/TCP、重传和内核缓冲进入经过验证的传输收据；HTTP应用层完成不能替代该门禁。
 
+ADR-0270在相同E2E中继续要求资源格式3、`local_resolver.complete=true`、本地和语义bootstrap均为非零且
+`resolver_bootstrap_complete=true`；幂等路径没有语义阶段，其bootstrap总量必须精确等于本地resolver计数。
+`device_io`单元门禁证明零额度和过期deadline在resolver执行前拒绝、两次metadata在一次额度下只执行第一次；
+resource-governor门禁证明bootstrap计数原子采纳、总额度少一拒绝且后续governed metadata不增加bootstrap分项。
+这些是调用次数与准入证明，不是物理seek、leaf block或HDD延迟证据。
+
 ## 尚需外部认证
 
 30 天混合负载、断电级故障、磁盘满、文件系统差异、KMS/密钥轮换、漏洞扫描、渗透测试和跨版本滚动升级需要独立环境与时间窗口。通过这些门禁前版本标识保持 Production Preview。

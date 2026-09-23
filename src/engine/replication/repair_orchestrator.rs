@@ -258,17 +258,24 @@ impl Database {
         let repair = request.config.validate(&database)?;
 
         let managed_root = database.data_dir.clone();
-        let root_io = runtime.acquire_existing_directory(&managed_root, &database.resources.io)?;
+        let resolved = runtime.resolve_operation_device(
+            &managed_root,
+            &database.resources.io,
+            repair.operation_io_limits,
+            request.deadline,
+        )?;
+        let root_io = resolved.governor().clone();
         let resources = ResourceGovernor::with_device_io(
             repair.operation_resources(&database)?,
             root_io.clone(),
         )
         .map_err(resource_error)?;
         let (operation_io, operation_observer) = root_io
-            .observe_operation(
+            .observe_operation_with_bootstrap_metadata(
                 resources.retained_memory(),
                 repair.operation_io_limits,
                 request.deadline,
+                resolved.receipt().metadata_operations,
             )
             .map_err(resource_error)?;
         let generation_runtime = ManagedGenerationRuntime::new(
@@ -329,6 +336,7 @@ impl Database {
             drop(generation_runtime);
             let resources = finalize_repair_resources(
                 repair.operation_io_limits,
+                resolved.receipt(),
                 operation_observer,
                 &observed_source,
                 None,
@@ -477,6 +485,7 @@ impl Database {
         drop(generation_runtime);
         let resource_receipt = finalize_repair_resources(
             repair.operation_io_limits,
+            resolved.receipt(),
             operation_observer,
             &observed_source,
             Some(&semantic_receipt),

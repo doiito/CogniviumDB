@@ -11,9 +11,11 @@ use cognivium_resource_governor::{
 };
 use serde::Serialize;
 
+use crate::DeviceIdentityResolutionReceipt;
+
 use super::*;
 
-const REPAIR_RESOURCE_FORMAT_VERSION: u16 = 2;
+const REPAIR_RESOURCE_FORMAT_VERSION: u16 = 3;
 
 #[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
 pub struct ManagedReplicaRepairSourceReceipt {
@@ -35,6 +37,7 @@ pub struct ManagedReplicaRepairResourceReceipt {
     pub format_version: u16,
     pub local_maximum_admitted_data_bytes: u64,
     pub local_maximum_metadata_operations: u64,
+    pub local_resolver: DeviceIdentityResolutionReceipt,
     pub local_io: DeviceIoOperationReceipt,
     pub source: ManagedReplicaRepairSourceReceipt,
     pub semantic_included: bool,
@@ -42,6 +45,8 @@ pub struct ManagedReplicaRepairResourceReceipt {
     pub total_local_backend_read_bytes: u64,
     pub total_local_backend_write_bytes: u64,
     pub total_metadata_operations: u64,
+    pub total_bootstrap_metadata_operations: u64,
+    pub resolver_bootstrap_complete: bool,
     pub operation_memory_limit_bytes: usize,
     pub operation_memory_peak_bytes: usize,
     pub transport_wire_complete: bool,
@@ -249,12 +254,14 @@ pub(super) fn require_new_workspace_io_budget(
 
 pub(super) fn finalize_repair_resources(
     limits: DeviceIoOperationLimits,
+    resolver: DeviceIdentityResolutionReceipt,
     observer: DeviceIoOperationObserver,
     source: &ObservedRepairSource<'_>,
     semantic: Option<&GenerationRepairSemanticReceipt>,
     resources: &ResourceGovernor,
     require_read_only: bool,
 ) -> Result<ManagedReplicaRepairResourceReceipt> {
+    let resolver = resolver.validate()?;
     let local_io = observer.seal().map_err(resource_error)?;
     let directional_bytes = local_io
         .completed_read_bytes
@@ -263,6 +270,8 @@ pub(super) fn finalize_repair_resources(
         .ok_or_else(|| corrupt_message("repair local I/O direction counters overflow"))?;
     if local_io.completed_data_bytes != directional_bytes
         || local_io.completed_data_bytes > local_io.admitted_data_bytes
+        || local_io.bootstrap_metadata_operations > local_io.metadata_operations
+        || local_io.bootstrap_metadata_operations != resolver.metadata_operations
         || local_io.completed_unclassified_bytes != 0
         || local_io.failed_operations != 0
         || local_io.cancelled_operations != 0
@@ -306,10 +315,19 @@ pub(super) fn finalize_repair_resources(
         semantic_metadata,
         "repair metadata receipt",
     )?;
+    let semantic_bootstrap = semantic.map_or(0, |receipt| receipt.bootstrap_metadata_operations);
+    let total_bootstrap_metadata_operations = checked_receipt_add(
+        local_io.bootstrap_metadata_operations,
+        semantic_bootstrap,
+        "repair bootstrap metadata receipt",
+    )?;
+    let resolver_bootstrap_complete =
+        resolver.complete && semantic.is_none_or(|receipt| receipt.resolver_bootstrap_complete);
     Ok(ManagedReplicaRepairResourceReceipt {
         format_version: REPAIR_RESOURCE_FORMAT_VERSION,
         local_maximum_admitted_data_bytes: limits.maximum_admitted_data_bytes,
         local_maximum_metadata_operations: limits.maximum_metadata_operations,
+        local_resolver: resolver,
         local_io,
         source,
         semantic_included: semantic.is_some(),
@@ -317,6 +335,8 @@ pub(super) fn finalize_repair_resources(
         total_local_backend_read_bytes,
         total_local_backend_write_bytes: local_io.completed_write_bytes,
         total_metadata_operations,
+        total_bootstrap_metadata_operations,
+        resolver_bootstrap_complete,
         operation_memory_limit_bytes: operation_memory.limit,
         operation_memory_peak_bytes: operation_memory.peak,
         transport_wire_complete: false,

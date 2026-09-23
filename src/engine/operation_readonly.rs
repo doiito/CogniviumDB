@@ -24,12 +24,23 @@ impl Database {
                 "observed read-only open requires ReadOnlyReplica access mode".into(),
             ));
         }
-        let base_io = runtime.acquire_existing_directory(&config.data_dir, &config.resources.io)?;
-        let (observed_io, observer) = base_io
-            .observe_read_operation(parent_memory, limits, deadline)
-            .map_err(resource_error)?;
-        let runtime = runtime.with_operation_device(
+        let resolved = runtime.resolve_operation_device(
             &config.data_dir,
+            &config.resources.io,
+            limits,
+            deadline,
+        )?;
+        let (observed_io, observer) = resolved
+            .governor()
+            .observe_read_operation_with_bootstrap_metadata(
+                parent_memory,
+                limits,
+                deadline,
+                resolved.receipt().metadata_operations,
+            )
+            .map_err(resource_error)?;
+        let runtime = runtime.with_resolved_operation_device(
+            resolved.identity().clone(),
             &config.resources.io,
             observed_io.clone(),
         )?;

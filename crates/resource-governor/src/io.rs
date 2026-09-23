@@ -227,7 +227,34 @@ impl DeviceIoGovernor {
                 "an observed device handle cannot replace its active operation observer",
             ));
         }
-        let observer = DeviceIoOperationObserver::new(parent_memory, limits, deadline, false)?;
+        let observer = DeviceIoOperationObserver::new(parent_memory, limits, deadline, false, 0)?;
+        Ok((Self(self.0.clone(), Some(observer.clone())), observer))
+    }
+
+    /// Starts an operation after bounded metadata work was required to resolve
+    /// this device domain. Bootstrap work is included in the cumulative hard
+    /// limit and receipt, while remaining explicitly distinguishable from
+    /// requests that traversed the device scheduler.
+    pub fn observe_operation_with_bootstrap_metadata(
+        &self,
+        parent_memory: &SharedMemoryBudget,
+        limits: DeviceIoOperationLimits,
+        deadline: Deadline,
+        bootstrap_metadata_operations: u64,
+    ) -> Result<(Self, DeviceIoOperationObserver)> {
+        if self.1.is_some() {
+            return Err(StableError::new(
+                "IO_OPERATION_CONFIG",
+                "an observed device handle cannot replace its active operation observer",
+            ));
+        }
+        let observer = DeviceIoOperationObserver::new(
+            parent_memory,
+            limits,
+            deadline,
+            false,
+            bootstrap_metadata_operations,
+        )?;
         Ok((Self(self.0.clone(), Some(observer.clone())), observer))
     }
 
@@ -244,7 +271,31 @@ impl DeviceIoGovernor {
                 "an observed device handle cannot replace its active operation observer",
             ));
         }
-        let observer = DeviceIoOperationObserver::new(parent_memory, limits, deadline, true)?;
+        let observer = DeviceIoOperationObserver::new(parent_memory, limits, deadline, true, 0)?;
+        Ok((Self(self.0.clone(), Some(observer.clone())), observer))
+    }
+
+    /// Read-only counterpart of `observe_operation_with_bootstrap_metadata`.
+    pub fn observe_read_operation_with_bootstrap_metadata(
+        &self,
+        parent_memory: &SharedMemoryBudget,
+        limits: DeviceIoOperationLimits,
+        deadline: Deadline,
+        bootstrap_metadata_operations: u64,
+    ) -> Result<(Self, DeviceIoOperationObserver)> {
+        if self.1.is_some() {
+            return Err(StableError::new(
+                "IO_OPERATION_CONFIG",
+                "an observed device handle cannot replace its active operation observer",
+            ));
+        }
+        let observer = DeviceIoOperationObserver::new(
+            parent_memory,
+            limits,
+            deadline,
+            true,
+            bootstrap_metadata_operations,
+        )?;
         Ok((Self(self.0.clone(), Some(observer.clone())), observer))
     }
 

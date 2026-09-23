@@ -80,6 +80,8 @@ impl GenerationRepairSemanticVerifier for TestSemanticVerifier {
             payload.len() as u64,
             payload.len() as u64,
             1,
+            0,
+            false,
             1,
         )
     }

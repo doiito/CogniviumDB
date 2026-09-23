@@ -157,6 +157,8 @@ impl GenerationRepairSemanticVerifier for ManifestSemanticVerifier {
             control.len() as u64,
             control.len() as u64,
             1,
+            0,
+            false,
             1,
         )
     }
@@ -1565,7 +1567,24 @@ async fn remote_manifest_and_extents_publish_with_real_engine_receipt() {
                 .as_u64()
                 .is_some_and(|bytes| bytes > 0)
         );
-        assert_eq!(published["receipt"]["resources"]["format_version"], 2);
+        assert_eq!(published["receipt"]["resources"]["format_version"], 3);
+        assert_eq!(
+            published["receipt"]["resources"]["resolver_bootstrap_complete"],
+            true
+        );
+        assert_eq!(
+            published["receipt"]["resources"]["local_resolver"]["format_version"],
+            1
+        );
+        assert_eq!(
+            published["receipt"]["resources"]["local_resolver"]["complete"],
+            true
+        );
+        assert!(
+            published["receipt"]["resources"]["total_bootstrap_metadata_operations"]
+                .as_u64()
+                .is_some_and(|operations| operations >= 2)
+        );
         assert_eq!(
             published["receipt"]["resources"]["source"]["transfer_layer"],
             "http_application"
@@ -1640,7 +1659,12 @@ async fn remote_manifest_and_extents_publish_with_real_engine_receipt() {
                 assert_eq!(resources.local_io.completed_write_bytes, 0);
                 assert_eq!(resources.source.manifest_requests, 1);
                 assert_eq!(resources.source.extent_requests, 0);
-                assert_eq!(resources.format_version, 2);
+                assert_eq!(resources.format_version, 3);
+                assert_eq!(resources.local_io.bootstrap_metadata_operations, 1);
+                assert_eq!(resources.local_resolver.metadata_operations, 1);
+                assert!(resources.local_resolver.complete);
+                assert_eq!(resources.total_bootstrap_metadata_operations, 1);
+                assert!(resources.resolver_bootstrap_complete);
                 assert_eq!(
                     resources.source.transfer_layer,
                     Some(
