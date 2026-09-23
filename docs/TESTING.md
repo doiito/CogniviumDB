@@ -219,6 +219,15 @@ generation admitted data和metadata计数减1，必须得到`IO_OPERATION_LIMIT`
 父内存比“最大阶段+完整性+observer”少1必须在root I/O前拒绝。CLI解析还须拒绝两个显式I/O上限为0。
 ADR-0266的production profile `strace`测试继续覆盖相同入口，确保新增账本没有引入写系统调用。
 
+## 完整修复请求资源回执
+
+ADR-0268由`remote_manifest_and_extents_publish_with_real_engine_receipt`在持久项目目录和真实loopback socket
+完成中断后workspace恢复、独立CLI发布及重复幂等调用。发布JSON必须报告非零本地写、非零来源extent/header/body、
+独立语义阶段和非零父内存峰值；幂等回执必须为一次Manifest请求、零extent、零本地写且不包含语义阶段。
+随后将幂等路径实际data或metadata计数分别减1，必须得到`IO_OPERATION_LIMIT`；父内存少一个observer额度必须
+在root内容I/O前拒绝，三个负例前后目标目录逐字节相同。`transport_wire_complete`必须保持false，直到来源Manifest、
+socket/TLS和内核缓冲进入经过验证的传输收据。
+
 ## 尚需外部认证
 
 30 天混合负载、断电级故障、磁盘满、文件系统差异、KMS/密钥轮换、漏洞扫描、渗透测试和跨版本滚动升级需要独立环境与时间窗口。通过这些门禁前版本标识保持 Production Preview。

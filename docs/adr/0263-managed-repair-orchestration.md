@@ -74,3 +74,6 @@ loopback 测试。Bearer 凭据只从受限的本地 regular file 读取，不�
 该入口解决单个直接父代的离线修复，不实现跨多个远端代的自动追赶、在线写者切换或共识。跨主机
 证书签发/轮换、物理 HDD 30 对数据和双原生架构证据仍是生产启用门禁，不能由loopback E2E替代。
 终态journal有界清理已由ADR-0265关闭；真实range独立进程退出矩阵由ADR-0264交付。
+ADR-0268进一步把终态回执和资源封印移出本编排模块，以外层operation observer覆盖本地规划、workspace和
+publication I/O，并记录本次来源extent传输；幂等路径改为共享只读认证后直接返回，不再仅为取得写者store
+产生锁状态写入。完整transport wire、resolver和普通堆仍保持显式开放。

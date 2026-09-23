@@ -342,6 +342,12 @@ impl GenerationRepairExtentResponse {
         }
     }
 
+    /// Returns the transport-reported response-header footprint so an outer
+    /// orchestration layer can issue a transport-neutral resource receipt.
+    pub const fn response_header_bytes(&self) -> u64 {
+        self.response_header_bytes
+    }
+
     pub fn into_validated(
         self,
         request: &GenerationRepairExtentRequest,

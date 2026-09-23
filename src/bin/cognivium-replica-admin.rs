@@ -124,6 +124,12 @@ struct RepairArguments {
     connect_timeout_seconds: u64,
     #[arg(long, default_value_t = 30)]
     request_timeout_seconds: u64,
+    /// Hard cap for all observed local repair data I/O in this invocation.
+    #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
+    repair_io_max_data_bytes: Option<u64>,
+    /// Hard cap for all observed local repair metadata operations.
+    #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
+    repair_io_max_metadata_operations: Option<u64>,
     /// Permit plaintext HTTP only when the source origin is loopback.
     #[arg(long, action = clap::ArgAction::SetTrue)]
     allow_insecure_loopback: bool,
@@ -361,7 +367,13 @@ fn repair(arguments: RepairArguments) -> Result<(), Box<dyn std::error::Error>> 
         .build()?;
     let source = HttpGenerationRepairExtentSource::new(http)?;
     let config = replica_config(&root, &arguments.generation);
-    let repair = ManagedReplicaRepairConfig::for_database(&config)?;
+    let mut repair = ManagedReplicaRepairConfig::for_database(&config)?;
+    if let Some(bytes) = arguments.repair_io_max_data_bytes {
+        repair.operation_io_limits.maximum_admitted_data_bytes = bytes;
+    }
+    if let Some(operations) = arguments.repair_io_max_metadata_operations {
+        repair.operation_io_limits.maximum_metadata_operations = operations;
+    }
     let receipt = Database::repair_managed_replica(
         config,
         ManagedReplicaRepairRequest {
@@ -511,8 +523,27 @@ mod tests {
                 "https://replica.example",
                 "--bearer-token-file",
                 "/run/secrets/repair-token",
+                "--repair-io-max-data-bytes",
+                "1024",
+                "--repair-io-max-metadata-operations",
+                "32",
             ])
             .is_ok()
+        );
+        assert!(
+            Arguments::try_parse_from([
+                "admin",
+                "repair",
+                "--replica-root",
+                "/replica",
+                "--source-url",
+                "https://replica.example",
+                "--bearer-token-file",
+                "/run/secrets/repair-token",
+                "--repair-io-max-data-bytes",
+                "0",
+            ])
+            .is_err()
         );
         assert!(
             Arguments::try_parse_from([

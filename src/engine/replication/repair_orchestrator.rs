@@ -1,21 +1,25 @@
 use std::{fmt, time::Duration};
 
-use cognivium_common::{Deadline, Digest, Result as StableResult};
+use cognivium_common::{Deadline, Result as StableResult};
 use cognivium_replication_local::{
     GenerationRepairExecutionLimits, GenerationRepairExecutionStep, GenerationRepairExtentRequest,
     GenerationRepairExtentResponse, GenerationRepairExtentSource, GenerationRepairPlanLimits,
     GenerationRepairPlanningLimits, GenerationRepairSemanticLimits,
     GenerationRepairSemanticProfile, GenerationRepairSemanticReceipt,
     GenerationRepairSemanticRequest, GenerationRepairSemanticVerifier, GenerationRepairSource,
-    GenerationRepairWorkspaceProgress,
 };
 use cognivium_resource_governor::{
     DeviceIoOperationLimits, OPERATION_OBSERVER_MEMORY_BYTES, ResourceGovernor,
     ResourceGovernorConfig,
 };
-use serde::Serialize;
 
 use super::install::ManagedGenerationRuntime;
+use super::repair_receipt::{
+    ManagedReplicaRepairPublishedReceipt, ManagedReplicaRepairReceipt, RepairStepCounters,
+};
+use super::repair_resource::{
+    ObservedRepairSource, finalize_repair_resources, require_new_workspace_io_budget,
+};
 use super::*;
 
 const DEFAULT_LOGICAL_BYTES: u64 = 256 * 1024 * 1024 * 1024 * 1024;
@@ -32,6 +36,7 @@ pub struct ManagedReplicaRepairConfig {
     pub planning_limits: GenerationRepairPlanningLimits,
     pub execution_limits: GenerationRepairExecutionLimits,
     pub semantic: EngineRepairSemanticConfig,
+    pub operation_io_limits: DeviceIoOperationLimits,
     pub operation_memory_hard_bytes: usize,
     pub planning_memory_hard_bytes: usize,
     pub execution_memory_hard_bytes: usize,
@@ -57,6 +62,19 @@ impl ManagedReplicaRepairConfig {
             maximum_admitted_data_bytes: DEFAULT_SEMANTIC_IO_BYTES,
             maximum_metadata_operations: DEFAULT_SEMANTIC_METADATA_OPERATIONS,
         };
+        let operation_io_bytes = DEFAULT_LOGICAL_BYTES
+            .checked_mul(8)
+            .and_then(|bytes| {
+                DEFAULT_SIDECAR_BYTES
+                    .checked_mul(4)
+                    .and_then(|sidecar| bytes.checked_add(sidecar))
+            })
+            .ok_or_else(|| Error::InvalidInput("repair operation I/O limit overflows".into()))?;
+        let operation_metadata_operations = DEFAULT_SEMANTIC_METADATA_OPERATIONS
+            .checked_mul(10)
+            .ok_or_else(|| {
+                Error::InvalidInput("repair operation metadata limit overflows".into())
+            })?;
         let config = Self {
             logical_limits: GenerationRepairPlanLimits {
                 maximum_files: 65_536,
@@ -92,6 +110,10 @@ impl ManagedReplicaRepairConfig {
                     maximum_witness_bytes: 8 * 1024 * 1024,
                 },
             },
+            operation_io_limits: DeviceIoOperationLimits {
+                maximum_admitted_data_bytes: operation_io_bytes,
+                maximum_metadata_operations: operation_metadata_operations,
+            },
             operation_memory_hard_bytes,
             planning_memory_hard_bytes: GenerationRepairPlanningLimits::default()
                 .maximum_resident_bytes,
@@ -109,6 +131,9 @@ impl ManagedReplicaRepairConfig {
             .map_err(replication_error)?;
         self.semantic.limits.validate().map_err(replication_error)?;
         self.semantic.io_limits.validate().map_err(resource_error)?;
+        self.operation_io_limits
+            .validate()
+            .map_err(resource_error)?;
         self.semantic.query_limits.validate()?;
         if self.planning_memory_hard_bytes < self.planning_limits.maximum_resident_bytes
             || self.execution_memory_hard_bytes < self.execution_limits.maximum_resident_bytes
@@ -209,54 +234,6 @@ impl fmt::Debug for ManagedReplicaRepairRequest<'_> {
     }
 }
 
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-#[serde(tag = "outcome", rename_all = "snake_case")]
-pub enum ManagedReplicaRepairReceipt {
-    AlreadyCurrent {
-        head: u64,
-        generation_name: String,
-        generation_digest: Digest,
-        receiver_state_digest: Digest,
-    },
-    Published(Box<ManagedReplicaRepairPublishedReceipt>),
-}
-
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-pub struct ManagedReplicaRepairPublishedReceipt {
-    pub previous_head: u64,
-    pub installed_head: u64,
-    pub previous_generation_name: String,
-    pub installed_generation_name: String,
-    pub basis_generation_digest: Digest,
-    pub source_generation_digest: Digest,
-    pub source_receiver_state_digest: Digest,
-    pub planning_session_digest: Digest,
-    pub logical_plan_digest: Digest,
-    pub execution_digest: Digest,
-    pub resumed_workspace: bool,
-    pub progress_before: GenerationRepairWorkspaceProgress,
-    pub progress_after_execution: GenerationRepairWorkspaceProgress,
-    pub execution_steps: u64,
-    pub file_steps: u64,
-    pub range_steps: u64,
-    pub step_payload_bytes: u64,
-    pub planned_candidate_files: u64,
-    pub planned_patch_files: u64,
-    pub planned_source_sidecar_bytes: u64,
-    pub planned_compared_nodes: u64,
-    pub planned_ranges: u64,
-    pub planned_differing_leaves: u64,
-    pub admitted_resident_bytes: usize,
-    pub admitted_capacity_bytes: u64,
-    pub device_read_upper_bound: u64,
-    pub device_write_upper_bound: u64,
-    pub semantic_receipt: GenerationRepairSemanticReceipt,
-    pub publication_journal_digest: Digest,
-    pub publication_journal_sequence: u64,
-    pub publication_audit_digest: Digest,
-    pub publication_audit_sequence: u64,
-}
-
 impl Database {
     /// Repairs one offline managed replica from the current immutable source
     /// generation, resuming an authenticated workspace when possible.
@@ -287,6 +264,13 @@ impl Database {
             root_io.clone(),
         )
         .map_err(resource_error)?;
+        let (operation_io, operation_observer) = root_io
+            .observe_operation(
+                resources.retained_memory(),
+                repair.operation_io_limits,
+                request.deadline,
+            )
+            .map_err(resource_error)?;
         let generation_runtime = ManagedGenerationRuntime::new(
             &database.replication_generation,
             &resources,
@@ -298,26 +282,77 @@ impl Database {
         let execution_memory = resources
             .memory_pool(repair.execution_memory_hard_bytes)
             .map_err(resource_error)?;
-        let mut store =
-            generation_runtime.open_store(&managed_root, root_io, database.replication)?;
+        let reader = generation_runtime.open_verification_reader(
+            &managed_root,
+            operation_io.clone(),
+            database.replication,
+        )?;
+        let observed_source = ObservedRepairSource::new(request.source);
         request.deadline.check().map_err(replication_error)?;
-        let source_manifest = request
-            .source
+        let source_manifest = observed_source
             .current_manifest(request.deadline)
             .map_err(replication_error)?;
         source_manifest.validate().map_err(replication_error)?;
+        let basis_name = reader
+            .current_name()
+            .map_err(replication_error)?
+            .ok_or_else(|| {
+                Error::IncompatibleFormat("managed replica has no current generation".into())
+            })?;
+        let initial_basis_manifest = reader
+            .generation_manifest(&basis_name)
+            .map_err(replication_error)?;
+        if source_manifest == initial_basis_manifest {
+            let basis = reader
+                .current()
+                .map_err(replication_error)?
+                .ok_or_else(|| {
+                    Error::IncompatibleFormat("managed replica has no current generation".into())
+                })?;
+            if basis.manifest != initial_basis_manifest {
+                return Err(corrupt_message(
+                    "managed replica CURRENT changed while its read lease was held",
+                ));
+            }
+            let head = basis.manifest.receiver.installed_head;
+            let generation_name = basis
+                .manifest
+                .generation_name()
+                .map_err(replication_error)?;
+            let generation_digest = basis.manifest.generation_digest.clone();
+            let receiver_state_digest = basis.manifest.receiver_state_digest.clone();
+            drop(reader);
+            drop(operation_io);
+            drop(execution_memory);
+            drop(planning_memory);
+            drop(generation_runtime);
+            let resources = finalize_repair_resources(
+                repair.operation_io_limits,
+                operation_observer,
+                &observed_source,
+                None,
+                &resources,
+                true,
+            )?;
+            return Ok(ManagedReplicaRepairReceipt::AlreadyCurrent {
+                head,
+                generation_name,
+                generation_digest,
+                receiver_state_digest,
+                resources: Box::new(resources),
+            });
+        }
+        drop(reader);
+        let mut store =
+            generation_runtime.open_store(&managed_root, operation_io, database.replication)?;
         let basis = store.current().map_err(replication_error)?.ok_or_else(|| {
             Error::IncompatibleFormat("managed replica has no current generation".into())
         })?;
-        if source_manifest == basis.manifest {
-            return Ok(ManagedReplicaRepairReceipt::AlreadyCurrent {
-                head: basis.manifest.receiver.installed_head,
-                generation_name: basis
-                    .manifest
-                    .generation_name()
-                    .map_err(replication_error)?,
-                generation_digest: basis.manifest.generation_digest,
-                receiver_state_digest: basis.manifest.receiver_state_digest,
+        if basis.manifest != initial_basis_manifest {
+            return Err(Error::CodedConflict {
+                code: "REPLICA_CURRENT_CHANGED".into(),
+                message: "managed replica CURRENT changed before repair acquired its writer lease"
+                    .into(),
             });
         }
         require_semantic_time(
@@ -326,7 +361,7 @@ impl Database {
         )?;
 
         let bounded_source = DeadlineBoundExtentSource {
-            inner: request.source,
+            inner: &observed_source,
             deadline: request.deadline,
         };
         let mut planning_limits = repair.planning_limits;
@@ -367,6 +402,14 @@ impl Database {
         let resumed_workspace = store
             .generation_repair_workspace_exists(&execution.execution_digest)
             .map_err(replication_error)?;
+        if !resumed_workspace {
+            require_new_workspace_io_budget(
+                &operation_observer,
+                repair.operation_io_limits,
+                execution.device_total_bytes,
+                execution.metadata_operation_upper_bound,
+            )?;
+        }
         let mut workspace = if resumed_workspace {
             store
                 .resume_generation_repair_workspace(&execution.execution_digest, &execution_memory)
@@ -394,7 +437,7 @@ impl Database {
         let progress_before = workspace.progress().clone();
         let admitted_resident_bytes = workspace.reserved_memory_bytes();
         let admitted_capacity_bytes = workspace.reserved_capacity_bytes();
-        let mut counters = StepCounters::default();
+        let mut counters = RepairStepCounters::default();
         loop {
             request.deadline.check().map_err(replication_error)?;
             match workspace
@@ -425,6 +468,20 @@ impl Database {
             .manifest
             .generation_name()
             .map_err(replication_error)?;
+        let semantic_receipt = publication.semantic_receipt.clone();
+        drop(verifier);
+        drop(store);
+        drop(execution_memory);
+        drop(planning_memory);
+        drop(generation_runtime);
+        let resource_receipt = finalize_repair_resources(
+            repair.operation_io_limits,
+            operation_observer,
+            &observed_source,
+            Some(&semantic_receipt),
+            &resources,
+            false,
+        )?;
         Ok(ManagedReplicaRepairReceipt::Published(Box::new(
             ManagedReplicaRepairPublishedReceipt {
                 previous_head: basis.manifest.receiver.installed_head,
@@ -454,37 +511,14 @@ impl Database {
                 admitted_capacity_bytes,
                 device_read_upper_bound: execution.device_read_bytes,
                 device_write_upper_bound: execution.device_write_bytes,
-                semantic_receipt: publication.semantic_receipt,
+                semantic_receipt,
                 publication_journal_digest: publication.publication_journal_digest,
                 publication_journal_sequence: publication.publication_journal_sequence,
                 publication_audit_digest: publication.publication_audit_digest,
                 publication_audit_sequence: publication.publication_audit_sequence,
+                resources: resource_receipt,
             },
         )))
-    }
-}
-
-#[derive(Default)]
-struct StepCounters {
-    steps: u64,
-    files: u64,
-    ranges: u64,
-    payload_bytes: u64,
-}
-
-impl StepCounters {
-    fn record_file(&mut self, bytes: u64) -> Result<()> {
-        self.steps = checked_increment(self.steps, "repair execution step")?;
-        self.files = checked_increment(self.files, "repair file step")?;
-        self.payload_bytes = checked_add(self.payload_bytes, bytes, "repair step payload")?;
-        Ok(())
-    }
-
-    fn record_range(&mut self, bytes: u64) -> Result<()> {
-        self.steps = checked_increment(self.steps, "repair execution step")?;
-        self.ranges = checked_increment(self.ranges, "repair range step")?;
-        self.payload_bytes = checked_add(self.payload_bytes, bytes, "repair step payload")?;
-        Ok(())
     }
 }
 
@@ -563,13 +597,4 @@ fn remaining_millis(deadline: Deadline) -> Result<u64> {
     Ok(u64::try_from(deadline.remaining().as_millis())
         .unwrap_or(u64::MAX)
         .max(1))
-}
-
-fn checked_increment(value: u64, label: &str) -> Result<u64> {
-    checked_add(value, 1, label)
-}
-
-fn checked_add(left: u64, right: u64, label: &str) -> Result<u64> {
-    left.checked_add(right)
-        .ok_or_else(|| Error::InvalidInput(format!("{label} overflows")))
 }

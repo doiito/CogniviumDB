@@ -73,9 +73,10 @@ root lock都必须保持零写。
 
 ## 6. 未关闭范围
 
-- planning、extent transfer、workspace执行和publication按设计包含写操作，其资源/写入收据另行建模；
+- planning、extent transfer、workspace执行和publication按设计包含写操作；ADR-0268已组合其本地I/O和extent
+  逻辑传输，Manifest完整wire、socket/TLS及resolver仍另行建模；
 - device resolver、普通堆/RSS、TLS/socket buffer与远端服务资源；CURRENT/Manifest/generation读取已由
-  ADR-0267纳入独立只读observer，但完整repair各阶段仍未形成单一终态收据；
+  ADR-0267纳入独立只读observer，完整repair的本地终态组合由ADR-0268交付，但不冒充完整transport wire；
 - 物理HDD吞吐/尾延迟、cold/warm/mixed、长稳，以及当前提交尚未取得的外部双原生运行结果；
 - 任何`io_uring`、Direct I/O、额外SIMD或默认codec变更，仍须独立性能与恢复决策。
 

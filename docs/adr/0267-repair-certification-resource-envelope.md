@@ -60,7 +60,8 @@ aggregate字段只对同量纲backend read和metadata做checked求和。
 
 - `DatabaseRuntime::acquire_existing_directory`执行的设备identity解析先于可取得的设备governor，仍属于明确的bootstrap
   resolver缺口；
-- 完整repair的远端Manifest/extent网络、planning、workspace、publication、audit和reclamation须在后续独立收据中组合；
+- ADR-0268已组合完整repair的本地planning、workspace、publication、audit及extent逻辑传输回执；来源Manifest
+  wire、socket/TLS、resolver与普通堆仍须后续传输/运行时收据覆盖；
 - 普通堆/RSS、内核缓存、TLS/socket、物理leaf I/O、真实HDD长稳和当前提交ARM64真机结果继续保持开放。
 
 ## 6. 实现与验证证据

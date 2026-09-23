@@ -142,4 +142,4 @@ ADR-0250令repair预检的Engine verify内部阶段共享绝对deadline，索引
 单页解码CPU和打开阶段的所有循环仍未完成硬门禁。
 ADR-0260已将上述核心证明接成真实`GenerationRepairSemanticVerifier`，绑定来源代、显式
 profile、只读operation observer和绝对deadline，并通过本地完整Flat repair发布/重开E2E。
-ADR-0266已完成原生x86-64的repair语义成功/损坏/锁失败系统调用零写矩阵并接入双原生CI；ADR-0267又封印CURRENT/Manifest/generation验证I/O及operation父内存峰值。完整repair网络/写入资源收据、resolver和当前提交ARM64结果仍未完成。
+ADR-0266已完成原生x86-64的repair语义成功/损坏/锁失败系统调用零写矩阵并接入双原生CI；ADR-0267又封印CURRENT/Manifest/generation验证I/O及operation父内存峰值，ADR-0268继续组合完整repair的本地读写和extent逻辑传输。完整transport wire、resolver和当前提交ARM64结果仍未完成。

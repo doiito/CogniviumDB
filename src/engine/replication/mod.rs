@@ -28,6 +28,8 @@ mod repair_candidate;
 mod repair_certification;
 mod repair_orchestrator;
 mod repair_query_oracle;
+mod repair_receipt;
+mod repair_resource;
 mod repair_semantic;
 mod repair_transport;
 mod retention_ops;
@@ -53,13 +55,12 @@ pub use repair_certification::{
     ManagedReplicaRepairSemanticCertificationRequest,
     ManagedReplicaRepairSemanticCertificationResourceReceipt,
 };
-pub use repair_orchestrator::{
-    ManagedReplicaRepairConfig, ManagedReplicaRepairPublishedReceipt, ManagedReplicaRepairReceipt,
-    ManagedReplicaRepairRequest,
-};
+pub use repair_orchestrator::{ManagedReplicaRepairConfig, ManagedReplicaRepairRequest};
 pub use repair_query_oracle::{
     RepairQueryOracleLimits, RepairQueryOracleProof, RepairQueryWitness,
 };
+pub use repair_receipt::{ManagedReplicaRepairPublishedReceipt, ManagedReplicaRepairReceipt};
+pub use repair_resource::{ManagedReplicaRepairResourceReceipt, ManagedReplicaRepairSourceReceipt};
 pub use repair_semantic::{EngineRepairSemanticConfig, EngineRepairSemanticVerifier};
 
 const REPLICATION_DIRECTORY: &str = "replication";

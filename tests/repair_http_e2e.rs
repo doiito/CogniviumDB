@@ -1528,8 +1528,28 @@ async fn remote_manifest_and_extents_publish_with_real_engine_receipt() {
                 .as_u64()
                 .is_some_and(|bytes| bytes > 0)
         );
+        assert!(
+            published["receipt"]["resources"]["local_io"]["completed_write_bytes"]
+                .as_u64()
+                .is_some_and(|bytes| bytes > 0)
+        );
+        assert!(
+            published["receipt"]["resources"]["source"]["extent_requests"]
+                .as_u64()
+                .is_some_and(|requests| requests > 0)
+        );
+        assert!(
+            published["receipt"]["resources"]["source"]["extent_response_body_bytes"]
+                .as_u64()
+                .is_some_and(|bytes| bytes > 0)
+        );
+        assert_eq!(published["receipt"]["resources"]["semantic_included"], true);
+        assert_eq!(
+            published["receipt"]["resources"]["transport_wire_complete"],
+            false
+        );
         let repeated = Database::repair_managed_replica(
-            target_config,
+            target_config.clone(),
             ManagedReplicaRepairRequest {
                 source: &client,
                 config: repair,
@@ -1537,6 +1557,67 @@ async fn remote_manifest_and_extents_publish_with_real_engine_receipt() {
             },
         )
         .map_err(|error| error.to_string())?;
+        let (admitted_data_bytes, metadata_operations) = match &repeated {
+            ManagedReplicaRepairReceipt::AlreadyCurrent {
+                head: 2, resources, ..
+            } => {
+                assert_eq!(resources.local_io.completed_write_bytes, 0);
+                assert_eq!(resources.source.manifest_requests, 1);
+                assert_eq!(resources.source.extent_requests, 0);
+                assert!(!resources.semantic_included);
+                assert!(!resources.transport_wire_complete);
+                assert!(resources.operation_memory_peak_bytes > 0);
+                (
+                    resources.local_io.admitted_data_bytes,
+                    resources.local_io.metadata_operations,
+                )
+            }
+            other => panic!("unexpected repeated repair receipt: {other:?}"),
+        };
+        let before_limits = snapshot(&target_root);
+        let mut data_limited = repair;
+        data_limited.operation_io_limits.maximum_admitted_data_bytes =
+            admitted_data_bytes.checked_sub(1).unwrap();
+        assert!(matches!(
+            Database::repair_managed_replica(
+                target_config.clone(),
+                ManagedReplicaRepairRequest {
+                    source: &client,
+                    config: data_limited,
+                    deadline: Deadline::after(Duration::from_secs(30)),
+                },
+            ),
+            Err(cogniviumdb::Error::Backpressure { ref code, .. }) if code == "IO_OPERATION_LIMIT"
+        ));
+        let mut metadata_limited = repair;
+        metadata_limited
+            .operation_io_limits
+            .maximum_metadata_operations = metadata_operations.checked_sub(1).unwrap();
+        assert!(matches!(
+            Database::repair_managed_replica(
+                target_config.clone(),
+                ManagedReplicaRepairRequest {
+                    source: &client,
+                    config: metadata_limited,
+                    deadline: Deadline::after(Duration::from_secs(30)),
+                },
+            ),
+            Err(cogniviumdb::Error::Backpressure { ref code, .. }) if code == "IO_OPERATION_LIMIT"
+        ));
+        let mut memory_limited = repair;
+        memory_limited.operation_memory_hard_bytes -= 1;
+        assert!(matches!(
+            Database::repair_managed_replica(
+                target_config,
+                ManagedReplicaRepairRequest {
+                    source: &client,
+                    config: memory_limited,
+                    deadline: Deadline::after(Duration::from_secs(30)),
+                },
+            ),
+            Err(cogniviumdb::Error::InvalidInput(ref message)) if message.contains("observer")
+        ));
+        assert_eq!(snapshot(&target_root), before_limits);
         Ok::<_, String>((published, repeated))
     })
     .await
