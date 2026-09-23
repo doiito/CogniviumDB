@@ -95,6 +95,7 @@ pub(crate) fn scan_physical_predicate(
     codecs: &crate::ColumnCodecRegistry,
     memory: &ReadMemoryPool,
     request: &TypedPredicateScanRequest,
+    parent_observer: Option<&ReadOperationObserver>,
 ) -> Result<TypedPredicateScanResult> {
     validate_selection(codecs, &request.selection)?;
     codecs.typed_predicates().validate(&request.predicate)?;
@@ -117,7 +118,11 @@ pub(crate) fn scan_physical_predicate(
         maximum_candidate_admitted_bytes: candidate_bytes as u64,
         ..TypedPredicateScanReceipt::default()
     };
-    let observer = ReadOperationObserver::new();
+    let observer_scope = parent_observer.map_or_else(
+        ReadOperationObserver::isolated_scope,
+        ReadOperationObserver::child_scope,
+    );
+    let observer = observer_scope.observer();
     let mut output = Vec::new();
     output
         .try_reserve_exact(groups.len())
@@ -137,7 +142,7 @@ pub(crate) fn scan_physical_predicate(
             codecs,
             memory,
             request,
-            &observer,
+            observer,
             &mut receipt,
         )? {
             receipt.groups_pruned_by_statistics =
@@ -157,6 +162,7 @@ pub(crate) fn scan_physical_predicate(
             codecs,
             memory,
             &request.selection,
+            parent_observer,
         )?;
         merge_column_receipt(&mut receipt.value, column.receipt);
         decode_memory.append(&mut column._decode_memory);

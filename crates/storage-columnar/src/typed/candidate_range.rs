@@ -1,5 +1,5 @@
 use cognivium_common::positioned_io::PositionedReadReceipt;
-use cognivium_common::read_observer::ReadOperationReceipt;
+use cognivium_common::read_observer::{ReadOperationObserver, ReadOperationReceipt};
 use cognivium_common::{Deadline, Result, StableError};
 use cognivium_types::ResourceId;
 
@@ -38,11 +38,16 @@ pub(crate) fn visit_typed_physical_candidates_after(
     reader: &SegmentReader,
     request: &TypedPredicateScanRequest,
     after: Option<&ResourceId>,
+    parent_observer: Option<&ReadOperationObserver>,
     visitor: &mut dyn FnMut(&ResourceId, PhysicalCandidateKind) -> Result<CandidateVisitControl>,
 ) -> Result<TypedPhysicalCandidateRangeReceipt> {
     let start = first_group_after(reader, after);
     let (cursor_skipped_groups, cursor_skipped_rows) = skipped(reader, start)?;
-    let authority = LazyReadOperationObserver::new();
+    let source_scope = parent_observer.map_or_else(
+        ReadOperationObserver::isolated_scope,
+        ReadOperationObserver::child_scope,
+    );
+    let authority = LazyReadOperationObserver::with_source(source_scope.observer().clone());
     let mut receipt = TypedPhysicalCandidateRangeReceipt {
         cursor_skipped_groups,
         cursor_skipped_rows,
@@ -68,6 +73,7 @@ pub(crate) fn visit_typed_physical_candidates_after(
             reader.codec_registry.as_ref(),
             reader.decoded_groups.read_memory(),
             &group_request,
+            Some(source_scope.observer()),
         )?;
         merge_predicate_receipt(&mut receipt.candidate.predicate, predicate.receipt);
         let mapped = predicate
@@ -181,6 +187,7 @@ pub(crate) fn visit_schema_physical_resource_ids_after(
     max_candidate_rows: usize,
     after: Option<&ResourceId>,
     deadline: Option<Deadline>,
+    parent_observer: Option<&ReadOperationObserver>,
     visitor: &mut dyn FnMut(&ResourceId, PhysicalCandidateKind) -> Result<CandidateVisitControl>,
 ) -> Result<PhysicalIdRangeVisitReceipt> {
     if max_candidate_rows == 0 {
@@ -190,7 +197,11 @@ pub(crate) fn visit_schema_physical_resource_ids_after(
     }
     let start = first_group_after(reader, after);
     let (cursor_skipped_groups, cursor_skipped_rows) = skipped(reader, start)?;
-    let authority = LazyReadOperationObserver::new();
+    let source_scope = parent_observer.map_or_else(
+        ReadOperationObserver::isolated_scope,
+        ReadOperationObserver::child_scope,
+    );
+    let authority = LazyReadOperationObserver::with_source(source_scope.observer().clone());
     let mut receipt = PhysicalIdRangeVisitReceipt {
         cursor_skipped_groups,
         cursor_skipped_rows,

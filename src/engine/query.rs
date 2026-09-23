@@ -2,6 +2,7 @@ use super::*;
 
 mod access;
 mod authority_scan;
+mod failure;
 pub(crate) mod page;
 mod relationship_access;
 pub(super) mod result_memory;
@@ -14,16 +15,34 @@ use cognivium_scalar::{OrderedNumber, OrderedScalar};
 use relationship_access::*;
 use scalar_access::*;
 
+pub use failure::{QUERY_FAILURE_RECEIPT_VERSION, QueryFailure};
 pub use page::QueryPageConfig;
 
 impl Database {
     pub fn query(&self, tenant: &str, request: &QueryRequest) -> Result<QueryResponse> {
-        validate_query_request(tenant, request)?;
+        self.query_with_receipt(tenant, request)
+            .map_err(|failure| failure.error)
+    }
+
+    pub fn query_with_receipt(
+        &self,
+        tenant: &str,
+        request: &QueryRequest,
+    ) -> std::result::Result<QueryResponse, QueryFailure> {
+        validate_query_request(tenant, request).map_err(QueryFailure::without_receipt)?;
         self.query_validated(tenant, request)
     }
 
-    fn query_validated(&self, tenant: &str, request: &QueryRequest) -> Result<QueryResponse> {
-        let state = self.state.read().map_err(lock_error)?;
+    fn query_validated(
+        &self,
+        tenant: &str,
+        request: &QueryRequest,
+    ) -> std::result::Result<QueryResponse, QueryFailure> {
+        let state = self
+            .state
+            .read()
+            .map_err(lock_error)
+            .map_err(QueryFailure::without_receipt)?;
         let (query, logical_plan) = cognivium_query::compile(
             &request.cypher,
             &request.parameters,
@@ -31,11 +50,24 @@ impl Database {
             request.valid_time.unwrap_or_else(now_millis),
             request.max_rows,
         )
-        .map_err(query_error)?;
-        let claim_index = self.claim_index.read().map_err(lock_error)?;
+        .map_err(query_error)
+        .map_err(QueryFailure::without_receipt)?;
+        let claim_index = self
+            .claim_index
+            .read()
+            .map_err(lock_error)
+            .map_err(QueryFailure::without_receipt)?;
         let claim_index_handle = Arc::clone(&claim_index);
-        let claim_vector_index = self.claim_vector_index.read().map_err(lock_error)?;
-        let resource_index = self.resource_index.read().map_err(lock_error)?;
+        let claim_vector_index = self
+            .claim_vector_index
+            .read()
+            .map_err(lock_error)
+            .map_err(QueryFailure::without_receipt)?;
+        let resource_index = self
+            .resource_index
+            .read()
+            .map_err(lock_error)
+            .map_err(QueryFailure::without_receipt)?;
         let resource_index_handle = Arc::clone(&resource_index);
         let index_watermark = claim_index
             .watermark()
@@ -49,10 +81,12 @@ impl Database {
             QueryAccessCapabilities::from_indexes(claim_index.as_ref(), resource_index.as_ref()),
         )
         .statistics(&query)
-        .map_err(query_error)?;
+        .map_err(query_error)
+        .map_err(QueryFailure::without_receipt)?;
         let physical_plan = BuiltinCostPlanner
             .plan(&query, &logical_plan, &statistics)
-            .map_err(query_error)?;
+            .map_err(query_error)
+            .map_err(QueryFailure::without_receipt)?;
         let estimated_rows = usize::try_from(physical_plan.estimated_rows).unwrap_or(usize::MAX);
         let mut trace = QueryPlanTrace {
             plan_digest: format!(
@@ -107,17 +141,21 @@ impl Database {
         drop(claim_vector_index);
         drop(claim_index);
         if query.explain == ExplainMode::Explain {
-            return self.govern_query_response(
-                QueryResponse {
-                    mode: query.explain,
-                    snapshot_seq: query.snapshot,
-                    valid_time: query.valid_time,
-                    rows: Vec::new(),
-                    plan: trace,
-                    _result_memory: None,
-                },
-                self.query_result_memory.begin()?,
-            );
+            return self
+                .govern_query_response(
+                    QueryResponse {
+                        mode: query.explain,
+                        snapshot_seq: query.snapshot,
+                        valid_time: query.valid_time,
+                        rows: Vec::new(),
+                        plan: trace,
+                        _result_memory: None,
+                    },
+                    self.query_result_memory
+                        .begin()
+                        .map_err(QueryFailure::without_receipt)?,
+                )
+                .map_err(QueryFailure::without_receipt);
         }
         let started = Instant::now();
         let deadline = Duration::from_millis(request.deadline_ms);
@@ -137,7 +175,32 @@ impl Database {
             result_memory: &self.query_result_memory,
         };
         let (execution, storage_trace) =
-            route::execute(self, state, tenant, &query, &physical_plan, context)?;
+            route::execute(self, state, tenant, &query, &physical_plan, context).map_err(
+                |failure| {
+                    QueryFailure::with_receipt(
+                        *failure.error,
+                        QueryFailureReceipt {
+                            version: failure::QUERY_FAILURE_RECEIPT_VERSION,
+                            stage: failure.stage,
+                            work_complete: false,
+                            snapshot_seq: query.snapshot,
+                            valid_time: query.valid_time,
+                            plan_digest: trace.plan_digest.clone(),
+                            physical_plan_digest: trace.physical_plan_digest.clone(),
+                            completed_pages: failure.completed_pages,
+                            failed_page_ordinal: failure.failed_page_ordinal,
+                            scanned_rows: failure.scanned_rows,
+                            discarded_rows: failure.discarded_rows,
+                            storage_typed_scan: failure.storage_typed_scan,
+                            elapsed_micros: started
+                                .elapsed()
+                                .as_micros()
+                                .try_into()
+                                .unwrap_or(u64::MAX),
+                        },
+                    )
+                },
+            )?;
         let result_memory = execution.result_memory;
         let rows = execution.rows;
         trace.actual_rows = Some(rows.len());
@@ -155,6 +218,7 @@ impl Database {
         trace.elapsed_micros = Some(started.elapsed().as_micros().try_into().unwrap_or(u64::MAX));
         trace.degraded = execution.degraded;
         trace.degradation_reason = execution.degradation_reason;
+        let finalization_trace = trace.clone();
         self.govern_query_response(
             QueryResponse {
                 mode: query.explain,
@@ -166,6 +230,29 @@ impl Database {
             },
             result_memory,
         )
+        .map_err(|error| {
+            QueryFailure::with_receipt(
+                error,
+                QueryFailureReceipt {
+                    version: failure::QUERY_FAILURE_RECEIPT_VERSION,
+                    stage: QueryFailureStage::Finalization,
+                    work_complete: false,
+                    snapshot_seq: query.snapshot,
+                    valid_time: query.valid_time,
+                    plan_digest: finalization_trace.plan_digest.clone(),
+                    physical_plan_digest: finalization_trace.physical_plan_digest.clone(),
+                    completed_pages: finalization_trace
+                        .storage_typed_scan
+                        .as_ref()
+                        .map_or(0, |scan| scan.pages),
+                    failed_page_ordinal: None,
+                    scanned_rows: finalization_trace.scanned_rows,
+                    discarded_rows: finalization_trace.actual_rows,
+                    storage_typed_scan: finalization_trace.storage_typed_scan.map(Box::new),
+                    elapsed_micros: started.elapsed().as_micros().try_into().unwrap_or(u64::MAX),
+                },
+            )
+        })
     }
 
     fn govern_query_response(

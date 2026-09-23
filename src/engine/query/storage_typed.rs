@@ -9,7 +9,7 @@ use cognivium_storage_api::StorageReadReceipt;
 use cognivium_storage_columnar::{TypedColumnValue, TypedPredicate, TypedPredicateAlgorithmKey};
 use cognivium_storage_local::{
     LocalStorage, LocalStorageConfig, LocalTypedSnapshot, TypedScanContinuation,
-    TypedSnapshotScanReceipt, TypedSnapshotScanRequest,
+    TypedSnapshotScanPhase, TypedSnapshotScanReceipt, TypedSnapshotScanRequest,
 };
 
 use crate::engine::authority::{
@@ -34,6 +34,16 @@ pub(super) enum Preparation {
 pub(super) enum Attempt {
     Executed(QueryExecution, Box<StorageTypedScanTrace>),
     AdmissionFallback(&'static str),
+}
+
+pub(super) struct Failure {
+    pub error: Error,
+    pub stage: QueryFailureStage,
+    pub completed_pages: u64,
+    pub failed_page_ordinal: Option<u64>,
+    pub scanned_rows: usize,
+    pub discarded_rows: usize,
+    pub trace: Box<StorageTypedScanTrace>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -94,44 +104,120 @@ pub(super) fn execute(
     query: &BoundQuery,
     limits: QueryExecutionLimits,
     result_memory: &QueryResultMemory,
-) -> Result<Attempt> {
-    plan.deadline.check().map_err(typed_error)?;
+) -> std::result::Result<Attempt, Failure> {
+    plan.deadline.check().map_err(|error| {
+        execution_failure(
+            typed_error(error),
+            QueryFailureStage::Execution,
+            TypedSnapshotScanReceipt::default(),
+            0,
+            ReadOperationReceipt::default(),
+            None,
+            0,
+            0,
+        )
+    })?;
     let Some(request) = plan.request else {
-        let collector = QueryRowCollector::new(query, limits.max_sort_rows, result_memory)?;
-        let (rows, memory) = collector.finish()?;
+        let collector = QueryRowCollector::new(query, limits.max_sort_rows, result_memory)
+            .map_err(|error| empty_execution_failure(error, QueryFailureStage::Execution))?;
+        let (rows, memory) = collector
+            .finish()
+            .map_err(|error| empty_execution_failure(error, QueryFailureStage::Finalization))?;
         return Ok(Attempt::Executed(
-            finish(rows, memory, 0, query, limits)?,
+            finish(rows, memory, 0, query, limits)
+                .map_err(|error| empty_execution_failure(error, QueryFailureStage::Finalization))?,
             Box::new(empty_trace()),
         ));
     };
-    let mut collector = QueryRowCollector::new(query, limits.max_sort_rows, result_memory)?;
+    let mut collector = QueryRowCollector::new(query, limits.max_sort_rows, result_memory)
+        .map_err(|error| empty_execution_failure(error, QueryFailureStage::Execution))?;
     let mut continuation: Option<TypedScanContinuation> = None;
     let mut aggregate = TypedSnapshotScanReceipt::default();
     let mut scanned = 0usize;
     let mut closure_lookups = 0u64;
     let closure_reads = ReadOperationObserver::new();
     loop {
-        let page = match plan.snapshot.scan_page(&request, continuation.as_ref()) {
+        let page = match plan
+            .snapshot
+            .scan_page_diagnostic(&request, continuation.as_ref())
+        {
             Ok(result) => result,
-            Err(error) if error.code == "STORAGE_METADATA_MEMORY" => {
+            Err(failure)
+                if failure.error.code == "STORAGE_METADATA_MEMORY"
+                    && aggregate.pages == 0
+                    && scanned == 0
+                    && collector.buffered_rows() == 0
+                    && !receipt_has_source_work(&failure.receipt) =>
+            {
                 return Ok(Attempt::AdmissionFallback("STORAGE_TYPED_ADMISSION"));
             }
-            Err(error) => return Err(typed_error(error)),
+            Err(failure) => {
+                let failed_page_ordinal = aggregate.pages.saturating_add(1);
+                aggregate.saturating_merge_page(*failure.receipt);
+                return Err(execution_failure(
+                    typed_error(failure.error),
+                    failure_stage(failure.phase),
+                    aggregate,
+                    closure_lookups,
+                    closure_reads.receipt(),
+                    Some(failed_page_ordinal),
+                    scanned,
+                    collector.buffered_rows(),
+                ));
+            }
         };
+        let next = page.next.clone();
+        aggregate.saturating_merge_page(page.receipt.clone());
         for row in &page.rows {
-            plan.deadline.check().map_err(typed_error)?;
-            consume_query_scan(&mut scanned, limits.max_scan_rows)?;
+            if let Err(error) = plan.deadline.check().map_err(typed_error) {
+                return Err(execution_failure(
+                    error,
+                    QueryFailureStage::RowProcessing,
+                    aggregate,
+                    closure_lookups,
+                    closure_reads.receipt(),
+                    None,
+                    scanned,
+                    collector.buffered_rows(),
+                ));
+            }
+            if let Err(error) = consume_query_scan(&mut scanned, limits.max_scan_rows) {
+                return Err(execution_failure(
+                    error,
+                    QueryFailureStage::RowProcessing,
+                    aggregate,
+                    closure_lookups,
+                    closure_reads.receipt(),
+                    None,
+                    scanned,
+                    collector.buffered_rows(),
+                ));
+            }
             if plan.authority.requires_closure_lookup() {
                 closure_lookups = closure_lookups.saturating_add(1);
             }
             match query.entity {
                 EntityKind::Claim => {
-                    let claim = plan.authority.decode_typed_claim_candidate(
+                    let claim = match plan.authority.decode_typed_claim_candidate(
                         row,
                         tenant,
                         plan.deadline,
                         closure_reads.clone(),
-                    )?;
+                    ) {
+                        Ok(claim) => claim,
+                        Err(error) => {
+                            return Err(execution_failure(
+                                error,
+                                QueryFailureStage::RowProcessing,
+                                aggregate,
+                                closure_lookups,
+                                closure_reads.receipt(),
+                                None,
+                                scanned,
+                                collector.buffered_rows(),
+                            ));
+                        }
+                    };
                     if !claim.visible_at(query.snapshot, query.valid_time)
                         || !query
                             .predicates
@@ -140,17 +226,42 @@ pub(super) fn execute(
                     {
                         continue;
                     }
-                    collector.push_source(&claim.id, &claim, || {
+                    if let Err(error) = collector.push_source(&claim.id, &claim, || {
                         project_claim(&claim, query).map_err(Error::Serialization)
-                    })?;
+                    }) {
+                        return Err(execution_failure(
+                            error,
+                            QueryFailureStage::RowProcessing,
+                            aggregate,
+                            closure_lookups,
+                            closure_reads.receipt(),
+                            None,
+                            scanned,
+                            collector.buffered_rows(),
+                        ));
+                    }
                 }
                 EntityKind::Resource => {
-                    let resource = plan.authority.decode_typed_resource_candidate(
+                    let resource = match plan.authority.decode_typed_resource_candidate(
                         row,
                         tenant,
                         plan.deadline,
                         closure_reads.clone(),
-                    )?;
+                    ) {
+                        Ok(resource) => resource,
+                        Err(error) => {
+                            return Err(execution_failure(
+                                error,
+                                QueryFailureStage::RowProcessing,
+                                aggregate,
+                                closure_lookups,
+                                closure_reads.receipt(),
+                                None,
+                                scanned,
+                                collector.buffered_rows(),
+                            ));
+                        }
+                    };
                     if resource.system_from > query.snapshot
                         || resource.system_to.is_some_and(|end| query.snapshot >= end)
                         || resource.deleted
@@ -162,25 +273,105 @@ pub(super) fn execute(
                     {
                         continue;
                     }
-                    collector.push_source(&resource.id, &resource, || {
+                    if let Err(error) = collector.push_source(&resource.id, &resource, || {
                         project_resource(&resource, query).map_err(Error::Serialization)
-                    })?;
+                    }) {
+                        return Err(execution_failure(
+                            error,
+                            QueryFailureStage::RowProcessing,
+                            aggregate,
+                            closure_lookups,
+                            closure_reads.receipt(),
+                            None,
+                            scanned,
+                            collector.buffered_rows(),
+                        ));
+                    }
                 }
                 EntityKind::Evidence => unreachable!("evidence typed scans are ineligible"),
             }
         }
-        let next = page.next.clone();
-        aggregate.saturating_merge_page(page.receipt.clone());
         drop(page);
         let Some(next) = next else { break };
         continuation = Some(next);
     }
     let trace = trace(aggregate, closure_lookups, closure_reads.receipt());
-    let (rows, memory) = collector.finish()?;
+    let discarded_rows = collector.buffered_rows();
+    let (rows, memory) = collector.finish().map_err(|error| Failure {
+        error,
+        stage: QueryFailureStage::Finalization,
+        completed_pages: trace.pages,
+        failed_page_ordinal: None,
+        scanned_rows: scanned,
+        discarded_rows,
+        trace: Box::new(trace.clone()),
+    })?;
     Ok(Attempt::Executed(
-        finish(rows, memory, scanned, query, limits)?,
+        finish(rows, memory, scanned, query, limits).map_err(|error| Failure {
+            error,
+            stage: QueryFailureStage::Finalization,
+            completed_pages: trace.pages,
+            failed_page_ordinal: None,
+            scanned_rows: scanned,
+            discarded_rows,
+            trace: Box::new(trace.clone()),
+        })?,
         Box::new(trace),
     ))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn execution_failure(
+    error: Error,
+    stage: QueryFailureStage,
+    receipt: TypedSnapshotScanReceipt,
+    closure_lookups: u64,
+    closure_source: ReadOperationReceipt,
+    failed_page_ordinal: Option<u64>,
+    scanned_rows: usize,
+    discarded_rows: usize,
+) -> Failure {
+    let completed_pages = receipt.pages;
+    Failure {
+        error,
+        stage,
+        completed_pages,
+        failed_page_ordinal,
+        scanned_rows,
+        discarded_rows,
+        trace: Box::new(trace(receipt, closure_lookups, closure_source)),
+    }
+}
+
+fn empty_execution_failure(error: Error, stage: QueryFailureStage) -> Failure {
+    execution_failure(
+        error,
+        stage,
+        TypedSnapshotScanReceipt::default(),
+        0,
+        ReadOperationReceipt::default(),
+        None,
+        0,
+        0,
+    )
+}
+
+fn failure_stage(phase: TypedSnapshotScanPhase) -> QueryFailureStage {
+    match phase {
+        TypedSnapshotScanPhase::Validate => QueryFailureStage::Execution,
+        TypedSnapshotScanPhase::Candidate => QueryFailureStage::CandidateScan,
+        TypedSnapshotScanPhase::Authority => QueryFailureStage::AuthorityResolve,
+        TypedSnapshotScanPhase::Continuation => QueryFailureStage::Continuation,
+    }
+}
+
+fn receipt_has_source_work(receipt: &TypedSnapshotScanReceipt) -> bool {
+    let candidate = receipt.candidate_source;
+    let authority = receipt.authority.operation;
+    candidate.resident_calls != 0
+        || candidate.source_calls != 0
+        || authority.resident_calls != 0
+        || authority.source_calls != 0
 }
 
 fn finish(

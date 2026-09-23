@@ -48,8 +48,29 @@ components:
         trace_id: { type: string }
         details:
           type: object
+          description: Query execution failures may include `query_receipt_v1`, whose string value is bounded compact JSON conforming to QueryFailureReceipt. Validation, authentication, and pre-execution failures omit it.
           additionalProperties: { type: string }
       additionalProperties: true
+    QueryFailureReceipt:
+      type: object
+      required: [version, stage, work_complete, snapshot_seq, valid_time, plan_digest, physical_plan_digest, completed_pages, failed_page_ordinal, scanned_rows, discarded_rows, storage_typed_scan, elapsed_micros]
+      properties:
+        version: { type: integer, const: 1 }
+        stage:
+          type: string
+          enum: [execution, candidate_scan, authority_resolve, continuation, row_processing, finalization]
+        work_complete: { type: boolean, const: false }
+        snapshot_seq: { type: integer, format: int64, minimum: 0 }
+        valid_time: { type: integer, format: int64 }
+        plan_digest: { type: string }
+        physical_plan_digest: { type: string }
+        completed_pages: { type: integer, format: int64, minimum: 0 }
+        failed_page_ordinal: { type: [integer, "null"], format: int64, minimum: 0 }
+        scanned_rows: { type: [integer, "null"], minimum: 0 }
+        discarded_rows: { type: [integer, "null"], minimum: 0 }
+        storage_typed_scan: { type: [object, "null"] }
+        elapsed_micros: { type: integer, format: int64, minimum: 0 }
+      additionalProperties: false
     Digest:
       type: object
       required: [algorithm, value]

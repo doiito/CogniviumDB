@@ -457,6 +457,71 @@ fn paged_typed_authority_scan_preserves_global_logical_skip_order() {
     assert!(trace.cursor_skipped_delta_boundary_versions > 0);
 }
 
+#[test]
+fn typed_query_failure_retains_completed_page_work_and_releases_results() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+    for number in 0..300 {
+        db.upsert_resource(
+            "tenant-a",
+            &format!("typed-failure-create-{number}"),
+            &resource_request(number, BTreeMap::new()),
+        )
+        .unwrap();
+    }
+    let snapshot = db.metrics().unwrap().commit_seq;
+    db.upsert_resource(
+        "tenant-b",
+        "typed-failure-later-write",
+        &resource_request(999, BTreeMap::new()),
+    )
+    .unwrap();
+    let before = db.metrics().unwrap().query_result_memory.used;
+    let mut request = query_request(
+        &format!(
+            "EXPLAIN ANALYZE MATCH (r:Resource) AS OF SYSTEM TIME {snapshot} RETURN r.id LIMIT 300"
+        ),
+        1,
+    );
+    request.max_rows = 300;
+    request.max_scan_rows = 1;
+    request.deadline_ms = 10_000;
+
+    let failure = db.query_with_receipt("tenant-a", &request).unwrap_err();
+    assert!(matches!(failure.error, Error::InvalidInput(_)));
+    let receipt = failure.receipt.expect("execution failure has a receipt");
+    assert_eq!(receipt.version, QUERY_FAILURE_RECEIPT_VERSION);
+    assert_eq!(receipt.stage, QueryFailureStage::RowProcessing);
+    assert!(!receipt.work_complete);
+    assert_eq!(receipt.snapshot_seq, snapshot);
+    assert_eq!(receipt.completed_pages, 1);
+    assert_eq!(receipt.failed_page_ordinal, None);
+    assert_eq!(receipt.scanned_rows, Some(2));
+    assert_eq!(receipt.discarded_rows, Some(1));
+    let storage = receipt
+        .storage_typed_scan
+        .as_ref()
+        .expect("typed work is retained on failure");
+    assert_eq!(storage.pages, 1);
+    assert!(storage.delta_rows_considered > 0);
+    assert!(storage.authority_source.resident_calls + storage.authority_source.source_calls > 0);
+    let wire = serde_json::to_string(&receipt).unwrap();
+    assert!(!wire.contains("tenant-a"));
+    assert!(!wire.contains("MATCH"));
+    assert_eq!(db.metrics().unwrap().query_result_memory.used, before);
+}
+
+#[test]
+fn query_validation_failure_does_not_fabricate_execution_receipt() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+    let mut request = query_request("MATCH (r:Resource) RETURN r.id LIMIT 1", 1);
+    request.max_scan_rows = 0;
+    let failure = db.query_with_receipt("tenant-a", &request).unwrap_err();
+    assert!(matches!(failure.error, Error::InvalidInput(_)));
+    assert!(failure.receipt.is_none());
+}
+
 #[derive(Debug)]
 struct FailAfterFirstIndex<'a> {
     inner: &'a dyn Index,

@@ -152,9 +152,14 @@ pub(crate) fn read_physical_column(
     codecs: &crate::ColumnCodecRegistry,
     memory: &ReadMemoryPool,
     selection: &TypedColumnSelection,
+    parent_observer: Option<&ReadOperationObserver>,
 ) -> Result<TypedColumnReadResult> {
     validate_selection(codecs, selection)?;
-    let observer = ReadOperationObserver::new();
+    let observer_scope = parent_observer.map_or_else(
+        ReadOperationObserver::isolated_scope,
+        ReadOperationObserver::child_scope,
+    );
+    let observer = observer_scope.observer();
     let mut output = Vec::new();
     output
         .try_reserve_exact(groups.len())
@@ -194,7 +199,7 @@ pub(crate) fn read_physical_column(
             location.range.len(),
             limits,
             memory,
-            &observer,
+            observer,
         )?;
         let (column, reservation) = if let Some(bytes) = coalesced {
             receipt.coalesced_pack_groups = receipt.coalesced_pack_groups.saturating_add(1);
@@ -219,7 +224,7 @@ pub(crate) fn read_physical_column(
                 physical,
                 HEADER_BYTES,
                 memory,
-                &observer,
+                observer,
             )
             .map_err(columnar_source_error)?;
             record_directory_read(&mut receipt, HEADER_BYTES);
@@ -231,7 +236,7 @@ pub(crate) fn read_physical_column(
                 limits.max_column_bytes,
             )?;
             let prefix = read_source_bytes_governed_with_prefix_observed(
-                source, physical, prefix_len, &header, memory, &observer,
+                source, physical, prefix_len, &header, memory, observer,
             )
             .map_err(columnar_source_error)?;
             record_directory_read(&mut receipt, prefix_len - HEADER_BYTES);
@@ -256,7 +261,7 @@ pub(crate) fn read_physical_column(
                         location.range.len(),
                         &prefix,
                         memory,
-                        &observer,
+                        observer,
                     )
                     .map_err(columnar_source_error)?;
                     record_legacy_pack_read(
@@ -318,7 +323,7 @@ pub(crate) fn read_physical_column(
                         value_offset,
                         entry.length,
                         memory,
-                        &observer,
+                        observer,
                     )
                     .map_err(columnar_source_error)?;
                     receipt.value_read_calls = receipt.value_read_calls.saturating_add(1);

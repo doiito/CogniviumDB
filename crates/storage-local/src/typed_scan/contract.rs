@@ -6,6 +6,21 @@ use cognivium_storage_columnar::{
     TypedPhysicalCandidateReceipt, TypedPredicate,
 };
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TypedSnapshotScanPhase {
+    Validate,
+    Candidate,
+    Authority,
+    Continuation,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypedSnapshotScanFailure {
+    pub error: StableError,
+    pub phase: TypedSnapshotScanPhase,
+    pub receipt: Box<TypedSnapshotScanReceipt>,
+}
+
 #[derive(Debug, Clone)]
 pub struct TypedSnapshotScanRequest {
     pub selection: TypedColumnSelection,

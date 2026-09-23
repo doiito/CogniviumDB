@@ -1,3 +1,4 @@
+use cognivium_common::read_observer::ReadOperationObserver;
 use cognivium_common::{Result, StableError};
 use cognivium_storage_columnar::{
     CandidateVisitControl, PhysicalCandidateKind, TypedPredicateScanRequest, TypedSourceFilter,
@@ -24,6 +25,7 @@ pub(crate) struct CollectContext<'a> {
     pub source_filter: &'a TypedSourceFilter,
     pub after: Option<&'a ResourceId>,
     pub memory: &'a MetadataMemoryPool,
+    pub observer: &'a ReadOperationObserver,
 }
 
 pub(crate) fn collect(
@@ -38,6 +40,7 @@ pub(crate) fn collect(
         source_filter,
         after,
         memory,
+        observer,
     } = context;
     let capacity = request
         .max_unique_candidates
@@ -87,9 +90,14 @@ pub(crate) fn collect(
                 .with_deadline(request.deadline);
                 let physical_before = collector.physical;
                 let source = reader
-                    .visit_typed_physical_candidates_after(&physical, after, &mut |id, kind| {
-                        collector.offer(id, kind == PhysicalCandidateKind::Fallback)
-                    })
+                    .visit_typed_physical_candidates_after_observed(
+                        &physical,
+                        after,
+                        observer,
+                        &mut |id, kind| {
+                            collector.offer(id, kind == PhysicalCandidateKind::Fallback)
+                        },
+                    )
                     .map_err(map_source_limit)?;
                 collector.verify_source_physical(
                     physical_before,
@@ -108,11 +116,12 @@ pub(crate) fn collect(
                 }
                 let physical_before = collector.physical;
                 let source = reader
-                    .visit_schema_physical_resource_ids_after(
+                    .visit_schema_physical_resource_ids_after_observed(
                         source_filter,
                         remaining,
                         after,
                         request.deadline,
+                        observer,
                         &mut |id, _| collector.offer(id, true),
                     )
                     .map_err(map_source_limit)?;

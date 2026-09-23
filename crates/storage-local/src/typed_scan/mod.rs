@@ -19,8 +19,8 @@ use crate::read_view::{FileReadView, PointReadCounters};
 
 pub use continuation::TypedScanContinuation;
 pub use contract::{
-    TypedSnapshotScanPageResult, TypedSnapshotScanReceipt, TypedSnapshotScanRequest,
-    TypedSnapshotScanResult,
+    TypedSnapshotScanFailure, TypedSnapshotScanPageResult, TypedSnapshotScanPhase,
+    TypedSnapshotScanReceipt, TypedSnapshotScanRequest, TypedSnapshotScanResult,
 };
 
 #[derive(Debug)]
@@ -126,6 +126,13 @@ impl LocalTypedSnapshot {
             &self.memory,
             &mut receipt,
         )?;
+        let authority_scope = request.observer.as_ref().map_or_else(
+            cognivium_common::read_observer::ReadOperationObserver::isolated_scope,
+            cognivium_common::read_observer::ReadOperationObserver::child_scope,
+        );
+        let authority = cognivium_storage_columnar::LazyReadOperationObserver::with_source(
+            authority_scope.observer().clone(),
+        );
         let (rows, result_memory) = resolve::resolve(
             resolve::ResolveContext {
                 files: &self.files,
@@ -137,6 +144,7 @@ impl LocalTypedSnapshot {
                 memory: &self.memory,
             },
             &candidates,
+            &authority,
             &mut receipt,
         )?;
         Ok(TypedSnapshotScanResult {
@@ -153,18 +161,41 @@ impl LocalTypedSnapshot {
         request: &TypedSnapshotScanRequest,
         continuation: Option<&TypedScanContinuation>,
     ) -> Result<TypedSnapshotScanPageResult> {
-        request.validate(
-            self.max_point_batch_rows,
-            self.max_point_batch_materialized_bytes,
-        )?;
+        self.scan_page_diagnostic(request, continuation)
+            .map_err(|failure| failure.error)
+    }
+
+    /// Diagnostic page scan which retains bounded partial work on failure.
+    /// It never returns rows or a continuation together with an error.
+    pub fn scan_page_diagnostic(
+        &self,
+        request: &TypedSnapshotScanRequest,
+        continuation: Option<&TypedScanContinuation>,
+    ) -> std::result::Result<TypedSnapshotScanPageResult, TypedSnapshotScanFailure> {
+        let mut receipt = TypedSnapshotScanReceipt::default();
+        request
+            .validate(
+                self.max_point_batch_rows,
+                self.max_point_batch_materialized_bytes,
+            )
+            .map_err(|error| scan_failure(error, TypedSnapshotScanPhase::Validate, &receipt))?;
         if let Some(deadline) = request.deadline {
-            deadline.check()?;
+            deadline
+                .check()
+                .map_err(|error| scan_failure(error, TypedSnapshotScanPhase::Validate, &receipt))?;
         }
         if let Some(continuation) = continuation {
-            continuation.validate(&self.continuation_binding, request)?;
+            continuation
+                .validate(&self.continuation_binding, request)
+                .map_err(|error| scan_failure(error, TypedSnapshotScanPhase::Validate, &receipt))?;
         }
-        let source_filter = self.validate_scan_contract(request)?;
-        let mut receipt = TypedSnapshotScanReceipt::default();
+        let source_filter = self
+            .validate_scan_contract(request)
+            .map_err(|error| scan_failure(error, TypedSnapshotScanPhase::Validate, &receipt))?;
+        let candidate_scope = request.observer.as_ref().map_or_else(
+            cognivium_common::read_observer::ReadOperationObserver::isolated_scope,
+            cognivium_common::read_observer::ReadOperationObserver::child_scope,
+        );
         let window = page_candidates::collect(
             page_candidates::CollectContext {
                 files: &self.files,
@@ -174,9 +205,15 @@ impl LocalTypedSnapshot {
                 source_filter: &source_filter,
                 after: continuation.map(TypedScanContinuation::after),
                 memory: &self.memory,
+                observer: candidate_scope.observer(),
             },
             &mut receipt,
-        )?;
+        )
+        .map_err(|error| {
+            receipt.candidate_source = candidate_scope.receipt();
+            scan_failure(error, TypedSnapshotScanPhase::Candidate, &receipt)
+        })?;
+        receipt.candidate_source = candidate_scope.receipt();
         let next_after = if window.has_more {
             Some(
                 &window
@@ -188,12 +225,22 @@ impl LocalTypedSnapshot {
                             "TYPED_SCAN_CORRUPT",
                             "typed page reported more candidates without a cursor boundary",
                         )
+                    })
+                    .map_err(|error| {
+                        scan_failure(error, TypedSnapshotScanPhase::Candidate, &receipt)
                     })?
                     .id,
             )
         } else {
             None
         };
+        let authority_scope = request.observer.as_ref().map_or_else(
+            cognivium_common::read_observer::ReadOperationObserver::isolated_scope,
+            cognivium_common::read_observer::ReadOperationObserver::child_scope,
+        );
+        let authority = cognivium_storage_columnar::LazyReadOperationObserver::with_source(
+            authority_scope.observer().clone(),
+        );
         let (rows, result_memory) = resolve::resolve(
             resolve::ResolveContext {
                 files: &self.files,
@@ -205,8 +252,14 @@ impl LocalTypedSnapshot {
                 memory: &self.memory,
             },
             &window.set,
+            &authority,
             &mut receipt,
-        )?;
+        )
+        .map_err(|error| {
+            receipt.authority = crate::snapshot::storage_read_receipt(authority.receipt());
+            scan_failure(error, TypedSnapshotScanPhase::Authority, &receipt)
+        })?;
+        receipt.authority = crate::snapshot::storage_read_receipt(authority.receipt());
         let next = next_after
             .map(|after| {
                 TypedScanContinuation::create(
@@ -216,28 +269,26 @@ impl LocalTypedSnapshot {
                     &self.memory,
                 )
             })
-            .transpose()?;
+            .transpose()
+            .map_err(|error| scan_failure(error, TypedSnapshotScanPhase::Continuation, &receipt))?;
         receipt.continuation_admitted_bytes = next
             .as_ref()
             .map_or(0, |_| TypedScanContinuation::admitted_bytes())
             .try_into()
-            .map_err(|_| {
-                StableError::new("TYPED_SCAN_LIMIT", "continuation admission exceeds u64")
-            })?;
+            .map_err(|_| StableError::new("TYPED_SCAN_LIMIT", "continuation admission exceeds u64"))
+            .map_err(|error| scan_failure(error, TypedSnapshotScanPhase::Continuation, &receipt))?;
         receipt.continuation_retained_bytes = next
             .as_ref()
             .map_or(0, TypedScanContinuation::retained_bytes)
             .try_into()
-            .map_err(|_| {
-                StableError::new("TYPED_SCAN_LIMIT", "continuation retention exceeds u64")
-            })?;
+            .map_err(|_| StableError::new("TYPED_SCAN_LIMIT", "continuation retention exceeds u64"))
+            .map_err(|error| scan_failure(error, TypedSnapshotScanPhase::Continuation, &receipt))?;
         receipt.continuation_id_bytes = next
             .as_ref()
             .map_or(0, TypedScanContinuation::id_bytes)
             .try_into()
-            .map_err(|_| {
-                StableError::new("TYPED_SCAN_LIMIT", "continuation ID bytes exceed u64")
-            })?;
+            .map_err(|_| StableError::new("TYPED_SCAN_LIMIT", "continuation ID bytes exceed u64"))
+            .map_err(|error| scan_failure(error, TypedSnapshotScanPhase::Continuation, &receipt))?;
         receipt.pages = 1;
         receipt.continuation_pages = u64::from(next.is_some());
         Ok(TypedSnapshotScanPageResult {
@@ -299,6 +350,18 @@ impl LocalTypedSnapshot {
             .typed_predicates()
             .validate(&request.predicate)?;
         Ok(source_filter)
+    }
+}
+
+fn scan_failure(
+    error: StableError,
+    phase: TypedSnapshotScanPhase,
+    receipt: &TypedSnapshotScanReceipt,
+) -> TypedSnapshotScanFailure {
+    TypedSnapshotScanFailure {
+        error,
+        phase,
+        receipt: Box::new(receipt.clone()),
     }
 }
 

@@ -43,13 +43,22 @@ impl Database {
         tenant: &str,
         request: &QueryPageRequest,
     ) -> Result<QueryPageResponse> {
+        self.query_page_with_receipt(tenant, request)
+            .map_err(|failure| failure.error)
+    }
+
+    pub fn query_page_with_receipt(
+        &self,
+        tenant: &str,
+        request: &QueryPageRequest,
+    ) -> std::result::Result<QueryPageResponse, super::super::QueryFailure> {
         match (&request.query, &request.continuation) {
             (Some(query), None) => self.begin_query_page(tenant, query, request.page_rows),
-            (None, Some(continuation)) => {
-                self.continue_query_page(tenant, continuation, request.page_rows)
-            }
-            _ => Err(invalid_request(
-                "exactly one of query or continuation must be provided",
+            (None, Some(continuation)) => self
+                .continue_query_page(tenant, continuation, request.page_rows)
+                .map_err(super::super::QueryFailure::without_receipt),
+            _ => Err(super::super::QueryFailure::without_receipt(
+                invalid_request("exactly one of query or continuation must be provided"),
             )),
         }
     }
@@ -59,13 +68,18 @@ impl Database {
         tenant: &str,
         request: &QueryRequest,
         requested_page_rows: Option<usize>,
-    ) -> Result<QueryPageResponse> {
-        validate_query_request(tenant, request)?;
+    ) -> std::result::Result<QueryPageResponse, super::super::QueryFailure> {
+        validate_query_request(tenant, request)
+            .map_err(super::super::QueryFailure::without_receipt)?;
         let config = self.query_pages.config();
         let page_rows = requested_page_rows.unwrap_or(config.maximum_page_rows);
-        validate_page_rows(page_rows, config.maximum_page_rows)?;
-        let reservation = self.query_pages.reserve(tenant)?;
-        let response = self.query(tenant, request)?;
+        validate_page_rows(page_rows, config.maximum_page_rows)
+            .map_err(super::super::QueryFailure::without_receipt)?;
+        let reservation = self
+            .query_pages
+            .reserve(tenant)
+            .map_err(super::super::QueryFailure::without_receipt)?;
+        let response = self.query_with_receipt(tenant, request)?;
         let result = Arc::new(MaterializedResult {
             mode: response.mode,
             snapshot_seq: response.snapshot_seq,
@@ -80,9 +94,15 @@ impl Database {
             page_rows,
             ordinal: 0,
         };
-        let (mut response, next) = self.execute_query_page_cursor(&cursor)?;
+        let (mut response, next) = self
+            .execute_query_page_cursor(&cursor)
+            .map_err(super::super::QueryFailure::without_receipt)?;
         if let Some(next) = next {
-            response.continuation = Some(reservation.publish(next)?);
+            response.continuation = Some(
+                reservation
+                    .publish(next)
+                    .map_err(super::super::QueryFailure::without_receipt)?,
+            );
             response.complete = false;
             response._continuation_newly_published = true;
         }

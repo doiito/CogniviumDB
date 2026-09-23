@@ -12,9 +12,14 @@ pub(super) fn execute(
     query: &BoundQuery,
     physical: &PhysicalPlan,
     context: QueryExecutionContext<'_>,
-) -> Result<(QueryExecution, Option<StorageTypedScanTrace>)> {
+) -> std::result::Result<
+    (QueryExecution, Option<StorageTypedScanTrace>),
+    super::failure::ExecutionFailure,
+> {
     let index_failure = if query.relationship.is_none() && !physical.access_paths.is_empty() {
-        match try_execute_index_query(&state, tenant, query, physical, context)? {
+        match try_execute_index_query(&state, tenant, query, physical, context)
+            .map_err(super::failure::ExecutionFailure::plain)?
+        {
             IndexAccessAttempt::Executed(execution) => return Ok((execution, None)),
             IndexAccessAttempt::Fallback(reason) => Some(reason),
         }
@@ -30,7 +35,8 @@ pub(super) fn execute(
         query,
         context.started,
         context.deadline,
-    )?;
+    )
+    .map_err(super::failure::ExecutionFailure::plain)?;
     match typed {
         storage_typed::Preparation::Ready(plan) => {
             drop(state);
@@ -40,33 +46,52 @@ pub(super) fn execute(
                 query,
                 context.limits,
                 &database.query_result_memory,
-            )? {
-                storage_typed::Attempt::Executed(mut execution, receipt) => {
-                    if let Some(reason) = index_failure {
-                        mark_degraded(&mut execution, reason);
+            ) {
+                Err(failure) => Err(super::failure::ExecutionFailure {
+                    error: Box::new(failure.error),
+                    stage: failure.stage,
+                    completed_pages: failure.completed_pages,
+                    failed_page_ordinal: failure.failed_page_ordinal,
+                    scanned_rows: Some(failure.scanned_rows),
+                    discarded_rows: Some(failure.discarded_rows),
+                    storage_typed_scan: Some(failure.trace),
+                }),
+                Ok(attempt) => match attempt {
+                    storage_typed::Attempt::Executed(mut execution, receipt) => {
+                        if let Some(reason) = index_failure {
+                            mark_degraded(&mut execution, reason);
+                        }
+                        Ok((execution, Some(*receipt)))
                     }
-                    Ok((execution, Some(*receipt)))
-                }
-                storage_typed::Attempt::AdmissionFallback(typed_reason) => {
-                    let state = database.state.read().map_err(lock_error)?;
-                    validate_fixed_snapshot(&state, query)?;
-                    let reason = index_failure.unwrap_or(typed_reason);
-                    Ok((
-                        authority_scan::execute(&state, tenant, query, context, Some(reason))?,
-                        None,
-                    ))
-                }
+                    storage_typed::Attempt::AdmissionFallback(typed_reason) => {
+                        let state = database
+                            .state
+                            .read()
+                            .map_err(lock_error)
+                            .map_err(super::failure::ExecutionFailure::plain)?;
+                        validate_fixed_snapshot(&state, query)
+                            .map_err(super::failure::ExecutionFailure::plain)?;
+                        let reason = index_failure.unwrap_or(typed_reason);
+                        Ok((
+                            authority_scan::execute(&state, tenant, query, context, Some(reason))
+                                .map_err(super::failure::ExecutionFailure::plain)?,
+                            None,
+                        ))
+                    }
+                },
             }
         }
         storage_typed::Preparation::Fallback(typed_reason) => {
             let reason = index_failure.unwrap_or(typed_reason);
             Ok((
-                authority_scan::execute(&state, tenant, query, context, Some(reason))?,
+                authority_scan::execute(&state, tenant, query, context, Some(reason))
+                    .map_err(super::failure::ExecutionFailure::plain)?,
                 None,
             ))
         }
         storage_typed::Preparation::NotApplicable => Ok((
-            execute_bound_query(&state, tenant, query, physical, context)?,
+            execute_bound_query(&state, tenant, query, physical, context)
+                .map_err(super::failure::ExecutionFailure::plain)?,
             None,
         )),
     }

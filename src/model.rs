@@ -1153,6 +1153,35 @@ pub struct StorageTypedScanTrace {
     pub closure_source: ReadSourceTrace,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum QueryFailureStage {
+    Execution,
+    CandidateScan,
+    AuthorityResolve,
+    Continuation,
+    RowProcessing,
+    Finalization,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct QueryFailureReceipt {
+    pub version: u16,
+    pub stage: QueryFailureStage,
+    pub work_complete: bool,
+    pub snapshot_seq: u64,
+    pub valid_time: TimestampMillis,
+    pub plan_digest: String,
+    pub physical_plan_digest: String,
+    pub completed_pages: u64,
+    pub failed_page_ordinal: Option<u64>,
+    pub scanned_rows: Option<usize>,
+    pub discarded_rows: Option<usize>,
+    pub storage_typed_scan: Option<Box<StorageTypedScanTrace>>,
+    pub elapsed_micros: u64,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct QueryResponse {
     pub mode: ExplainMode,

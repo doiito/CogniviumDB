@@ -473,6 +473,15 @@ impl QueryRowCollector {
         Ok(())
     }
 
+    pub(super) fn buffered_rows(&self) -> usize {
+        match &self.mode {
+            CollectorMode::Count { count, .. } => *count,
+            CollectorMode::LogicalTop { rows, .. } | CollectorMode::Ordered { rows, .. } => {
+                rows.len()
+            }
+        }
+    }
+
     pub(super) fn push_source<T: Serialize>(
         &mut self,
         logical_id: &str,

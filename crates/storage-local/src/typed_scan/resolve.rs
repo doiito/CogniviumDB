@@ -26,6 +26,7 @@ pub(crate) struct ResolveContext<'a> {
 pub(crate) fn resolve(
     context: ResolveContext<'_>,
     candidates: &CandidateSet,
+    operation: &LazyReadOperationObserver,
     receipt: &mut TypedSnapshotScanReceipt,
 ) -> Result<(Vec<SnapshotRow>, MemoryReservation)> {
     let registry = context.codecs.typed_projections();
@@ -67,8 +68,6 @@ pub(crate) fn resolve(
         .ok_or_else(|| limit("typed resolve admission size overflows"))?;
     let mut result_memory = context.memory.reserve(resolve_admitted)?;
     receipt.resolve_admitted_bytes = to_u64(resolve_admitted)?;
-    let source = context.request.observer.clone().unwrap_or_default();
-    let operation = LazyReadOperationObserver::with_source(source);
     let mut authority_bytes = 0usize;
     let mut result_bytes = result_slots;
     let mut rows = Vec::new();
@@ -86,7 +85,7 @@ pub(crate) fn resolve(
             context.snapshot,
             context.point,
             context.request.deadline,
-            Some(&operation),
+            Some(operation),
         )?;
         let batch_bytes = lazy.iter().try_fold(0usize, |bytes, row| {
             row.as_ref()

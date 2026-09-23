@@ -15,7 +15,7 @@ use tower_http::catch_panic::CatchPanicLayer;
 use tower_http::trace::TraceLayer;
 use uuid::Uuid;
 
-use crate::engine::{Database, now_millis};
+use crate::engine::{Database, QueryFailure, now_millis};
 use crate::error::Error;
 use crate::model::*;
 
@@ -41,6 +41,8 @@ pub use static_keys::ApiKeys;
 
 pub const PROTOCOL_VERSION: &str = "1";
 pub const PROTOCOL_VERSION_HEADER: &str = "x-cognivium-protocol-version";
+const MAX_QUERY_FAILURE_DETAIL_BYTES: usize = 32 * 1024;
+const QUERY_FAILURE_DETAIL_KEY: &str = "query_receipt_v1";
 
 #[derive(Debug, Clone)]
 pub(crate) struct AppState {
@@ -992,9 +994,12 @@ async fn query_language(
     Json(request): Json<QueryRequest>,
 ) -> Result<Response, ApiError> {
     let tenant = auth.tenant();
-    let bytes = state
-        .db
-        .encode_query_response(state.db.query(tenant, &request)?)?;
+    let bytes = state.db.encode_query_response(
+        state
+            .db
+            .query_with_receipt(tenant, &request)
+            .map_err(ApiError::from)?,
+    )?;
     let length =
         HeaderValue::from_str(&bytes.len().to_string()).map_err(|error| Error::Corruption {
             offset: 0,
@@ -1014,7 +1019,10 @@ async fn query_language_page(
     Json(request): Json<QueryPageRequest>,
 ) -> Result<Response, ApiError> {
     let tenant = auth.tenant();
-    let response = state.db.query_page(tenant, &request)?;
+    let response = state
+        .db
+        .query_page_with_receipt(tenant, &request)
+        .map_err(ApiError::from)?;
     let bytes = match state.db.encode_query_page_response(&response) {
         Ok(bytes) => bytes,
         Err(error) => {
@@ -1154,18 +1162,33 @@ struct Health {
 pub struct ApiError {
     error: Error,
     trace_id: String,
+    query_receipt: Option<String>,
 }
 impl ApiError {
     fn new(error: Error) -> Self {
         Self {
             error,
             trace_id: Uuid::now_v7().to_string(),
+            query_receipt: None,
         }
     }
 }
 impl From<Error> for ApiError {
     fn from(error: Error) -> Self {
         Self::new(error)
+    }
+}
+
+impl From<QueryFailure> for ApiError {
+    fn from(failure: QueryFailure) -> Self {
+        let mut api = Self::new(failure.error);
+        if let Some(receipt) = failure.receipt
+            && let Ok(encoded) = serde_json::to_string(&receipt)
+            && encoded.len() <= MAX_QUERY_FAILURE_DETAIL_BYTES
+        {
+            api.query_receipt = Some(encoded);
+        }
+        api
     }
 }
 
@@ -1197,14 +1220,19 @@ impl IntoResponse for ApiError {
                 (StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR")
             }
         };
+        let retryable = matches!(&self.error, Error::Backpressure { .. });
+        let message = self.error.to_string();
+        let details = self.query_receipt.map_or_else(HashMap::new, |receipt| {
+            HashMap::from([(QUERY_FAILURE_DETAIL_KEY.to_owned(), receipt)])
+        });
         let mut response = (
             status,
             Json(ErrorEnvelope {
                 code: code.to_owned(),
-                retryable: matches!(self.error, Error::Backpressure { .. }),
-                message: self.error.to_string(),
+                retryable,
+                message,
                 trace_id: self.trace_id,
-                details: HashMap::new(),
+                details,
             }),
         )
             .into_response();
@@ -1342,6 +1370,118 @@ mod tests {
         );
         drop(bytes);
         assert_eq!(db.metrics().unwrap().query_wire_memory.used, 0);
+    }
+
+    #[tokio::test]
+    async fn query_failure_receipt_is_bounded_redacted_and_shared_by_page_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Arc::new(Database::open(DatabaseConfig::new(dir.path())).unwrap());
+        for number in 0..3 {
+            db.upsert_resource(
+                "tenant-a",
+                &format!("query-failure-http-{number}"),
+                &ResourceWriteRequest {
+                    id: Some(format!("query-failure-http-{number}")),
+                    payload: ResourcePayload::Resource {
+                        iri: format!("urn:query-failure-http:{number}"),
+                        types: vec!["query-failure-http".into()],
+                        scope: "test".into(),
+                    },
+                    attributes: BTreeMap::new(),
+                    expected_version: None,
+                },
+            )
+            .unwrap();
+        }
+        let snapshot = db.metrics().unwrap().commit_seq;
+        db.upsert_resource(
+            "tenant-b",
+            "query-failure-http-later",
+            &ResourceWriteRequest {
+                id: Some("query-failure-http-later".into()),
+                payload: ResourcePayload::Resource {
+                    iri: "urn:query-failure-http:later".into(),
+                    types: vec!["query-failure-http".into()],
+                    scope: "test".into(),
+                },
+                attributes: BTreeMap::new(),
+                expected_version: None,
+            },
+        )
+        .unwrap();
+        let mut query = query_request_for_http(&format!(
+            "EXPLAIN ANALYZE MATCH (r:Resource) AS OF SYSTEM TIME {snapshot} RETURN r.id LIMIT 3"
+        ));
+        query.max_scan_rows = 1;
+        query.deadline_ms = 10_000;
+        let app = query_app(db.clone());
+
+        let request = |body: Vec<u8>, authorized: bool, paged: bool| {
+            Request::builder()
+                .method("POST")
+                .uri(if paged {
+                    "/v1/query/pages"
+                } else {
+                    "/v1/query"
+                })
+                .header("content-type", "application/json")
+                .header(
+                    "authorization",
+                    if authorized {
+                        "Bearer query-key"
+                    } else {
+                        "Bearer invalid-key"
+                    },
+                )
+                .body(Body::from(body))
+                .unwrap()
+        };
+
+        let direct = app
+            .clone()
+            .oneshot(request(serde_json::to_vec(&query).unwrap(), true, false))
+            .await
+            .unwrap();
+        assert_eq!(direct.status(), StatusCode::BAD_REQUEST);
+        let direct = to_bytes(direct.into_body(), 1024 * 1024).await.unwrap();
+        let envelope: serde_json::Value = serde_json::from_slice(&direct).unwrap();
+        assert_eq!(envelope["code"], "INVALID_REQUEST");
+        let encoded = envelope["details"][QUERY_FAILURE_DETAIL_KEY]
+            .as_str()
+            .expect("execution receipt detail");
+        assert!(encoded.len() <= MAX_QUERY_FAILURE_DETAIL_BYTES);
+        assert!(!encoded.contains("tenant-a"));
+        assert!(!encoded.contains("MATCH"));
+        let receipt: QueryFailureReceipt = serde_json::from_str(encoded).unwrap();
+        assert_eq!(receipt.version, crate::QUERY_FAILURE_RECEIPT_VERSION);
+        assert_eq!(receipt.stage, QueryFailureStage::RowProcessing);
+        assert_eq!(receipt.scanned_rows, Some(2));
+
+        let page_body = serde_json::to_vec(&QueryPageRequest {
+            query: Some(query.clone()),
+            continuation: None,
+            page_rows: Some(1),
+        })
+        .unwrap();
+        let page = app
+            .clone()
+            .oneshot(request(page_body.clone(), true, true))
+            .await
+            .unwrap();
+        assert_eq!(page.status(), StatusCode::BAD_REQUEST);
+        let page = to_bytes(page.into_body(), 1024 * 1024).await.unwrap();
+        let page: serde_json::Value = serde_json::from_slice(&page).unwrap();
+        assert!(page["details"][QUERY_FAILURE_DETAIL_KEY].is_string());
+        assert_eq!(db.metrics().unwrap().query_page_active_sessions, 0);
+        assert_eq!(db.metrics().unwrap().query_page_active_tokens, 0);
+
+        let unauthorized = app.oneshot(request(page_body, false, true)).await.unwrap();
+        assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
+        let unauthorized = to_bytes(unauthorized.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let unauthorized: serde_json::Value = serde_json::from_slice(&unauthorized).unwrap();
+        assert_eq!(unauthorized["details"], serde_json::json!({}));
     }
 
     #[tokio::test]

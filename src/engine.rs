@@ -159,6 +159,7 @@ mod projection_sync;
 #[cfg(all(test, feature = "fault-injection"))]
 mod publication_tests;
 mod query;
+pub use query::{QUERY_FAILURE_RECEIPT_VERSION, QueryFailure};
 #[cfg(test)]
 mod query_page_tests;
 #[cfg(test)]

@@ -384,21 +384,70 @@ fn to_u64(value: usize) -> Result<u64> {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
 
     use cognivium_common::Deadline;
+    use cognivium_common::positioned_io::PositionedReadReceipt;
+    use cognivium_common::read_observer::ReadOperationObserver;
     use cognivium_types::{CommitSeq, ResourceId};
 
     use super::*;
     use crate::{
-        CandidateVisitControl, ColumnCodecRegistry, ColumnarLimits, PhysicalRow, RowOperation,
-        SortedSegmentEncoder, TypedColumnProjector, TypedColumnSelection, TypedColumnValue,
-        TypedField, TypedPredicate, TypedPredicateAlgorithmKey, TypedPredicateOperator,
-        TypedProjectionSchema, TypedProjectionSource, TypedProjectorKey, TypedValueKind,
+        ByteSource, CandidateVisitControl, ColumnCodecRegistry, ColumnarLimits, PhysicalRow,
+        RowGroupCachePool, RowOperation, SortedSegmentEncoder, TypedColumnProjector,
+        TypedColumnSelection, TypedColumnValue, TypedField, TypedPredicate,
+        TypedPredicateAlgorithmKey, TypedPredicateOperator, TypedProjectionSchema,
+        TypedProjectionSource, TypedProjectorKey, TypedValueKind,
     };
 
     #[derive(Debug)]
     struct LengthProjector;
+
+    #[derive(Debug)]
+    struct PartialFailureSource {
+        bytes: Arc<[u8]>,
+        fail_observed: AtomicBool,
+    }
+
+    impl ByteSource for PartialFailureSource {
+        fn len(&self) -> u64 {
+            self.bytes.len() as u64
+        }
+
+        fn read_exact_at(&self, offset: u64, buffer: &mut [u8]) -> std::io::Result<()> {
+            let start = usize::try_from(offset).unwrap();
+            buffer.copy_from_slice(&self.bytes[start..start + buffer.len()]);
+            Ok(())
+        }
+
+        fn read_exact_at_observed(
+            &self,
+            offset: u64,
+            buffer: &mut [u8],
+            observer: &ReadOperationObserver,
+        ) -> std::io::Result<()> {
+            if !self.fail_observed.load(Ordering::Relaxed) {
+                return self.read_exact_at(offset, buffer);
+            }
+            let completed = buffer.len().min(5);
+            observer.record_source(
+                buffer.len(),
+                completed as u64,
+                true,
+                Some(PositionedReadReceipt {
+                    backend_calls: 2,
+                    bytes: completed as u64,
+                    interrupts: 1,
+                    short_progress: 1,
+                }),
+            );
+            Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "injected partial typed read",
+            ))
+        }
+    }
 
     impl TypedColumnProjector for LengthProjector {
         fn key(&self) -> TypedProjectorKey {
@@ -691,6 +740,52 @@ mod tests {
         assert_eq!(fallback_receipt.lookahead_candidates, 1);
         assert!(!fallback_receipt.exhausted);
         assert_eq!(fallback_receipt.visit.authority.lazy.metadata_read_calls, 1);
+    }
+
+    #[test]
+    fn observed_range_forwards_partial_backend_work_on_error() {
+        let codecs = codecs();
+        let limits = ColumnarLimits {
+            row_group_rows: 2,
+            ..ColumnarLimits::default()
+        };
+        let mut encoder =
+            SortedSegmentEncoder::new_with_codecs(limits.clone(), codecs.clone()).unwrap();
+        encoder.push(row("a", 1, "candidate.typed", 12)).unwrap();
+        let (bytes, _) = encoder.finish().unwrap();
+        let source = Arc::new(PartialFailureSource {
+            bytes: Arc::from(bytes),
+            fail_observed: AtomicBool::new(false),
+        });
+        let byte_source: Arc<dyn ByteSource> = source.clone();
+        let reader = SegmentReader::open_source_region_with_cache_and_codecs(
+            byte_source,
+            0..source.len(),
+            limits.clone(),
+            RowGroupCachePool::from_limits(&limits).unwrap(),
+            codecs.clone(),
+        )
+        .unwrap();
+        source.fail_observed.store(true, Ordering::Relaxed);
+        let observer = ReadOperationObserver::new();
+        let error = reader
+            .visit_typed_physical_candidates_after_observed(
+                &request(&codecs, 1),
+                None,
+                &observer,
+                &mut |_, _| Ok(CandidateVisitControl::Continue),
+            )
+            .unwrap_err();
+        assert_eq!(error.code, "COLUMNAR_CORRUPT");
+        let receipt = observer.receipt();
+        assert_eq!(receipt.source_calls, 1);
+        assert_eq!(receipt.source_completed_bytes, 5);
+        assert_eq!(receipt.source_errors, 1);
+        let backend = receipt.backend.expect("backend evidence is precise");
+        assert_eq!(backend.backend_calls, 2);
+        assert_eq!(backend.bytes, 5);
+        assert_eq!(backend.interrupts, 1);
+        assert_eq!(backend.short_progress, 1);
     }
 
     #[test]

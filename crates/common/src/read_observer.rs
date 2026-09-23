@@ -90,6 +90,53 @@ impl ReadOperationObserver {
         add_usize(&self.counters.resident_bytes, bytes);
     }
 
+    /// Merges a completed or partial child receipt into this request-owned
+    /// observer. Unknown backend evidence is deliberately contagious.
+    pub fn record_receipt(&self, receipt: ReadOperationReceipt) {
+        add(&self.counters.resident_calls, receipt.resident_calls);
+        add(&self.counters.resident_bytes, receipt.resident_bytes);
+        add(&self.counters.source_calls, receipt.source_calls);
+        add(
+            &self.counters.source_requested_bytes,
+            receipt.source_requested_bytes,
+        );
+        add(
+            &self.counters.source_completed_bytes,
+            receipt.source_completed_bytes,
+        );
+        add(&self.counters.source_errors, receipt.source_errors);
+        match receipt.backend {
+            Some(backend) => {
+                add(&self.counters.backend_calls, backend.backend_calls);
+                add(&self.counters.backend_bytes, backend.bytes);
+                add(&self.counters.backend_interrupts, backend.interrupts);
+                add(
+                    &self.counters.backend_short_progress,
+                    backend.short_progress,
+                );
+            }
+            None => self.counters.backend_unknown.store(true, Ordering::Relaxed),
+        }
+    }
+
+    /// Creates an isolated child observer which is merged into this observer
+    /// exactly once when the scope is dropped, including error-unwind paths.
+    pub fn child_scope(&self) -> ReadOperationScope {
+        ReadOperationScope {
+            observer: Self::new(),
+            parent: Some(self.clone()),
+        }
+    }
+
+    /// Creates a standalone scope with the same access shape as a child. This
+    /// keeps observed and compatibility call paths identical.
+    pub fn isolated_scope() -> ReadOperationScope {
+        ReadOperationScope {
+            observer: Self::new(),
+            parent: None,
+        }
+    }
+
     /// Records one complete-range source request. `backend=None` is explicit
     /// unknown evidence, not a measured zero.
     pub fn record_source(
@@ -136,6 +183,33 @@ impl ReadOperationObserver {
             source_completed_bytes: self.counters.source_completed_bytes.load(Ordering::Relaxed),
             source_errors: self.counters.source_errors.load(Ordering::Relaxed),
             backend,
+        }
+    }
+}
+
+/// RAII forwarding boundary for one read layer. It is intentionally neither
+/// `Clone` nor externally mutable so one local receipt cannot be forwarded
+/// twice by accident.
+#[derive(Debug)]
+pub struct ReadOperationScope {
+    observer: ReadOperationObserver,
+    parent: Option<ReadOperationObserver>,
+}
+
+impl ReadOperationScope {
+    pub fn observer(&self) -> &ReadOperationObserver {
+        &self.observer
+    }
+
+    pub fn receipt(&self) -> ReadOperationReceipt {
+        self.observer.receipt()
+    }
+}
+
+impl Drop for ReadOperationScope {
+    fn drop(&mut self) {
+        if let Some(parent) = &self.parent {
+            parent.record_receipt(self.observer.receipt());
         }
     }
 }
@@ -245,6 +319,74 @@ mod tests {
         });
         assert_eq!(receipt.resident_calls, u64::MAX);
         assert_eq!(receipt.source_calls, 7);
+        assert!(receipt.backend.is_none());
+    }
+
+    #[test]
+    fn child_scope_forwards_once_on_success_and_drop() {
+        let parent = ReadOperationObserver::new();
+        {
+            let child = parent.child_scope();
+            child.observer().record_resident(7);
+            child.observer().record_source(
+                11,
+                9,
+                true,
+                Some(PositionedReadReceipt {
+                    backend_calls: 2,
+                    bytes: 9,
+                    interrupts: 1,
+                    short_progress: 1,
+                }),
+            );
+            assert_eq!(parent.receipt(), ReadOperationReceipt::default());
+            assert_eq!(child.receipt().source_completed_bytes, 9);
+        }
+        let receipt = parent.receipt();
+        assert_eq!((receipt.resident_calls, receipt.resident_bytes), (1, 7));
+        assert_eq!(
+            (receipt.source_calls, receipt.source_completed_bytes),
+            (1, 9)
+        );
+        assert_eq!(receipt.backend.unwrap().backend_calls, 2);
+    }
+
+    #[test]
+    fn child_scope_forwards_on_early_error_and_preserves_unknown() {
+        fn fail(parent: &ReadOperationObserver) -> std::result::Result<(), ()> {
+            let child = parent.child_scope();
+            child.observer().record_source(13, 5, true, None);
+            Err(())
+        }
+
+        let parent = ReadOperationObserver::new();
+        assert_eq!(fail(&parent), Err(()));
+        let receipt = parent.receipt();
+        assert_eq!(receipt.source_requested_bytes, 13);
+        assert_eq!(receipt.source_completed_bytes, 5);
+        assert_eq!(receipt.source_errors, 1);
+        assert!(receipt.backend.is_none());
+    }
+
+    #[test]
+    fn record_receipt_saturates_and_never_recovers_unknown_backend() {
+        let observer = ReadOperationObserver::new();
+        observer.record_receipt(ReadOperationReceipt {
+            resident_calls: u64::MAX,
+            backend: None,
+            ..ReadOperationReceipt::default()
+        });
+        observer.record_receipt(ReadOperationReceipt {
+            resident_calls: 1,
+            backend: Some(PositionedReadReceipt {
+                backend_calls: 3,
+                bytes: 5,
+                ..PositionedReadReceipt::default()
+            }),
+            ..ReadOperationReceipt::default()
+        });
+        let receipt = observer.receipt();
+        assert_eq!(receipt.resident_calls, u64::MAX);
         assert!(receipt.backend.is_none());
     }
 }

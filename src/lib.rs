@@ -37,6 +37,7 @@ pub use device_io::{
     DEVICE_IDENTITY_RESOLUTION_RECEIPT_VERSION, DatabaseRuntime, DeviceIdentityResolutionContext,
     DeviceIdentityResolutionReceipt, DeviceIdentityResolver, FilesystemDeviceIdentityResolver,
 };
+pub use engine::QUERY_FAILURE_RECEIPT_VERSION;
 pub use engine::{
     Database, DatabaseAccessMode, DatabaseConfig, DeletionGovernanceApproval,
     DeletionHoldReleaseRequest, DeletionHoldRequest, DeletionReconcileReceipt,
@@ -51,7 +52,7 @@ pub use engine::{
     ManagedReplicaRepairSemanticCertificationResourceReceipt, ManagedReplicaRepairSourceReceipt,
     ManagedReplicaScrubReceipt, ManagedReplicaScrubStatus, ManagedReplicaSeedReceipt,
     ManagedReplicaSeedRequest, ManagedReplicaService, ObservationQuarantineConfig, PackageSource,
-    QueryPageConfig, RecoveryConfig, RecoveryStats, ReplicationExportRequest,
+    QueryFailure, QueryPageConfig, RecoveryConfig, RecoveryStats, ReplicationExportRequest,
     ReplicationGenerationConfig, ReplicationGenerationFormat, ReplicationInstallConfig,
     ReplicationInstallPlanSummary, ReplicationRetentionStatus, ReplicationScrubConfig,
     ReplicationSourceEnableRequest, ReplicationSourceStatus, RetentionRuntimeConfig,
