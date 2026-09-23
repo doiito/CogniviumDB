@@ -16,6 +16,7 @@ use super::*;
 
 const OWNER_POLICY_BYTES: usize = 256;
 const ALLOCATION_MULTIPLIER: usize = 2;
+const REPAIR_EXTENT_APPLICATION_MEMORY_BYTES: usize = 4 * 64 * 1024;
 
 #[derive(Debug, Clone)]
 pub(super) struct ReplicationTransferMemory {
@@ -39,6 +40,12 @@ struct TransferConcurrency {
 #[derive(Debug)]
 struct TransferPermit {
     concurrency: Arc<TransferConcurrency>,
+}
+
+#[derive(Debug)]
+pub(crate) struct ReplicationRepairTransferPermit {
+    _reservation: MemoryReservation,
+    _permit: TransferPermit,
 }
 
 impl Drop for TransferPermit {
@@ -120,6 +127,18 @@ impl ReplicationTransferMemory {
         Ok((permit, reservation))
     }
 
+    fn admit_repair_extent(&self) -> Result<ReplicationRepairTransferPermit> {
+        let permit = self.admit()?;
+        let reservation = self
+            .budget
+            .reserve(REPAIR_EXTENT_APPLICATION_MEMORY_BYTES)
+            .map_err(memory_error)?;
+        Ok(ReplicationRepairTransferPermit {
+            _reservation: reservation,
+            _permit: permit,
+        })
+    }
+
     fn encode_json(
         &self,
         value: &impl Serialize,
@@ -193,6 +212,10 @@ impl ReplicationTransferMemory {
 }
 
 impl Database {
+    pub(crate) fn admit_repair_extent_transfer(&self) -> Result<ReplicationRepairTransferPermit> {
+        self.replication.transfer_memory.admit_repair_extent()
+    }
+
     pub(crate) fn replication_next_package_transfer(
         &self,
         after_commit_seq: u64,
@@ -282,11 +305,11 @@ pub(super) fn minimum_transfer_memory_bytes(
             "replication manifest limit exceeds the address space",
         )
     })?;
-    Ok(
-        allocation_upper_bound_stable(manifest)?.max(allocation_upper_bound_stable(
+    Ok(allocation_upper_bound_stable(manifest)?
+        .max(allocation_upper_bound_stable(
             MAX_REPLICATION_PAGE_BYTES as usize,
-        )?),
-    )
+        )?)
+        .max(REPAIR_EXTENT_APPLICATION_MEMORY_BYTES))
 }
 
 fn validate_transfer_identity(state: &SourceStateHandle, batch: &ReplicationBatch) -> Result<()> {

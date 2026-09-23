@@ -244,6 +244,25 @@ fn transfer_concurrency_is_held_by_body_owner_and_retries_after_drop() {
 }
 
 #[test]
+fn repair_extent_stream_reserves_memory_and_shared_transfer_concurrency() {
+    let root = persistent_directory();
+    let mut config = DatabaseConfig::new(root.path());
+    config.replication_transfer_max_concurrent_requests = 1;
+    let database = Database::open(config).unwrap();
+    let held = database.admit_repair_extent_transfer().unwrap();
+    assert!(database.replication_transfer_memory_usage().used >= 4 * 64 * 1024);
+    assert_eq!(database.replication_transfer_active_requests(), 1);
+    assert!(matches!(
+        database.admit_repair_extent_transfer(),
+        Err(Error::Backpressure { ref code, .. })
+            if code == "REPLICATION_TRANSFER_CONCURRENCY"
+    ));
+    drop(held);
+    assert_eq!(database.replication_transfer_memory_usage().used, 0);
+    assert_eq!(database.replication_transfer_active_requests(), 0);
+}
+
+#[test]
 fn transfer_memory_one_byte_short_is_rejected_before_directory_mutation() {
     let parent = persistent_directory();
     let root = parent.path().join("transfer-memory-rejected");

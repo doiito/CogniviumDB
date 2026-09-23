@@ -26,6 +26,7 @@ mod promotion_tests;
 mod repair_authority;
 mod repair_candidate;
 mod repair_query_oracle;
+mod repair_transport;
 mod retention_ops;
 mod serialization;
 #[cfg(test)]

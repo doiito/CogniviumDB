@@ -50,6 +50,80 @@ components:
           type: object
           additionalProperties: { type: string }
       additionalProperties: true
+    Digest:
+      type: object
+      required: [algorithm, value]
+      properties:
+        algorithm: { type: string, const: blake3 }
+        value: { type: string, pattern: '^[0-9a-f]{64}$' }
+      additionalProperties: false
+    GenerationRepairExtentSourceIdentity:
+      type: object
+      required: [execution_digest, generation_digest, receiver_state_digest]
+      properties:
+        execution_digest: { $ref: '#/components/schemas/Digest' }
+        generation_digest: { $ref: '#/components/schemas/Digest' }
+        receiver_state_digest: { $ref: '#/components/schemas/Digest' }
+      additionalProperties: false
+    GenerationRepairMerkleIdentity:
+      type: object
+      required: [algorithm, algorithm_config_digest, leaf_bytes, leaf_count, root_digest, sidecar_bytes, sidecar_digest]
+      properties:
+        algorithm:
+          type: object
+          required: [id, version]
+          properties:
+            id: { type: integer, minimum: 1, maximum: 65535 }
+            version: { type: integer, minimum: 1, maximum: 65535 }
+          additionalProperties: false
+        algorithm_config_digest: { $ref: '#/components/schemas/Digest' }
+        leaf_bytes: { type: integer, minimum: 65536, maximum: 67108864 }
+        leaf_count: { type: integer, format: int64, minimum: 1 }
+        root_digest: { $ref: '#/components/schemas/Digest' }
+        sidecar_bytes: { type: integer, format: int64, minimum: 1 }
+        sidecar_digest: { $ref: '#/components/schemas/Digest' }
+      additionalProperties: false
+    GenerationRepairExtentIdentity:
+      type: object
+      required: [format_version, source, source_file_ordinal, relative_path, file, member, offset, bytes, request_digest]
+      properties:
+        format_version: { type: integer, const: 1 }
+        source: { $ref: '#/components/schemas/GenerationRepairExtentSourceIdentity' }
+        source_file_ordinal: { type: integer, format: int64, minimum: 0 }
+        relative_path: { type: string, minLength: 1, maxLength: 4096 }
+        file:
+          type: object
+          required: [bytes, file_digest]
+          properties:
+            bytes: { type: integer, format: int64, minimum: 0 }
+            file_digest: { $ref: '#/components/schemas/Digest' }
+            merkle:
+              oneOf:
+                - { $ref: '#/components/schemas/GenerationRepairMerkleIdentity' }
+                - { type: 'null' }
+          additionalProperties: false
+        member: { type: string, enum: [payload, sidecar] }
+        offset: { type: integer, format: int64, minimum: 0 }
+        bytes: { type: integer, format: int64, minimum: 0 }
+        leaves:
+          oneOf:
+            - type: object
+              required: [first, end]
+              properties:
+                first: { type: integer, format: int64, minimum: 0 }
+                end: { type: integer, format: int64, minimum: 1 }
+              additionalProperties: false
+            - { type: 'null' }
+        request_digest: { $ref: '#/components/schemas/Digest' }
+      additionalProperties: false
+    RepairExtentWireRequest:
+      type: object
+      required: [identity, maximum_response_header_bytes, timeout_millis]
+      properties:
+        identity: { $ref: '#/components/schemas/GenerationRepairExtentIdentity' }
+        maximum_response_header_bytes: { type: integer, format: int64, minimum: 1, maximum: 65536 }
+        timeout_millis: { type: integer, format: int64, minimum: 1, maximum: 300000 }
+      additionalProperties: false
     EvidenceInput:
       type: object
       required: [artifact_uri, content_hash, locator]
@@ -109,6 +183,46 @@ components:
       name: X-Cognivium-Approval-Authorization
       description: Sensitive Bearer credential for the independent deletion approver.
 paths:
+  /v1/replication/repair/extents/current:
+    post:
+      summary: Stream a verified extent from the managed replica generation serving this request
+      description: Requires replication.read. The server never accepts a local path or arbitrary old generation. The binary body is uncompressed, bounded by the signed request identity, and must be verified against the response digest.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/ProtocolVersion' }
+        - { $ref: '#/components/parameters/Purpose' }
+        - { $ref: '#/components/parameters/Workspace' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RepairExtentWireRequest' }
+      responses:
+        '200':
+          description: Exact verified extent bytes. A truncated stream is a failed response.
+          headers:
+            X-Cognivium-Protocol-Version: { $ref: '#/components/headers/ProtocolVersion' }
+            X-Cognivium-Repair-Request-Digest:
+              required: true
+              schema: { type: string, pattern: '^blake3:[0-9a-f]{64}$' }
+            X-Cognivium-Repair-Body-Digest:
+              required: true
+              schema: { type: string, pattern: '^blake3:[0-9a-f]{64}$' }
+            Content-Length:
+              required: true
+              schema: { type: integer, format: int64, minimum: 0 }
+            Cache-Control:
+              required: true
+              schema: { type: string, const: no-store }
+          content:
+            application/vnd.cognivium.repair-extent:
+              schema: { type: string, format: binary }
+        '400': { description: Invalid protocol, identity, bounds, or request JSON }
+        '401': { description: Missing or invalid bearer credential }
+        '403': { description: Credential lacks replication.read }
+        '409': { description: Requested identity differs from the current managed generation }
+        '413': { description: Request body exceeds 16 KiB }
+        '503': { description: Bounded repair stream capacity is exhausted }
   /health/live:
     get:
       responses:

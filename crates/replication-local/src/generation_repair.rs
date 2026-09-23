@@ -139,7 +139,9 @@ pub struct GenerationRepairFileIdentity {
 }
 
 impl GenerationRepairFileIdentity {
-    pub(crate) fn from_file(file: &GenerationFile) -> Self {
+    /// Captures the immutable content and optional Merkle identity of a
+    /// generation manifest member.
+    pub fn from_file(file: &GenerationFile) -> Self {
         Self {
             bytes: file.bytes,
             file_digest: file.digest.clone(),

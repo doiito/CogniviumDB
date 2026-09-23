@@ -150,6 +150,13 @@ ADR-0258进一步增加显式批次读会话，把同一批extent的root布局�
 从逐请求降为一次；Reader独立延长租约直到准确EOF或关闭。持久路径三次同一extent请求的
 受观测元数据操作数严格少于逐请求打开，跨root workspace已使用批次会话。
 尚未取得真实物理HDD延迟分布、会话空闲阻塞策略或远端HTTP故障矩阵证据。
+ADR-0259已加入仅受管只读副本当前服务代可用的repair extent HTTP端点和严格
+同步流客户端；Bearer `replication.read`在JSON解析前门禁，extent响应不全量收集入内存，
+每流固定64 KiB读槽、两个通道槽及发送中分块由共享transfer池预留256 KiB，
+并与package传输共用非排队并发上限。真实loopback socket覆盖Flat、Merkle
+range/sidecar、错误权限/generation、主库拒绝、错误摘要、重复/超限头、截断和
+超时，并逐字节证明源root不变。该证据不替代跨主机TLS/证书运营、真实Engine
+repair语义发布、物理HDD吞吐/尾延迟或双原生认证。
 
 repair发布准备进一步以完整namespace文件身份摘要包围语义调用，拒绝验证器增删改候选；Manifest通过唯一
 `GENERATION.json.next`执行create/write/sync、no-replace安装和目录sync，五个Error/panic边界均可重开恢复。

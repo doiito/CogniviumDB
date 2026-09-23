@@ -19,6 +19,7 @@ pub struct ReplicationHttpConfig {
     pub(crate) request_timeout: Duration,
     pub(crate) max_manifest_bytes: usize,
     pub(crate) user_agent: String,
+    pub(crate) maximum_repair_response_header_bytes: u64,
 }
 
 impl fmt::Debug for ReplicationHttpConfig {
@@ -30,6 +31,10 @@ impl fmt::Debug for ReplicationHttpConfig {
             .field("connect_timeout", &self.connect_timeout)
             .field("request_timeout", &self.request_timeout)
             .field("max_manifest_bytes", &self.max_manifest_bytes)
+            .field(
+                "maximum_repair_response_header_bytes",
+                &self.maximum_repair_response_header_bytes,
+            )
             .field("user_agent", &self.user_agent)
             .finish()
     }
@@ -48,6 +53,8 @@ impl ReplicationHttpConfig {
             max_manifest_bytes: DEFAULT_MAX_MANIFEST_BYTES,
             user_agent: format!("cognivium-replication/{}", env!("CARGO_PKG_VERSION")),
             allow_insecure_loopback: false,
+            maximum_repair_response_header_bytes:
+                cognivium_replication_local::GENERATION_REPAIR_MAX_RESPONSE_HEADER_BYTES,
         }
     }
 
@@ -65,6 +72,7 @@ pub struct ReplicationHttpConfigBuilder {
     max_manifest_bytes: usize,
     user_agent: String,
     allow_insecure_loopback: bool,
+    maximum_repair_response_header_bytes: u64,
 }
 
 impl ReplicationHttpConfigBuilder {
@@ -90,6 +98,11 @@ impl ReplicationHttpConfigBuilder {
 
     pub const fn allow_insecure_loopback(mut self, allow: bool) -> Self {
         self.allow_insecure_loopback = allow;
+        self
+    }
+
+    pub const fn maximum_repair_response_header_bytes(mut self, bytes: u64) -> Self {
+        self.maximum_repair_response_header_bytes = bytes;
         self
     }
 
@@ -124,6 +137,14 @@ impl ReplicationHttpConfigBuilder {
                 "max manifest bytes must be within 1..={MAX_MANIFEST_BYTES}"
             )));
         }
+        if self.maximum_repair_response_header_bytes == 0
+            || self.maximum_repair_response_header_bytes
+                > cognivium_replication_local::GENERATION_REPAIR_MAX_RESPONSE_HEADER_BYTES
+        {
+            return Err(ReplicationHttpError::configuration(
+                "repair response header limit is invalid",
+            ));
+        }
         if !(8..=16 * 1024).contains(&self.bearer_token.len())
             || self
                 .bearer_token
@@ -151,6 +172,7 @@ impl ReplicationHttpConfigBuilder {
             request_timeout: self.request_timeout,
             max_manifest_bytes: self.max_manifest_bytes,
             user_agent: self.user_agent,
+            maximum_repair_response_header_bytes: self.maximum_repair_response_header_bytes,
         })
     }
 }
@@ -206,6 +228,20 @@ mod tests {
         assert!(
             ReplicationHttpConfig::builder("https://example.com", "secret-token")
                 .max_manifest_bytes(MAX_MANIFEST_BYTES + 1)
+                .build()
+                .is_err()
+        );
+        assert!(
+            ReplicationHttpConfig::builder("https://example.com", "secret-token")
+                .maximum_repair_response_header_bytes(0)
+                .build()
+                .is_err()
+        );
+        assert!(
+            ReplicationHttpConfig::builder("https://example.com", "secret-token")
+                .maximum_repair_response_header_bytes(
+                    cognivium_replication_local::GENERATION_REPAIR_MAX_RESPONSE_HEADER_BYTES + 1,
+                )
                 .build()
                 .is_err()
         );

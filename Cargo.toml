@@ -178,12 +178,13 @@ hdd-benchmark = ["cognivium-replication-local/fault-injection", "dep:cognivium-t
 axum = "0.8.9"
 blake3 = "1.8.5"
 bytes = "1.12.1"
+futures-core = "0.3.34"
 clap = { version = "4.6.6", features = ["derive", "env"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"
 rustix = { version = "1.1.4", features = ["fs", "process"] }
 thiserror = "2.0.20"
-tokio = { version = "1.53.1", features = ["macros", "rt-multi-thread", "net", "signal", "time"] }
+tokio = { version = "1.53.1", features = ["macros", "rt-multi-thread", "net", "signal", "sync", "time"] }
 tower = { version = "0.5.3", features = ["make", "util"] }
 tower-http = { version = "0.7.0", features = ["catch-panic", "request-id", "trace"] }
 tracing = "0.1.44"

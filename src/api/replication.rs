@@ -1,13 +1,16 @@
 use axum::body::Body;
+use axum::extract::DefaultBodyLimit;
 use axum::extract::{Path, Query, State};
 use axum::http::header::{CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, ETAG};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use cognivium_common::Digest;
 use cognivium_replication_api::ReplicationCodec;
 use serde::Deserialize;
+
+mod repair_extent;
 
 use super::authorization::ReplicationRead;
 use super::{ApiError, AppState};
@@ -30,6 +33,12 @@ pub(super) fn routes() -> Router<AppState> {
         .route(
             "/v1/replication/packages/{digest}/pages/{ordinal}",
             get(package_page),
+        )
+        .route(
+            "/v1/replication/repair/extents/current",
+            post(repair_extent::current_extent).layer(DefaultBodyLimit::max(
+                cognivium_replication_http::MAX_REPAIR_REQUEST_BYTES,
+            )),
         )
 }
 
@@ -301,6 +310,63 @@ mod tests {
                 .unwrap();
             assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         }
+    }
+
+    #[tokio::test]
+    async fn repair_extent_authorizes_before_json_extraction() {
+        let fixture = fixture();
+        let uri = "/v1/replication/repair/extents/current";
+        let denied = fixture
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(uri)
+                    .header("authorization", "Bearer reader-key")
+                    .header("content-type", "application/json")
+                    .body(Body::from(b"{not-json".as_slice()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+
+        let authorized = fixture
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(uri)
+                    .header("authorization", "Bearer replica-key")
+                    .header("content-type", "application/json")
+                    .body(Body::from(b"{not-json".as_slice()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(authorized.status().is_client_error());
+        assert_ne!(authorized.status(), StatusCode::FORBIDDEN);
+
+        let oversized = fixture
+            .app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(uri)
+                    .header("authorization", "Bearer replica-key")
+                    .header("content-type", "application/json")
+                    .body(Body::from(vec![
+                        b' ';
+                        cognivium_replication_http::MAX_REPAIR_REQUEST_BYTES
+                            + 1
+                    ]))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(oversized.status(), StatusCode::PAYLOAD_TOO_LARGE);
     }
 
     #[tokio::test]
