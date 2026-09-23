@@ -1,6 +1,6 @@
 # ADR-0246：repair语义验证的预付费父内存能力
 
-- 状态：Partial implementation；预付费内存合同和故障测试已接入，真实Engine适配器未完成
+- 状态：Partial implementation；预付费能力已接入真实Engine适配器，普通堆的完整计费仍开放
 - 日期：2026-09-22
 - 关联：ADR-0237、0238、0243、0245
 

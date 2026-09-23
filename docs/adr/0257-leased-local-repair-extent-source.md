@@ -51,5 +51,6 @@ sidecar、错误 source/ordinal/路径、短预算、同长度文件篡改、准
 all-features测试、严格Clippy、格式、架构与正式文档门禁已通过。未单独证明
 并发回收、跨进程锁及峰值内存，也尚未取得真实物理HDD测试。
 
-此来源不替代 TLS、Bearer 鉴权、严格响应头/body、断网/超时与远端故障矩阵，
-也不替代真实 Engine repair 语义适配和物理 HDD/双原生生产认证。
+此来源不替代 TLS、Bearer 鉴权、严格响应头/body、断网/超时与远端故障矩阵；ADR-0259/0260
+已分别交付HTTP extent与真实Engine语义适配，但尚未组合成远端一体化入口，也不替代物理
+HDD/双原生生产认证。

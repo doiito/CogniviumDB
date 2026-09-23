@@ -105,16 +105,16 @@ pub use self::deletion_ledger::selector::{
 };
 pub use self::deletion_ledger::worker::{DeletionSweepReceipt, DeletionSweepRequest};
 pub use self::replication::{
-    GenerationReclamationReceipt, ManagedGenerationBuildSummary, ManagedReplicaInstallReceipt,
-    ManagedReplicaInstallRequest, ManagedReplicaPromotionReceipt, ManagedReplicaPromotionRequest,
-    ManagedReplicaQueryLease, ManagedReplicaRefreshReceipt, ManagedReplicaScrubReceipt,
-    ManagedReplicaScrubStatus, ManagedReplicaSeedReceipt, ManagedReplicaSeedRequest,
-    ManagedReplicaService, PackageSource, RepairAuthorityProof, RepairCandidateCoreProof,
-    RepairCandidateCoreRequest, RepairQueryOracleLimits, RepairQueryOracleProof,
-    RepairQueryWitness, ReplicationExportEncoding, ReplicationExportRequest,
-    ReplicationGenerationConfig, ReplicationGenerationFormat, ReplicationInstallConfig,
-    ReplicationInstallPlanSummary, ReplicationRetentionStatus, ReplicationScrubConfig,
-    ReplicationSourceEnableRequest, ReplicationSourceStatus,
+    EngineRepairSemanticConfig, EngineRepairSemanticVerifier, GenerationReclamationReceipt,
+    ManagedGenerationBuildSummary, ManagedReplicaInstallReceipt, ManagedReplicaInstallRequest,
+    ManagedReplicaPromotionReceipt, ManagedReplicaPromotionRequest, ManagedReplicaQueryLease,
+    ManagedReplicaRefreshReceipt, ManagedReplicaScrubReceipt, ManagedReplicaScrubStatus,
+    ManagedReplicaSeedReceipt, ManagedReplicaSeedRequest, ManagedReplicaService, PackageSource,
+    RepairAuthorityProof, RepairCandidateCoreProof, RepairCandidateCoreRequest,
+    RepairQueryOracleLimits, RepairQueryOracleProof, RepairQueryWitness, ReplicationExportEncoding,
+    ReplicationExportRequest, ReplicationGenerationConfig, ReplicationGenerationFormat,
+    ReplicationInstallConfig, ReplicationInstallPlanSummary, ReplicationRetentionStatus,
+    ReplicationScrubConfig, ReplicationSourceEnableRequest, ReplicationSourceStatus,
 };
 #[cfg(test)]
 mod graph_analytics_tests;

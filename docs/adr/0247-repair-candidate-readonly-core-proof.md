@@ -1,6 +1,6 @@
 # ADR-0247：repair候选的只读Engine核心证明
 
-- 状态：Partial implementation；只读核心证明和真实seed测试已完成，最终repair语义收据未完成
+- 状态：Partial implementation；核心证明已接入真实repair语义收据，完整资源/零写认证仍开放
 - 日期：2026-09-22
 - 关联：ADR-0237、0238、0241、0243、0246
 

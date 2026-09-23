@@ -1,6 +1,6 @@
 # ADR-0237：修复覆盖证书、语义验证端口与不可变发布Journal
 
-- 状态：Partial implementation；本地最终发布、journal恢复和发布边界Error/panic/真实进程退出矩阵已实现；真实Engine适配、远端传输、物理HDD及双原生认证仍开放
+- 状态：Partial implementation；本地最终发布、journal恢复、真实Engine适配和发布故障矩阵已实现；完整资源/零写、远端一体化、物理HDD及双原生认证仍开放
 - 日期：2026-09-18
 - 关联：ADR-0223、0224、0225、0235、0236
 
@@ -262,7 +262,8 @@ create/write/sync/rename、每次双槽推进、control删除、generation移动
 的内部边界沿用已认证的普通发布协议。相关测试位于独立`repair_publication_tests.rs`，源码文件仍低于
 3,000行。此证据是`/dev-data`持久虚拟盘的功能/故障证明，不能冒充物理HDD性能或原生ARM64认证。
 
-仍开放：真实Engine语义适配、远端range传输/真实range退出矩阵、终态journal的审计确认与有界回收、
+ADR-0260已接入真实Engine语义适配并通过完整Flat repair发布E2E。仍开放：全链路资源与
+repair候选系统调用零写、远端range传输和真实语义发布的一体化/退出矩阵、终态journal的审计确认与有界回收、
 物理HDD leaf大小与加速策略A/B、双原生x86-64/ARM64生产/恢复/字节互换、在线reader和旧代lease端到端
 认证。因此`ReadyToPublish`和`Sealed`均不是可见或生产就绪信号；仅`CurrentVisible`配合CURRENT可作为
 本地发布完成事实。

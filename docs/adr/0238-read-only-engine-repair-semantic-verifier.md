@@ -1,6 +1,6 @@
 # ADR-0238：只读Engine修复语义验证适配器与零写入证明
 
-- 状态：Partial implementation；clean受管副本verify已有系统调用级零写入证据，repair候选/失败分支、父资源计量与真实适配器尚未实现
+- 状态：Partial implementation；真实适配器与本地完整发布E2E已实现，repair候选系统调用零写和全链路资源认证仍开放
 - 日期：2026-09-22
 - 关联：ADR-0207、0221、0225、0235、0237
 
@@ -140,4 +140,6 @@ ADR-0249将已验证格式、数据库成员摘要、Engine/索引校验和查�
 ADR-0250令repair预检的Engine verify内部阶段共享绝对deadline，索引scrub取
 请求与配置超时之较早值，Storage逐活跃成员、到期表逐对象及WAL/pack逐记录检查；
 单页解码CPU和打开阶段的所有循环仍未完成硬门禁。
-完整全链路资源收据、repair发布/恢复真实适配器及零写入故障矩阵仍未完成。
+ADR-0260已将上述核心证明接成真实`GenerationRepairSemanticVerifier`，绑定来源代、显式
+profile、只读operation observer和绝对deadline，并通过本地完整Flat repair发布/重开E2E。
+完整全链路资源收据、repair候选及失败分支的系统调用级零写入故障矩阵仍未完成。

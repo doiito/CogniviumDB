@@ -1,6 +1,6 @@
 # ADR-0248：repair只读候选的代表性查询oracle
 
-- 状态：Partial implementation；固定oracle已接入只读候选预检，最终语义收据未完成
+- 状态：Partial implementation；固定oracle已接入真实语义收据，完整资源/平台认证仍开放
 - 日期：2026-09-22
 - 关联：ADR-0238、0243、0246、0247
 

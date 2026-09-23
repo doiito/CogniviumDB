@@ -54,5 +54,5 @@ E2E覆盖managed backup→seed→只读服务、Flat整成员、Merkle range/sid
 受观测系统调用零写需独立验证。物理 HDD 30 对、跨主机TLS/运营证书和原生
 x86-64/ARM64门禁仍另行认证，不能由本机socket功能测试替代。
 
-该端点只交付传输层，不把缺失的真实 Engine repair 语义适配、最终发布、
-远端身份运营证书及终态 journal 回收冒充为完成。
+该端点只交付传输层；ADR-0260已独立交付真实Engine语义适配和本地发布，但二者尚未形成
+远端repair一体化运行入口。远端身份运营证书及终态journal回收仍不能冒充为完成。

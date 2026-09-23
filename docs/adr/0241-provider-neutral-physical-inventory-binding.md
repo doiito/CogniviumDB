@@ -1,6 +1,6 @@
 # ADR-0241：Provider中立物理清单与Generation Manifest双向绑定
 
-- 状态：Partial（物理清单双向绑定已实现；真实repair语义适配器未完成）
+- 状态：Partial（物理清单双向绑定并接入真实repair语义适配器；全资源/零写认证未完成）
 - 日期：2026-09-22
 - 关联：ADR-0221、0237、0238、0240
 

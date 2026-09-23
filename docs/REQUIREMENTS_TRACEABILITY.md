@@ -86,7 +86,7 @@ ADR-0219冻结下一门禁的模块与证据契约：基础矩阵只负责广度
 最终合并状态机与opt-in脚本已实现：严格基础聚合、双向互换、选择清单、两个架构六场景全集和部署SLO全部成功时才允许生产标志为true；规范场景目录拒绝缺失、额外文件和
 symlink，输出create-new且不得写入证据目录。生产运行CLI、逻辑package与超cache查询fixture生成均已完成，物理宿主运行尚未完成；当前没有真实报告可通过该状态机，整体仍为Partial。ADR-0221另增加受管副本离线seed/install/verify CLI，真实backup→seed→package apply→verify进程E2E与重复安装幂等已通过；ADR-0222再增加来源身份与摘要链绑定的耐久HTTP镜像、整包预算、单写者锁和单次/常驻CLI，真实服务→独立进程spool的首次、零包重复与后续推进E2E已通过。ADR-0223～0225继续交付在线query lease、多代认证Manifest链追赶、跨进程数据库锁pin、可恢复旧generation回收，以及namespace删除证明与完整payload scrub分层；这些能力仍不代表在线failover。
 
-ADR-0227～0236已交付Generation V2、版本化分块Merkle sidecar、持久渐进scrub、分页reader、固定内存external builder、分层差异报告、generation动作计划、物理执行准入、耐久repair workspace，以及Flat/Merkle复用、替换、范围patch和混合恢复。ADR-0237继续交付常量空间attempt coverage、冻结文件身份、版本化语义profile/receipt、严格`VerifyingGeneration`/`ReadyToPublish`转换，以及workspace外journal的固定bootstrap、双槽状态机和本地最终发布/恢复。execution plan v6逐项治理journal、CURRENT及恢复读写；同一尝试不重复payload强Hash，碰撞与重启各形成一次当前尝试完整证明。29个发布持久故障case均通过Error/panic/独立进程退出与幂等恢复；真实Engine语义适配、远端传输、真实range退出矩阵和终态journal有界回收仍未实现。生产启用还必须取得物理HDD 30对及x86-64/ARM64双原生门禁证据。
+ADR-0227～0236已交付Generation V2、版本化分块Merkle sidecar、持久渐进scrub、分页reader、固定内存external builder、分层差异报告、generation动作计划、物理执行准入、耐久repair workspace，以及Flat/Merkle复用、替换、范围patch和混合恢复。ADR-0237继续交付常量空间attempt coverage、冻结文件身份、版本化语义profile/receipt、严格`VerifyingGeneration`/`ReadyToPublish`转换，以及workspace外journal的固定bootstrap、双槽状态机和本地最终发布/恢复。execution plan v6逐项治理journal、CURRENT及恢复读写；同一尝试不重复payload强Hash，碰撞与重启各形成一次当前尝试完整证明。29个发布持久故障case均通过Error/panic/独立进程退出与幂等恢复；ADR-0260进一步将真实Engine适配器用于完整Flat repair发布/重开E2E。全链路资源/零写、远端传输与语义发布一体化、真实range退出矩阵和终态journal有界回收仍未实现。生产启用还必须取得物理HDD 30对及x86-64/ARM64双原生门禁证据。
 
 ADR-0238/0239已把只读WAL、索引artifact和Storage打开接入Engine，WAL尾部改为受限内存重放；本机
 持久卷测试对正常候选执行打开、verify、查询前后的完整目录树内容与成员对拍，低内存、orphan、非空
@@ -98,13 +98,13 @@ payload Hash。ADR-0242为一次性受管副本验证提供只读共享root锁�
 `verify`的clean、缺失/符号链接root锁全线程系统调用跟踪与候选目录树对拍通过；此证据不覆盖
 repair workspace或WAL/索引损坏分支。ADR-0243交付同设备域独立操作I/O账本、累计准入硬上限、
 operation deadline及外部父内存数据库根；同设备bootstrap治理I/O可通过严格operation runtime归属，
-本机只读Engine注入和极小预算拒绝测试通过。真实repair workspace语义适配器、覆盖设备身份
+本机只读Engine注入和极小预算拒绝测试通过。ADR-0260已接入真实repair workspace语义适配器；覆盖设备身份
 resolver及全部下游直接I/O的完整operation-local读/metadata收据、全链路
 deadline、双原生及物理HDD门禁均未完成，故此需求域仍为Partial。
 ADR-0254把 generation/repair 候选清单枚举从整棵目录一次元数据计费改为目录打开、
 每次迭代、类型与长度查询逐操作准入；持久路径的预算少一拒绝、候选字节不变及
 全工作区回归通过。这只覆盖清单的受控逻辑元数据操作，不覆盖 Engine 与 resolver
-的直接元数据调用、内存峰值或物理 syscall 收据，真实 repair 适配器仍未完成。
+的直接元数据调用、内存峰值或物理 syscall 收据；ADR-0260适配器尚未覆盖这些资源通道。
 ADR-0255进一步将 Engine 物理成员冻结的路径元数据、只读打开、fd 元数据分别准入；
 持久路径精确 3/2 元数据配额、长度/符号链接拒绝和全工作区回归通过。物理备份计划
 其他来源枚举仍含直接元数据访问，不将此局部改动记为完整 repair 收据。
@@ -131,21 +131,22 @@ envelope校验、真实Engine verify、installed head和provider权威数据库�
 见证、两个领域的空域证明、资源索引`Exact(id)`候选复核及版本化摘要，本机持久卷
 真实seed覆盖正例、全空、限额及目录树对拍。ADR-0249进一步把真实格式、
 Manifest中已验证数据库成员、Engine/索引scrub和查询见证绑定为版本化数据库
-权威身份，仅增量Hash成员元数据。该证明仍不包含repair-control内容验证、全部
-metadata/直接I/O与实际堆分配计费；不能上升为最终repair语义收据。
+权威身份，仅增量Hash成员元数据。该核心证明仍不包含repair-control内容验证、全部
+metadata/直接I/O与实际堆分配计费；ADR-0260虽将它封装为发布所需语义收据，该收据仍不是
+全链路资源认证。
 ADR-0250将repair核心预检的同一绝对deadline传播到索引scrub、Storage活跃文件、
 观察到期表及WAL/pack历史记录循环；打开阶段和单页CPU仍需单独覆盖。
 
 ADR-0237的资源准入切片现已进一步落地：execution plan v6和固定768-byte bootstrap v3完整绑定语义
 profile；resident峰值、backend读取、metadata和elapsed上限分别进入父内存、设备I/O、操作数和全程deadline
 门禁，resume在解析可变JSON前恢复同一profile；640-byte journal、双槽、CURRENT和最坏恢复pass已逐项进入
-allocation与设备读写上界，不再使用固定余量。真实Engine适配与物理/双原生性能认证仍未完成。
+allocation与设备读写上界，不再使用固定余量。ADR-0260已完成真实Engine适配；全资源、物理/双原生性能认证仍未完成。
 
 ADR-0257新增持读租约的本地generation repair extent来源：请求必须匹配Manifest成员身份，
 payload/sidecar按治理I/O流式读取，Merkle范围以固定buffer预计算声明摘要，流末复核
 文件身份与内容；两个独立受管root上的真实repair workspace文件执行及覆盖检查已通过。
-这只是可复用来源SPI的本地实现，不等于远端HTTP协议、真实Engine语义验证、完整
-跨进程故障矩阵、物理HDD性能或ARM64生产认证。
+这只是可复用来源SPI的本地实现；ADR-0259/0260已分别补充远端HTTP extent和真实Engine
+语义验证，但仍未形成远端一体化repair入口，也不等于完整跨进程故障矩阵、物理HDD性能或ARM64生产认证。
 ADR-0258进一步增加显式批次读会话，把同一批extent的root布局枚举与Manifest读取
 从逐请求降为一次；Reader独立延长租约直到准确EOF或关闭。持久路径三次同一extent请求的
 受观测元数据操作数严格少于逐请求打开，跨root workspace已使用批次会话。
@@ -155,8 +156,10 @@ ADR-0259已加入仅受管只读副本当前服务代可用的repair extent HTTP
 每流固定64 KiB读槽、两个通道槽及发送中分块由共享transfer池预留256 KiB，
 并与package传输共用非排队并发上限。真实loopback socket覆盖Flat、Merkle
 range/sidecar、错误权限/generation、主库拒绝、错误摘要、重复/超限头、截断和
-超时，并逐字节证明源root不变。该证据不替代跨主机TLS/证书运营、真实Engine
-repair语义发布、物理HDD吞吐/尾延迟或双原生认证。
+超时，并逐字节证明源root不变。ADR-0260已独立交付来源代绑定的真实Engine语义
+适配器：资源child策略进入profile摘要，本地完整Flat repair从head 1发布至2并只读重开，
+来源generation逐字节不变。该证据不替代跨主机TLS/证书运营、远端传输与语义发布的一体化、
+完整请求资源/系统调用零写、物理HDD吞吐/尾延迟或双原生认证。
 
 repair发布准备进一步以完整namespace文件身份摘要包围语义调用，拒绝验证器增删改候选；Manifest通过唯一
 `GENERATION.json.next`执行create/write/sync、no-replace安装和目录sync，五个Error/panic边界均可重开恢复。

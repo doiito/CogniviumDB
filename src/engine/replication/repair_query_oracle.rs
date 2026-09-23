@@ -17,7 +17,7 @@ pub struct RepairQueryOracleLimits {
 }
 
 impl RepairQueryOracleLimits {
-    fn validate(self) -> Result<()> {
+    pub(super) fn validate(self) -> Result<()> {
         if self.maximum_index_candidates == 0
             || self.maximum_index_io_bytes == 0
             || self.maximum_witness_bytes == 0
