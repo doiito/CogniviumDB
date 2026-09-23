@@ -332,6 +332,16 @@ target/production/cognivium-replica-admin repair \
 
 `repair`在一个离线独占锁内完成远端Manifest发现、Merkle差异规划、资源准入、耐久文件执行、真实Engine只读语义证明和journal/CURRENT发布。相同execution digest的未完成workspace按固定合同恢复，只预留未落盘容量；重复指向已经成为CURRENT的完整相同Manifest会返回`already_current`。发布成功先原子写入并读回根目录`REPLICA-REPAIR-AUDIT.json`，再把终态journal改名为严格的私有GC名称并按最多三个成员有界删除；该文件仅保存最近一次修复确认，长期审计须持久化stdout receipt。重开会删除不确定的`.next`、完成已确认GC，并迁移最多256个旧终态journal；未知成员、损坏audit或非认证CURRENT后代均零删除失败。禁止手工删除或修改audit、`staging/repair-*`、`repair-publish-*`和`repair-publish-gc-*`来绕过恢复证据。stdout是一行不含凭据的版本化JSON。来源只服务当前代，因此来源在恢复期间继续前进会按身份冲突失败；`--allow-insecure-loopback`只允许本机隔离测试，远端明文HTTP始终被拒绝。V2副本必须追加与seed一致的generation参数。
 
+发布前后可独立执行与repair完全相同的Engine语义证明，而不创建workspace或修改当前代：
+
+```bash
+target/production/cognivium-replica-admin certify-repair-semantics \
+  --replica-root /data/cognivium-replica \
+  --deadline-seconds 1800
+```
+
+命令持有共享root租约，冻结CURRENT、完整执行receiver/namespace/Engine/provider/query/authority证明，并输出绑定generation、profile和确定性proof execution的JSON receipt。V2副本必须追加与seed一致的generation参数。该命令可在共享租约可取得时运行，但不是repair成功的替代条件，也不授权手工切换CURRENT。系统调用认证入口为`COGNIVIUM_EXPECTED_NATIVE_ARCH=x86-64|arm64 ./scripts/test-repair-semantic-zero-write.sh`；它拒绝`/tmp`、tmpfs、缺失`strace`、架构不符、ptrace受限或任一写/同步/异步I/O系统调用。
+
 Merkle range恢复以双槽ledger记录为完成下界。崩溃时payload可能已经写入但尚未记账一个canonical下一
 range；重开会重新证明已记账前缀和更后续basis范围，再完整重拉、覆盖并同步该下一range。不要手工回滚
 payload、编辑ledger或把工作目录复制成可见generation；超过一个range的写前、未来范围变化或sidecar身份

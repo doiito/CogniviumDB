@@ -153,7 +153,7 @@ impl ManagedGenerationRuntime {
         .map_err(replication_error)
     }
 
-    pub(super) fn open_verification_reader(
+    pub(in crate::engine::replication) fn open_verification_reader(
         &self,
         root: &Path,
         governor: DeviceIoGovernor,

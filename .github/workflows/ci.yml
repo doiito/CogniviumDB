@@ -32,8 +32,9 @@ jobs:
         run: ./scripts/check-native-architecture.sh
       - name: Install required gate tools
         run: |
-          sudo apt-get install --yes --no-install-recommends ripgrep
+          sudo apt-get install --yes --no-install-recommends ripgrep strace
           rg --version
+          strace --version
       - uses: actions/setup-go@v5
         with:
           go-version: '1.22.x'
@@ -50,6 +51,10 @@ jobs:
       - run: ./scripts/check-formal-docs.sh
       - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       - run: cargo test --locked --workspace --all-targets --all-features
+      - name: Certify repair semantic verification makes no write syscalls
+        env:
+          COGNIVIUM_EXPECTED_NATIVE_ARCH: ${{ matrix.architecture }}
+        run: ./scripts/test-repair-semantic-zero-write.sh
       - run: cargo build --locked --workspace --all-targets --all-features --profile production
       - name: Verify Rust, Go and Java 8 SDK contracts
         run: ./scripts/check-client-sdk.sh

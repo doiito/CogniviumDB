@@ -14,7 +14,7 @@ use cognivium_resource_governor::{DeviceIoGovernor, IoGovernorConfig};
 use cogniviumdb::engine::{
     Database, DatabaseAccessMode, DatabaseConfig, ManagedReplicaInstallRequest,
     ManagedReplicaPromotionRequest, ManagedReplicaRepairConfig, ManagedReplicaRepairRequest,
-    ManagedReplicaSeedRequest,
+    ManagedReplicaRepairSemanticCertificationRequest, ManagedReplicaSeedRequest,
 };
 use serde::Serialize;
 
@@ -48,6 +48,8 @@ enum Command {
     Verify(VerifyArguments),
     /// Repair an offline managed replica from a remote immutable generation.
     Repair(RepairArguments),
+    /// Certify CURRENT with the production repair semantic verifier without writes.
+    CertifyRepairSemantics(CertifyRepairSemanticsArguments),
     /// Promote a verified managed replica after an external old-primary fence.
     Promote(PromoteArguments),
 }
@@ -130,6 +132,16 @@ struct RepairArguments {
 }
 
 #[derive(Debug, Args)]
+struct CertifyRepairSemanticsArguments {
+    #[arg(long)]
+    replica_root: PathBuf,
+    #[arg(long, default_value_t = 30 * 60)]
+    deadline_seconds: u64,
+    #[command(flatten)]
+    generation: GenerationOptions,
+}
+
+#[derive(Debug, Args)]
 struct PromoteArguments {
     #[arg(long)]
     replica_root: PathBuf,
@@ -179,6 +191,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Command::Install(arguments) => install(arguments)?,
         Command::Verify(arguments) => verify(arguments)?,
         Command::Repair(arguments) => repair(arguments)?,
+        Command::CertifyRepairSemantics(arguments) => certify_repair_semantics(arguments)?,
         Command::Promote(arguments) => promote(arguments)?,
     }
     Ok(())
@@ -354,6 +367,25 @@ fn repair(arguments: RepairArguments) -> Result<(), Box<dyn std::error::Error>> 
     print_receipt("repair", receipt)
 }
 
+fn certify_repair_semantics(
+    arguments: CertifyRepairSemanticsArguments,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let root = existing_directory(&arguments.replica_root, "replica root")?;
+    if !(MIN_DEADLINE_SECONDS..=MAX_DEADLINE_SECONDS).contains(&arguments.deadline_seconds) {
+        return Err("deadline seconds are outside 60..=86400".into());
+    }
+    let database = replica_config(&root, &arguments.generation);
+    let repair = ManagedReplicaRepairConfig::for_database(&database)?;
+    let receipt = Database::certify_managed_replica_repair_semantics(
+        database,
+        ManagedReplicaRepairSemanticCertificationRequest {
+            config: repair,
+            deadline: Deadline::after(Duration::from_secs(arguments.deadline_seconds)),
+        },
+    )?;
+    print_receipt("certify_repair_semantics", receipt)
+}
+
 fn replica_config(path: &Path, generation: &GenerationOptions) -> DatabaseConfig {
     let mut config = DatabaseConfig::new(path);
     config.access_mode = DatabaseAccessMode::ReadOnlyReplica;
@@ -428,6 +460,15 @@ mod tests {
                 "source-a",
                 "--term",
                 "1",
+            ])
+            .is_ok()
+        );
+        assert!(
+            Arguments::try_parse_from([
+                "admin",
+                "certify-repair-semantics",
+                "--replica-root",
+                "/replica",
             ])
             .is_ok()
         );

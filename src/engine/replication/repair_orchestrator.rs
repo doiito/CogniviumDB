@@ -116,6 +116,15 @@ impl ManagedReplicaRepairConfig {
                 "repair phase memory pools do not cover their configured resident limits".into(),
             ));
         }
+        let semantic_resident = usize::try_from(self.semantic.limits.maximum_resident_bytes)
+            .map_err(|_| {
+                Error::InvalidInput("repair semantic memory exceeds address space".into())
+            })?;
+        if self.execution_memory_hard_bytes < semantic_resident {
+            return Err(Error::InvalidInput(
+                "repair execution memory does not cover semantic verification".into(),
+            ));
+        }
         let semantic_minimum = database
             .resources
             .retained_memory_hard_bytes
@@ -168,7 +177,10 @@ impl ManagedReplicaRepairConfig {
         Ok(self)
     }
 
-    fn operation_resources(self, database: &DatabaseConfig) -> Result<ResourceGovernorConfig> {
+    pub(super) fn operation_resources(
+        self,
+        database: &DatabaseConfig,
+    ) -> Result<ResourceGovernorConfig> {
         let mut resources = database.resources.clone();
         resources.retained_memory_hard_bytes = self.operation_memory_hard_bytes;
         resources.validate().map_err(resource_error)?;

@@ -1,8 +1,17 @@
 #![cfg(target_os = "linux")]
 
-use std::{collections::BTreeMap, fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
+use std::{
+    collections::BTreeMap,
+    fs,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 use cognivium_common::Digest;
+use cognivium_testkit::syscall_audit::{
+    SyscallAuditLimits, audit_strace_zero_writes, forbidden_durable_mutation,
+};
 use cogniviumdb::{
     engine::{Database, DatabaseConfig},
     model::{EvidenceInput, ObservationInput, TypedValue},
@@ -91,154 +100,59 @@ fn descriptor() -> ObservationInput {
     }
 }
 
-fn stdio_fd(line: &str) -> bool {
-    let Some(arguments) = line.split_once('(').map(|(_, arguments)| arguments) else {
-        return false;
-    };
-    matches!(arguments.as_bytes().first(), Some(b'1' | b'2'))
-        && matches!(arguments.as_bytes().get(1), Some(b',' | b'<'))
-}
-
-/// Returns a reason for any syscall that may mutate durable state. This is
-/// deliberately stricter than checking only paths below the candidate root.
-fn forbidden_syscall(line: &str, candidate: &str) -> Option<&'static str> {
-    let name = line.split_once('(')?.0;
-    if matches!(name, "open" | "openat" | "openat2") {
-        if [
-            "O_WRONLY",
-            "O_RDWR",
-            "O_CREAT",
-            "O_TRUNC",
-            "O_APPEND",
-            "O_TMPFILE",
-            "O_EXCL",
-        ]
-        .iter()
-        .any(|flag| line.contains(flag))
-        {
-            return Some("writable file open");
-        }
-        return None;
-    }
-    if matches!(name, "write" | "writev") {
-        return (!stdio_fd(line)).then_some("non-stdio write");
-    }
-    if matches!(
-        name,
-        "pwrite64"
-            | "pwritev"
-            | "pwritev2"
-            | "copy_file_range"
-            | "sendfile"
-            | "sendfile64"
-            | "splice"
-            | "tee"
-            | "vmsplice"
-    ) {
-        return Some("file transfer or positioned write");
-    }
-    if matches!(name, "mmap" | "mmap2")
-        && line.contains("PROT_WRITE")
-        && line.contains("MAP_SHARED")
-    {
-        return Some("writable shared mapping");
-    }
-    if name == "ioctl" && line.contains(candidate) {
-        return Some("candidate ioctl");
-    }
-    if matches!(
-        name,
-        "creat"
-            | "truncate"
-            | "ftruncate"
-            | "fallocate"
-            | "fsync"
-            | "fdatasync"
-            | "sync"
-            | "syncfs"
-            | "sync_file_range"
-            | "rename"
-            | "renameat"
-            | "renameat2"
-            | "unlink"
-            | "unlinkat"
-            | "rmdir"
-            | "mkdir"
-            | "mkdirat"
-            | "link"
-            | "linkat"
-            | "symlink"
-            | "symlinkat"
-            | "mknod"
-            | "mknodat"
-            | "chmod"
-            | "fchmod"
-            | "fchmodat"
-            | "fchmodat2"
-            | "chown"
-            | "lchown"
-            | "fchown"
-            | "fchownat"
-            | "utime"
-            | "utimes"
-            | "utimensat"
-            | "futimesat"
-            | "setxattr"
-            | "lsetxattr"
-            | "fsetxattr"
-            | "removexattr"
-            | "lremovexattr"
-            | "fremovexattr"
-            | "mount"
-            | "umount"
-            | "umount2"
-            | "pivot_root"
-            | "move_mount"
-            | "memfd_create"
-            | "io_uring_setup"
-            | "io_uring_enter"
-            | "io_uring_register"
-    ) {
-        return Some("durable mutation or synchronization syscall");
-    }
-    None
-}
-
 fn assert_trace_is_read_only(parent: &Path, prefix: &str, candidate: &Path) {
-    let mut trace_files = 0_u64;
-    let mut opens = 0_u64;
-    let candidate = candidate.to_str().unwrap();
-    for entry in fs::read_dir(parent).unwrap() {
-        let path = entry.unwrap().path();
-        let name = path.file_name().unwrap().to_str().unwrap();
-        if !name.starts_with(prefix) || !path.is_file() {
-            continue;
-        }
-        trace_files += 1;
-        for line in fs::read_to_string(&path).unwrap().lines() {
-            if line.starts_with("openat(") || line.starts_with("open(") {
-                opens += 1;
-            }
-            if let Some(reason) = forbidden_syscall(line, candidate) {
-                panic!("{reason} in {}: {line}", path.display());
-            }
-        }
-    }
-    assert!(trace_files > 0, "strace did not produce thread logs");
-    assert!(opens > 0, "strace did not record any file opens");
+    let report = audit_strace_zero_writes(
+        parent,
+        prefix.trim_end_matches('.'),
+        candidate,
+        SyscallAuditLimits::default(),
+    )
+    .unwrap();
+    assert!(report.trace_files > 0);
+    assert!(report.file_open_syscalls > 0);
 }
 
-fn trace_verify(binary: &str, replica: &Path, trace: &Path) -> std::process::Output {
+fn trace_admin(
+    binary: &Path,
+    operation: &str,
+    replica: &Path,
+    trace: &Path,
+) -> std::process::Output {
     Command::new("strace")
         .args(["-ff", "-qq", "-yy", "-s", "256", "-e", "trace=all", "-o"])
         .arg(trace)
         .arg(binary)
-        .arg("verify")
+        .arg(operation)
         .arg("--replica-root")
         .arg(replica)
         .args(GENERATION_OPTIONS)
         .output()
         .unwrap()
+}
+
+fn admin_binary() -> PathBuf {
+    let compiled = PathBuf::from(env!("CARGO_BIN_EXE_cognivium-replica-admin"));
+    if compiled.is_file() {
+        return compiled;
+    }
+    let executable = std::env::current_exe().unwrap();
+    let profile = executable.parent().unwrap().parent().unwrap();
+    let candidate = profile.join(format!(
+        "cognivium-replica-admin{}",
+        std::env::consts::EXE_SUFFIX
+    ));
+    assert!(
+        candidate.is_file(),
+        "admin binary is absent: {}",
+        candidate.display()
+    );
+    candidate
+}
+
+fn persistent_test_root() -> PathBuf {
+    std::env::var_os("COGNIVIUM_ZERO_WRITE_ROOT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("target-test-data"))
 }
 
 #[test]
@@ -254,7 +168,7 @@ fn syscall_classifier_rejects_mutation_and_allows_read_only_io() {
         "io_uring_setup(8, {}) = 3",
         "ioctl(3</persistent/replica/CURRENT>, FICLONE, 4) = 0",
     ] {
-        assert!(forbidden_syscall(line, root).is_some(), "{line}");
+        assert!(forbidden_durable_mutation(line, root).is_some(), "{line}");
     }
     for line in [
         "openat(AT_FDCWD, \"/persistent/replica/CURRENT\", O_RDONLY|O_CLOEXEC) = 3",
@@ -262,14 +176,14 @@ fn syscall_classifier_rejects_mutation_and_allows_read_only_io() {
         "writev(2<pipe:[2]>, [{iov_base=\"ok\", iov_len=2}], 1) = 2",
         "mmap(NULL, 4096, PROT_READ|PROT_WRITE, MAP_PRIVATE, 3</persistent/replica/CURRENT>, 0) = 0",
     ] {
-        assert!(forbidden_syscall(line, root).is_none(), "{line}");
+        assert!(forbidden_durable_mutation(line, root).is_none(), "{line}");
     }
 }
 
 #[test]
 #[ignore = "requires local Linux ptrace permission and persistent-disk strace"]
-fn managed_replica_verify_makes_no_write_syscalls() {
-    let parent = Path::new(env!("CARGO_MANIFEST_DIR")).join("target-test-data");
+fn managed_replica_verify_and_repair_semantics_make_no_write_syscalls() {
+    let parent = persistent_test_root();
     fs::create_dir_all(&parent).unwrap();
     let temporary = tempfile::Builder::new()
         .prefix("replica-zero-write-")
@@ -285,8 +199,8 @@ fn managed_replica_verify_makes_no_write_syscalls() {
     database.backup(&backup).unwrap();
     drop(database);
 
-    let binary = env!("CARGO_BIN_EXE_cognivium-replica-admin");
-    let seed = Command::new(binary)
+    let binary = admin_binary();
+    let seed = Command::new(&binary)
         .arg("seed")
         .arg("--replica-root")
         .arg(&replica)
@@ -310,7 +224,7 @@ fn managed_replica_verify_makes_no_write_syscalls() {
 
     let before = snapshot(&replica);
     let trace = temporary.path().join("verify.trace");
-    let verified = trace_verify(binary, &replica, &trace);
+    let verified = trace_admin(&binary, "verify", &replica, &trace);
     assert!(
         verified.status.success(),
         "traced verify failed: {}",
@@ -322,10 +236,46 @@ fn managed_replica_verify_makes_no_write_syscalls() {
     assert_trace_is_read_only(temporary.path(), "verify.trace.", &replica);
     assert_eq!(before, snapshot(&replica));
 
+    let semantic_before = snapshot(&replica);
+    let trace = temporary.path().join("repair-semantic.trace");
+    let certified = trace_admin(&binary, "certify-repair-semantics", &replica, &trace);
+    assert!(
+        certified.status.success(),
+        "traced repair semantic certification failed: {}",
+        String::from_utf8_lossy(&certified.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&certified.stdout).unwrap();
+    assert_eq!(report["operation"], "certify_repair_semantics");
+    assert_eq!(
+        report["receipt"]["semantic_receipt"]["generation_digest"]["algorithm"],
+        "blake3"
+    );
+    assert_trace_is_read_only(temporary.path(), "repair-semantic.trace.", &replica);
+    assert_eq!(semantic_before, snapshot(&replica));
+
+    let current = fs::read_to_string(replica.join("REPLICA-CURRENT")).unwrap();
+    let generation_name = current
+        .strip_prefix("format-version=1\ngeneration=")
+        .and_then(|value| value.strip_suffix('\n'))
+        .unwrap();
+    let format = replica
+        .join("generations")
+        .join(generation_name)
+        .join("database/FORMAT");
+    let original_format = fs::read(&format).unwrap();
+    fs::write(&format, b"corrupt-repair-semantic-format").unwrap();
+    let corrupt = snapshot(&replica);
+    let trace = temporary.path().join("corrupt-semantic.trace");
+    let failed = trace_admin(&binary, "certify-repair-semantics", &replica, &trace);
+    assert!(!failed.status.success(), "corrupt generation was accepted");
+    assert_trace_is_read_only(temporary.path(), "corrupt-semantic.trace.", &replica);
+    assert_eq!(corrupt, snapshot(&replica));
+    fs::write(&format, original_format).unwrap();
+
     fs::remove_file(replica.join("REPLICA-LOCK")).unwrap();
     let missing_lock = snapshot(&replica);
     let trace = temporary.path().join("missing-lock.trace");
-    let failed = trace_verify(binary, &replica, &trace);
+    let failed = trace_admin(&binary, "certify-repair-semantics", &replica, &trace);
     assert!(!failed.status.success(), "missing root lock was accepted");
     assert_trace_is_read_only(temporary.path(), "missing-lock.trace.", &replica);
     assert_eq!(missing_lock, snapshot(&replica));
@@ -333,7 +283,7 @@ fn managed_replica_verify_makes_no_write_syscalls() {
     std::os::unix::fs::symlink("REPLICA-SERVICE-LOCK", replica.join("REPLICA-LOCK")).unwrap();
     let symbolic_lock = snapshot(&replica);
     let trace = temporary.path().join("symbolic-lock.trace");
-    let failed = trace_verify(binary, &replica, &trace);
+    let failed = trace_admin(&binary, "certify-repair-semantics", &replica, &trace);
     assert!(!failed.status.success(), "symbolic root lock was accepted");
     assert_trace_is_read_only(temporary.path(), "symbolic-lock.trace.", &replica);
     assert_eq!(symbolic_lock, snapshot(&replica));

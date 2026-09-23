@@ -454,7 +454,7 @@ pub(super) fn execute_patch_step(
         )?;
         workspace
             .hooks
-            .hit(crate::RepairWorkspaceFaultPoint::MerkleBasisPayloadDurable)?;
+            .hit(crate::faults::RepairWorkspaceFaultPoint::MerkleBasisPayloadDurable)?;
         let source_tree = file
             .source
             .merkle
@@ -484,7 +484,7 @@ pub(super) fn execute_patch_step(
         )?;
         workspace
             .hooks
-            .hit(crate::RepairWorkspaceFaultPoint::MerkleSourceSidecarDurable)?;
+            .hit(crate::faults::RepairWorkspaceFaultPoint::MerkleSourceSidecarDurable)?;
     }
 
     let (source_relative_path, envelope) = {
@@ -574,7 +574,7 @@ fn execute_with_tree(
         require_range_proof(&proof, envelope, range, identity.offset, identity.bytes)?;
         workspace
             .hooks
-            .hit(crate::RepairWorkspaceFaultPoint::MerkleRangeVerified)?;
+            .hit(crate::faults::RepairWorkspaceFaultPoint::MerkleRangeVerified)?;
         let proof_digest = range_proof_digest(&proof);
         let next = workspace.ledger.range_completed_successor(
             workspace.logical_plan(),
@@ -618,7 +618,7 @@ fn execute_with_tree(
     }
     workspace
         .hooks
-        .hit(crate::RepairWorkspaceFaultPoint::MerkleFileVerified)?;
+        .hit(crate::faults::RepairWorkspaceFaultPoint::MerkleFileVerified)?;
     let proof_digest = full_proof_digest(
         MerkleFileProofKind::Patch,
         &proof.file_digest,

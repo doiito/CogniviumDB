@@ -86,7 +86,7 @@ ADR-0219冻结下一门禁的模块与证据契约：基础矩阵只负责广度
 最终合并状态机与opt-in脚本已实现：严格基础聚合、双向互换、选择清单、两个架构六场景全集和部署SLO全部成功时才允许生产标志为true；规范场景目录拒绝缺失、额外文件和
 symlink，输出create-new且不得写入证据目录。生产运行CLI、逻辑package与超cache查询fixture生成均已完成，物理宿主运行尚未完成；当前没有真实报告可通过该状态机，整体仍为Partial。ADR-0221另增加受管副本离线seed/install/verify CLI，真实backup→seed→package apply→verify进程E2E与重复安装幂等已通过；ADR-0222再增加来源身份与摘要链绑定的耐久HTTP镜像、整包预算、单写者锁和单次/常驻CLI，真实服务→独立进程spool的首次、零包重复与后续推进E2E已通过。ADR-0223～0225继续交付在线query lease、多代认证Manifest链追赶、跨进程数据库锁pin、可恢复旧generation回收，以及namespace删除证明与完整payload scrub分层；这些能力仍不代表在线failover。
 
-ADR-0227～0236已交付Generation V2、版本化分块Merkle sidecar、持久渐进scrub、分页reader、固定内存external builder、分层差异报告、generation动作计划、物理执行准入、耐久repair workspace，以及Flat/Merkle复用、替换、范围patch和混合恢复。ADR-0237继续交付常量空间attempt coverage、冻结文件身份、版本化语义profile/receipt、严格`VerifyingGeneration`/`ReadyToPublish`转换，以及workspace外journal的固定bootstrap、双槽状态机和本地最终发布/恢复；ADR-0265将execution plan升级为v7，新增固定最新audit原子发布/readback、journal私有rename、三成员有界删除、256项启动上限和认证后代迁移。同一尝试不重复payload强Hash，碰撞与重启各形成一次当前尝试完整证明；41个发布持久故障case均通过Error/panic/独立进程退出与幂等恢复。ADR-0260～0262进一步交付真实Engine适配器、远端Manifest/HTTP extent和有界Merkle规划。ADR-0263增加单一库/CLI编排、确定性workspace恢复和全局deadline约束，真实socket在首个extent中断后由独立CLI恢复并只读重开。ADR-0264又以6个执行故障点的Error/panic和36个独立进程exit case证明三个稀疏range、最终文件checkpoint及双槽边界均可恢复，并完成真实HTTP range执行/语义证明/发布。全链路资源/零写仍未实现。生产启用还必须取得物理HDD 30对及x86-64/ARM64双原生门禁证据。
+ADR-0227～0236已交付Generation V2、版本化分块Merkle sidecar、持久渐进scrub、分页reader、固定内存external builder、分层差异报告、generation动作计划、物理执行准入、耐久repair workspace，以及Flat/Merkle复用、替换、范围patch和混合恢复。ADR-0237继续交付常量空间attempt coverage、冻结文件身份、版本化语义profile/receipt、严格`VerifyingGeneration`/`ReadyToPublish`转换，以及workspace外journal的固定bootstrap、双槽状态机和本地最终发布/恢复；ADR-0265将execution plan升级为v7，新增固定最新audit原子发布/readback、journal私有rename、三成员有界删除、256项启动上限和认证后代迁移。同一尝试不重复payload强Hash，碰撞与重启各形成一次当前尝试完整证明；41个发布持久故障case均通过Error/panic/独立进程退出与幂等恢复。ADR-0260～0262进一步交付真实Engine适配器、远端Manifest/HTTP extent和有界Merkle规划。ADR-0263增加单一库/CLI编排、确定性workspace恢复和全局deadline约束，真实socket在首个extent中断后由独立CLI恢复并只读重开。ADR-0264又以6个执行故障点的Error/panic和36个独立进程exit case证明三个稀疏range、最终文件checkpoint及双槽边界均可恢复，并完成真实HTTP range执行/语义证明/发布。ADR-0266新增生产语义认证入口和有界syscall审计；远端原生x86-64 ext4的正常/损坏/锁负路径零写矩阵通过，ARM64同门禁已接入CI但当前提交结果待取得。全链路资源收据仍未实现。生产启用还必须取得物理HDD 30对及x86-64/ARM64双原生门禁证据。
 
 ADR-0238/0239已把只读WAL、索引artifact和Storage打开接入Engine，WAL尾部改为受限内存重放；本机
 持久卷测试对正常候选执行打开、verify、查询前后的完整目录树内容与成员对拍，低内存、orphan、非空
@@ -161,7 +161,7 @@ range/sidecar、错误权限/generation、主库拒绝、错误摘要、重复/�
 适配器：资源child策略进入profile摘要，本地完整Flat repair从head 1发布至2并只读重开，
 来源generation逐字节不变。ADR-0261又交付与服务handle同代的严格Manifest发现，并在同一
 真实socket E2E中组合远端extent、真实语义收据和最终发布；ADR-0262在相同严格extent客户端上
-增加有界远端Merkle sidecar规划；ADR-0263再交付库/CLI自动运行入口和确定性workspace恢复。该证据不替代跨主机TLS/证书运营、完整请求资源/系统调用零写、物理HDD吞吐/尾延迟或双原生认证。
+增加有界远端Merkle sidecar规划；ADR-0263再交付库/CLI自动运行入口和确定性workspace恢复。ADR-0266已取得x86-64真实repair语义验证的系统调用零写证明；该证据不替代跨主机TLS/证书运营、完整请求资源收据、物理HDD吞吐/尾延迟或ARM64认证。
 
 repair发布准备进一步以完整namespace文件身份摘要包围语义调用，拒绝验证器增删改候选；Manifest通过唯一
 `GENERATION.json.next`执行create/write/sync、no-replace安装和目录sync，五个Error/panic边界均可重开恢复。

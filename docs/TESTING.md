@@ -93,6 +93,10 @@ WAL单元测试覆盖normal/rotation计划、Manifest与64 KiB元数据envelope�
 
 持久文件 A/B：设置 `COGNIVIUM_ROUTING_BENCH_ROOT` 和未存在的 `COGNIVIUM_ROUTING_BENCH_REPORT`，执行 `cargo test --locked --offline --profile production -p cognivium-storage-local read_view::bench::persistent_temporal_routing_ab -- --ignored --nocapture`。可选 `COGNIVIUM_ROUTING_BENCH_COMPRESSION=raw|adaptive`、`COGNIVIUM_ROUTING_BENCH_CACHE=1|67108864`；group 硬预算为 256，确保 64 MiB 组容纳性真实成立。1/4/16 Run + 单 Base，latest/old/Base/组内 missing/delta/Delete 六类，每类 30 个交替批次 × 128 点查。基线保留改造前 LocalSnapshot 的 Base 路由、run Vec 与通用合并，独立 reader/cache，逐结果对拍；两侧共用当前 SegmentReader，本基准仅隔离跨来源优化。保存原始批次、P50/P95/P99、配对区间、source/page/extent/物化及实际块读取。拒绝 tmpfs 路径；OS cache 预热，不能计作真实 HDD 冷读、完整 HTTP、独占双架构性能认证。计数以查询返回为界合并，文件读取返回错误也必须计入实际 reader 触碰。
 
+## Repair语义零写认证
+
+`COGNIVIUM_EXPECTED_NATIVE_ARCH=x86-64|arm64 ./scripts/test-repair-semantic-zero-write.sh`在仓库`target-test-data`持久路径用production profile构建，并以全线程`strace`运行正式admin入口。测试覆盖普通副本verify、真实repair semantic认证、候选内容损坏、缺失root lock和符号链接root lock；每项同时要求系统调用分类零写与调用前后完整目录树类型/mode/长度/摘要一致。共通解析器限制目录项、trace文件数、单文件/单行字节及总行数，并拒绝非规范thread trace、符号链接、截断、无open和异步I/O。缺少`strace`、ptrace权限、原生架构自证或持久非tmpfs路径时必须失败，不能把ignored状态记为通过。2026-09-23远端原生x86-64 ext4、Rust 1.98.1结果通过；当前提交ARM64 native CI结果仍待取得。
+
 ## 自动化层级
 
 - 单元：模型校验、Analyzer 中文 unigram/bigram 与 Latin/offset/限额、BM25 公式和精确扫描对拍、cosine/L2 数值边界、确定性分层向量图、ANN exact rerank/Recall gate/delta exact/图与向量表交叉证明、内存 exact posting 覆盖写/Delete/tenant/非单调 batch、精确十进制 `OrderedNumber` 的负数/小数/指数/大整数/传递性、Unicode lexical prefix 上界 oracle、标量 string/number posting 类型隔离和 batch 原子性、prefix seek 的租户/字段/类型隔离/更新删除/稳定 limit、共享候选收集器的去重/budget/deadline/单次扣减、带权有序树的 BTree oracle/排列/旋转/序列化/完整 u64 weight/溢出/失败不变、增广区间 AVL 的旋转/替换/删除/极值/无限 end/visitor 中止/结构校验和随机 brute-force oracle、temporal posting 的 tenant/稳定 limit/budget/deadline/整批失败不变、统计 delta overflow/underflow 原子性、typed string/number range/prefix 的 Unicode 边界/规范化别名/旧状态回退/字段级惰性补建、typed valid-time 半开边界/极值/替换删除/兼容回退；CSR/CSC foundation 覆盖 source-only/self-loop/多重边/损坏 parts/随机有序 oracle，graph provider 覆盖双向 base+delta、tenant/type/半开有效时间、稳定多跳、candidate/I/O/deadline、原子 admission 和 overlay limit；WAL codec/CRC。
