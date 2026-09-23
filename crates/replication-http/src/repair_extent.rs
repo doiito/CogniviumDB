@@ -11,13 +11,17 @@ use cognivium_replication_local::{
 };
 use reqwest::blocking::{Client, Response};
 use reqwest::header::{
-    ACCEPT, ACCEPT_ENCODING, AUTHORIZATION, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, HeaderMap,
+    ACCEPT, ACCEPT_ENCODING, AUTHORIZATION, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE,
 };
 use reqwest::{StatusCode, Url};
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::headers::{exact, required, required_u64};
+use crate::repair_manifest::fetch_current_manifest;
+use crate::repair_protocol::{
+    header_bytes, parse_tagged, protocol, protocol_header, retryable_status, tagged, transport,
+};
 use crate::{
     PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER, ReplicationHttpConfig, ReplicationHttpError,
 };
@@ -136,6 +140,15 @@ impl HttpGenerationRepairExtentSource {
             .base_url
             .join(REPAIR_EXTENT_PATH)
             .map_err(|_| protocol("repair HTTP endpoint URL is invalid"))
+    }
+
+    /// Discovers and verifies the immutable generation Manifest served by the
+    /// same repair origin before the caller builds its extent identities.
+    pub fn current_manifest(
+        &self,
+        deadline: Deadline,
+    ) -> Result<cognivium_replication_local::ReplicaGenerationManifest> {
+        fetch_current_manifest(&self.config, &self.client, deadline)
     }
 }
 
@@ -340,70 +353,6 @@ impl Read for HttpExtentReader {
             }
         }
     }
-}
-
-fn header_bytes(headers: &HeaderMap) -> Result<u64> {
-    let mut bytes = 32_u64;
-    for (name, value) in headers {
-        bytes = bytes
-            .checked_add(name.as_str().len() as u64)
-            .and_then(|total| total.checked_add(value.as_bytes().len() as u64))
-            .and_then(|total| total.checked_add(4))
-            .ok_or_else(|| protocol("repair HTTP header byte count overflows"))?;
-    }
-    Ok(bytes)
-}
-
-fn tagged(digest: &Digest) -> String {
-    format!("{}:{}", digest.algorithm, digest.value)
-}
-
-fn parse_tagged(value: &str) -> Result<Digest> {
-    let Some(hex) = value.strip_prefix("blake3:") else {
-        return Err(protocol("repair HTTP digest algorithm is invalid"));
-    };
-    if hex.len() != 64
-        || !hex
-            .bytes()
-            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
-    {
-        return Err(protocol("repair HTTP digest encoding is invalid"));
-    }
-    Ok(Digest {
-        algorithm: "blake3".into(),
-        value: hex.into(),
-    })
-}
-
-fn transport(error: reqwest::Error) -> StableError {
-    let message = if error.is_timeout() {
-        "repair HTTP request timed out"
-    } else if error.is_connect() {
-        "repair HTTP connection failed"
-    } else {
-        "repair HTTP request or response failed"
-    };
-    StableError {
-        code: "REPLICA_REPAIR_HTTP_TRANSPORT".into(),
-        message: message.into(),
-        retryable: true,
-    }
-}
-
-fn retryable_status(status: StatusCode) -> bool {
-    status.is_server_error()
-        || matches!(
-            status,
-            StatusCode::REQUEST_TIMEOUT | StatusCode::TOO_EARLY | StatusCode::TOO_MANY_REQUESTS
-        )
-}
-
-fn protocol_header(error: ReplicationHttpError) -> StableError {
-    protocol(error.to_string())
-}
-
-fn protocol(message: impl Into<String>) -> StableError {
-    StableError::new("REPLICA_REPAIR_HTTP_PROTOCOL", message)
 }
 
 fn invalid(message: impl Into<String>) -> StableError {

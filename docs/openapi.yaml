@@ -124,6 +124,89 @@ components:
         maximum_response_header_bytes: { type: integer, format: int64, minimum: 1, maximum: 65536 }
         timeout_millis: { type: integer, format: int64, minimum: 1, maximum: 300000 }
       additionalProperties: false
+    ReplicationSeed:
+      type: object
+      required: [lineage_id, source_id, term, base_commit_seq, backup_manifest_digest]
+      properties:
+        lineage_id: { type: string, minLength: 1, maxLength: 128 }
+        source_id: { type: string, minLength: 1, maxLength: 128 }
+        term: { type: integer, format: int64, minimum: 1 }
+        base_commit_seq: { type: integer, format: int64, minimum: 0 }
+        backup_manifest_digest: { $ref: '#/components/schemas/Digest' }
+      additionalProperties: false
+    ReplicationReceiverState:
+      type: object
+      required: [seed, source_id, installed_head, term, last_package_digest, revision]
+      properties:
+        seed: { $ref: '#/components/schemas/ReplicationSeed' }
+        source_id: { type: string, minLength: 1, maxLength: 128 }
+        installed_head: { type: integer, format: int64, minimum: 0 }
+        term: { type: integer, format: int64, minimum: 1 }
+        last_package_digest: { $ref: '#/components/schemas/Digest' }
+        revision: { type: integer, format: int64, minimum: 1 }
+      additionalProperties: false
+    GenerationIntegrityTree:
+      type: object
+      required: [descriptor, sidecar_bytes, sidecar_digest]
+      properties:
+        descriptor:
+          type: object
+          required: [format_version, algorithm, algorithm_config, algorithm_config_digest, leaf_bytes, payload_bytes, leaf_count, node_count, level_count, root_digest, file_digest]
+          properties:
+            format_version: { type: integer, minimum: 1, maximum: 65535 }
+            algorithm:
+              type: object
+              required: [id, version]
+              properties:
+                id: { type: integer, minimum: 1, maximum: 65535 }
+                version: { type: integer, minimum: 1, maximum: 65535 }
+              additionalProperties: false
+            algorithm_config:
+              type: array
+              maxItems: 1024
+              items: { type: integer, minimum: 0, maximum: 255 }
+            algorithm_config_digest: { $ref: '#/components/schemas/Digest' }
+            leaf_bytes: { type: integer, minimum: 65536, maximum: 67108864 }
+            payload_bytes: { type: integer, format: int64, minimum: 0 }
+            leaf_count: { type: integer, format: int64, minimum: 1 }
+            node_count: { type: integer, format: int64, minimum: 1 }
+            level_count: { type: integer, minimum: 1 }
+            root_digest: { $ref: '#/components/schemas/Digest' }
+            file_digest: { $ref: '#/components/schemas/Digest' }
+          additionalProperties: false
+        sidecar_bytes: { type: integer, format: int64, minimum: 1 }
+        sidecar_digest: { $ref: '#/components/schemas/Digest' }
+      additionalProperties: false
+    ReplicaGenerationManifest:
+      type: object
+      required: [format_version, parent_generation_digest, receiver, receiver_state_digest, files, file_count, total_bytes, generation_digest]
+      properties:
+        format_version: { type: integer, enum: [1, 2] }
+        parent_generation_digest:
+          oneOf:
+            - { $ref: '#/components/schemas/Digest' }
+            - { type: 'null' }
+        receiver: { $ref: '#/components/schemas/ReplicationReceiverState' }
+        receiver_state_digest: { $ref: '#/components/schemas/Digest' }
+        files:
+          type: array
+          minItems: 1
+          maxItems: 65536
+          items:
+            type: object
+            required: [relative_path, bytes, digest]
+            properties:
+              relative_path: { type: string, minLength: 1, maxLength: 1024 }
+              bytes: { type: integer, format: int64, minimum: 0 }
+              digest: { $ref: '#/components/schemas/Digest' }
+              merkle: { $ref: '#/components/schemas/GenerationIntegrityTree' }
+            additionalProperties: false
+        file_count: { type: integer, format: int64, minimum: 1, maximum: 65536 }
+        total_bytes: { type: integer, format: int64, minimum: 0 }
+        integrity_file_count: { type: integer, format: int64, minimum: 0, maximum: 65536 }
+        integrity_total_bytes: { type: integer, format: int64, minimum: 0 }
+        generation_digest: { $ref: '#/components/schemas/Digest' }
+      additionalProperties: false
     EvidenceInput:
       type: object
       required: [artifact_uri, content_hash, locator]
@@ -183,6 +266,42 @@ components:
       name: X-Cognivium-Approval-Authorization
       description: Sensitive Bearer credential for the independent deletion approver.
 paths:
+  /v1/replication/repair/generations/current:
+    get:
+      summary: Fetch the canonical Manifest for the managed generation serving this request
+      description: Requires replication.read. The response is bound to the immutable Database handle serving this request and does not reread a mutable CURRENT pointer.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/ProtocolVersion' }
+        - { $ref: '#/components/parameters/Purpose' }
+        - { $ref: '#/components/parameters/Workspace' }
+      responses:
+        '200':
+          description: Canonical, internally validated generation Manifest.
+          headers:
+            X-Cognivium-Protocol-Version: { $ref: '#/components/headers/ProtocolVersion' }
+            X-Cognivium-Repair-Manifest-Body-Digest:
+              required: true
+              schema: { type: string, pattern: '^blake3:[0-9a-f]{64}$' }
+            X-Cognivium-Repair-Generation-Digest:
+              required: true
+              schema: { type: string, pattern: '^blake3:[0-9a-f]{64}$' }
+            X-Cognivium-Repair-Receiver-State-Digest:
+              required: true
+              schema: { type: string, pattern: '^blake3:[0-9a-f]{64}$' }
+            Content-Length:
+              required: true
+              schema: { type: integer, format: int64, minimum: 1, maximum: 67108864 }
+            Cache-Control:
+              required: true
+              schema: { type: string, const: no-store }
+          content:
+            application/vnd.cognivium.repair-generation-manifest+json:
+              schema: { $ref: '#/components/schemas/ReplicaGenerationManifest' }
+        '400': { description: Invalid protocol or managed generation state }
+        '401': { description: Missing or invalid bearer credential }
+        '403': { description: Credential lacks replication.read }
+        '503': { description: Bounded transfer capacity is exhausted }
   /v1/replication/repair/extents/current:
     post:
       summary: Stream a verified extent from the managed replica generation serving this request

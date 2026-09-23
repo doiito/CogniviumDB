@@ -6,6 +6,8 @@ mod error;
 mod headers;
 mod mirror;
 mod repair_extent;
+mod repair_manifest;
+mod repair_protocol;
 
 pub use client::{EncodedReplicationPage, RemoteSourceStatus, ReplicationHttpClient};
 pub use config::{ReplicationHttpConfig, ReplicationHttpConfigBuilder};
@@ -15,6 +17,10 @@ pub use repair_extent::{
     HttpGenerationRepairExtentSource, MAX_REPAIR_REQUEST_BYTES, MAX_REPAIR_TIMEOUT_MILLIS,
     REPAIR_BODY_DIGEST_HEADER, REPAIR_EXTENT_CONTENT_TYPE, REPAIR_REQUEST_DIGEST_HEADER,
     RepairExtentWireRequest,
+};
+pub use repair_manifest::{
+    REPAIR_GENERATION_DIGEST_HEADER, REPAIR_MANIFEST_BODY_DIGEST_HEADER,
+    REPAIR_MANIFEST_CONTENT_TYPE, REPAIR_RECEIVER_STATE_DIGEST_HEADER,
 };
 
 pub const PROTOCOL_VERSION: &str = "1";

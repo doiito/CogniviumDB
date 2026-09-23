@@ -11,6 +11,7 @@ use cognivium_replication_api::ReplicationCodec;
 use serde::Deserialize;
 
 mod repair_extent;
+mod repair_manifest;
 
 use super::authorization::ReplicationRead;
 use super::{ApiError, AppState};
@@ -33,6 +34,10 @@ pub(super) fn routes() -> Router<AppState> {
         .route(
             "/v1/replication/packages/{digest}/pages/{ordinal}",
             get(package_page),
+        )
+        .route(
+            "/v1/replication/repair/generations/current",
+            get(repair_manifest::current_manifest),
         )
         .route(
             "/v1/replication/repair/extents/current",
@@ -315,6 +320,23 @@ mod tests {
     #[tokio::test]
     async fn repair_extent_authorizes_before_json_extraction() {
         let fixture = fixture();
+        let manifest_uri = "/v1/replication/repair/generations/current";
+        let denied_manifest = fixture
+            .app
+            .clone()
+            .oneshot(request(manifest_uri, "reader-key"))
+            .await
+            .unwrap();
+        assert_eq!(denied_manifest.status(), StatusCode::FORBIDDEN);
+        let authorized_manifest = fixture
+            .app
+            .clone()
+            .oneshot(request(manifest_uri, "replica-key"))
+            .await
+            .unwrap();
+        assert!(authorized_manifest.status().is_client_error());
+        assert_ne!(authorized_manifest.status(), StatusCode::FORBIDDEN);
+
         let uri = "/v1/replication/repair/extents/current";
         let denied = fixture
             .app

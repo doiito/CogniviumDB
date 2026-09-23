@@ -11,25 +11,35 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::header::{CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE};
 use axum::http::{HeaderName, HeaderValue, StatusCode};
-use axum::routing::post;
-use cognivium_common::{Deadline, Digest};
+use axum::routing::{get, post};
+use cognivium_common::{Deadline, Digest, SharedMemoryBudget};
 use cognivium_integrity_tree::{AlgorithmKey, LeafRange, MINIMUM_LEAF_BYTES};
 use cognivium_replication_api::{LineageId, SourceId};
 use cognivium_replication_http::{HttpGenerationRepairExtentSource, ReplicationHttpConfig};
 use cognivium_replication_http::{
     PROTOCOL_VERSION as HTTP_PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER as HTTP_PROTOCOL_HEADER,
-    REPAIR_BODY_DIGEST_HEADER, REPAIR_EXTENT_CONTENT_TYPE, REPAIR_REQUEST_DIGEST_HEADER,
+    REPAIR_BODY_DIGEST_HEADER, REPAIR_EXTENT_CONTENT_TYPE, REPAIR_GENERATION_DIGEST_HEADER,
+    REPAIR_MANIFEST_BODY_DIGEST_HEADER, REPAIR_MANIFEST_CONTENT_TYPE,
+    REPAIR_RECEIVER_STATE_DIGEST_HEADER, REPAIR_REQUEST_DIGEST_HEADER,
 };
 use cognivium_replication_local::{
     GENERATION_REPAIR_MAX_RESPONSE_HEADER_BYTES, GenerationIntegrityPolicy,
-    GenerationRepairExtentIdentity, GenerationRepairExtentMember, GenerationRepairExtentRequest,
-    GenerationRepairExtentSource, GenerationRepairExtentSourceIdentity,
-    GenerationRepairFileIdentity, ReplicaGenerationManifest, integrity_sidecar_path,
+    GenerationRepairExecutionLimits, GenerationRepairExecutionStep, GenerationRepairExtentIdentity,
+    GenerationRepairExtentMember, GenerationRepairExtentRequest, GenerationRepairExtentSource,
+    GenerationRepairExtentSourceIdentity, GenerationRepairFileIdentity, GenerationRepairPlanLimits,
+    GenerationRepairSemanticLimits, LocalGenerationStore, LocalPackageStore,
+    ReplicaGenerationManifest, integrity_sidecar_path, plan_generation_repair,
 };
+use cognivium_resource_governor::{
+    DeviceIoGovernor, DeviceIoOperationLimits, OPERATION_OBSERVER_MEMORY_BYTES,
+};
+use cogniviumdb::DatabaseRuntime;
 use cogniviumdb::api::{ApiKeys, router};
 use cogniviumdb::engine::{
-    Database, DatabaseAccessMode, DatabaseConfig, ManagedReplicaSeedRequest,
-    ReplicationGenerationConfig, ReplicationGenerationFormat,
+    Database, DatabaseAccessMode, DatabaseConfig, EngineRepairSemanticConfig,
+    EngineRepairSemanticVerifier, ManagedReplicaInstallRequest, ManagedReplicaSeedRequest,
+    RepairQueryOracleLimits, ReplicationExportEncoding, ReplicationExportRequest,
+    ReplicationGenerationConfig, ReplicationGenerationFormat, ReplicationSourceEnableRequest,
 };
 use cogniviumdb::model::{EvidenceInput, ObservationInput, TypedValue};
 
@@ -93,6 +103,31 @@ fn identity(manifest: &ReplicaGenerationManifest) -> GenerationRepairExtentSourc
         manifest.receiver_state_digest.clone(),
     )
     .unwrap()
+}
+
+fn semantic_config(database: &DatabaseConfig) -> EngineRepairSemanticConfig {
+    let io_limits = DeviceIoOperationLimits {
+        maximum_admitted_data_bytes: 1024 * 1024 * 1024,
+        maximum_metadata_operations: 1_000_000,
+    };
+    EngineRepairSemanticConfig {
+        limits: GenerationRepairSemanticLimits {
+            maximum_resident_bytes: u64::try_from(
+                database.resources.retained_memory_hard_bytes + OPERATION_OBSERVER_MEMORY_BYTES,
+            )
+            .unwrap(),
+            maximum_logical_read_bytes: io_limits.maximum_admitted_data_bytes,
+            maximum_backend_read_bytes: io_limits.maximum_admitted_data_bytes,
+            maximum_metadata_operations: io_limits.maximum_metadata_operations,
+            maximum_elapsed_micros: 120_000_000,
+        },
+        io_limits,
+        query_limits: RepairQueryOracleLimits {
+            maximum_index_candidates: 64,
+            maximum_index_io_bytes: 64 * 1024 * 1024,
+            maximum_witness_bytes: 1024 * 1024,
+        },
+    }
 }
 
 fn whole_request(
@@ -165,6 +200,39 @@ async fn protocol_fixture(
     response
 }
 
+fn manifest_protocol_response(
+    body: Vec<u8>,
+    body_digest: &Digest,
+    generation_digest: &Digest,
+    receiver_digest: &Digest,
+) -> axum::response::Response {
+    let body_len = body.len();
+    let mut response = axum::response::Response::new(Body::from(body));
+    *response.status_mut() = StatusCode::OK;
+    let headers = response.headers_mut();
+    headers.insert(
+        CONTENT_TYPE,
+        HeaderValue::from_static(REPAIR_MANIFEST_CONTENT_TYPE),
+    );
+    headers.insert(CONTENT_LENGTH, HeaderValue::from(body_len));
+    headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(
+        HeaderName::from_static(HTTP_PROTOCOL_HEADER),
+        HeaderValue::from_static(HTTP_PROTOCOL_VERSION),
+    );
+    for (name, digest) in [
+        (REPAIR_MANIFEST_BODY_DIGEST_HEADER, body_digest),
+        (REPAIR_GENERATION_DIGEST_HEADER, generation_digest),
+        (REPAIR_RECEIVER_STATE_DIGEST_HEADER, receiver_digest),
+    ] {
+        headers.insert(
+            HeaderName::from_static(name),
+            HeaderValue::from_str(&format!("{}:{}", digest.algorithm, digest.value)).unwrap(),
+        );
+    }
+    response
+}
+
 async fn start_protocol_server(app: Router) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -228,6 +296,65 @@ fn start_raw_short_server(
     (address, handle)
 }
 
+fn start_raw_short_manifest_server(
+    declared_bytes: usize,
+    body_digest: Digest,
+    generation_digest: Digest,
+    receiver_digest: Digest,
+    body: Vec<u8>,
+) -> (std::net::SocketAddr, std::thread::JoinHandle<()>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let handle = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut request = Vec::new();
+        let mut buffer = [0_u8; 4096];
+        loop {
+            let read = stream.read(&mut buffer).unwrap();
+            if read == 0 {
+                break;
+            }
+            request.extend_from_slice(&buffer[..read]);
+            if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                break;
+            }
+        }
+        let headers = format!(
+            concat!(
+                "HTTP/1.1 200 OK\r\n",
+                "content-type: {}\r\n",
+                "content-length: {}\r\n",
+                "cache-control: no-store\r\n",
+                "{}: {}\r\n",
+                "{}: {}:{}\r\n",
+                "{}: {}:{}\r\n",
+                "{}: {}:{}\r\n",
+                "connection: close\r\n\r\n"
+            ),
+            REPAIR_MANIFEST_CONTENT_TYPE,
+            declared_bytes,
+            HTTP_PROTOCOL_HEADER,
+            HTTP_PROTOCOL_VERSION,
+            REPAIR_MANIFEST_BODY_DIGEST_HEADER,
+            body_digest.algorithm,
+            body_digest.value,
+            REPAIR_GENERATION_DIGEST_HEADER,
+            generation_digest.algorithm,
+            generation_digest.value,
+            REPAIR_RECEIVER_STATE_DIGEST_HEADER,
+            receiver_digest.algorithm,
+            receiver_digest.value,
+        );
+        stream.write_all(headers.as_bytes()).unwrap();
+        stream.write_all(&body).unwrap();
+        stream.flush().unwrap();
+    });
+    (address, handle)
+}
+
 fn protocol_request(bytes: &[u8]) -> GenerationRepairExtentRequest {
     let source = GenerationRepairExtentSourceIdentity::new(
         Digest::blake3(b"protocol-execution"),
@@ -262,6 +389,23 @@ async fn protocol_client(
         .allow_insecure_loopback(true)
         .request_timeout(Duration::from_secs(5))
         .maximum_repair_response_header_bytes(header_limit)
+        .build()
+        .unwrap();
+    tokio::task::spawn_blocking(move || HttpGenerationRepairExtentSource::new(config))
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+async fn manifest_client(
+    address: std::net::SocketAddr,
+    maximum_manifest_bytes: usize,
+    timeout: Duration,
+) -> HttpGenerationRepairExtentSource {
+    let config = ReplicationHttpConfig::builder(format!("http://{address}"), "replica-secret")
+        .allow_insecure_loopback(true)
+        .request_timeout(timeout)
+        .max_manifest_bytes(maximum_manifest_bytes)
         .build()
         .unwrap();
     tokio::task::spawn_blocking(move || HttpGenerationRepairExtentSource::new(config))
@@ -350,6 +494,14 @@ async fn managed_replica_socket_serves_exact_flat_merkle_and_sidecar_extents() {
         .await
         .unwrap()
         .unwrap();
+    let discovered = tokio::task::spawn_blocking({
+        let client = client.clone();
+        move || client.current_manifest(Deadline::after(Duration::from_secs(30)))
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(discovered, manifest);
 
     let flat = whole_request(
         &manifest,
@@ -606,6 +758,208 @@ async fn repair_http_client_fails_closed_on_digest_short_body_headers_and_timeou
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn repair_manifest_client_rejects_malformed_bounded_responses() {
+    let source_root = persistent_directory();
+    let backup_parent = persistent_directory();
+    let backup = backup_parent.path().join("repair-manifest-protocol-backup");
+    let source = Database::open(DatabaseConfig::new(source_root.path())).unwrap();
+    source.ingest("tenant-a", "seed", observation()).unwrap();
+    source.backup(&backup).unwrap();
+    drop(source);
+    let replica_parent = persistent_directory();
+    let replica_root = replica_parent
+        .path()
+        .join("repair-manifest-protocol-replica");
+    let mut config = DatabaseConfig::new(&replica_root);
+    config.access_mode = DatabaseAccessMode::ReadOnlyReplica;
+    let seeded = Database::initialize_managed_replica(
+        config,
+        ManagedReplicaSeedRequest {
+            backup_directory: backup,
+            lineage_id: LineageId::parse("repair-manifest-protocol-lineage").unwrap(),
+            source_id: SourceId::parse("repair-manifest-protocol-source").unwrap(),
+            term: 1,
+        },
+    )
+    .unwrap();
+    let manifest: ReplicaGenerationManifest = serde_json::from_slice(
+        &fs::read(
+            replica_root
+                .join("generations")
+                .join(seeded.generation_name)
+                .join("GENERATION.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let canonical = serde_json::to_vec(&manifest).unwrap();
+    let body_digest = Digest::blake3(&canonical);
+    let generation_digest = manifest.generation_digest.clone();
+    let receiver_digest = manifest.receiver_state_digest.clone();
+    let path = "/v1/replication/repair/generations/current";
+
+    let wrong_body = canonical.clone();
+    let wrong_generation = generation_digest.clone();
+    let wrong_receiver = receiver_digest.clone();
+    let wrong_app = Router::new().route(
+        path,
+        get(move || {
+            let body = wrong_body.clone();
+            let generation = wrong_generation.clone();
+            let receiver = wrong_receiver.clone();
+            async move {
+                manifest_protocol_response(
+                    body,
+                    &Digest::blake3(b"wrong-manifest-body"),
+                    &generation,
+                    &receiver,
+                )
+            }
+        }),
+    );
+    let (address, server) = start_protocol_server(wrong_app).await;
+    let client = manifest_client(address, 8 * 1024 * 1024, Duration::from_secs(5)).await;
+    let error = tokio::task::spawn_blocking(move || {
+        client
+            .current_manifest(Deadline::after(Duration::from_secs(5)))
+            .unwrap_err()
+    })
+    .await
+    .unwrap();
+    assert_eq!(error.code, "REPLICA_REPAIR_HTTP_PROTOCOL");
+    server.abort();
+
+    let duplicate_body = canonical.clone();
+    let duplicate_body_digest = body_digest.clone();
+    let duplicate_generation = generation_digest.clone();
+    let duplicate_receiver = receiver_digest.clone();
+    let duplicate_app = Router::new().route(
+        path,
+        get(move || {
+            let body = duplicate_body.clone();
+            let body_digest = duplicate_body_digest.clone();
+            let generation = duplicate_generation.clone();
+            let receiver = duplicate_receiver.clone();
+            async move {
+                let mut response =
+                    manifest_protocol_response(body, &body_digest, &generation, &receiver);
+                response.headers_mut().append(
+                    HeaderName::from_static(REPAIR_GENERATION_DIGEST_HEADER),
+                    HeaderValue::from_static(
+                        "blake3:0000000000000000000000000000000000000000000000000000000000000000",
+                    ),
+                );
+                response
+            }
+        }),
+    );
+    let (address, server) = start_protocol_server(duplicate_app).await;
+    let client = manifest_client(address, 8 * 1024 * 1024, Duration::from_secs(5)).await;
+    let error = tokio::task::spawn_blocking(move || {
+        client
+            .current_manifest(Deadline::after(Duration::from_secs(5)))
+            .unwrap_err()
+    })
+    .await
+    .unwrap();
+    assert_eq!(error.code, "REPLICA_REPAIR_HTTP_PROTOCOL");
+    server.abort();
+
+    let noncanonical = serde_json::to_vec_pretty(&manifest).unwrap();
+    let noncanonical_digest = Digest::blake3(&noncanonical);
+    let noncanonical_generation = generation_digest.clone();
+    let noncanonical_receiver = receiver_digest.clone();
+    let noncanonical_app = Router::new().route(
+        path,
+        get(move || {
+            let body = noncanonical.clone();
+            let body_digest = noncanonical_digest.clone();
+            let generation = noncanonical_generation.clone();
+            let receiver = noncanonical_receiver.clone();
+            async move { manifest_protocol_response(body, &body_digest, &generation, &receiver) }
+        }),
+    );
+    let (address, server) = start_protocol_server(noncanonical_app).await;
+    let client = manifest_client(address, 8 * 1024 * 1024, Duration::from_secs(5)).await;
+    let error = tokio::task::spawn_blocking(move || {
+        client
+            .current_manifest(Deadline::after(Duration::from_secs(5)))
+            .unwrap_err()
+    })
+    .await
+    .unwrap();
+    assert_eq!(error.code, "REPLICA_REPAIR_HTTP_PROTOCOL");
+    server.abort();
+
+    let bounded_body = canonical.clone();
+    let bounded_body_digest = body_digest.clone();
+    let bounded_generation = generation_digest.clone();
+    let bounded_receiver = receiver_digest.clone();
+    let bounded_app = Router::new().route(
+        path,
+        get(move || {
+            let body = bounded_body.clone();
+            let body_digest = bounded_body_digest.clone();
+            let generation = bounded_generation.clone();
+            let receiver = bounded_receiver.clone();
+            async move { manifest_protocol_response(body, &body_digest, &generation, &receiver) }
+        }),
+    );
+    let (address, server) = start_protocol_server(bounded_app).await;
+    let client = manifest_client(address, canonical.len() - 1, Duration::from_secs(5)).await;
+    let error = tokio::task::spawn_blocking(move || {
+        client
+            .current_manifest(Deadline::after(Duration::from_secs(5)))
+            .unwrap_err()
+    })
+    .await
+    .unwrap();
+    assert_eq!(error.code, "REPLICA_REPAIR_HTTP_PROTOCOL");
+    server.abort();
+
+    let (address, server) = start_raw_short_manifest_server(
+        canonical.len(),
+        body_digest,
+        generation_digest,
+        receiver_digest,
+        canonical[..canonical.len() - 1].to_vec(),
+    );
+    let client = manifest_client(address, 8 * 1024 * 1024, Duration::from_secs(5)).await;
+    let error = tokio::task::spawn_blocking(move || {
+        client
+            .current_manifest(Deadline::after(Duration::from_secs(5)))
+            .unwrap_err()
+    })
+    .await
+    .unwrap();
+    assert!(matches!(
+        error.code.as_str(),
+        "REPLICA_REPAIR_HTTP_PROTOCOL" | "REPLICA_REPAIR_HTTP_TRANSPORT"
+    ));
+    server.join().unwrap();
+
+    let timeout_app = Router::new().route(
+        path,
+        get(|| async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            StatusCode::NO_CONTENT
+        }),
+    );
+    let (address, server) = start_protocol_server(timeout_app).await;
+    let client = manifest_client(address, 8 * 1024 * 1024, Duration::from_millis(25)).await;
+    let error = tokio::task::spawn_blocking(move || {
+        client
+            .current_manifest(Deadline::after(Duration::from_millis(25)))
+            .unwrap_err()
+    })
+    .await
+    .unwrap();
+    assert_eq!(error.code, "REPLICA_REPAIR_HTTP_TRANSPORT");
+    assert!(error.retryable);
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn writable_database_cannot_expose_repair_extent_namespace() {
     let root = persistent_directory();
     let app = router(
@@ -624,8 +978,204 @@ async fn writable_database_cannot_expose_repair_extent_namespace() {
     .unwrap();
     assert_eq!(error.code, "REPLICA_REPAIR_HTTP_STATUS");
     assert!(!error.retryable);
+    let error = tokio::task::spawn_blocking({
+        let client = client.clone();
+        move || {
+            client
+                .current_manifest(Deadline::after(Duration::from_secs(10)))
+                .unwrap_err()
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(error.code, "REPLICA_REPAIR_HTTP_STATUS");
+    assert!(!error.retryable);
     tokio::task::spawn_blocking(move || drop(client))
         .await
         .unwrap();
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn remote_manifest_and_extents_publish_with_real_engine_receipt() {
+    let source_root = persistent_directory();
+    let backup_parent = persistent_directory();
+    let backup = backup_parent
+        .path()
+        .join("remote-repair-publication-backup");
+    let source = Database::open(DatabaseConfig::new(source_root.path())).unwrap();
+    source.ingest("tenant-a", "seed", observation()).unwrap();
+    source.backup(&backup).unwrap();
+    source
+        .enable_replication_source(ReplicationSourceEnableRequest {
+            backup_directory: backup.clone(),
+            lineage_id: LineageId::parse("remote-repair-lineage").unwrap(),
+            source_id: SourceId::parse("remote-repair-source").unwrap(),
+            term: 1,
+        })
+        .unwrap();
+    source.ingest("tenant-a", "next", observation()).unwrap();
+    source
+        .export_replication_package(
+            ReplicationExportRequest {
+                last_commit_seq: None,
+                target_page_bytes: 64 * 1024,
+                maximum_pages: 1024,
+                maximum_payload_bytes: 1024 * 1024 * 1024,
+                encoding: ReplicationExportEncoding::raw(),
+            },
+            Deadline::after(Duration::from_secs(120)),
+        )
+        .unwrap()
+        .unwrap();
+
+    let replicas_parent = persistent_directory();
+    let target_root = replicas_parent.path().join("remote-repair-target");
+    let remote_root = replicas_parent.path().join("remote-repair-source");
+    let mut target_config = DatabaseConfig::new(&target_root);
+    target_config.access_mode = DatabaseAccessMode::ReadOnlyReplica;
+    let mut remote_config = target_config.clone();
+    remote_config.data_dir = remote_root.clone();
+    let seed = ManagedReplicaSeedRequest {
+        backup_directory: backup,
+        lineage_id: LineageId::parse("remote-repair-lineage").unwrap(),
+        source_id: SourceId::parse("remote-repair-source").unwrap(),
+        term: 1,
+    };
+    Database::initialize_managed_replica(target_config.clone(), seed.clone()).unwrap();
+    Database::initialize_managed_replica(remote_config.clone(), seed).unwrap();
+    let packages = LocalPackageStore::open(
+        source_root.path().join("replication"),
+        DeviceIoGovernor::new(remote_config.resources.io.clone()).unwrap(),
+        remote_config.replication,
+    )
+    .unwrap();
+    let advanced = Database::install_managed_replica(
+        remote_config.clone(),
+        ManagedReplicaInstallRequest {
+            source: &packages,
+            target_head: 2,
+            deadline: Deadline::after(Duration::from_secs(120)),
+        },
+    )
+    .unwrap();
+    assert_eq!(advanced.installed_head, 2);
+    drop(packages);
+    drop(source);
+
+    let remote_database = Database::open_managed_replica(remote_config.clone()).unwrap();
+    let app = router(
+        Arc::new(remote_database),
+        ApiKeys::parse("replica-secret=tenant-a|roles=replica").unwrap(),
+        1024 * 1024,
+    );
+    let remote_before = snapshot(&remote_root);
+    let (address, server) = start_protocol_server(app).await;
+    let http = ReplicationHttpConfig::builder(format!("http://{address}"), "replica-secret")
+        .allow_insecure_loopback(true)
+        .request_timeout(Duration::from_secs(120))
+        .build()
+        .unwrap();
+    let client = tokio::task::spawn_blocking(move || HttpGenerationRepairExtentSource::new(http))
+        .await
+        .unwrap()
+        .unwrap();
+
+    let target_for_reopen = target_config.clone();
+    let repaired = tokio::task::spawn_blocking(move || {
+        let source_manifest = client
+            .current_manifest(Deadline::after(Duration::from_secs(120)))
+            .map_err(|error| error.to_string())?;
+        assert_eq!(source_manifest.receiver.installed_head, 2);
+        let io = DeviceIoGovernor::new(target_config.resources.io.clone())
+            .map_err(|error| error.to_string())?;
+        let mut store = LocalGenerationStore::open(&target_root, io, target_config.replication)
+            .map_err(|error| error.to_string())?;
+        let basis = store
+            .current()
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| "target generation is absent".to_owned())?;
+        assert_eq!(basis.manifest.receiver.installed_head, 1);
+        let logical = plan_generation_repair(
+            &basis.manifest,
+            &source_manifest,
+            Vec::new(),
+            GenerationRepairPlanLimits {
+                maximum_files: 65_536,
+                maximum_removed_files: 65_536,
+                maximum_ranges: 65_536,
+                maximum_differing_leaves: 65_536,
+                maximum_payload_transfer_bytes: 1024 * 1024 * 1024,
+                maximum_sidecar_transfer_bytes: 1024 * 1024 * 1024,
+                maximum_network_bytes: 2 * 1024 * 1024 * 1024,
+                maximum_basis_copy_bytes: 1024 * 1024 * 1024,
+                maximum_output_bytes: 2 * 1024 * 1024 * 1024,
+            },
+        )
+        .map_err(|error| error.to_string())?;
+        let semantic = semantic_config(&target_config);
+        let verifier = EngineRepairSemanticVerifier::new(
+            target_config.clone(),
+            DatabaseRuntime::default(),
+            &source_manifest,
+            semantic,
+        )
+        .map_err(|error| error.to_string())?;
+        let execution_limits = GenerationRepairExecutionLimits {
+            maximum_resident_bytes: usize::try_from(
+                semantic.limits.maximum_resident_bytes + 512 * 1024 * 1024,
+            )
+            .unwrap(),
+            deadline_millis: 10 * 60 * 1_000,
+            ..GenerationRepairExecutionLimits::default()
+        };
+        let parent = SharedMemoryBudget::new(execution_limits.maximum_resident_bytes);
+        let admission = store
+            .admit_generation_repair(
+                &basis,
+                source_manifest.clone(),
+                logical,
+                verifier.semantic_profile().clone(),
+                execution_limits,
+                &parent,
+            )
+            .map_err(|error| error.to_string())?;
+        let mut workspace = store
+            .begin_generation_repair_workspace(admission)
+            .map_err(|error| error.to_string())?;
+        loop {
+            if matches!(
+                workspace
+                    .execute_next_file(&client)
+                    .map_err(|error| error.to_string())?,
+                GenerationRepairExecutionStep::AllFilesDurable { .. }
+            ) {
+                break;
+            }
+        }
+        let publication = store
+            .publish_generation_repair(workspace, &verifier)
+            .map_err(|error| error.to_string())?;
+        assert_eq!(publication.installed.manifest, source_manifest);
+        assert!(publication.semantic_receipt.backend_read_bytes > 0);
+        drop(store);
+        assert_eq!(parent.usage().used, 0);
+        Ok::<_, String>(source_manifest)
+    })
+    .await
+    .unwrap()
+    .unwrap();
+
+    assert_eq!(remote_before, snapshot(&remote_root));
+    let database = Database::open_managed_replica(target_for_reopen).unwrap();
+    assert_eq!(database.verify().unwrap().commit_seq, 2);
+    assert_eq!(
+        database
+            .current_claims("tenant-a", 2, None, 10)
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(repaired.receiver.installed_head, 2);
     server.abort();
 }

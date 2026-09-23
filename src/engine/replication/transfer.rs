@@ -68,6 +68,14 @@ pub(crate) struct ReplicationManifestTransfer {
 }
 
 #[derive(Debug)]
+pub(crate) struct ReplicationRepairManifestTransfer {
+    pub(crate) bytes: Bytes,
+    pub(crate) body_digest: Digest,
+    pub(crate) generation_digest: Digest,
+    pub(crate) receiver_state_digest: Digest,
+}
+
+#[derive(Debug)]
 pub(crate) struct ReplicationPageTransfer {
     pub(crate) bytes: Bytes,
     pub(crate) package_digest: Digest,
@@ -212,6 +220,26 @@ impl ReplicationTransferMemory {
 }
 
 impl Database {
+    pub(crate) fn current_repair_manifest_transfer(
+        &self,
+    ) -> Result<ReplicationRepairManifestTransfer> {
+        let (permit, reservation) = self.replication.transfer_memory.admit_manifest()?;
+        let manifest = self.current_repair_generation_manifest()?;
+        let generation_digest = manifest.generation_digest.clone();
+        let receiver_state_digest = manifest.receiver_state_digest.clone();
+        let bytes = self
+            .replication
+            .transfer_memory
+            .encode_json(&manifest, permit, reservation)?;
+        let body_digest = Digest::blake3(bytes.as_ref());
+        Ok(ReplicationRepairManifestTransfer {
+            bytes,
+            body_digest,
+            generation_digest,
+            receiver_state_digest,
+        })
+    }
+
     pub(crate) fn admit_repair_extent_transfer(&self) -> Result<ReplicationRepairTransferPermit> {
         self.replication.transfer_memory.admit_repair_extent()
     }

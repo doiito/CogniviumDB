@@ -193,6 +193,19 @@ impl LocalGenerationReader {
         current_generation_name(&self.root, &self.governor, self.context, self.config)
     }
 
+    /// Loads and validates the Manifest for one explicitly named immutable
+    /// generation while retaining this reader's root lease.
+    pub fn generation_manifest(&self, name: &str) -> Result<crate::ReplicaGenerationManifest> {
+        load_generation_manifest(
+            &self.generations,
+            name,
+            &self.governor,
+            self.context,
+            self.config,
+        )
+        .map(|installed| installed.manifest)
+    }
+
     /// Returns the authenticated forward chain after `active_digest` through
     /// CURRENT. CURRENT receives a full content proof; intermediate ancestors
     /// receive bounded manifest proofs. An empty chain means CURRENT is active.

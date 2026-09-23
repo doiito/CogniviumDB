@@ -263,6 +263,53 @@ fn repair_extent_stream_reserves_memory_and_shared_transfer_concurrency() {
 }
 
 #[test]
+fn repair_manifest_body_holds_shared_transfer_memory_and_concurrency() {
+    let source_root = persistent_directory();
+    let backup_parent = persistent_directory();
+    let backup = backup_parent.path().join("repair-manifest-transfer-seed");
+    let source = Database::open(DatabaseConfig::new(source_root.path())).unwrap();
+    source
+        .ingest("tenant-a", "seed", super::super::tests::input())
+        .unwrap();
+    source.backup(&backup).unwrap();
+    drop(source);
+
+    let replica_parent = persistent_directory();
+    let replica_root = replica_parent
+        .path()
+        .join("repair-manifest-transfer-replica");
+    let mut config = DatabaseConfig::new(&replica_root);
+    config.access_mode = DatabaseAccessMode::ReadOnlyReplica;
+    config.replication_transfer_max_concurrent_requests = 1;
+    Database::initialize_managed_replica(
+        config.clone(),
+        ManagedReplicaSeedRequest {
+            backup_directory: backup,
+            lineage_id: LineageId::parse("repair-manifest-transfer-lineage").unwrap(),
+            source_id: SourceId::parse("repair-manifest-transfer-source").unwrap(),
+            term: 1,
+        },
+    )
+    .unwrap();
+    let database = Database::open_managed_replica(config).unwrap();
+    let transfer = database.current_repair_manifest_transfer().unwrap();
+    let manifest: cognivium_replication_local::ReplicaGenerationManifest =
+        serde_json::from_slice(&transfer.bytes).unwrap();
+    assert_eq!(manifest.generation_digest, transfer.generation_digest);
+    assert_eq!(Digest::blake3(&transfer.bytes), transfer.body_digest);
+    assert!(database.replication_transfer_memory_usage().used > 0);
+    assert_eq!(database.replication_transfer_active_requests(), 1);
+    assert!(matches!(
+        database.admit_repair_extent_transfer(),
+        Err(Error::Backpressure { ref code, .. })
+            if code == "REPLICATION_TRANSFER_CONCURRENCY"
+    ));
+    drop(transfer);
+    assert_eq!(database.replication_transfer_memory_usage().used, 0);
+    assert_eq!(database.replication_transfer_active_requests(), 0);
+}
+
+#[test]
 fn transfer_memory_one_byte_short_is_rejected_before_directory_mutation() {
     let parent = persistent_directory();
     let root = parent.path().join("transfer-memory-rejected");
@@ -648,6 +695,14 @@ fn managed_replica_online_refresh_pins_old_queries_while_installer_advances_curr
     ));
     let old_lease = service.acquire().unwrap();
     assert_eq!(old_lease.installed_head(), 1);
+    let old_manifest: cognivium_replication_local::ReplicaGenerationManifest =
+        serde_json::from_slice(&old_lease.current_repair_manifest_transfer().unwrap().bytes)
+            .unwrap();
+    assert_eq!(old_manifest.receiver.installed_head, 1);
+    assert_eq!(
+        old_manifest.generation_digest,
+        *old_lease.generation_digest()
+    );
     assert!(matches!(
         ManagedReplicaService::open(config.clone()),
         Err(Error::AlreadyOpen(_))
@@ -689,12 +744,28 @@ fn managed_replica_online_refresh_pins_old_queries_while_installer_advances_curr
     .unwrap();
     assert_eq!(installed.installed_head, 3);
     assert_eq!(service.acquire().unwrap().installed_head(), 1);
+    let still_old: cognivium_replication_local::ReplicaGenerationManifest =
+        serde_json::from_slice(&old_lease.current_repair_manifest_transfer().unwrap().bytes)
+            .unwrap();
+    assert_eq!(still_old, old_manifest);
 
     let refresh = service.refresh().unwrap();
     assert!(refresh.switched);
     assert_eq!((refresh.previous_head, refresh.active_head), (1, 3));
     let new_lease = service.acquire().unwrap();
     assert_eq!(new_lease.installed_head(), 3);
+    let new_manifest: cognivium_replication_local::ReplicaGenerationManifest =
+        serde_json::from_slice(&new_lease.current_repair_manifest_transfer().unwrap().bytes)
+            .unwrap();
+    assert_eq!(new_manifest.receiver.installed_head, 3);
+    assert_eq!(
+        new_manifest.generation_digest,
+        *new_lease.generation_digest()
+    );
+    assert_ne!(
+        new_manifest.generation_digest,
+        old_manifest.generation_digest
+    );
     assert_eq!(old_lease.verify().unwrap().commit_seq, 1);
     assert_eq!(new_lease.verify().unwrap().commit_seq, 3);
     assert_eq!(
