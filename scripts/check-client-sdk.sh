@@ -27,5 +27,6 @@ find sdk/java/src/main/java sdk/java/src/test/java -name '*.java' -print0 \
 javap -verbose -classpath "${java_classes}" io.cogniviumdb.CogniviumClient \
   | rg --quiet 'major version: 52'
 java -cp "${java_classes}" io.cogniviumdb.ClientContractTest sdk/contract/v1-golden.json
+./scripts/check-python-sdk.sh
 
-echo 'CLIENT SDK PASS: Rust, Go and Java 8 contracts, bounds, race and bytecode gates'
+echo 'CLIENT SDK PASS: Rust, Go, Java 8 and Python contracts, bounds and packaging gates'

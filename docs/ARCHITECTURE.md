@@ -134,6 +134,7 @@ ADR-0271把repair transfer receipt升级为v2：HTTP客户端先显式构造Requ
 - `retrieval`：Unicode 文本词项/中文二元组、精确余弦、BM25/dense/learned-sparse/graph proximity四通道纯rank RRF、CSR/CSC provider 或确定性权威回退的受预算图扩展、证据打包。第一次有界RRF生成图种子，graph独立排名后第二次RRF才产生最终候选；entity exact作为有界强规则保持可解释。
 - `api`：鉴权、输入限制、稳定错误 envelope、健康检查和 HTTP 路由。
 - `client`：不依赖 Engine/storage/index 的 Rust async HTTP SDK；Transport SPI、版本协商、同 origin、TLS、幂等和有限响应读取保持在客户端边界。
+- `sdk/python`：Python 3.10+ sync/async SDK；`config`、`endpoint`、`transport`、`errors`、`models`、`pagination`和两个client模块共享协议规则但不共享连接池。端点由提交态manifest约束，默认transport启用证书校验、关闭重定向/自动重试并逐块限制响应；分页只传递不透明continuation，受总deadline、页数、行数和cursor防环共同限制。该包不依赖Engine或索引内部模块。
 - `ffi`：唯一允许受审计 `unsafe` 的 C ABI adapter；opaque database/buffer registry、输入/结果/retained hard limit 和 JSON operation dispatch 分模块实现，不暴露 Rust 布局或 allocator。
 - `cogniviumd`：serve、verify、checkpoint、backup 管理命令。
 

@@ -1,0 +1,290 @@
+from __future__ import annotations
+
+import time
+from collections.abc import AsyncIterator, Mapping
+from types import TracebackType
+from typing import Any, Literal
+
+from ._core import RequestOptions, decode_response, prepare_request
+from .config import ClientConfig
+from .endpoint import (
+    ACK_OUTBOX,
+    GRAPH_RAG,
+    INGEST,
+    QUERY,
+    QUERY_PAGE,
+    REGISTER_CONTEXT,
+    SEARCH_MEMORIES,
+    UPSERT_MEMORY,
+    UPSERT_SEMANTIC_DOCUMENT,
+    Endpoint,
+    delete_memory,
+    list_memories,
+    outbox,
+    semantic_export,
+)
+from .errors import InvalidRequestError, ProtocolError, RequestTimeoutError
+from .models import ApiResponse, JsonObject, RetrievalMode, SemanticExport
+from .pagination import QueryPageExecution, parse_query_page, validate_iterator_limits
+from .transport import AsyncTransport, HttpxAsyncTransport
+
+
+class AsyncClient:
+    def __init__(self, config: ClientConfig, *, transport: AsyncTransport | None = None) -> None:
+        self._config = config
+        self._transport = transport if transport is not None else HttpxAsyncTransport(config)
+        self._closed = False
+
+    def __repr__(self) -> str:
+        return f"AsyncClient(config={self._config!r}, closed={self._closed!r})"
+
+    async def __aenter__(self) -> AsyncClient:
+        self._ensure_open()
+        return self
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_value: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        await self.aclose()
+
+    async def aclose(self) -> None:
+        if not self._closed:
+            await self._transport.aclose()
+            self._closed = True
+
+    async def execute(
+        self,
+        endpoint: Endpoint,
+        *,
+        body: Mapping[str, Any] | None = None,
+        options: RequestOptions | None = None,
+    ) -> ApiResponse | SemanticExport:
+        self._ensure_open()
+        request = prepare_request(self._config, endpoint, body, options or RequestOptions())
+        return decode_response(self._config, endpoint, await self._transport.execute(request))
+
+    async def ingest(
+        self,
+        request: Mapping[str, Any],
+        *,
+        idempotency_key: str,
+        timeout: float | None = None,
+    ) -> Any:
+        return await self._json(
+            INGEST,
+            request,
+            RequestOptions(idempotency_key=idempotency_key, timeout=timeout),
+        )
+
+    async def query(self, request: Mapping[str, Any], *, timeout: float | None = None) -> Any:
+        return await self._json(QUERY, request, RequestOptions(timeout=timeout))
+
+    async def query_page(self, request: Mapping[str, Any], *, timeout: float | None = None) -> Any:
+        return await self._json(QUERY_PAGE, request, RequestOptions(timeout=timeout))
+
+    async def iter_query_rows(
+        self,
+        query: Mapping[str, Any],
+        *,
+        page_rows: int = 1000,
+        execution: QueryPageExecution = "materialized",
+        max_pages: int = 100,
+        max_rows: int = 100_000,
+        total_timeout: float | None = None,
+    ) -> AsyncIterator[Any]:
+        timeout = self._config.request_timeout if total_timeout is None else total_timeout
+        validate_iterator_limits(
+            page_rows=page_rows,
+            max_pages=max_pages,
+            max_rows=max_rows,
+            total_timeout=timeout,
+        )
+        if timeout > self._config.request_timeout:
+            raise InvalidRequestError("total_timeout cannot exceed the configured request timeout")
+        deadline = time.monotonic() + timeout
+        request: Mapping[str, Any] = {
+            "query": dict(query),
+            "page_rows": page_rows,
+            "execution": execution,
+        }
+        seen: set[str] = set()
+        emitted = 0
+        for _ in range(max_pages):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise RequestTimeoutError("query page iterator deadline expired")
+            page = parse_query_page(
+                await self.query_page(request, timeout=min(remaining, self._config.request_timeout))
+            )
+            if emitted + len(page.rows) > max_rows:
+                raise InvalidRequestError("query page iterator exceeded max_rows")
+            for row in page.rows:
+                yield row
+            emitted += len(page.rows)
+            if page.complete:
+                return
+            assert page.continuation is not None
+            if page.continuation in seen:
+                raise ProtocolError("query page continuation repeated")
+            seen.add(page.continuation)
+            request = {"continuation": page.continuation}
+        raise InvalidRequestError("query page iterator exceeded max_pages")
+
+    async def graph_rag(
+        self,
+        *,
+        query: str,
+        query_vector: list[float] | tuple[float, ...] = (),
+        max_hops: int = 2,
+        max_candidates: int = 500,
+        max_evidence: int = 30,
+        valid_time: int | None = None,
+        snapshot_seq: int | None = None,
+        mode: RetrievalMode = "strict",
+        timeout: float | None = None,
+    ) -> Any:
+        request: JsonObject = {
+            "query": query,
+            "query_vector": list(query_vector),
+            "max_hops": max_hops,
+            "max_candidates": max_candidates,
+            "max_evidence": max_evidence,
+            "mode": mode,
+        }
+        if valid_time is not None:
+            request["valid_time"] = valid_time
+        if snapshot_seq is not None:
+            request["snapshot_seq"] = snapshot_seq
+        return await self._json(GRAPH_RAG, request, RequestOptions(timeout=timeout))
+
+    async def register_context(
+        self,
+        request: Mapping[str, Any],
+        *,
+        idempotency_key: str,
+        timeout: float | None = None,
+    ) -> Any:
+        return await self._json(
+            REGISTER_CONTEXT,
+            request,
+            RequestOptions(idempotency_key=idempotency_key, timeout=timeout),
+        )
+
+    async def upsert_semantic_document(
+        self,
+        request: Mapping[str, Any],
+        *,
+        idempotency_key: str,
+        timeout: float | None = None,
+    ) -> Any:
+        return await self._json(
+            UPSERT_SEMANTIC_DOCUMENT,
+            request,
+            RequestOptions(idempotency_key=idempotency_key, timeout=timeout),
+        )
+
+    async def upsert_memory(
+        self,
+        request: Mapping[str, Any],
+        *,
+        idempotency_key: str,
+        timeout: float | None = None,
+    ) -> Any:
+        return await self._json(
+            UPSERT_MEMORY,
+            request,
+            RequestOptions(idempotency_key=idempotency_key, timeout=timeout),
+        )
+
+    async def list_memories(
+        self, *, agent_id: str | None = None, timeout: float | None = None
+    ) -> Any:
+        return await self._json(
+            list_memories(agent_id=agent_id), None, RequestOptions(timeout=timeout)
+        )
+
+    async def search_memories(
+        self, request: Mapping[str, Any], *, timeout: float | None = None
+    ) -> Any:
+        return await self._json(SEARCH_MEMORIES, request, RequestOptions(timeout=timeout))
+
+    async def delete_memory(
+        self,
+        memory_id: str,
+        request: Mapping[str, Any],
+        *,
+        idempotency_key: str,
+        timeout: float | None = None,
+    ) -> Any:
+        return await self._json(
+            delete_memory(memory_id),
+            request,
+            RequestOptions(idempotency_key=idempotency_key, timeout=timeout),
+        )
+
+    async def outbox(
+        self,
+        *,
+        consumer: str | None = None,
+        after_seq: int | None = None,
+        limit: int | None = None,
+        timeout: float | None = None,
+    ) -> Any:
+        return await self._json(
+            outbox(consumer=consumer, after_seq=after_seq, limit=limit),
+            None,
+            RequestOptions(timeout=timeout),
+        )
+
+    async def ack_outbox(
+        self,
+        request: Mapping[str, Any],
+        *,
+        idempotency_key: str,
+        timeout: float | None = None,
+    ) -> Any:
+        return await self._json(
+            ACK_OUTBOX,
+            request,
+            RequestOptions(idempotency_key=idempotency_key, timeout=timeout),
+        )
+
+    async def semantic_export(
+        self,
+        document_id: str,
+        *,
+        format: Literal["compacted_json_ld", "n_quads"] = "compacted_json_ld",
+        snapshot_seq: int | None = None,
+        maximum_bytes: int = 4 * 1024 * 1024,
+        deadline_ms: int = 1000,
+        timeout: float | None = None,
+    ) -> SemanticExport:
+        endpoint = semantic_export(
+            document_id,
+            format=format,
+            snapshot_seq=snapshot_seq,
+            maximum_bytes=maximum_bytes,
+            deadline_ms=deadline_ms,
+        )
+        result = await self.execute(endpoint, options=RequestOptions(timeout=timeout))
+        if not isinstance(result, SemanticExport):
+            raise InvalidRequestError("semantic export endpoint returned JSON unexpectedly")
+        return result
+
+    async def _json(
+        self,
+        endpoint: Endpoint,
+        body: Mapping[str, Any] | None,
+        options: RequestOptions,
+    ) -> Any:
+        result = await self.execute(endpoint, body=body, options=options)
+        if not isinstance(result, ApiResponse):
+            raise InvalidRequestError("JSON endpoint returned bytes unexpectedly")
+        return result.value
+
+    def _ensure_open(self) -> None:
+        if self._closed:
+            raise InvalidRequestError("client is closed")

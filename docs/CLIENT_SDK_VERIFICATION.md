@@ -1,8 +1,8 @@
 # 客户端 SDK 验证记录
 
-- 日期：2026-09-14
-- 设计：[ADR-0077](adr/0077-versioned-client-sdk-and-c-abi.md)
-- 范围：HTTP protocol v1、Rust/Go/Java 8 核心客户端、共享 golden contract、真实服务 E2E
+- 日期：2026-09-25
+- 设计：[ADR-0077](adr/0077-versioned-client-sdk-and-c-abi.md)、[ADR-0280](adr/0280-python-typescript-sdk.md)
+- 范围：HTTP protocol v1、Rust/Go/Java 8/Python 3.10+ 核心客户端、共享 golden contract、真实服务 E2E
 - 本地环境：Linux x86-64；仓库 `target/` 持久路径
 
 ## 已执行证据
@@ -12,8 +12,9 @@
 - Rust：6 个 crate unit、共享 golden、3 个 HTTP 负路径、3 个Transport SPI/脱敏测试和live-service可选入口；strict Clippy无warning；
 - Go：共享 golden、路径/鉴权/协议/超时/重定向/请求响应上限测试，`go test`、`go vet` 与 `go test -race` 均通过；
 - Java：`javac --release 8 -Xlint:all -Werror` 通过，`javap` 为 major version 52；golden/path、HTTPS 默认、token 脱敏、请求响应上限、协议缺失、timeout 零重试、401 结构化错误且单次调用均通过。
+- Python：ruff、严格mypy与本地契约/负路径测试通过；sync/async transport分离连接池并执行TLS、无重定向、零自动重试和响应双限流；分页具备绝对总deadline、页数/行数上限和cursor防环。wheel与sdist在同一固定epoch双构建逐字节相同，制品成员allowlist、LICENSE、`py.typed`和离线无依赖安装smoke均通过。
 
-`./scripts/test-client-sdk-e2e.sh` 使用当前 production binary 和同一个新建数据目录顺序运行 Rust、Go、Java 客户端。三者均完成 Resource 写入及同 key 重放、read-back、Memory 写读与版本化联合 search、Outbox 读取/ack 和错误鉴权；服务优雅停止后 `cogniviumd verify` 通过。测试目录由 `mktemp` 创建在仓库 `target/client-sdk/` 下，不使用 `/tmp` 或 tmpfs。
+`./scripts/test-client-sdk-e2e.sh` 使用当前 production binary 和同一个新建数据目录顺序运行 Rust、Go、Java、Python 客户端。原三种客户端继续完成 Resource 幂等/读回、Memory联合search、Outbox/ack和鉴权负路径；Python完成同步ingest、GraphRAG、真实query continuation、Memory写入/列表/检索、Outbox、Context注册、Semantic Document写入、compacted JSON-LD/N-Quads导出证明解析以及异步GraphRAG。服务优雅停止后 `cogniviumd verify` 通过。测试目录由 `mktemp` 创建在仓库 `target/client-sdk/` 下，不使用 `/tmp` 或 tmpfs。
 
 ADR-0103已把TTL维护路径加入共享golden，并为Rust/Go/Java追加保留JSON的raw helper；各语言contract门禁均通过。当前三语言live E2E仍以Memory联合search为主，TTL的真实进程创建/到期/回收/重启语义由`./scripts/test-e2e.sh`覆盖，不把contract helper误称为三语言live维护测试。
 
@@ -23,10 +24,10 @@ ADR-0153又加入`GET /v1/resources/deletions/{id}`的三语言raw helper和共�
 
 ADR-0163继续为Rust/Go/Java 8加入hold建立/解除typed helper、共享golden和第二敏感Bearer header。三种SDK都只允许在这两个endpoint携带approval token，并验证缺失、越界及普通endpoint误带均在发送前失败。成功持久状态转换由同一HTTP Router进入真实Engine/WAL/Storage的集成测试覆盖；production binary socket级正向治理E2E仍单列为开放项，不由contract测试替代。
 
-架构门禁已扩展为扫描 Rust、Go、Java、C/header 和 shell 文件的 3,000 行上限。CI 的 x86-64 与原生 ARM64 quality job 安装固定 Go 1.22 与 JDK 21，并在各自原生架构上运行相同 SDK contract、race、Java 8 bytecode和真实服务 E2E。
+架构门禁扫描 Rust、Go、Java、Python、C/header 和 shell 文件的 3,000 行上限。CI 的 x86-64 与原生 ARM64 quality job 安装固定 Go 1.22、JDK 21、Python 3.10及锁定的Python门禁工具，并在各自原生架构上运行相同 SDK contract、race、Java 8 bytecode、Python制品和真实服务 E2E。
 
 ## 已知边界
 
 本地结果只证明当前 x86-64 环境。原生 ARM64 结论必须以远端 native job 实际成功为准；cross compile 或模拟器不关闭门禁。SDK E2E 不是吞吐或介质性能实验，因此没有用它推断 HDD latency、压缩、CRC 或 SIMD 收益。
 
-本记录只证明 ADR-0077 的 HTTP SDK 纵向切片；C ABI 的独立证据见 [C ABI v1 验证记录](CLIENT_ABI_VERIFICATION.md)。production binary socket级hold正向E2E、Arrow C Stream、全部管理 endpoint 的 typed helper、包仓发布与长期兼容矩阵仍未完成，组合需求状态保持 `Partial`。
+本记录只证明 ADR-0077 与 ADR-0280 已列出的 HTTP SDK 纵向切片；C ABI 的独立证据见 [C ABI v1 验证记录](CLIENT_ABI_VERIFICATION.md)。TypeScript ESM、Python完整typed response、production binary socket级hold正向E2E、Arrow C Stream、全部管理endpoint的typed helper、包仓SBOM/签名与长期兼容矩阵仍未完成，组合需求状态保持 `Partial`。

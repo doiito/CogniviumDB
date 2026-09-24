@@ -1,0 +1,100 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+
+import pytest
+
+from cogniviumdb import AsyncClient, Client, ClientConfig
+
+BASE_URL = os.getenv("COGNIVIUM_CLIENT_E2E_BASE_URL")
+TOKEN = os.getenv("COGNIVIUM_CLIENT_E2E_TOKEN")
+
+
+@pytest.mark.skipif(not BASE_URL or not TOKEN, reason="requires a live CogniviumDB service")
+def test_live_service_sync_and_async_contract() -> None:
+    assert BASE_URL is not None
+    assert TOKEN is not None
+    config = ClientConfig(
+        BASE_URL,
+        TOKEN,
+        allow_insecure_loopback=BASE_URL.startswith("http://"),
+    )
+    observation = {
+        "subject": "entity:python-sdk",
+        "predicate": "status",
+        "object": {"type": "string", "value": "healthy"},
+        "valid_from": 0,
+        "valid_to": None,
+        "confidence": 0.99,
+        "evidence": {
+            "artifact_uri": "urn:python-sdk:e2e",
+            "content_hash": "sha256:python-sdk-e2e",
+            "locator": "row:1",
+            "trust": 0.99,
+        },
+        "embedding": [1.0, 0.0],
+        "text": "python sdk healthy",
+    }
+    with Client(config) as client:
+        committed = client.ingest(observation, idempotency_key="python-sdk-e2e-ingest")
+        assert committed["commitSeq"] >= 1
+        bundle = client.graph_rag(query="python sdk", query_vector=(1.0, 0.0), max_candidates=10)
+        assert bundle["facts"]
+        rows = list(
+            client.iter_query_rows(
+                {"cypher": "MATCH (c:Claim) RETURN c.id LIMIT 10"},
+                page_rows=1,
+                max_pages=10,
+                max_rows=10,
+            )
+        )
+        assert rows
+        memory = client.upsert_memory(
+            {
+                "id": "sdk-python-memory",
+                "kind": "episodic",
+                "agent_id": "sdk-python-agent",
+                "content": {"result": "ok"},
+                "source_digest": "sha256:python-sdk-memory",
+            },
+            idempotency_key="python-sdk-e2e-memory",
+        )
+        assert memory["id"] == "sdk-python-memory"
+        memories = client.list_memories(agent_id="sdk-python-agent")
+        assert [record["id"] for record in memories] == ["sdk-python-memory"]
+        searched = client.search_memories({"agent_id": "sdk-python-agent"})
+        assert searched["records"][0]["id"] == "sdk-python-memory"
+        assert client.outbox(limit=10)
+        context = client.register_context(
+            {
+                "context_id": "urn:cognivium:context:python-sdk:v1",
+                "document": {"@context": {"label": "urn:python-sdk:label"}},
+                "actor": "python-sdk-e2e",
+            },
+            idempotency_key="python-sdk-e2e-context",
+        )
+        document = client.upsert_semantic_document(
+            {
+                "id": "python-sdk-semantic-document",
+                "context_hash": context["resource_id"],
+                "document": {"@id": "urn:python-sdk:subject", "label": "healthy"},
+                "deadline_ms": 1000,
+            },
+            idempotency_key="python-sdk-e2e-semantic-document",
+        )
+        assert document["commit_seq"] >= committed["commitSeq"]
+        compacted = client.semantic_export("python-sdk-semantic-document")
+        assert compacted.media_type == "application/ld+json"
+        assert json.loads(compacted.content)["label"] == "healthy"
+        nquads = client.semantic_export("python-sdk-semantic-document", format="n_quads")
+        assert nquads.media_type == "application/n-quads"
+        assert b"urn:python-sdk:label" in nquads.content
+
+    async def async_read() -> None:
+        async with AsyncClient(config) as client:
+            bundle = await client.graph_rag(query="python sdk", max_candidates=10)
+            assert bundle["facts"]
+
+    asyncio.run(async_read())

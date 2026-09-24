@@ -33,3 +33,19 @@ Agent 开发者主要使用 Python 和 TypeScript。新增 SDK 不能成为两�
 ## 实施顺序与完成判定
 
 先扩展共享 endpoint manifest/golden，再实现 Python，随后 TypeScript，最后接入统一脚本、E2E、制品检查和文档。只有两个 SDK 的实现、负路径、真实服务 E2E 与制品门禁均通过才标记完成。
+
+## 可执行模块设计细化
+
+`sdk/contract/v1-endpoints.json` 是 SDK 端点元数据的唯一提交态清单，逐项冻结稳定名称、HTTP method、路径或路径模板、body policy、幂等要求和响应类型。各语言包把该清单编译为本语言常量，不在运行时查找仓库文件；契约测试必须逐项双向比较，既不允许 SDK 缺失清单项，也不允许绕过审查私增公开端点。动态 path segment 使用 UTF-8 后逐字节 percent encoding，query 按清单固定顺序编码。
+
+Python 包拆为 `config`、`endpoint`、`transport`、`errors`、`models`、同步 `client` 与异步 `async_client`。两个 client 共享不可变配置、端点和协议校验，但分别拥有连接池和关闭生命周期，避免把同步锁带入 event loop。默认 transport 使用开启证书校验、关闭重定向和环境代理继承的连接池；注入 transport 必须返回受限响应抽象。Content-Length 只作提前拒绝，chunked/未知长度响应仍逐块累计并在超过硬上限的第一个块立即失败。请求 JSON 在发网前以确定性紧凑 UTF-8 编码并执行大小门禁。
+
+错误先稳定区分 configuration、invalid request、request/response limit、timeout、cancellation、transport、protocol 与 server envelope。服务端已知字段类型不符时按协议错误处理；未知错误码和未知 JSON 字段保留在原始对象中。异常、`repr`、transport debug 和测试失败文本不得包含 bearer 或审批 credential。默认不重试，不跟随重定向；幂等键只表示调用方允许服务端去重，不授权 SDK 自动重发。
+
+JSON 端点返回受限解码后的对象，semantic export 返回带 media type、长度和证明 header 的独立二进制结果，不能经过 JSON decoder。分页 iterator 只消费服务端返回的 opaque continuation，持有绝对总 deadline，并同时限制页数与累计行数；若响应形状不能证明下一 cursor 或行数则失败关闭。首个 Python 切片必须先交付配置、端点、sync/async transport、常用写入/查询/GraphRAG/Memory/Outbox/semantic export方法、golden与负路径测试；真实服务分页和全部 typed 领域模型在相应测试落地前继续标记 `Partial`。
+
+## 实现状态（2026-09-25）
+
+Python 3.10+ 首个生产切片已实现：共享端点清单、sync/async 独立连接池、可注入 transport、严格配置与错误边界、受限流式读取、常用核心 helper、semantic export 二进制证明，以及带总 deadline/页数/行数/cursor 防环的同步和异步分页。lint、严格类型、单元/契约测试、wheel/sdist 双构建逐字节可复现、内容 allowlist、离线安装 smoke 已进入统一门禁；真实 production daemon 上的同步写入、GraphRAG、query continuation、Memory、Outbox、Context注册、Semantic Document写入、两种semantic export和异步读取已通过同实例 E2E。
+
+组合需求仍为 `Partial`：TypeScript ESM 尚未实现；Python 完整领域 typed response、全部现有 SDK 对端点清单的双向覆盖、制品 SBOM/签名和当前提交原生 ARM64 结果仍是开放硬门禁。

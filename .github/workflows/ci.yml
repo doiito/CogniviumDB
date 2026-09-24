@@ -42,6 +42,13 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+          cache: pip
+          cache-dependency-path: sdk/python/requirements-ci.lock
+      - name: Install pinned Python SDK gate tools
+        run: python -m pip install --requirement sdk/python/requirements-ci.lock
       - uses: Swatinem/rust-cache@v2
       - name: Prepare locked dependencies for offline gates
         run: cargo fetch --locked
@@ -56,7 +63,7 @@ jobs:
           COGNIVIUM_EXPECTED_NATIVE_ARCH: ${{ matrix.architecture }}
         run: ./scripts/test-repair-semantic-zero-write.sh
       - run: cargo build --locked --workspace --all-targets --all-features --profile production
-      - name: Verify Rust, Go and Java 8 SDK contracts
+      - name: Verify Rust, Go, Java 8 and Python SDK contracts
         run: ./scripts/check-client-sdk.sh
       - name: Verify C ABI headers, symbols, linking and sanitizers
         env:

@@ -1,0 +1,110 @@
+{
+  "schema_version": 1,
+  "protocol_version": "1",
+  "endpoints": [
+    {
+      "name": "ingest",
+      "method": "POST",
+      "path": "/v1/knowledge/external-observations",
+      "body": "required",
+      "requires_idempotency": true,
+      "response": "json"
+    },
+    {
+      "name": "query",
+      "method": "POST",
+      "path": "/v1/query",
+      "body": "required",
+      "requires_idempotency": false,
+      "response": "json"
+    },
+    {
+      "name": "query_page",
+      "method": "POST",
+      "path": "/v1/query/pages",
+      "body": "required",
+      "requires_idempotency": false,
+      "response": "json"
+    },
+    {
+      "name": "graph_rag",
+      "method": "POST",
+      "path": "/v1/retrieval/graph-rag",
+      "body": "required",
+      "requires_idempotency": false,
+      "response": "json"
+    },
+    {
+      "name": "register_context",
+      "method": "POST",
+      "path": "/v1/schema/contexts",
+      "body": "required",
+      "requires_idempotency": true,
+      "response": "json"
+    },
+    {
+      "name": "upsert_semantic_document",
+      "method": "POST",
+      "path": "/v1/semantic/documents",
+      "body": "required",
+      "requires_idempotency": true,
+      "response": "json"
+    },
+    {
+      "name": "upsert_memory",
+      "method": "POST",
+      "path": "/v1/memories",
+      "body": "required",
+      "requires_idempotency": true,
+      "response": "json"
+    },
+    {
+      "name": "list_memories",
+      "method": "GET",
+      "path": "/v1/memories",
+      "body": "forbidden",
+      "requires_idempotency": false,
+      "response": "json"
+    },
+    {
+      "name": "search_memories",
+      "method": "POST",
+      "path": "/v1/memories/search",
+      "body": "required",
+      "requires_idempotency": false,
+      "response": "json"
+    },
+    {
+      "name": "delete_memory",
+      "method": "DELETE",
+      "path_template": "/v1/memories/{id}",
+      "body": "required",
+      "requires_idempotency": true,
+      "response": "json"
+    },
+    {
+      "name": "outbox",
+      "method": "GET",
+      "path": "/v1/events/outbox",
+      "body": "forbidden",
+      "requires_idempotency": false,
+      "response": "json"
+    },
+    {
+      "name": "ack_outbox",
+      "method": "POST",
+      "path": "/v1/events/outbox/ack",
+      "body": "required",
+      "requires_idempotency": true,
+      "response": "json"
+    },
+    {
+      "name": "semantic_export",
+      "method": "GET",
+      "path_template": "/v1/semantic/documents/{id}/export",
+      "body": "forbidden",
+      "requires_idempotency": false,
+      "response": "bytes"
+    }
+  ]
+}

@@ -1,6 +1,6 @@
 # CogniviumDB 客户端 SDK
 
-本目录提供共享 HTTP/JSON v1 契约的 Go 与 Java 8 客户端；Rust 客户端位于 `crates/client`。三个实现均发送并校验 `X-Cognivium-Protocol-Version: 1`，默认要求 HTTPS、禁止重定向和自动重试，并对请求、响应与 deadline 设置硬上限。仅可通过显式配置对 loopback HTTP 放行。
+本目录提供共享 HTTP/JSON v1 契约的 Go、Java 8 与 Python 3.10+ 客户端；Rust 客户端位于 `crates/client`。四个实现均发送并校验 `X-Cognivium-Protocol-Version: 1`，默认要求 HTTPS、禁止重定向和自动重试，并对请求、响应与 deadline 设置硬上限。仅可通过显式配置对 loopback HTTP 放行。
 
 共同的路径转义、错误 envelope 和未知字段保真样例位于 `contract/v1-golden.json`。Claim批量终态转换已提供三语言endpoint helper，并明确要求原始`Idempotency-Key`；其1..64项请求模型与服务端OpenAPI保持一致。其他写操作 helper 同样强制调用方提供原始幂等键，读操作拒绝无意义的幂等键。bearer token、Authorization 和请求正文不会进入 SDK 的字符串表示。
 
@@ -18,6 +18,10 @@ module 位于 `sdk/go`，最低语言版本为 Go 1.22。每次调用必须传�
 
 源码位于 `sdk/java`，只使用 Java 标准库。发布门禁以当前 JDK 的 `javac --release 8` 编译，并以 `javap` 验证 classfile major version 52。`CogniviumClient` 实现 `AutoCloseable`；调用 `close` 后的新请求会被拒绝。请求体在进入 JDK HTTP 层前已经过硬上限检查，使用有界缓冲发送以确保 401 等错误的结构化正文可读取且不会触发自动重试；响应始终按声明长度和实际读取量双重限流。
 
+## Python 3.10+
+
+包位于 `sdk/python`，提供 `Client` 与 `AsyncClient`、独立连接池和可注入 transport。配置默认不继承环境代理，token 及请求正文不会进入字符串表示；核心 helper 覆盖 ingest/query/受限分页、GraphRAG、Memory、Outbox 和 semantic export。wheel/sdist 采用固定时间、成员 allowlist 和离线安装 smoke 做可复现制品门禁。完整领域 typed response 与 TypeScript SDK 仍按 ADR-0280 继续实施。
+
 ## 验证
 
 从仓库根目录运行：
@@ -29,7 +33,7 @@ cargo build --locked --workspace --profile production --offline
 ./scripts/check-client-abi.sh
 ```
 
-第一条命令执行 Rust tests/Clippy、Go test/vet/race、Java 8 `-Werror` 编译和 mock HTTP 负路径；第二条 E2E 使用仓库 `target/` 下的持久文件目录启动一个 production 服务实例，让 Rust、Go、Java 顺序验证鉴权、幂等 Resource、版本化 Memory 联合检索、Outbox cursor，并在停服后执行离线校验。Linux x86-64 与原生 ARM64 CI 都运行相同门禁。
+第一条命令执行 Rust tests/Clippy、Go test/vet/race、Java 8 `-Werror` 编译，以及 Python lint/严格类型/测试/双构建可复现制品/离线安装门禁；第二条 E2E 使用仓库 `target/` 下的持久文件目录启动一个 production 服务实例，让四种语言顺序验证各自已实现的核心合同，并在停服后执行离线校验。Linux x86-64 与原生 ARM64 CI 都运行相同门禁。
 
 ## C ABI v1
 
