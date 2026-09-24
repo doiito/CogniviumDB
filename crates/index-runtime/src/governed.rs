@@ -7,12 +7,13 @@ use cognivium_index_api::memory::{
     INDEX_OWNER_OVERHEAD_V1, IndexMemoryEstimate, artifact_file_map_memory_bytes, checked_add,
     to_usize,
 };
+use cognivium_index_api::sparse::{SparseIndexQuery, SparseMutation};
 use cognivium_index_api::{
     ArtifactManifest, ArtifactManifestSeed, ArtifactStore, Index, IndexBuildOutput, IndexDelta,
     IndexDescriptor, IndexQuery, IndexScrubReport, IndexStatistics, IndexVerificationReport,
     IndexWatermark, MutableIndex,
 };
-use cognivium_types::CandidateSet;
+use cognivium_types::{CandidateSet, CommitSeq};
 
 use crate::IndexMemoryRuntime;
 
@@ -226,6 +227,60 @@ impl GovernedMutableIndex {
         self.runtime.contract_violation();
         contract(message)
     }
+
+    fn apply_governed<T>(
+        &self,
+        plan: impl FnOnce(&dyn MutableIndex) -> Result<IndexMemoryEstimate>,
+        operation: impl FnOnce(&dyn MutableIndex) -> Result<T>,
+    ) -> Result<T> {
+        self.ensure_healthy()?;
+        let mut reservation = self
+            .reservation
+            .lock()
+            .map_err(|_| StableError::new("LOCK_POISONED", "index memory lock poisoned"))?;
+        let before = self.inner.resident_memory_bytes()?;
+        let before_owned = to_usize(checked_add(before, INDEX_OWNER_OVERHEAD_V1)?)?;
+        if before_owned > reservation.bytes() {
+            return Err(self.violation("resident ownership grew outside governed apply"));
+        }
+        if before_owned < reservation.bytes() {
+            let released = reservation.bytes() - before_owned;
+            reservation.shrink(released)?;
+        }
+        let plan = plan(self.inner.as_ref())?.validate()?;
+        if plan.peak_bytes < before {
+            return Err(self.violation("apply peak is below current resident ownership"));
+        }
+        let peak_owned = to_usize(checked_add(plan.peak_bytes, INDEX_OWNER_OVERHEAD_V1)?)?;
+        self.runtime.grow(&mut reservation, peak_owned)?;
+
+        match operation(self.inner.as_ref()) {
+            Ok(output) => {
+                let actual = self.inner.resident_memory_bytes()?;
+                if actual > plan.retained_bytes || actual > plan.peak_bytes {
+                    return Err(self.violation("apply result exceeds declared memory ownership"));
+                }
+                shrink_to_actual(&mut reservation, actual)?;
+                self.runtime.apply_admission();
+                Ok(output)
+            }
+            Err(error) => {
+                let after = self.inner.resident_memory_bytes()?;
+                if after > before {
+                    if after <= plan.peak_bytes {
+                        shrink_to_actual(&mut reservation, after)?;
+                    }
+                    return Err(self.violation("failed apply changed resident ownership"));
+                }
+                let target = to_usize(checked_add(before, INDEX_OWNER_OVERHEAD_V1)?)?;
+                if target < reservation.bytes() {
+                    let released = reservation.bytes() - target;
+                    reservation.shrink(released)?;
+                }
+                Err(error)
+            }
+        }
+    }
 }
 
 impl Index for GovernedMutableIndex {
@@ -265,6 +320,15 @@ impl Index for GovernedMutableIndex {
         self.inner.graph_analytics(query, budget)
     }
 
+    fn search_sparse(
+        &self,
+        query: &SparseIndexQuery,
+        budget: &mut ResourceBudget,
+    ) -> Result<CandidateSet> {
+        self.ensure_healthy()?;
+        self.inner.search_sparse(query, budget)
+    }
+
     fn scrub(&self, budget: &mut ResourceBudget) -> Result<IndexScrubReport> {
         self.ensure_healthy()?;
         self.inner.scrub(budget)
@@ -286,53 +350,33 @@ impl MutableIndex for GovernedMutableIndex {
     }
 
     fn apply(&self, deltas: &[IndexDelta]) -> Result<IndexWatermark> {
-        self.ensure_healthy()?;
-        let mut reservation = self
-            .reservation
-            .lock()
-            .map_err(|_| StableError::new("LOCK_POISONED", "index memory lock poisoned"))?;
-        let before = self.inner.resident_memory_bytes()?;
-        let before_owned = to_usize(checked_add(before, INDEX_OWNER_OVERHEAD_V1)?)?;
-        if before_owned > reservation.bytes() {
-            return Err(self.violation("resident ownership grew outside governed apply"));
-        }
-        if before_owned < reservation.bytes() {
-            let released = reservation.bytes() - before_owned;
-            reservation.shrink(released)?;
-        }
-        let plan = self.inner.apply_memory(deltas)?.validate()?;
-        if plan.peak_bytes < before {
-            return Err(self.violation("apply peak is below current resident ownership"));
-        }
-        let peak_owned = to_usize(checked_add(plan.peak_bytes, INDEX_OWNER_OVERHEAD_V1)?)?;
-        self.runtime.grow(&mut reservation, peak_owned)?;
+        self.apply_governed(
+            |inner| inner.apply_memory(deltas),
+            |inner| inner.apply(deltas),
+        )
+    }
 
-        match self.inner.apply(deltas) {
-            Ok(watermark) => {
-                let actual = self.inner.resident_memory_bytes()?;
-                if actual > plan.retained_bytes || actual > plan.peak_bytes {
-                    return Err(self.violation("apply result exceeds declared memory ownership"));
-                }
-                shrink_to_actual(&mut reservation, actual)?;
-                self.runtime.apply_admission();
-                Ok(watermark)
-            }
-            Err(error) => {
-                let after = self.inner.resident_memory_bytes()?;
-                if after > before {
-                    if after <= plan.peak_bytes {
-                        shrink_to_actual(&mut reservation, after)?;
-                    }
-                    return Err(self.violation("failed apply changed resident ownership"));
-                }
-                let target = to_usize(checked_add(before, INDEX_OWNER_OVERHEAD_V1)?)?;
-                if target < reservation.bytes() {
-                    let released = reservation.bytes() - target;
-                    reservation.shrink(released)?;
-                }
-                Err(error)
-            }
-        }
+    fn apply_sparse_memory(
+        &self,
+        commit_seq: CommitSeq,
+        mutations: &[SparseMutation],
+    ) -> Result<IndexMemoryEstimate> {
+        self.ensure_healthy()?;
+        self.inner
+            .apply_sparse_memory(commit_seq, mutations)?
+            .with_owner_overhead()
+    }
+
+    fn apply_sparse(
+        &self,
+        commit_seq: CommitSeq,
+        mutations: &[SparseMutation],
+        budget: &mut ResourceBudget,
+    ) -> Result<IndexWatermark> {
+        self.apply_governed(
+            |inner| inner.apply_sparse_memory(commit_seq, mutations),
+            |inner| inner.apply_sparse(commit_seq, mutations, budget),
+        )
     }
 
     fn flush(&self) -> Result<IndexWatermark> {

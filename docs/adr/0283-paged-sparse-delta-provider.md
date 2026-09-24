@@ -8,7 +8,7 @@
 
 分页 learned-sparse generation 必须在不把 base postings 或 document 表全量载入内存的前提下，提供与 resident oracle 相同的 current-snapshot 语义。实现拆成不可变 `PagedSparseBase`、独立 `SparseDeltaOverlay`、组合 `PagedSparseIndex` 和后续 `IndexProvider` adapter；格式读取、delta 状态、生命周期适配不得合并为单一大文件。
 
-本阶段先完成 I/O 无关的 overlay 状态与 base+delta 组合语义。通用 `IndexProvider` adapter 只有在 `IndexQuery` 与 `IndexDelta` 拥有明确 learned-sparse 类型后才能接入；不得把 vocabulary ordinal/weight 编码进字符串 fields，也不得在 index 内部重复执行模型推理。
+通用层使用独立强类型 `SparseIndexQuery`、`SparseDocument` 和 `SparseMutation`；不得把 vocabulary ordinal/weight 编码进字符串 fields，也不得在 index 内部重复执行模型推理。`Index`、`MutableIndex`、`IndexBuilder` 与 `IndexProvider` 分别提供 sparse query、受治理 apply、typed ingest 与 build-memory 扩展点；未实现者必须稳定返回 unsupported/contract-required，不能静默转入 generic fields。运行时的 build/apply 内存门禁和健康熔断必须同样覆盖这些扩展点。
 
 ## 状态与原子 apply
 
@@ -37,13 +37,13 @@ document lookup、term lookup 和posting extent共用一次请求的 caller/prov
 
 ## Provider 接入门禁
 
-后续 provider adapter 必须新增 provider-neutral learned-sparse query/delta 类型，绑定 descriptor/config/generation/manifest，声明 `DeltaAware`、delete 与 pre-filter 能力，并实现 build/open/apply/query/statistics/verify/scrub。接入前必须补齐：
+后续 provider adapter 必须使用现有 provider-neutral learned-sparse query/document/delta 类型，绑定 descriptor/config/generation/manifest，声明 `DeltaAware`、delete 与实际可证明的 pre-filter 能力，并实现 build/open/apply/query/statistics/verify/scrub。接入前必须补齐：
 
 - buffered 与 External builder 共享相同 canonical projector；
 - building→ready→active 发布、重启 reconcile、reader pin、backup/restore 与损坏隔离；
 - apply error/panic/独立进程退出矩阵；
 - x86-64/ARM64 互产互读和物理持久盘 cold/warm/mixed 证据。
 
-截至 2026-09-24，`PagedSparseIndex`已实现连续 commit、首次触达的分页base witness、update/delete/insert/noop、base遮蔽、overlay posting重建、影子校验后Arc CAS发布、caller/provider双I/O预算、共享父池retained/staging内存所有权、容量降级、current snapshot查询，以及与resident oracle逐bit对照。内存或I/O准入失败发生在相应读取/发布前，旧watermark保持不变。
+截至 2026-09-24，`PagedSparseIndex`已实现连续 commit、首次触达的分页base witness、update/delete/insert/noop、base遮蔽、overlay posting重建、影子校验后Arc CAS发布、caller/provider双I/O预算、共享父池retained/staging内存所有权、容量降级、current snapshot查询，以及与resident oracle逐bit对照。内存或I/O准入失败发生在相应读取/发布前，旧watermark保持不变。provider-neutral强类型查询/文档/mutation合同、capability，以及 runtime sparse build/apply内存治理转发也已交付；resident oracle与分页实现复用这些合同，不再各自定义同名载荷。
 
 在其余门禁完成前，`PagedSparseIndex`只代表可验证的 base+delta 语义层，不宣称完整生产 `IndexProvider`。

@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use cognivium_common::{MemoryReservation, MemoryUsage, Result, SharedMemoryBudget, StableError};
 use cognivium_index_api::memory::{IndexMemoryEstimate, to_usize};
+use cognivium_index_api::sparse::SparseDocument;
 use cognivium_index_api::{
     ArtifactOpenMode, ArtifactSnapshot, IndexDelta, IndexDescriptor, IndexProvider, MutableIndex,
 };
@@ -117,6 +118,37 @@ impl IndexMemoryRuntime {
         let reservation = self.reserve(plan)?;
         let mut builder = provider.create(descriptor, normalized_config)?;
         builder.ingest(deltas)?;
+        let output = builder.finish()?;
+        output.index.verify()?;
+        governed::validate_build_output(plan, &output).inspect_err(|_| {
+            self.contract_violation();
+        })?;
+        self.counters
+            .build_admissions
+            .fetch_add(1, Ordering::Relaxed);
+        Ok(GovernedBuildOutput::new(
+            output,
+            plan,
+            reservation,
+            self.clone(),
+        ))
+    }
+
+    /// Builds a learned-sparse generation through the same hard memory gate as
+    /// generic index builds while preserving typed vocabulary ordinals.
+    pub fn build_sparse(
+        &self,
+        provider: &dyn IndexProvider,
+        descriptor: IndexDescriptor,
+        normalized_config: &[u8],
+        documents: &[SparseDocument],
+    ) -> Result<GovernedBuildOutput> {
+        let plan = provider
+            .build_sparse_memory(&descriptor, normalized_config, documents)?
+            .validate()?;
+        let reservation = self.reserve(plan)?;
+        let mut builder = provider.create(descriptor, normalized_config)?;
+        builder.ingest_sparse(documents)?;
         let output = builder.finish()?;
         output.index.verify()?;
         governed::validate_build_output(plan, &output).inspect_err(|_| {

@@ -10,50 +10,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, RwLock};
 
 use cognivium_common::{ResourceBudget, Result, StableError};
+pub use cognivium_index_api::sparse::{SparseDocument, SparseDocumentKey, SparseMutation};
 use cognivium_index_api::sparse::{SparseEmbedding, SparseEntry, SparseModelIdentity};
 use cognivium_types::{CommitSeq, ResourceId, TenantId};
-
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub struct SparseDocumentKey {
-    pub tenant: TenantId,
-    pub resource_id: ResourceId,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct SparseDocument {
-    pub key: SparseDocumentKey,
-    pub source_commit: CommitSeq,
-    pub embedding: SparseEmbedding,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub enum SparseMutation {
-    Upsert {
-        key: SparseDocumentKey,
-        embedding: Box<SparseEmbedding>,
-    },
-    Delete {
-        key: SparseDocumentKey,
-    },
-    Noop,
-}
-
-impl SparseMutation {
-    pub fn upsert(key: SparseDocumentKey, embedding: SparseEmbedding) -> Self {
-        Self::Upsert {
-            key,
-            embedding: Box::new(embedding),
-        }
-    }
-
-    pub const fn delete(key: SparseDocumentKey) -> Self {
-        Self::Delete { key }
-    }
-
-    pub const fn noop() -> Self {
-        Self::Noop
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SparseIndexLimits {

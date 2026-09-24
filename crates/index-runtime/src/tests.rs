@@ -5,6 +5,10 @@ use std::time::Duration;
 
 use cognivium_common::{Deadline, Digest, ResourceBudget, Result, SharedMemoryBudget, StableError};
 use cognivium_index_api::memory::IndexMemoryEstimate;
+use cognivium_index_api::sparse::{
+    SparseDocument, SparseEmbedding, SparseIndexQuery, SparseInferenceUsage, SparseModelIdentity,
+    SparseMutation, SparseOutputTransform,
+};
 use cognivium_index_api::{
     ArtifactBuildWorkspace, ArtifactByteSource, ArtifactFile, ArtifactKey, ArtifactManifest,
     ArtifactManifestBody, ArtifactManifestSeed, ArtifactOpenMode, ArtifactQuarantineReceipt,
@@ -81,6 +85,21 @@ impl Index for SpyIndex {
     fn resident_memory_bytes(&self) -> Result<u64> {
         Ok(self.resident.load(Ordering::Relaxed))
     }
+
+    fn search_sparse(
+        &self,
+        query: &SparseIndexQuery,
+        _budget: &mut ResourceBudget,
+    ) -> Result<CandidateSet> {
+        Ok(CandidateSet {
+            domain: self.descriptor.domain,
+            snapshot: query.snapshot,
+            ids: IdSet::default(),
+            scores: Vec::new(),
+            filter_provenance: FilterProvenance::default(),
+            authoritative_acl_checked: false,
+        })
+    }
 }
 
 impl MutableIndex for SpyIndex {
@@ -98,6 +117,27 @@ impl MutableIndex for SpyIndex {
         Ok(self.watermark())
     }
 
+    fn apply_sparse_memory(
+        &self,
+        _commit_seq: CommitSeq,
+        _mutations: &[SparseMutation],
+    ) -> Result<IndexMemoryEstimate> {
+        Ok(self.apply_plan)
+    }
+
+    fn apply_sparse(
+        &self,
+        commit_seq: CommitSeq,
+        _mutations: &[SparseMutation],
+        _budget: &mut ResourceBudget,
+    ) -> Result<IndexWatermark> {
+        self.apply_calls.fetch_add(1, Ordering::Relaxed);
+        self.resident
+            .store(self.apply_result_bytes, Ordering::Relaxed);
+        self.watermark.store(commit_seq.0, Ordering::Relaxed);
+        Ok(self.watermark())
+    }
+
     fn flush(&self) -> Result<IndexWatermark> {
         Ok(self.watermark())
     }
@@ -111,6 +151,10 @@ struct SpyBuilder {
 
 impl IndexBuilder for SpyBuilder {
     fn ingest(&mut self, _deltas: &[IndexDelta]) -> Result<()> {
+        Ok(())
+    }
+
+    fn ingest_sparse(&mut self, _documents: &[SparseDocument]) -> Result<()> {
         Ok(())
     }
 
@@ -174,6 +218,15 @@ impl IndexProvider for SpyProvider {
         _descriptor: &IndexDescriptor,
         _normalized_config: &[u8],
         _deltas: &[IndexDelta],
+    ) -> Result<IndexMemoryEstimate> {
+        Ok(self.plan)
+    }
+
+    fn build_sparse_memory(
+        &self,
+        _descriptor: &IndexDescriptor,
+        _normalized_config: &[u8],
+        _documents: &[SparseDocument],
     ) -> Result<IndexMemoryEstimate> {
         Ok(self.plan)
     }
@@ -268,6 +321,28 @@ fn watermark(sequence: u64) -> IndexWatermark {
         delta_seq: CommitSeq(sequence),
         schema_generation: Generation(0),
         policy_generation: Generation(0),
+    }
+}
+
+fn sparse_query(sequence: u64) -> SparseIndexQuery {
+    SparseIndexQuery {
+        tenant: TenantId::parse("tenant").unwrap(),
+        embedding: SparseEmbedding {
+            identity: SparseModelIdentity {
+                provider_id: ProviderId::parse("test.memory").unwrap(),
+                format: FormatVersion { major: 1, minor: 0 },
+                revision: "fixture-v1".into(),
+                model_digest: Digest::blake3(b"model"),
+                tokenizer_digest: Digest::blake3(b"tokenizer"),
+                vocabulary_digest: Digest::blake3(b"vocabulary"),
+                vocabulary_size: 8,
+                output_transform: SparseOutputTransform::SpladeMaxLog1pRelu,
+            },
+            entries: Vec::new(),
+            usage: SparseInferenceUsage::default(),
+        },
+        limit: 1,
+        snapshot: CommitSeq(sequence),
     }
 }
 
@@ -540,6 +615,38 @@ fn apply_rejection_happens_before_mutation_and_preserves_the_old_charge() {
     assert_eq!(handle.watermark().delta_seq, CommitSeq(0));
     assert_eq!(runtime.snapshot().memory.used, 612);
     assert_eq!(runtime.snapshot().rejections, 1);
+}
+
+#[test]
+fn typed_sparse_build_query_and_apply_preserve_runtime_governance() {
+    let runtime = IndexMemoryRuntime::isolated(4_096);
+    let provider = provider(IndexMemoryEstimate::retained(100), 100);
+    let handle = runtime
+        .build_sparse(&provider, descriptor(&provider), b"{}", &[])
+        .unwrap()
+        .into_non_persistent()
+        .unwrap()
+        .0;
+    assert_eq!(provider.create_calls.load(Ordering::Relaxed), 1);
+    let mut query_budget = ResourceBudget::new(1, 0, Deadline::after(Duration::from_secs(1)));
+    assert_eq!(
+        handle
+            .search_sparse(&sparse_query(0), &mut query_budget)
+            .unwrap()
+            .snapshot,
+        CommitSeq(0)
+    );
+    let mut apply_budget = ResourceBudget::new(1, 0, Deadline::after(Duration::from_secs(1)));
+    assert_eq!(
+        handle
+            .apply_sparse(CommitSeq(1), &[SparseMutation::noop()], &mut apply_budget)
+            .unwrap()
+            .delta_seq,
+        CommitSeq(1)
+    );
+    assert_eq!(provider.apply_calls.load(Ordering::Relaxed), 1);
+    assert_eq!(runtime.snapshot().apply_admissions, 1);
+    assert_eq!(runtime.snapshot().memory.used, 200 + 512);
 }
 
 #[test]

@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, RwLock};
 
 use cognivium_common::{Digest, ResourceBudget, Result, StableError};
-use cognivium_types::ProviderId;
+use cognivium_types::{CommitSeq, ProviderId, ResourceId, TenantId};
 use serde::{Deserialize, Serialize};
 
 use crate::FormatVersion;
@@ -130,6 +130,67 @@ pub struct SparseEmbedding {
     pub identity: SparseModelIdentity,
     pub entries: Vec<SparseEntry>,
     pub usage: SparseInferenceUsage,
+}
+
+/// Stable identity of one document in a tenant-partitioned sparse index.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(deny_unknown_fields)]
+pub struct SparseDocumentKey {
+    pub tenant: TenantId,
+    pub resource_id: ResourceId,
+}
+
+/// One versioned document accepted by a learned-sparse index builder.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SparseDocument {
+    pub key: SparseDocumentKey,
+    pub source_commit: CommitSeq,
+    pub embedding: SparseEmbedding,
+}
+
+/// Typed delta accepted by a learned-sparse mutable index.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case", tag = "operation", deny_unknown_fields)]
+pub enum SparseMutation {
+    Upsert {
+        key: SparseDocumentKey,
+        embedding: Box<SparseEmbedding>,
+    },
+    Delete {
+        key: SparseDocumentKey,
+    },
+    Noop,
+}
+
+impl SparseMutation {
+    pub fn upsert(key: SparseDocumentKey, embedding: SparseEmbedding) -> Self {
+        Self::Upsert {
+            key,
+            embedding: Box::new(embedding),
+        }
+    }
+
+    pub const fn delete(key: SparseDocumentKey) -> Self {
+        Self::Delete { key }
+    }
+
+    pub const fn noop() -> Self {
+        Self::Noop
+    }
+}
+
+/// Provider-neutral learned-sparse query. The embedding carries the exact
+/// model identity, preventing a provider from mixing incompatible ordinals.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SparseIndexQuery {
+    pub tenant: TenantId,
+    pub embedding: SparseEmbedding,
+    /// Architecture-stable wire bound; providers convert only after checking
+    /// their configured maximum.
+    pub limit: u32,
+    pub snapshot: CommitSeq,
 }
 
 impl SparseEmbedding {
@@ -419,5 +480,43 @@ mod tests {
         model.model_digest = Digest::blake3(b"model");
         model.revision = "bad\nrevision".into();
         assert!(model.validate().is_err());
+    }
+
+    #[test]
+    fn typed_index_contracts_round_trip_and_reject_unknown_wire_fields() {
+        let key = SparseDocumentKey {
+            tenant: TenantId::parse("tenant-a").unwrap(),
+            resource_id: ResourceId::parse("document-1").unwrap(),
+        };
+        let embedding = SparseEmbedding {
+            identity: identity("fixture.sparse"),
+            entries: vec![SparseEntry {
+                term_id: 3,
+                weight: 1.25,
+            }],
+            usage: SparseInferenceUsage {
+                input_bytes: 4,
+                token_count: 1,
+                output_non_zero: 1,
+            },
+        };
+        let mutation = SparseMutation::upsert(key.clone(), embedding.clone());
+        let encoded = serde_json::to_vec(&mutation).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<SparseMutation>(&encoded).unwrap(),
+            mutation
+        );
+        let query = SparseIndexQuery {
+            tenant: key.tenant,
+            embedding,
+            limit: 10,
+            snapshot: CommitSeq(7),
+        };
+        let mut value = serde_json::to_value(&query).unwrap();
+        value
+            .as_object_mut()
+            .unwrap()
+            .insert("unexpected".into(), serde_json::json!(true));
+        assert!(serde_json::from_value::<SparseIndexQuery>(value).is_err());
     }
 }

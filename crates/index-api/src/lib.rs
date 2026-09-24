@@ -54,6 +54,7 @@ pub enum QueryCapability {
     Temporal,
     RelationshipSeek,
     NumericRange,
+    LearnedSparse,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -722,6 +723,19 @@ pub trait Index: Send + Sync + std::fmt::Debug {
         ))
     }
 
+    /// Executes a learned-sparse query without encoding vocabulary ordinals or
+    /// weights into the generic string-field query representation.
+    fn search_sparse(
+        &self,
+        _query: &sparse::SparseIndexQuery,
+        _budget: &mut ResourceBudget,
+    ) -> Result<CandidateSet> {
+        Err(StableError::new(
+            "UNSUPPORTED_CAPABILITY",
+            "index does not support learned-sparse search",
+        ))
+    }
+
     /// Performs an administrative integrity scan under the caller's shared
     /// deadline and I/O budget. Persistent providers should override this to
     /// return [`IndexIntegrityDepth::FullArtifact`] after reading all artifact
@@ -749,11 +763,38 @@ pub trait MutableIndex: Index {
         Err(memory::contract_required("mutable index"))
     }
     fn apply(&self, deltas: &[IndexDelta]) -> Result<IndexWatermark>;
+    fn apply_sparse_memory(
+        &self,
+        _commit_seq: CommitSeq,
+        _mutations: &[sparse::SparseMutation],
+    ) -> Result<memory::IndexMemoryEstimate> {
+        Err(memory::contract_required("mutable sparse index"))
+    }
+    /// Applies one atomic, commit-ordered learned-sparse delta batch.
+    fn apply_sparse(
+        &self,
+        _commit_seq: CommitSeq,
+        _mutations: &[sparse::SparseMutation],
+        _budget: &mut ResourceBudget,
+    ) -> Result<IndexWatermark> {
+        Err(StableError::new(
+            "UNSUPPORTED_CAPABILITY",
+            "mutable index does not support learned-sparse deltas",
+        ))
+    }
     fn flush(&self) -> Result<IndexWatermark>;
 }
 
 pub trait IndexBuilder: Send {
     fn ingest(&mut self, deltas: &[IndexDelta]) -> Result<()>;
+    /// Ingests typed learned-sparse documents for providers advertising
+    /// [`QueryCapability::LearnedSparse`].
+    fn ingest_sparse(&mut self, _documents: &[sparse::SparseDocument]) -> Result<()> {
+        Err(StableError::new(
+            "UNSUPPORTED_CAPABILITY",
+            "index builder does not support learned-sparse documents",
+        ))
+    }
     fn finish(self: Box<Self>) -> Result<IndexBuildOutput>;
 }
 
@@ -806,6 +847,14 @@ pub trait IndexProvider: Send + Sync {
         _deltas: &[IndexDelta],
     ) -> Result<memory::IndexMemoryEstimate> {
         Err(memory::contract_required("index provider build"))
+    }
+    fn build_sparse_memory(
+        &self,
+        _descriptor: &IndexDescriptor,
+        _normalized_config: &[u8],
+        _documents: &[sparse::SparseDocument],
+    ) -> Result<memory::IndexMemoryEstimate> {
+        Err(memory::contract_required("sparse index provider build"))
     }
     fn create(
         &self,
@@ -957,6 +1006,10 @@ impl IndexRegistry {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
+    use cognivium_common::Deadline;
+
     use super::*;
 
     #[derive(Debug)]
@@ -1005,6 +1058,83 @@ mod tests {
         }
     }
 
+    #[derive(Debug)]
+    struct SparseDefaultIndex(IndexDescriptor);
+
+    impl Index for SparseDefaultIndex {
+        fn descriptor(&self) -> &IndexDescriptor {
+            &self.0
+        }
+
+        fn watermark(&self) -> IndexWatermark {
+            IndexWatermark {
+                base_seq: CommitSeq(1),
+                delta_seq: CommitSeq(1),
+                schema_generation: Generation(1),
+                policy_generation: Generation(1),
+            }
+        }
+
+        fn search(
+            &self,
+            _query: &IndexQuery,
+            _budget: &mut ResourceBudget,
+        ) -> Result<CandidateSet> {
+            Err(StableError::new("UNSUPPORTED_CAPABILITY", "stub"))
+        }
+
+        fn statistics(&self) -> Result<IndexStatistics> {
+            Ok(IndexStatistics {
+                entries: 0,
+                bytes: 0,
+                watermark: self.watermark(),
+            })
+        }
+
+        fn verify(&self) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    impl MutableIndex for SparseDefaultIndex {
+        fn apply(&self, _deltas: &[IndexDelta]) -> Result<IndexWatermark> {
+            Ok(self.watermark())
+        }
+
+        fn flush(&self) -> Result<IndexWatermark> {
+            Ok(self.watermark())
+        }
+    }
+
+    struct SparseDefaultBuilder;
+
+    impl IndexBuilder for SparseDefaultBuilder {
+        fn ingest(&mut self, _deltas: &[IndexDelta]) -> Result<()> {
+            Ok(())
+        }
+
+        fn finish(self: Box<Self>) -> Result<IndexBuildOutput> {
+            Err(StableError::new("NOT_IMPLEMENTED", "stub"))
+        }
+    }
+
+    fn sparse_default_descriptor() -> IndexDescriptor {
+        IndexDescriptor {
+            id: IndexId::parse("sparse-default").unwrap(),
+            provider: ProviderId::parse("sparse-default").unwrap(),
+            domain: Domain::Resource,
+            capabilities: CapabilitySet {
+                queries: BTreeSet::new(),
+                consistency: ConsistencyCapability::Synchronous,
+                supports_pre_filter: false,
+                supports_delete: false,
+            },
+            format: FormatVersion { major: 1, minor: 0 },
+            generation: Generation(1),
+            config_digest: Digest::blake3(b"config"),
+        }
+    }
+
     #[test]
     fn registry_rejects_duplicate_provider_ids() {
         let registry = IndexRegistry::default();
@@ -1013,6 +1143,47 @@ mod tests {
             .register(Arc::new(StubProvider(id.clone())))
             .unwrap();
         assert!(registry.register(Arc::new(StubProvider(id))).is_err());
+    }
+
+    #[test]
+    fn learned_sparse_spi_defaults_fail_closed() {
+        let index = SparseDefaultIndex(sparse_default_descriptor());
+        let identity = sparse::SparseModelIdentity {
+            provider_id: ProviderId::parse("sparse-default").unwrap(),
+            format: FormatVersion { major: 1, minor: 0 },
+            revision: "fixture-v1".into(),
+            model_digest: Digest::blake3(b"model"),
+            tokenizer_digest: Digest::blake3(b"tokenizer"),
+            vocabulary_digest: Digest::blake3(b"vocabulary"),
+            vocabulary_size: 8,
+            output_transform: sparse::SparseOutputTransform::SpladeMaxLog1pRelu,
+        };
+        let query = sparse::SparseIndexQuery {
+            tenant: TenantId::parse("tenant-a").unwrap(),
+            embedding: sparse::SparseEmbedding {
+                identity,
+                entries: Vec::new(),
+                usage: sparse::SparseInferenceUsage::default(),
+            },
+            limit: 1,
+            snapshot: CommitSeq(1),
+        };
+        let mut budget = ResourceBudget::new(1, 0, Deadline::after(Duration::from_secs(1)));
+        assert_eq!(
+            index.search_sparse(&query, &mut budget).unwrap_err().code,
+            "UNSUPPORTED_CAPABILITY"
+        );
+        assert_eq!(
+            index
+                .apply_sparse(CommitSeq(2), &[], &mut budget)
+                .unwrap_err()
+                .code,
+            "UNSUPPORTED_CAPABILITY"
+        );
+        assert_eq!(
+            SparseDefaultBuilder.ingest_sparse(&[]).unwrap_err().code,
+            "UNSUPPORTED_CAPABILITY"
+        );
     }
 
     #[test]

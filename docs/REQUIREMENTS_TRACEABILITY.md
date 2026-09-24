@@ -7,10 +7,10 @@
 以下项目已完成设计冻结，不得从 ADR 或 SPI 的存在推断完整实现：
 
 - [ADR-0278](adr/0278-portable-rabitq-quantization.md)，`Partial`：[RaBitQ 1-bit foundation 验证](RABITQ_1BIT_FOUNDATION_VERIFICATION.md)已实现可扩展量化 SPI/registry、safe Rust portable codec/估计器、完整性 artifact、独立量化候选图，并接入 `index-ann` 的 FP32 精排与 recall 激活门禁。Extended 4/7-bit、SIMD、双原生、真实领域质量集和持久盘性能尚未完成；压缩收益按总 artifact/常驻内存实测，不使用理论位载荷冒充整索引收益。
-- [ADR-0279](adr/0279-rust-learned-sparse-retrieval.md)，`Partial`：[learned-sparse foundation 验证](LEARNED_SPARSE_FOUNDATION_VERIFICATION.md)已实现独立 SPI/registry、规范稀疏输出、Rust SPLADE 后处理、离线模型 bundle、受治理 Rust 推理 adapter、resident加权posting/base+delta语义oracle、无raw-score的有界RRF，以及分页posting/term/document、canonical meta和有界四文件builder；现有text/vector融合已使用共通RRF。生产路径不含 Python、远程推理或模型下载。真实模型 E2E、生产External generation/Engine sparse接入、完整四通道hybrid、质量/性能和双原生仍未完成。
+- [ADR-0279](adr/0279-rust-learned-sparse-retrieval.md)，`Partial`：[learned-sparse foundation 验证](LEARNED_SPARSE_FOUNDATION_VERIFICATION.md)已实现独立 producer registry、规范稀疏输出、provider-neutral typed query/document/mutation与fail-closed index扩展、runtime typed build/apply内存治理、Rust SPLADE 后处理、离线模型 bundle、受治理 Rust 推理 adapter、resident加权posting/base+delta语义oracle、无raw-score的有界RRF，以及分页posting/term/document、canonical meta和有界四文件builder；现有text/vector融合已使用共通RRF。生产路径不含 Python、远程推理或模型下载。真实模型 E2E、生产External generation/Engine sparse接入、完整四通道hybrid、质量/性能和双原生仍未完成。
 - [ADR-0280](adr/0280-python-typescript-sdk.md)：Python sync/async 与 TypeScript ESM SDK，共享现有 protocol golden、安全边界、分页和真实服务 E2E。
 - [ADR-0281](adr/0281-agent-mcp-server.md)：独立 Rust MCP server，经稳定 SDK 访问数据库，支持有界 resources/tools、最小权限、审计、取消和协议互操作；不直接依赖 Engine。
-- [ADR-0282](adr/0282-learned-sparse-paged-artifact.md)/[ADR-0283](adr/0283-paged-sparse-delta-provider.md)，`Partial`：已实现独立raw weighted-posting page、term/document小根分页目录、连续extent、双层I/O预算、canonical meta、硬上限buffered四文件builder、跨架构golden，以及带共享父池内存所有权、连续原子apply、base遮蔽和resident逐bitoracle的分页base+delta语义层。External build、通用Provider和后续generation/Engine生命周期仍未实现；不得用当前语义层冒充完整生产Provider。
+- [ADR-0282](adr/0282-learned-sparse-paged-artifact.md)/[ADR-0283](adr/0283-paged-sparse-delta-provider.md)，`Partial`：已实现独立raw weighted-posting page、term/document小根分页目录、连续extent、双层I/O预算、canonical meta、硬上限buffered四文件builder、跨架构golden，以及带共享父池内存所有权、连续原子apply、base遮蔽和resident逐bitoracle的分页base+delta语义层；通用层已有typed query/build/apply合同和受治理runtime入口。External build、具体Provider和后续generation/Engine生命周期仍未实现；不得用当前语义层冒充完整生产Provider。
 
 所有新增生产代码继续使用 Rust 1.98.1；Linux x86-64 与原生 ARM64 是发布硬门禁。持久性能测试不得位于 `/tmp`/tmpfs，物理 HDD 结论必须来自物理机械盘 cold/warm/mixed 证据。
 

@@ -116,10 +116,10 @@ ADR-0271把repair transfer receipt升级为v2：HTTP客户端先显式构造Requ
 - `index-artifact-local`：实现与索引算法解耦的 byte-oriented ArtifactStore；统一生成 manifest，原子发布不可变 generation，打开前校验身份、摘要、长度、目录集合和资源上限；Manifest 与完整 snapshot 使用调用方注入的父级内存子池，clone 共享唯一 charge，资源背压与内容损坏分离，只有不可信或未引用制品进入隔离。
 - `index-runtime`：不依赖 Engine 和具体算法的 Provider 内存管理层；在 create/open/apply 前执行 checked 峰值准入，验证操作后常驻合同，以最后 `Arc` owner 释放计费，并分类统计 build/open/apply、拒绝与合同违规。
 - `analyzer-unicode`：Index API 下的可注册文本分析器实现，提供确定性中文 unigram/bigram 与 Latin 归一、position/offset 和三层资源限制。
-- `index-api::sparse`：与 lexical Analyzer 分离的 learned-sparse foundation；模型/tokenizer/vocabulary digest 共同绑定稳定 identity，输出仅允许按词表ordinal严格递增的有限正权重，并由不可替换 registry 装配 provider。
+- `index-api::sparse`：与 lexical Analyzer 分离的 learned-sparse foundation；模型/tokenizer/vocabulary digest 共同绑定稳定 identity，输出仅允许按词表ordinal严格递增的有限正权重，并由不可替换 registry 装配 producer。查询、builder document和commit mutation均为provider-neutral强类型；`Index`/`MutableIndex`/`IndexBuilder`/`IndexProvider`的可选扩展默认fail-closed，runtime对typed build/apply复用统一内存准入和健康熔断。
 - `learned-sparse-model`：验证无网络模型 bundle 的路径、角色、大小和摘要，使用目录句柄相对打开与`NOFOLLOW`保留已验证文件身份；同时提供 safe Rust 的 SPLADE `log1p(relu)`、attention mask 和token轴max-pooling oracle。
 - `learned-sparse-fastembed`：只从已验证 bundle 构造 Rust sparse runtime；不启用在线模型仓库，ONNX Runtime动态库必须经绝对路径、大小、摘要和文件描述符加载，session构建前持有显式常驻内存reservation。该crate是推理adapter，不拥有posting、hybrid或Engine生命周期。
-- `index-sparse-core`：learned-sparse 加权 posting 的 I/O 无关 resident oracle；模型身份、tenant、base+delta遮蔽、原子批次、水位、唯一候选预算、固定term顺序dot-product和稳定tie-break均独立于BM25 position posting。它是后续分页格式的语义基线，不冒充磁盘Provider。
+- `index-sparse-core`：learned-sparse 加权 posting 的 I/O 无关 resident oracle；复用`index-api`的typed document/mutation，模型身份、tenant、base+delta遮蔽、原子批次、水位、唯一候选预算、固定term顺序dot-product和稳定tie-break均独立于BM25 position posting。它是后续分页格式的语义基线，不冒充磁盘Provider。
 - `index-sparse-paged`：learned-sparse专属分页格式与delta语义层；当前交付raw weighted-posting page codec、term/document小根分页目录、连续extent reader、canonical meta、硬上限四文件builder、分页查询和resident delta overlay。完整模型/配置/水位/shape/逐文件长度及BLAKE3绑定，并验证tenant/term/page/前页链、canonical FP32、目录/extent/fence/计数、查询与overlay父池内存、连续原子apply、update/delete/insert/noop、base遮蔽、唯一候选与双层I/O预算、稳定f64点积、CRC和跨架构golden。External build与通用Provider仍开放；delta边界见ADR-0283。
 - `ranking`：不接收通道原始分数的有界RRF共通模块；通道名/权重/候选数/唯一候选数失败关闭，按通道名规范累加并输出逐通道rank provenance。
 - `index-bm25`：仅依赖 Index/Analyzer contracts 的持久全文 provider；二进制文档表和 tenant 前缀 postings 保存 delta-coded positions，支持 Any/All/Phrase、稳定 BM25 排序、bounded delta overlay、artifact reopen 与结构复核。
