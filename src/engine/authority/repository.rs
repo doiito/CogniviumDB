@@ -70,11 +70,61 @@ pub(in crate::engine) trait AuthorityReadSnapshot: Send + Sync {
 
     fn claim(&self, tenant: &str, id: &str) -> Result<Claim>;
 
+    /// Resolves no more than 256 Claims in caller order. Missing objects retain
+    /// their input slot so ordered callers never infer storage-key order.
+    fn claims_by_ids(
+        &self,
+        tenant: &str,
+        ids: &[String],
+        deadline: Deadline,
+    ) -> Result<Vec<Option<Claim>>> {
+        if ids.len() > 256 {
+            return Err(Error::InvalidInput(
+                "authority Claim batch exceeds 256 rows".into(),
+            ));
+        }
+        ids.iter()
+            .map(|id| {
+                deadline.check().map_err(|_| Error::DeadlineExceeded)?;
+                match self.claim(tenant, id) {
+                    Ok(value) => Ok(Some(value)),
+                    Err(Error::NotFound) => Ok(None),
+                    Err(error) => Err(error),
+                }
+            })
+            .collect()
+    }
+
     fn contradiction_relation(&self, _tenant: &str, _id: &str) -> Result<ContradictionRelation> {
         Err(Error::NotFound)
     }
 
     fn resource(&self, tenant: &str, id: &str) -> Result<ResourceObject>;
+
+    /// Resolves no more than 256 Resources in caller order. Deleted and missing
+    /// objects retain a None slot.
+    fn resources_by_ids(
+        &self,
+        tenant: &str,
+        ids: &[String],
+        deadline: Deadline,
+    ) -> Result<Vec<Option<ResourceObject>>> {
+        if ids.len() > 256 {
+            return Err(Error::InvalidInput(
+                "authority Resource batch exceeds 256 rows".into(),
+            ));
+        }
+        ids.iter()
+            .map(|id| {
+                deadline.check().map_err(|_| Error::DeadlineExceeded)?;
+                match self.resource(tenant, id) {
+                    Ok(value) => Ok(Some(value)),
+                    Err(Error::NotFound) => Ok(None),
+                    Err(error) => Err(error),
+                }
+            })
+            .collect()
+    }
 
     /// Returns the latest resource version including a tombstone. Commit
     /// projection uses this to close the exact predecessor before replacement.

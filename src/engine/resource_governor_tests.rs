@@ -184,6 +184,7 @@ fn recovery_proof_child_must_fit_process_memory_before_directory_creation() {
     let smaller_child = 64 * 1024 * 1024;
     config.resources.query_result_memory_hard_bytes = smaller_child;
     config.resources.query_wire_memory_hard_bytes = smaller_child;
+    config.resources.ordered_identity_memory_hard_bytes = smaller_child;
     config.resources.page_codec_session_hard_bytes = smaller_child;
     config.resources.index_artifact_load_hard_bytes = smaller_child;
     config.resources.index_provider_memory_hard_bytes = smaller_child;

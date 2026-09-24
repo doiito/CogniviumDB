@@ -70,6 +70,82 @@ impl LocalAuthoritySnapshot {
         })
     }
 
+    fn read_objects_by_ids<T: AuthorityObject>(
+        &self,
+        tenant: &str,
+        ids: &[String],
+        deadline: Deadline,
+    ) -> Result<Vec<Option<T>>> {
+        const MAX_BATCH_ROWS: usize = 256;
+        if ids.len() > MAX_BATCH_ROWS {
+            return Err(Error::InvalidInput(
+                "authority object batch exceeds 256 rows".into(),
+            ));
+        }
+        deadline.check().map_err(authority_read_error)?;
+        let mut keys = Vec::new();
+        keys.try_reserve_exact(ids.len())
+            .map_err(|_| Error::Backpressure {
+                code: "AUTHORITY_LIMIT".into(),
+                message: "authority object key batch allocation failed".into(),
+            })?;
+        keys.extend(ids.iter().map(|id| object_key::<T>(tenant, id)));
+        let rows = self
+            .objects
+            .get_rows_with_options(
+                &keys,
+                PointBatchOptions {
+                    deadline: Some(deadline),
+                    observer: None,
+                },
+            )
+            .map_err(authority_read_error)?;
+        let mut objects = rows
+            .into_iter()
+            .zip(ids)
+            .map(|(row, id)| {
+                row.map(|row| self.decode_requested::<T>(&row, tenant, id))
+                    .transpose()
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let Some(closures) = &self.closures else {
+            return Ok(objects);
+        };
+        let mut closure_keys = Vec::new();
+        closure_keys
+            .try_reserve_exact(objects.iter().flatten().count())
+            .map_err(|_| Error::Backpressure {
+                code: "AUTHORITY_LIMIT".into(),
+                message: "authority closure key batch allocation failed".into(),
+            })?;
+        closure_keys.extend(objects.iter().flatten().map(closure_key));
+        let closure_rows = closures
+            .get_rows_with_options(
+                &closure_keys,
+                PointBatchOptions {
+                    deadline: Some(deadline),
+                    observer: None,
+                },
+            )
+            .map_err(authority_read_error)?;
+        let mut closure_rows = closure_rows.into_iter();
+        for object in &mut objects {
+            let Some(value) = object.take() else {
+                continue;
+            };
+            let closure = closure_rows.next().ok_or_else(|| {
+                corrupt_message("authority closure batch lost caller-order alignment")
+            })?;
+            *object = Some(self.apply_closure(value, closure.as_ref())?);
+        }
+        if closure_rows.next().is_some() {
+            return Err(corrupt_message(
+                "authority closure batch exceeded caller-order alignment",
+            ));
+        }
+        Ok(objects)
+    }
+
     fn get<T: AuthorityObject>(&self, tenant: &str, id: &str) -> Result<Option<T>> {
         let key = object_key::<T>(tenant, id);
         self.objects
@@ -420,6 +496,15 @@ impl AuthorityReadSnapshot for LocalAuthoritySnapshot {
         self.get(tenant, id)?.ok_or(Error::NotFound)
     }
 
+    fn claims_by_ids(
+        &self,
+        tenant: &str,
+        ids: &[String],
+        deadline: Deadline,
+    ) -> Result<Vec<Option<Claim>>> {
+        self.read_objects_by_ids(tenant, ids, deadline)
+    }
+
     fn contradiction_relation(&self, tenant: &str, id: &str) -> Result<ContradictionRelation> {
         self.objects
             .get_row(&contradiction::format::relation_key(tenant, id))
@@ -431,6 +516,19 @@ impl AuthorityReadSnapshot for LocalAuthoritySnapshot {
 
     fn resource(&self, tenant: &str, id: &str) -> Result<ResourceObject> {
         self.read_resource(tenant, id)
+    }
+
+    fn resources_by_ids(
+        &self,
+        tenant: &str,
+        ids: &[String],
+        deadline: Deadline,
+    ) -> Result<Vec<Option<ResourceObject>>> {
+        Ok(self
+            .read_objects_by_ids::<ResourceObject>(tenant, ids, deadline)?
+            .into_iter()
+            .map(|resource| resource.filter(|resource| !resource.deleted))
+            .collect())
     }
 
     fn resource_version(&self, tenant: &str, id: &str) -> Result<ResourceObject> {

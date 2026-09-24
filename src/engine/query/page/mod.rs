@@ -1,5 +1,6 @@
 mod execute;
 mod registry;
+mod streaming;
 
 use serde::{Deserialize, Serialize};
 

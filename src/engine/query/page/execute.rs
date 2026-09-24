@@ -6,9 +6,9 @@ use crate::engine::query::result_memory;
 use crate::engine::query::validate_query_request;
 use crate::engine::*;
 
-const TOKEN_WIRE_PLACEHOLDER: &str = "00000000-0000-4000-8000-000000000000";
+pub(super) const TOKEN_WIRE_PLACEHOLDER: &str = "00000000-0000-4000-8000-000000000000";
 
-struct MaterializedResult {
+pub(super) struct MaterializedResult {
     mode: ExplainMode,
     snapshot_seq: u64,
     valid_time: TimestampMillis,
@@ -17,23 +17,40 @@ struct MaterializedResult {
     _result_memory: Option<QueryResultLease>,
 }
 
-pub(super) struct CursorState {
+pub(super) struct MaterializedCursorState {
     result: Arc<MaterializedResult>,
     offset: usize,
     page_rows: usize,
     ordinal: u64,
 }
 
+pub(super) enum CursorState {
+    Materialized(MaterializedCursorState),
+    Streaming(super::streaming::StreamingCursorState),
+}
+
 impl fmt::Debug for CursorState {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("CursorState")
-            .field("snapshot", &self.result.snapshot_seq)
-            .field("total_rows", &self.result.rows.len())
-            .field("offset", &self.offset)
-            .field("page_rows", &self.page_rows)
-            .field("ordinal", &self.ordinal)
-            .finish_non_exhaustive()
+        match self {
+            Self::Materialized(cursor) => formatter
+                .debug_struct("MaterializedCursorState")
+                .field("snapshot", &cursor.result.snapshot_seq)
+                .field("total_rows", &cursor.result.rows.len())
+                .field("offset", &cursor.offset)
+                .field("page_rows", &cursor.page_rows)
+                .field("ordinal", &cursor.ordinal)
+                .finish_non_exhaustive(),
+            Self::Streaming(cursor) => cursor.fmt(formatter),
+        }
+    }
+}
+
+impl CursorState {
+    fn page_rows(&self) -> usize {
+        match self {
+            Self::Materialized(cursor) => cursor.page_rows,
+            Self::Streaming(cursor) => cursor.page_rows(),
+        }
     }
 }
 
@@ -53,10 +70,18 @@ impl Database {
         request: &QueryPageRequest,
     ) -> std::result::Result<QueryPageResponse, super::super::QueryFailure> {
         match (&request.query, &request.continuation) {
-            (Some(query), None) => self.begin_query_page(tenant, query, request.page_rows),
-            (None, Some(continuation)) => self
-                .continue_query_page(tenant, continuation, request.page_rows)
-                .map_err(super::super::QueryFailure::without_receipt),
+            (Some(query), None) => self.begin_query_page(
+                tenant,
+                query,
+                request.page_rows,
+                request.execution.unwrap_or_default(),
+            ),
+            (None, Some(continuation)) if request.execution.is_none() => {
+                self.continue_query_page(tenant, continuation, request.page_rows)
+            }
+            (None, Some(_)) => Err(super::super::QueryFailure::without_receipt(
+                invalid_request("execution cannot change after a query page session starts"),
+            )),
             _ => Err(super::super::QueryFailure::without_receipt(
                 invalid_request("exactly one of query or continuation must be provided"),
             )),
@@ -68,6 +93,7 @@ impl Database {
         tenant: &str,
         request: &QueryRequest,
         requested_page_rows: Option<usize>,
+        execution: QueryPageExecution,
     ) -> std::result::Result<QueryPageResponse, super::super::QueryFailure> {
         validate_query_request(tenant, request)
             .map_err(super::super::QueryFailure::without_receipt)?;
@@ -79,24 +105,17 @@ impl Database {
             .query_pages
             .reserve(tenant)
             .map_err(super::super::QueryFailure::without_receipt)?;
-        let response = self.query_with_receipt(tenant, request)?;
-        let result = Arc::new(MaterializedResult {
-            mode: response.mode,
-            snapshot_seq: response.snapshot_seq,
-            valid_time: response.valid_time,
-            rows: response.rows,
-            plan: response.plan,
-            _result_memory: response._result_memory,
-        });
-        let cursor = CursorState {
-            result,
-            offset: 0,
-            page_rows,
-            ordinal: 0,
+        let (mut response, next) = match execution {
+            QueryPageExecution::Materialized => {
+                self.begin_materialized_page(tenant, request, page_rows)?
+            }
+            QueryPageExecution::Streaming => {
+                super::streaming::begin(self, tenant, request, page_rows, false)?
+            }
+            QueryPageExecution::Auto => {
+                super::streaming::begin(self, tenant, request, page_rows, true)?
+            }
         };
-        let (mut response, next) = self
-            .execute_query_page_cursor(&cursor)
-            .map_err(super::super::QueryFailure::without_receipt)?;
         if let Some(next) = next {
             response.continuation = Some(
                 reservation
@@ -106,6 +125,7 @@ impl Database {
             response.complete = false;
             response._continuation_newly_published = true;
         }
+        self.query_pages.record_session(response.receipt.execution);
         Ok(response)
     }
 
@@ -114,17 +134,25 @@ impl Database {
         tenant: &str,
         continuation: &str,
         requested_page_rows: Option<usize>,
-    ) -> Result<QueryPageResponse> {
-        let token = self.query_pages.resolve(tenant, continuation)?;
-        if requested_page_rows.is_some_and(|rows| rows != token.cursor.page_rows) {
-            return Err(invalid_request(
-                "page_rows cannot change after a query page session starts",
+    ) -> std::result::Result<QueryPageResponse, super::super::QueryFailure> {
+        let token = self
+            .query_pages
+            .resolve(tenant, continuation)
+            .map_err(super::super::QueryFailure::without_receipt)?;
+        if requested_page_rows.is_some_and(|rows| rows != token.cursor.page_rows()) {
+            return Err(super::super::QueryFailure::without_receipt(
+                invalid_request("page_rows cannot change after a query page session starts"),
             ));
         }
-        let _execution = token.lock_execution()?;
+        let _execution = token
+            .lock_execution()
+            .map_err(super::super::QueryFailure::without_receipt)?;
         let (mut response, next) = self.execute_query_page_cursor(&token.cursor)?;
         if let Some(next) = next {
-            let (successor, created) = self.query_pages.publish_successor(&token, next)?;
+            let (successor, created) = self
+                .query_pages
+                .publish_successor(&token, next)
+                .map_err(super::super::QueryFailure::without_receipt)?;
             response.continuation = Some(successor);
             response.complete = false;
             response._continuation_newly_published = created;
@@ -136,6 +164,44 @@ impl Database {
     fn execute_query_page_cursor(
         &self,
         cursor: &CursorState,
+    ) -> std::result::Result<(QueryPageResponse, Option<CursorState>), super::super::QueryFailure>
+    {
+        match cursor {
+            CursorState::Materialized(cursor) => self
+                .execute_materialized_page_cursor(cursor)
+                .map_err(super::super::QueryFailure::without_receipt),
+            CursorState::Streaming(cursor) => super::streaming::execute(self, cursor),
+        }
+    }
+
+    pub(super) fn begin_materialized_page(
+        &self,
+        tenant: &str,
+        request: &QueryRequest,
+        page_rows: usize,
+    ) -> std::result::Result<(QueryPageResponse, Option<CursorState>), super::super::QueryFailure>
+    {
+        let response = self.query_with_receipt(tenant, request)?;
+        let result = Arc::new(MaterializedResult {
+            mode: response.mode,
+            snapshot_seq: response.snapshot_seq,
+            valid_time: response.valid_time,
+            rows: response.rows,
+            plan: response.plan,
+            _result_memory: response._result_memory,
+        });
+        self.execute_materialized_page_cursor(&MaterializedCursorState {
+            result,
+            offset: 0,
+            page_rows,
+            ordinal: 0,
+        })
+        .map_err(super::super::QueryFailure::without_receipt)
+    }
+
+    fn execute_materialized_page_cursor(
+        &self,
+        cursor: &MaterializedCursorState,
     ) -> Result<(QueryPageResponse, Option<CursorState>)> {
         let total_rows = cursor.result.rows.len();
         if cursor.offset > total_rows {
@@ -152,11 +218,13 @@ impl Database {
             &cursor.result.rows[cursor.offset..next_offset],
             &self.query_result_memory,
         )?;
-        let next = (next_offset < total_rows).then(|| CursorState {
-            result: Arc::clone(&cursor.result),
-            offset: next_offset,
-            page_rows: cursor.page_rows,
-            ordinal: cursor.ordinal.saturating_add(1),
+        let next = (next_offset < total_rows).then(|| {
+            CursorState::Materialized(MaterializedCursorState {
+                result: Arc::clone(&cursor.result),
+                offset: next_offset,
+                page_rows: cursor.page_rows,
+                ordinal: cursor.ordinal.saturating_add(1),
+            })
         });
         let has_next = next.is_some();
         let mut response = QueryPageResponse {
@@ -170,13 +238,18 @@ impl Database {
                 ordinal: cursor.ordinal,
                 row_offset: cursor.offset,
                 next_row_offset: next_offset,
-                total_rows,
+                total_rows: Some(total_rows),
                 source_plan_digest: cursor.result.plan.plan_digest.clone(),
                 source_physical_plan_digest: cursor.result.plan.physical_plan_digest.clone(),
                 source_scanned_rows: cursor.result.plan.scanned_rows,
                 storage_typed_scan: cursor.result.plan.storage_typed_scan.clone(),
                 result_admitted_bytes: usize::MAX,
                 result_retained_bytes: usize::MAX,
+                execution: QueryPageExecution::Materialized,
+                source_complete: true,
+                ordered_identity_candidates: 0,
+                authority_point_reads: 0,
+                authority_point_batch_calls: 0,
             },
             _result_memory: None,
             _continuation_newly_published: false,
@@ -186,6 +259,8 @@ impl Database {
         response.receipt.result_admitted_bytes = memory.bytes();
         response.receipt.result_retained_bytes = retained;
         response._result_memory = Some(memory.finish());
+        self.query_pages
+            .record_page(QueryPageExecution::Materialized);
         Ok((response, next))
     }
 

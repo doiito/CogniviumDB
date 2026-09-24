@@ -1192,8 +1192,8 @@ paths:
         "408": { description: Query deadline exceeded }
   /v1/query/pages:
     post:
-      summary: Execute once and page an immutable, snapshot-pinned query result
-      description: The first request carries query; continuation requests carry only the opaque process-local capability. A session retains the already ordered final result under the query-result memory hard limit until its absolute TTL.
+      summary: Page an immutable, snapshot-pinned query result
+      description: The first request carries query and may select materialized, streaming, or auto execution. Materialized is the backward-compatible default. Streaming is accepted only for a single Claim or Resource without relationship, aggregate, explicit ordering, or EXPLAIN, and retains a fixed logical-identity root plus authority snapshot instead of the full result. Continuation requests carry only the opaque process-local capability; page size and execution strategy cannot change. All sessions have an absolute TTL and are governed by the query-result memory hard limit.
       security: [{ bearerAuth: [] }]
       requestBody:
         required: true
@@ -1221,6 +1221,7 @@ paths:
                         deadline_ms: { type: integer, minimum: 1, maximum: 30000, default: 1000 }
                         consistency: { type: string, enum: [strict], default: strict }
                     page_rows: { type: integer, minimum: 1, maximum: 4096 }
+                    execution: { type: string, enum: [materialized, streaming, auto], default: materialized }
                 - type: object
                   required: [continuation]
                   additionalProperties: false
@@ -1249,13 +1250,18 @@ paths:
                       ordinal: { type: integer, minimum: 0 }
                       row_offset: { type: integer, minimum: 0 }
                       next_row_offset: { type: integer, minimum: 0 }
-                      total_rows: { type: integer, minimum: 0 }
+                      total_rows: { type: [integer, "null"], minimum: 0, description: Null for an incomplete streaming source; exact on completion. }
                       source_plan_digest: { type: string }
                       source_physical_plan_digest: { type: string }
                       source_scanned_rows: { type: [integer, "null"], minimum: 0 }
                       storage_typed_scan: { type: [object, "null"] }
                       result_admitted_bytes: { type: integer, minimum: 0 }
                       result_retained_bytes: { type: integer, minimum: 0 }
+                      execution: { type: string, enum: [materialized, streaming], default: materialized }
+                      source_complete: { type: boolean, default: true }
+                      ordered_identity_candidates: { type: integer, minimum: 0, default: 0 }
+                      authority_point_reads: { type: integer, minimum: 0, default: 0 }
+                      authority_point_batch_calls: { type: integer, minimum: 0, default: 0 }
         "400": { description: Invalid JSON or source query }
         "401": { description: Missing or invalid authentication }
         "408": { description: Initial query deadline exceeded }

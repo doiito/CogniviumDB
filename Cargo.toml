@@ -41,6 +41,7 @@ members = [
     "crates/retention-catalog",
     "crates/retention-paged",
     "crates/index-scalar",
+    "crates/index-ordered",
     "crates/query",
     "crates/semantic",
     "crates/testkit",
@@ -160,6 +161,11 @@ name = "cognivium-claim-batch-bench"
 path = "src/bin/cognivium-claim-batch-bench.rs"
 
 [[bin]]
+name = "cognivium-query-page-bench"
+path = "src/bin/cognivium-query-page-bench.rs"
+required-features = ["hdd-benchmark"]
+
+[[bin]]
 name = "cognivium-replication-hdd-operational"
 path = "src/bin/cognivium-replication-hdd-operational.rs"
 required-features = ["hdd-benchmark"]
@@ -220,6 +226,7 @@ cognivium-retention-api = { path = "crates/retention-api" }
 cognivium-retention-catalog = { path = "crates/retention-catalog" }
 cognivium-retention-paged = { path = "crates/retention-paged" }
 cognivium-index-scalar = { path = "crates/index-scalar" }
+cognivium-index-ordered = { path = "crates/index-ordered" }
 cognivium-query = { path = "crates/query" }
 cognivium-semantic = { path = "crates/semantic" }
 cognivium-storage-api = { path = "crates/storage-api" }

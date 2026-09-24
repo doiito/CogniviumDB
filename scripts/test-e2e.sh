@@ -302,6 +302,30 @@ echo "${graph_bundle}" | grep -q '"graph_access_operator":"CsrCscGraphExpand"'
 echo "${graph_bundle}" | grep -q '"graph_adjacency_visits":'
 curl --fail --silent "http://127.0.0.1:${port}/v1/indexes/claim-graph/generations" -H 'authorization: Bearer system-integration-key' | grep -q '"artifact":{"manifest_digest"'
 
+# Exercise the production HTTP boundary, opaque continuation rotation and exact
+# completion receipt for constant-result-memory logical-order pagination.
+streaming_page_one="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/query/pages" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"query":{"cypher":"MATCH (r:Resource) WHERE r.attr.ordinal >= 0 RETURN r.id LIMIT 3","valid_time":150,"max_rows":3,"max_scan_rows":1000,"deadline_ms":1000,"consistency":"strict"},"page_rows":1,"execution":"streaming"}')"
+assert_contains "${streaming_page_one}" '"id":"composed-access-0"' 'streaming page one row'
+assert_contains "${streaming_page_one}" '"complete":false' 'streaming page one incomplete'
+assert_contains "${streaming_page_one}" '"total_rows":null' 'streaming page one unknown total'
+assert_contains "${streaming_page_one}" '"execution":"streaming"' 'streaming page one strategy'
+assert_contains "${streaming_page_one}" '"source_complete":false' 'streaming page one source state'
+streaming_cursor_one="$(echo "${streaming_page_one}" | sed -n 's/.*"continuation":"\([^"]*\)".*/\1/p')"
+test -n "${streaming_cursor_one}"
+
+streaming_page_two="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/query/pages" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d "{\"continuation\":\"${streaming_cursor_one}\",\"page_rows\":1}")"
+assert_contains "${streaming_page_two}" '"id":"composed-access-1"' 'streaming page two row'
+assert_contains "${streaming_page_two}" '"ordinal":1' 'streaming page two ordinal'
+streaming_cursor_two="$(echo "${streaming_page_two}" | sed -n 's/.*"continuation":"\([^"]*\)".*/\1/p')"
+test -n "${streaming_cursor_two}"
+test "${streaming_cursor_two}" != "${streaming_cursor_one}"
+
+streaming_page_three="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/query/pages" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d "{\"continuation\":\"${streaming_cursor_two}\",\"page_rows\":1}")"
+assert_contains "${streaming_page_three}" '"id":"composed-access-10"' 'streaming page three row'
+assert_contains "${streaming_page_three}" '"complete":true' 'streaming page completion'
+assert_contains "${streaming_page_three}" '"total_rows":3' 'streaming exact completed total'
+assert_contains "${streaming_page_three}" '"authority_point_batch_calls":3' 'streaming cumulative authority batches'
+
 kill -TERM "${server_pid}"
 wait "${server_pid}"
 server_pid=""
@@ -544,4 +568,4 @@ assert_contains "${replica_verify}" '"valid": true' 'replica fenced generation v
 source ./scripts/test-admission-e2e.sh
 source ./scripts/test-source-pressure-e2e.sh
 
-echo 'E2E PASS: auth, canonical semantic transaction, Shape gate, Ontology inference, Projection shadow build/materialization, parameterized time-travel query/explain, typed predicates, provider-neutral exact/string-range/numeric-range/prefix/temporal/intersection and relationship endpoint access, version-bound Artifact evidence, typed resource/evidence relationship join/count and bounded RELATED paths, knowledge, atomic Claim batch transitions, resources, bounded durable Memory TTL reaping, provenance, receipts, CDC cursor, scalar/eager and paged BM25/paged exact vector/CSR-CSC graph generation activation, persistent delta catch-up, exact degradation and self-healing rebuild, lease-aware reclamation, artifact backup, restart recovery, verified replica snapshot seed, read-only fencing and pre-WAL admission/backpressure/cancellation/idempotent retry'
+echo 'E2E PASS: auth, canonical semantic transaction, Shape gate, Ontology inference, Projection shadow build/materialization, parameterized time-travel query/explain, typed predicates, provider-neutral exact/string-range/numeric-range/prefix/temporal/intersection and relationship endpoint access, constant-result-memory streaming query pagination, version-bound Artifact evidence, typed resource/evidence relationship join/count and bounded RELATED paths, knowledge, atomic Claim batch transitions, resources, bounded durable Memory TTL reaping, provenance, receipts, CDC cursor, scalar/eager and paged BM25/paged exact vector/CSR-CSC graph generation activation, persistent delta catch-up, exact degradation and self-healing rebuild, lease-aware reclamation, artifact backup, restart recovery, verified replica snapshot seed, read-only fencing and pre-WAL admission/backpressure/cancellation/idempotent retry'

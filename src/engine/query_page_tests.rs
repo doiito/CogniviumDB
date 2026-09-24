@@ -75,6 +75,7 @@ fn collect_pages(
         query: Some(query),
         continuation: None,
         page_rows: Some(page_rows),
+        execution: None,
     };
     let mut rows = Vec::new();
     let mut receipts = Vec::new();
@@ -91,6 +92,40 @@ fn collect_pages(
             query: None,
             continuation: Some(continuation),
             page_rows: None,
+            execution: None,
+        };
+    }
+    (rows, receipts)
+}
+
+fn collect_streaming_pages(
+    db: &Database,
+    tenant: &str,
+    query: QueryRequest,
+    page_rows: usize,
+) -> (Vec<serde_json::Value>, Vec<QueryPageReceipt>) {
+    let mut request = QueryPageRequest {
+        query: Some(query),
+        continuation: None,
+        page_rows: Some(page_rows),
+        execution: Some(QueryPageExecution::Streaming),
+    };
+    let mut rows = Vec::new();
+    let mut receipts = Vec::new();
+    loop {
+        let response = db.query_page(tenant, &request).unwrap();
+        rows.extend(response.rows);
+        receipts.push(response.receipt);
+        let Some(continuation) = response.continuation else {
+            assert!(response.complete);
+            break;
+        };
+        assert!(!response.complete);
+        request = QueryPageRequest {
+            query: None,
+            continuation: Some(continuation),
+            page_rows: None,
+            execution: None,
         };
     }
     (rows, receipts)
@@ -124,6 +159,7 @@ fn page_capability_replay_is_idempotent_and_tenant_fenced() {
                 query: Some(query_request("MATCH (r:Resource) RETURN r.id LIMIT 12")),
                 continuation: None,
                 page_rows: Some(4),
+                execution: None,
             },
         )
         .unwrap();
@@ -135,6 +171,7 @@ fn page_capability_replay_is_idempotent_and_tenant_fenced() {
                 query: None,
                 continuation: Some(token.clone()),
                 page_rows: Some(5),
+                execution: None,
             },
         )
         .unwrap_err();
@@ -145,6 +182,7 @@ fn page_capability_replay_is_idempotent_and_tenant_fenced() {
         query: None,
         continuation: Some(token.clone()),
         page_rows: None,
+        execution: None,
     };
     let second = db.query_page("tenant-a", &continuation_request).unwrap();
     let replay = db.query_page("tenant-a", &continuation_request).unwrap();
@@ -160,6 +198,7 @@ fn page_capability_replay_is_idempotent_and_tenant_fenced() {
                 query: None,
                 continuation: Some(token),
                 page_rows: None,
+                execution: None,
             },
         )
         .unwrap_err();
@@ -176,6 +215,7 @@ fn materialized_page_capability_survives_checkpoint_without_snapshot_drift() {
                 query: Some(query_request("MATCH (r:Resource) RETURN r.id LIMIT 24")),
                 continuation: None,
                 page_rows: Some(5),
+                execution: None,
             },
         )
         .unwrap();
@@ -194,6 +234,7 @@ fn materialized_page_capability_survives_checkpoint_without_snapshot_drift() {
                 query: None,
                 continuation: Some(token),
                 page_rows: None,
+                execution: None,
             },
         )
         .unwrap();
@@ -221,6 +262,7 @@ fn ordered_queries_preserve_atomic_order_and_malformed_requests_fail_closed() {
                 query: None,
                 continuation: None,
                 page_rows: None,
+                execution: None,
             },
         )
         .unwrap_err();
@@ -234,6 +276,7 @@ fn ordered_queries_preserve_atomic_order_and_malformed_requests_fail_closed() {
                 query: None,
                 continuation: Some("x".repeat(65)),
                 page_rows: None,
+                execution: None,
             },
         )
         .unwrap_err();
@@ -247,6 +290,7 @@ fn ordered_queries_preserve_atomic_order_and_malformed_requests_fail_closed() {
                 query: Some(query_request("MATCH (r:Resource) RETURN r.id LIMIT 1")),
                 continuation: None,
                 page_rows: Some(0),
+                execution: None,
             },
         )
         .unwrap_err();
@@ -281,6 +325,7 @@ fn empty_single_aggregate_explain_and_relationship_pages_match_atomic_queries() 
                     query: Some(request),
                     continuation: None,
                     page_rows: Some(2),
+                    execution: None,
                 },
             )
             .unwrap();
@@ -327,6 +372,7 @@ fn session_capacity_is_admitted_before_a_second_snapshot() {
         query: Some(query_request("MATCH (r:Resource) RETURN r.id LIMIT 4")),
         continuation: None,
         page_rows: Some(1),
+        execution: None,
     };
     assert!(
         db.query_page("tenant-a", &request)
@@ -361,6 +407,7 @@ fn concurrent_replay_cannot_fork_successor_capabilities() {
                 query: Some(query_request("MATCH (r:Resource) RETURN r.id LIMIT 10")),
                 continuation: None,
                 page_rows: Some(2),
+                execution: None,
             },
         )
         .unwrap();
@@ -368,6 +415,7 @@ fn concurrent_replay_cannot_fork_successor_capabilities() {
         query: None,
         continuation: first.continuation,
         page_rows: None,
+        execution: None,
     };
     let barrier = Arc::new(std::sync::Barrier::new(3));
     let mut workers = Vec::new();
@@ -398,6 +446,7 @@ fn predecessor_is_reclaimed_only_after_successor_use() {
                 query: Some(query_request("MATCH (r:Resource) RETURN r.id LIMIT 8")),
                 continuation: None,
                 page_rows: Some(2),
+                execution: None,
             },
         )
         .unwrap();
@@ -409,6 +458,7 @@ fn predecessor_is_reclaimed_only_after_successor_use() {
                 query: None,
                 continuation: Some(first_token.clone()),
                 page_rows: None,
+                execution: None,
             },
         )
         .unwrap();
@@ -420,6 +470,7 @@ fn predecessor_is_reclaimed_only_after_successor_use() {
                 query: None,
                 continuation: Some(first_token.clone()),
                 page_rows: None,
+                execution: None,
             },
         )
         .unwrap();
@@ -430,6 +481,7 @@ fn predecessor_is_reclaimed_only_after_successor_use() {
             query: None,
             continuation: Some(second_token),
             page_rows: None,
+            execution: None,
         },
     )
     .unwrap();
@@ -440,6 +492,7 @@ fn predecessor_is_reclaimed_only_after_successor_use() {
                 query: None,
                 continuation: Some(first_token),
                 page_rows: None,
+                execution: None,
             },
         )
         .unwrap_err();
@@ -467,6 +520,7 @@ fn capability_expires_at_absolute_ttl_and_does_not_survive_restart() {
                 query: Some(query_request("MATCH (r:Resource) RETURN r.id LIMIT 3")),
                 continuation: None,
                 page_rows: Some(1),
+                execution: None,
             },
         )
         .unwrap();
@@ -481,6 +535,7 @@ fn capability_expires_at_absolute_ttl_and_does_not_survive_restart() {
                 query: None,
                 continuation: Some(token),
                 page_rows: None,
+                execution: None,
             },
         )
         .unwrap_err();
@@ -495,6 +550,7 @@ fn capability_expires_at_absolute_ttl_and_does_not_survive_restart() {
                 query: Some(query_request("MATCH (r:Resource) RETURN r.id LIMIT 3")),
                 continuation: None,
                 page_rows: Some(1),
+                execution: None,
             },
         )
         .unwrap();
@@ -508,6 +564,7 @@ fn capability_expires_at_absolute_ttl_and_does_not_survive_restart() {
                 query: None,
                 continuation: Some(token),
                 page_rows: None,
+                execution: None,
             },
         )
         .unwrap_err();
@@ -522,6 +579,348 @@ fn capability_expires_at_absolute_ttl_and_does_not_survive_restart() {
         1
     );
     assert_eq!(reopened.metrics().unwrap().query_result_memory.used, 0);
+}
+
+#[test]
+fn streaming_pages_match_atomic_logical_order_with_predicate_skip_and_limit() {
+    let (_directory, db) = populated_database(41);
+    let request =
+        query_request("MATCH (r:Resource) WHERE r.attr.ordinal >= 5 RETURN r.id SKIP 7 LIMIT 19");
+    let expected = db.query("tenant-a", &request).unwrap().rows;
+    let (actual, receipts) = collect_streaming_pages(&db, "tenant-a", request, 3);
+
+    assert_eq!(actual, expected);
+    assert_eq!(actual.len(), 19);
+    assert!(receipts.len() >= 7);
+    for (ordinal, receipt) in receipts.iter().enumerate() {
+        assert_eq!(receipt.ordinal, u64::try_from(ordinal).unwrap());
+        assert_eq!(receipt.execution, QueryPageExecution::Streaming);
+        assert_eq!(receipt.source_complete, ordinal + 1 == receipts.len());
+        assert_eq!(receipt.total_rows, receipt.source_complete.then_some(19));
+        assert_eq!(
+            receipt.ordered_identity_candidates,
+            receipt.authority_point_reads
+        );
+    }
+    assert!(receipts.windows(2).all(|pair| {
+        pair[0].source_scanned_rows.unwrap() < pair[1].source_scanned_rows.unwrap()
+    }));
+    let last = receipts.last().unwrap();
+    assert!(last.authority_point_batch_calls < last.authority_point_reads);
+}
+
+#[test]
+fn streaming_session_keeps_its_directory_and_authority_snapshot_fixed() {
+    let (_directory, db) = populated_database(8);
+    let request = query_request("MATCH (r:Resource) RETURN r.id LIMIT 100");
+    let expected = db.query("tenant-a", &request).unwrap().rows;
+    let first = db
+        .query_page(
+            "tenant-a",
+            &QueryPageRequest {
+                query: Some(request),
+                continuation: None,
+                page_rows: Some(2),
+                execution: Some(QueryPageExecution::Streaming),
+            },
+        )
+        .unwrap();
+    db.upsert_resource(
+        "tenant-a",
+        "query-page-after-stream-start",
+        &resource_request(99),
+    )
+    .unwrap();
+    let mut actual = first.rows;
+    let mut continuation = first.continuation;
+    while let Some(token) = continuation {
+        let page = db
+            .query_page(
+                "tenant-a",
+                &QueryPageRequest {
+                    query: None,
+                    continuation: Some(token),
+                    page_rows: None,
+                    execution: None,
+                },
+            )
+            .unwrap();
+        actual.extend(page.rows);
+        continuation = page.continuation;
+    }
+    assert_eq!(actual, expected);
+    assert!(
+        !actual.iter().any(|row| {
+            row.get("id") == Some(&serde_json::Value::String("query-page-099".into()))
+        })
+    );
+}
+
+#[test]
+fn streaming_snapshot_pin_survives_checkpoint_and_storage_reclaim() {
+    let (_directory, db) = populated_database(24);
+    let request = query_request("MATCH (r:Resource) RETURN r.id LIMIT 24");
+    let expected = db.query("tenant-a", &request).unwrap().rows;
+    let first = db
+        .query_page(
+            "tenant-a",
+            &QueryPageRequest {
+                query: Some(request),
+                continuation: None,
+                page_rows: Some(5),
+                execution: Some(QueryPageExecution::Streaming),
+            },
+        )
+        .unwrap();
+    db.upsert_resource(
+        "tenant-a",
+        "query-page-after-checkpoint",
+        &resource_request(99),
+    )
+    .unwrap();
+    db.checkpoint().unwrap();
+    db.storage.reclaim_storage().unwrap();
+
+    let mut actual = first.rows;
+    let mut continuation = first.continuation;
+    while let Some(token) = continuation {
+        let page = db
+            .query_page(
+                "tenant-a",
+                &QueryPageRequest {
+                    query: None,
+                    continuation: Some(token),
+                    page_rows: None,
+                    execution: None,
+                },
+            )
+            .unwrap();
+        actual.extend(page.rows);
+        continuation = page.continuation;
+    }
+    assert_eq!(actual, expected);
+}
+
+#[test]
+fn streaming_claim_pages_match_atomic_query_and_survive_reopen() {
+    let directory = tempfile::tempdir().unwrap();
+    let config = DatabaseConfig::new(directory.path());
+    let db = Database::open(config.clone()).unwrap();
+    for number in 0..7 {
+        db.ingest(
+            "tenant-a",
+            &format!("query-page-streaming-claim-{number}"),
+            relationship_observation(number),
+        )
+        .unwrap();
+    }
+    let request = query_request("MATCH (c:Claim) RETURN c.id SKIP 2 LIMIT 4");
+    let expected = db.query("tenant-a", &request).unwrap().rows;
+    drop(db);
+
+    let reopened = Database::open(config).unwrap();
+    let (actual, receipts) = collect_streaming_pages(&reopened, "tenant-a", request, 1);
+    assert_eq!(actual, expected);
+    assert_eq!(receipts.len(), 4);
+    let metrics = reopened.metrics().unwrap();
+    assert_eq!(metrics.ordered_identity_watermark, metrics.wal.head);
+    assert!(metrics.ordered_identity_entries >= 7);
+}
+
+#[test]
+fn streaming_historical_resource_batch_applies_authority_closures() {
+    let (_directory, db) = populated_database(3);
+    db.upsert_resource(
+        "tenant-a",
+        "query-page-write-1",
+        &ResourceWriteRequest {
+            id: Some("query-page-001".into()),
+            payload: ResourcePayload::Resource {
+                iri: "urn:query-page:changed".into(),
+                types: vec!["query-page".into()],
+                scope: "test".into(),
+            },
+            attributes: BTreeMap::from([("ordinal".into(), serde_json::json!(1001))]),
+            expected_version: Some(1),
+        },
+    )
+    .unwrap();
+    let request = query_request("MATCH (r:Resource) AS OF SYSTEM TIME 3 RETURN r SKIP 1 LIMIT 2");
+    let expected = db.query("tenant-a", &request).unwrap().rows;
+    let (actual, receipts) = collect_streaming_pages(&db, "tenant-a", request, 1);
+    assert_eq!(actual, expected);
+    assert_eq!(actual.len(), 2);
+    assert_eq!(receipts.last().unwrap().authority_point_reads, 3);
+    assert_eq!(receipts.last().unwrap().authority_point_batch_calls, 3);
+}
+
+#[test]
+fn streaming_session_result_memory_does_not_scale_with_source_cardinality() {
+    fn retained_session_bytes(rows: usize) -> usize {
+        let directory = tempfile::tempdir().unwrap();
+        let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+        for number in 0..rows {
+            db.upsert_resource(
+                "tenant-a",
+                &format!("stream-memory-{number:04}"),
+                &ResourceWriteRequest {
+                    id: Some(format!("stream-memory-{number:04}")),
+                    payload: ResourcePayload::Resource {
+                        iri: format!("urn:stream-memory:{number}"),
+                        types: vec!["stream-memory".into()],
+                        scope: "test".into(),
+                    },
+                    attributes: BTreeMap::new(),
+                    expected_version: None,
+                },
+            )
+            .unwrap();
+        }
+        let mut query = query_request("MATCH (r:Resource) RETURN r.id LIMIT 10000");
+        query.max_rows = 10_000;
+        let response = db
+            .query_page(
+                "tenant-a",
+                &QueryPageRequest {
+                    query: Some(query),
+                    continuation: None,
+                    page_rows: Some(1),
+                    execution: Some(QueryPageExecution::Streaming),
+                },
+            )
+            .unwrap();
+        assert!(response.continuation.is_some());
+        drop(response);
+        db.metrics().unwrap().query_result_memory.used
+    }
+
+    let small = retained_session_bytes(8);
+    let large = retained_session_bytes(256);
+    assert!(small > 0);
+    assert!(
+        large <= small.saturating_add(4 * 1024),
+        "{small} vs {large}"
+    );
+}
+
+#[test]
+fn streaming_eligibility_and_continuation_strategy_are_fail_closed() {
+    let (_directory, db) = populated_database(3);
+    let ordered = query_request("MATCH (r:Resource) RETURN r.id ORDER BY r.id LIMIT 2");
+    let explicit = db
+        .query_page(
+            "tenant-a",
+            &QueryPageRequest {
+                query: Some(ordered.clone()),
+                continuation: None,
+                page_rows: Some(1),
+                execution: Some(QueryPageExecution::Streaming),
+            },
+        )
+        .unwrap_err();
+    assert!(
+        matches!(explicit, Error::CodedConflict { ref code, .. } if code == "QUERY_PAGE_REQUEST")
+    );
+
+    let automatic = db
+        .query_page(
+            "tenant-a",
+            &QueryPageRequest {
+                query: Some(ordered),
+                continuation: None,
+                page_rows: Some(1),
+                execution: Some(QueryPageExecution::Auto),
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        automatic.receipt.execution,
+        QueryPageExecution::Materialized
+    );
+    let rejected = db
+        .query_page(
+            "tenant-a",
+            &QueryPageRequest {
+                query: None,
+                continuation: automatic.continuation,
+                page_rows: None,
+                execution: Some(QueryPageExecution::Streaming),
+            },
+        )
+        .unwrap_err();
+    assert!(
+        matches!(rejected, Error::CodedConflict { ref code, .. } if code == "QUERY_PAGE_REQUEST")
+    );
+}
+
+#[test]
+fn streaming_scan_budget_is_cumulative_and_returns_a_partial_receipt() {
+    let (_directory, db) = populated_database(3);
+    let mut request = query_request("MATCH (r:Resource) RETURN r.id LIMIT 3");
+    request.max_scan_rows = 1;
+    let first = db
+        .query_page(
+            "tenant-a",
+            &QueryPageRequest {
+                query: Some(request),
+                continuation: None,
+                page_rows: Some(1),
+                execution: Some(QueryPageExecution::Streaming),
+            },
+        )
+        .unwrap();
+    let failure = db
+        .query_page_with_receipt(
+            "tenant-a",
+            &QueryPageRequest {
+                query: None,
+                continuation: first.continuation,
+                page_rows: None,
+                execution: None,
+            },
+        )
+        .unwrap_err();
+    assert!(matches!(failure.error, Error::InvalidInput(_)));
+    let receipt = failure.receipt.unwrap();
+    assert_eq!(receipt.completed_pages, 1);
+    assert_eq!(receipt.failed_page_ordinal, Some(1));
+    assert_eq!(receipt.scanned_rows, Some(2));
+    assert_eq!(receipt.discarded_rows, Some(0));
+}
+
+#[test]
+fn streaming_deadline_is_absolute_across_continuations() {
+    let (_directory, db) = populated_database(3);
+    let mut request = query_request("MATCH (r:Resource) RETURN r.id LIMIT 3");
+    request.deadline_ms = 250;
+    let first = db
+        .query_page(
+            "tenant-a",
+            &QueryPageRequest {
+                query: Some(request),
+                continuation: None,
+                page_rows: Some(1),
+                execution: Some(QueryPageExecution::Streaming),
+            },
+        )
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    let failure = db
+        .query_page_with_receipt(
+            "tenant-a",
+            &QueryPageRequest {
+                query: None,
+                continuation: first.continuation,
+                page_rows: None,
+                execution: None,
+            },
+        )
+        .unwrap_err();
+    assert!(matches!(failure.error, Error::DeadlineExceeded));
+    let receipt = failure.receipt.unwrap();
+    assert_eq!(receipt.stage, QueryFailureStage::Execution);
+    assert_eq!(receipt.completed_pages, 1);
+    assert_eq!(receipt.scanned_rows, Some(1));
 }
 
 #[test]

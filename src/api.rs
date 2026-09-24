@@ -1461,6 +1461,7 @@ mod tests {
             query: Some(query.clone()),
             continuation: None,
             page_rows: Some(1),
+            execution: None,
         })
         .unwrap();
         let page = app
@@ -1534,6 +1535,7 @@ mod tests {
             query: Some(query),
             continuation: None,
             page_rows: Some(1),
+            execution: None,
         })
         .unwrap();
         let first = app
@@ -1561,6 +1563,7 @@ mod tests {
             query: None,
             continuation: first.continuation,
             page_rows: None,
+            execution: None,
         })
         .unwrap();
         drop(bytes);
@@ -1575,6 +1578,56 @@ mod tests {
         assert_eq!(second.rows, expected[1..2]);
         assert_eq!(second.receipt.ordinal, 1);
         assert!(db.metrics().unwrap().query_page_active_sessions > 0);
+    }
+
+    #[tokio::test]
+    async fn query_page_http_streams_fixed_snapshot_with_explicit_receipt_shape() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Arc::new(Database::open(DatabaseConfig::new(dir.path())).unwrap());
+        for number in 0..3 {
+            db.upsert_resource(
+                "tenant-a",
+                &format!("query-page-http-stream-{number}"),
+                &ResourceWriteRequest {
+                    id: Some(format!("query-page-http-stream-{number}")),
+                    payload: ResourcePayload::Resource {
+                        iri: format!("urn:query-page-http-stream:{number}"),
+                        types: vec!["query-page-http-stream".into()],
+                        scope: "test".into(),
+                    },
+                    attributes: BTreeMap::new(),
+                    expected_version: None,
+                },
+            )
+            .unwrap();
+        }
+        let body = serde_json::to_vec(&QueryPageRequest {
+            query: Some(query_request_for_http(
+                "MATCH (r:Resource) RETURN r.id LIMIT 3",
+            )),
+            continuation: None,
+            page_rows: Some(1),
+            execution: Some(QueryPageExecution::Streaming),
+        })
+        .unwrap();
+        let response = query_app(db.clone())
+            .oneshot(query_page_http_request(body))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+        let wire: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(wire["receipt"]["execution"], "streaming");
+        assert_eq!(wire["receipt"]["source_complete"], false);
+        assert!(wire["receipt"]["total_rows"].is_null());
+        assert_eq!(wire["receipt"]["ordered_identity_candidates"], 1);
+        assert_eq!(wire["receipt"]["authority_point_reads"], 1);
+        let metrics = db.metrics().unwrap();
+        assert_eq!(metrics.query_page_streaming_sessions_total, 1);
+        assert_eq!(metrics.query_page_streaming_pages_total, 1);
+        assert_eq!(metrics.ordered_identity_watermark, 3);
+        assert_eq!(metrics.ordered_identity_entries, 3);
+        assert!(metrics.ordered_identity_memory.used > 0);
     }
 
     #[tokio::test]
@@ -1607,6 +1660,7 @@ mod tests {
             )),
             continuation: None,
             page_rows: Some(1),
+            execution: None,
         })
         .unwrap();
         let response = query_app(db.clone())

@@ -199,6 +199,7 @@ impl Database {
         let query_result_memory = self.query_result_memory.snapshot();
         let query_wire_memory = self.query_wire_memory.snapshot();
         let query_pages = self.query_pages.snapshot()?;
+        let ordered_identities = self.ordered_identities.snapshot().map_err(index_error)?;
         let paged_vector_query_memory = self.paged_vector_query_memory.snapshot();
         let paged_vector_io = self.paged_vector_metrics.snapshot();
         let paged_fulltext_query_memory = self.paged_fulltext_query_memory.snapshot();
@@ -348,6 +349,15 @@ impl Database {
             query_page_replayed_pages_total: query_pages.replayed_pages,
             query_page_expired_sessions_total: query_pages.expired_sessions,
             query_page_capacity_rejections_total: query_pages.capacity_rejections,
+            query_page_materialized_sessions_total: query_pages.materialized_sessions,
+            query_page_streaming_sessions_total: query_pages.streaming_sessions,
+            query_page_materialized_pages_total: query_pages.materialized_pages,
+            query_page_streaming_pages_total: query_pages.streaming_pages,
+            query_page_auto_fallbacks_total: query_pages.auto_fallbacks,
+            query_page_streaming_rejections_total: query_pages.streaming_rejections,
+            ordered_identity_watermark: ordered_identities.watermark.0,
+            ordered_identity_entries: ordered_identities.entries,
+            ordered_identity_memory: ordered_identities.memory,
             paged_vector_query_memory: paged_vector_query_memory.memory,
             paged_vector_query_memory_admissions_total: paged_vector_query_memory.admissions,
             paged_vector_query_memory_rejections: paged_vector_query_memory.rejections,

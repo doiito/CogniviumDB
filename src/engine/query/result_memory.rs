@@ -57,6 +57,13 @@ pub(super) struct QueryRowCollector {
     projection: Option<ProjectionShape>,
 }
 
+/// Page-bounded collector used by logical-order streaming queries. The caller
+/// proves source order, so this collector never sorts or retains skipped rows.
+pub(super) struct QueryPageRowCollector {
+    rows: GovernedRows,
+    projection: ProjectionShape,
+}
+
 enum CollectorMode {
     Count { count: usize, rows: GovernedRows },
     LogicalTop { capacity: usize, rows: GovernedRows },
@@ -93,6 +100,25 @@ impl QueryResultMemory {
             admissions: self.counters.admissions.load(Ordering::Relaxed),
             rejections: self.counters.rejections.load(Ordering::Relaxed),
         }
+    }
+
+    pub(super) fn retain_serialized<T: Serialize>(&self, value: &T) -> Result<QueryResultLease> {
+        let retained = mem::size_of::<T>()
+            .checked_add(
+                encoded_len(value)?
+                    .checked_mul(PROJECTION_WIRE_MULTIPLIER)
+                    .ok_or_else(memory_size_error)?,
+            )
+            .ok_or_else(memory_size_error)?;
+        let mut memory = self.begin()?;
+        memory.grow(retained)?;
+        Ok(memory.finish())
+    }
+
+    pub(super) fn retain_bytes(&self, bytes: usize) -> Result<QueryResultLease> {
+        let mut memory = self.begin()?;
+        memory.grow(bytes)?;
+        Ok(memory.finish())
     }
 }
 
@@ -572,6 +598,39 @@ impl QueryRowCollector {
                 rows.push(logical_id, upper()?, project)
             }
         }
+    }
+}
+
+impl QueryPageRowCollector {
+    pub(super) fn new(
+        query: &BoundQuery,
+        page_rows: usize,
+        result_memory: &QueryResultMemory,
+    ) -> Result<Self> {
+        Ok(Self {
+            rows: GovernedRows::new(result_memory, page_rows)?,
+            projection: ProjectionShape::new(query)?,
+        })
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    pub(super) fn push_source<T: Serialize>(
+        &mut self,
+        logical_id: &str,
+        source: &T,
+        project: impl FnOnce() -> Result<serde_json::Value>,
+    ) -> Result<()> {
+        let upper =
+            ProjectionUpperBound::for_source_with_shape(logical_id, self.projection, source)?;
+        self.rows.push(logical_id, upper, project)
+    }
+
+    pub(super) fn finish(self) -> (Vec<serde_json::Value>, QueryResultSession) {
+        let (rows, memory) = self.rows.into_parts();
+        (rows.into_iter().map(|(_, value)| value).collect(), memory)
     }
 }
 

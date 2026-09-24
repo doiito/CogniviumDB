@@ -1,0 +1,518 @@
+//! Snapshot-safe logical-identity ordering index.
+#![forbid(unsafe_code)]
+
+use std::sync::{RwLock, RwLockReadGuard};
+
+use cognivium_common::{MemoryUsage, Result, SharedMemoryBudget, StableError};
+use cognivium_persistent_map::PersistentMap;
+use cognivium_types::{CommitSeq, ResourceId, TenantId};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum OrderedIdentityDomain {
+    Claim,
+    Resource,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OrderedIdentity {
+    pub domain: OrderedIdentityDomain,
+    pub tenant: TenantId,
+    pub id: ResourceId,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OrderedIdentityVisitReceipt {
+    pub visited: usize,
+    pub exhausted: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OrderedIdentityIndexSnapshot {
+    pub watermark: CommitSeq,
+    pub entries: usize,
+    pub memory: MemoryUsage,
+}
+
+/// Algorithm-neutral mutable directory contract used by the Engine. Providers
+/// own their layout and may be resident, paged, or hybrid as long as snapshots
+/// preserve the same logical ordering and contiguous-watermark semantics.
+pub trait OrderedIdentityDirectory: std::fmt::Debug + Send + Sync {
+    fn apply_commit_fallible(
+        &self,
+        commit: CommitSeq,
+        identities: &mut dyn Iterator<Item = Result<OrderedIdentity>>,
+    ) -> Result<OrderedIdentityIndexSnapshot>;
+
+    fn capture(&self, expected: CommitSeq) -> Result<Box<dyn OrderedIdentityReadSnapshot>>;
+
+    fn snapshot(&self) -> Result<OrderedIdentityIndexSnapshot>;
+}
+
+pub trait OrderedIdentityReadSnapshot: std::fmt::Debug + Send + Sync {
+    fn watermark(&self) -> CommitSeq;
+
+    fn visit_after(
+        &self,
+        domain: OrderedIdentityDomain,
+        tenant: &TenantId,
+        exclusive: Option<&str>,
+        maximum: usize,
+        visitor: &mut dyn FnMut(&str) -> bool,
+    ) -> Result<OrderedIdentityVisitReceipt>;
+}
+
+#[derive(Debug)]
+pub struct OrderedIdentityIndex {
+    state: RwLock<State>,
+    memory: SharedMemoryBudget,
+}
+
+#[derive(Debug)]
+struct State {
+    entries: PersistentMap<IdentityKey, ()>,
+    watermark: CommitSeq,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct IdentityKey {
+    domain: OrderedIdentityDomain,
+    tenant: String,
+    id: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct OrderedIdentitySnapshot {
+    entries: PersistentMap<IdentityKey, ()>,
+    watermark: CommitSeq,
+}
+
+impl OrderedIdentityIndex {
+    pub fn empty(memory: SharedMemoryBudget) -> Self {
+        Self {
+            state: RwLock::new(State {
+                entries: PersistentMap::new(memory.clone()),
+                watermark: CommitSeq(0),
+            }),
+            memory,
+        }
+    }
+
+    pub fn rebuild(
+        memory: SharedMemoryBudget,
+        watermark: CommitSeq,
+        identities: impl IntoIterator<Item = OrderedIdentity>,
+    ) -> Result<Self> {
+        Self::rebuild_fallible(memory, watermark, identities.into_iter().map(Ok))
+    }
+
+    pub fn rebuild_fallible(
+        memory: SharedMemoryBudget,
+        watermark: CommitSeq,
+        identities: impl IntoIterator<Item = Result<OrderedIdentity>>,
+    ) -> Result<Self> {
+        let mut entries = PersistentMap::new(memory.clone());
+        for identity in identities {
+            insert_if_absent(&mut entries, IdentityKey::from(identity?))?;
+        }
+        Ok(Self {
+            state: RwLock::new(State { entries, watermark }),
+            memory,
+        })
+    }
+
+    /// Atomically adds every identity from one contiguous commit and advances
+    /// the watermark. Identities are deliberately never removed.
+    pub fn apply_commit(
+        &self,
+        commit: CommitSeq,
+        identities: impl IntoIterator<Item = OrderedIdentity>,
+    ) -> Result<OrderedIdentityIndexSnapshot> {
+        self.apply_commit_fallible(commit, identities.into_iter().map(Ok))
+    }
+
+    pub fn apply_commit_fallible(
+        &self,
+        commit: CommitSeq,
+        identities: impl IntoIterator<Item = Result<OrderedIdentity>>,
+    ) -> Result<OrderedIdentityIndexSnapshot> {
+        let mut state = self.state.write().map_err(lock_error)?;
+        if commit == state.watermark {
+            for identity in identities {
+                let identity = IdentityKey::from(identity?);
+                if state.entries.get(&identity).is_none() {
+                    return Err(contract(
+                        "same-watermark ordered identity replay contains an unknown identity",
+                    ));
+                }
+            }
+            return Ok(snapshot_of(&state, self.memory.usage()));
+        }
+        let expected = state
+            .watermark
+            .0
+            .checked_add(1)
+            .ok_or_else(|| contract("ordered identity watermark overflowed"))?;
+        if commit.0 != expected {
+            return Err(StableError::new(
+                "ORDERED_IDENTITY_WATERMARK_GAP",
+                "ordered identity commits must be contiguous",
+            ));
+        }
+        let mut next = state.entries.clone();
+        for identity in identities {
+            insert_if_absent(&mut next, IdentityKey::from(identity?))?;
+        }
+        state.entries = next;
+        state.watermark = commit;
+        Ok(snapshot_of(&state, self.memory.usage()))
+    }
+
+    pub fn capture(&self, expected: CommitSeq) -> Result<OrderedIdentitySnapshot> {
+        let state = self.read()?;
+        if state.watermark != expected {
+            return Err(StableError {
+                code: "ORDERED_IDENTITY_STALE".into(),
+                message: "ordered identity index is not at the requested commit".into(),
+                retryable: true,
+            });
+        }
+        Ok(OrderedIdentitySnapshot {
+            entries: state.entries.clone(),
+            watermark: state.watermark,
+        })
+    }
+
+    pub fn snapshot(&self) -> Result<OrderedIdentityIndexSnapshot> {
+        let state = self.read()?;
+        Ok(snapshot_of(&state, self.memory.usage()))
+    }
+
+    fn read(&self) -> Result<RwLockReadGuard<'_, State>> {
+        self.state.read().map_err(lock_error)
+    }
+}
+
+impl OrderedIdentitySnapshot {
+    pub const fn watermark(&self) -> CommitSeq {
+        self.watermark
+    }
+
+    /// Visits at most `maximum` identities strictly after `exclusive`.
+    /// Returning false from the visitor stops before the directory is exhausted.
+    pub fn visit_after(
+        &self,
+        domain: OrderedIdentityDomain,
+        tenant: &TenantId,
+        exclusive: Option<&str>,
+        maximum: usize,
+        visitor: &mut dyn FnMut(&str) -> bool,
+    ) -> Result<OrderedIdentityVisitReceipt> {
+        if maximum == 0 {
+            return Ok(OrderedIdentityVisitReceipt {
+                visited: 0,
+                exhausted: false,
+            });
+        }
+        let start = IdentityKey {
+            domain,
+            tenant: tenant.as_str().to_owned(),
+            id: exclusive.unwrap_or_default().to_owned(),
+        };
+        let cursor = self.entries.lower_bound_cursor(&start);
+        let mut visited = 0usize;
+        for entry in cursor {
+            let key = &entry.key;
+            if key.domain != domain || key.tenant != tenant.as_str() {
+                return Ok(OrderedIdentityVisitReceipt {
+                    visited,
+                    exhausted: true,
+                });
+            }
+            if exclusive.is_some_and(|exclusive| key.id.as_str() <= exclusive) {
+                continue;
+            }
+            if visited == maximum {
+                return Ok(OrderedIdentityVisitReceipt {
+                    visited,
+                    exhausted: false,
+                });
+            }
+            visited = visited
+                .checked_add(1)
+                .ok_or_else(|| contract("ordered identity visit counter overflowed"))?;
+            if !visitor(&key.id) {
+                return Ok(OrderedIdentityVisitReceipt {
+                    visited,
+                    exhausted: false,
+                });
+            }
+        }
+        Ok(OrderedIdentityVisitReceipt {
+            visited,
+            exhausted: true,
+        })
+    }
+}
+
+impl OrderedIdentityDirectory for OrderedIdentityIndex {
+    fn apply_commit_fallible(
+        &self,
+        commit: CommitSeq,
+        identities: &mut dyn Iterator<Item = Result<OrderedIdentity>>,
+    ) -> Result<OrderedIdentityIndexSnapshot> {
+        OrderedIdentityIndex::apply_commit_fallible(self, commit, identities)
+    }
+
+    fn capture(&self, expected: CommitSeq) -> Result<Box<dyn OrderedIdentityReadSnapshot>> {
+        Ok(Box::new(OrderedIdentityIndex::capture(self, expected)?))
+    }
+
+    fn snapshot(&self) -> Result<OrderedIdentityIndexSnapshot> {
+        OrderedIdentityIndex::snapshot(self)
+    }
+}
+
+impl OrderedIdentityReadSnapshot for OrderedIdentitySnapshot {
+    fn watermark(&self) -> CommitSeq {
+        OrderedIdentitySnapshot::watermark(self)
+    }
+
+    fn visit_after(
+        &self,
+        domain: OrderedIdentityDomain,
+        tenant: &TenantId,
+        exclusive: Option<&str>,
+        maximum: usize,
+        visitor: &mut dyn FnMut(&str) -> bool,
+    ) -> Result<OrderedIdentityVisitReceipt> {
+        OrderedIdentitySnapshot::visit_after(self, domain, tenant, exclusive, maximum, visitor)
+    }
+}
+
+impl From<OrderedIdentity> for IdentityKey {
+    fn from(value: OrderedIdentity) -> Self {
+        Self {
+            domain: value.domain,
+            tenant: value.tenant.as_str().to_owned(),
+            id: value.id.as_str().to_owned(),
+        }
+    }
+}
+
+fn insert_if_absent(entries: &mut PersistentMap<IdentityKey, ()>, key: IdentityKey) -> Result<()> {
+    if entries.get(&key).is_some() {
+        return Ok(());
+    }
+    let heap_bytes = key
+        .tenant
+        .capacity()
+        .checked_add(key.id.capacity())
+        .ok_or_else(|| contract("ordered identity allocation size overflowed"))?;
+    entries.try_insert_with(key, heap_bytes, || ())
+}
+
+fn snapshot_of(state: &State, memory: MemoryUsage) -> OrderedIdentityIndexSnapshot {
+    OrderedIdentityIndexSnapshot {
+        watermark: state.watermark,
+        entries: state.entries.len(),
+        memory,
+    }
+}
+
+fn lock_error<T>(_: std::sync::PoisonError<T>) -> StableError {
+    StableError::new(
+        "ORDERED_IDENTITY_LOCK_POISONED",
+        "ordered identity index lock poisoned",
+    )
+}
+
+fn contract(message: &'static str) -> StableError {
+    StableError::new("ORDERED_IDENTITY_CONTRACT", message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn identity(domain: OrderedIdentityDomain, tenant: &str, id: &str) -> OrderedIdentity {
+        OrderedIdentity {
+            domain,
+            tenant: TenantId::parse(tenant).unwrap(),
+            id: ResourceId::parse(id).unwrap(),
+        }
+    }
+
+    fn collect(
+        snapshot: &OrderedIdentitySnapshot,
+        domain: OrderedIdentityDomain,
+        tenant: &str,
+        after: Option<&str>,
+        maximum: usize,
+    ) -> (Vec<String>, OrderedIdentityVisitReceipt) {
+        let mut ids = Vec::new();
+        let receipt = snapshot
+            .visit_after(
+                domain,
+                &TenantId::parse(tenant).unwrap(),
+                after,
+                maximum,
+                &mut |id| {
+                    ids.push(id.to_owned());
+                    true
+                },
+            )
+            .unwrap();
+        (ids, receipt)
+    }
+
+    #[test]
+    fn domains_tenants_order_and_exclusive_cursor_are_isolated() {
+        let index = OrderedIdentityIndex::rebuild(
+            SharedMemoryBudget::new(1024 * 1024),
+            CommitSeq(7),
+            [
+                identity(OrderedIdentityDomain::Resource, "b", "a"),
+                identity(OrderedIdentityDomain::Claim, "a", "z"),
+                identity(OrderedIdentityDomain::Resource, "a", "c"),
+                identity(OrderedIdentityDomain::Resource, "a", "a"),
+                identity(OrderedIdentityDomain::Resource, "a", "b"),
+            ],
+        )
+        .unwrap();
+        let snapshot = index.capture(CommitSeq(7)).unwrap();
+        let (first, receipt) = collect(&snapshot, OrderedIdentityDomain::Resource, "a", None, 2);
+        assert_eq!(first, ["a", "b"]);
+        assert_eq!(receipt.visited, 2);
+        assert!(!receipt.exhausted);
+        let (second, receipt) = collect(
+            &snapshot,
+            OrderedIdentityDomain::Resource,
+            "a",
+            Some("b"),
+            2,
+        );
+        assert_eq!(second, ["c"]);
+        assert!(receipt.exhausted);
+        assert_eq!(
+            collect(&snapshot, OrderedIdentityDomain::Claim, "a", None, 2).0,
+            ["z"]
+        );
+    }
+
+    #[test]
+    fn commit_is_atomic_and_old_root_excludes_later_identities() {
+        let index = OrderedIdentityIndex::rebuild(
+            SharedMemoryBudget::new(1024 * 1024),
+            CommitSeq(1),
+            [identity(OrderedIdentityDomain::Resource, "tenant", "a")],
+        )
+        .unwrap();
+        let old = index.capture(CommitSeq(1)).unwrap();
+        index
+            .apply_commit(
+                CommitSeq(2),
+                [
+                    identity(OrderedIdentityDomain::Resource, "tenant", "b"),
+                    identity(OrderedIdentityDomain::Resource, "tenant", "b"),
+                ],
+            )
+            .unwrap();
+        assert_eq!(
+            collect(&old, OrderedIdentityDomain::Resource, "tenant", None, 10).0,
+            ["a"]
+        );
+        let current = index.capture(CommitSeq(2)).unwrap();
+        assert_eq!(
+            collect(
+                &current,
+                OrderedIdentityDomain::Resource,
+                "tenant",
+                None,
+                10
+            )
+            .0,
+            ["a", "b"]
+        );
+        assert_eq!(index.snapshot().unwrap().entries, 2);
+    }
+
+    #[test]
+    fn memory_failure_and_watermark_gap_leave_the_published_root_unchanged() {
+        let index = OrderedIdentityIndex::empty(SharedMemoryBudget::new(1));
+        let error = index
+            .apply_commit(
+                CommitSeq(1),
+                [identity(
+                    OrderedIdentityDomain::Resource,
+                    "tenant",
+                    "resource",
+                )],
+            )
+            .unwrap_err();
+        assert_eq!(error.code, "MEMORY_BUDGET_EXCEEDED");
+        assert_eq!(index.snapshot().unwrap().watermark, CommitSeq(0));
+        assert_eq!(index.snapshot().unwrap().entries, 0);
+        let error = index
+            .apply_commit(CommitSeq(2), std::iter::empty())
+            .unwrap_err();
+        assert_eq!(error.code, "ORDERED_IDENTITY_WATERMARK_GAP");
+    }
+
+    #[test]
+    fn visitor_stop_is_not_reported_as_directory_exhaustion() {
+        let index = OrderedIdentityIndex::rebuild(
+            SharedMemoryBudget::new(1024 * 1024),
+            CommitSeq(1),
+            [
+                identity(OrderedIdentityDomain::Claim, "tenant", "a"),
+                identity(OrderedIdentityDomain::Claim, "tenant", "b"),
+            ],
+        )
+        .unwrap();
+        let snapshot = index.capture(CommitSeq(1)).unwrap();
+        let mut visited = Vec::new();
+        let receipt = snapshot
+            .visit_after(
+                OrderedIdentityDomain::Claim,
+                &TenantId::parse("tenant").unwrap(),
+                None,
+                10,
+                &mut |id| {
+                    visited.push(id.to_owned());
+                    false
+                },
+            )
+            .unwrap();
+        assert_eq!(visited, ["a"]);
+        assert_eq!(receipt.visited, 1);
+        assert!(!receipt.exhausted);
+    }
+
+    #[test]
+    fn directory_and_snapshot_ports_are_object_safe() {
+        let index = OrderedIdentityIndex::empty(SharedMemoryBudget::new(1024 * 1024));
+        let directory: &dyn OrderedIdentityDirectory = &index;
+        let mut identities =
+            vec![Ok(identity(OrderedIdentityDomain::Resource, "tenant", "a"))].into_iter();
+        directory
+            .apply_commit_fallible(CommitSeq(1), &mut identities)
+            .unwrap();
+        let snapshot = directory.capture(CommitSeq(1)).unwrap();
+        let mut ids = Vec::new();
+        let receipt = snapshot
+            .visit_after(
+                OrderedIdentityDomain::Resource,
+                &TenantId::parse("tenant").unwrap(),
+                None,
+                8,
+                &mut |id| {
+                    ids.push(id.to_owned());
+                    true
+                },
+            )
+            .unwrap();
+        assert_eq!(snapshot.watermark(), CommitSeq(1));
+        assert_eq!(ids, ["a"]);
+        assert!(receipt.exhausted);
+    }
+}

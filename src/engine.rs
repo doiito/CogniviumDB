@@ -33,6 +33,7 @@ use cognivium_index_bm25_paged::{
 use cognivium_index_catalog::{GenerationArtifact, IndexCatalog};
 use cognivium_index_graph::GraphIndexProvider;
 use cognivium_index_memory::MemoryIndexProvider;
+use cognivium_index_ordered::OrderedIdentityDirectory;
 use cognivium_index_runtime::{GovernedBuildOutput, IndexMemoryRuntime};
 use cognivium_index_scalar::ScalarIndexProvider;
 use cognivium_index_vector_paged::{
@@ -446,6 +447,15 @@ pub struct MetricsSnapshot {
     pub query_page_replayed_pages_total: u64,
     pub query_page_expired_sessions_total: u64,
     pub query_page_capacity_rejections_total: u64,
+    pub query_page_materialized_sessions_total: u64,
+    pub query_page_streaming_sessions_total: u64,
+    pub query_page_materialized_pages_total: u64,
+    pub query_page_streaming_pages_total: u64,
+    pub query_page_auto_fallbacks_total: u64,
+    pub query_page_streaming_rejections_total: u64,
+    pub ordered_identity_watermark: u64,
+    pub ordered_identity_entries: usize,
+    pub ordered_identity_memory: cognivium_common::MemoryUsage,
     pub paged_vector_query_memory: cognivium_common::MemoryUsage,
     pub paged_vector_query_memory_admissions_total: u64,
     pub paged_vector_query_memory_rejections: u64,
@@ -717,6 +727,7 @@ pub struct Database {
     index_memory: IndexMemoryRuntime,
     query_result_memory: query::result_memory::QueryResultMemory,
     query_wire_memory: query_wire::QueryWireMemory,
+    ordered_identities: Arc<dyn OrderedIdentityDirectory>,
     query_pages: query::page::QueryPageRegistry,
     paged_vector_query_memory: PagedVectorQueryMemory,
     paged_vector_metrics: PagedVectorMetrics,
@@ -930,6 +941,9 @@ impl Database {
                 .memory_pool(config.resources.query_wire_memory_hard_bytes)
                 .map_err(resource_error)?,
         );
+        let ordered_identity_memory = resource_governor
+            .memory_pool(config.resources.ordered_identity_memory_hard_bytes)
+            .map_err(resource_error)?;
         let query_pages = query::page::QueryPageRegistry::new(config.query_pages)?;
         let paged_vector_query_memory =
             index_resources::paged_vector_query_memory(&resource_governor, &config)?;
@@ -1116,6 +1130,7 @@ impl Database {
         .map_err(index_error)?;
         let (state, recovery_stats) =
             proof.restore(&config, &wal, &storage, projection_migration.as_ref())?;
+        let ordered_identities = query::ordered_identity::rebuild(&state, ordered_identity_memory)?;
         let replication =
             replication::ReplicationRuntime::open(&config, &resource_governor, wal_snapshot.head)?;
         observation_quarantine::verify_persistent_schedule(&storage, &state)?;
@@ -1248,6 +1263,7 @@ impl Database {
             index_memory,
             query_result_memory,
             query_wire_memory,
+            ordered_identities,
             query_pages,
             paged_vector_query_memory,
             paged_vector_metrics,

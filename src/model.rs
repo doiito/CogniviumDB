@@ -1202,6 +1202,23 @@ pub struct QueryPageRequest {
     pub continuation: Option<String>,
     #[serde(default)]
     pub page_rows: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution: Option<QueryPageExecution>,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum QueryPageExecution {
+    #[default]
+    Materialized,
+    Streaming,
+    Auto,
+}
+
+impl QueryPageExecution {
+    fn is_materialized(value: &Self) -> bool {
+        *value == Self::Materialized
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1209,7 +1226,7 @@ pub struct QueryPageReceipt {
     pub ordinal: u64,
     pub row_offset: usize,
     pub next_row_offset: usize,
-    pub total_rows: usize,
+    pub total_rows: Option<usize>,
     pub source_plan_digest: String,
     pub source_physical_plan_digest: String,
     pub source_scanned_rows: Option<usize>,
@@ -1219,6 +1236,31 @@ pub struct QueryPageReceipt {
     pub result_admitted_bytes: usize,
     #[serde(default)]
     pub result_retained_bytes: usize,
+    #[serde(default, skip_serializing_if = "QueryPageExecution::is_materialized")]
+    pub execution: QueryPageExecution,
+    #[serde(
+        default = "query_page_source_complete",
+        skip_serializing_if = "is_true"
+    )]
+    pub source_complete: bool,
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub ordered_identity_candidates: usize,
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub authority_point_reads: usize,
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub authority_point_batch_calls: usize,
+}
+
+const fn query_page_source_complete() -> bool {
+    true
+}
+
+const fn is_true(value: &bool) -> bool {
+    *value
+}
+
+const fn is_zero_usize(value: &usize) -> bool {
+    *value == 0
 }
 
 #[derive(Debug, Serialize, Deserialize)]

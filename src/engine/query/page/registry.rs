@@ -7,6 +7,7 @@ use uuid::Uuid;
 
 use super::execute::CursorState;
 use super::{QueryPageConfig, expired};
+use crate::model::QueryPageExecution;
 use crate::{Error, Result};
 
 #[derive(Debug, Clone)]
@@ -23,6 +24,12 @@ struct Shared {
     replayed_pages: AtomicU64,
     expired_sessions: AtomicU64,
     capacity_rejections: AtomicU64,
+    materialized_sessions: AtomicU64,
+    streaming_sessions: AtomicU64,
+    materialized_pages: AtomicU64,
+    streaming_pages: AtomicU64,
+    auto_fallbacks: AtomicU64,
+    streaming_rejections: AtomicU64,
 }
 
 #[derive(Debug, Default)]
@@ -64,6 +71,12 @@ pub(in crate::engine) struct QueryPageRegistrySnapshot {
     pub(in crate::engine) replayed_pages: u64,
     pub(in crate::engine) expired_sessions: u64,
     pub(in crate::engine) capacity_rejections: u64,
+    pub(in crate::engine) materialized_sessions: u64,
+    pub(in crate::engine) streaming_sessions: u64,
+    pub(in crate::engine) materialized_pages: u64,
+    pub(in crate::engine) streaming_pages: u64,
+    pub(in crate::engine) auto_fallbacks: u64,
+    pub(in crate::engine) streaming_rejections: u64,
 }
 
 impl QueryPageRegistry {
@@ -78,12 +91,44 @@ impl QueryPageRegistry {
                 replayed_pages: AtomicU64::new(0),
                 expired_sessions: AtomicU64::new(0),
                 capacity_rejections: AtomicU64::new(0),
+                materialized_sessions: AtomicU64::new(0),
+                streaming_sessions: AtomicU64::new(0),
+                materialized_pages: AtomicU64::new(0),
+                streaming_pages: AtomicU64::new(0),
+                auto_fallbacks: AtomicU64::new(0),
+                streaming_rejections: AtomicU64::new(0),
             }),
         })
     }
 
     pub(super) fn config(&self) -> QueryPageConfig {
         self.shared.config
+    }
+
+    pub(super) fn record_session(&self, execution: QueryPageExecution) {
+        match execution {
+            QueryPageExecution::Materialized | QueryPageExecution::Auto => {
+                increment(&self.shared.materialized_sessions);
+            }
+            QueryPageExecution::Streaming => increment(&self.shared.streaming_sessions),
+        }
+    }
+
+    pub(super) fn record_page(&self, execution: QueryPageExecution) {
+        match execution {
+            QueryPageExecution::Materialized | QueryPageExecution::Auto => {
+                increment(&self.shared.materialized_pages);
+            }
+            QueryPageExecution::Streaming => increment(&self.shared.streaming_pages),
+        }
+    }
+
+    pub(super) fn record_auto_fallback(&self) {
+        increment(&self.shared.auto_fallbacks);
+    }
+
+    pub(super) fn record_streaming_rejection(&self) {
+        increment(&self.shared.streaming_rejections);
     }
 
     pub(super) fn reserve(&self, tenant: &str) -> Result<SessionReservation> {
@@ -242,6 +287,12 @@ impl QueryPageRegistry {
             replayed_pages: self.shared.replayed_pages.load(Ordering::Relaxed),
             expired_sessions: self.shared.expired_sessions.load(Ordering::Relaxed),
             capacity_rejections: self.shared.capacity_rejections.load(Ordering::Relaxed),
+            materialized_sessions: self.shared.materialized_sessions.load(Ordering::Relaxed),
+            streaming_sessions: self.shared.streaming_sessions.load(Ordering::Relaxed),
+            materialized_pages: self.shared.materialized_pages.load(Ordering::Relaxed),
+            streaming_pages: self.shared.streaming_pages.load(Ordering::Relaxed),
+            auto_fallbacks: self.shared.auto_fallbacks.load(Ordering::Relaxed),
+            streaming_rejections: self.shared.streaming_rejections.load(Ordering::Relaxed),
         })
     }
 

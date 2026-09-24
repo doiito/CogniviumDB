@@ -3,7 +3,9 @@ use super::*;
 mod access;
 mod authority_scan;
 mod failure;
+pub(super) mod ordered_identity;
 pub(crate) mod page;
+mod planning;
 mod relationship_access;
 pub(super) mod result_memory;
 mod route;
@@ -43,103 +45,11 @@ impl Database {
             .read()
             .map_err(lock_error)
             .map_err(QueryFailure::without_receipt)?;
-        let (query, logical_plan) = cognivium_query::compile(
-            &request.cypher,
-            &request.parameters,
-            state.commit_seq,
-            request.valid_time.unwrap_or_else(now_millis),
-            request.max_rows,
-        )
-        .map_err(query_error)
-        .map_err(QueryFailure::without_receipt)?;
-        let claim_index = self
-            .claim_index
-            .read()
-            .map_err(lock_error)
+        let planned = planning::prepare(self, &state, tenant, request)
             .map_err(QueryFailure::without_receipt)?;
-        let claim_index_handle = Arc::clone(&claim_index);
-        let claim_vector_index = self
-            .claim_vector_index
-            .read()
-            .map_err(lock_error)
-            .map_err(QueryFailure::without_receipt)?;
-        let resource_index = self
-            .resource_index
-            .read()
-            .map_err(lock_error)
-            .map_err(QueryFailure::without_receipt)?;
-        let resource_index_handle = Arc::clone(&resource_index);
-        let index_watermark = claim_index
-            .watermark()
-            .delta_seq
-            .0
-            .min(resource_index.watermark().delta_seq.0);
-        let statistics = EngineQueryStatistics::new(
-            &state,
-            tenant,
-            index_watermark,
-            QueryAccessCapabilities::from_indexes(claim_index.as_ref(), resource_index.as_ref()),
-        )
-        .statistics(&query)
-        .map_err(query_error)
-        .map_err(QueryFailure::without_receipt)?;
-        let physical_plan = BuiltinCostPlanner
-            .plan(&query, &logical_plan, &statistics)
-            .map_err(query_error)
-            .map_err(QueryFailure::without_receipt)?;
-        let estimated_rows = usize::try_from(physical_plan.estimated_rows).unwrap_or(usize::MAX);
-        let mut trace = QueryPlanTrace {
-            plan_digest: format!(
-                "{}:{}",
-                logical_plan.digest.algorithm, logical_plan.digest.value
-            ),
-            physical_plan_digest: format!(
-                "{}:{}",
-                physical_plan.digest.algorithm, physical_plan.digest.value
-            ),
-            planner_profile: physical_plan.planner_profile.clone(),
-            operators: logical_plan.operators,
-            physical_operators: physical_plan.operators.clone(),
-            estimated_rows,
-            estimated_cost: physical_plan.estimated_cost,
-            statistics_snapshot: physical_plan.statistics_snapshot,
-            statistics_stale: physical_plan.statistics_stale,
-            statistics_source: physical_plan.statistics_source,
-            actual_rows: None,
-            filtered_rows: None,
-            actual_access_operator: None,
-            candidate_rows: None,
-            candidate_rows_by_path: Vec::new(),
-            scanned_rows: None,
-            join_build_rows: None,
-            join_probe_rows: None,
-            path_frontier_rows: None,
-            expanded_edges: None,
-            sort_rows: None,
-            result_admitted_bytes: None,
-            result_retained_bytes: None,
-            storage_typed_scan: None,
-            elapsed_micros: None,
-            claim_index_generation: claim_index.descriptor().generation.0,
-            claim_vector_index_generation: claim_vector_index.descriptor().generation.0,
-            resource_index_generation: resource_index.descriptor().generation.0,
-            index_watermarks: BTreeMap::from([
-                ("claim-current".into(), claim_index.watermark().delta_seq.0),
-                (
-                    "claim-vector".into(),
-                    claim_vector_index.watermark().delta_seq.0,
-                ),
-                (
-                    "resource-current".into(),
-                    resource_index.watermark().delta_seq.0,
-                ),
-            ]),
-            degraded: false,
-            degradation_reason: None,
-        };
-        drop(resource_index);
-        drop(claim_vector_index);
-        drop(claim_index);
+        let query = planned.query;
+        let physical_plan = planned.physical;
+        let mut trace = planned.trace;
         if query.explain == ExplainMode::Explain {
             return self
                 .govern_query_response(
@@ -170,8 +80,8 @@ impl Database {
             started,
             deadline,
             limits,
-            claim_index: claim_index_handle.as_ref(),
-            resource_index: resource_index_handle.as_ref(),
+            claim_index: planned.claim_index.as_ref(),
+            resource_index: planned.resource_index.as_ref(),
             result_memory: &self.query_result_memory,
         };
         let (execution, storage_trace) =

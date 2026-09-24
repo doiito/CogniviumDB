@@ -13,8 +13,9 @@ use serde::Serialize;
 
 pub use capacity::{DeviceCapacityPermit, DeviceCapacitySnapshot};
 pub use config::{
-    DEFAULT_IO_DEADLINE_SLACK_MILLIS, DEFAULT_QUERY_RESULT_MEMORY_HARD_BYTES,
-    DEFAULT_QUERY_WIRE_MEMORY_HARD_BYTES, IoGovernorConfig, IoWeights, ResourceGovernorConfig,
+    DEFAULT_IO_DEADLINE_SLACK_MILLIS, DEFAULT_ORDERED_IDENTITY_MEMORY_HARD_BYTES,
+    DEFAULT_QUERY_RESULT_MEMORY_HARD_BYTES, DEFAULT_QUERY_WIRE_MEMORY_HARD_BYTES, IoGovernorConfig,
+    IoWeights, ResourceGovernorConfig,
 };
 pub use context::{IoContext, IoContextGuard, current_io_context, current_io_context_or};
 pub use filesystem::{FilesystemCapacity, filesystem_available_bytes, filesystem_capacity};
@@ -136,6 +137,7 @@ mod tests {
             retained_memory_hard_bytes: 256,
             query_result_memory_hard_bytes: 128,
             query_wire_memory_hard_bytes: 128,
+            ordered_identity_memory_hard_bytes: 128,
             page_codec_session_hard_bytes: 128,
             index_artifact_load_hard_bytes: 128,
             index_provider_memory_hard_bytes: 128,

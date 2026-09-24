@@ -18,7 +18,12 @@ ADR-0177 的[Engine Typed 分页验证](ENGINE_TYPED_PAGINATION_VERIFICATION.md)
 capability切片；默认顺序、显式排序、关系、聚合与SKIP/LIMIT均与原查询一致，wire编码失败回滚新会话。
 ADR-0273再交付失败安全的分层read observer、Storage phase收据、Engine跨页聚合及普通/分页首请求HTTP
 `query_receipt_v1`；失败不返回业务行、不发布capability，校验/认证失败不伪造执行工作。该项仍为 Partial：
-按业务逻辑键边执行边输出的常量内存分页、物理HDD cold/mixed和当前提交双原生认证尚未完成。
+ADR-0274已增加独立受治理的追加式逻辑身份AVL目录、连续commit水位和固定root，符合资格的单一
+Claim/Resource查询可按逻辑ID进行常量结果内存流式分页；authority固定快照逐项复核完整语义，SKIP/LIMIT、
+扫描预算和绝对deadline跨页累计，续页失败返回部分工作收据，显式不合格请求失败关闭而auto只在源读取前
+回退。10,000行×30对持久ext4首页与完整40页报告已证明逐值等价、批量点查及结果池峰值降低97.03%以上；但
+checkpoint/compaction故障矩阵、当前提交原生ARM64及物理HDD cold/mixed认证尚未完成。显式排序、聚合和
+关系仍使用有界materialized路径，warm-cache `read_bytes=0`不冒充物理HDD证据。
 
 ADR-0178 的[Authority Key-Space 准入验证](AUTHORITY_KEYSPACE_ADMISSION_VERIFICATION.md)将内部物理键
 grammar和字节公式绑定到typed schema/version；未知合同在I/O前回退，collector继续核对实际分配。

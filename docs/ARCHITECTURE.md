@@ -82,6 +82,7 @@ planner 只排序 borrowed ordinal 并以完整 `ResourceId` 去重，最终按�
 - `common::memory`：checked 原子共享预算、used/peak/limit 与最后所有者释放的 reservation；计量 allocation estimate，不冒充 RSS。
 - `common::closed_ranges`：借用端点的有界闭区间峰值扫描，返回计数和见证；同端点先 start 后 end，适用于保守来源预算，不混用半开有效时间区间算法。
 - `persistent-map`：无存储/Engine 依赖的泛型不可变 AVL，O(1) root clone、O(log N) floor/更新、按路径共享、失败原子安装和 owned ordered cursor；不要求 key/value 实现 Clone。
+- `index-ordered`：不依赖Engine、查询语法和存储provider的追加式逻辑身份目录；以`(domain, tenant, logical_id)`全序、连续commit水位、私有路径复制和原子root切换提供O(1)固定快照及O(log N) exclusive lower-bound，全部节点受共享父内存预算治理。Engine的流式查询仍逐ID通过固定authority snapshot复核时态、删除、状态、谓词和投影，目录不拥有可见性真相。
 - `storage-delta`：无 Engine/WAL 依赖的共享 MVCC memtable、logical 与 retained 双重 admission、独立自校验 immutable run、惰性 source cursor、稳定 k-way merge、单 row-group incremental encoder 和无版本回收的流式分层 compaction foundation。
 - `storage-local`：组合列式 multi-Base、持久 run 与 bounded memtable；Manifest v4 用有序 ResourceID 范围和连续 commit coverage 原子绑定活动文件，兼容 v1/v2/v3，提供自动 freeze、流式压实、任意 target multi-Base checkpoint、范围二分 point routing、选择性 point decode、Manifest-bound v3 payload 延迟打开、活动文件只读 scrub、单数据库双维度 hard-budget cache、流式批量 scan、pinned snapshot、backup maintenance lease、启动 orphan 协调、两阶段有界回收、操作级单遍 capacity/generation inventory、bytes/entry admission 和维护快照；只在 WAL durable receipt 之后发布。
 - `replication-api`：不依赖Engine、WAL布局或传输实现的复制身份、seed、term、连续commit与摘要链状态机，以及package source/sink SPI；来源状态与接收状态分别表达exported和installed权威，不能由调用方临时参数替代。
@@ -118,7 +119,7 @@ ADR-0271把repair transfer receipt升级为v2：HTTP客户端先显式构造Requ
 - `index-bm25-core` / `index-bm25-paged`：前者集中I/O无关且由浮点位模式与artifact golden锁定的配置、文档建模、候选集合、phrase和BM25排序；后者提供独立三文件分页格式、分层按需目录、term连续extent、document metadata点查、版本化页codec/双CRC、合并range读取、独立查询内存子池和有界overlay，并以受治理tagged run、固定fan-in归并、目录外排及流式三文件final实现External构建。分页Provider已进入Claim/Memory通用generation、备份、恢复和fallback生命周期；默认切换及规模/介质认证仍由硬门禁决定。
 - `vector-graph`：VectorAlgorithm 子 SPI 的确定性分层邻接图；构建顺序、level、邻接和 tie-break 固定，tenant 间无入口或边，artifact decoder 使用 checked arithmetic 并在分配前验证最小尺寸。
 - `index-ann`：算法无关的持久向量 provider；固定 dimension/metric/seed，保存独立精确向量表，合并 base ANN 与 delta exact scan 后统一 exact rerank，并以 exact oracle 的 Recall@K 阈值阻止低质量 generation。打开时交叉验证图与向量表的 point count 和逐点向量摘要。
-- `engine`：对外 facade 和单提交器装配根；内部按 knowledge、semantic、resources、indexes、query、query wire、persistence、operations、statistics 模块隔离幂等状态、索引水位、门禁、时态读取、checkpoint、备份与校验；query 再按 access session、result memory、scalar constraint 规范化和 relationship seek 拆分，query wire独立完成JSON长度计数、父池准入、固定buffer编码和最后body owner计费，statistics 的 typed temporal 与 scalar ordered delta 位于独立子模块；Claim 图 handle 与全文/向量共享 generation、水位、隔离和自愈生命周期。
+- `engine`：对外 facade 和单提交器装配根；内部按 knowledge、semantic、resources、indexes、query、query wire、persistence、operations、statistics 模块隔离幂等状态、索引水位、门禁、时态读取、checkpoint、备份与校验；query 再按planning、access、materialized/streaming page session、result memory、scalar constraint规范化和relationship seek拆分。流式页只持固定目录根、authority snapshot、计划及累计游标，materialized继续覆盖显式排序/聚合/关系；query wire独立完成JSON长度计数、父池准入、固定buffer编码和最后body owner计费，statistics 的 typed temporal 与 scalar ordered delta 位于独立子模块；Claim 图 handle 与全文/向量共享 generation、水位、隔离和自愈生命周期。
 - `retrieval`：Unicode 文本词项/中文二元组、精确余弦、RRF 融合、CSR/CSC provider 或确定性权威回退的受预算图扩展、证据打包。
 - `api`：鉴权、输入限制、稳定错误 envelope、健康检查和 HTTP 路由。
 - `client`：不依赖 Engine/storage/index 的 Rust async HTTP SDK；Transport SPI、版本协商、同 origin、TLS、幂等和有限响应读取保持在客户端边界。

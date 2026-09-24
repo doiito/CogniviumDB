@@ -879,6 +879,7 @@ impl Database {
     }
 
     pub(super) fn synchronize_indexes_after_commit(&self, state: &State, seq: u64) -> Result<()> {
+        query::ordered_identity::synchronize(self.ordered_identities.as_ref(), state, seq)?;
         let failures = sync_indexes(&self.retained_indexes, state, seq)?;
         if failures.is_empty() {
             return Ok(());
