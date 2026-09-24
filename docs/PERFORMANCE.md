@@ -462,15 +462,25 @@ process read characters仍包含多层compaction、Run outer/inner、point和5�
 
 ## Semantic kernel 基线
 
-同日、同一 production 构建执行 10,000 次 663-byte named-node document。每次包含 64 个多值 tag；Ontology 产生 5 条 subclass/subproperty/domain/range 派生，Projection 产生 1 行并检查 IRI/string/many cardinality。单位为纳秒：
+2026-09-24，Rust 1.98.1、production profile、x86-64 WSL2、Intel i9-14900KF，执行10,000次
+663-byte named-node document。每次包含64个多值tag；Ontology产生5条subclass/subproperty/domain/range派生，
+Projection产生1行并检查IRI/string/many cardinality。两种导出逐轮校验精确长度和BLAKE3一致；compacted
+JSON-LD为780 bytes，digest `c04fc8c9e785e603c957bb60210406077266ae3c1f6abd71341f7081eb2fe2f9`；
+N-Quads为2,602 bytes，digest `d00b46fed8a054160df9efa6802e955aca75ad549383d032964cfb8b183790a9`。
+单位为纳秒：
 
 | 阶段 | P50 | P95 | P99 |
 |---|---:|---:|---:|
-| Context expansion + canonicalization | 19,700 | 23,700 | 32,400 |
-| Ontology inference | 14,300 | 18,800 | 28,000 |
-| Typed projection | 8,000 | 9,700 | 14,500 |
+| Context expansion + canonicalization | 33,100 | 44,000 | 58,100 |
+| Ontology inference | 26,300 | 37,500 | 51,800 |
+| Typed projection | 15,400 | 20,900 | 30,900 |
+| Compacted JSON-LD proof + export + output digest | 63,100 | 83,200 | 108,500 |
+| N-Quads proof + export + output digest | 47,900 | 63,500 | 92,400 |
 
-命令：`target/production/cognivium-semantic-bench --iterations 10000`。基准包含每轮 deadline 检查和确定性 digest，不包含 WAL/fsync、HTTP、shadow snapshot 扫描或大型 Ontology 编译；后者必须在目标数据分布与持久介质上另行容量认证。
+命令：`target/production/cognivium-semantic-bench --iterations 10000`；机器可读结果见
+[semantic export report](performance-reports/2026-09-24-semantic-export-x86-64.json)。基准包含每轮deadline检查、
+source proof重算、compacted round-trip及确定性digest验证，不包含Engine锁、WAL/fsync、HTTP/TLS、shadow snapshot扫描
+或大型Ontology编译。它是CPU/内存路径证据，不是物理HDD、cold-cache或原生ARM64容量认证。
 
 ## Columnar v3页、extent、延迟物化与压缩裁决
 

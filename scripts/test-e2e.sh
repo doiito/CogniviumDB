@@ -183,6 +183,21 @@ semantic_document="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/s
 echo "${semantic_document}" | grep -q '"commit_seq":25'
 curl --fail --silent "http://127.0.0.1:${port}/v1/semantic/documents/semantic-e2e-1" -H 'authorization: Bearer integration-key' | grep -q '"projection_status":"succeeded"'
 curl --fail --silent "http://127.0.0.1:${port}/v1/semantic/documents/semantic-e2e-1/derived" -H 'authorization: Bearer integration-key' | grep -q 'urn:type:Person'
+semantic_export_headers="${test_root}/semantic-export.headers"
+semantic_compacted="$(curl --fail --silent --dump-header "${semantic_export_headers}" "http://127.0.0.1:${port}/v1/semantic/documents/semantic-e2e-1/export" -H 'authorization: Bearer integration-key')"
+assert_contains "${semantic_compacted}" '"@context"' 'semantic compacted export context'
+assert_contains "${semantic_compacted}" '"name":"Ada"' 'semantic compacted export value'
+grep -qi '^content-type: application/ld+json; charset=utf-8' "${semantic_export_headers}"
+grep -qi '^cache-control: private, no-store' "${semantic_export_headers}"
+grep -qi '^x-cognivium-export-profile: cognivium-semantic-safe-export-1' "${semantic_export_headers}"
+grep -qi '^x-cognivium-dataset-digest: blake3:' "${semantic_export_headers}"
+grep -qi '^x-cognivium-context-hash: blake3:' "${semantic_export_headers}"
+semantic_nquads="$(curl --fail --silent "http://127.0.0.1:${port}/v1/semantic/documents/semantic-e2e-1/export?format=n_quads" -H 'authorization: Bearer integration-key')"
+assert_contains "${semantic_nquads}" '<urn:employee:1> <https://schema.example/name> "Ada" .' 'semantic N-Quads export'
+semantic_export_limit_body="${test_root}/semantic-export-limit.json"
+semantic_export_limit_status="$(curl --silent --output "${semantic_export_limit_body}" --write-out '%{http_code}' "http://127.0.0.1:${port}/v1/semantic/documents/semantic-e2e-1/export?maximum_bytes=1" -H 'authorization: Bearer integration-key')"
+test "${semantic_export_limit_status}" = "503"
+grep -q '"code":"SEMANTIC_EXPORT_LIMIT"' "${semantic_export_limit_body}"
 curl --fail --silent "http://127.0.0.1:${port}/v1/projections/e2e-person-view/rows" -H 'authorization: Bearer integration-key' | grep -q '"name":"Ada"'
 curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/indexes/generations" -H 'content-type: application/json' -H 'authorization: Bearer system-integration-key' -H 'idempotency-key: claim-bm25-build-3' -d '{"index_id":"claim-fulltext","provider":"builtin.bm25","config":{"k1":1.4}}' | grep -q '"commit_seq":26'
 curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/indexes/claim-fulltext/activate" -H 'content-type: application/json' -H 'authorization: Bearer system-integration-key' -H 'idempotency-key: claim-bm25-activate-3' -d '{"generation":3,"expected_active_generation":2}' | grep -q '"commit_seq":27'
@@ -400,6 +415,8 @@ curl --fail --silent "http://127.0.0.1:${port}/v1/schema/shapes" -H 'authorizati
 curl --fail --silent "http://127.0.0.1:${port}/v1/schema/ontologies" -H 'authorization: Bearer integration-key' | grep -q '"active":true'
 curl --fail --silent "http://127.0.0.1:${port}/v1/schema/projections" -H 'authorization: Bearer integration-key' | grep -q '"status":"active"'
 curl --fail --silent "http://127.0.0.1:${port}/v1/semantic/documents/semantic-e2e-1" -H 'authorization: Bearer integration-key' | grep -q '"projection_status":"succeeded"'
+curl --fail --silent "http://127.0.0.1:${port}/v1/semantic/documents/semantic-e2e-1/export" -H 'authorization: Bearer integration-key' | grep -q '"name":"Ada"'
+curl --fail --silent "http://127.0.0.1:${port}/v1/semantic/documents/semantic-e2e-1/export?format=n_quads" -H 'authorization: Bearer integration-key' | grep -q '<urn:employee:1> <https://schema.example/name> "Ada" .'
 curl --fail --silent "http://127.0.0.1:${port}/v1/projections/e2e-person-view/rows" -H 'authorization: Bearer integration-key' | grep -q '"name":"Ada"'
 curl --fail --silent "http://127.0.0.1:${port}/metrics" -H 'authorization: Bearer integration-key' | grep -q '"resource_index_generation":2'
 curl --fail --silent "http://127.0.0.1:${port}/metrics" -H 'authorization: Bearer integration-key' | grep -q '"claim_index_generation":5'

@@ -1,6 +1,6 @@
 # JSON-LD、Shape、Ontology 与类型化投影设计
 
-状态：Safe profile、ShapeSet v1、Ontology/Projection kernel、durable catalog、shadow build 与 canonical document transaction 已实现；完整标准 profile 继续按需求矩阵推进
+状态：Safe profile、ShapeSet v1、Ontology/Projection kernel、durable catalog、shadow build、canonical document transaction及有界compacted JSON-LD/N-Quads导出已实现；完整标准 profile 继续按需求矩阵推进
 
 ## 目标与边界
 
@@ -66,6 +66,7 @@ ProjectionRule 将 canonical IRI 映射到目标 kind/field/datatype/cardinality
 - `POST /v1/semantic/process`：按已注册 context hash expand/flatten/canonicalize，不持久化。
 - `POST /v1/semantic/documents`：验证后持久化 canonical truth、派生证明和 projection 状态。
 - `GET /v1/semantic/documents/{id}`：返回 canonical 表示与 generation proof。
+- `GET /v1/semantic/documents/{id}/export`：按固定历史snapshot和Context证明导出compacted JSON-LD或排序N-Quads；具有明确deadline与输出字节硬上限。
 - `GET /v1/semantic/documents/{id}/derived`：返回 snapshot 可见的本体派生。
 - `POST /v1/schema/projections/{id}/build` 与 `/activate`：固定快照 shadow build 和 CAS 切换。
 - `GET /v1/projections/{id}/rows`：读取 active 或显式 A/B generation 的 typed rows。
@@ -84,9 +85,9 @@ WAL 保存原始 canonical schema document、compiled digest、generation 和 ac
 - Shape：每个约束、closed、多 violation、ill-formed、预算/递归、跨租户；
 - durable catalog：幂等、CAS 冲突、恢复、checkpoint、backup、损坏 compiled digest；
 - 摄取：验证发生在 WAL 前，拒绝不提高 commit sequence；
-- E2E：注册→激活→process→写入→导出→重启一致；
-- 性能：canonicalization 和 shape validation 的文档大小/属性数分层 P95/P99。
+- E2E：注册→激活→process→写入→导出→重启一致；导出同时验证media type、proof headers和1-byte-short无部分body；
+- 性能：canonicalization、shape validation和两种导出的文档大小/属性数分层P95/P99；导出基准逐轮核对长度与摘要。
 
 ## 未完成即不得宣称
 
-只有完整标准测试套件通过后才能宣称完整 JSON-LD 或 Shape Core 一致性；只有 blank-node canonicalization 与相应测试完成后才能宣称通用 RDF dataset canonicalization。本设计的 profile 字段必须随每个处理结果返回，防止调用方把受限能力误认为完整标准实现。
+只有完整标准测试套件通过后才能宣称完整 JSON-LD 或 Shape Core 一致性；只有 blank-node canonicalization 与相应测试完成后才能宣称通用 RDF dataset canonicalization。当前N-Quads只接受可无损映射的named-node canonical truth，anonymous/null/非法language失败关闭，Ontology派生不静默混入。导出proof headers和处理结果中的profile字段防止调用方把受限能力误认为完整标准实现；详细合同见[ADR-0277](adr/0277-bounded-semantic-safe-profile-export.md)和[语义导出验证记录](SEMANTIC_EXPORT_VERIFICATION.md)。

@@ -6,6 +6,11 @@ use cognivium_common::{Deadline, Digest, Result, StableError};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+mod export;
+pub use export::{
+    SEMANTIC_EXPORT_PROFILE, compact_document, export_compacted_json_ld, export_nquads,
+};
+
 pub const SEMANTIC_PROFILE: &str = "cognivium-jsonld-safe-1";
 pub const ONTOLOGY_PROFILE: &str = "cognivium-ontology-safe-1";
 pub const PROJECTION_PROFILE: &str = "cognivium-projection-safe-1";

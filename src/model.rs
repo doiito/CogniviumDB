@@ -1511,6 +1511,61 @@ pub struct SemanticDocumentRecord {
     pub deleted: bool,
 }
 
+pub const DEFAULT_SEMANTIC_EXPORT_MAXIMUM_BYTES: usize = 4 * 1024 * 1024;
+pub const MAX_SEMANTIC_EXPORT_MAXIMUM_BYTES: usize = 64 * 1024 * 1024;
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SemanticExportFormat {
+    #[default]
+    CompactedJsonLd,
+    NQuads,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct SemanticExportRequest {
+    #[serde(default)]
+    pub format: SemanticExportFormat,
+    #[serde(default)]
+    pub snapshot_seq: Option<u64>,
+    #[serde(default = "default_semantic_export_maximum_bytes")]
+    pub maximum_bytes: usize,
+    #[serde(default = "default_semantic_deadline")]
+    pub deadline_ms: u64,
+}
+
+impl Default for SemanticExportRequest {
+    fn default() -> Self {
+        Self {
+            format: SemanticExportFormat::default(),
+            snapshot_seq: None,
+            maximum_bytes: DEFAULT_SEMANTIC_EXPORT_MAXIMUM_BYTES,
+            deadline_ms: default_semantic_deadline(),
+        }
+    }
+}
+
+const fn default_semantic_export_maximum_bytes() -> usize {
+    DEFAULT_SEMANTIC_EXPORT_MAXIMUM_BYTES
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SemanticDocumentExport {
+    pub profile: String,
+    pub format: SemanticExportFormat,
+    pub media_type: String,
+    pub semantic_document_id: String,
+    pub semantic_document_version: u64,
+    pub snapshot_seq: u64,
+    pub context_hash: String,
+    pub context_generation: u64,
+    pub dataset_digest: String,
+    pub content_digest: String,
+    pub content_bytes: usize,
+    pub content: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DerivedSemanticRecord {
     pub tenant_id: String,

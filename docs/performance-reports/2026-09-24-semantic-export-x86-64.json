@@ -1,0 +1,54 @@
+{
+  "schema": "cognivium-semantic-kernel-benchmark-v2",
+  "date": "2026-09-24",
+  "command": "target/production/cognivium-semantic-bench --iterations 10000",
+  "build_profile": "production",
+  "rustc": "1.98.1 (48a229cea 2026-09-01)",
+  "architecture": "x86_64",
+  "kernel": "Linux 6.18.33.2-microsoft-standard-WSL2",
+  "cpu": "Intel(R) Core(TM) i9-14900KF",
+  "iterations": 10000,
+  "document_bytes": 663,
+  "canonicalization": {
+    "p50_nanos": 33100,
+    "p95_nanos": 44000,
+    "p99_nanos": 58100
+  },
+  "ontology_inference": {
+    "p50_nanos": 26300,
+    "p95_nanos": 37500,
+    "p99_nanos": 51800
+  },
+  "typed_projection": {
+    "p50_nanos": 15400,
+    "p95_nanos": 20900,
+    "p99_nanos": 30900
+  },
+  "compacted_json_ld_export": {
+    "p50_nanos": 63100,
+    "p95_nanos": 83200,
+    "p99_nanos": 108500,
+    "output_bytes": 780,
+    "output_digest_algorithm": "blake3",
+    "output_digest": "c04fc8c9e785e603c957bb60210406077266ae3c1f6abd71341f7081eb2fe2f9"
+  },
+  "n_quads_export": {
+    "p50_nanos": 47900,
+    "p95_nanos": 63500,
+    "p99_nanos": 92400,
+    "output_bytes": 2602,
+    "output_digest_algorithm": "blake3",
+    "output_digest": "d00b46fed8a054160df9efa6802e955aca75ad549383d032964cfb8b183790a9"
+  },
+  "derived_statements": 5,
+  "projected_rows": 1,
+  "export_timing_includes_output_blake3": true,
+  "scope": "in-memory semantic kernel CPU path",
+  "not_claimed": [
+    "engine lock latency",
+    "WAL or fsync latency",
+    "HTTP or TLS latency",
+    "physical HDD or cold-cache performance",
+    "native ARM64 performance"
+  ]
+}

@@ -145,6 +145,10 @@ fn router_with_authorizer_and_readiness(
         .route("/v1/semantic/process", post(process_semantic_document))
         .route("/v1/semantic/documents", post(upsert_semantic_document))
         .route("/v1/semantic/documents/{id}", get(semantic_document))
+        .route(
+            "/v1/semantic/documents/{id}/export",
+            get(export_semantic_document),
+        )
         .route("/v1/semantic/documents/{id}/derived", get(semantic_derived))
         .route(
             "/v1/projections/{projection_set_id}/rows",
@@ -672,6 +676,58 @@ async fn semantic_document(
         &id,
         query.snapshot_seq,
     )?))
+}
+
+async fn export_semantic_document(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    auth: SemanticRead,
+    Query(request): Query<SemanticExportRequest>,
+) -> Result<Response, ApiError> {
+    let export = state
+        .db
+        .export_semantic_document(auth.tenant(), &id, &request)?;
+    let content_type =
+        HeaderValue::from_str(&export.media_type).map_err(|error| Error::Corruption {
+            offset: 0,
+            reason: format!("semantic export media type is invalid: {error}"),
+        })?;
+    let content_length =
+        HeaderValue::from_str(&export.content_bytes.to_string()).map_err(|error| {
+            Error::Corruption {
+                offset: 0,
+                reason: format!("semantic export content length is invalid: {error}"),
+            }
+        })?;
+    let export_profile = semantic_export_header(&export.profile)?;
+    let dataset_digest = semantic_export_header(&export.dataset_digest)?;
+    let content_digest = semantic_export_header(&export.content_digest)?;
+    let context_hash = semantic_export_header(&export.context_hash)?;
+    let document_version = semantic_export_header(&export.semantic_document_version.to_string())?;
+    let snapshot_seq = semantic_export_header(&export.snapshot_seq.to_string())?;
+    let context_generation = semantic_export_header(&export.context_generation.to_string())?;
+    let mut response = Response::new(Body::from(export.content));
+    let headers = response.headers_mut();
+    headers.insert(CONTENT_TYPE, content_type);
+    headers.insert(CONTENT_LENGTH, content_length);
+    headers.insert(CACHE_CONTROL, HeaderValue::from_static("private, no-store"));
+    headers.insert("x-cognivium-export-profile", export_profile);
+    headers.insert("x-cognivium-dataset-digest", dataset_digest);
+    headers.insert("x-cognivium-content-digest", content_digest);
+    headers.insert("x-cognivium-context-hash", context_hash);
+    headers.insert("x-cognivium-document-version", document_version);
+    headers.insert("x-cognivium-snapshot-seq", snapshot_seq);
+    headers.insert("x-cognivium-context-generation", context_generation);
+    Ok(response)
+}
+
+fn semantic_export_header(value: &str) -> Result<HeaderValue, ApiError> {
+    HeaderValue::from_str(value)
+        .map_err(|error| Error::Corruption {
+            offset: 0,
+            reason: format!("semantic export proof header is invalid: {error}"),
+        })
+        .map_err(ApiError::from)
 }
 
 async fn semantic_derived(
@@ -2447,6 +2503,163 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn semantic_export_returns_exact_media_body_proofs_and_bounded_failures() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Arc::new(Database::open(DatabaseConfig::new(dir.path())).unwrap());
+        let registered = db
+            .register_context(
+                "tenant-a",
+                "http-semantic-export-context",
+                &ContextRegistrationRequest {
+                    context_id: "http-semantic-export".into(),
+                    document: serde_json::json!({"@context": {
+                        "label": {"@id": "urn:label", "@language": "en"}
+                    }}),
+                    actor: "schema-admin".into(),
+                },
+            )
+            .unwrap();
+        db.upsert_semantic_document(
+            "tenant-a",
+            "http-semantic-export-write",
+            &SemanticDocumentWriteRequest {
+                id: Some("http-semantic-export-document".into()),
+                context_hash: registered.resource_id,
+                document: serde_json::json!({
+                    "@id": "urn:http:semantic:1",
+                    "label": "durable"
+                }),
+                ontology_id: None,
+                projection_set_id: None,
+                expected_version: None,
+                deadline_ms: 1_000,
+            },
+        )
+        .unwrap();
+        let app = router(
+            db,
+            ApiKeys::parse("reader-key=tenant-a|roles=reader,other-key=tenant-b|roles=reader")
+                .unwrap(),
+            1024 * 1024,
+        );
+
+        let compacted = Request::builder()
+            .uri("/v1/semantic/documents/http-semantic-export-document/export")
+            .header("authorization", "Bearer reader-key")
+            .body(Body::empty())
+            .unwrap();
+        let response = app.clone().oneshot(compacted).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers().get(CONTENT_TYPE).unwrap(),
+            "application/ld+json; charset=utf-8"
+        );
+        assert_eq!(
+            response.headers().get(CACHE_CONTROL).unwrap(),
+            "private, no-store"
+        );
+        assert_eq!(
+            response
+                .headers()
+                .get("x-cognivium-export-profile")
+                .unwrap(),
+            cognivium_semantic::SEMANTIC_EXPORT_PROFILE
+        );
+        assert!(
+            response
+                .headers()
+                .get("x-cognivium-dataset-digest")
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .starts_with("blake3:")
+        );
+        assert!(
+            response
+                .headers()
+                .get("x-cognivium-context-hash")
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .starts_with("blake3:")
+        );
+        let declared: usize = response
+            .headers()
+            .get(CONTENT_LENGTH)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        let body = to_bytes(response.into_body(), 4 * 1024 * 1024)
+            .await
+            .unwrap();
+        assert_eq!(body.len(), declared);
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["label"], "durable");
+        assert!(json.get("@context").is_some());
+
+        let nquads = Request::builder()
+            .uri("/v1/semantic/documents/http-semantic-export-document/export?format=n_quads")
+            .header("authorization", "Bearer reader-key")
+            .body(Body::empty())
+            .unwrap();
+        let response = app.clone().oneshot(nquads).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers().get(CONTENT_TYPE).unwrap(),
+            "application/n-quads; charset=utf-8"
+        );
+        let body = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+        assert!(
+            std::str::from_utf8(&body)
+                .unwrap()
+                .contains("\"durable\"@en")
+        );
+
+        for (authorization, expected) in [
+            (None, StatusCode::UNAUTHORIZED),
+            (Some("Bearer other-key"), StatusCode::NOT_FOUND),
+        ] {
+            let mut request = Request::builder()
+                .uri("/v1/semantic/documents/http-semantic-export-document/export");
+            if let Some(authorization) = authorization {
+                request = request.header("authorization", authorization);
+            }
+            assert_eq!(
+                app.clone()
+                    .oneshot(request.body(Body::empty()).unwrap())
+                    .await
+                    .unwrap()
+                    .status(),
+                expected
+            );
+        }
+
+        let bounded = Request::builder()
+            .uri("/v1/semantic/documents/http-semantic-export-document/export?maximum_bytes=1")
+            .header("authorization", "Bearer reader-key")
+            .body(Body::empty())
+            .unwrap();
+        let response = app.clone().oneshot(bounded).await.unwrap();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let body = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+        let error: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(error["code"], "SEMANTIC_EXPORT_LIMIT");
+        assert_eq!(error["retryable"], true);
+
+        let invalid = Request::builder()
+            .uri("/v1/semantic/documents/http-semantic-export-document/export?format=unknown")
+            .header("authorization", "Bearer reader-key")
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            app.oneshot(invalid).await.unwrap().status(),
+            StatusCode::BAD_REQUEST
+        );
+    }
+
+    #[tokio::test]
     async fn every_registered_business_route_is_fail_closed_without_credentials() {
         let dir = tempfile::tempdir().unwrap();
         let db = Arc::new(Database::open(DatabaseConfig::new(dir.path())).unwrap());
@@ -2479,6 +2692,7 @@ mod tests {
             ("POST", "/v1/semantic/process"),
             ("POST", "/v1/semantic/documents"),
             ("GET", "/v1/semantic/documents/document-1"),
+            ("GET", "/v1/semantic/documents/document-1/export"),
             ("GET", "/v1/semantic/documents/document-1/derived"),
             ("GET", "/v1/projections/projection-1/rows"),
             ("GET", "/v1/knowledge/claims/current"),

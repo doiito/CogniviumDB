@@ -53,9 +53,10 @@ use cognivium_recovery_pack_local::{
 use cognivium_resource_governor::{IoContext, ResourceGovernor, ResourceGovernorConfig};
 use cognivium_retention_paged::provider::PagedRetentionResources;
 use cognivium_semantic::{
-    CompiledOntology, CompiledProjectionSet, CompiledShapeSet, SemanticLimits, ShapeTarget,
-    canonical_json, compile_context, compile_ontology, compile_projection, compile_shapes,
-    execute_projection, infer_document, process_document, validate_node,
+    CompiledOntology, CompiledProjectionSet, CompiledShapeSet, SEMANTIC_EXPORT_PROFILE,
+    SemanticLimits, ShapeTarget, canonical_json, compile_context, compile_ontology,
+    compile_projection, compile_shapes, execute_projection, export_compacted_json_ld,
+    export_nquads, infer_document, process_document, validate_node,
 };
 use cognivium_storage_api::{
     CommitReceipt, Mutation, MutationBatch, MutationOperation, StorageEngine,
@@ -186,6 +187,8 @@ mod retention_projection;
 mod retention_runtime;
 pub use recovery::{RecoveryConfig, RecoveryStats};
 mod semantic;
+#[cfg(test)]
+mod semantic_export_tests;
 mod state;
 #[cfg(test)]
 mod test_config;

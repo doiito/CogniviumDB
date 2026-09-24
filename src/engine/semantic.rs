@@ -774,6 +774,99 @@ impl Database {
             .ok_or(Error::NotFound)
     }
 
+    pub fn export_semantic_document(
+        &self,
+        tenant: &str,
+        id: &str,
+        request: &SemanticExportRequest,
+    ) -> Result<SemanticDocumentExport> {
+        if tenant.trim().is_empty() {
+            return Err(Error::Unauthorized);
+        }
+        validate_semantic_deadline(request.deadline_ms)?;
+        if request.maximum_bytes == 0 || request.maximum_bytes > MAX_SEMANTIC_EXPORT_MAXIMUM_BYTES {
+            return Err(Error::InvalidInput(format!(
+                "maximum_bytes must be within 1..{MAX_SEMANTIC_EXPORT_MAXIMUM_BYTES}"
+            )));
+        }
+        let deadline = Deadline::after(Duration::from_millis(request.deadline_ms));
+        let (document, context_record, snapshot) = {
+            let state = self.state.read().map_err(lock_error)?;
+            let snapshot = request.snapshot_seq.unwrap_or(state.commit_seq);
+            if snapshot > state.commit_seq {
+                return Err(Error::InvalidInput(
+                    "snapshot is newer than durable head".into(),
+                ));
+            }
+            let document = state
+                .semantic
+                .semantic_document_versions
+                .iter()
+                .rev()
+                .find(|record| {
+                    record.tenant_id == tenant
+                        && record.id == id
+                        && record.system_from <= snapshot
+                        && record.system_to.is_none_or(|end| snapshot < end)
+                        && !record.deleted
+                })
+                .cloned()
+                .ok_or(Error::NotFound)?;
+            let context = state
+                .semantic
+                .contexts
+                .get(&(tenant.to_owned(), document.context_hash.clone()))
+                .filter(|context| context.generation == document.context_generation)
+                .cloned()
+                .ok_or_else(|| {
+                    corrupt_message("semantic document pinned Context record is missing")
+                })?;
+            (document, context, snapshot)
+        };
+
+        deadline.check().map_err(semantic_export_error)?;
+        let context = compile_verified_context_record(&context_record)?;
+        deadline.check().map_err(semantic_export_error)?;
+        let content = match request.format {
+            SemanticExportFormat::CompactedJsonLd => export_compacted_json_ld(
+                &document.processed,
+                &context,
+                &context_record.document,
+                SemanticLimits::default(),
+                request.maximum_bytes,
+                deadline,
+            ),
+            SemanticExportFormat::NQuads => export_nquads(
+                &document.processed,
+                &context,
+                SemanticLimits::default(),
+                request.maximum_bytes,
+                deadline,
+            ),
+        }
+        .map_err(semantic_export_error)?;
+        let content_digest = Digest::blake3(content.as_bytes());
+        Ok(SemanticDocumentExport {
+            profile: SEMANTIC_EXPORT_PROFILE.into(),
+            format: request.format,
+            media_type: match request.format {
+                SemanticExportFormat::CompactedJsonLd => {
+                    "application/ld+json; charset=utf-8".into()
+                }
+                SemanticExportFormat::NQuads => "application/n-quads; charset=utf-8".into(),
+            },
+            semantic_document_id: document.id,
+            semantic_document_version: document.version,
+            snapshot_seq: snapshot,
+            context_hash: document.context_hash,
+            context_generation: document.context_generation,
+            dataset_digest: digest_string(&document.processed.dataset_digest),
+            content_digest: digest_string(&content_digest),
+            content_bytes: content.len(),
+            content,
+        })
+    }
+
     pub fn semantic_derived(
         &self,
         tenant: &str,
@@ -1210,6 +1303,32 @@ pub(super) fn validate_semantic_deadline(deadline_ms: u64) -> Result<()> {
     }
 }
 
+fn semantic_export_error(error: cognivium_common::StableError) -> Error {
+    if error.code == "DEADLINE_EXCEEDED" {
+        Error::DeadlineExceeded
+    } else if error.retryable {
+        Error::Backpressure {
+            code: error.code,
+            message: error.message,
+        }
+    } else if matches!(
+        error.code.as_str(),
+        "SEMANTIC_EXPORT_PROOF" | "SEMANTIC_EXPORT_ROUND_TRIP"
+    ) {
+        Error::Corruption {
+            offset: 0,
+            reason: format!("{}: {}", error.code, error.message),
+        }
+    } else if error.code == "NQUADS_UNSUPPORTED" {
+        Error::CodedConflict {
+            code: error.code,
+            message: error.message,
+        }
+    } else {
+        Error::InvalidInput(format!("semantic {}: {}", error.code, error.message))
+    }
+}
+
 pub(super) fn digest_string(digest: &Digest) -> String {
     format!("{}:{}", digest.algorithm, digest.value)
 }
@@ -1611,6 +1730,12 @@ pub(super) fn validate_context_document(
 }
 
 pub(super) fn validate_context_record(context: &ContextRecord) -> Result<()> {
+    compile_verified_context_record(context).map(|_| ())
+}
+
+fn compile_verified_context_record(
+    context: &ContextRecord,
+) -> Result<cognivium_semantic::ActiveContext> {
     let compiled = compile_context(&context.document, SemanticLimits::default())
         .map_err(integration_corruption)?;
     let actual_digest = format!("{}:{}", compiled.digest.algorithm, compiled.digest.value);
@@ -1623,7 +1748,7 @@ pub(super) fn validate_context_record(context: &ContextRecord) -> Result<()> {
             "Context compiler proof does not match durable metadata",
         ));
     }
-    Ok(())
+    Ok(compiled)
 }
 
 pub(super) fn validate_json_limits(

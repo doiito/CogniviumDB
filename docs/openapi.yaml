@@ -825,6 +825,54 @@ paths:
       responses:
         "200": { description: Canonical document and Context/Shape/Ontology/Projection proofs }
         "404": { description: Missing or cross-tenant document }
+  /v1/semantic/documents/{id}/export:
+    get:
+      summary: Export one snapshot-bound semantic safe-profile document as compacted JSON-LD or N-Quads
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+        - in: query
+          name: format
+          schema: { type: string, enum: [compacted_json_ld, n_quads], default: compacted_json_ld }
+        - in: query
+          name: snapshot_seq
+          schema: { type: integer, format: int64 }
+        - in: query
+          name: maximum_bytes
+          schema: { type: integer, minimum: 1, maximum: 67108864, default: 4194304 }
+        - in: query
+          name: deadline_ms
+          schema: { type: integer, minimum: 1, maximum: 30000, default: 1000 }
+      responses:
+        "200":
+          description: Exact export body with pinned Context/dataset/content proof headers
+          headers:
+            X-Cognivium-Export-Profile:
+              schema: { type: string }
+            X-Cognivium-Dataset-Digest:
+              schema: { type: string }
+            X-Cognivium-Content-Digest:
+              schema: { type: string }
+            X-Cognivium-Context-Hash:
+              schema: { type: string }
+            X-Cognivium-Document-Version:
+              schema: { type: integer, format: int64 }
+            X-Cognivium-Snapshot-Seq:
+              schema: { type: integer, format: int64 }
+            X-Cognivium-Context-Generation:
+              schema: { type: integer, format: int64 }
+          content:
+            application/ld+json:
+              schema: { type: object }
+            application/n-quads:
+              schema: { type: string }
+        "400": { description: Invalid format, limit, deadline or snapshot }
+        "404": { description: Missing or cross-tenant document }
+        "409": { description: Existing document cannot be represented by the requested safe-profile format }
+        "503": { description: Retryable output byte admission rejection; no partial body returned }
   /v1/semantic/documents/{id}/derived:
     get:
       summary: Read generation-proven Ontology derivations for a semantic document
