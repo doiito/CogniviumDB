@@ -1,0 +1,33 @@
+{
+  "name": "cogniviumdb",
+  "version": "0.1.0",
+  "description": "Production Node.js TypeScript SDK for CogniviumDB",
+  "type": "module",
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=20"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc --project tsconfig.build.json",
+    "lint": "eslint src tests && tsc --project tsconfig.json --noEmit",
+    "test": "tsc --project tsconfig.test.json && node --test dist-tests/tests/*.test.js"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@types/node": "20.19.43",
+    "eslint": "10.11.0",
+    "typescript": "5.9.3",
+    "typescript-eslint": "8.70.1"
+  }
+}

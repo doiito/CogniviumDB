@@ -1,10 +1,10 @@
 # CogniviumDB 客户端 SDK
 
-本目录提供共享 HTTP/JSON v1 契约的 Go、Java 8 与 Python 3.10+ 客户端；Rust 客户端位于 `crates/client`。四个实现均发送并校验 `X-Cognivium-Protocol-Version: 1`，默认要求 HTTPS、禁止重定向和自动重试，并对请求、响应与 deadline 设置硬上限。仅可通过显式配置对 loopback HTTP 放行。
+本目录提供共享 HTTP/JSON v1 契约的 Go、Java 8、Python 3.10+ 与Node.js 20+ TypeScript客户端；Rust 客户端位于 `crates/client`。五个实现均发送并校验 `X-Cognivium-Protocol-Version: 1`，默认要求 HTTPS、禁止重定向和自动重试，并对请求、响应与 deadline 设置硬上限。仅可通过显式配置对 loopback HTTP 放行。
 
 共同的路径转义、错误 envelope 和未知字段保真样例位于 `contract/v1-golden.json`。Claim批量终态转换已提供三语言endpoint helper，并明确要求原始`Idempotency-Key`；其1..64项请求模型与服务端OpenAPI保持一致。其他写操作 helper 同样强制调用方提供原始幂等键，读操作拒绝无意义的幂等键。bearer token、Authorization 和请求正文不会进入 SDK 的字符串表示。
 
-三语言客户端均提供`query_page`/`QueryPage` helper，固定调用`POST /v1/query/pages`且不发送幂等键。首请求正文包含`query`、可选`page_rows`与可选`execution`；`materialized`是兼容缺省值，`streaming`只适用于无关系、聚合、显式排序及EXPLAIN的单一Claim或Resource查询，`auto`可在执行源读取前安全选择。续页只原样返回不透明`continuation`，不得再次指定执行策略；SDK不解析、记录或跨进程保存capability。`complete`而非空`rows`是终止依据；未完成的流式页可返回`total_rows: null`。409/`QUERY_PAGE_EXPIRED`表示TTL、回收、tenant或服务进程已经变化，调用方必须重新开始完整查询。
+五种客户端均提供`query_page`/`QueryPage` helper，固定调用`POST /v1/query/pages`且不发送幂等键。首请求正文包含`query`、可选`page_rows`与可选`execution`；`materialized`是兼容缺省值，`streaming`只适用于无关系、聚合、显式排序及EXPLAIN的单一Claim或Resource查询，`auto`可在执行源读取前安全选择。续页只原样返回不透明`continuation`，不得再次指定执行策略；SDK不解析、记录或跨进程保存capability。`complete`而非空`rows`是终止依据；未完成的流式页可返回`total_rows: null`。409/`QUERY_PAGE_EXPIRED`表示TTL、回收、tenant或服务进程已经变化，调用方必须重新开始完整查询。
 
 ## Rust
 
@@ -20,7 +20,11 @@ module 位于 `sdk/go`，最低语言版本为 Go 1.22。每次调用必须传�
 
 ## Python 3.10+
 
-包位于 `sdk/python`，提供 `Client` 与 `AsyncClient`、独立连接池和可注入 transport。配置默认不继承环境代理，token 及请求正文不会进入字符串表示；核心 helper 覆盖 ingest/query/受限分页、GraphRAG、Memory、Outbox 和 semantic export。wheel/sdist 采用固定时间、成员 allowlist 和离线安装 smoke 做可复现制品门禁。完整领域 typed response 与 TypeScript SDK 仍按 ADR-0280 继续实施。
+包位于 `sdk/python`，提供 `Client` 与 `AsyncClient`、独立连接池和可注入 transport。配置默认不继承环境代理，token 及请求正文不会进入字符串表示；核心 helper 覆盖 ingest/query/受限分页、GraphRAG、Memory、Outbox 和 semantic export。wheel/sdist 采用固定时间、成员 allowlist 和离线安装 smoke 做可复现制品门禁。完整领域 typed response 仍按 ADR-0280 继续实施。
+
+## TypeScript / Node.js 20+
+
+包位于`sdk/typescript`，发布ESM JavaScript和声明文件，运行时零第三方依赖。默认transport使用Node原生fetch、manual redirect、组合AbortSignal/deadline和受限ReadableStream读取；核心helper与Python相同，分页暴露有页数/行数/总deadline/cursor防环的AsyncIterable。npm tarball通过双构建逐字节对拍、成员allowlist、零生产依赖audit、禁止安装生命周期脚本及离线安装/import smoke。
 
 ## 验证
 
@@ -33,7 +37,7 @@ cargo build --locked --workspace --profile production --offline
 ./scripts/check-client-abi.sh
 ```
 
-第一条命令执行 Rust tests/Clippy、Go test/vet/race、Java 8 `-Werror` 编译，以及 Python lint/严格类型/测试/双构建可复现制品/离线安装门禁；第二条 E2E 使用仓库 `target/` 下的持久文件目录启动一个 production 服务实例，让四种语言顺序验证各自已实现的核心合同，并在停服后执行离线校验。Linux x86-64 与原生 ARM64 CI 都运行相同门禁。
+第一条命令执行 Rust tests/Clippy、Go test/vet/race、Java 8 `-Werror` 编译、Python lint/严格类型/测试/可复现制品，以及TypeScript strict compile/ESLint/测试/可复现npm制品和离线安装门禁；第二条 E2E 使用仓库 `target/` 下的持久文件目录启动一个 production 服务实例，让五种语言顺序验证各自已实现的核心合同，并在停服后执行离线校验。Linux x86-64 与原生 ARM64 CI 都运行相同门禁。
 
 ## C ABI v1
 

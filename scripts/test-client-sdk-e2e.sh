@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 source ./scripts/lib/gates.sh
-require_gate_tools cargo curl go java kill mkdir mktemp python3 rm sed seq sleep
+require_gate_tools cargo curl go java kill mkdir mktemp node python3 rm sed seq sleep
 
 server_binary=target/production/cogniviumd
 java_classes=target/client-sdk/java
@@ -66,9 +66,14 @@ java -cp "${java_classes}" io.cogniviumdb.ClientE2eTest "${base_url}" "${token}"
   COGNIVIUM_CLIENT_E2E_BASE_URL="${base_url}" COGNIVIUM_CLIENT_E2E_TOKEN="${token}" \
     PYTHONPATH=src python3 -m pytest -q tests/test_live_service.py
 )
+(
+  cd sdk/typescript
+  COGNIVIUM_CLIENT_E2E_BASE_URL="${base_url}" COGNIVIUM_CLIENT_E2E_TOKEN="${token}" \
+    node --test dist-tests/tests/live-service.test.js
+)
 
 kill -TERM "${server_pid}"
 wait "${server_pid}"
 server_pid=""
 "${server_binary}" verify --data-dir "${test_root}/data" >/dev/null
-echo 'CLIENT SDK E2E PASS: Rust, Go, Java 8 and Python share one durable service contract'
+echo 'CLIENT SDK E2E PASS: Rust, Go, Java 8, Python and TypeScript share one durable service contract'

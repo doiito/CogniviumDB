@@ -1,0 +1,223 @@
+import { decodeResponse, prepareRequest, type RequestOptions } from "./core.js";
+import type { ClientConfig } from "./config.js";
+import {
+  ACK_OUTBOX,
+  GRAPH_RAG,
+  INGEST,
+  QUERY,
+  QUERY_PAGE,
+  REGISTER_CONTEXT,
+  SEARCH_MEMORIES,
+  UPSERT_MEMORY,
+  UPSERT_SEMANTIC_DOCUMENT,
+  deleteMemory,
+  listMemories,
+  outbox,
+  semanticExport,
+  type Endpoint,
+  type OutboxQuery,
+  type SemanticExportQuery,
+} from "./endpoints.js";
+import { InvalidRequestError, ProtocolError, RequestTimeoutError } from "./errors.js";
+import type {
+  ApiResponse,
+  GraphRagOptions,
+  JsonObject,
+  JsonValue,
+  QueryIteratorOptions,
+  SemanticExport,
+} from "./models.js";
+import { parseQueryPage, validateIteratorLimits } from "./pagination.js";
+import { FetchTransport, type Transport } from "./transport.js";
+
+export interface CallOptions {
+  readonly timeoutMs?: number;
+  readonly signal?: AbortSignal;
+}
+
+export interface MutationOptions extends CallOptions {
+  readonly idempotencyKey: string;
+}
+
+export interface OutboxOptions extends OutboxQuery, CallOptions {}
+export interface ExportOptions extends SemanticExportQuery, CallOptions {}
+
+export class Client {
+  readonly #config: ClientConfig;
+  readonly #transport: Transport;
+  #closed = false;
+
+  constructor(config: ClientConfig, options: { readonly transport?: Transport } = {}) {
+    this.#config = config;
+    this.#transport = options.transport ?? new FetchTransport();
+  }
+
+  close(): void {
+    this.#closed = true;
+  }
+
+  toJSON(): Readonly<Record<string, unknown>> {
+    return Object.freeze({ config: this.#config.toJSON(), closed: this.#closed });
+  }
+
+  async execute(
+    endpoint: Endpoint,
+    body?: JsonObject,
+    options: RequestOptions = {},
+  ): Promise<ApiResponse | SemanticExport> {
+    this.#ensureOpen();
+    const request = prepareRequest(this.#config, endpoint, body, options);
+    return decodeResponse(endpoint, await this.#transport.execute(request));
+  }
+
+  ingest(request: JsonObject, options: MutationOptions): Promise<JsonValue> {
+    return this.#json(INGEST, request, mutation(options));
+  }
+
+  query(request: JsonObject, options: CallOptions = {}): Promise<JsonValue> {
+    return this.#json(QUERY, request, call(options));
+  }
+
+  queryPage(request: JsonObject, options: CallOptions = {}): Promise<JsonValue> {
+    return this.#json(QUERY_PAGE, request, call(options));
+  }
+
+  async *iterateQueryRows(
+    query: JsonObject,
+    options: QueryIteratorOptions = {},
+  ): AsyncGenerator<JsonValue, void, void> {
+    const pageRows = options.pageRows ?? 1000;
+    const maxPages = options.maxPages ?? 100;
+    const maxRows = options.maxRows ?? 100_000;
+    const totalTimeoutMs = options.totalTimeoutMs ?? this.#config.requestTimeoutMs;
+    validateIteratorLimits(pageRows, maxPages, maxRows, totalTimeoutMs);
+    if (totalTimeoutMs > this.#config.requestTimeoutMs) {
+      throw new InvalidRequestError(
+        "totalTimeoutMs cannot exceed the configured request timeout",
+      );
+    }
+    const deadline = performance.now() + totalTimeoutMs;
+    let request: JsonObject = {
+      query,
+      page_rows: pageRows,
+      execution: options.execution ?? "materialized",
+    };
+    const seen = new Set<string>();
+    let emitted = 0;
+    for (let pageIndex = 0; pageIndex < maxPages; pageIndex += 1) {
+      const remaining = deadline - performance.now();
+      if (remaining <= 0) throw new RequestTimeoutError("query page iterator deadline expired");
+      const page = parseQueryPage(
+        await this.queryPage(request, {
+          timeoutMs: Math.min(remaining, this.#config.requestTimeoutMs),
+          ...(options.signal === undefined ? {} : { signal: options.signal }),
+        }),
+      );
+      if (emitted + page.rows.length > maxRows) {
+        throw new InvalidRequestError("query page iterator exceeded maxRows");
+      }
+      for (const row of page.rows) yield row;
+      emitted += page.rows.length;
+      if (page.complete) return;
+      const continuation = page.continuation;
+      if (continuation === null) throw new ProtocolError("query page continuation is missing");
+      if (seen.has(continuation)) throw new ProtocolError("query page continuation repeated");
+      seen.add(continuation);
+      request = { continuation };
+    }
+    throw new InvalidRequestError("query page iterator exceeded maxPages");
+  }
+
+  graphRag(options: GraphRagOptions): Promise<JsonValue> {
+    const request: Record<string, JsonValue> = {
+      query: options.query,
+      query_vector: [...(options.queryVector ?? [])],
+      max_hops: options.maxHops ?? 2,
+      max_candidates: options.maxCandidates ?? 500,
+      max_evidence: options.maxEvidence ?? 30,
+      mode: options.mode ?? "strict",
+    };
+    if (options.validTime !== undefined) request.valid_time = options.validTime;
+    if (options.snapshotSeq !== undefined) request.snapshot_seq = options.snapshotSeq;
+    return this.#json(GRAPH_RAG, request, call(options));
+  }
+
+  registerContext(request: JsonObject, options: MutationOptions): Promise<JsonValue> {
+    return this.#json(REGISTER_CONTEXT, request, mutation(options));
+  }
+
+  upsertSemanticDocument(request: JsonObject, options: MutationOptions): Promise<JsonValue> {
+    return this.#json(UPSERT_SEMANTIC_DOCUMENT, request, mutation(options));
+  }
+
+  upsertMemory(request: JsonObject, options: MutationOptions): Promise<JsonValue> {
+    return this.#json(UPSERT_MEMORY, request, mutation(options));
+  }
+
+  listMemories(agentId?: string, options: CallOptions = {}): Promise<JsonValue> {
+    return this.#json(listMemories(agentId), undefined, call(options));
+  }
+
+  searchMemories(request: JsonObject, options: CallOptions = {}): Promise<JsonValue> {
+    return this.#json(SEARCH_MEMORIES, request, call(options));
+  }
+
+  deleteMemory(memoryId: string, request: JsonObject, options: MutationOptions): Promise<JsonValue> {
+    return this.#json(deleteMemory(memoryId), request, mutation(options));
+  }
+
+  outbox(options: OutboxOptions = {}): Promise<JsonValue> {
+    return this.#json(
+      outbox({
+        ...(options.consumer === undefined ? {} : { consumer: options.consumer }),
+        ...(options.afterSeq === undefined ? {} : { afterSeq: options.afterSeq }),
+        ...(options.limit === undefined ? {} : { limit: options.limit }),
+      }),
+      undefined,
+      call(options),
+    );
+  }
+
+  ackOutbox(request: JsonObject, options: MutationOptions): Promise<JsonValue> {
+    return this.#json(ACK_OUTBOX, request, mutation(options));
+  }
+
+  async semanticExport(documentId: string, options: ExportOptions = {}): Promise<SemanticExport> {
+    const endpoint = semanticExport(documentId, {
+      ...(options.format === undefined ? {} : { format: options.format }),
+      ...(options.snapshotSeq === undefined ? {} : { snapshotSeq: options.snapshotSeq }),
+      ...(options.maximumBytes === undefined ? {} : { maximumBytes: options.maximumBytes }),
+      ...(options.deadlineMs === undefined ? {} : { deadlineMs: options.deadlineMs }),
+    });
+    const result = await this.execute(endpoint, undefined, call(options));
+    if (!("content" in result)) {
+      throw new ProtocolError("semantic export endpoint returned JSON unexpectedly");
+    }
+    return result;
+  }
+
+  async #json(
+    endpoint: Endpoint,
+    body: JsonObject | undefined,
+    options: RequestOptions,
+  ): Promise<JsonValue> {
+    const result = await this.execute(endpoint, body, options);
+    if (!("value" in result)) throw new ProtocolError("JSON endpoint returned bytes unexpectedly");
+    return result.value;
+  }
+
+  #ensureOpen(): void {
+    if (this.#closed) throw new InvalidRequestError("client is closed");
+  }
+}
+
+function call(options: CallOptions): RequestOptions {
+  return {
+    ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
+    ...(options.signal === undefined ? {} : { signal: options.signal }),
+  };
+}
+
+function mutation(options: MutationOptions): RequestOptions {
+  return { ...call(options), idempotencyKey: options.idempotencyKey };
+}

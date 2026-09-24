@@ -44,8 +44,14 @@ Python 包拆为 `config`、`endpoint`、`transport`、`errors`、`models`、同
 
 JSON 端点返回受限解码后的对象，semantic export 返回带 media type、长度和证明 header 的独立二进制结果，不能经过 JSON decoder。分页 iterator 只消费服务端返回的 opaque continuation，持有绝对总 deadline，并同时限制页数与累计行数；若响应形状不能证明下一 cursor 或行数则失败关闭。首个 Python 切片必须先交付配置、端点、sync/async transport、常用写入/查询/GraphRAG/Memory/Outbox/semantic export方法、golden与负路径测试；真实服务分页和全部 typed 领域模型在相应测试落地前继续标记 `Partial`。
 
+TypeScript 包按 `config`、`endpoints`、`transport`、`errors`、`models`、`pagination`和`client`拆分，公开入口只从`index`重导出。源代码以strict TypeScript编译为Node.js 20 ESM及声明文件，运行时零第三方依赖；默认transport使用原生`fetch`并固定`redirect: "manual"`。调用方`AbortSignal`与SDK deadline分别监听并在finally撤销监听器；调用方取消保持可识别的cancel分类，deadline转换为timeout，不能以单一共享controller串扰并发请求。响应先验证单值Content-Length，再通过`ReadableStream` reader逐块累计，超限后立即cancel reader；缺失body、畸形头、短读/长读和未知长度都失败关闭。返回给调用方前复制为独立`Uint8Array`，不暴露可继续读取的网络stream。
+
+TypeScript JSON输入只接受可规范序列化的有限值；请求编码后执行字节上限。公开低层`execute`仍要求类型化Endpoint和RequestOptions，mutation的幂等键合同不能由raw入口绕过。分页实现为`AsyncIterable`，每次`next`只保留当前页及不透明cursor，不预取；总deadline、页数、累计行数和cursor防环与Python相同。npm制品只允许`dist`、README、LICENSE和package metadata，双`npm pack`字节对拍、内容allowlist、无生命周期脚本、离线安装/import smoke及Node 20真实服务E2E共同构成发布前门禁。
+
 ## 实现状态（2026-09-25）
 
 Python 3.10+ 首个生产切片已实现：共享端点清单、sync/async 独立连接池、可注入 transport、严格配置与错误边界、受限流式读取、常用核心 helper、semantic export 二进制证明，以及带总 deadline/页数/行数/cursor 防环的同步和异步分页。lint、严格类型、单元/契约测试、wheel/sdist 双构建逐字节可复现、内容 allowlist、离线安装 smoke 已进入统一门禁；真实 production daemon 上的同步写入、GraphRAG、query continuation、Memory、Outbox、Context注册、Semantic Document写入、两种semantic export和异步读取已通过同实例 E2E。
 
-组合需求仍为 `Partial`：TypeScript ESM 尚未实现；Python 完整领域 typed response、全部现有 SDK 对端点清单的双向覆盖、制品 SBOM/签名和当前提交原生 ARM64 结果仍是开放硬门禁。
+Node.js 20+ TypeScript ESM首个生产切片也已实现：strict源码和声明文件、零运行时依赖、私有凭据/正文、可注入fetch transport、手动redirect、独立cancel/timeout、Content-Length与实际stream双上限、规范JSON、核心helper和受限AsyncIterable分页。ESLint/strict compile/单元与契约负路径、零生产依赖audit、npm tarball双构建逐字节对拍、成员allowlist、无安装生命周期脚本和离线安装/import已进入统一门禁；与Python相同的核心链路已通过同一production daemon E2E。
+
+组合需求仍为 `Partial`：Python/TypeScript完整领域typed response、全部现有 SDK 对端点清单的双向覆盖、制品 SBOM/签名和当前提交原生 ARM64 结果仍是开放硬门禁。

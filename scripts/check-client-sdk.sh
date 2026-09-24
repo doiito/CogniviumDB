@@ -28,5 +28,6 @@ javap -verbose -classpath "${java_classes}" io.cogniviumdb.CogniviumClient \
   | rg --quiet 'major version: 52'
 java -cp "${java_classes}" io.cogniviumdb.ClientContractTest sdk/contract/v1-golden.json
 ./scripts/check-python-sdk.sh
+./scripts/check-typescript-sdk.sh
 
-echo 'CLIENT SDK PASS: Rust, Go, Java 8 and Python contracts, bounds and packaging gates'
+echo 'CLIENT SDK PASS: Rust, Go, Java 8, Python and TypeScript contracts, bounds and packaging gates'

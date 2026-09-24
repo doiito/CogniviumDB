@@ -1,0 +1,47 @@
+export class CogniviumError extends Error {
+  override readonly name: string;
+
+  constructor(message: string) {
+    super(message);
+    this.name = new.target.name;
+  }
+}
+
+export class ConfigurationError extends CogniviumError {}
+
+export class InvalidRequestError extends CogniviumError {}
+
+export class RequestTooLargeError extends CogniviumError {
+  constructor(readonly limit: number) {
+    super(`request exceeded the configured ${limit}-byte limit`);
+  }
+}
+
+export class ResponseTooLargeError extends CogniviumError {
+  constructor(readonly limit: number) {
+    super(`response exceeded the configured ${limit}-byte limit`);
+  }
+}
+
+export class TransportError extends CogniviumError {}
+
+export class RequestTimeoutError extends TransportError {}
+
+export class RequestCancelledError extends TransportError {}
+
+export class ProtocolError extends CogniviumError {}
+
+export class ServerError extends CogniviumError {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    readonly retryable: boolean,
+    readonly serverMessage: string,
+    readonly traceId: string,
+    readonly details: Readonly<Record<string, string>>,
+    readonly raw: Readonly<Record<string, unknown>>,
+    readonly rawBody: Uint8Array,
+  ) {
+    super(`CogniviumDB HTTP ${status} ${code} (trace ${traceId})`);
+  }
+}

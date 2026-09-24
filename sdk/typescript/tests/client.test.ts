@@ -1,0 +1,148 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import type {
+  TransportRequest} from "../src/index.js";
+import {
+  Client,
+  ClientConfig,
+  InvalidRequestError,
+  ProtocolError,
+  RequestTooLargeError,
+  ServerError,
+  TransportResponse,
+  type Transport,
+} from "../src/index.js";
+
+const encoder = new TextEncoder();
+
+function config(maxRequestBytes = 16 * 1024 * 1024): ClientConfig {
+  return new ClientConfig({
+    baseUrl: "http://127.0.0.1:8080",
+    bearerToken: "secret-token",
+    allowInsecureLoopback: true,
+    maxRequestBytes,
+  });
+}
+
+function jsonResponse(value: unknown, status = 200): TransportResponse {
+  return new TransportResponse(
+    status,
+    {
+      "content-type": "application/json; charset=utf-8",
+      "x-cognivium-protocol-version": "1",
+      "x-request-id": "request-1",
+    },
+    encoder.encode(JSON.stringify(value)),
+  );
+}
+
+class FakeTransport implements Transport {
+  readonly requests: TransportRequest[] = [];
+  constructor(readonly responses: TransportResponse[]) {}
+  execute(request: TransportRequest): Promise<TransportResponse> {
+    this.requests.push(request);
+    const response = this.responses.shift();
+    if (response === undefined) throw new Error("missing fake response");
+    return Promise.resolve(response);
+  }
+}
+
+test("client enforces headers, canonical JSON, redaction and lifecycle", async () => {
+  const transport = new FakeTransport([jsonResponse({ commitSeq: 1 })]);
+  const client = new Client(config(), { transport });
+  assert.deepEqual(
+    await client.ingest({ subject: "entity:a" }, { idempotencyKey: "ingest-1", timeoutMs: 1000 }),
+    { commitSeq: 1 },
+  );
+  const request = transport.requests[0];
+  assert.ok(request);
+  assert.equal(request.headers().authorization, "Bearer secret-token");
+  assert.equal(request.headers()["idempotency-key"], "ingest-1");
+  assert.doesNotMatch(JSON.stringify(request), /secret-token|entity:a/u);
+  client.close();
+  await assert.rejects(client.query({ cypher: "RETURN 1" }), InvalidRequestError);
+
+  const small = new Client(config(8), { transport: new FakeTransport([]) });
+  await assert.rejects(small.query({ cypher: "RETURN 1" }), RequestTooLargeError);
+  await assert.rejects(
+    new Client(config(), { transport: new FakeTransport([]) }).query({ value: Number.NaN }),
+    InvalidRequestError,
+  );
+});
+
+test("server error preserves unknown fields without rendering its message", async () => {
+  const transport = new FakeTransport([
+    jsonResponse(
+      {
+        code: "STORAGE_BACKPRESSURE",
+        retryable: true,
+        message: "sensitive detail",
+        trace_id: "trace-1",
+        details: { class: "interactive" },
+        future_field: "preserved",
+      },
+      503,
+    ),
+  ]);
+  const client = new Client(config(), { transport });
+  await assert.rejects(client.query({ cypher: "RETURN 1" }), (error: unknown) => {
+    assert.ok(error instanceof ServerError);
+    assert.equal(error.raw.future_field, "preserved");
+    assert.doesNotMatch(error.message, /sensitive detail|preserved/u);
+    return true;
+  });
+});
+
+test("query iterator is bounded and only sends the opaque continuation", async () => {
+  const continuation = "00000000-0000-0000-0000-000000000001";
+  const transport = new FakeTransport([
+    jsonResponse({ rows: [{ id: "a" }], continuation, complete: false }),
+    jsonResponse({ rows: [{ id: "b" }], continuation: null, complete: true }),
+  ]);
+  const rows: unknown[] = [];
+  for await (const row of new Client(config(), { transport }).iterateQueryRows(
+    { cypher: "MATCH (c:Claim) RETURN c.id LIMIT 2" },
+    { pageRows: 1, maxPages: 2, maxRows: 2 },
+  )) rows.push(row);
+  assert.deepEqual(rows, [{ id: "a" }, { id: "b" }]);
+  const secondBody = transport.requests[1]?.body();
+  assert.ok(secondBody);
+  const second = JSON.parse(new TextDecoder().decode(secondBody)) as unknown;
+  assert.deepEqual(second, { continuation });
+
+  const repeated = new FakeTransport([
+    jsonResponse({ rows: [], continuation, complete: false }),
+    jsonResponse({ rows: [], continuation, complete: false }),
+  ]);
+  await assert.rejects(async () => {
+    for await (const _row of new Client(config(), { transport: repeated }).iterateQueryRows(
+      { cypher: "RETURN 1" },
+      { maxPages: 2 },
+    )) {
+      // no rows
+    }
+  }, ProtocolError);
+});
+
+test("semantic export validates media and proof headers", async () => {
+  const body = encoder.encode("<urn:a> <urn:b> <urn:c> .\n");
+  const headers = {
+    "content-type": "application/n-quads",
+    "content-length": String(body.byteLength),
+    "x-cognivium-protocol-version": "1",
+    "x-cognivium-export-profile": "safe-v1",
+    "x-cognivium-dataset-digest": "blake3:dataset",
+    "x-cognivium-content-digest": "blake3:content",
+    "x-cognivium-context-hash": "blake3:context",
+    "x-cognivium-document-version": "2",
+    "x-cognivium-snapshot-seq": "7",
+    "x-cognivium-context-generation": "3",
+  };
+  const transport = new FakeTransport([new TransportResponse(200, headers, body)]);
+  const exported = await new Client(config(), { transport }).semanticExport("document/a", {
+    format: "n_quads",
+  });
+  assert.equal(exported.snapshotSeq, 7);
+  assert.match(transport.requests[0]?.url ?? "", /document%2Fa/u);
+});

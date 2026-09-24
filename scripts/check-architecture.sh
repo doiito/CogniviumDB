@@ -4,7 +4,10 @@ source ./scripts/lib/gates.sh
 require_gate_tools rg find sort wc cargo python3 rustc cut
 
 max_source_lines=3000
-source_files="$(find src crates sdk scripts tests -type f \( -name '*.rs' -o -name '*.go' -o -name '*.java' -o -name '*.c' -o -name '*.h' -o -name '*.sh' -o -name '*.py' \) -print | sort)"
+source_files="$(find src crates sdk scripts tests \
+  \( -type d \( -name node_modules -o -name dist -o -name dist-tests \) -prune \) -o \
+  \( -type f \( -name '*.rs' -o -name '*.go' -o -name '*.java' -o -name '*.ts' -o -name '*.mjs' -o -name '*.c' -o -name '*.h' -o -name '*.sh' -o -name '*.py' \) -print \) \
+  | sort)"
 while IFS= read -r source_file; do
   source_lines="$(wc -l <"${source_file}")"
   if (( source_lines > max_source_lines )); then
