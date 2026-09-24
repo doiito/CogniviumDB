@@ -26,6 +26,8 @@ use crate::error::{Error, Result};
 
 const INDEX_PROVIDER_ID: &str = "builtin.sparse.paged";
 const MAX_MODEL_LOAD_TIMEOUT_MILLIS: u64 = 30 * 60 * 1_000;
+const MAX_GENERATION_TIMEOUT_MILLIS: u64 = 24 * 60 * 60 * 1_000;
+const MAX_GENERATION_SCRUB_IO_BYTES: u64 = 256 * 1024 * 1024 * 1024;
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct LearnedSparseOnnxRuntimeConfig {
@@ -80,6 +82,9 @@ pub struct LearnedSparseRuntimeConfig {
     /// generation projection. This child still competes through the process
     /// retained-memory parent.
     pub generation_memory_hard_bytes: usize,
+    pub generation_timeout_millis: u64,
+    pub maximum_generation_scrub_io_bytes: u64,
+    pub generation_scrub_timeout_millis: u64,
     /// Canonical serialized [`PagedSparseConfig`]. Keeping this as bytes makes
     /// the exact descriptor digest visible at the Engine boundary.
     pub provider_config: Vec<u8>,
@@ -107,6 +112,15 @@ impl fmt::Debug for LearnedSparseRuntimeConfig {
                 "generation_memory_hard_bytes",
                 &self.generation_memory_hard_bytes,
             )
+            .field("generation_timeout_millis", &self.generation_timeout_millis)
+            .field(
+                "maximum_generation_scrub_io_bytes",
+                &self.maximum_generation_scrub_io_bytes,
+            )
+            .field(
+                "generation_scrub_timeout_millis",
+                &self.generation_scrub_timeout_millis,
+            )
             .field(
                 "provider_config_digest",
                 &Digest::blake3(&self.provider_config),
@@ -132,6 +146,12 @@ impl LearnedSparseRuntimeConfig {
         if self.maximum_model_load_io_bytes == 0
             || self.model_load_timeout_millis == 0
             || self.model_load_timeout_millis > MAX_MODEL_LOAD_TIMEOUT_MILLIS
+            || self.generation_timeout_millis == 0
+            || self.generation_timeout_millis > MAX_GENERATION_TIMEOUT_MILLIS
+            || self.maximum_generation_scrub_io_bytes == 0
+            || self.maximum_generation_scrub_io_bytes > MAX_GENERATION_SCRUB_IO_BYTES
+            || self.generation_scrub_timeout_millis == 0
+            || self.generation_scrub_timeout_millis > MAX_GENERATION_TIMEOUT_MILLIS
             || usize::try_from(self.adapter.resident_memory_reservation_bytes)
                 .map_or(true, |bytes| bytes > self.inference_memory_hard_bytes)
         {
@@ -185,6 +205,10 @@ pub(super) struct LearnedSparseRuntime {
     model_provider_id: ProviderId,
     provider_config: Vec<u8>,
     generation_memory: SharedMemoryBudget,
+    maximum_generation_entries: usize,
+    generation_timeout: Duration,
+    maximum_generation_scrub_io_bytes: u64,
+    generation_scrub_timeout: Duration,
 }
 
 impl fmt::Debug for LearnedSparseRuntime {
@@ -242,6 +266,10 @@ impl LearnedSparseRuntime {
         )
         .map_err(runtime_error)?;
         let model_provider_id = provider_config.model.provider_id.clone();
+        let maximum_generation_entries = usize::try_from(
+            provider_config.build.documents.maximum_total_sparse_entries,
+        )
+        .map_err(|_| invalid("learned-sparse generation entry limit exceeds this architecture"))?;
         let producer: Arc<dyn SparseEmbeddingProducer> = Arc::new(
             FastEmbedSpladeProducer::from_verified_bundle(
                 &bundle,
@@ -266,6 +294,10 @@ impl LearnedSparseRuntime {
             model_provider_id,
             provider_config: config.provider_config.clone(),
             generation_memory,
+            maximum_generation_entries,
+            generation_timeout: Duration::from_millis(config.generation_timeout_millis),
+            maximum_generation_scrub_io_bytes: config.maximum_generation_scrub_io_bytes,
+            generation_scrub_timeout: Duration::from_millis(config.generation_scrub_timeout_millis),
         })
     }
 
@@ -273,21 +305,39 @@ impl LearnedSparseRuntime {
         self.provider.clone()
     }
 
-    #[allow(dead_code)] // consumed by the typed generation/query slice
     pub(super) fn producer(&self) -> Result<Arc<dyn SparseEmbeddingProducer>> {
         self.producers
             .producer(&self.model_provider_id)
             .map_err(runtime_error)
     }
 
-    #[allow(dead_code)] // consumed by the typed generation slice
-    pub(super) fn provider_config(&self) -> &[u8] {
-        &self.provider_config
-    }
-
-    #[allow(dead_code)] // consumed by the typed generation projection slice
     pub(super) fn generation_memory(&self) -> &SharedMemoryBudget {
         &self.generation_memory
+    }
+
+    pub(super) fn generation_budget(&self) -> ResourceBudget {
+        ResourceBudget::new(
+            self.maximum_generation_entries,
+            0,
+            Deadline::after(self.generation_timeout),
+        )
+    }
+
+    pub(super) fn scrub_budget(&self) -> ResourceBudget {
+        ResourceBudget::new(
+            self.maximum_generation_entries,
+            self.maximum_generation_scrub_io_bytes,
+            Deadline::after(self.generation_scrub_timeout),
+        )
+    }
+
+    pub(super) fn require_provider_config(&self, config: &[u8]) -> Result<()> {
+        if config != self.provider_config {
+            return Err(Error::InvalidInput(
+                "claim-sparse provider config differs from the loaded model runtime".into(),
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -352,6 +402,9 @@ mod tests {
             inference_memory_hard_bytes: 3 * 1024 * 1024 * 1024,
             query_memory_hard_bytes: 1024,
             generation_memory_hard_bytes: 1024,
+            generation_timeout_millis: 1,
+            maximum_generation_scrub_io_bytes: 1,
+            generation_scrub_timeout_millis: 1,
             provider_config: b"{}".to_vec(),
         }
     }
@@ -465,6 +518,9 @@ mod tests {
             inference_memory_hard_bytes: 3 * 1024 * 1024 * 1024,
             query_memory_hard_bytes: 512 * 1024 * 1024,
             generation_memory_hard_bytes: 512 * 1024 * 1024,
+            generation_timeout_millis: 60_000,
+            maximum_generation_scrub_io_bytes: 16 * 1024 * 1024 * 1024,
+            generation_scrub_timeout_millis: 60_000,
             provider_config: valid_provider_config(),
         }
     }

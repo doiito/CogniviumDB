@@ -11,8 +11,9 @@ use cognivium_common::{MemoryReservation, ResourceBudget, SharedMemoryBudget};
 use cognivium_index_api::memory::{MemoryEstimator, checked_add, checked_mul, to_usize};
 use cognivium_index_api::sparse::{
     SparseDocument, SparseDocumentKey, SparseEmbeddingProducer, SparseEmbeddingRequest,
-    SparseInferenceShape, SparseInputRole,
+    SparseInferenceShape, SparseInputRole, SparseMutation,
 };
+use cognivium_index_api::{IndexIntegrityDepth, MutableIndex, descriptor_digest};
 use cognivium_types::{CommitSeq, ResourceId, TenantId};
 
 use super::*;
@@ -28,14 +29,12 @@ struct ProjectionPlan {
 }
 
 #[derive(Debug)]
-#[allow(dead_code)] // becomes live with generation build/publish integration
 pub(super) struct ProjectedSparseDocuments {
     documents: Vec<SparseDocument>,
     _memory: MemoryReservation,
 }
 
 impl ProjectedSparseDocuments {
-    #[allow(dead_code)] // becomes live with generation build/publish integration
     pub(super) fn documents(&self) -> &[SparseDocument] {
         &self.documents
     }
@@ -63,7 +62,6 @@ pub(super) fn claim_search_text(claim: &Claim) -> Result<String> {
     Ok(text)
 }
 
-#[allow(dead_code)] // wired into prepare_index_generation in the next lifecycle slice
 pub(super) fn project_claim_documents(
     state: &State,
     producer: &dyn SparseEmbeddingProducer,
@@ -125,6 +123,98 @@ pub(super) fn project_claim_documents(
         documents,
         _memory: reservation,
     })
+}
+
+pub(super) fn prepare_generation(
+    state: &State,
+    index_memory: &IndexMemoryRuntime,
+    artifact_store: &dyn ArtifactStore,
+    provider: &dyn IndexProvider,
+    descriptor: IndexDescriptor,
+    provider_config: &[u8],
+    runtime: &learned_sparse::LearnedSparseRuntime,
+) -> Result<PreparedIndexGeneration> {
+    runtime.require_provider_config(provider_config)?;
+    let producer = runtime.producer()?;
+    let mut budget = runtime.generation_budget();
+    let projected = project_claim_documents(
+        state,
+        producer.as_ref(),
+        runtime.generation_memory(),
+        &mut budget,
+    )?;
+    let output = index_memory
+        .build_sparse(
+            provider,
+            descriptor.clone(),
+            provider_config,
+            projected.documents(),
+            CommitSeq(state.commit_seq),
+        )
+        .map_err(super::index_error)?;
+    if !output.has_artifacts() {
+        return Err(Error::Conflict(
+            "claim-sparse provider did not produce a persistent artifact".into(),
+        ));
+    }
+    let key = ArtifactKey {
+        index_id: descriptor.id.clone(),
+        generation: descriptor.generation,
+    };
+    let watermark = output.watermark();
+    let published = output
+        .publish(
+            artifact_store,
+            ArtifactManifestSeed {
+                format: descriptor.format,
+                key: key.clone(),
+                provider: descriptor.provider.clone(),
+                descriptor_digest: descriptor_digest(&descriptor).map_err(super::index_error)?,
+                config_digest: descriptor.config_digest.clone(),
+                watermark,
+            },
+        )
+        .map_err(super::index_error)?;
+    Ok(PreparedIndexGeneration::Published {
+        key,
+        manifest_digest: published.manifest.manifest_digest.clone(),
+        artifact: GenerationArtifact {
+            manifest_digest: published.manifest.manifest_digest,
+            watermark: published.watermark,
+            total_bytes: published.manifest.body.total_bytes,
+            verification: published.verification,
+        },
+    })
+}
+
+pub(super) fn validate_ready_generation(
+    runtime: Option<&learned_sparse::LearnedSparseRuntime>,
+    index: &dyn MutableIndex,
+    provider_config: &[u8],
+    commit_seq: CommitSeq,
+) -> Result<()> {
+    let runtime = runtime.ok_or_else(|| {
+        Error::InvalidInput("claim-sparse requires the offline learned-sparse runtime".into())
+    })?;
+    runtime.require_provider_config(provider_config)?;
+    let mut scrub_budget = runtime.scrub_budget();
+    let scrub = index.scrub(&mut scrub_budget).map_err(super::index_error)?;
+    if scrub.depth != IndexIntegrityDepth::FullArtifact || scrub.checked_files != 4 {
+        return Err(Error::Conflict(
+            "claim-sparse generation did not pass a full four-file artifact scrub".into(),
+        ));
+    }
+    let mut apply_budget = runtime.generation_budget();
+    let watermark = index
+        .apply_sparse(commit_seq, &[SparseMutation::noop()], &mut apply_budget)
+        .map_err(super::index_error)?;
+    index.verify().map_err(super::index_error)?;
+    if watermark.delta_seq != commit_seq || index.watermark().delta_seq != commit_seq {
+        return Err(Error::Conflict(
+            "claim-sparse generation did not reach the catalog commit watermark".into(),
+        ));
+    }
+    Ok(())
 }
 
 fn projection_plan(

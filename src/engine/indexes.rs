@@ -131,11 +131,15 @@ impl Database {
             generation: Generation(generation),
             config_digest,
         };
+        let services = GenerationBuildServices {
+            registry: &self.index_registry,
+            index_memory: &self.index_memory,
+            artifact_store: &self.artifact_store,
+            learned_sparse_runtime: self.learned_sparse_runtime.as_ref(),
+        };
         let prepared = prepare_index_generation(
             &state,
-            &self.index_registry,
-            &self.index_memory,
-            &self.artifact_store,
+            &services,
             provider.as_ref(),
             descriptor.clone(),
             &config,
@@ -176,14 +180,24 @@ impl Database {
                 (reopened, Some(artifact))
             }
         };
-        if let Err(error) = index
-            .apply(&[noop_index_delta(commit_seq)?])
-            .and_then(|_| index.verify())
-        {
+        let ready = if index_id.as_str() == "claim-sparse" {
+            sparse_generation::validate_ready_generation(
+                self.learned_sparse_runtime.as_ref(),
+                index.as_ref(),
+                &config,
+                CommitSeq(commit_seq),
+            )
+        } else {
+            index
+                .apply(&[noop_index_delta(commit_seq)?])
+                .and_then(|_| index.verify())
+                .map_err(index_error)
+        };
+        if let Err(error) = ready {
             if let Some(key) = &published_key {
                 self.quarantine_artifact(key, "post-publish catch-up or verification failed");
             }
-            return Err(index_error(error));
+            return Err(error);
         }
         let record = GenerationRecord {
             descriptor,
@@ -374,6 +388,7 @@ impl Database {
             "claim-current"
                 | "claim-fulltext"
                 | "claim-vector"
+                | "claim-sparse"
                 | "claim-graph"
                 | "claim-graph-analytics"
                 | "resource-current"
@@ -1152,6 +1167,19 @@ pub(super) fn build_indexes(
     if let Some(runtime) = learned_sparse_runtime {
         registry.register(runtime.provider()).map_err(index_error)?;
     }
+    let sparse_id = IndexId::parse("claim-sparse").map_err(index_error)?;
+    if let Some(active) = state
+        .catalog
+        .index_catalog
+        .active(&sparse_id)
+        .map_err(index_error)?
+    {
+        validate_index_generation(&active)?;
+        return Err(Error::IncompatibleFormat(
+            "active claim-sparse generations require the complete activation and restart lifecycle"
+                .into(),
+        ));
+    }
     let claim_id = IndexId::parse("claim-current").map_err(index_error)?;
     let mut descriptor = IndexDescriptor {
         id: claim_id.clone(),
@@ -1584,15 +1612,35 @@ enum PreparedIndexGeneration {
     },
 }
 
+struct GenerationBuildServices<'a> {
+    registry: &'a IndexRegistry,
+    index_memory: &'a IndexMemoryRuntime,
+    artifact_store: &'a dyn ArtifactStore,
+    learned_sparse_runtime: Option<&'a learned_sparse::LearnedSparseRuntime>,
+}
+
 fn prepare_index_generation(
     state: &State,
-    registry: &IndexRegistry,
-    index_memory: &IndexMemoryRuntime,
-    artifact_store: &dyn ArtifactStore,
+    services: &GenerationBuildServices<'_>,
     provider: &dyn IndexProvider,
     descriptor: IndexDescriptor,
     provider_config: &[u8],
 ) -> Result<PreparedIndexGeneration> {
+    if descriptor.id.as_str() == "claim-sparse" {
+        let runtime = services.learned_sparse_runtime.ok_or_else(|| {
+            Error::InvalidInput("claim-sparse requires the offline learned-sparse runtime".into())
+        })?;
+        runtime.require_provider_config(provider_config)?;
+        return sparse_generation::prepare_generation(
+            state,
+            services.index_memory,
+            services.artifact_store,
+            provider,
+            descriptor,
+            provider_config,
+            runtime,
+        );
+    }
     if provider.build_mode() == cognivium_index_api::IndexBuildMode::External {
         let profiler = provider
             .create_external_profiler(&descriptor, provider_config)
@@ -1600,7 +1648,8 @@ fn prepare_index_generation(
         let mut source = match profiler {
             Some(profiler) => {
                 let memory = profiler.memory_bound().map_err(index_error)?;
-                index_memory
+                services
+                    .index_memory
                     .profile_external_source(memory, || {
                         EngineExternalDeltaSource::new(state, &descriptor.id, Some(profiler))
                     })
@@ -1620,12 +1669,13 @@ fn prepare_index_generation(
             index_id: descriptor.id.clone(),
             generation: descriptor.generation,
         };
-        let published = index_memory
+        let published = services
+            .index_memory
             .build_external_and_publish(
                 provider,
                 descriptor.clone(),
                 provider_config,
-                artifact_store,
+                services.artifact_store,
                 ArtifactManifestSeed {
                     format: descriptor.format,
                     key: key.clone(),
@@ -1651,8 +1701,8 @@ fn prepare_index_generation(
 
     let output = build_shadow_index(
         state,
-        registry,
-        index_memory,
+        services.registry,
+        services.index_memory,
         descriptor.clone(),
         provider_config,
     )?;
@@ -1669,7 +1719,7 @@ fn prepare_index_generation(
     let watermark = output.watermark();
     let published = output
         .publish(
-            artifact_store,
+            services.artifact_store,
             ArtifactManifestSeed {
                 format: descriptor.format,
                 key: key.clone(),
@@ -1697,6 +1747,7 @@ pub(super) fn index_domain(index_id: &IndexId, provider_id: &ProviderId) -> Resu
         ("claim-current", "builtin.memory.hybrid") => Ok(Domain::Claim),
         ("claim-fulltext", "builtin.bm25" | "builtin.bm25.paged") => Ok(Domain::Claim),
         ("claim-vector", "builtin.ann" | "builtin.vector.paged-exact") => Ok(Domain::Claim),
+        ("claim-sparse", "builtin.sparse.paged") => Ok(Domain::Claim),
         ("claim-graph", "builtin.graph.csr-csc") => Ok(Domain::Claim),
         ("claim-graph-analytics", _) if graph_analytics::supports(provider_id) => Ok(Domain::Node),
         ("resource-current", "builtin.scalar") => Ok(Domain::Resource),
@@ -2020,10 +2071,14 @@ pub(super) fn noop_index_delta(seq: u64) -> Result<IndexDelta> {
 }
 
 pub(super) fn index_error(error: cognivium_common::StableError) -> Error {
-    if matches!(
-        error.code.as_str(),
-        "ARTIFACT_MEMORY" | "INDEX_MEMORY" | "DEVICE_CAPACITY"
-    ) {
+    if error.code == "DEADLINE_EXCEEDED" {
+        Error::DeadlineExceeded
+    } else if error.retryable
+        || matches!(
+            error.code.as_str(),
+            "ARTIFACT_MEMORY" | "INDEX_MEMORY" | "DEVICE_CAPACITY" | "MEMORY_BUDGET_EXCEEDED"
+        )
+    {
         Error::Backpressure {
             code: error.code,
             message: error.message,
@@ -2094,6 +2149,11 @@ pub(super) fn validate_index_generation(generation: &GenerationRecord) -> Result
                 generation.descriptor.provider.as_str(),
                 "builtin.ann" | "builtin.vector.paged-exact"
             ) && generation.descriptor.domain == Domain::Claim
+                && generation.artifact.is_some()
+        }
+        "claim-sparse" => {
+            generation.descriptor.provider.as_str() == "builtin.sparse.paged"
+                && generation.descriptor.domain == Domain::Claim
                 && generation.artifact.is_some()
         }
         "claim-graph" => {

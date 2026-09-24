@@ -243,6 +243,16 @@ impl IndexBuilder for SparseBuilder {
         Ok(())
     }
 
+    fn set_sparse_watermark(&mut self, watermark: CommitSeq) -> Result<()> {
+        if watermark < self.watermark {
+            return Err(contract(
+                "paged sparse snapshot watermark precedes a document source commit",
+            ));
+        }
+        self.watermark = watermark;
+        Ok(())
+    }
+
     fn finish(self: Box<Self>) -> Result<IndexBuildOutput> {
         let documents: Vec<_> = self.documents.into_values().collect();
         let artifact = build_buffered_sparse_artifact(

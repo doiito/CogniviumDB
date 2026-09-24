@@ -32,7 +32,7 @@ CLI/env 只传显式配置，不接受在线模型仓库URL或隐式用户cache�
 
 投影实现位于独立的 `engine/indexes/learned_sparse.rs`，固定版本化文本为 `subject + U+0020 + predicate + U+0020 + object canonical search text + U+0020 + claim text`，与现有 Claim 全文入口共享同一函数，避免通道间文本漂移。只投影当前 `Verified`/`Contested` Claim；先验证并计算全部输入 shape、输出上界、单次最大推理峰值和 typed document 所有权，再从共享父内存的 generation child pool 一次准入。准入失败发生在模型推理前。
 
-准入后才收集引用并按 `(tenant, claim id)` 排序，逐条执行 document-role 推理；`SparseDocument.source_commit` 使用该当前 Claim 版本的 `system_from`，artifact 总水位仍绑定构建时固定 State snapshot。推理预算、输出形状或重复 typed key 任一失败时整体丢弃，reservation 随所有权释放；峰值阶段结束后只保留覆盖 typed documents 的 charge。首版 buffered 构建不通过分批推理规避总输出内存上限，超限明确要求 External build。
+准入后才收集引用并按 `(tenant, claim id)` 排序，逐条执行 document-role 推理；`SparseDocument.source_commit` 使用该当前 Claim 版本的 `system_from`，builder必须通过独立typed watermark调用把artifact总水位绑定到构建时固定 State snapshot，不能从最大document commit推导，否则空库或长期未修改Claim会产生虚假落后水位。推理预算、输出形状或重复 typed key 任一失败时整体丢弃，reservation 随所有权释放；峰值阶段结束后只保留覆盖 typed documents 的 charge。首版 buffered 构建不通过分批推理规避总输出内存上限，超限明确要求 External build。
 
 ## 在线提交与故障语义
 
@@ -58,4 +58,6 @@ BM25、learned-sparse、dense、graph四通道先各自截断并保留rank/prove
 
 首个运行时切片已实现：`DatabaseConfig` 可选配置在任何数据库目录创建前完成静态校验；启用时以同一个 deadline/I/O budget 校验离线模型 bundle 和摘要固定的原生 ONNX Runtime，建立共享父内存下相互独立的 inference/query child pool，构造 Rust producer registry，并仅在成功后向 Engine 的不可替换索引 registry 注册 `builtin.sparse.paged`。bundle 与 Provider 模型身份必须完全相等，Provider 配置必须是规范 JSON；路径及原始配置字节不进入 `Debug`，资源耗尽保留可重试背压语义。默认 disabled 的零 I/O/零 session 行为已有回归测试。
 
-本切片没有注册 `claim-sparse` 逻辑索引，也没有实现权威文本投影、generation build/publish/activate、在线追平、查询融合、恢复或备份。因此本 ADR 仍是 `Partial`，不得从 Provider 已注册推断可查询的 learned-sparse 生命周期已经完成。
+当前已进一步注册仅与`builtin.sparse.paged`兼容的`claim-sparse`构建域，并交付受父池治理的typed权威投影、显式snapshot watermark、buffered build、容量治理原子发布、verified-range重开、四文件`FullArtifact` scrub，以及连续typed noop后才写Ready Catalog的路径。空authority与document commit早于snapshot的水位合同已有固定测试；scrub、追平或Catalog失败仍隔离新artifact并保留旧active。
+
+激活/回滚、在线typed mutation、重启连续追平、查询融合和真实模型E2E尚未接入，因此本 ADR 仍是`Partial`。Ready generation当前不是可查询通道；启动遇到无法由本切片完整恢复的active `claim-sparse` Catalog时失败关闭，不会静默忽略或回退。不得从构建成功推断完整learned-sparse生命周期已交付。

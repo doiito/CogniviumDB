@@ -158,6 +158,15 @@ impl IndexBuilder for SpyBuilder {
         Ok(())
     }
 
+    fn set_sparse_watermark(&mut self, watermark: CommitSeq) -> Result<()> {
+        self.index
+            .as_ref()
+            .unwrap()
+            .watermark
+            .store(watermark.0, Ordering::Relaxed);
+        Ok(())
+    }
+
     fn finish(mut self: Box<Self>) -> Result<IndexBuildOutput> {
         Ok(IndexBuildOutput {
             index: Box::new(self.index.take().unwrap()),
@@ -622,7 +631,7 @@ fn typed_sparse_build_query_and_apply_preserve_runtime_governance() {
     let runtime = IndexMemoryRuntime::isolated(4_096);
     let provider = provider(IndexMemoryEstimate::retained(100), 100);
     let handle = runtime
-        .build_sparse(&provider, descriptor(&provider), b"{}", &[])
+        .build_sparse(&provider, descriptor(&provider), b"{}", &[], CommitSeq(0))
         .unwrap()
         .into_non_persistent()
         .unwrap()

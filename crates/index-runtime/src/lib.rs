@@ -142,6 +142,7 @@ impl IndexMemoryRuntime {
         descriptor: IndexDescriptor,
         normalized_config: &[u8],
         documents: &[SparseDocument],
+        watermark: cognivium_types::CommitSeq,
     ) -> Result<GovernedBuildOutput> {
         let plan = provider
             .build_sparse_memory(&descriptor, normalized_config, documents)?
@@ -149,6 +150,7 @@ impl IndexMemoryRuntime {
         let reservation = self.reserve(plan)?;
         let mut builder = provider.create(descriptor, normalized_config)?;
         builder.ingest_sparse(documents)?;
+        builder.set_sparse_watermark(watermark)?;
         let output = builder.finish()?;
         output.index.verify()?;
         governed::validate_build_output(plan, &output).inspect_err(|_| {

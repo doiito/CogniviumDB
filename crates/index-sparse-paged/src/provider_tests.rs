@@ -364,7 +364,13 @@ fn runtime_memory_gate_and_binding_fail_before_provider_work() {
     let constrained = IndexMemoryRuntime::isolated(plan.peak_bytes as usize + 511);
     assert_eq!(
         constrained
-            .build_sparse(&provider, descriptor.clone(), &normalized, &documents())
+            .build_sparse(
+                &provider,
+                descriptor.clone(),
+                &normalized,
+                &documents(),
+                CommitSeq(7),
+            )
             .unwrap_err()
             .code,
         "INDEX_MEMORY"
@@ -372,7 +378,13 @@ fn runtime_memory_gate_and_binding_fail_before_provider_work() {
 
     let runtime = IndexMemoryRuntime::isolated(plan.peak_bytes as usize + 512);
     let handle = runtime
-        .build_sparse(&provider, descriptor.clone(), &normalized, &documents())
+        .build_sparse(
+            &provider,
+            descriptor.clone(),
+            &normalized,
+            &documents(),
+            CommitSeq(7),
+        )
         .unwrap()
         .into_ephemeral()
         .unwrap()
@@ -410,6 +422,44 @@ fn runtime_memory_gate_and_binding_fail_before_provider_work() {
             .unwrap_err()
             .code,
         "ARTIFACT_DESCRIPTOR_MISMATCH"
+    );
+}
+
+#[test]
+fn typed_snapshot_watermark_covers_empty_and_unchanged_authority() {
+    let (provider, normalized, descriptor) = provider_and_descriptor();
+    let mut builder = provider.create(descriptor.clone(), &normalized).unwrap();
+    builder.ingest_sparse(&documents()).unwrap();
+    assert_eq!(
+        builder.set_sparse_watermark(CommitSeq(6)).unwrap_err().code,
+        "SPARSE_CONTRACT"
+    );
+    builder.set_sparse_watermark(CommitSeq(11)).unwrap();
+    let output = builder.finish().unwrap();
+    assert_eq!(output.index.watermark().base_seq, CommitSeq(11));
+    assert_eq!(output.index.watermark().delta_seq, CommitSeq(11));
+    assert_eq!(
+        output
+            .index
+            .search_sparse(&query(11), &mut budget(10, 1024 * 1024))
+            .unwrap()
+            .scores
+            .len(),
+        2
+    );
+
+    let mut empty = provider.create(descriptor, &normalized).unwrap();
+    empty.ingest_sparse(&[]).unwrap();
+    empty.set_sparse_watermark(CommitSeq(13)).unwrap();
+    let empty = empty.finish().unwrap();
+    assert_eq!(empty.index.watermark().base_seq, CommitSeq(13));
+    assert!(
+        empty
+            .index
+            .search_sparse(&query(13), &mut budget(1, 1024 * 1024))
+            .unwrap()
+            .scores
+            .is_empty()
     );
 }
 

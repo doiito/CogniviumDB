@@ -795,6 +795,16 @@ pub trait IndexBuilder: Send {
             "index builder does not support learned-sparse documents",
         ))
     }
+    /// Freezes the authority snapshot represented by a typed sparse build.
+    /// Document source commits may be older than this watermark, including for
+    /// an empty generation, so deriving it from the maximum document commit is
+    /// not sufficient.
+    fn set_sparse_watermark(&mut self, _watermark: CommitSeq) -> Result<()> {
+        Err(StableError::new(
+            "UNSUPPORTED_CAPABILITY",
+            "index builder does not support a learned-sparse snapshot watermark",
+        ))
+    }
     fn finish(self: Box<Self>) -> Result<IndexBuildOutput>;
 }
 
