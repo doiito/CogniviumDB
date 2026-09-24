@@ -18,6 +18,8 @@ gate_reject_matches 'architecture violation: a foundation crate depends on a con
   crates/index-api/Cargo.toml \
   crates/learned-sparse-model/Cargo.toml \
   crates/learned-sparse-fastembed/Cargo.toml \
+  crates/index-sparse-core/Cargo.toml \
+  crates/ranking/Cargo.toml \
   crates/analyzer-unicode/Cargo.toml \
   crates/index-artifact-local/Cargo.toml \
   crates/index-bm25/Cargo.toml \
@@ -62,6 +64,8 @@ gate_reject_matches 'architecture violation: unsafe block in a safe foundation c
   crates/index-api \
   crates/learned-sparse-model \
   crates/learned-sparse-fastembed \
+  crates/index-sparse-core \
+  crates/ranking \
   crates/analyzer-unicode \
   crates/index-artifact-local \
   crates/index-bm25 \

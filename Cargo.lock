@@ -609,6 +609,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "cognivium-index-sparse-core"
+version = "0.1.0"
+dependencies = [
+ "cognivium-common",
+ "cognivium-index-api",
+ "cognivium-types",
+]
+
+[[package]]
 name = "cognivium-index-vector-paged"
 version = "0.1.0"
 dependencies = [
@@ -721,6 +730,13 @@ dependencies = [
  "cognivium-common",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "cognivium-ranking"
+version = "0.1.0"
+dependencies = [
+ "cognivium-common",
 ]
 
 [[package]]
@@ -1026,6 +1042,7 @@ dependencies = [
  "cognivium-ordered-statistics",
  "cognivium-page-codec",
  "cognivium-query",
+ "cognivium-ranking",
  "cognivium-recovery-pack-local",
  "cognivium-replication-api",
  "cognivium-replication-http",

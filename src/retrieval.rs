@@ -3,6 +3,7 @@ use std::time::{Duration, Instant};
 
 use cognivium_common::{Deadline, ResourceBudget};
 use cognivium_index_api::{FullTextMode, Index, IndexQuery, QueryCapability};
+use cognivium_ranking::{RankedChannel, RrfLimits, reciprocal_rank_fusion};
 use cognivium_types::{CommitSeq, ResourceId, TenantId};
 use uuid::Uuid;
 
@@ -99,8 +100,12 @@ pub(crate) fn retrieve(
     vector_ranked.sort_by(score_order);
     text_ranked.truncate(request.max_candidates);
     vector_ranked.truncate(request.max_candidates);
-    rrf_merge(&mut candidates, &text_ranked, "fulltext");
-    rrf_merge(&mut candidates, &vector_ranked, "vector_exact");
+    merge_ranked_channels(
+        &mut candidates,
+        &text_ranked,
+        &vector_ranked,
+        request.max_candidates,
+    )?;
 
     for claim in &visible {
         if claim.subject == request.query
@@ -378,12 +383,64 @@ fn score_order(a: &(String, f32), b: &(String, f32)) -> std::cmp::Ordering {
     b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0))
 }
 
-fn rrf_merge(candidates: &mut HashMap<String, Candidate>, ranked: &[(String, f32)], channel: &str) {
-    for (index, (id, raw)) in ranked.iter().enumerate() {
-        let candidate = candidates.entry(id.clone()).or_default();
-        candidate.score += (1.0 / (60.0 + index as f32)) + raw.max(0.0) * 0.01;
-        candidate.channels.insert(channel.into());
+fn merge_ranked_channels(
+    candidates: &mut HashMap<String, Candidate>,
+    text_ranked: &[(String, f32)],
+    vector_ranked: &[(String, f32)],
+    maximum_items: usize,
+) -> Result<()> {
+    let text_ids = text_ranked
+        .iter()
+        .map(|(id, _)| id.clone())
+        .collect::<Vec<_>>();
+    let vector_ids = vector_ranked
+        .iter()
+        .map(|(id, _)| id.clone())
+        .collect::<Vec<_>>();
+    let mut channels = Vec::with_capacity(2);
+    if !text_ids.is_empty() {
+        channels.push(RankedChannel {
+            name: "fulltext",
+            weight: 1.0,
+            items: text_ids.as_slice(),
+        });
     }
+    if !vector_ids.is_empty() {
+        channels.push(RankedChannel {
+            name: "vector_exact",
+            weight: 1.0,
+            items: vector_ids.as_slice(),
+        });
+    }
+    if channels.is_empty() {
+        return Ok(());
+    }
+    let maximum_items = u32::try_from(maximum_items)
+        .map_err(|_| Error::InvalidInput("retrieval candidate limit exceeds u32".into()))?;
+    let maximum_unique_candidates = maximum_items
+        .checked_mul(2)
+        .ok_or_else(|| Error::InvalidInput("retrieval fusion candidate limit overflows".into()))?;
+    let fused = reciprocal_rank_fusion(
+        &channels,
+        RrfLimits {
+            rank_constant: 60,
+            maximum_channels: 2,
+            maximum_items_per_channel: maximum_items,
+            maximum_unique_candidates,
+        },
+    )
+    .map_err(|error| Error::CodedConflict {
+        code: error.code,
+        message: error.message,
+    })?;
+    for result in fused {
+        let candidate = candidates.entry(result.id).or_default();
+        candidate.score = result.score;
+        candidate
+            .channels
+            .extend(result.contributions.into_iter().map(|item| item.channel));
+    }
+    Ok(())
 }
 
 fn graph_expand(
@@ -526,5 +583,30 @@ mod tests {
     fn cosine_is_exact_and_rejects_zero_vector() {
         assert_eq!(cosine(&[1.0, 0.0], &[1.0, 0.0]), Some(1.0));
         assert_eq!(cosine(&[0.0], &[1.0]), None);
+    }
+
+    #[test]
+    fn retrieval_fusion_is_independent_of_raw_channel_score_scales() {
+        let low_scale_text = vec![("a".into(), 0.000_001), ("b".into(), 0.0)];
+        let high_scale_text = vec![("a".into(), 1_000_000.0), ("b".into(), -99.0)];
+        let low_scale_vector = vec![("b".into(), -1.0), ("a".into(), -2.0)];
+        let high_scale_vector = vec![("b".into(), 10_000.0), ("a".into(), f32::NAN)];
+        let mut low_scale = HashMap::new();
+        let mut high_scale = HashMap::new();
+        merge_ranked_channels(&mut low_scale, &low_scale_text, &low_scale_vector, 2).unwrap();
+        merge_ranked_channels(&mut high_scale, &high_scale_text, &high_scale_vector, 2).unwrap();
+        let snapshot = |values: HashMap<String, Candidate>| {
+            let mut values = values
+                .into_iter()
+                .map(|(id, candidate)| {
+                    let mut channels = candidate.channels.into_iter().collect::<Vec<_>>();
+                    channels.sort();
+                    (id, candidate.score.to_bits(), channels)
+                })
+                .collect::<Vec<_>>();
+            values.sort();
+            values
+        };
+        assert_eq!(snapshot(low_scale), snapshot(high_scale));
     }
 }

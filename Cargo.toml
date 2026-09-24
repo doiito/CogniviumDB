@@ -24,6 +24,8 @@ members = [
     "crates/index-api",
     "crates/learned-sparse-model",
     "crates/learned-sparse-fastembed",
+    "crates/ranking",
+    "crates/index-sparse-core",
     "crates/index-runtime",
     "crates/analyzer-unicode",
     "crates/index-artifact-local",
@@ -211,6 +213,7 @@ cognivium-ordered-statistics = { path = "crates/ordered-statistics" }
 cognivium-scalar = { path = "crates/scalar" }
 cognivium-types = { path = "crates/types" }
 cognivium-index-api = { path = "crates/index-api" }
+cognivium-ranking = { path = "crates/ranking" }
 cognivium-index-runtime = { path = "crates/index-runtime" }
 cognivium-analyzer-unicode = { path = "crates/analyzer-unicode" }
 cognivium-index-artifact-local = { path = "crates/index-artifact-local" }
