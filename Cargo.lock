@@ -623,6 +623,7 @@ version = "0.1.0"
 dependencies = [
  "cognivium-common",
  "cognivium-index-api",
+ "cognivium-index-runtime",
  "cognivium-index-sparse-core",
  "cognivium-types",
  "serde",

@@ -8,7 +8,8 @@ use serde::{Deserialize, Serialize};
 const META_FORMAT_MAJOR: u16 = 1;
 const META_FORMAT_MINOR: u16 = 0;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct SparseArtifactMetaLimits {
     pub maximum_meta_bytes: u32,
     pub maximum_documents: u64,

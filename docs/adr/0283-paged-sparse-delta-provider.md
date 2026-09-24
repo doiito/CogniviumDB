@@ -1,6 +1,6 @@
 # ADR 0283：learned-sparse 分页 base、resident delta 与 Provider 边界
 
-- 状态：Partial；base+delta语义层已实现，通用Provider与生命周期仍开放
+- 状态：Partial；base+delta与buffered/range Provider已实现，External与Engine生命周期仍开放
 - 日期：2026-09-24
 - 关联：ADR-0279、ADR-0282、IndexProvider、ArtifactStore、ResourceBudget
 
@@ -37,7 +37,7 @@ document lookup、term lookup 和posting extent共用一次请求的 caller/prov
 
 ## Provider 接入门禁
 
-后续 provider adapter 必须使用现有 provider-neutral learned-sparse query/document/delta 类型，绑定 descriptor/config/generation/manifest，声明 `DeltaAware`、delete 与实际可证明的 pre-filter 能力，并实现 build/open/apply/query/statistics/verify/scrub。接入前必须补齐：
+provider adapter必须使用现有 provider-neutral learned-sparse query/document/delta 类型，绑定 descriptor/config/generation/manifest，声明 `DeltaAware`、delete 与实际可证明的 pre-filter 能力，并实现 build/open/apply/query/statistics/verify/scrub。完整生命周期接入前仍须补齐：
 
 - buffered 与 External builder 共享相同 canonical projector；
 - building→ready→active 发布、重启 reconcile、reader pin、backup/restore 与损坏隔离；
@@ -46,4 +46,4 @@ document lookup、term lookup 和posting extent共用一次请求的 caller/prov
 
 截至 2026-09-24，`PagedSparseIndex`已实现连续 commit、首次触达的分页base witness、update/delete/insert/noop、base遮蔽、overlay posting重建、影子校验后Arc CAS发布、caller/provider双I/O预算、共享父池retained/staging内存所有权、容量降级、current snapshot查询，以及与resident oracle逐bit对照。内存或I/O准入失败发生在相应读取/发布前，旧watermark保持不变。provider-neutral强类型查询/文档/mutation合同、capability，以及 runtime sparse build/apply内存治理转发也已交付；resident oracle与分页实现复用这些合同，不再各自定义同名载荷。
 
-在其余门禁完成前，`PagedSparseIndex`只代表可验证的 base+delta 语义层，不宣称完整生产 `IndexProvider`。
+当前buffered/range adapter已按[ADR-0284](0284-learned-sparse-provider-adapter.md)接入通用SPI，但External build、Engine generation激活/恢复和完整语义scrub未完成，仍不得宣称完整生产生命周期。

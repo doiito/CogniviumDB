@@ -13,5 +13,8 @@ cognivium-types = { path = "../types" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"
 
+[dev-dependencies]
+cognivium-index-runtime = { path = "../index-runtime" }
+
 [lints]
 workspace = true

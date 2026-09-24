@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use cognivium_common::{Result, StableError};
 use cognivium_index_api::ArtifactByteSource;
+use serde::{Deserialize, Serialize};
 
 use crate::posting_page::{
     PagedWeightedPosting, PostingPageLimits, decode_posting_page, posting_page_chain_crc,
@@ -10,7 +11,8 @@ use crate::posting_page::{
 use crate::source_io::{PagedSparseReadBudget, read_source};
 use crate::term_directory::{PostingExtent, TermKey};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct PostingExtentReadLimits {
     pub page: PostingPageLimits,
     pub maximum_extent_bytes: u64,

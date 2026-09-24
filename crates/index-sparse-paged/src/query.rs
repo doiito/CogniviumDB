@@ -7,6 +7,7 @@ use cognivium_index_api::sparse::{SparseEmbedding, SparseModelIdentity};
 use cognivium_index_api::{ArtifactFile, ArtifactRangeFile};
 use cognivium_index_sparse_core::SparseSearchHit;
 use cognivium_types::{CommitSeq, ResourceId, TenantId};
+use serde::{Deserialize, Serialize};
 
 use crate::artifact_meta::{
     SparseArtifactMeta, SparseArtifactMetaLimits, decode_sparse_artifact_meta,
@@ -31,7 +32,8 @@ pub struct SparseArtifactSources {
     pub documents: ArtifactRangeFile,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct PagedSparseQueryLimits {
     pub meta: SparseArtifactMetaLimits,
     pub terms: TermDirectoryLimits,
@@ -183,6 +185,16 @@ impl PagedSparseBase {
 
     pub fn sources(&self) -> &SparseArtifactSources {
         &self.sources
+    }
+
+    /// Resident provider-owned structures, excluding bytes owned by the
+    /// artifact snapshot and transient query reservations.
+    pub fn resident_memory_bytes(&self) -> Result<u64> {
+        self.terms
+            .resident_memory_bytes()?
+            .checked_add(self.documents.resident_memory_bytes()?)
+            .and_then(|value| value.checked_add(4_096))
+            .ok_or_else(|| limit("paged sparse base resident memory overflows"))
     }
 
     pub fn search(

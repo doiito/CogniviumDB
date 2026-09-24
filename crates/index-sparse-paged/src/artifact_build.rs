@@ -1,4 +1,5 @@
 use cognivium_common::{Result, StableError};
+use serde::{Deserialize, Serialize};
 
 use crate::posting_page::{
     PagedWeightedPosting, PostingPageIdentity, PostingPageLimits, encode_posting_page,
@@ -14,7 +15,8 @@ pub struct TermPostingList {
     pub postings: Vec<PagedWeightedPosting>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct PostingArtifactBuildLimits {
     pub page: PostingPageLimits,
     pub directory: TermDirectoryLimits,

@@ -1,18 +1,22 @@
 //! Atomic resident delta overlay over an immutable paged sparse base.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
 use cognivium_common::{
     Digest, MemoryReservation, MemoryUsage, ResourceBudget, Result, SharedMemoryBudget, StableError,
 };
+use cognivium_index_api::memory::IndexMemoryEstimate;
 use cognivium_index_api::sparse::{SparseEmbedding, SparseEntry};
 use cognivium_index_sparse_core::{SparseMutation, SparseSearchHit};
 use cognivium_types::{CommitSeq, ResourceId, TenantId};
+use serde::{Deserialize, Serialize};
 
 use crate::{PagedSparseBase, PagedSparseReadBudget, PagedWeightedPosting};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct SparseDeltaLimits {
     pub maximum_documents: u64,
     pub maximum_total_entries: u64,
@@ -95,6 +99,7 @@ pub struct PagedSparseIndex {
     limits: SparseDeltaLimits,
     memory: SharedMemoryBudget,
     overlay: RwLock<Arc<OverlayOwner>>,
+    published_watermark: AtomicU64,
 }
 
 impl PagedSparseIndex {
@@ -121,6 +126,7 @@ impl PagedSparseIndex {
             return Err(limit("paged sparse empty overlay exceeds resident limit"));
         }
         let reservation = memory.reserve(statistics.resident_bytes as usize)?;
+        let published_watermark = base.base_watermark().0;
         Ok(Self {
             base,
             limits,
@@ -133,6 +139,7 @@ impl PagedSparseIndex {
                 },
                 _memory: reservation,
             })),
+            published_watermark: AtomicU64::new(published_watermark),
         })
     }
 
@@ -141,6 +148,18 @@ impl PagedSparseIndex {
             .read()
             .map(|overlay| overlay.data.watermark)
             .map_err(|_| lock_error())
+    }
+
+    pub fn published_watermark(&self) -> CommitSeq {
+        CommitSeq(self.published_watermark.load(Ordering::Acquire))
+    }
+
+    pub fn base_watermark(&self) -> CommitSeq {
+        self.base.base_watermark()
+    }
+
+    pub fn identity(&self) -> &cognivium_index_api::sparse::SparseModelIdentity {
+        self.base.identity()
     }
 
     pub fn statistics(&self) -> Result<SparseOverlayStatistics> {
@@ -152,6 +171,33 @@ impl PagedSparseIndex {
 
     pub fn memory_usage(&self) -> MemoryUsage {
         self.memory.usage()
+    }
+
+    pub fn resident_memory_bytes(&self) -> Result<u64> {
+        self.base
+            .resident_memory_bytes()?
+            .checked_add(self.memory.usage().used as u64)
+            .ok_or_else(|| limit("paged sparse resident memory overflows"))
+    }
+
+    pub fn apply_memory_estimate(
+        &self,
+        mutations: &[SparseMutation],
+    ) -> Result<IndexMemoryEstimate> {
+        let base = self.base.resident_memory_bytes()?;
+        let live = self
+            .overlay
+            .read()
+            .map(|overlay| overlay.data.statistics.resident_bytes)
+            .map_err(|_| lock_error())?;
+        let existing = self.memory.usage().used as u64;
+        let staged =
+            staged_memory_upper_bound(live, mutations, self.limits.maximum_resident_bytes)?;
+        let retained = base
+            .checked_add(existing)
+            .and_then(|value| value.checked_add(staged))
+            .ok_or_else(|| limit("paged sparse apply memory estimate overflows"))?;
+        Ok(IndexMemoryEstimate::retained(retained))
     }
 
     /// Applies exactly one contiguous commit. All mutations and base witness
@@ -262,6 +308,26 @@ impl PagedSparseIndex {
             data: staged,
             _memory: reservation,
         });
+        self.published_watermark
+            .store(commit_seq.0, Ordering::Release);
+        Ok(())
+    }
+
+    pub fn verify(&self) -> Result<()> {
+        self.identity().validate()?;
+        let overlay = self.overlay.read().map_err(|_| lock_error())?;
+        let statistics = overlay.data.statistics;
+        if statistics.watermark != overlay.data.watermark
+            || statistics.watermark != self.published_watermark()
+            || statistics.watermark < self.base.base_watermark()
+            || statistics.effective_documents > self.limits.maximum_documents
+            || statistics.effective_entries > self.limits.maximum_total_entries
+            || statistics.changed_documents > self.limits.maximum_changed_documents
+            || statistics.overlay_postings > self.limits.maximum_overlay_postings
+            || statistics.resident_bytes > self.limits.maximum_resident_bytes
+        {
+            return Err(corrupt("paged sparse live index invariants are invalid"));
+        }
         Ok(())
     }
 

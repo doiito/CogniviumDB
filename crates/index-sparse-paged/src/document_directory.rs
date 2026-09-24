@@ -6,6 +6,7 @@ use cognivium_common::{Digest, Result, StableError, checksum};
 use cognivium_index_api::ArtifactByteSource;
 use cognivium_index_sparse_core::SparseDocumentKey;
 use cognivium_types::{CommitSeq, ResourceId, TenantId};
+use serde::{Deserialize, Serialize};
 
 use crate::source_io::{PagedSparseReadBudget, read_source};
 
@@ -19,7 +20,8 @@ const LEAF_HEADER_BYTES: usize = 48;
 const LEAF_HEADER_CRC_OFFSET: usize = 40;
 const DIGEST_BYTES: usize = 32;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct DocumentDirectoryLimits {
     pub leaf_page_bytes: u32,
     pub maximum_root_bytes: u32,
@@ -161,6 +163,21 @@ impl DocumentDirectory {
 
     pub const fn total_sparse_entries(&self) -> u64 {
         self.total_sparse_entries
+    }
+
+    pub fn resident_memory_bytes(&self) -> Result<u64> {
+        let mut bytes = (self.roots.capacity() as u64)
+            .checked_mul(std::mem::size_of::<RootEntry>() as u64)
+            .ok_or_else(|| limit("document directory resident memory overflows"))?;
+        for root in &self.roots {
+            for key in [&root.first_key, &root.last_key] {
+                bytes = bytes
+                    .checked_add(key.tenant.allocation_bytes() as u64)
+                    .and_then(|value| value.checked_add(key.resource_id.allocation_bytes() as u64))
+                    .ok_or_else(|| limit("document directory resident memory overflows"))?;
+            }
+        }
+        Ok(bytes.saturating_add(256))
     }
 
     /// Reads at most one leaf page for a canonical document key.

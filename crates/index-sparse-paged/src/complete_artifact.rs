@@ -7,6 +7,7 @@ use cognivium_common::{Digest, Result, StableError, stream_io::DigestWriter};
 use cognivium_index_api::sparse::SparseModelIdentity;
 use cognivium_index_sparse_core::SparseDocument;
 use cognivium_types::CommitSeq;
+use serde::{Deserialize, Serialize};
 
 use crate::artifact_build::{
     BufferedPostingArtifact, PostingArtifactBuildLimits, TermPostingList,
@@ -22,7 +23,8 @@ use crate::document_directory::{
 use crate::posting_page::PagedWeightedPosting;
 use crate::term_directory::TermKey;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct BufferedSparseArtifactLimits {
     pub postings: PostingArtifactBuildLimits,
     pub documents: DocumentDirectoryLimits,

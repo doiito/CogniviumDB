@@ -1,5 +1,6 @@
 use cognivium_common::{Result, StableError, checksum};
 use cognivium_types::{CommitSeq, ResourceId, TenantId};
+use serde::{Deserialize, Serialize};
 
 const MAGIC: &[u8; 8] = b"CVSPPG01";
 const FORMAT_MAJOR: u16 = 1;
@@ -8,7 +9,8 @@ const FIXED_HEADER_BYTES: usize = 64;
 const HEADER_CRC_OFFSET: usize = 56;
 const FLAG_CONTINUATION: u32 = 1;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct PostingPageLimits {
     pub maximum_page_bytes: u32,
     pub maximum_records: u32,

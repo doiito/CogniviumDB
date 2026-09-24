@@ -3,6 +3,7 @@ use std::sync::Arc;
 use cognivium_common::{Result, StableError, checksum};
 use cognivium_index_api::ArtifactByteSource;
 use cognivium_types::{ResourceId, TenantId};
+use serde::{Deserialize, Serialize};
 
 use crate::source_io::{PagedSparseReadBudget, read_source};
 
@@ -15,7 +16,8 @@ const FILE_HEADER_CRC_OFFSET: usize = 64;
 const LEAF_HEADER_BYTES: usize = 48;
 const LEAF_HEADER_CRC_OFFSET: usize = 40;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct TermDirectoryLimits {
     pub leaf_page_bytes: u32,
     pub maximum_root_bytes: u32,
@@ -175,6 +177,19 @@ impl TermDirectory {
 
     pub const fn postings_bytes(&self) -> u64 {
         self.postings_bytes
+    }
+
+    pub fn resident_memory_bytes(&self) -> Result<u64> {
+        let mut bytes = (self.roots.capacity() as u64)
+            .checked_mul(std::mem::size_of::<RootEntry>() as u64)
+            .ok_or_else(|| limit("term directory resident memory overflows"))?;
+        for root in &self.roots {
+            bytes = bytes
+                .checked_add(root.first_key.tenant.allocation_bytes() as u64)
+                .and_then(|value| value.checked_add(root.last_key.tenant.allocation_bytes() as u64))
+                .ok_or_else(|| limit("term directory resident memory overflows"))?;
+        }
+        Ok(bytes.saturating_add(256))
     }
 
     pub fn lookup(
