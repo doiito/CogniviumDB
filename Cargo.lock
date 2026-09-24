@@ -622,6 +622,7 @@ name = "cognivium-index-sparse-paged"
 version = "0.1.0"
 dependencies = [
  "cognivium-common",
+ "cognivium-index-api",
  "cognivium-types",
 ]
 

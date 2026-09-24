@@ -217,6 +217,30 @@ pub fn posting_page_chain_crc(bytes: &[u8]) -> u32 {
     checksum::hash(bytes)
 }
 
+pub(crate) fn posting_page_total_bytes(bytes: &[u8]) -> Result<usize> {
+    if bytes.len() < FIXED_HEADER_BYTES {
+        return Err(corrupt("weighted posting page header is truncated"));
+    }
+    let header = read_usize_u32(bytes, 12)?;
+    let payload = read_usize_u32(bytes, 44)?;
+    header
+        .checked_add(payload)
+        .filter(|&total| total >= FIXED_HEADER_BYTES && total <= bytes.len())
+        .ok_or_else(|| corrupt("weighted posting page length is invalid"))
+}
+
+pub(crate) fn posting_page_overhead(identity: &PostingPageIdentity) -> Result<usize> {
+    FIXED_HEADER_BYTES
+        .checked_add(identity.tenant.as_str().len())
+        .ok_or_else(|| limit("weighted posting page overhead overflows"))
+}
+
+pub(crate) fn posting_record_encoded_bytes(posting: &PagedWeightedPosting) -> Result<usize> {
+    16_usize
+        .checked_add(posting.resource_id.as_str().len())
+        .ok_or_else(|| limit("weighted posting record length overflows"))
+}
+
 fn validate_postings(postings: &[PagedWeightedPosting], limits: PostingPageLimits) -> Result<()> {
     let mut previous: Option<&ResourceId> = None;
     for posting in postings {
