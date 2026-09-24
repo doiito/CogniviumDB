@@ -2,6 +2,9 @@
 #![forbid(unsafe_code)]
 
 mod artifact_build;
+mod artifact_meta;
+mod complete_artifact;
+mod document_directory;
 mod posting_page;
 mod posting_reader;
 mod source_io;
@@ -10,6 +13,17 @@ mod term_directory;
 pub use artifact_build::{
     BufferedPostingArtifact, PostingArtifactBuildLimits, TermPostingList,
     build_buffered_posting_artifact,
+};
+pub use artifact_meta::{
+    SparseArtifactFile, SparseArtifactMeta, SparseArtifactMetaLimits, decode_sparse_artifact_meta,
+    encode_sparse_artifact_meta,
+};
+pub use complete_artifact::{
+    BufferedSparseArtifact, BufferedSparseArtifactLimits, build_buffered_sparse_artifact,
+    canonical_sparse_embedding_digest,
+};
+pub use document_directory::{
+    DocumentDirectory, DocumentDirectoryEntry, DocumentDirectoryLimits, build_document_directory,
 };
 pub use posting_page::{
     DecodedPostingPage, PagedWeightedPosting, PostingPageIdentity, PostingPageLimits,
