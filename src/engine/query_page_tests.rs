@@ -702,6 +702,139 @@ fn streaming_snapshot_pin_survives_checkpoint_and_storage_reclaim() {
 }
 
 #[test]
+fn ordered_directory_capacity_degrades_only_new_streaming_sessions_and_recovers_on_reopen() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut constrained = DatabaseConfig::new(directory.path());
+    constrained.resources.ordered_identity_memory_hard_bytes = 1;
+    let db = Database::open(constrained.clone()).unwrap();
+    for number in 0..2 {
+        db.upsert_resource(
+            "tenant-a",
+            &format!("ordered-degraded-{number}"),
+            &resource_request(number),
+        )
+        .unwrap();
+    }
+    let metrics = db.metrics().unwrap();
+    assert!(metrics.ready);
+    assert!(!metrics.ordered_identity_available);
+    assert_eq!(metrics.ordered_identity_watermark, 0);
+    assert_eq!(metrics.ordered_identity_sync_failures_total, 2);
+    assert_eq!(metrics.resource_index_delta_seq, metrics.commit_seq);
+
+    let request = query_request("MATCH (r:Resource) RETURN r.id LIMIT 2");
+    let expected = db.query("tenant-a", &request).unwrap().rows;
+    let explicit = db
+        .query_page(
+            "tenant-a",
+            &QueryPageRequest {
+                query: Some(request.clone()),
+                continuation: None,
+                page_rows: Some(10),
+                execution: Some(QueryPageExecution::Streaming),
+            },
+        )
+        .unwrap_err();
+    assert!(
+        matches!(explicit, Error::Backpressure { ref code, .. } if code == "ORDERED_IDENTITY_STALE")
+    );
+    let automatic = db
+        .query_page(
+            "tenant-a",
+            &QueryPageRequest {
+                query: Some(request.clone()),
+                continuation: None,
+                page_rows: Some(10),
+                execution: Some(QueryPageExecution::Auto),
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        automatic.receipt.execution,
+        QueryPageExecution::Materialized
+    );
+    assert_eq!(automatic.rows, expected);
+    db.checkpoint().unwrap();
+    drop(db);
+
+    let degraded = Database::open(constrained.clone()).unwrap();
+    let metrics = degraded.metrics().unwrap();
+    assert!(metrics.ready);
+    assert!(!metrics.ordered_identity_available);
+    assert_eq!(metrics.ordered_identity_startup_degradations_total, 1);
+    assert_eq!(degraded.query("tenant-a", &request).unwrap().rows, expected);
+    drop(degraded);
+
+    constrained.resources.ordered_identity_memory_hard_bytes = 1024 * 1024;
+    let recovered = Database::open(constrained).unwrap();
+    let metrics = recovered.metrics().unwrap();
+    assert!(metrics.ordered_identity_available);
+    assert_eq!(metrics.ordered_identity_watermark, metrics.commit_seq);
+    assert_eq!(metrics.ordered_identity_startup_degradations_total, 0);
+    assert_eq!(
+        collect_streaming_pages(&recovered, "tenant-a", request, 1).0,
+        expected
+    );
+}
+
+#[test]
+fn published_streaming_root_survives_later_ordered_directory_capacity_failure() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut config = DatabaseConfig::new(directory.path());
+    config.resources.ordered_identity_memory_hard_bytes = 2 * 1024;
+    let db = Database::open(config).unwrap();
+    for number in 0..2 {
+        db.upsert_resource(
+            "tenant-a",
+            &format!("ordered-session-{number}"),
+            &resource_request(number),
+        )
+        .unwrap();
+    }
+    assert!(db.metrics().unwrap().ordered_identity_available);
+    let request = query_request("MATCH (r:Resource) RETURN r.id LIMIT 2");
+    let expected = db.query("tenant-a", &request).unwrap().rows;
+    let first = db
+        .query_page(
+            "tenant-a",
+            &QueryPageRequest {
+                query: Some(request),
+                continuation: None,
+                page_rows: Some(1),
+                execution: Some(QueryPageExecution::Streaming),
+            },
+        )
+        .unwrap();
+    assert!(!first.complete);
+
+    let long_id = format!("z{}", "x".repeat(4_000));
+    let mut long = resource_request(99);
+    long.id = Some(long_id);
+    db.upsert_resource("tenant-a", "ordered-session-overflow", &long)
+        .unwrap();
+    let metrics = db.metrics().unwrap();
+    assert!(metrics.ready);
+    assert!(!metrics.ordered_identity_available);
+    assert_eq!(metrics.ordered_identity_sync_failures_total, 1);
+
+    let second = db
+        .query_page(
+            "tenant-a",
+            &QueryPageRequest {
+                query: None,
+                continuation: first.continuation,
+                page_rows: None,
+                execution: None,
+            },
+        )
+        .unwrap();
+    assert!(second.complete);
+    let mut actual = first.rows;
+    actual.extend(second.rows);
+    assert_eq!(actual, expected);
+}
+
+#[test]
 fn streaming_claim_pages_match_atomic_query_and_survive_reopen() {
     let directory = tempfile::tempdir().unwrap();
     let config = DatabaseConfig::new(directory.path());

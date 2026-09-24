@@ -21,9 +21,12 @@ ADR-0273再交付失败安全的分层read observer、Storage phase收据、Engi
 ADR-0274已增加独立受治理的追加式逻辑身份AVL目录、连续commit水位和固定root，符合资格的单一
 Claim/Resource查询可按逻辑ID进行常量结果内存流式分页；authority固定快照逐项复核完整语义，SKIP/LIMIT、
 扫描预算和绝对deadline跨页累计，续页失败返回部分工作收据，显式不合格请求失败关闭而auto只在源读取前
-回退。10,000行×30对持久ext4首页与完整40页报告已证明逐值等价、批量点查及结果池峰值降低97.03%以上；但
-checkpoint/compaction故障矩阵、当前提交原生ARM64及物理HDD cold/mixed认证尚未完成。显式排序、聚合和
-关系仍使用有界materialized路径，warm-cache `read_bytes=0`不冒充物理HDD证据。
+回退。ADR-0275将该目录固定为advisory index：retryable在线同步或启动重建失败不影响readiness与其他索引，
+水位缺口不被越过，显式streaming稳定拒绝而auto在读取前回退；既有固定root会话跨目录降级以及checkpoint/
+compaction全部9个Storage发布点的Error/Panic共36个故障场景保持逐值一致，低预算重启保持普通查询可用并可在
+提高预算后完整重建。10,000行×30对持久ext4首页与完整40页报告已证明逐值等价、批量点查及结果池峰值降低
+97.03%以上；当前提交原生ARM64及物理HDD cold/mixed认证尚未完成。显式排序、聚合和关系仍使用有界
+materialized路径，warm-cache `read_bytes=0`不冒充物理HDD证据。
 
 ADR-0178 的[Authority Key-Space 准入验证](AUTHORITY_KEYSPACE_ADMISSION_VERIFICATION.md)将内部物理键
 grammar和字节公式绑定到typed schema/version；未知合同在I/O前回退，collector继续核对实际分配。

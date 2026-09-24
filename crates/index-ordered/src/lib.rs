@@ -153,10 +153,11 @@ impl OrderedIdentityIndex {
             .checked_add(1)
             .ok_or_else(|| contract("ordered identity watermark overflowed"))?;
         if commit.0 != expected {
-            return Err(StableError::new(
-                "ORDERED_IDENTITY_WATERMARK_GAP",
-                "ordered identity commits must be contiguous",
-            ));
+            return Err(StableError {
+                code: "ORDERED_IDENTITY_STALE".into(),
+                message: "ordered identity index cannot advance across a commit gap".into(),
+                retryable: true,
+            });
         }
         let mut next = state.entries.clone();
         for identity in identities {
@@ -455,7 +456,8 @@ mod tests {
         let error = index
             .apply_commit(CommitSeq(2), std::iter::empty())
             .unwrap_err();
-        assert_eq!(error.code, "ORDERED_IDENTITY_WATERMARK_GAP");
+        assert_eq!(error.code, "ORDERED_IDENTITY_STALE");
+        assert!(error.retryable);
     }
 
     #[test]

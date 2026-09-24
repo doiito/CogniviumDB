@@ -1,6 +1,6 @@
 # 逻辑顺序流式查询分页验证记录
 
-- 设计：[ADR-0274](adr/0274-logical-order-streaming-query-pages.md)
+- 设计：[ADR-0274](adr/0274-logical-order-streaming-query-pages.md)、[ADR-0275](adr/0275-advisory-ordered-index-degradation.md)
 - 日期：2026-09-24
 - 工具：`cognivium-query-page-bench`、`scripts/bench-query-page-hdd.sh`
 - 环境：原生x86-64进程，`/dev/sdd1`上的持久ext4；没有使用`/tmp`或tmpfs
@@ -18,9 +18,18 @@ lower-bound为O(log N)，旧会话不观察后续身份。目录只给候选顺�
 总数，`total_rows`为null。会话只保留BoundQuery、计划摘要、固定目录/authority能力、两代cursor包络和累计计数，
 不保留全量结果。
 
+目录是advisory index，而不是数据库可用性的前置条件。在线容量拒绝或连续水位缺口只增加
+`ordered_identity_sync_failures_total`，不降低readiness且不阻断其他索引追平；新显式streaming返回可重试
+`ORDERED_IDENTITY_STALE`，`auto`在任何候选读取前回退materialized。启动重建遇到可重试容量拒绝时安装受
+同一父池治理的空目录并增加`ordered_identity_startup_degradations_total`；普通查询保持精确，提高预算重启后
+从authority重建到head。`ordered_identity_available`只有在目录水位精确等于当前authority commit时为true。
+
 自动化覆盖Resource/Claim、谓词、SKIP/LIMIT、当前/历史closure、重开重建、会话期间后续写入、tenant fence、
-并发重放、TTL、绝对deadline、累计扫描拒绝、失败收据、wire失败回滚、不合格显式拒绝和auto回退。8对256源行
-测试证明会话query-result驻留差值不超过4 KiB；目录拥有独立父池和水位/entries/used/peak/limit指标。
+并发重放、TTL、绝对deadline、累计扫描拒绝、失败收据、wire失败回滚、不合格显式拒绝和auto回退。额外故障
+矩阵覆盖checkpoint与compaction各9个Storage发布点的Error/Panic，共36个场景；每个场景都证明已签发会话仍按
+故障前目录root和authority snapshot逐值完成。低目录预算测试同时证明提交与其他索引继续推进、低预算重启不
+阻止开库、普通查询精确，以及提高预算重启后streaming恢复。8对256源行测试证明会话query-result驻留差值不
+超过4 KiB；目录拥有独立父池和水位/entries/used/peak/limit指标，并公开availability与两个无高基数失败计数。
 
 ## 自动化与生产门禁
 

@@ -161,6 +161,8 @@ mod projection_sync;
 mod publication_tests;
 mod query;
 pub use query::{QUERY_FAILURE_RECEIPT_VERSION, QueryFailure};
+#[cfg(all(test, feature = "fault-injection"))]
+mod query_page_maintenance_tests;
 #[cfg(test)]
 mod query_page_tests;
 #[cfg(test)]
@@ -322,6 +324,8 @@ pub struct Metrics {
     index_artifact_physical_pending: AtomicU64,
     index_quarantine_purged: AtomicU64,
     index_quarantine_purged_bytes: AtomicU64,
+    ordered_identity_sync_failures: AtomicU64,
+    ordered_identity_startup_degradations: AtomicU64,
     index_sync_failures: AtomicU64,
     index_exact_fallbacks: AtomicU64,
     index_rebuild_attempts: AtomicU64,
@@ -453,9 +457,12 @@ pub struct MetricsSnapshot {
     pub query_page_streaming_pages_total: u64,
     pub query_page_auto_fallbacks_total: u64,
     pub query_page_streaming_rejections_total: u64,
+    pub ordered_identity_available: bool,
     pub ordered_identity_watermark: u64,
     pub ordered_identity_entries: usize,
     pub ordered_identity_memory: cognivium_common::MemoryUsage,
+    pub ordered_identity_sync_failures_total: u64,
+    pub ordered_identity_startup_degradations_total: u64,
     pub paged_vector_query_memory: cognivium_common::MemoryUsage,
     pub paged_vector_query_memory_admissions_total: u64,
     pub paged_vector_query_memory_rejections: u64,
@@ -1130,7 +1137,8 @@ impl Database {
         .map_err(index_error)?;
         let (state, recovery_stats) =
             proof.restore(&config, &wal, &storage, projection_migration.as_ref())?;
-        let ordered_identities = query::ordered_identity::rebuild(&state, ordered_identity_memory)?;
+        let ordered_identity_rebuild =
+            query::ordered_identity::rebuild(&state, ordered_identity_memory)?;
         let replication =
             replication::ReplicationRuntime::open(&config, &resource_governor, wal_snapshot.head)?;
         observation_quarantine::verify_persistent_schedule(&storage, &state)?;
@@ -1194,6 +1202,10 @@ impl Database {
         }
         let metrics = Metrics::default();
         metrics.recoveries.store(1, Ordering::Relaxed);
+        metrics.ordered_identity_startup_degradations.store(
+            u64::from(ordered_identity_rebuild.degraded),
+            Ordering::Relaxed,
+        );
         metrics
             .index_artifact_opens
             .store(indexes.artifact_opens, Ordering::Relaxed);
@@ -1263,7 +1275,7 @@ impl Database {
             index_memory,
             query_result_memory,
             query_wire_memory,
-            ordered_identities,
+            ordered_identities: ordered_identity_rebuild.directory,
             query_pages,
             paged_vector_query_memory,
             paged_vector_metrics,

@@ -355,9 +355,18 @@ impl Database {
             query_page_streaming_pages_total: query_pages.streaming_pages,
             query_page_auto_fallbacks_total: query_pages.auto_fallbacks,
             query_page_streaming_rejections_total: query_pages.streaming_rejections,
+            ordered_identity_available: ordered_identities.watermark.0 == state.commit_seq,
             ordered_identity_watermark: ordered_identities.watermark.0,
             ordered_identity_entries: ordered_identities.entries,
             ordered_identity_memory: ordered_identities.memory,
+            ordered_identity_sync_failures_total: self
+                .metrics
+                .ordered_identity_sync_failures
+                .load(Ordering::Relaxed),
+            ordered_identity_startup_degradations_total: self
+                .metrics
+                .ordered_identity_startup_degradations
+                .load(Ordering::Relaxed),
             paged_vector_query_memory: paged_vector_query_memory.memory,
             paged_vector_query_memory_admissions_total: paged_vector_query_memory.admissions,
             paged_vector_query_memory_rejections: paged_vector_query_memory.rejections,
