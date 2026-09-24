@@ -7,6 +7,8 @@ mod complete_artifact;
 mod document_directory;
 mod posting_page;
 mod posting_reader;
+mod query;
+mod query_memory;
 mod source_io;
 mod term_directory;
 
@@ -30,6 +32,11 @@ pub use posting_page::{
     decode_posting_page, encode_posting_page, posting_page_chain_crc,
 };
 pub use posting_reader::{PostingExtentReadLimits, PostingExtentReader};
+pub use query::{
+    PagedSparseBase, PagedSparseQueryLimits, SPARSE_DOCUMENTS_FILE, SPARSE_META_FILE,
+    SPARSE_POSTINGS_FILE, SPARSE_TERMS_FILE, SparseArtifactSources,
+};
+pub use query_memory::{PagedSparseQueryMemory, PagedSparseQueryMemorySnapshot};
 pub use source_io::PagedSparseReadBudget;
 pub use term_directory::{
     PostingExtent, TermDirectory, TermDirectoryEntry, TermDirectoryLimits, TermKey,

@@ -65,4 +65,4 @@ CRC使用共通可选硬件加速adapter，强身份使用BLAKE3；CRC不是认�
 
 ## 当前完成判定
 
-本 ADR 已先于实现冻结。当前已有resident语义oracle，以及独立`index-sparse-paged`的raw weighted-posting page codec、小根/分页叶term目录、连续posting extent reader、`(tenant, ResourceId)`小根/分页叶document目录、canonical meta和有界四文件builder：专属magic/version、tenant/term/page/前页链身份、严格ResourceId顺序、canonical有限正FP32、空稀疏文档保留、文档稀疏序列BLAKE3、完整模型/配置/水位/shape/文件长度及BLAKE3绑定、checked limits、header/encoded/decoded CRC、目录/extent/fence/计数守恒、调用方与provider双I/O预算和跨架构golden已自动化验证。压缩页、父池查询内存、生产External build、完整IndexProvider、generation/Engine生命周期、故障矩阵和双原生物理介质证据均未完成，状态保持`Partial`。
+本 ADR 已先于实现冻结。当前已有resident语义oracle，以及独立`index-sparse-paged`的raw weighted-posting page codec、小根/分页叶term目录、连续posting extent reader、`(tenant, ResourceId)`小根/分页叶document目录、canonical meta、有界四文件builder与不可变base分页查询：专属magic/version、tenant/term/page/前页链身份、严格ResourceId顺序、canonical有限正FP32、空稀疏文档保留、文档稀疏序列BLAKE3、完整模型/配置/水位/shape/文件长度及BLAKE3绑定、打开时根/计数守恒、查询前父级内存准入、唯一候选预算、稳定f64点积、双I/O预算、CRC和跨架构golden已自动化验证。压缩页、生产External build、base+delta完整IndexProvider、generation/Engine生命周期、故障矩阵和双原生物理介质证据均未完成，状态保持`Partial`。
