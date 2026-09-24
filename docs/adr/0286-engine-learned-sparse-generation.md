@@ -64,4 +64,10 @@ BM25、learned-sparse、dense、graph四通道先各自截断并保留rank/prove
 
 后续生命周期切片已实现active handle安装、同模型回滚、按`claim_versions`逐commit生成upsert/delete/noop、所有retained sparse generation共享一次推理结果、失败摘除与rebuild排队、受总commit/version/memory/deadline约束的restart catch-up，以及当前快照query-role推理和typed查询。同步器统一识别build/activate已预推进的commit并跳过重复apply，对gap或超前水位失败关闭。启动遇到active generation但缺少或不匹配模型runtime时失败关闭；artifact/provider失败遵循既有隔离、降级和维护队列语义。
 
-查询结果经tenant/current snapshot验证后仍由权威Claim状态、valid-time和Evidence路径复核；learned-sparse以独立rank加入当前BM25/dense RRF，原始dot-product不参与跨通道相加，trace报告候选数、generation和watermark。graph仍沿用RRF后的独立扩展规则，所以完整四通道RRF、严格/最佳努力显式模式、真实模型build→restart→query E2E及质量/性能证据尚未关闭，本 ADR 继续保持`Partial`。
+查询结果经tenant/snapshot验证后仍由权威Claim版本、valid-time和Evidence路径复核；learned-sparse原始dot-product不参与跨通道相加，trace报告候选数、generation和watermark。四通道RRF与严格/最佳努力显式模式已按下述细化设计实现；真实模型build→restart→query E2E及质量/性能证据尚未关闭，本 ADR 继续保持`Partial`。
+
+## 四通道融合与显式完整性模式细化
+
+四通道接入采用两次有界rank-only融合，不将graph规则分数混入RRF。首先将BM25、dense和learned-sparse的独立rank融合并截断为最多`max_candidates`个图种子；graph provider或权威回退以这些种子生成按hop和Claim ID稳定排序的独立graph rank；最后BM25、dense、learned-sparse和graph四个rank在同一硬上限下重新RRF。entity exact仍是RRF之后可解释的强规则，不伪装成第五个检索通道。中间与最终融合都在插入候选map前截断，不得以通道数倍增常驻候选集。
+
+`RetrievalRequest` 新增typed `strict | best_effort`完整性模式，缺省为`strict`。只有Catalog已存在active `claim-sparse`时，learned-sparse才是该请求的预期通道；仅预加载runtime或尚未激活generation不得破坏现有检索。预期通道在当前快照无健康handle、模型不匹配、推理/索引失败，或请求历史快照时，`strict`整体失败并返回稳定原因；只有显式`best_effort`可以省略该通道，且response degradation和trace必须同时列出缺失原因。

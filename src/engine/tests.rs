@@ -122,6 +122,25 @@ fn claim_transition_preserves_time_travel_and_recovers() {
     assert_eq!(transition.commit_seq, 2);
     assert_eq!(db.current_claims("t", 1, Some(1), 10).unwrap().len(), 1);
     assert!(db.current_claims("t", 1, Some(2), 10).unwrap().is_empty());
+    let historical = db
+        .retrieve(
+            "t",
+            &RetrievalRequest {
+                query: "knowledge graph".into(),
+                query_vector: vec![1.0, 0.0],
+                max_hops: 1,
+                max_candidates: 10,
+                max_evidence: 10,
+                valid_time: Some(1),
+                snapshot_seq: Some(1),
+                mode: RetrievalMode::Strict,
+            },
+        )
+        .unwrap();
+    assert_eq!(historical.facts.len(), 1);
+    assert_eq!(historical.facts[0].claim.id, claim_id);
+    assert_eq!(historical.facts[0].claim.status, ClaimStatus::Verified);
+    assert_eq!(historical.facts[0].claim.system_from, 1);
     drop(db);
     let db = Database::open(DatabaseConfig::new(dir.path())).unwrap();
     assert_eq!(db.verify().unwrap().commit_seq, 2);
@@ -1186,6 +1205,7 @@ fn index_generation_build_activate_rollback_and_recovery_are_durable() {
                 max_evidence: 10,
                 valid_time: Some(1),
                 snapshot_seq: None,
+                mode: RetrievalMode::Strict,
             },
         )
         .unwrap()
@@ -1305,6 +1325,7 @@ fn persistent_bm25_and_ann_activate_catch_up_restart_and_backup_restore() {
         max_evidence: 10,
         valid_time: Some(1),
         snapshot_seq: None,
+        mode: RetrievalMode::Strict,
     };
     let result = db.retrieve("tenant-a", &request).unwrap();
     assert!(result.facts.iter().any(|fact| fact.claim.id == delta_claim));
@@ -1443,6 +1464,7 @@ fn corrupt_active_artifact_is_quarantined_and_exact_fallback_remains_correct() {
                 max_evidence: 10,
                 valid_time: Some(1),
                 snapshot_seq: None,
+                mode: RetrievalMode::Strict,
             },
         )
         .unwrap();
@@ -1495,6 +1517,7 @@ fn persistent_index_reader_pins_survive_switch_and_rollback() {
                             max_evidence: 10,
                             valid_time: Some(1),
                             snapshot_seq: None,
+                            mode: RetrievalMode::Strict,
                         },
                     )
                     .unwrap();
@@ -1787,6 +1810,7 @@ fn delta_limit_degrades_to_exact_and_maintenance_rebuilds() {
                 max_evidence: 10,
                 valid_time: Some(1),
                 snapshot_seq: None,
+                mode: RetrievalMode::Strict,
             },
         )
         .unwrap();
@@ -1835,6 +1859,7 @@ fn delta_limit_degrades_to_exact_and_maintenance_rebuilds() {
                 max_evidence: 10,
                 valid_time: Some(1),
                 snapshot_seq: None,
+                mode: RetrievalMode::Strict,
             },
         )
         .unwrap();
@@ -1968,6 +1993,7 @@ fn restart_catch_up_limit_preserves_catalog_bound_artifact_and_backup() {
                     max_evidence: 10,
                     valid_time: Some(1),
                     snapshot_seq: None,
+                    mode: RetrievalMode::Strict,
                 },
             )
             .unwrap()

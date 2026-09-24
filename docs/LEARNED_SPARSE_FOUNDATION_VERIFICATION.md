@@ -16,7 +16,7 @@
 - Engine运行时首切片已按ADR-0286接入：可选配置先于目录副作用验证，模型bundle和摘要固定的原生ONNX Runtime共用加载I/O/deadline预算，inference/query child pool来自数据库共享父内存；bundle identity与Provider config逐字段相等后创建Rust producer registry并注册`builtin.sparse.paged`。默认disabled不读取bundle、不创建session、不改变Provider集合；Debug脱敏路径和原始Provider配置。该运行时本身不隐式创建逻辑索引或开启查询通道，生命周期能力由后续显式切片接入。
 - ADR-0286 的typed权威投影已拆入独立Engine子模块：与BM25共享规范Claim检索文本，只选当前Verified/Contested，预先计算单次推理峰值与全部typed输出上界并从共享父内存一次准入，随后按`(tenant, claim id)`稳定排序执行document-role推理；source commit保留当前Claim版本水位，失败与一字节不足均不泄漏reservation。该模块现由`claim-sparse` generation构建路径调用。
 - `claim-sparse`构建路径已接入通用generation协调器：只接受运行时绑定的规范Provider配置，typed builder以独立调用冻结完整State snapshot水位，经过受治理buffered build、原子发布、verified-range重开和四文件`FullArtifact` scrub后，再以typed noop连续推进到Catalog提交序号并写Ready。文档最大commit不再被误作快照水位，空authority和长期未修改Claim均有Provider回归。
-- active lifecycle已接入：激活/同模型回滚预推进后由共通同步器识别并跳过重复apply；在线提交从`claim_versions`按typed key稳定生成upsert/delete/noop，同一批推理复用于所有retained sparse generation。失败generation被摘除，active通道进入可观测rebuild队列；restart按硬commit/version/memory/deadline门禁逐commit追平，缺少或漂移模型时失败关闭。当前快照执行query-role推理和typed sparse search，候选经权威复核并作为独立rank加入BM25/dense RRF；trace携带候选数、generation和watermark。历史快照不借用当前稀疏索引。
+- active lifecycle已接入：激活/同模型回滚预推进后由共通同步器识别并跳过重复apply；在线提交从`claim_versions`按typed key稳定生成upsert/delete/noop，同一批推理复用于所有retained sparse generation。失败generation被摘除，active通道进入可观测rebuild队列；restart按硬commit/version/memory/deadline门禁逐commit追平，缺少或漂移模型时失败关闭。当前快照执行query-role推理和typed sparse search，候选经权威复核后参与BM25/dense/sparse预融合与graph proximity最终四通道RRF；trace携带候选数、generation和watermark。历史快照不借用当前稀疏索引，返回的Claim也固定为请求快照的权威版本。
 - 所有新增产品源码为 Rust，`#![forbid(unsafe_code)]`；生产请求路径不调用 Python、shell、远程模型 API，也不在首次请求下载模型。其他语言实现只可用于离线 oracle。
 
 ## 已执行证据
@@ -35,12 +35,12 @@ cargo build --locked --workspace --profile production --all-targets --all-featur
 
 覆盖 canonical identity、重复 registry、不匹配/重复/非有限稀疏项、SPLADE 数值 oracle、mask/shape/limit/budget、bundle 篡改、路径穿越、symlink、I/O budget、tensor contract、vocabulary/tokenizer ordinal 漂移、resident oracle、tenant隔离、update/delete/insert/noop、事务失败回滚、snapshot/candidate预算、RRF/raw-score隔离，以及分页目录golden、四文件强绑定、canonical meta、paged base+delta/resident逐bit等价、base witness复用、父池内存先准入、连续水位、extent/fence/计数、损坏、容量和双层I/O预算。新增依赖已锁入`Cargo.lock`；在线模型下载不是依赖feature。
 
-运行时接入后的工作区全目标测试以退出码 0 完成，包含 431 个 Engine 测试与 177 个 replication repair/进程故障矩阵；active lifecycle切片随后以当前代码执行Engine library 440个测试，结果为435 passed、5 ignored。locked/offline production 全目标构建通过。`cargo audit` 未报告已知漏洞；审计期间发现的 `RUSTSEC-2026-0285` 已通过将 `rustls` 升级至 0.23.45 修复。依赖树仍有 `RUSTSEC-2024-0436` 的 build-time `paste` 不再维护警告，来自 tokenizer 的传递依赖。该警告不冒充漏洞，但在依赖升级或受控替换前保持供应链跟踪项。
+运行时接入后的工作区全目标测试以退出码 0 完成，包含 431 个 Engine 测试与 177 个 replication repair/进程故障矩阵；四通道融合与显式完整性模式切片随后以当前代码执行Engine library 443个测试，结果为438 passed、5 ignored。locked/offline production 全目标构建通过。`cargo audit` 未报告已知漏洞；审计期间发现的 `RUSTSEC-2026-0285` 已通过将 `rustls` 升级至 0.23.45 修复。依赖树仍有 `RUSTSEC-2024-0436` 的 build-time `paste` 不再维护警告，来自 tokenizer 的传递依赖。该警告不冒充漏洞，但在依赖升级或受控替换前保持供应链跟踪项。
 
 ## 尚未关闭
 
 - 尚未用真实 SPLADE ONNX/tokenizer bundle 与签名 ONNX Runtime 运行推理 E2E；当前仅证明 adapter 可构建、供应链边界和后处理 oracle。
 - fast runtime 内部后处理的输出还需与本项目 Rust oracle及非 Rust参考向量做真实模型逐项差分；deadline 只能在推理前后检查，ONNX 单次运行的协作式取消仍开放。
-- resident加权posting、base+delta语义oracle、可复用RRF、raw posting page codec、term/document分页目录、完整四文件buffered builder、父池查询/overlay内存、通用typed SPI/runtime治理、buffered/range Provider、完整语义scrub，以及Engine可选离线runtime/bootstrap、Provider注册、受父池治理的typed权威投影、FullArtifact后Ready构建发布、激活/同模型回滚、在线同步、重启追平和当前快照查询通道已实现；External build、真实模型全生命周期E2E、完整BM25+sparse+dense+graph融合、显式strict模式、API/SDK explain/provenance尚未实现。当前graph/entity规则仍在RRF后计分，不能宣称四通道尺度隔离已完成。
+- resident加权posting、base+delta语义oracle、可复用RRF、raw posting page codec、term/document分页目录、完整四文件buffered builder、父池查询/overlay内存、通用typed SPI/runtime治理、buffered/range Provider、完整语义scrub，以及Engine可选离线runtime/bootstrap、Provider注册、受父池治理的typed权威投影、FullArtifact后Ready构建发布、激活/同模型回滚、在线同步、重启追平和当前快照查询通道已实现。BM25/dense/sparse预融合生成有界图种子，graph proximity以独立rank进入最终四通道RRF；typed strict/best-effort模式使已激活sparse缺失不再静默。External build、真实模型全生命周期E2E、API/SDK explain/provenance尚未实现。
 - 模型 session 当前为单实例互斥；批量调度、受限 session pool、并发公平性、native allocation 与进程 RSS 实测尚未完成。
 - 当前没有英文/中文金标 Recall/MRR/nDCG、持久磁盘性能、长稳、原生 ARM64 或物理 HDD 证据。不得据此宣称中文质量提升、生产启用或完整 learned-sparse 已交付。

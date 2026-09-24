@@ -165,6 +165,7 @@ fn paged_vector_generation_activates_queries_and_reopens_from_range_artifact() {
         max_evidence: 10,
         valid_time: Some(1),
         snapshot_seq: None,
+        mode: RetrievalMode::Strict,
     };
     let result = db.retrieve("tenant-a", &request).unwrap();
     assert!(result.facts.iter().any(|fact| fact.claim.id == claim_id));

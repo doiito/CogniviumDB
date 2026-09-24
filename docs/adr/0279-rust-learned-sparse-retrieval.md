@@ -86,4 +86,4 @@ BM25、learned-sparse、dense 和 graph proximity 保持独立通道。默认融
 
 本 ADR 只冻结设计。只有 Rust 推理、加权索引、hybrid 集成、模型供应链、双架构和质量/性能证据全部完成后，learned-sparse 才能标记为生产完成。
 
-截至 2026-09-24，独立 SPI/registry、输出合同、Rust SPLADE max-pooling 后处理、摘要绑定离线 bundle、受治理 ONNX Runtime 加载及 Rust 推理 adapter 已实现；另已交付独立resident加权posting/base+delta语义oracle，以及不接收原始分数的有界RRF共通模块，现有text/vector检索已消除raw-score混加。详见 [learned-sparse foundation 验证](../LEARNED_SPARSE_FOUNDATION_VERIFICATION.md)。尚无真实模型推理 E2E、分页artifact/generation/Engine sparse接入、完整四通道hybrid或双原生质量与性能证据，因此本项仍为 `Partial`。
+截至 2026-09-25，独立 SPI/registry、Rust SPLADE max-pooling、摘要绑定离线 bundle、受治理 ONNX Runtime adapter、resident/分页加权posting base+delta、四文件artifact、Engine generation/同步/重启/查询生命周期已实现。检索使用不接收原始分数的有界RRF：BM25/dense/learned-sparse先生成图种子，graph proximity独立排名后再做四通道融合；`strict | best_effort`模式显式约束已激活可选通道的缺失语义。详见 [learned-sparse foundation 验证](../LEARNED_SPARSE_FOUNDATION_VERIFICATION.md)。尚无真实模型全生命周期 E2E、External sparse build、双原生目标语种质量与物理磁盘性能证据，因此本项仍为 `Partial`。

@@ -1,6 +1,6 @@
 # ADR 0283：learned-sparse 分页 base、resident delta 与 Provider 边界
 
-- 状态：Partial；base+delta与buffered/range Provider已实现，External与Engine生命周期仍开放
+- 状态：Partial；base+delta、buffered/range Provider与Engine在线生命周期已实现，External构建路径仍开放
 - 日期：2026-09-24
 - 关联：ADR-0279、ADR-0282、IndexProvider、ArtifactStore、ResourceBudget
 

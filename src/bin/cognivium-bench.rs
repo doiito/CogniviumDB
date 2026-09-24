@@ -5,7 +5,7 @@ use std::time::Instant;
 use clap::Parser;
 use cogniviumdb::model::{
     EvidenceInput, IndexActivationRequest, IndexBuildRequest, ObservationInput, QueryRequest,
-    RetrievalRequest, TypedValue,
+    RetrievalMode, RetrievalRequest, TypedValue,
 };
 use cogniviumdb::{Database, DatabaseConfig};
 use serde::Serialize;
@@ -133,6 +133,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 max_evidence: 30,
                 valid_time: Some(1),
                 snapshot_seq: None,
+                mode: RetrievalMode::Strict,
             },
         )?;
         if result.facts.is_empty() {

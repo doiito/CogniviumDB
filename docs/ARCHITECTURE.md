@@ -120,8 +120,8 @@ ADR-0271把repair transfer receipt升级为v2：HTTP客户端先显式构造Requ
 - `learned-sparse-model`：验证无网络模型 bundle 的路径、角色、大小和摘要，使用目录句柄相对打开与`NOFOLLOW`保留已验证文件身份；同时提供 safe Rust 的 SPLADE `log1p(relu)`、attention mask 和token轴max-pooling oracle。
 - `learned-sparse-fastembed`：只从已验证 bundle 构造 Rust sparse runtime；不启用在线模型仓库，ONNX Runtime动态库必须经绝对路径、大小、摘要和文件描述符加载，session构建前持有显式常驻内存reservation。该crate是推理adapter，不拥有posting、hybrid或Engine生命周期。
 - `index-sparse-core`：learned-sparse 加权 posting 的 I/O 无关 resident oracle；复用`index-api`的typed document/mutation，模型身份、tenant、base+delta遮蔽、原子批次、水位、唯一候选预算、固定term顺序dot-product和稳定tie-break均独立于BM25 position posting。它是后续分页格式的语义基线，不冒充磁盘Provider。
-- `index-sparse-paged`：learned-sparse专属分页格式、delta语义层和buffered/range Provider adapter；当前交付raw weighted-posting page codec、term/document小根分页目录、连续extent reader、canonical meta、硬上限四文件builder、分页查询和resident delta overlay。完整模型/配置/水位/shape/逐文件长度及BLAKE3绑定，并验证tenant/term/page/前页链、canonical FP32、descriptor/manifest/file-set绑定、目录/extent/fence/计数、查询与overlay父池内存、连续原子apply、update/delete/insert/noop、base遮蔽、唯一候选与双层I/O预算、稳定f64点积、CRC和跨架构golden。adapter提供typed build/query/apply、runtime内存治理、统计/verify；ADR-0285的完整scrub在强摘要后逐叶/extent验证term、page链、document、commit、entry count和canonical稀疏摘要，只有全部成功才返回`FullArtifact`。External build与Engine生命周期仍开放，边界见ADR-0283～0285。
-- `engine::learned_sparse`：learned-sparse的可选启动组合根。它在目录副作用前验证配置，以同一受限I/O/deadline预算校验离线bundle与原生runtime，绑定模型身份，在共享父内存下持有producer及分页Provider资源，并向通用registry做条件注册。该模块不拥有索引格式；`claim-sparse` generation、同步与查询尚未接入时不创建逻辑索引。
+- `index-sparse-paged`：learned-sparse专属分页格式、delta语义层和buffered/range Provider adapter；当前交付raw weighted-posting page codec、term/document小根分页目录、连续extent reader、canonical meta、硬上限四文件builder、分页查询和resident delta overlay。完整模型/配置/水位/shape/逐文件长度及BLAKE3绑定，并验证tenant/term/page/前页链、canonical FP32、descriptor/manifest/file-set绑定、目录/extent/fence/计数、查询与overlay父池内存、连续原子apply、update/delete/insert/noop、base遮蔽、唯一候选与双层I/O预算、稳定f64点积、CRC和跨架构golden。adapter提供typed build/query/apply、runtime内存治理、统计/verify；ADR-0285的完整scrub在强摘要后逐叶/extent验证term、page链、document、commit、entry count和canonical稀疏摘要，只有全部成功才返回`FullArtifact`。External build与真实模型非功能证据仍开放；Engine生命周期已由ADR-0286接入。
+- `engine::learned_sparse`：learned-sparse的可选启动组合根。它在目录副作用前验证配置，以受限I/O/deadline预算校验离线bundle与原生runtime，绑定模型身份，在共享父内存下分离治理inference/query/generation/mutation/catch-up资源，并向通用registry做条件注册。Engine只在显式generation生命周期中创建`claim-sparse`，并完成构建发布、激活/回滚、连续同步、重启追平和当前快照查询；模块不拥有索引物理格式。
 - `ranking`：不接收通道原始分数的有界RRF共通模块；通道名/权重/候选数/唯一候选数失败关闭，按通道名规范累加并输出逐通道rank provenance。
 - `index-bm25`：仅依赖 Index/Analyzer contracts 的持久全文 provider；二进制文档表和 tenant 前缀 postings 保存 delta-coded positions，支持 Any/All/Phrase、稳定 BM25 排序、bounded delta overlay、artifact reopen 与结构复核。
 - `index-bm25-core` / `index-bm25-paged`：前者集中I/O无关且由浮点位模式与artifact golden锁定的配置、文档建模、候选集合、phrase和BM25排序；后者提供独立三文件分页格式、分层按需目录、term连续extent、document metadata点查、版本化页codec/双CRC、合并range读取、独立查询内存子池和有界overlay，并以受治理tagged run、固定fan-in归并、目录外排及流式三文件final实现External构建。分页Provider已进入Claim/Memory通用generation、备份、恢复和fallback生命周期；默认切换及规模/介质认证仍由硬门禁决定。
@@ -131,7 +131,7 @@ ADR-0271把repair transfer receipt升级为v2：HTTP客户端先显式构造Requ
 - `vector-rabitq-graph`：独立量化分层候选图；artifact 只保留租户隔离拓扑、原向量摘要和量化 section，不保留重复 FP32。查询访问数同时受 `max_visits` 和请求 `ResourceBudget` 约束，结果交给 `index-ann` 的 FP32 authority table 精确重排。
 - `index-ann`：算法无关的持久向量 provider；固定 dimension/metric/seed，保存独立精确向量表，合并 base ANN 与 delta exact scan 后统一 exact rerank，并以 exact oracle 的 Recall@K 阈值阻止低质量 generation。打开时交叉验证图与向量表的 point count 和逐点向量摘要。
 - `engine`：对外 facade 和单提交器装配根；内部按 knowledge、semantic、resources、indexes、query、query wire、persistence、operations、statistics 模块隔离幂等状态、索引水位、门禁、时态读取、checkpoint、备份与校验；query 再按planning、access、materialized/streaming page session、result memory、scalar constraint规范化和relationship seek拆分。流式页只持固定目录根、authority snapshot、计划及累计游标，materialized继续覆盖显式排序/聚合/关系；query wire独立完成JSON长度计数、父池准入、固定buffer编码和最后body owner计费，statistics 的 typed temporal 与 scalar ordered delta 位于独立子模块；Claim 图 handle 与全文/向量共享 generation、水位、隔离和自愈生命周期。
-- `retrieval`：Unicode 文本词项/中文二元组、精确余弦、文本/向量通道的纯rank RRF、CSR/CSC provider 或确定性权威回退的受预算图扩展、证据打包；entity/graph目前仍是RRF后的规则分数，完整四通道融合保持开放。
+- `retrieval`：Unicode 文本词项/中文二元组、精确余弦、BM25/dense/learned-sparse/graph proximity四通道纯rank RRF、CSR/CSC provider 或确定性权威回退的受预算图扩展、证据打包。第一次有界RRF生成图种子，graph独立排名后第二次RRF才产生最终候选；entity exact作为有界强规则保持可解释。
 - `api`：鉴权、输入限制、稳定错误 envelope、健康检查和 HTTP 路由。
 - `client`：不依赖 Engine/storage/index 的 Rust async HTTP SDK；Transport SPI、版本协商、同 origin、TLS、幂等和有限响应读取保持在客户端边界。
 - `ffi`：唯一允许受审计 `unsafe` 的 C ABI adapter；opaque database/buffer registry、输入/结果/retained hard limit 和 JSON operation dispatch 分模块实现，不暴露 Rust 布局或 allocator。
@@ -147,7 +147,7 @@ Knowledge 写路径在 WAL durable 前从与 storage head 一致的 `AuthorityRe
 
 ## 读路径
 
-查询固定当前 `snapshot_seq`。文本和向量通道只按rank执行确定性RRF，不混加不可比较的原始分数；精确实体规则随后补充种子，再按 Claim 主体/对象执行有限跳扩展。所有候选在打包前应用权威租户、状态、系统时间、有效时间和 Evidence 检查。当前learned-sparse resident oracle尚未接入Engine生命周期，entity/graph也尚未迁入统一RRF；这些边界不得表述为完整四通道hybrid。预算触发时返回`truncated`与降级原因，不绕过权限或证据检查。
+查询固定 `snapshot_seq`。BM25、dense、learned-sparse和graph proximity只按rank执行确定性RRF，不混加不可比较的原始分数；精确实体规则在融合后作为有界、显式provenance补充。所有候选在打包前应用权威租户、状态、系统时间、有效时间和 Evidence 检查。已激活的可选稀疏通道在`strict`模式下缺失时整体失败，只有显式`best_effort`允许带降级原因继续。预算触发时返回`truncated`与降级原因，不绕过权限或证据检查。
 
 ## 磁盘格式
 

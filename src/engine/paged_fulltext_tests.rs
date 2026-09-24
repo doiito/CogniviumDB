@@ -42,6 +42,7 @@ fn request(query: &str) -> RetrievalRequest {
         max_evidence: 10,
         valid_time: Some(1),
         snapshot_seq: None,
+        mode: RetrievalMode::Strict,
     }
 }
 

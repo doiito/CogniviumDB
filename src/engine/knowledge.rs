@@ -330,7 +330,11 @@ impl Database {
     }
 
     pub fn retrieve(&self, tenant: &str, request: &RetrievalRequest) -> Result<EvidenceBundle> {
-        if request.max_hops > 8
+        if request.query.trim().is_empty()
+            || request.query.len() > self.config.max_text_bytes
+            || request.query_vector.len() > self.config.max_embedding_dimensions
+            || request.query_vector.iter().any(|value| !value.is_finite())
+            || request.max_hops > 8
             || request.max_candidates == 0
             || request.max_candidates > 100_000
             || request.max_evidence > 10_000
@@ -346,7 +350,16 @@ impl Database {
         let claim_graph_index = self.claim_graph_index.read().map_err(lock_error)?.clone();
         let claim_sparse_index = self.claim_sparse_index.read().map_err(lock_error)?.clone();
         let snapshot = request.snapshot_seq.unwrap_or(state.commit_seq);
-        let (sparse_channel, sparse_degradation) = if snapshot == state.commit_seq {
+        let sparse_id = IndexId::parse("claim-sparse").map_err(index_error)?;
+        let sparse_expected = state
+            .catalog
+            .index_catalog
+            .active(&sparse_id)
+            .map_err(index_error)?
+            .is_some();
+        let (sparse_channel, sparse_degradation) = if !sparse_expected {
+            (None, None)
+        } else if snapshot == state.commit_seq {
             match (
                 self.learned_sparse_runtime.as_ref(),
                 claim_sparse_index.as_deref(),
@@ -367,24 +380,25 @@ impl Database {
                         }),
                         None,
                     ),
-                    Err(error) => (
-                        None,
-                        Some(format!("learned-sparse channel unavailable: {error}")),
-                    ),
+                    Err(error) => sparse_channel_unavailable(
+                        request.mode,
+                        format!("learned-sparse query failed: {error}"),
+                    )?,
                 },
-                (Some(_), None) => (
-                    None,
-                    Some("learned-sparse channel has no healthy active generation".into()),
-                ),
-                (None, Some(_)) => {
-                    return Err(Error::IncompatibleFormat(
-                        "active claim-sparse index has no model runtime".into(),
-                    ));
-                }
-                (None, None) => (None, None),
+                (Some(_), None) => sparse_channel_unavailable(
+                    request.mode,
+                    "learned-sparse channel has no healthy active generation".into(),
+                )?,
+                (None, _) => sparse_channel_unavailable(
+                    request.mode,
+                    "active learned-sparse channel has no compatible model runtime".into(),
+                )?,
             }
         } else {
-            (None, None)
+            sparse_channel_unavailable(
+                request.mode,
+                "learned-sparse channel does not support historical snapshots".into(),
+            )?
         };
         let mut result = retrieval::retrieve(
             &state,
@@ -397,7 +411,7 @@ impl Database {
         )?;
         if let Some(reason) = sparse_degradation {
             result.degradation.push(reason.clone());
-            result.trace.index_degradation_reason = Some(reason);
+            append_index_degradation_reason(&mut result.trace, &reason);
         }
         let queue = self.rebuild_queue.lock().map_err(lock_error)?;
         let mut reasons = [
@@ -414,10 +428,10 @@ impl Database {
         reasons.dedup();
         if !reasons.is_empty() {
             let reason = reasons.join(",");
-            result.degradation.push(format!(
-                "persistent index degraded to exact retrieval: {reason}"
-            ));
-            result.trace.index_degradation_reason = Some(reason);
+            result
+                .degradation
+                .push(format!("persistent index degradation: {reason}"));
+            append_index_degradation_reason(&mut result.trace, &reason);
         }
         Ok(result)
     }
@@ -565,6 +579,30 @@ impl Database {
     }
 }
 
+fn sparse_channel_unavailable(
+    mode: RetrievalMode,
+    reason: String,
+) -> Result<(Option<retrieval::SparseRetrievalChannel>, Option<String>)> {
+    if mode == RetrievalMode::Strict {
+        Err(Error::CodedConflict {
+            code: "RETRIEVAL_CHANNEL_UNAVAILABLE".into(),
+            message: reason,
+        })
+    } else {
+        Ok((None, Some(reason)))
+    }
+}
+
+fn append_index_degradation_reason(trace: &mut RetrievalTrace, reason: &str) {
+    match trace.index_degradation_reason.as_mut() {
+        Some(existing) => {
+            existing.push(',');
+            existing.push_str(reason);
+        }
+        None => trace.index_degradation_reason = Some(reason.to_owned()),
+    }
+}
+
 pub(super) fn validate_observation(
     config: &DatabaseConfig,
     input: &ObservationInput,
@@ -645,4 +683,29 @@ pub(super) fn validate_observation(
         );
     }
     violations
+}
+
+#[cfg(test)]
+mod learned_sparse_mode_tests {
+    use super::*;
+
+    #[test]
+    fn unavailable_optional_channel_is_explicitly_strict_or_best_effort() {
+        let strict =
+            sparse_channel_unavailable(RetrievalMode::Strict, "fixture channel unavailable".into())
+                .unwrap_err();
+        assert!(matches!(
+            strict,
+            Error::CodedConflict { ref code, .. }
+                if code == "RETRIEVAL_CHANNEL_UNAVAILABLE"
+        ));
+
+        let (channel, reason) = sparse_channel_unavailable(
+            RetrievalMode::BestEffort,
+            "fixture channel unavailable".into(),
+        )
+        .unwrap();
+        assert!(channel.is_none());
+        assert_eq!(reason.as_deref(), Some("fixture channel unavailable"));
+    }
 }

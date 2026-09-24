@@ -31,6 +31,7 @@ fn request(snapshot_seq: Option<u64>) -> RetrievalRequest {
         max_evidence: 10,
         valid_time: Some(1),
         snapshot_seq,
+        mode: RetrievalMode::Strict,
     }
 }
 
@@ -102,7 +103,11 @@ fn graph_provider_matches_authority_activates_catches_up_and_recovers() {
             .facts
             .iter()
             .filter(|fact| fact.claim.id != seed)
-            .all(|fact| fact.channels.iter().any(|channel| channel == "graph"))
+            .all(|fact| {
+                fact.channels
+                    .iter()
+                    .any(|channel| channel == "graph_proximity")
+            })
     );
 
     let authority = db.retrieve("tenant-a", &request(Some(3))).unwrap();
@@ -110,6 +115,17 @@ fn graph_provider_matches_authority_activates_catches_up_and_recovers() {
     assert_eq!(
         authority.trace.graph_access_operator.as_deref(),
         Some("AuthorityGraphExpand")
+    );
+    assert!(
+        authority
+            .facts
+            .iter()
+            .filter(|fact| fact.claim.id != seed)
+            .all(|fact| {
+                fact.channels
+                    .iter()
+                    .any(|channel| channel == "graph_proximity")
+            })
     );
 
     db.build_index_generation(

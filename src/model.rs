@@ -395,6 +395,16 @@ pub struct RetrievalRequest {
     pub valid_time: Option<TimestampMillis>,
     #[serde(default)]
     pub snapshot_seq: Option<u64>,
+    #[serde(default)]
+    pub mode: RetrievalMode,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RetrievalMode {
+    #[default]
+    Strict,
+    BestEffort,
 }
 
 const fn default_hops() -> u8 {

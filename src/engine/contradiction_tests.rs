@@ -163,6 +163,7 @@ fn open_resolve_history_idempotency_and_reopen_are_durable() {
                 max_evidence: 10,
                 valid_time: Some(1),
                 snapshot_seq: None,
+                mode: RetrievalMode::Strict,
             },
         )
         .unwrap();

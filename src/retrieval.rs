@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use cognivium_common::{Deadline, ResourceBudget};
@@ -113,29 +113,34 @@ pub(crate) fn retrieve(
     vector_ranked.sort_by(score_order);
     text_ranked.truncate(request.max_candidates);
     vector_ranked.truncate(request.max_candidates);
+    let mut entity_exact_ids = visible
+        .iter()
+        .filter(|claim| {
+            claim.subject == request.query
+                || claim.object.resource_id() == Some(request.query.as_str())
+        })
+        .map(|claim| claim.id.clone())
+        .collect::<Vec<_>>();
+    entity_exact_ids.sort();
+    entity_exact_ids.dedup();
+    entity_exact_ids.truncate(request.max_candidates);
+
+    // The first bounded fusion supplies stable graph seeds. Graph traversal
+    // is an independent rank channel; it does not inherit or mutate these
+    // scores.
     merge_ranked_channels(
         &mut candidates,
         &text_ranked,
         &vector_ranked,
         sparse.map(|channel| channel.ranked_ids.as_slice()),
+        None,
         request.max_candidates,
     )?;
-
-    for claim in &visible {
-        if claim.subject == request.query
-            || claim.object.resource_id() == Some(request.query.as_str())
-        {
-            let entry = candidates.entry(claim.id.clone()).or_default();
-            entry.score += 1.0;
-            entry.channels.insert("entity_exact".into());
-        }
-    }
-    if !request.query_vector.is_empty() && vector_ranked.is_empty() {
-        degradation.push("no compatible vector dimension; vector channel skipped".into());
-    }
-
-    let seed_count = candidates.len();
-    let (expanded, graph_access_operator, graph_adjacency_visits) = if snapshot == state.commit_seq
+    add_entity_exact(&mut candidates, &entity_exact_ids);
+    truncate_candidates(&mut candidates, request.max_candidates);
+    let graph_seeds = ranked_candidate_ids(&candidates, request.max_candidates);
+    let (graph_ranked, graph_access_operator, graph_adjacency_visits) = if snapshot
+        == state.commit_seq
         && graph_index
             .descriptor()
             .capabilities
@@ -143,21 +148,21 @@ pub(crate) fn retrieve(
             .contains(&QueryCapability::GraphExpand)
         && graph_index.watermark().delta_seq == CommitSeq(snapshot)
     {
-        match indexed_graph_expand(
+        match indexed_graph_ranked(
             graph_index,
             tenant,
             snapshot,
             valid_time,
             request,
-            &mut candidates,
+            &graph_seeds,
         ) {
-            Ok((expanded, visits)) => (expanded, "CsrCscGraphExpand".into(), visits),
+            Ok((ranked, visits)) => (ranked, "CsrCscGraphExpand".into(), visits),
             Err(error) => {
                 degradation.push(format!("graph index fallback: {error}"));
                 (
-                    graph_expand(
+                    authority_graph_ranked(
                         &visible,
-                        &mut candidates,
+                        &graph_seeds,
                         request.max_hops,
                         request.max_candidates,
                     ),
@@ -171,9 +176,9 @@ pub(crate) fn retrieve(
             degradation.push("graph index capability or watermark unavailable".into());
         }
         (
-            graph_expand(
+            authority_graph_ranked(
                 &visible,
-                &mut candidates,
+                &graph_seeds,
                 request.max_hops,
                 request.max_candidates,
             ),
@@ -181,24 +186,43 @@ pub(crate) fn retrieve(
             None,
         )
     };
+    candidates.clear();
+    merge_ranked_channels(
+        &mut candidates,
+        &text_ranked,
+        &vector_ranked,
+        sparse.map(|channel| channel.ranked_ids.as_slice()),
+        Some(graph_ranked.as_slice()),
+        request.max_candidates,
+    )?;
+    add_entity_exact(&mut candidates, &entity_exact_ids);
+    truncate_candidates(&mut candidates, request.max_candidates);
+    if !request.query_vector.is_empty() && vector_ranked.is_empty() {
+        degradation.push("no compatible vector dimension; vector channel skipped".into());
+    }
+    let seed_count = candidates.len();
+    let expanded = graph_ranked.len();
     let truncated = candidates.len() >= request.max_candidates;
+    let mut visible_by_id = HashMap::with_capacity(visible.len());
+    for claim in &visible {
+        if visible_by_id.insert(claim.id.as_str(), *claim).is_some() {
+            return Err(Error::Conflict(
+                "retrieval authority contains overlapping Claim versions".into(),
+            ));
+        }
+    }
     let mut ranked: Vec<_> = candidates
         .into_iter()
         .filter_map(|(id, candidate)| {
-            state
-                .knowledge
-                .claims
-                .get(&id)
-                .filter(|claim| claim.tenant_id == tenant && claim.visible_at(snapshot, valid_time))
-                .map(|claim| {
-                    let mut channels: Vec<_> = candidate.channels.into_iter().collect();
-                    channels.sort();
-                    RankedFact {
-                        claim: claim.clone(),
-                        score: candidate.score,
-                        channels,
-                    }
-                })
+            visible_by_id.get(id.as_str()).map(|claim| {
+                let mut channels: Vec<_> = candidate.channels.into_iter().collect();
+                channels.sort();
+                RankedFact {
+                    claim: (*claim).clone(),
+                    score: candidate.score,
+                    channels,
+                }
+            })
         })
         .collect();
     ranked.sort_by(|a, b| {
@@ -293,24 +317,23 @@ pub(crate) fn retrieve(
     })
 }
 
-fn indexed_graph_expand(
+fn indexed_graph_ranked(
     graph_index: &dyn Index,
     tenant: &str,
     snapshot: u64,
     valid_time: i64,
     request: &RetrievalRequest,
-    candidates: &mut HashMap<String, Candidate>,
-) -> std::result::Result<(usize, Option<u64>), cognivium_common::StableError> {
-    let remaining = request.max_candidates.saturating_sub(candidates.len());
-    if remaining == 0 || request.max_hops == 0 || candidates.is_empty() {
-        return Ok((0, Some(0)));
+    seeds: &[String],
+) -> std::result::Result<(Vec<String>, Option<u64>), cognivium_common::StableError> {
+    if request.max_hops == 0 || seeds.is_empty() {
+        return Ok((Vec::new(), Some(0)));
     }
-    let seeds = candidates
-        .keys()
+    let seeds = seeds
+        .iter()
         .map(|id| ResourceId::parse(id.clone()))
         .collect::<std::result::Result<Vec<_>, _>>()?;
     let mut budget = ResourceBudget::new(
-        remaining,
+        request.max_candidates,
         64 * 1024 * 1024,
         Deadline::after(Duration::from_secs(1)),
     );
@@ -320,7 +343,7 @@ fn indexed_graph_expand(
             seeds,
             relationship_types: BTreeSet::new(),
             max_hops: request.max_hops,
-            limit: remaining,
+            limit: request.max_candidates,
             valid_at: valid_time,
             snapshot: CommitSeq(snapshot),
         },
@@ -342,13 +365,14 @@ fn indexed_graph_expand(
         .iter()
         .find_map(|value| value.strip_prefix("adjacency_visits:"))
         .and_then(|value| value.parse().ok());
-    let before = candidates.len();
-    for scored in result.scores {
-        let candidate = candidates.entry(scored.id.as_str().to_owned()).or_default();
-        candidate.score += scored.score * 0.005;
-        candidate.channels.insert("graph".into());
-    }
-    Ok((candidates.len().saturating_sub(before), adjacency_visits))
+    Ok((
+        result
+            .scores
+            .into_iter()
+            .map(|scored| scored.id.as_str().to_owned())
+            .collect(),
+        adjacency_visits,
+    ))
 }
 
 fn index_candidates(
@@ -405,6 +429,7 @@ fn merge_ranked_channels(
     text_ranked: &[(String, f32)],
     vector_ranked: &[(String, f32)],
     sparse_ranked: Option<&[String]>,
+    graph_ranked: Option<&[String]>,
     maximum_items: usize,
 ) -> Result<()> {
     let text_ids = text_ranked
@@ -415,7 +440,7 @@ fn merge_ranked_channels(
         .iter()
         .map(|(id, _)| id.clone())
         .collect::<Vec<_>>();
-    let mut channels = Vec::with_capacity(2);
+    let mut channels = Vec::with_capacity(4);
     if !text_ids.is_empty() {
         channels.push(RankedChannel {
             name: "fulltext",
@@ -437,19 +462,26 @@ fn merge_ranked_channels(
             items: sparse_ids,
         });
     }
+    if let Some(graph_ids) = graph_ranked.filter(|items| !items.is_empty()) {
+        channels.push(RankedChannel {
+            name: "graph_proximity",
+            weight: 1.0,
+            items: graph_ids,
+        });
+    }
     if channels.is_empty() {
         return Ok(());
     }
     let maximum_items = u32::try_from(maximum_items)
         .map_err(|_| Error::InvalidInput("retrieval candidate limit exceeds u32".into()))?;
     let maximum_unique_candidates = maximum_items
-        .checked_mul(3)
+        .checked_mul(4)
         .ok_or_else(|| Error::InvalidInput("retrieval fusion candidate limit overflows".into()))?;
     let fused = reciprocal_rank_fusion(
         &channels,
         RrfLimits {
             rank_constant: 60,
-            maximum_channels: 3,
+            maximum_channels: 4,
             maximum_items_per_channel: maximum_items,
             maximum_unique_candidates,
         },
@@ -458,7 +490,7 @@ fn merge_ranked_channels(
         code: error.code,
         message: error.message,
     })?;
-    for result in fused {
+    for result in fused.into_iter().take(maximum_items as usize) {
         let candidate = candidates.entry(result.id).or_default();
         candidate.score = result.score;
         candidate
@@ -468,12 +500,51 @@ fn merge_ranked_channels(
     Ok(())
 }
 
-fn graph_expand(
+fn add_entity_exact(candidates: &mut HashMap<String, Candidate>, ids: &[String]) {
+    for id in ids {
+        let entry = candidates.entry(id.clone()).or_default();
+        entry.score += 1.0;
+        entry.channels.insert("entity_exact".into());
+    }
+}
+
+fn ranked_candidate_ids(
+    candidates: &HashMap<String, Candidate>,
+    maximum_items: usize,
+) -> Vec<String> {
+    let mut ranked = candidates
+        .iter()
+        .map(|(id, candidate)| (id.clone(), candidate.score))
+        .collect::<Vec<_>>();
+    ranked.sort_by(|left, right| {
+        right
+            .1
+            .total_cmp(&left.1)
+            .then_with(|| left.0.cmp(&right.0))
+    });
+    ranked.truncate(maximum_items);
+    ranked.into_iter().map(|(id, _)| id).collect()
+}
+
+fn truncate_candidates(candidates: &mut HashMap<String, Candidate>, maximum_items: usize) {
+    if candidates.len() <= maximum_items {
+        return;
+    }
+    let retained = ranked_candidate_ids(candidates, maximum_items)
+        .into_iter()
+        .collect::<HashSet<_>>();
+    candidates.retain(|id, _| retained.contains(id));
+}
+
+fn authority_graph_ranked(
     visible: &[&Claim],
-    candidates: &mut HashMap<String, Candidate>,
+    seeds: &[String],
     max_hops: u8,
     max_candidates: usize,
-) -> usize {
+) -> Vec<String> {
+    if max_hops == 0 || max_candidates == 0 || seeds.is_empty() {
+        return Vec::new();
+    }
     let mut entity_to_claims: BTreeMap<&str, Vec<&Claim>> = BTreeMap::new();
     for claim in visible {
         entity_to_claims
@@ -491,39 +562,39 @@ fn graph_expand(
         .iter()
         .map(|claim| (claim.id.as_str(), *claim))
         .collect();
-    let mut queue: VecDeque<(String, u8)> = candidates
-        .keys()
-        .cloned()
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .map(|id| (id, 0))
-        .collect();
-    let mut visited = BTreeSet::new();
-    let initial = candidates.len();
-    while let Some((id, depth)) = queue.pop_front() {
-        if depth >= max_hops || !visited.insert(id.clone()) || candidates.len() >= max_candidates {
-            continue;
+    let mut frontier = seeds.iter().cloned().collect::<BTreeSet<_>>();
+    let mut visited = frontier.clone();
+    let mut ranked = Vec::new();
+    for _hop in 1..=max_hops {
+        if frontier.is_empty() || ranked.len() >= max_candidates {
+            break;
         }
-        let Some(claim) = claim_by_id.get(id.as_str()) else {
-            continue;
-        };
-        let mut entities = vec![claim.subject.as_str()];
-        if let Some(object) = claim.object.resource_id() {
-            entities.push(object);
-        }
-        for entity in entities {
-            for neighbor in entity_to_claims.get(entity).into_iter().flatten() {
-                if candidates.len() >= max_candidates {
-                    break;
+        let mut next = BTreeSet::new();
+        for id in &frontier {
+            let Some(claim) = claim_by_id.get(id.as_str()) else {
+                continue;
+            };
+            let mut entities = vec![claim.subject.as_str()];
+            if let Some(object) = claim.object.resource_id() {
+                entities.push(object);
+            }
+            for entity in entities {
+                for neighbor in entity_to_claims.get(entity).into_iter().flatten() {
+                    if !visited.contains(&neighbor.id) {
+                        next.insert(neighbor.id.clone());
+                    }
                 }
-                let entry = candidates.entry(neighbor.id.clone()).or_default();
-                entry.score += 0.005 / f32::from(depth + 1);
-                entry.channels.insert("graph".into());
-                queue.push_back((neighbor.id.clone(), depth + 1));
             }
         }
+        let remaining = max_candidates - ranked.len();
+        if next.len() > remaining {
+            next = next.into_iter().take(remaining).collect();
+        }
+        visited.extend(next.iter().cloned());
+        ranked.extend(next.iter().cloned());
+        frontier = next;
     }
-    candidates.len().saturating_sub(initial)
+    ranked
 }
 
 fn find_conflicts(ranked: &[RankedFact]) -> Vec<String> {
@@ -611,12 +682,25 @@ mod tests {
     }
 
     #[test]
+    fn retrieval_mode_is_strict_by_default_and_rejects_unknown_values() {
+        let request: RetrievalRequest = serde_json::from_str(r#"{"query":"q"}"#).unwrap();
+        assert_eq!(request.mode, RetrievalMode::Strict);
+        let request: RetrievalRequest =
+            serde_json::from_str(r#"{"query":"q","mode":"best_effort"}"#).unwrap();
+        assert_eq!(request.mode, RetrievalMode::BestEffort);
+        assert!(
+            serde_json::from_str::<RetrievalRequest>(r#"{"query":"q","mode":"silent"}"#).is_err()
+        );
+    }
+
+    #[test]
     fn retrieval_fusion_is_independent_of_raw_channel_score_scales() {
         let low_scale_text = vec![("a".into(), 0.000_001), ("b".into(), 0.0)];
         let high_scale_text = vec![("a".into(), 1_000_000.0), ("b".into(), -99.0)];
         let low_scale_vector = vec![("b".into(), -1.0), ("a".into(), -2.0)];
         let high_scale_vector = vec![("b".into(), 10_000.0), ("a".into(), f32::NAN)];
         let sparse = vec!["c".into(), "a".into()];
+        let graph = vec!["d".into(), "a".into()];
         let mut low_scale = HashMap::new();
         let mut high_scale = HashMap::new();
         merge_ranked_channels(
@@ -624,7 +708,8 @@ mod tests {
             &low_scale_text,
             &low_scale_vector,
             Some(&sparse),
-            2,
+            Some(&graph),
+            4,
         )
         .unwrap();
         merge_ranked_channels(
@@ -632,7 +717,8 @@ mod tests {
             &high_scale_text,
             &high_scale_vector,
             Some(&sparse),
-            2,
+            Some(&graph),
+            4,
         )
         .unwrap();
         let snapshot = |values: HashMap<String, Candidate>| {
@@ -654,5 +740,29 @@ mod tests {
                 id == "c" && channels == &["learned_sparse".to_owned()]
             })
         );
+        assert!(
+            low_scale.iter().any(|(id, _, channels)| {
+                id == "d" && channels == &["graph_proximity".to_owned()]
+            })
+        );
+    }
+
+    #[test]
+    fn fusion_truncates_before_populating_the_candidate_map() {
+        let text = vec![("a".into(), 1.0), ("b".into(), 0.5)];
+        let vector = vec![("c".into(), 1.0), ("d".into(), 0.5)];
+        let sparse = vec!["e".into(), "f".into()];
+        let graph = vec!["g".into(), "h".into()];
+        let mut candidates = HashMap::new();
+        merge_ranked_channels(
+            &mut candidates,
+            &text,
+            &vector,
+            Some(&sparse),
+            Some(&graph),
+            2,
+        )
+        .unwrap();
+        assert_eq!(candidates.len(), 2);
     }
 }
