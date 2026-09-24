@@ -5,6 +5,7 @@ mod artifact_scrub;
 mod artifact_source;
 mod external_build;
 pub mod memory;
+pub mod sparse;
 mod tracked_workspace;
 mod workspace_publish;
 

@@ -85,3 +85,5 @@ BM25、learned-sparse、dense 和 graph proximity 保持独立通道。默认融
 ## 当前完成判定
 
 本 ADR 只冻结设计。只有 Rust 推理、加权索引、hybrid 集成、模型供应链、双架构和质量/性能证据全部完成后，learned-sparse 才能标记为生产完成。
+
+截至 2026-09-24，独立 SPI/registry、输出合同、Rust SPLADE max-pooling 后处理、摘要绑定离线 bundle、受治理 ONNX Runtime 加载及 Rust 推理 adapter 已实现，详见 [learned-sparse foundation 验证](../LEARNED_SPARSE_FOUNDATION_VERIFICATION.md)。尚无真实模型推理 E2E、加权倒排/hybrid 接入或双原生质量与性能证据，因此本项仍为 `Partial`。

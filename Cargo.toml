@@ -22,6 +22,8 @@ members = [
     "crates/storage-delta",
     "crates/storage-local",
     "crates/index-api",
+    "crates/learned-sparse-model",
+    "crates/learned-sparse-fastembed",
     "crates/index-runtime",
     "crates/analyzer-unicode",
     "crates/index-artifact-local",

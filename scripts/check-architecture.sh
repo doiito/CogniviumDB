@@ -16,6 +16,8 @@ done <<<"${source_files}"
 gate_reject_matches 'architecture violation: a foundation crate depends on a concrete or high-level crate' \
   -n 'cognivium-index-memory|cognivium-index-catalog|cognivium-storage-local|cogniviumdb' \
   crates/index-api/Cargo.toml \
+  crates/learned-sparse-model/Cargo.toml \
+  crates/learned-sparse-fastembed/Cargo.toml \
   crates/analyzer-unicode/Cargo.toml \
   crates/index-artifact-local/Cargo.toml \
   crates/index-bm25/Cargo.toml \
@@ -56,6 +58,8 @@ gate_reject_matches 'architecture violation: unsafe block in a safe foundation c
   crates/storage-delta \
   crates/storage-local \
   crates/index-api \
+  crates/learned-sparse-model \
+  crates/learned-sparse-fastembed \
   crates/analyzer-unicode \
   crates/index-artifact-local \
   crates/index-bm25 \

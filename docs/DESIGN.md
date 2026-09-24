@@ -43,6 +43,8 @@ crates/
 ├── ordered-statistics/     可验证带权 AVL、原子 delta、prefix/range aggregate
 ├── graph-topology/         泛型稠密 ordinal、CSR/CSC 构建/重开/结构证明
 ├── index-api/              Index SPI、能力、生命周期、候选和统计
+├── learned-sparse-model/   稀疏模型bundle、Rust后处理与供应链校验
+├── learned-sparse-fastembed/ 离线Rust ONNX推理适配器与资源准入
 ├── index-runtime/          Provider 内存峰值准入、常驻 owner 与合同验证
 ├── analyzer-unicode/       可替换 Analyzer SPI 的 Unicode/CJK+Latin 基线实现
 ├── index-artifact-local/   不可变 generation 制品、canonical manifest、强校验与 quarantine

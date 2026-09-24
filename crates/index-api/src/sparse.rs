@@ -1,0 +1,423 @@
+//! Provider-neutral learned-sparse inference contracts.
+//!
+//! Learned sparse representations use model vocabulary ordinals and weighted
+//! postings. They intentionally do not implement [`crate::Analyzer`], whose
+//! string terms, positions and source offsets have different semantics.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, RwLock};
+
+use cognivium_common::{Digest, ResourceBudget, Result, StableError};
+use cognivium_types::ProviderId;
+use serde::{Deserialize, Serialize};
+
+use crate::FormatVersion;
+
+const MAX_REVISION_BYTES: usize = 256;
+const BLAKE3_HEX_BYTES: usize = 64;
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SparseInputRole {
+    Document,
+    Query,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SparseOutputTransform {
+    SpladeMaxLog1pRelu,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct SparseModelIdentity {
+    pub provider_id: ProviderId,
+    pub format: FormatVersion,
+    pub revision: String,
+    pub model_digest: Digest,
+    pub tokenizer_digest: Digest,
+    pub vocabulary_digest: Digest,
+    pub vocabulary_size: u32,
+    pub output_transform: SparseOutputTransform,
+}
+
+impl SparseModelIdentity {
+    pub fn validate(&self) -> Result<()> {
+        if self.format.major == 0
+            || self.revision.is_empty()
+            || self.revision.len() > MAX_REVISION_BYTES
+            || self.revision.chars().any(char::is_control)
+            || self.vocabulary_size == 0
+        {
+            return Err(contract("sparse model identity fields are invalid"));
+        }
+        validate_blake3(&self.model_digest)?;
+        validate_blake3(&self.tokenizer_digest)?;
+        validate_blake3(&self.vocabulary_digest)?;
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct SparseEmbeddingLimits {
+    pub maximum_input_bytes: u32,
+    pub maximum_tokens: u32,
+    pub maximum_batch_size: u16,
+    pub maximum_non_zero: u32,
+}
+
+impl SparseEmbeddingLimits {
+    pub fn validate(self, vocabulary_size: u32) -> Result<Self> {
+        if self.maximum_input_bytes == 0
+            || self.maximum_tokens == 0
+            || self.maximum_batch_size == 0
+            || self.maximum_non_zero == 0
+            || self.maximum_non_zero > vocabulary_size
+        {
+            return Err(contract("sparse embedding limits are invalid"));
+        }
+        Ok(self)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SparseInferenceShape {
+    pub input_bytes: u64,
+    pub token_upper_bound: u64,
+    pub batch_size: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SparseMemoryEstimate {
+    pub transient_bytes: u64,
+    pub output_bytes: u64,
+}
+
+impl SparseMemoryEstimate {
+    pub fn checked_total(self) -> Result<u64> {
+        self.transient_bytes
+            .checked_add(self.output_bytes)
+            .ok_or_else(|| contract("sparse inference memory estimate overflow"))
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct SparseEmbeddingRequest<'a> {
+    pub role: SparseInputRole,
+    pub text: &'a str,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SparseEntry {
+    pub term_id: u32,
+    pub weight: f32,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct SparseInferenceUsage {
+    pub input_bytes: u64,
+    pub token_count: u32,
+    pub output_non_zero: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SparseEmbedding {
+    pub identity: SparseModelIdentity,
+    pub entries: Vec<SparseEntry>,
+    pub usage: SparseInferenceUsage,
+}
+
+impl SparseEmbedding {
+    pub fn validate(
+        &self,
+        expected: &SparseModelIdentity,
+        limits: SparseEmbeddingLimits,
+    ) -> Result<()> {
+        expected.validate()?;
+        limits.validate(expected.vocabulary_size)?;
+        if &self.identity != expected {
+            return Err(contract("sparse embedding model identity does not match"));
+        }
+        if self.entries.len() > usize::try_from(limits.maximum_non_zero).unwrap_or(usize::MAX)
+            || self.usage.output_non_zero as usize != self.entries.len()
+            || self.usage.input_bytes > u64::from(limits.maximum_input_bytes)
+            || self.usage.token_count > limits.maximum_tokens
+        {
+            return Err(contract("sparse embedding usage exceeds its contract"));
+        }
+        let mut previous = None;
+        for entry in &self.entries {
+            if entry.term_id >= expected.vocabulary_size
+                || !entry.weight.is_finite()
+                || entry.weight <= 0.0
+                || previous.is_some_and(|value| entry.term_id <= value)
+            {
+                return Err(contract(
+                    "sparse entries must have increasing in-range IDs and finite positive weights",
+                ));
+            }
+            previous = Some(entry.term_id);
+        }
+        Ok(())
+    }
+}
+
+pub trait SparseEmbeddingProducer: Send + Sync + std::fmt::Debug {
+    fn identity(&self) -> &SparseModelIdentity;
+    fn limits(&self) -> SparseEmbeddingLimits;
+    fn estimate_memory(&self, shape: SparseInferenceShape) -> Result<SparseMemoryEstimate>;
+    fn embed(
+        &self,
+        request: SparseEmbeddingRequest<'_>,
+        budget: &mut ResourceBudget,
+    ) -> Result<SparseEmbedding>;
+}
+
+#[derive(Default)]
+pub struct SparseEmbeddingRegistry {
+    producers: RwLock<BTreeMap<ProviderId, Arc<dyn SparseEmbeddingProducer>>>,
+}
+
+impl std::fmt::Debug for SparseEmbeddingRegistry {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let producer_count = self.producers.read().map_or(0, |values| values.len());
+        formatter
+            .debug_struct("SparseEmbeddingRegistry")
+            .field("producer_count", &producer_count)
+            .finish()
+    }
+}
+
+impl SparseEmbeddingRegistry {
+    pub fn register(&self, producer: Arc<dyn SparseEmbeddingProducer>) -> Result<()> {
+        let identity = producer.identity();
+        identity.validate()?;
+        producer.limits().validate(identity.vocabulary_size)?;
+        let id = identity.provider_id.clone();
+        let mut producers = self
+            .producers
+            .write()
+            .map_err(|_| StableError::new("LOCK_POISONED", "sparse registry lock poisoned"))?;
+        if producers.contains_key(&id) {
+            return Err(StableError::new(
+                "DUPLICATE_SPARSE_PRODUCER",
+                format!("sparse producer {} is already registered", id.as_str()),
+            ));
+        }
+        producers.insert(id, producer);
+        Ok(())
+    }
+
+    pub fn producer(&self, id: &ProviderId) -> Result<Arc<dyn SparseEmbeddingProducer>> {
+        self.producers
+            .read()
+            .map_err(|_| StableError::new("LOCK_POISONED", "sparse registry lock poisoned"))?
+            .get(id)
+            .cloned()
+            .ok_or_else(|| StableError::new("SPARSE_PRODUCER_UNAVAILABLE", id.as_str()))
+    }
+}
+
+fn validate_blake3(digest: &Digest) -> Result<()> {
+    if digest.algorithm != "blake3"
+        || digest.value.len() != BLAKE3_HEX_BYTES
+        || !digest.value.bytes().all(|value| value.is_ascii_hexdigit())
+        || digest.value.bytes().any(|value| value.is_ascii_uppercase())
+    {
+        return Err(contract(
+            "sparse model digests must be canonical BLAKE3 hex",
+        ));
+    }
+    Ok(())
+}
+
+fn contract(message: impl Into<String>) -> StableError {
+    StableError::new("SPARSE_EMBEDDING_CONTRACT", message)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use cognivium_common::Deadline;
+
+    use super::*;
+
+    fn identity(id: &str) -> SparseModelIdentity {
+        SparseModelIdentity {
+            provider_id: ProviderId::parse(id).unwrap(),
+            format: FormatVersion { major: 1, minor: 0 },
+            revision: "fixture-v1".into(),
+            model_digest: Digest::blake3(b"model"),
+            tokenizer_digest: Digest::blake3(b"tokenizer"),
+            vocabulary_digest: Digest::blake3(b"vocabulary"),
+            vocabulary_size: 8,
+            output_transform: SparseOutputTransform::SpladeMaxLog1pRelu,
+        }
+    }
+
+    fn limits() -> SparseEmbeddingLimits {
+        SparseEmbeddingLimits {
+            maximum_input_bytes: 128,
+            maximum_tokens: 16,
+            maximum_batch_size: 4,
+            maximum_non_zero: 4,
+        }
+    }
+
+    #[derive(Debug)]
+    struct FixtureProducer {
+        identity: SparseModelIdentity,
+    }
+
+    impl SparseEmbeddingProducer for FixtureProducer {
+        fn identity(&self) -> &SparseModelIdentity {
+            &self.identity
+        }
+
+        fn limits(&self) -> SparseEmbeddingLimits {
+            limits()
+        }
+
+        fn estimate_memory(&self, shape: SparseInferenceShape) -> Result<SparseMemoryEstimate> {
+            Ok(SparseMemoryEstimate {
+                transient_bytes: shape.input_bytes,
+                output_bytes: 32,
+            })
+        }
+
+        fn embed(
+            &self,
+            request: SparseEmbeddingRequest<'_>,
+            budget: &mut ResourceBudget,
+        ) -> Result<SparseEmbedding> {
+            budget.check_deadline()?;
+            budget.consume_candidates(2)?;
+            let embedding = SparseEmbedding {
+                identity: self.identity.clone(),
+                entries: vec![
+                    SparseEntry {
+                        term_id: 1,
+                        weight: 0.5,
+                    },
+                    SparseEntry {
+                        term_id: 6,
+                        weight: 1.25,
+                    },
+                ],
+                usage: SparseInferenceUsage {
+                    input_bytes: request.text.len() as u64,
+                    token_count: 2,
+                    output_non_zero: 2,
+                },
+            };
+            embedding.validate(&self.identity, limits())?;
+            Ok(embedding)
+        }
+    }
+
+    #[test]
+    fn rejects_unsorted_non_finite_and_out_of_range_entries() {
+        let model = identity("fixture.sparse");
+        let base = SparseEmbedding {
+            identity: model.clone(),
+            entries: vec![SparseEntry {
+                term_id: 2,
+                weight: 0.75,
+            }],
+            usage: SparseInferenceUsage {
+                input_bytes: 4,
+                token_count: 1,
+                output_non_zero: 1,
+            },
+        };
+        base.validate(&model, limits()).unwrap();
+
+        for entries in [
+            vec![
+                SparseEntry {
+                    term_id: 2,
+                    weight: 1.0,
+                },
+                SparseEntry {
+                    term_id: 2,
+                    weight: 2.0,
+                },
+            ],
+            vec![SparseEntry {
+                term_id: 8,
+                weight: 1.0,
+            }],
+            vec![SparseEntry {
+                term_id: 1,
+                weight: f32::NAN,
+            }],
+            vec![SparseEntry {
+                term_id: 1,
+                weight: 0.0,
+            }],
+        ] {
+            let mut invalid = base.clone();
+            invalid.usage.output_non_zero = entries.len() as u32;
+            invalid.entries = entries;
+            assert_eq!(
+                invalid.validate(&model, limits()).unwrap_err().code,
+                "SPARSE_EMBEDDING_CONTRACT"
+            );
+        }
+    }
+
+    #[test]
+    fn registry_is_non_replacing_and_executes_provider() {
+        let registry = SparseEmbeddingRegistry::default();
+        let producer = Arc::new(FixtureProducer {
+            identity: identity("fixture.sparse"),
+        });
+        registry.register(producer.clone()).unwrap();
+        let mut replacement_identity = identity("fixture.sparse");
+        replacement_identity.revision = "replacement".into();
+        assert_eq!(
+            registry
+                .register(Arc::new(FixtureProducer {
+                    identity: replacement_identity,
+                }))
+                .unwrap_err()
+                .code,
+            "DUPLICATE_SPARSE_PRODUCER"
+        );
+        let provider = registry
+            .producer(&ProviderId::parse("fixture.sparse").unwrap())
+            .unwrap();
+        let mut budget = ResourceBudget::new(2, 0, Deadline::after(Duration::from_secs(1)));
+        let embedding = provider
+            .embed(
+                SparseEmbeddingRequest {
+                    role: SparseInputRole::Query,
+                    text: "hello",
+                },
+                &mut budget,
+            )
+            .unwrap();
+        assert_eq!(embedding.identity.revision, "fixture-v1");
+        assert_eq!(embedding.entries.len(), 2);
+        assert_eq!(budget.remaining_candidates(), 0);
+    }
+
+    #[test]
+    fn identity_requires_canonical_bound_digests() {
+        let mut model = identity("fixture.sparse");
+        model.model_digest.value.make_ascii_uppercase();
+        assert_eq!(
+            model.validate().unwrap_err().code,
+            "SPARSE_EMBEDDING_CONTRACT"
+        );
+        model.model_digest = Digest::blake3(b"model");
+        model.revision = "bad\nrevision".into();
+        assert!(model.validate().is_err());
+    }
+}

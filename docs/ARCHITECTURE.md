@@ -116,6 +116,9 @@ ADR-0271把repair transfer receipt升级为v2：HTTP客户端先显式构造Requ
 - `index-artifact-local`：实现与索引算法解耦的 byte-oriented ArtifactStore；统一生成 manifest，原子发布不可变 generation，打开前校验身份、摘要、长度、目录集合和资源上限；Manifest 与完整 snapshot 使用调用方注入的父级内存子池，clone 共享唯一 charge，资源背压与内容损坏分离，只有不可信或未引用制品进入隔离。
 - `index-runtime`：不依赖 Engine 和具体算法的 Provider 内存管理层；在 create/open/apply 前执行 checked 峰值准入，验证操作后常驻合同，以最后 `Arc` owner 释放计费，并分类统计 build/open/apply、拒绝与合同违规。
 - `analyzer-unicode`：Index API 下的可注册文本分析器实现，提供确定性中文 unigram/bigram 与 Latin 归一、position/offset 和三层资源限制。
+- `index-api::sparse`：与 lexical Analyzer 分离的 learned-sparse foundation；模型/tokenizer/vocabulary digest 共同绑定稳定 identity，输出仅允许按词表ordinal严格递增的有限正权重，并由不可替换 registry 装配 provider。
+- `learned-sparse-model`：验证无网络模型 bundle 的路径、角色、大小和摘要，使用目录句柄相对打开与`NOFOLLOW`保留已验证文件身份；同时提供 safe Rust 的 SPLADE `log1p(relu)`、attention mask 和token轴max-pooling oracle。
+- `learned-sparse-fastembed`：只从已验证 bundle 构造 Rust sparse runtime；不启用在线模型仓库，ONNX Runtime动态库必须经绝对路径、大小、摘要和文件描述符加载，session构建前持有显式常驻内存reservation。该crate是推理adapter，不拥有posting、hybrid或Engine生命周期。
 - `index-bm25`：仅依赖 Index/Analyzer contracts 的持久全文 provider；二进制文档表和 tenant 前缀 postings 保存 delta-coded positions，支持 Any/All/Phrase、稳定 BM25 排序、bounded delta overlay、artifact reopen 与结构复核。
 - `index-bm25-core` / `index-bm25-paged`：前者集中I/O无关且由浮点位模式与artifact golden锁定的配置、文档建模、候选集合、phrase和BM25排序；后者提供独立三文件分页格式、分层按需目录、term连续extent、document metadata点查、版本化页codec/双CRC、合并range读取、独立查询内存子池和有界overlay，并以受治理tagged run、固定fan-in归并、目录外排及流式三文件final实现External构建。分页Provider已进入Claim/Memory通用generation、备份、恢复和fallback生命周期；默认切换及规模/介质认证仍由硬门禁决定。
 - `vector-graph`：VectorAlgorithm 子 SPI 的确定性分层邻接图；构建顺序、level、邻接和 tie-break 固定，tenant 间无入口或边，artifact decoder 使用 checked arithmetic 并在分配前验证最小尺寸。

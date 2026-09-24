@@ -1,0 +1,21 @@
+[package]
+name = "cognivium-learned-sparse-fastembed"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98.1"
+license = "Apache-2.0"
+
+[dependencies]
+blake3 = "1.8.5"
+cognivium-common = { path = "../common" }
+cognivium-index-api = { path = "../index-api" }
+cognivium-learned-sparse-model = { path = "../learned-sparse-model" }
+fastembed = { version = "=7.1.0", default-features = false, features = ["ort-load-dynamic"] }
+ort = { version = "=2.0.0-rc.13", default-features = false, features = ["ndarray", "std", "api-24", "load-dynamic"] }
+rustix = { version = "1.1.4", features = ["fs"] }
+
+[dev-dependencies]
+cognivium-types = { path = "../types" }
+
+[lints]
+workspace = true
