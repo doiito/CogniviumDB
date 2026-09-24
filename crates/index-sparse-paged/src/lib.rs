@@ -5,6 +5,7 @@ mod artifact_build;
 mod artifact_meta;
 mod complete_artifact;
 mod document_directory;
+mod mutable_index;
 mod posting_page;
 mod posting_reader;
 mod query;
@@ -27,6 +28,7 @@ pub use complete_artifact::{
 pub use document_directory::{
     DocumentDirectory, DocumentDirectoryEntry, DocumentDirectoryLimits, build_document_directory,
 };
+pub use mutable_index::{PagedSparseIndex, SparseDeltaLimits, SparseOverlayStatistics};
 pub use posting_page::{
     DecodedPostingPage, PagedWeightedPosting, PostingPageIdentity, PostingPageLimits,
     decode_posting_page, encode_posting_page, posting_page_chain_crc,

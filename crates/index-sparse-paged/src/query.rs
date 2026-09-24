@@ -1,6 +1,6 @@
 //! Demand-paged learned-sparse base query path.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use cognivium_common::{Digest, ResourceBudget, Result, StableError};
 use cognivium_index_api::sparse::{SparseEmbedding, SparseModelIdentity};
@@ -12,6 +12,7 @@ use crate::artifact_meta::{
     SparseArtifactMeta, SparseArtifactMetaLimits, decode_sparse_artifact_meta,
 };
 use crate::document_directory::{DocumentDirectory, DocumentDirectoryLimits};
+use crate::posting_page::PagedWeightedPosting;
 use crate::posting_reader::{PostingExtentReadLimits, PostingExtentReader};
 use crate::query_memory::PagedSparseQueryMemory;
 use crate::source_io::{PagedSparseReadBudget, read_source};
@@ -192,14 +193,38 @@ impl PagedSparseBase {
         snapshot: CommitSeq,
         budget: &mut ResourceBudget,
     ) -> Result<Vec<SparseSearchHit>> {
+        self.search_merged(
+            tenant,
+            query,
+            limit,
+            snapshot,
+            self.meta.base_watermark,
+            &BTreeSet::new(),
+            &BTreeMap::new(),
+            budget,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn search_merged(
+        &self,
+        tenant: &TenantId,
+        query: &SparseEmbedding,
+        limit: usize,
+        snapshot: CommitSeq,
+        current_watermark: CommitSeq,
+        changed_documents: &BTreeSet<ResourceId>,
+        overlay_postings: &BTreeMap<u32, Vec<PagedWeightedPosting>>,
+        budget: &mut ResourceBudget,
+    ) -> Result<Vec<SparseSearchHit>> {
         validate_query(query, &self.meta.model, self.limits.maximum_query_non_zero)?;
         if limit == 0 || limit > self.limits.maximum_result_limit as usize {
             return Err(contract("paged sparse result limit is invalid"));
         }
-        if snapshot != self.meta.base_watermark {
+        if snapshot != current_watermark || current_watermark < self.meta.base_watermark {
             return Err(StableError::new(
                 "SPARSE_SNAPSHOT_UNAVAILABLE",
-                "paged sparse base serves only its immutable base watermark",
+                "paged sparse current watermark precedes its base",
             ));
         }
         budget.check_deadline()?;
@@ -220,39 +245,39 @@ impl PagedSparseBase {
                     term_id: query_entry.term_id,
                 };
                 let Some(extent) = self.terms.lookup(&key, &mut read_budget)? else {
+                    for posting in overlay_postings
+                        .get(&query_entry.term_id)
+                        .into_iter()
+                        .flatten()
+                    {
+                        read_budget.check_deadline()?;
+                        accumulate_posting(
+                            &mut scores,
+                            posting,
+                            query_entry.weight,
+                            candidate_cap,
+                        )?;
+                    }
                     continue;
                 };
                 for posting in self.postings.read(&key, &extent, &mut read_budget)? {
                     read_budget.check_deadline()?;
-                    if !scores.contains_key(&posting.resource_id)
-                        && scores.len() as u64 >= candidate_cap
-                    {
-                        return Err(StableError::new(
-                            "BUDGET_EXCEEDED",
-                            "paged sparse candidate budget exceeded",
-                        ));
+                    if !changed_documents.contains(&posting.resource_id) {
+                        accumulate_posting(
+                            &mut scores,
+                            &posting,
+                            query_entry.weight,
+                            candidate_cap,
+                        )?;
                     }
-                    let contribution = f64::from(posting.weight) * f64::from(query_entry.weight);
-                    let accumulated = scores
-                        .get(&posting.resource_id)
-                        .map_or(contribution, |(score, _)| *score + contribution);
-                    if !accumulated.is_finite() {
-                        return Err(corrupt("paged sparse score accumulation overflow"));
-                    }
-                    match scores.get_mut(&posting.resource_id) {
-                        Some((score, source_commit)) => {
-                            if *source_commit != posting.source_commit {
-                                return Err(corrupt(
-                                    "paged sparse document commit is inconsistent",
-                                ));
-                            }
-                            *score = accumulated;
-                        }
-                        None => {
-                            scores
-                                .insert(posting.resource_id, (accumulated, posting.source_commit));
-                        }
-                    }
+                }
+                for posting in overlay_postings
+                    .get(&query_entry.term_id)
+                    .into_iter()
+                    .flatten()
+                {
+                    read_budget.check_deadline()?;
+                    accumulate_posting(&mut scores, posting, query_entry.weight, candidate_cap)?;
                 }
             }
             scores
@@ -281,6 +306,42 @@ impl PagedSparseBase {
         hits.truncate(limit);
         Ok(hits)
     }
+}
+
+fn accumulate_posting(
+    scores: &mut BTreeMap<ResourceId, (f64, CommitSeq)>,
+    posting: &PagedWeightedPosting,
+    query_weight: f32,
+    candidate_cap: u64,
+) -> Result<()> {
+    if !scores.contains_key(&posting.resource_id) && scores.len() as u64 >= candidate_cap {
+        return Err(StableError::new(
+            "BUDGET_EXCEEDED",
+            "paged sparse candidate budget exceeded",
+        ));
+    }
+    let contribution = f64::from(posting.weight) * f64::from(query_weight);
+    let accumulated = scores
+        .get(&posting.resource_id)
+        .map_or(contribution, |(score, _)| *score + contribution);
+    if !accumulated.is_finite() {
+        return Err(corrupt("paged sparse score accumulation overflow"));
+    }
+    match scores.get_mut(&posting.resource_id) {
+        Some((score, source_commit)) => {
+            if *source_commit != posting.source_commit {
+                return Err(corrupt("paged sparse document commit is inconsistent"));
+            }
+            *score = accumulated;
+        }
+        None => {
+            scores.insert(
+                posting.resource_id.clone(),
+                (accumulated, posting.source_commit),
+            );
+        }
+    }
+    Ok(())
 }
 
 fn validate_source(file: &ArtifactRangeFile) -> Result<()> {
