@@ -5,6 +5,7 @@ mod artifact_scrub;
 mod artifact_source;
 mod external_build;
 pub mod memory;
+pub mod quantization;
 pub mod sparse;
 mod tracked_workspace;
 mod workspace_publish;
@@ -456,6 +457,7 @@ pub trait VectorCandidateIndex: Send + Sync + std::fmt::Debug {
         query: &[f32],
         max_visits: u32,
         limit: u32,
+        budget: &mut ResourceBudget,
     ) -> Result<Vec<ResourceId>>;
     fn point_count(&self) -> u64;
     fn vector_digest(&self, tenant: &TenantId, resource_id: &ResourceId) -> Result<Option<Digest>>;
@@ -513,12 +515,13 @@ impl VectorAlgorithmRegistry {
         let mut algorithms = self.algorithms.write().map_err(|_| {
             StableError::new("LOCK_POISONED", "vector algorithm registry lock poisoned")
         })?;
-        if algorithms.insert(id.clone(), algorithm).is_some() {
+        if algorithms.contains_key(&id) {
             return Err(StableError::new(
                 "DUPLICATE_VECTOR_ALGORITHM",
                 format!("vector algorithm {} is already registered", id.as_str()),
             ));
         }
+        algorithms.insert(id, algorithm);
         Ok(())
     }
 

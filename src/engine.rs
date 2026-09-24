@@ -15,6 +15,7 @@ use cognivium_common::{Deadline, Digest, ResourceBudget};
 use cognivium_deletion_api::DeletionProofRegistry;
 use cognivium_graph_analytics_api::{GraphAnalyticsQuery, GraphAnalyticsResponse};
 use cognivium_index_ann::AnnIndexProvider;
+use cognivium_index_api::quantization::VectorQuantizerRegistry;
 use cognivium_index_api::{
     AnalyzerRegistry, ArtifactKey, ArtifactManifest, ArtifactManifestSeed, ArtifactOpenMode,
     ArtifactStore, DeltaOperation, FormatVersion, FullTextMode, GraphEdgeDelta, Index, IndexDelta,
@@ -65,6 +66,8 @@ use cognivium_storage_columnar::ColumnCodecRegistry;
 use cognivium_storage_local::{LocalStorage, LocalStorageConfig, StorageResources};
 use cognivium_types::{CommitSeq, Domain, Generation, IndexId, ProviderId, ResourceId, TenantId};
 use cognivium_vector_graph::DeterministicLayeredGraph;
+use cognivium_vector_rabitq::PortableRaBitQ1;
+use cognivium_vector_rabitq_graph::QuantizedLayeredGraph;
 
 use crate::device_io::DatabaseRuntime;
 use crate::error::{Error, Result};

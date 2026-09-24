@@ -31,6 +31,8 @@ members = [
     "crates/index-bm25",
     "crates/index-bm25-paged",
     "crates/vector-graph",
+    "crates/vector-rabitq",
+    "crates/vector-rabitq-graph",
     "crates/index-ann",
     "crates/index-vector-paged",
     "crates/index-catalog",
@@ -216,6 +218,8 @@ cognivium-index-bm25-core = { path = "crates/index-bm25-core" }
 cognivium-index-bm25 = { path = "crates/index-bm25" }
 cognivium-index-bm25-paged = { path = "crates/index-bm25-paged" }
 cognivium-vector-graph = { path = "crates/vector-graph" }
+cognivium-vector-rabitq = { path = "crates/vector-rabitq" }
+cognivium-vector-rabitq-graph = { path = "crates/vector-rabitq-graph" }
 cognivium-index-ann = { path = "crates/index-ann" }
 cognivium-index-vector-paged = { path = "crates/index-vector-paged" }
 cognivium-index-catalog = { path = "crates/index-catalog" }

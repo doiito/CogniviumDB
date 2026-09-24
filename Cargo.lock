@@ -440,6 +440,8 @@ dependencies = [
  "cognivium-index-artifact-local",
  "cognivium-types",
  "cognivium-vector-graph",
+ "cognivium-vector-rabitq",
+ "cognivium-vector-rabitq-graph",
  "serde",
  "serde_json",
  "tempfile",
@@ -956,6 +958,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "cognivium-vector-rabitq"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "cognivium-common",
+ "cognivium-index-api",
+ "cognivium-types",
+]
+
+[[package]]
+name = "cognivium-vector-rabitq-graph"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "cognivium-common",
+ "cognivium-index-api",
+ "cognivium-types",
+ "cognivium-vector-rabitq",
+ "serde_json",
+]
+
+[[package]]
 name = "cognivium-wal"
 version = "0.1.0"
 dependencies = [
@@ -1020,6 +1044,8 @@ dependencies = [
  "cognivium-testkit",
  "cognivium-types",
  "cognivium-vector-graph",
+ "cognivium-vector-rabitq",
+ "cognivium-vector-rabitq-graph",
  "cognivium-wal",
  "futures-core",
  "rustix",

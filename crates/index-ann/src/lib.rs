@@ -7,8 +7,9 @@ mod memory;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock, RwLockReadGuard};
+use std::time::Duration;
 
-use cognivium_common::{Digest, ResourceBudget, Result, StableError};
+use cognivium_common::{Deadline, Digest, ResourceBudget, Result, StableError};
 use cognivium_index_api::memory::IndexMemoryEstimate;
 use cognivium_index_api::{
     ArtifactSnapshot, CapabilitySet, ConsistencyCapability, DeltaOperation, FormatVersion, Index,
@@ -114,9 +115,13 @@ impl AnnIndex {
                 .min(u32::MAX as usize),
         )
         .unwrap_or(u32::MAX);
-        let base_candidates =
-            self.graph
-                .search(tenant, query, self.config.max_visits, candidate_limit)?;
+        let base_candidates = self.graph.search(
+            tenant,
+            query,
+            self.config.max_visits,
+            candidate_limit,
+            budget,
+        )?;
         let overlay = self.overlay()?;
         let mut candidates = BTreeSet::new();
         for id in base_candidates {
@@ -779,8 +784,18 @@ fn recall_report(
         let candidate_limit = config
             .recall_k
             .saturating_mul(u32::from(config.rerank_factor));
-        let candidates =
-            graph.search(&tenant, &record.vector, config.max_visits, candidate_limit)?;
+        let mut budget = ResourceBudget::new(
+            config.max_visits as usize,
+            0,
+            Deadline::after(Duration::from_secs(300)),
+        );
+        let candidates = graph.search(
+            &tenant,
+            &record.vector,
+            config.max_visits,
+            candidate_limit,
+            &mut budget,
+        )?;
         let candidate_set = candidates.into_iter().collect::<BTreeSet<_>>();
         let matches = exact
             .iter()
@@ -908,6 +923,8 @@ mod tests {
     use cognivium_index_artifact_local::LocalArtifactStore;
     use cognivium_types::{Domain, IndexId};
     use cognivium_vector_graph::DeterministicLayeredGraph;
+    use cognivium_vector_rabitq::PortableRaBitQ1;
+    use cognivium_vector_rabitq_graph::QuantizedLayeredGraph;
 
     use super::*;
 
@@ -916,6 +933,12 @@ mod tests {
         algorithms
             .register(Arc::new(DeterministicLayeredGraph::new(
                 ProviderId::parse("builtin.vector.graph").unwrap(),
+            )))
+            .unwrap();
+        algorithms
+            .register(Arc::new(QuantizedLayeredGraph::new(
+                ProviderId::parse("builtin.vector.graph-rabitq1").unwrap(),
+                Arc::new(PortableRaBitQ1::new()),
             )))
             .unwrap();
         let provider = AnnIndexProvider::new(ProviderId::parse("builtin.ann").unwrap(), algorithms);
@@ -1003,6 +1026,44 @@ mod tests {
     }
 
     const CONFIG: &[u8] = br#"{"dimension":2}"#;
+
+    #[test]
+    fn rabitq_candidate_graph_integrates_with_exact_rerank_and_recall_gate() {
+        let config = br#"{
+            "algorithm_id":"builtin.vector.graph-rabitq1",
+            "dimension":64,
+            "max_visits":256,
+            "rerank_factor":8,
+            "min_recall":1.0,
+            "recall_sample_size":16,
+            "recall_k":5
+        }"#;
+        let (provider, descriptor, config) = setup(config);
+        let documents = (0..20)
+            .map(|value| {
+                delta(
+                    1,
+                    "tenant-a",
+                    &format!("quantized-{value:02}"),
+                    Some(
+                        (0..64)
+                            .map(|dimension| (((value + 1) * (dimension + 5)) as f32 * 0.013).sin())
+                            .collect(),
+                    ),
+                )
+            })
+            .collect::<Vec<_>>();
+        let output = build(&provider, descriptor, &config, &documents);
+        assert_eq!(output.verification.recall_at_k, Some(1.0));
+        let query = documents[7].vector.as_ref().unwrap();
+        let result = search(output.index.as_ref(), "tenant-a", query, 5, 1);
+        assert!(
+            result
+                .ids
+                .contains(&ResourceId::parse("quantized-07").unwrap())
+        );
+        output.index.verify().unwrap();
+    }
 
     #[test]
     fn ann_exact_rerank_matches_oracle_and_is_tenant_scoped() {
@@ -1276,6 +1337,7 @@ mod tests {
             _query: &[f32],
             _max_visits: u32,
             _limit: u32,
+            _budget: &mut ResourceBudget,
         ) -> Result<Vec<ResourceId>> {
             Ok(Vec::new())
         }

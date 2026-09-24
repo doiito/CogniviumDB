@@ -43,6 +43,7 @@ impl VectorCandidateIndex for Graph {
         query: &[f32],
         max_visits: u32,
         limit: u32,
+        budget: &mut cognivium_common::ResourceBudget,
     ) -> Result<Vec<ResourceId>> {
         validate_query(&self.spec, query)?;
         if max_visits == 0 || limit == 0 {
@@ -56,6 +57,7 @@ impl VectorCandidateIndex for Graph {
         };
         let mut current = usize::try_from(*entry).map_err(|_| corrupt())?;
         let mut visits = 1_u32;
+        budget.consume_candidates(1)?;
         let mut current_distance = self.distance(query, current)?;
         let top_layer = self.nodes[current].level;
         for layer in (1..=top_layer).rev() {
@@ -66,6 +68,7 @@ impl VectorCandidateIndex for Graph {
                         break;
                     }
                     visits += 1;
+                    budget.consume_candidates(1)?;
                     let neighbor = usize::try_from(*neighbor).map_err(|_| corrupt())?;
                     let distance = self.distance(query, neighbor)?;
                     if distance < best.1
@@ -111,6 +114,7 @@ impl VectorCandidateIndex for Graph {
                 let neighbor = usize::try_from(*neighbor).map_err(|_| corrupt())?;
                 if seen.insert(neighbor) {
                     visits += 1;
+                    budget.consume_candidates(1)?;
                     let distance = self.distance(query, neighbor)?;
                     frontier.push((neighbor, distance));
                     ranked.push((neighbor, distance));
@@ -505,7 +509,10 @@ pub(crate) fn corrupt() -> StableError {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
+    use cognivium_common::{Deadline, ResourceBudget};
     use cognivium_index_api::{
         VectorAlgorithm, VectorAlgorithmRegistry, VectorBuildSpec, VectorMetric, vector_distance,
     };
@@ -536,6 +543,10 @@ mod tests {
             .collect()
     }
 
+    fn budget() -> ResourceBudget {
+        ResourceBudget::new(10_000, 0, Deadline::after(Duration::from_secs(5)))
+    }
+
     #[test]
     fn build_is_deterministic_and_open_preserves_exact_top_candidates() {
         let algorithm = algorithm();
@@ -556,7 +567,9 @@ mod tests {
         graph.verify().unwrap();
         let tenant = TenantId::parse("tenant-a").unwrap();
         let query = [7.2, 1.0];
-        let actual = graph.search(&tenant, &query, 1_000, 5).unwrap();
+        let actual = graph
+            .search(&tenant, &query, 1_000, 5, &mut budget())
+            .unwrap();
         let mut exact = points
             .iter()
             .filter(|point| point.tenant == tenant)
@@ -590,13 +603,25 @@ mod tests {
         let graph = algorithm.open(&spec, &artifact).unwrap();
         assert!(
             graph
-                .search(&TenantId::parse("missing").unwrap(), &[1.0, 1.0], 10, 2,)
+                .search(
+                    &TenantId::parse("missing").unwrap(),
+                    &[1.0, 1.0],
+                    10,
+                    2,
+                    &mut budget(),
+                )
                 .unwrap()
                 .is_empty()
         );
         assert_eq!(
             graph
-                .search(&TenantId::parse("tenant-a").unwrap(), &[1.0], 10, 2,)
+                .search(
+                    &TenantId::parse("tenant-a").unwrap(),
+                    &[1.0],
+                    10,
+                    2,
+                    &mut budget(),
+                )
                 .unwrap_err()
                 .code,
             "VECTOR_DIMENSION_MISMATCH"
@@ -608,6 +633,7 @@ mod tests {
                     &[f32::NAN, 1.0],
                     10,
                     2,
+                    &mut budget(),
                 )
                 .unwrap_err()
                 .code,

@@ -1121,6 +1121,19 @@ pub(super) fn build_indexes(
             ProviderId::parse("builtin.vector.graph").map_err(index_error)?,
         )))
         .map_err(index_error)?;
+    let vector_quantizers = VectorQuantizerRegistry::default();
+    let rabitq_id = ProviderId::parse("builtin.vector.rabitq1").map_err(index_error)?;
+    vector_quantizers
+        .register(Arc::new(PortableRaBitQ1::new()))
+        .map_err(index_error)?;
+    vector_algorithms
+        .register(Arc::new(QuantizedLayeredGraph::new(
+            ProviderId::parse("builtin.vector.graph-rabitq1").map_err(index_error)?,
+            vector_quantizers
+                .quantizer(&rabitq_id)
+                .map_err(index_error)?,
+        )))
+        .map_err(index_error)?;
     registry
         .register(Arc::new(AnnIndexProvider::new(
             ProviderId::parse("builtin.ann").map_err(index_error)?,

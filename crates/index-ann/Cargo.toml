@@ -14,6 +14,8 @@ serde_json = "1.0.151"
 
 [dev-dependencies]
 cognivium-vector-graph = { path = "../vector-graph" }
+cognivium-vector-rabitq = { path = "../vector-rabitq" }
+cognivium-vector-rabitq-graph = { path = "../vector-rabitq-graph" }
 cognivium-index-artifact-local = { path = "../index-artifact-local" }
 tempfile = "3.27.0"
 

@@ -22,6 +22,8 @@ gate_reject_matches 'architecture violation: a foundation crate depends on a con
   crates/index-artifact-local/Cargo.toml \
   crates/index-bm25/Cargo.toml \
   crates/vector-graph/Cargo.toml \
+  crates/vector-rabitq/Cargo.toml \
+  crates/vector-rabitq-graph/Cargo.toml \
   crates/index-ann/Cargo.toml \
   crates/query/Cargo.toml \
   crates/semantic/Cargo.toml \
@@ -64,6 +66,8 @@ gate_reject_matches 'architecture violation: unsafe block in a safe foundation c
   crates/index-artifact-local \
   crates/index-bm25 \
   crates/vector-graph \
+  crates/vector-rabitq \
+  crates/vector-rabitq-graph \
   crates/index-ann \
   crates/query \
   crates/semantic \

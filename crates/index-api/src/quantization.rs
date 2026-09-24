@@ -1,0 +1,412 @@
+//! Provider-neutral vector quantization contracts.
+//!
+//! Quantizers own their portable artifact and approximate-distance semantics.
+//! Candidate graph algorithms own topology and stable tie-breaking; exact
+//! vectors remain the authority for final reranking.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, RwLock};
+
+use cognivium_common::{Digest, ResourceBudget, Result, StableError};
+use cognivium_types::ProviderId;
+use serde::{Deserialize, Serialize};
+
+use crate::{FormatVersion, VectorMetric, memory::IndexMemoryEstimate};
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct VectorQuantizerIdentity {
+    pub provider_id: ProviderId,
+    pub format: FormatVersion,
+    pub implementation: String,
+}
+
+impl VectorQuantizerIdentity {
+    pub fn validate(&self) -> Result<()> {
+        if self.format.major == 0
+            || self.implementation.is_empty()
+            || self.implementation.len() > 128
+            || self.implementation.chars().any(char::is_control)
+        {
+            return Err(contract("vector quantizer identity is invalid"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct VectorQuantizerCapabilities {
+    pub bits_per_dimension: u8,
+    pub supports_l2: bool,
+    pub supports_cosine: bool,
+    pub reports_error_estimate: bool,
+    pub portable_artifact: bool,
+}
+
+impl VectorQuantizerCapabilities {
+    pub fn validate(self) -> Result<Self> {
+        if self.bits_per_dimension == 0
+            || self.bits_per_dimension > 32
+            || (!self.supports_l2 && !self.supports_cosine)
+            || !self.portable_artifact
+        {
+            return Err(contract("vector quantizer capabilities are invalid"));
+        }
+        Ok(self)
+    }
+
+    pub fn supports(self, metric: VectorMetric) -> bool {
+        match metric {
+            VectorMetric::L2 => self.supports_l2,
+            VectorMetric::Cosine => self.supports_cosine,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct VectorQuantizationSpec {
+    pub dimension: u32,
+    pub metric: VectorMetric,
+    pub build_seed: u64,
+}
+
+impl VectorQuantizationSpec {
+    pub fn validate(self) -> Result<Self> {
+        if self.dimension == 0 {
+            return Err(contract("vector quantization dimension must be positive"));
+        }
+        Ok(self)
+    }
+
+    pub fn digest(self, identity: &VectorQuantizerIdentity) -> Result<Digest> {
+        identity.validate()?;
+        serde_json::to_vec(&(identity, self))
+            .map(|bytes| Digest::blake3(&bytes))
+            .map_err(|error| contract(error.to_string()))
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct VectorQuantizationInput {
+    pub vector_count: u64,
+    pub vector_elements: u64,
+}
+
+impl VectorQuantizationInput {
+    pub fn from_vectors(vectors: &[Vec<f32>]) -> Result<Self> {
+        let mut shape = Self::default();
+        for vector in vectors {
+            shape.vector_count = shape
+                .vector_count
+                .checked_add(1)
+                .ok_or_else(|| contract("vector count overflows"))?;
+            shape.vector_elements = shape
+                .vector_elements
+                .checked_add(
+                    u64::try_from(vector.len())
+                        .map_err(|_| contract("vector element count overflows"))?,
+                )
+                .ok_or_else(|| contract("vector element count overflows"))?;
+        }
+        Ok(shape)
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct QuantizedArtifactShape {
+    pub vector_count: u64,
+    pub dimension: u32,
+    pub padded_dimension: u32,
+    pub code_bytes_per_vector: u32,
+    pub artifact_bytes: u64,
+}
+
+impl QuantizedArtifactShape {
+    pub fn validate(self, spec: VectorQuantizationSpec) -> Result<Self> {
+        if self.dimension != spec.dimension
+            || self.padded_dimension < self.dimension
+            || self.code_bytes_per_vector == 0
+            || self.artifact_bytes == 0
+        {
+            return Err(contract("quantized artifact shape is invalid"));
+        }
+        Ok(self)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct QuantizedDistanceEstimate {
+    pub estimate: f32,
+    /// Model uncertainty used for observability and ordering experiments. It
+    /// is not safe for pruning unless `proven_lower_bound` is also present.
+    pub estimated_absolute_error: Option<f32>,
+    /// A conservative lower distance estimate when the provider proves one.
+    /// It is `None` when the error model is only suitable for ordering hints.
+    pub proven_lower_bound: Option<f32>,
+}
+
+impl QuantizedDistanceEstimate {
+    pub fn validate(self) -> Result<Self> {
+        if !self.estimate.is_finite()
+            || self
+                .estimated_absolute_error
+                .is_some_and(|value| !value.is_finite() || value < 0.0)
+            || self
+                .proven_lower_bound
+                .is_some_and(|value| !value.is_finite() || value > self.estimate)
+        {
+            return Err(contract("quantized distance estimate is invalid"));
+        }
+        Ok(self)
+    }
+}
+
+/// Opaque provider-bound query state. Query bytes are transient and never part
+/// of a portable on-disk format.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreparedQuantizedQuery {
+    pub provider_id: ProviderId,
+    pub format: FormatVersion,
+    pub dimension: u32,
+    pub(crate) state: Vec<u8>,
+}
+
+impl PreparedQuantizedQuery {
+    pub fn new(identity: &VectorQuantizerIdentity, dimension: u32, state: Vec<u8>) -> Result<Self> {
+        identity.validate()?;
+        if dimension == 0 || state.is_empty() {
+            return Err(contract("prepared quantized query is empty"));
+        }
+        Ok(Self {
+            provider_id: identity.provider_id.clone(),
+            format: identity.format,
+            dimension,
+            state,
+        })
+    }
+
+    pub fn state(&self) -> &[u8] {
+        &self.state
+    }
+}
+
+pub trait QuantizedVectorSet: Send + Sync + std::fmt::Debug {
+    fn identity(&self) -> &VectorQuantizerIdentity;
+    fn spec(&self) -> VectorQuantizationSpec;
+    fn shape(&self) -> QuantizedArtifactShape;
+    fn prepare_query(
+        &self,
+        query: &[f32],
+        budget: &mut ResourceBudget,
+    ) -> Result<PreparedQuantizedQuery>;
+    fn estimate(
+        &self,
+        query: &PreparedQuantizedQuery,
+        vector_index: u64,
+        budget: &mut ResourceBudget,
+    ) -> Result<QuantizedDistanceEstimate>;
+    fn verify(&self) -> Result<()>;
+    fn resident_memory_bytes(&self) -> Result<u64>;
+}
+
+pub trait VectorQuantizer: Send + Sync + std::fmt::Debug {
+    fn identity(&self) -> &VectorQuantizerIdentity;
+    fn capabilities(&self) -> VectorQuantizerCapabilities;
+    fn validate(&self, spec: VectorQuantizationSpec) -> Result<()>;
+    fn build_memory(
+        &self,
+        spec: VectorQuantizationSpec,
+        input: VectorQuantizationInput,
+    ) -> Result<IndexMemoryEstimate>;
+    fn build(&self, spec: VectorQuantizationSpec, vectors: &[Vec<f32>]) -> Result<Vec<u8>>;
+    fn inspect(
+        &self,
+        spec: VectorQuantizationSpec,
+        artifact: &[u8],
+    ) -> Result<QuantizedArtifactShape>;
+    fn open_memory(
+        &self,
+        spec: VectorQuantizationSpec,
+        artifact: &[u8],
+    ) -> Result<IndexMemoryEstimate>;
+    fn open(
+        &self,
+        spec: VectorQuantizationSpec,
+        artifact: &[u8],
+    ) -> Result<Box<dyn QuantizedVectorSet>>;
+}
+
+#[derive(Default)]
+pub struct VectorQuantizerRegistry {
+    quantizers: RwLock<BTreeMap<ProviderId, Arc<dyn VectorQuantizer>>>,
+}
+
+impl std::fmt::Debug for VectorQuantizerRegistry {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let count = self.quantizers.read().map_or(0, |values| values.len());
+        formatter
+            .debug_struct("VectorQuantizerRegistry")
+            .field("quantizer_count", &count)
+            .finish()
+    }
+}
+
+impl VectorQuantizerRegistry {
+    pub fn register(&self, quantizer: Arc<dyn VectorQuantizer>) -> Result<()> {
+        quantizer.identity().validate()?;
+        quantizer.capabilities().validate()?;
+        let id = quantizer.identity().provider_id.clone();
+        let mut quantizers = self.quantizers.write().map_err(|_| {
+            StableError::new("LOCK_POISONED", "vector quantizer registry lock poisoned")
+        })?;
+        if quantizers.contains_key(&id) {
+            return Err(StableError::new(
+                "DUPLICATE_VECTOR_QUANTIZER",
+                format!("vector quantizer {} is already registered", id.as_str()),
+            ));
+        }
+        quantizers.insert(id, quantizer);
+        Ok(())
+    }
+
+    pub fn quantizer(&self, id: &ProviderId) -> Result<Arc<dyn VectorQuantizer>> {
+        self.quantizers
+            .read()
+            .map_err(|_| {
+                StableError::new("LOCK_POISONED", "vector quantizer registry lock poisoned")
+            })?
+            .get(id)
+            .cloned()
+            .ok_or_else(|| StableError::new("VECTOR_QUANTIZER_UNAVAILABLE", id.as_str()))
+    }
+}
+
+fn contract(message: impl Into<String>) -> StableError {
+    StableError::new("VECTOR_QUANTIZATION_CONTRACT", message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Debug)]
+    struct Fixture {
+        identity: VectorQuantizerIdentity,
+    }
+
+    impl VectorQuantizer for Fixture {
+        fn identity(&self) -> &VectorQuantizerIdentity {
+            &self.identity
+        }
+
+        fn capabilities(&self) -> VectorQuantizerCapabilities {
+            VectorQuantizerCapabilities {
+                bits_per_dimension: 1,
+                supports_l2: true,
+                supports_cosine: false,
+                reports_error_estimate: false,
+                portable_artifact: true,
+            }
+        }
+
+        fn validate(&self, spec: VectorQuantizationSpec) -> Result<()> {
+            spec.validate().map(|_| ())
+        }
+
+        fn build_memory(
+            &self,
+            _spec: VectorQuantizationSpec,
+            _input: VectorQuantizationInput,
+        ) -> Result<IndexMemoryEstimate> {
+            Err(contract("fixture"))
+        }
+
+        fn build(&self, _spec: VectorQuantizationSpec, _vectors: &[Vec<f32>]) -> Result<Vec<u8>> {
+            Err(contract("fixture"))
+        }
+
+        fn inspect(
+            &self,
+            _spec: VectorQuantizationSpec,
+            _artifact: &[u8],
+        ) -> Result<QuantizedArtifactShape> {
+            Err(contract("fixture"))
+        }
+
+        fn open_memory(
+            &self,
+            _spec: VectorQuantizationSpec,
+            _artifact: &[u8],
+        ) -> Result<IndexMemoryEstimate> {
+            Err(contract("fixture"))
+        }
+
+        fn open(
+            &self,
+            _spec: VectorQuantizationSpec,
+            _artifact: &[u8],
+        ) -> Result<Box<dyn QuantizedVectorSet>> {
+            Err(contract("fixture"))
+        }
+    }
+
+    fn fixture(implementation: &str) -> Arc<Fixture> {
+        Arc::new(Fixture {
+            identity: VectorQuantizerIdentity {
+                provider_id: ProviderId::parse("fixture.quantizer").unwrap(),
+                format: FormatVersion { major: 1, minor: 0 },
+                implementation: implementation.into(),
+            },
+        })
+    }
+
+    #[test]
+    fn registry_is_non_replacing() {
+        let registry = VectorQuantizerRegistry::default();
+        registry.register(fixture("original")).unwrap();
+        assert_eq!(
+            registry.register(fixture("replacement")).unwrap_err().code,
+            "DUPLICATE_VECTOR_QUANTIZER"
+        );
+        assert_eq!(
+            registry
+                .quantizer(&ProviderId::parse("fixture.quantizer").unwrap())
+                .unwrap()
+                .identity()
+                .implementation,
+            "original"
+        );
+    }
+
+    #[test]
+    fn shape_and_estimate_reject_invalid_values() {
+        let spec = VectorQuantizationSpec {
+            dimension: 64,
+            metric: VectorMetric::L2,
+            build_seed: 7,
+        };
+        assert!(
+            QuantizedArtifactShape {
+                vector_count: 1,
+                dimension: 64,
+                padded_dimension: 63,
+                code_bytes_per_vector: 8,
+                artifact_bytes: 32,
+            }
+            .validate(spec)
+            .is_err()
+        );
+        assert!(
+            QuantizedDistanceEstimate {
+                estimate: f32::NAN,
+                estimated_absolute_error: None,
+                proven_lower_bound: None,
+            }
+            .validate()
+            .is_err()
+        );
+    }
+}
