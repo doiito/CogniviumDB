@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use cognivium_common::{Deadline, Digest, ResourceBudget};
+use cognivium_common::{Deadline, Digest, ResourceBudget, SharedMemoryBudget};
 use cognivium_index_api::IndexProvider;
 use cognivium_index_api::sparse::{SparseEmbeddingProducer, SparseEmbeddingRegistry};
 use cognivium_index_sparse_paged::{
@@ -76,6 +76,10 @@ pub struct LearnedSparseRuntimeConfig {
     pub model_load_timeout_millis: u64,
     pub inference_memory_hard_bytes: usize,
     pub query_memory_hard_bytes: usize,
+    /// Staging and declared native transient memory for one buffered
+    /// generation projection. This child still competes through the process
+    /// retained-memory parent.
+    pub generation_memory_hard_bytes: usize,
     /// Canonical serialized [`PagedSparseConfig`]. Keeping this as bytes makes
     /// the exact descriptor digest visible at the Engine boundary.
     pub provider_config: Vec<u8>,
@@ -99,6 +103,10 @@ impl fmt::Debug for LearnedSparseRuntimeConfig {
                 &self.inference_memory_hard_bytes,
             )
             .field("query_memory_hard_bytes", &self.query_memory_hard_bytes)
+            .field(
+                "generation_memory_hard_bytes",
+                &self.generation_memory_hard_bytes,
+            )
             .field(
                 "provider_config_digest",
                 &Digest::blake3(&self.provider_config),
@@ -135,6 +143,9 @@ impl LearnedSparseRuntimeConfig {
         resources
             .validate_child_memory_limit(self.query_memory_hard_bytes)
             .map_err(|error| invalid_stable("query memory", error))?;
+        resources
+            .validate_child_memory_limit(self.generation_memory_hard_bytes)
+            .map_err(|error| invalid_stable("generation memory", error))?;
         let provider: PagedSparseConfig =
             serde_json::from_slice(&self.provider_config).map_err(|error| {
                 invalid(format!(
@@ -173,6 +184,7 @@ pub(super) struct LearnedSparseRuntime {
     producers: SparseEmbeddingRegistry,
     model_provider_id: ProviderId,
     provider_config: Vec<u8>,
+    generation_memory: SharedMemoryBudget,
 }
 
 impl fmt::Debug for LearnedSparseRuntime {
@@ -206,6 +218,9 @@ impl LearnedSparseRuntime {
             .map_err(runtime_error)?;
         let query_memory = governor
             .memory_pool(config.query_memory_hard_bytes)
+            .map_err(runtime_error)?;
+        let generation_memory = governor
+            .memory_pool(config.generation_memory_hard_bytes)
             .map_err(runtime_error)?;
         let mut budget = ResourceBudget::new(
             1,
@@ -250,6 +265,7 @@ impl LearnedSparseRuntime {
             producers,
             model_provider_id,
             provider_config: config.provider_config.clone(),
+            generation_memory,
         })
     }
 
@@ -267,6 +283,11 @@ impl LearnedSparseRuntime {
     #[allow(dead_code)] // consumed by the typed generation slice
     pub(super) fn provider_config(&self) -> &[u8] {
         &self.provider_config
+    }
+
+    #[allow(dead_code)] // consumed by the typed generation projection slice
+    pub(super) fn generation_memory(&self) -> &SharedMemoryBudget {
+        &self.generation_memory
     }
 }
 
@@ -330,6 +351,7 @@ mod tests {
             model_load_timeout_millis: 1,
             inference_memory_hard_bytes: 3 * 1024 * 1024 * 1024,
             query_memory_hard_bytes: 1024,
+            generation_memory_hard_bytes: 1024,
             provider_config: b"{}".to_vec(),
         }
     }
@@ -442,6 +464,7 @@ mod tests {
             model_load_timeout_millis: 60_000,
             inference_memory_hard_bytes: 3 * 1024 * 1024 * 1024,
             query_memory_hard_bytes: 512 * 1024 * 1024,
+            generation_memory_hard_bytes: 512 * 1024 * 1024,
             provider_config: valid_provider_config(),
         }
     }

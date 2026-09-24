@@ -28,6 +28,12 @@ CLI/env 只传显式配置，不接受在线模型仓库URL或隐式用户cache�
 
 激活、回滚、reclaim、reader lease、quarantine、backup/restore和restart使用现有generation状态机。`validate_index_generation`、`index_domain`、active handle安装和startup reopen显式列出`claim-sparse`，未知provider仍失败关闭。
 
+### Typed 权威投影细节
+
+投影实现位于独立的 `engine/indexes/learned_sparse.rs`，固定版本化文本为 `subject + U+0020 + predicate + U+0020 + object canonical search text + U+0020 + claim text`，与现有 Claim 全文入口共享同一函数，避免通道间文本漂移。只投影当前 `Verified`/`Contested` Claim；先验证并计算全部输入 shape、输出上界、单次最大推理峰值和 typed document 所有权，再从共享父内存的 generation child pool 一次准入。准入失败发生在模型推理前。
+
+准入后才收集引用并按 `(tenant, claim id)` 排序，逐条执行 document-role 推理；`SparseDocument.source_commit` 使用该当前 Claim 版本的 `system_from`，artifact 总水位仍绑定构建时固定 State snapshot。推理预算、输出形状或重复 typed key 任一失败时整体丢弃，reservation 随所有权释放；峰值阶段结束后只保留覆盖 typed documents 的 charge。首版 buffered 构建不通过分批推理规避总输出内存上限，超限明确要求 External build。
+
 ## 在线提交与故障语义
 
 每个已提交权威序号只产生一个typed sparse batch：新/仍可见Claim执行document-role推理并upsert；离开Verified/Contested current view的Claim delete；无相关变更时noop。mutation按key规范排序且一个key每commit最多一次。推理和apply在WAL/Storage权威提交之后执行；失败不能回滚权威事实，而是标记该generation不健康、进入有界rebuild queue并使严格模式不可使用该通道。绝不在失败后推进虚假watermark或查询base-only结果。

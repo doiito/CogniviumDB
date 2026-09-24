@@ -4,6 +4,8 @@ mod artifact_open;
 mod external_source;
 mod graph_analytics;
 mod memory;
+#[path = "indexes/learned_sparse.rs"]
+mod sparse_generation;
 mod sync;
 
 use artifact_open::{PersistentOpenFailure, open_persistent_generation};
@@ -1972,13 +1974,7 @@ pub(super) fn claim_index_delta(
         operation,
         fields,
         ordered_fields: BTreeMap::new(),
-        text: Some(format!(
-            "{} {} {} {}",
-            claim.subject,
-            claim.predicate,
-            claim.object.as_search_text(),
-            claim.text
-        )),
+        text: Some(sparse_generation::claim_search_text(claim)?),
         vector: (!claim.embedding.is_empty()).then(|| claim.embedding.clone()),
         prior_vector_presence: None,
         links,
