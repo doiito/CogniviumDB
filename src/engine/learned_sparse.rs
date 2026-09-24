@@ -1,0 +1,509 @@
+//! Optional offline learned-sparse runtime bootstrap.
+//!
+//! Generation projection and query execution live in later dedicated modules;
+//! this module owns configuration validation, bundle verification, Rust model
+//! session construction and provider registration resources.
+
+use std::fmt;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use cognivium_common::{Deadline, Digest, ResourceBudget};
+use cognivium_index_api::IndexProvider;
+use cognivium_index_api::sparse::{SparseEmbeddingProducer, SparseEmbeddingRegistry};
+use cognivium_index_sparse_paged::{
+    PagedSparseConfig, PagedSparseIndexProvider, PagedSparseResources,
+};
+use cognivium_learned_sparse_fastembed::{
+    FastEmbedSpladeConfig, FastEmbedSpladeProducer, initialize_onnx_runtime,
+};
+use cognivium_learned_sparse_model::{ModelBundleLimits, open_verified_bundle};
+use cognivium_resource_governor::{ResourceGovernor, ResourceGovernorConfig};
+use cognivium_types::ProviderId;
+
+use crate::error::{Error, Result};
+
+const INDEX_PROVIDER_ID: &str = "builtin.sparse.paged";
+const MAX_MODEL_LOAD_TIMEOUT_MILLIS: u64 = 30 * 60 * 1_000;
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct LearnedSparseOnnxRuntimeConfig {
+    pub library_path: PathBuf,
+    pub library_digest: Digest,
+    pub maximum_library_bytes: u64,
+}
+
+impl fmt::Debug for LearnedSparseOnnxRuntimeConfig {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("LearnedSparseOnnxRuntimeConfig")
+            .field("library_path", &"<redacted>")
+            .field("library_digest", &self.library_digest)
+            .field("maximum_library_bytes", &self.maximum_library_bytes)
+            .finish()
+    }
+}
+
+impl LearnedSparseOnnxRuntimeConfig {
+    fn validate(&self) -> Result<()> {
+        if !self.library_path.is_absolute()
+            || self.library_path.to_str().is_none()
+            || self.maximum_library_bytes == 0
+            || self.library_digest.algorithm != "blake3"
+            || self.library_digest.value.len() != 64
+            || !self
+                .library_digest
+                .value
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        {
+            return Err(invalid(
+                "learned-sparse ONNX Runtime identity or limits are invalid",
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone)]
+pub struct LearnedSparseRuntimeConfig {
+    pub bundle_root: PathBuf,
+    pub bundle_limits: ModelBundleLimits,
+    pub onnx_runtime: LearnedSparseOnnxRuntimeConfig,
+    pub adapter: FastEmbedSpladeConfig,
+    pub maximum_model_load_io_bytes: u64,
+    pub model_load_timeout_millis: u64,
+    pub inference_memory_hard_bytes: usize,
+    pub query_memory_hard_bytes: usize,
+    /// Canonical serialized [`PagedSparseConfig`]. Keeping this as bytes makes
+    /// the exact descriptor digest visible at the Engine boundary.
+    pub provider_config: Vec<u8>,
+}
+
+impl fmt::Debug for LearnedSparseRuntimeConfig {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("LearnedSparseRuntimeConfig")
+            .field("bundle_root", &"<redacted>")
+            .field("bundle_limits", &self.bundle_limits)
+            .field("onnx_runtime", &self.onnx_runtime)
+            .field("adapter", &self.adapter)
+            .field(
+                "maximum_model_load_io_bytes",
+                &self.maximum_model_load_io_bytes,
+            )
+            .field("model_load_timeout_millis", &self.model_load_timeout_millis)
+            .field(
+                "inference_memory_hard_bytes",
+                &self.inference_memory_hard_bytes,
+            )
+            .field("query_memory_hard_bytes", &self.query_memory_hard_bytes)
+            .field(
+                "provider_config_digest",
+                &Digest::blake3(&self.provider_config),
+            )
+            .finish()
+    }
+}
+
+impl LearnedSparseRuntimeConfig {
+    fn validate(&self, resources: &ResourceGovernorConfig) -> Result<PagedSparseConfig> {
+        if !self.bundle_root.is_absolute() || self.bundle_root.to_str().is_none() {
+            return Err(invalid(
+                "learned-sparse bundle root must be an absolute UTF-8 path",
+            ));
+        }
+        self.bundle_limits
+            .validate()
+            .map_err(|error| invalid_stable("bundle limits", error))?;
+        self.onnx_runtime.validate()?;
+        self.adapter
+            .validate()
+            .map_err(|error| invalid_stable("adapter", error))?;
+        if self.maximum_model_load_io_bytes == 0
+            || self.model_load_timeout_millis == 0
+            || self.model_load_timeout_millis > MAX_MODEL_LOAD_TIMEOUT_MILLIS
+            || usize::try_from(self.adapter.resident_memory_reservation_bytes)
+                .map_or(true, |bytes| bytes > self.inference_memory_hard_bytes)
+        {
+            return Err(invalid("learned-sparse runtime limits are inconsistent"));
+        }
+        resources
+            .validate_child_memory_limit(self.inference_memory_hard_bytes)
+            .map_err(|error| invalid_stable("inference memory", error))?;
+        resources
+            .validate_child_memory_limit(self.query_memory_hard_bytes)
+            .map_err(|error| invalid_stable("query memory", error))?;
+        let provider: PagedSparseConfig =
+            serde_json::from_slice(&self.provider_config).map_err(|error| {
+                invalid(format!(
+                    "learned-sparse provider config is invalid: {error}"
+                ))
+            })?;
+        provider
+            .validate()
+            .map_err(|error| invalid_stable("provider config", error))?;
+        let canonical = serde_json::to_vec(&provider).map_err(|error| {
+            invalid(format!(
+                "learned-sparse provider config is invalid: {error}"
+            ))
+        })?;
+        if canonical != self.provider_config {
+            return Err(invalid(
+                "learned-sparse provider config must use canonical JSON",
+            ));
+        }
+        Ok(provider)
+    }
+}
+
+pub(super) fn validate_config(
+    config: Option<&LearnedSparseRuntimeConfig>,
+    resources: &ResourceGovernorConfig,
+) -> Result<()> {
+    if let Some(config) = config {
+        config.validate(resources)?;
+    }
+    Ok(())
+}
+
+pub(super) struct LearnedSparseRuntime {
+    provider: Arc<PagedSparseIndexProvider>,
+    producers: SparseEmbeddingRegistry,
+    model_provider_id: ProviderId,
+    provider_config: Vec<u8>,
+}
+
+impl fmt::Debug for LearnedSparseRuntime {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("LearnedSparseRuntime")
+            .field("provider", &self.provider.provider_id())
+            .field("model_provider_id", &self.model_provider_id)
+            .field(
+                "provider_config_digest",
+                &Digest::blake3(&self.provider_config),
+            )
+            .finish_non_exhaustive()
+    }
+}
+
+impl LearnedSparseRuntime {
+    pub(super) fn open_optional(
+        config: Option<&LearnedSparseRuntimeConfig>,
+        governor: &ResourceGovernor,
+    ) -> Result<Option<Self>> {
+        config
+            .map(|config| Self::open(config, governor))
+            .transpose()
+    }
+
+    fn open(config: &LearnedSparseRuntimeConfig, governor: &ResourceGovernor) -> Result<Self> {
+        let provider_config = config.validate(governor.config())?;
+        let inference_memory = governor
+            .memory_pool(config.inference_memory_hard_bytes)
+            .map_err(runtime_error)?;
+        let query_memory = governor
+            .memory_pool(config.query_memory_hard_bytes)
+            .map_err(runtime_error)?;
+        let mut budget = ResourceBudget::new(
+            1,
+            config.maximum_model_load_io_bytes,
+            Deadline::after(Duration::from_millis(config.model_load_timeout_millis)),
+        );
+        let bundle = open_verified_bundle(&config.bundle_root, config.bundle_limits, &mut budget)
+            .map_err(runtime_error)?;
+        if bundle.manifest().identity != provider_config.model {
+            return Err(Error::InvalidInput(
+                "learned-sparse bundle identity does not match provider config".into(),
+            ));
+        }
+        initialize_onnx_runtime(
+            &config.onnx_runtime.library_path,
+            &config.onnx_runtime.library_digest,
+            config.onnx_runtime.maximum_library_bytes,
+            &mut budget,
+        )
+        .map_err(runtime_error)?;
+        let model_provider_id = provider_config.model.provider_id.clone();
+        let producer: Arc<dyn SparseEmbeddingProducer> = Arc::new(
+            FastEmbedSpladeProducer::from_verified_bundle(
+                &bundle,
+                config.adapter,
+                &inference_memory,
+                &mut budget,
+            )
+            .map_err(runtime_error)?,
+        );
+        let producers = SparseEmbeddingRegistry::default();
+        producers.register(producer).map_err(runtime_error)?;
+        let provider = Arc::new(PagedSparseIndexProvider::new(
+            ProviderId::parse(INDEX_PROVIDER_ID).map_err(runtime_error)?,
+            PagedSparseResources::new(query_memory),
+        ));
+        provider
+            .validate(&config.provider_config)
+            .map_err(runtime_error)?;
+        Ok(Self {
+            provider,
+            producers,
+            model_provider_id,
+            provider_config: config.provider_config.clone(),
+        })
+    }
+
+    pub(super) fn provider(&self) -> Arc<dyn IndexProvider> {
+        self.provider.clone()
+    }
+
+    #[allow(dead_code)] // consumed by the typed generation/query slice
+    pub(super) fn producer(&self) -> Result<Arc<dyn SparseEmbeddingProducer>> {
+        self.producers
+            .producer(&self.model_provider_id)
+            .map_err(runtime_error)
+    }
+
+    #[allow(dead_code)] // consumed by the typed generation slice
+    pub(super) fn provider_config(&self) -> &[u8] {
+        &self.provider_config
+    }
+}
+
+fn invalid(message: impl Into<String>) -> Error {
+    Error::InvalidInput(message.into())
+}
+
+fn invalid_stable(context: &str, error: cognivium_common::StableError) -> Error {
+    Error::InvalidInput(format!("learned-sparse {context}: {}", error.message))
+}
+
+fn runtime_error(error: cognivium_common::StableError) -> Error {
+    if error.code == "DEADLINE_EXCEEDED" {
+        Error::DeadlineExceeded
+    } else if error.retryable
+        || matches!(
+            error.code.as_str(),
+            "BUDGET_EXCEEDED"
+                | "MEMORY_BUDGET_EXCEEDED"
+                | "ARTIFACT_MEMORY"
+                | "INDEX_MEMORY"
+                | "DEVICE_IO_BACKPRESSURE"
+        )
+    {
+        Error::Backpressure {
+            code: error.code,
+            message: error.message,
+        }
+    } else {
+        Error::InvalidInput(format!(
+            "learned-sparse runtime {}: {}",
+            error.code, error.message
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cognivium_index_api::FormatVersion;
+    use cognivium_index_api::sparse::{SparseModelIdentity, SparseOutputTransform};
+    use cognivium_index_sparse_paged::{
+        BufferedSparseArtifactLimits, DocumentDirectoryLimits, PagedSparseQueryLimits,
+        PostingArtifactBuildLimits, PostingExtentReadLimits, PostingPageLimits,
+        SparseArtifactMetaLimits, SparseDeltaLimits, TermDirectoryLimits,
+    };
+
+    use crate::engine::{Database, DatabaseConfig};
+
+    fn invalid_config(path: PathBuf) -> LearnedSparseRuntimeConfig {
+        LearnedSparseRuntimeConfig {
+            bundle_root: path,
+            bundle_limits: ModelBundleLimits::default(),
+            onnx_runtime: LearnedSparseOnnxRuntimeConfig {
+                library_path: PathBuf::from("/opt/cognivium/libonnxruntime.so"),
+                library_digest: Digest::blake3(b"runtime"),
+                maximum_library_bytes: 512 * 1024 * 1024,
+            },
+            adapter: FastEmbedSpladeConfig::default(),
+            maximum_model_load_io_bytes: 1,
+            model_load_timeout_millis: 1,
+            inference_memory_hard_bytes: 3 * 1024 * 1024 * 1024,
+            query_memory_hard_bytes: 1024,
+            provider_config: b"{}".to_vec(),
+        }
+    }
+
+    fn valid_provider_config() -> Vec<u8> {
+        let terms = TermDirectoryLimits {
+            leaf_page_bytes: 32 * 1024,
+            maximum_root_bytes: 4 * 1024 * 1024,
+            maximum_entries: 100_000,
+            maximum_leaves: 100_000,
+            maximum_tenant_bytes: 256,
+            maximum_resource_id_bytes: 512,
+            maximum_directory_bytes: 1024 * 1024 * 1024,
+        };
+        let documents = DocumentDirectoryLimits {
+            leaf_page_bytes: 32 * 1024,
+            maximum_root_bytes: 4 * 1024 * 1024,
+            maximum_entries: 100_000,
+            maximum_leaves: 100_000,
+            maximum_tenant_bytes: 256,
+            maximum_resource_id_bytes: 512,
+            maximum_directory_bytes: 1024 * 1024 * 1024,
+            maximum_total_sparse_entries: 10_000_000,
+        };
+        let page = PostingPageLimits {
+            maximum_page_bytes: 32 * 1024,
+            maximum_records: 1_024,
+            maximum_tenant_bytes: 256,
+            maximum_resource_id_bytes: 512,
+        };
+        let meta = SparseArtifactMetaLimits {
+            maximum_meta_bytes: 256 * 1024,
+            maximum_documents: 100_000,
+            maximum_terms: 100_000,
+            maximum_postings: 10_000_000,
+            maximum_pages: 1_000_000,
+            maximum_binary_file_bytes: 4 * 1024 * 1024 * 1024,
+        };
+        let model = SparseModelIdentity {
+            provider_id: ProviderId::parse("fixture.splade").unwrap(),
+            format: FormatVersion { major: 1, minor: 0 },
+            revision: "fixture-v1".into(),
+            model_digest: Digest::blake3(b"model"),
+            tokenizer_digest: Digest::blake3(b"tokenizer"),
+            vocabulary_digest: Digest::blake3(b"vocabulary"),
+            vocabulary_size: 32_000,
+            output_transform: SparseOutputTransform::SpladeMaxLog1pRelu,
+        };
+        let config = PagedSparseConfig {
+            model,
+            build: BufferedSparseArtifactLimits {
+                postings: PostingArtifactBuildLimits {
+                    page,
+                    directory: terms,
+                    maximum_terms: 100_000,
+                    maximum_total_postings: 10_000_000,
+                    maximum_postings_bytes: 4 * 1024 * 1024 * 1024,
+                },
+                documents,
+                meta,
+                maximum_entries_per_document: 2_048,
+            },
+            query: PagedSparseQueryLimits {
+                meta,
+                terms,
+                documents,
+                postings: PostingExtentReadLimits {
+                    page,
+                    maximum_extent_bytes: 256 * 1024 * 1024,
+                    maximum_pages: 16_384,
+                    maximum_postings: 10_000_000,
+                },
+                maximum_query_non_zero: 2_048,
+                maximum_result_limit: 10_000,
+                maximum_query_candidates: 1_000_000,
+                maximum_query_io_bytes: 1024 * 1024 * 1024,
+                candidate_memory_bytes: 256,
+                decoded_posting_memory_bytes: 640,
+                fixed_query_memory_bytes: 64 * 1024,
+            },
+            delta: SparseDeltaLimits {
+                maximum_documents: 100_000,
+                maximum_total_entries: 10_000_000,
+                maximum_entries_per_document: 2_048,
+                maximum_changed_documents: 10_000,
+                maximum_overlay_postings: 1_000_000,
+                maximum_resident_bytes: 256 * 1024 * 1024,
+                maximum_apply_io_bytes: 256 * 1024 * 1024,
+            },
+            maximum_open_io_bytes: 16 * 1024 * 1024,
+            open_deadline_millis: 30_000,
+            scrub_buffer_bytes: 1024 * 1024,
+            overlay_pool_bytes: 512 * 1024 * 1024,
+        };
+        config.validate().unwrap();
+        serde_json::to_vec(&config).unwrap()
+    }
+
+    fn valid_config(path: PathBuf) -> LearnedSparseRuntimeConfig {
+        LearnedSparseRuntimeConfig {
+            bundle_root: path,
+            bundle_limits: ModelBundleLimits::default(),
+            onnx_runtime: LearnedSparseOnnxRuntimeConfig {
+                library_path: PathBuf::from("/opt/cognivium/libonnxruntime.so"),
+                library_digest: Digest::blake3(b"runtime"),
+                maximum_library_bytes: 512 * 1024 * 1024,
+            },
+            adapter: FastEmbedSpladeConfig::default(),
+            maximum_model_load_io_bytes: 16 * 1024 * 1024 * 1024,
+            model_load_timeout_millis: 60_000,
+            inference_memory_hard_bytes: 3 * 1024 * 1024 * 1024,
+            query_memory_hard_bytes: 512 * 1024 * 1024,
+            provider_config: valid_provider_config(),
+        }
+    }
+
+    #[test]
+    fn disabled_runtime_is_a_zero_work_configuration() {
+        validate_config(None, &ResourceGovernorConfig::default()).unwrap();
+    }
+
+    #[test]
+    fn relative_path_is_rejected_before_provider_or_bundle_parsing() {
+        let config = invalid_config(PathBuf::from("relative/model"));
+        let error = config
+            .validate(&ResourceGovernorConfig::default())
+            .unwrap_err();
+        assert!(matches!(error, Error::InvalidInput(_)));
+    }
+
+    #[test]
+    fn invalid_runtime_config_is_rejected_before_database_directory_creation() {
+        let root = tempfile::tempdir().unwrap();
+        let database_root = root.path().join("database");
+        let mut database = DatabaseConfig::new(&database_root);
+        database.learned_sparse = Some(invalid_config(PathBuf::from("relative/model")));
+        assert!(Database::open(database).is_err());
+        assert!(!database_root.exists());
+    }
+
+    #[test]
+    fn verified_offline_bundle_failure_is_redacted_and_does_not_contact_a_registry() {
+        let root = tempfile::tempdir().unwrap();
+        let missing = root.path().join("missing-model");
+        let config = valid_config(missing.clone());
+        config.validate(&ResourceGovernorConfig::default()).unwrap();
+        let governor = ResourceGovernor::new(ResourceGovernorConfig::default()).unwrap();
+        let error = LearnedSparseRuntime::open_optional(Some(&config), &governor).unwrap_err();
+        let rendered = error.to_string();
+        assert!(!rendered.contains(missing.to_str().unwrap()));
+        assert!(rendered.contains("learned-sparse runtime"));
+        assert_eq!(governor.retained_memory().usage().used, 0);
+    }
+
+    #[test]
+    fn debug_redacts_bundle_path_and_provider_bytes() {
+        let secret = "/models/customer-secret/model";
+        let runtime_secret = "/runtime/customer-secret/libonnxruntime.so";
+        let mut config = invalid_config(PathBuf::from(secret));
+        config.onnx_runtime.library_path = PathBuf::from(runtime_secret);
+        let debug = format!("{config:?}");
+        assert!(!debug.contains(secret));
+        assert!(!debug.contains(runtime_secret));
+        assert!(!debug.contains("provider_config: []"));
+        assert!(debug.contains("<redacted>"));
+    }
+
+    #[test]
+    fn malformed_runtime_digest_is_rejected_before_bundle_io() {
+        let mut config = valid_config(PathBuf::from("/models/not-opened"));
+        config.onnx_runtime.library_digest.value = "A".repeat(64);
+        let error = config
+            .validate(&ResourceGovernorConfig::default())
+            .unwrap_err();
+        assert!(matches!(error, Error::InvalidInput(_)));
+    }
+}

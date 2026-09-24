@@ -140,6 +140,7 @@ mod initialization;
 #[cfg(test)]
 mod initialization_tests;
 mod knowledge;
+mod learned_sparse;
 mod memory;
 #[cfg(all(test, not(feature = "fault-injection")))]
 mod memory_bench;
@@ -188,6 +189,7 @@ mod retention_catalog_tests;
 #[allow(dead_code)] // wired into the retention provider publication stage
 mod retention_projection;
 mod retention_runtime;
+pub use self::learned_sparse::{LearnedSparseOnnxRuntimeConfig, LearnedSparseRuntimeConfig};
 pub use recovery::{RecoveryConfig, RecoveryStats};
 mod semantic;
 #[cfg(test)]
@@ -276,6 +278,9 @@ pub struct DatabaseConfig {
     pub auto_promote_confidence: f32,
     pub min_source_trust: f32,
     pub observation_quarantine: observation_quarantine::ObservationQuarantineConfig,
+    /// Optional offline Rust learned-sparse runtime. Absence preserves the
+    /// legacy provider set and performs no model or bundle I/O.
+    pub learned_sparse: Option<LearnedSparseRuntimeConfig>,
 }
 
 impl DatabaseConfig {
@@ -315,6 +320,7 @@ impl DatabaseConfig {
             auto_promote_confidence: 0.80,
             min_source_trust: 0.60,
             observation_quarantine: observation_quarantine::ObservationQuarantineConfig::default(),
+            learned_sparse: None,
         }
     }
 }
@@ -752,6 +758,7 @@ pub struct Database {
     paged_vector_metrics: PagedVectorMetrics,
     paged_fulltext_query_memory: PagedFullTextQueryMemory,
     paged_fulltext_metrics: PagedFullTextMetrics,
+    _learned_sparse_runtime: Option<learned_sparse::LearnedSparseRuntime>,
     retained_indexes: Mutex<RetainedIndexHandles>,
     rebuild_queue: Mutex<BTreeMap<IndexId, PendingRebuild>>,
     storage: LocalStorage,
@@ -824,6 +831,7 @@ impl Database {
         config.recovery.validate()?;
         config.retention_runtime.validate()?;
         config.observation_quarantine.validate()?;
+        learned_sparse::validate_config(config.learned_sparse.as_ref(), &config.resources)?;
         config
             .resources
             .validate_child_memory_limit(
@@ -940,6 +948,10 @@ impl Database {
             None => ResourceGovernor::with_device_io(config.resources.clone(), device_io)
                 .map_err(resource_error)?,
         };
+        let learned_sparse_runtime = learned_sparse::LearnedSparseRuntime::open_optional(
+            config.learned_sparse.as_ref(),
+            &resource_governor,
+        )?;
         let wal_recovery_memory = cognivium_wal::WalRecoveryMemory::from_budget(
             resource_governor
                 .memory_pool(config.wal.recovery_memory_hard_bytes)
@@ -1187,6 +1199,7 @@ impl Database {
             &index_memory,
             &paged_vector_resources,
             &paged_fulltext_resources,
+            learned_sparse_runtime.as_ref(),
             index_startup_mode,
         )?;
         // Absence is normal. An invalid or temporarily unavailable Active
@@ -1300,6 +1313,7 @@ impl Database {
             paged_vector_metrics,
             paged_fulltext_query_memory,
             paged_fulltext_metrics,
+            _learned_sparse_runtime: learned_sparse_runtime,
             retained_indexes: Mutex::new(retained_indexes),
             rebuild_queue: Mutex::new(indexes.pending_rebuilds),
             storage,

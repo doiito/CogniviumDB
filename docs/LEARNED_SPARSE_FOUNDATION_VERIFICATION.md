@@ -13,6 +13,7 @@
 - `index-sparse-core`实现与BM25 position posting分离的resident加权倒排语义oracle。base和delta按tenant/词表ordinal组织，overlay对base执行逐document遮蔽；一个commit先在影子overlay完成身份、稀疏shape、重复key和全局容量复核，再一次发布水位。查询只接受当前水位，按query term ID固定次序累加有限dot-product、按Resource ID稳定破同分，并对唯一候选只扣一次共享预算。
 - `ranking`实现不携带raw score的有界RRF。通道顺序先规范化，每通道重复候选、重复通道名、非有限/非正权重及候选上限均失败关闭；Engine现有text/vector融合已改用该共通模块，不再把BM25 overlap或cosine原始尺度混入RRF。
 - `index-sparse-paged`按ADR-0282～0285实现独立raw weighted-posting page codec、term/document小根分页目录、连续extent reader、canonical meta、硬上限buffered四文件builder、分页查询、resident delta组合层和通用buffered/range Provider。document项保存source commit、entry count与规范稀疏序列BLAKE3；meta绑定模型/配置/水位/shape和三份二进制文件长度及BLAKE3。查询先从共享父池预留目录、extent、解码posting、候选map与结果峰值，再按tenant以f64累加。delta首次触达按需读取base witness，连续commit在影子副本完成update/delete/insert/noop、计数、容量与内存复核后以Arc CAS发布；changed document始终遮蔽base，overlay达到上限明确请求shadow rebuild。查询和overlay retained/staging内存均有父池所有权，目录与posting共享caller/provider双I/O预算，并与resident oracle逐bit比对。Provider另验证规范配置、descriptor/manifest/file set，支持typed build/query/apply和runtime一字节不足门禁；完整scrub先验证四文件强摘要，再以单叶遍历和每文档增量BLAKE3状态验证term/extent/page链/document/commit/count/digest，内存与I/O不足均失败关闭，成功返回`FullArtifact`。
+- Engine运行时首切片已按ADR-0286接入：可选配置先于目录副作用验证，模型bundle和摘要固定的原生ONNX Runtime共用加载I/O/deadline预算，inference/query child pool来自数据库共享父内存；bundle identity与Provider config逐字段相等后创建Rust producer registry并注册`builtin.sparse.paged`。默认disabled不读取bundle、不创建session、不改变Provider集合；Debug脱敏路径和原始Provider配置。该切片尚未注册`claim-sparse`逻辑索引，不能用于generation或查询。
 - 所有新增产品源码为 Rust，`#![forbid(unsafe_code)]`；生产请求路径不调用 Python、shell、远程模型 API，也不在首次请求下载模型。其他语言实现只可用于离线 oracle。
 
 ## 已执行证据
@@ -37,6 +38,6 @@ cargo build --locked --workspace --profile production --all-targets --all-featur
 
 - 尚未用真实 SPLADE ONNX/tokenizer bundle 与签名 ONNX Runtime 运行推理 E2E；当前仅证明 adapter 可构建、供应链边界和后处理 oracle。
 - fast runtime 内部后处理的输出还需与本项目 Rust oracle及非 Rust参考向量做真实模型逐项差分；deadline 只能在推理前后检查，ONNX 单次运行的协作式取消仍开放。
-- resident加权posting、base+delta语义oracle、可复用RRF、raw posting page codec、term/document分页目录、完整四文件buffered builder、父池查询/overlay内存、通用typed SPI/runtime治理、buffered/range Provider和完整语义scrub已实现；External build、generation/Engine learned-sparse接入、备份恢复、完整BM25+sparse+dense+graph融合、API/SDK与explain/provenance尚未实现。当前graph/entity规则仍在RRF后计分，不能宣称四通道尺度隔离已完成。
+- resident加权posting、base+delta语义oracle、可复用RRF、raw posting page codec、term/document分页目录、完整四文件buffered builder、父池查询/overlay内存、通用typed SPI/runtime治理、buffered/range Provider、完整语义scrub，以及Engine可选离线runtime/bootstrap与Provider注册已实现；External build、`claim-sparse` generation/同步/查询生命周期、备份恢复、完整BM25+sparse+dense+graph融合、API/SDK与explain/provenance尚未实现。当前graph/entity规则仍在RRF后计分，不能宣称四通道尺度隔离已完成。
 - 模型 session 当前为单实例互斥；批量调度、受限 session pool、并发公平性、native allocation 与进程 RSS 实测尚未完成。
 - 当前没有英文/中文金标 Recall/MRR/nDCG、持久磁盘性能、长稳、原生 ARM64 或物理 HDD 证据。不得据此宣称中文质量提升、生产启用或完整 learned-sparse 已交付。

@@ -1,6 +1,6 @@
 # ADR 0286：Engine learned-sparse generation、在线追平与检索边界
 
-- 状态：Accepted；实现前冻结
+- 状态：Accepted；分阶段实现中
 - 日期：2026-09-24
 - 关联：ADR-0279、ADR-0282～0285、Engine index generation、hybrid retrieval
 
@@ -47,3 +47,9 @@ BM25、learned-sparse、dense、graph四通道先各自截断并保留rank/prove
 验收至少覆盖：disabled兼容；真实离线bundle Rust推理；build→publish→FullArtifact→activate→query；update/delete/noop追平；推理失败、模型漂移、overlay满、内存/I/O/deadline/容量一字节不足；restart、rollback、reader pin、quarantine、backup/restore；跨tenant/状态/valid-time不泄漏；四通道RRF provenance；HTTP E2E。性能报告必须来自`/dev-data`持久盘，拆分tokenize/infer/postprocess/build/query P50/P95/P99、RSS和I/O；原生x86-64与ARM64均通过后才关闭平台门禁。
 
 本 ADR 完成后仍需独立交付External sparse build、目标中英文金标质量、物理HDD并发干扰和双原生性能，不能由功能E2E替代。
+
+## 实现状态（2026-09-24）
+
+首个运行时切片已实现：`DatabaseConfig` 可选配置在任何数据库目录创建前完成静态校验；启用时以同一个 deadline/I/O budget 校验离线模型 bundle 和摘要固定的原生 ONNX Runtime，建立共享父内存下相互独立的 inference/query child pool，构造 Rust producer registry，并仅在成功后向 Engine 的不可替换索引 registry 注册 `builtin.sparse.paged`。bundle 与 Provider 模型身份必须完全相等，Provider 配置必须是规范 JSON；路径及原始配置字节不进入 `Debug`，资源耗尽保留可重试背压语义。默认 disabled 的零 I/O/零 session 行为已有回归测试。
+
+本切片没有注册 `claim-sparse` 逻辑索引，也没有实现权威文本投影、generation build/publish/activate、在线追平、查询融合、恢复或备份。因此本 ADR 仍是 `Partial`，不得从 Provider 已注册推断可查询的 learned-sparse 生命周期已经完成。

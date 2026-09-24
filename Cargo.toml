@@ -214,8 +214,11 @@ cognivium-ordered-statistics = { path = "crates/ordered-statistics" }
 cognivium-scalar = { path = "crates/scalar" }
 cognivium-types = { path = "crates/types" }
 cognivium-index-api = { path = "crates/index-api" }
+cognivium-learned-sparse-model = { path = "crates/learned-sparse-model" }
+cognivium-learned-sparse-fastembed = { path = "crates/learned-sparse-fastembed" }
 cognivium-ranking = { path = "crates/ranking" }
 cognivium-index-runtime = { path = "crates/index-runtime" }
+cognivium-index-sparse-paged = { path = "crates/index-sparse-paged" }
 cognivium-analyzer-unicode = { path = "crates/analyzer-unicode" }
 cognivium-index-artifact-local = { path = "crates/index-artifact-local" }
 cognivium-index-bm25-core = { path = "crates/index-bm25-core" }

@@ -1081,6 +1081,7 @@ pub(super) fn build_indexes(
     index_memory: &IndexMemoryRuntime,
     paged_vector_resources: &PagedVectorResources,
     paged_fulltext_resources: &PagedFullTextResources,
+    learned_sparse_runtime: Option<&learned_sparse::LearnedSparseRuntime>,
     mode: IndexStartupMode,
 ) -> Result<BuiltIndexes> {
     let registry = Arc::new(IndexRegistry::default());
@@ -1146,6 +1147,9 @@ pub(super) fn build_indexes(
             paged_vector_resources.clone(),
         )))
         .map_err(index_error)?;
+    if let Some(runtime) = learned_sparse_runtime {
+        registry.register(runtime.provider()).map_err(index_error)?;
+    }
     let claim_id = IndexId::parse("claim-current").map_err(index_error)?;
     let mut descriptor = IndexDescriptor {
         id: claim_id.clone(),
