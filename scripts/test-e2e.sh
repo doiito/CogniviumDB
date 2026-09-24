@@ -325,6 +325,9 @@ assert_contains "${streaming_page_three}" '"id":"composed-access-10"' 'streaming
 assert_contains "${streaming_page_three}" '"complete":true' 'streaming page completion'
 assert_contains "${streaming_page_three}" '"total_rows":3' 'streaming exact completed total'
 assert_contains "${streaming_page_three}" '"authority_point_batch_calls":3' 'streaming cumulative authority batches'
+streaming_metrics="$(curl --fail --silent "http://127.0.0.1:${port}/metrics" -H 'authorization: Bearer integration-key')"
+assert_contains "${streaming_metrics}" '"ordered_identity_provider_id":"builtin.ordered.persistent-avl"' 'streaming ordered provider identity'
+assert_contains "${streaming_metrics}" '"ordered_identity_provider_version":1' 'streaming ordered provider version'
 
 kill -TERM "${server_pid}"
 wait "${server_pid}"

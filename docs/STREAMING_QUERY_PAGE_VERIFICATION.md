@@ -1,13 +1,15 @@
 # 逻辑顺序流式查询分页验证记录
 
-- 设计：[ADR-0274](adr/0274-logical-order-streaming-query-pages.md)、[ADR-0275](adr/0275-advisory-ordered-index-degradation.md)
+- 设计：[ADR-0274](adr/0274-logical-order-streaming-query-pages.md)、[ADR-0275](adr/0275-advisory-ordered-index-degradation.md)、[ADR-0276](adr/0276-pluggable-ordered-identity-provider-registry.md)
 - 日期：2026-09-24
 - 工具：`cognivium-query-page-bench`、`scripts/bench-query-page-hdd.sh`
 - 环境：原生x86-64进程，`/dev/sdd1`上的持久ext4；没有使用`/tmp`或tmpfs
 
 ## 合同与实现边界
 
-`index-ordered`以算法无关SPI隔离Engine，当前provider使用共享预算下的不可变AVL；键为
+`index-ordered`以算法无关SPI隔离Engine；完整`id@version`、对象安全Provider和最多64项的不可替换注册表允许
+Runtime注入其他实现，daemon可显式选择，未知key在创建数据库目录前失败。Engine只传共享预算、head及fallible
+身份流，并在rebuild、empty和每次apply后复核目录自报身份与水位。当前内置provider使用共享预算下的不可变AVL；键为
 `(domain, tenant, logical_id)`，提交只允许连续水位并在私有root全部成功后原子切换。固定root为O(1)，exclusive
 lower-bound为O(log N)，旧会话不观察后续身份。目录只给候选顺序，固定authority snapshot仍复核物理/逻辑身份、
 历史closure、system/valid time、删除/状态、全部predicate与projection。
@@ -23,12 +25,15 @@ lower-bound为O(log N)，旧会话不观察后续身份。目录只给候选顺�
 `ORDERED_IDENTITY_STALE`，`auto`在任何候选读取前回退materialized。启动重建遇到可重试容量拒绝时安装受
 同一父池治理的空目录并增加`ordered_identity_startup_degradations_total`；普通查询保持精确，提高预算重启后
 从authority重建到head。`ordered_identity_available`只有在目录水位精确等于当前authority commit时为true。
+`ordered_identity_provider_id/version`来自实际安装目录；低预算降级必须调用所选同一Provider的empty入口。
 
 自动化覆盖Resource/Claim、谓词、SKIP/LIMIT、当前/历史closure、重开重建、会话期间后续写入、tenant fence、
 并发重放、TTL、绝对deadline、累计扫描拒绝、失败收据、wire失败回滚、不合格显式拒绝和auto回退。额外故障
 矩阵覆盖checkpoint与compaction各9个Storage发布点的Error/Panic，共36个场景；每个场景都证明已签发会话仍按
 故障前目录root和authority snapshot逐值完成。低目录预算测试同时证明提交与其他索引继续推进、低预算重启不
-阻止开库、普通查询精确，以及提高预算重启后streaming恢复。8对256源行测试证明会话query-result驻留差值不
+阻止开库、普通查询精确，以及提高预算重启后streaming恢复。Provider专项测试覆盖完整key解析、重复不替换、
+未知/空注册表、注入实现的启动/提交/streaming/metrics、低预算同Provider降级，以及错误身份和rebuild/empty
+水位失败关闭。8对256源行测试证明会话query-result驻留差值不
 超过4 KiB；目录拥有独立父池和水位/entries/used/peak/limit指标，并公开availability与两个无高基数失败计数。
 
 ## 自动化与生产门禁

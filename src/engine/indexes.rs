@@ -879,9 +879,12 @@ impl Database {
     }
 
     pub(super) fn synchronize_indexes_after_commit(&self, state: &State, seq: u64) -> Result<()> {
-        if let Err(error) =
-            query::ordered_identity::synchronize(self.ordered_identities.as_ref(), state, seq)
-        {
+        if let Err(error) = query::ordered_identity::synchronize(
+            self.ordered_identities.as_ref(),
+            &self.config.ordered_identity_provider,
+            state,
+            seq,
+        ) {
             if !error.retryable {
                 return Err(query::ordered_identity::index_error(error));
             }

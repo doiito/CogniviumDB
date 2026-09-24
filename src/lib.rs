@@ -12,6 +12,10 @@ pub(crate) mod statistics;
 pub mod wal;
 
 pub use cognivium_common::{Deadline, SharedMemoryBudget};
+pub use cognivium_index_ordered::{
+    BUILTIN_ORDERED_IDENTITY_PROVIDER, OrderedIdentityProvider, OrderedIdentityProviderKey,
+    OrderedIdentityProviderRegistry, PersistentAvlOrderedIdentityProvider,
+};
 pub use cognivium_integrity_tree::{
     AlgorithmKey as IntegrityAlgorithmKey, IntegrityTreeAlgorithm, IntegrityTreeRegistry,
     TreeLimits as IntegrityTreeLimits,

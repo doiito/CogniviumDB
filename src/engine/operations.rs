@@ -355,6 +355,8 @@ impl Database {
             query_page_streaming_pages_total: query_pages.streaming_pages,
             query_page_auto_fallbacks_total: query_pages.auto_fallbacks,
             query_page_streaming_rejections_total: query_pages.streaming_rejections,
+            ordered_identity_provider_id: ordered_identities.provider.id().as_str().to_owned(),
+            ordered_identity_provider_version: ordered_identities.provider.version(),
             ordered_identity_available: ordered_identities.watermark.0 == state.commit_seq,
             ordered_identity_watermark: ordered_identities.watermark.0,
             ordered_identity_entries: ordered_identities.entries,

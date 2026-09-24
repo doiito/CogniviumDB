@@ -33,7 +33,7 @@ use cognivium_index_bm25_paged::{
 use cognivium_index_catalog::{GenerationArtifact, IndexCatalog};
 use cognivium_index_graph::GraphIndexProvider;
 use cognivium_index_memory::MemoryIndexProvider;
-use cognivium_index_ordered::OrderedIdentityDirectory;
+use cognivium_index_ordered::{OrderedIdentityDirectory, OrderedIdentityProviderKey};
 use cognivium_index_runtime::{GovernedBuildOutput, IndexMemoryRuntime};
 use cognivium_index_scalar::ScalarIndexProvider;
 use cognivium_index_vector_paged::{
@@ -149,6 +149,8 @@ mod memory_ttl_tests;
 mod observation_quarantine;
 mod operation_readonly;
 mod operations;
+#[cfg(test)]
+mod ordered_identity_provider_tests;
 pub use observation_quarantine::ObservationQuarantineConfig;
 #[cfg(test)]
 mod paged_fulltext_tests;
@@ -240,6 +242,7 @@ pub struct DatabaseConfig {
     pub recovery: RecoveryConfig,
     pub resources: ResourceGovernorConfig,
     pub query_pages: QueryPageConfig,
+    pub ordered_identity_provider: OrderedIdentityProviderKey,
     pub projection_migration: ProjectionMigrationConfig,
     pub retention_runtime: RetentionRuntimeConfig,
     pub index_artifact_max_file_bytes: u64,
@@ -279,6 +282,7 @@ impl DatabaseConfig {
             recovery: RecoveryConfig::default(),
             resources: ResourceGovernorConfig::default(),
             query_pages: QueryPageConfig::default(),
+            ordered_identity_provider: OrderedIdentityProviderKey::builtin(),
             projection_migration: ProjectionMigrationConfig::default(),
             retention_runtime: RetentionRuntimeConfig::default(),
             index_artifact_max_file_bytes: DEFAULT_MAX_ARTIFACT_FILE_BYTES,
@@ -457,6 +461,8 @@ pub struct MetricsSnapshot {
     pub query_page_streaming_pages_total: u64,
     pub query_page_auto_fallbacks_total: u64,
     pub query_page_streaming_rejections_total: u64,
+    pub ordered_identity_provider_id: String,
+    pub ordered_identity_provider_version: u32,
     pub ordered_identity_available: bool,
     pub ordered_identity_watermark: u64,
     pub ordered_identity_entries: usize,
@@ -799,6 +805,10 @@ impl Database {
         injected_resources: Option<ResourceGovernor>,
     ) -> Result<Self> {
         verification::validate_config(&config)?;
+        let ordered_identity_provider = runtime
+            .ordered_identity_registry()
+            .provider(&config.ordered_identity_provider)
+            .map_err(|error| Error::InvalidInput(format!("{}: {}", error.code, error.message)))?;
         config.wal.validate().map_err(wal::map_error)?;
         cognivium_backup_local::validate_backup_capacity_emergency_reserve_bytes(
             config.backup_capacity_emergency_reserve_bytes,
@@ -1137,8 +1147,11 @@ impl Database {
         .map_err(index_error)?;
         let (state, recovery_stats) =
             proof.restore(&config, &wal, &storage, projection_migration.as_ref())?;
-        let ordered_identity_rebuild =
-            query::ordered_identity::rebuild(&state, ordered_identity_memory)?;
+        let ordered_identity_rebuild = query::ordered_identity::rebuild(
+            &state,
+            ordered_identity_memory,
+            ordered_identity_provider.as_ref(),
+        )?;
         let replication =
             replication::ReplicationRuntime::open(&config, &resource_governor, wal_snapshot.head)?;
         observation_quarantine::verify_persistent_schedule(&storage, &state)?;

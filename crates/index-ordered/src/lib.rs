@@ -7,6 +7,12 @@ use cognivium_common::{MemoryUsage, Result, SharedMemoryBudget, StableError};
 use cognivium_persistent_map::PersistentMap;
 use cognivium_types::{CommitSeq, ResourceId, TenantId};
 
+mod provider;
+pub use provider::{
+    BUILTIN_ORDERED_IDENTITY_PROVIDER, OrderedIdentityProvider, OrderedIdentityProviderKey,
+    OrderedIdentityProviderRegistry, PersistentAvlOrderedIdentityProvider,
+};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum OrderedIdentityDomain {
     Claim,
@@ -26,8 +32,9 @@ pub struct OrderedIdentityVisitReceipt {
     pub exhausted: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OrderedIdentityIndexSnapshot {
+    pub provider: OrderedIdentityProviderKey,
     pub watermark: CommitSeq,
     pub entries: usize,
     pub memory: MemoryUsage,
@@ -65,6 +72,7 @@ pub trait OrderedIdentityReadSnapshot: std::fmt::Debug + Send + Sync {
 pub struct OrderedIdentityIndex {
     state: RwLock<State>,
     memory: SharedMemoryBudget,
+    provider: OrderedIdentityProviderKey,
 }
 
 #[derive(Debug)]
@@ -88,12 +96,20 @@ pub struct OrderedIdentitySnapshot {
 
 impl OrderedIdentityIndex {
     pub fn empty(memory: SharedMemoryBudget) -> Self {
+        Self::empty_for_provider(memory, OrderedIdentityProviderKey::builtin())
+    }
+
+    pub(crate) fn empty_for_provider(
+        memory: SharedMemoryBudget,
+        provider: OrderedIdentityProviderKey,
+    ) -> Self {
         Self {
             state: RwLock::new(State {
                 entries: PersistentMap::new(memory.clone()),
                 watermark: CommitSeq(0),
             }),
             memory,
+            provider,
         }
     }
 
@@ -110,6 +126,20 @@ impl OrderedIdentityIndex {
         watermark: CommitSeq,
         identities: impl IntoIterator<Item = Result<OrderedIdentity>>,
     ) -> Result<Self> {
+        Self::rebuild_for_provider(
+            memory,
+            OrderedIdentityProviderKey::builtin(),
+            watermark,
+            identities,
+        )
+    }
+
+    pub(crate) fn rebuild_for_provider(
+        memory: SharedMemoryBudget,
+        provider: OrderedIdentityProviderKey,
+        watermark: CommitSeq,
+        identities: impl IntoIterator<Item = Result<OrderedIdentity>>,
+    ) -> Result<Self> {
         let mut entries = PersistentMap::new(memory.clone());
         for identity in identities {
             insert_if_absent(&mut entries, IdentityKey::from(identity?))?;
@@ -117,6 +147,7 @@ impl OrderedIdentityIndex {
         Ok(Self {
             state: RwLock::new(State { entries, watermark }),
             memory,
+            provider,
         })
     }
 
@@ -145,7 +176,7 @@ impl OrderedIdentityIndex {
                     ));
                 }
             }
-            return Ok(snapshot_of(&state, self.memory.usage()));
+            return Ok(snapshot_of(&state, self.memory.usage(), &self.provider));
         }
         let expected = state
             .watermark
@@ -165,7 +196,7 @@ impl OrderedIdentityIndex {
         }
         state.entries = next;
         state.watermark = commit;
-        Ok(snapshot_of(&state, self.memory.usage()))
+        Ok(snapshot_of(&state, self.memory.usage(), &self.provider))
     }
 
     pub fn capture(&self, expected: CommitSeq) -> Result<OrderedIdentitySnapshot> {
@@ -185,7 +216,7 @@ impl OrderedIdentityIndex {
 
     pub fn snapshot(&self) -> Result<OrderedIdentityIndexSnapshot> {
         let state = self.read()?;
-        Ok(snapshot_of(&state, self.memory.usage()))
+        Ok(snapshot_of(&state, self.memory.usage(), &self.provider))
     }
 
     fn read(&self) -> Result<RwLockReadGuard<'_, State>> {
@@ -312,8 +343,13 @@ fn insert_if_absent(entries: &mut PersistentMap<IdentityKey, ()>, key: IdentityK
     entries.try_insert_with(key, heap_bytes, || ())
 }
 
-fn snapshot_of(state: &State, memory: MemoryUsage) -> OrderedIdentityIndexSnapshot {
+fn snapshot_of(
+    state: &State,
+    memory: MemoryUsage,
+    provider: &OrderedIdentityProviderKey,
+) -> OrderedIdentityIndexSnapshot {
     OrderedIdentityIndexSnapshot {
+        provider: provider.clone(),
         watermark: state.watermark,
         entries: state.entries.len(),
         memory,

@@ -7,8 +7,8 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use cognivium_storage_columnar::PointFilterPolicy;
 use cogniviumdb::api::{self, ApiKeys, HotRouter};
 use cogniviumdb::{
-    Database, DatabaseAccessMode, DatabaseConfig, ManagedReplicaService, PackCompression,
-    PayloadCompression,
+    Database, DatabaseAccessMode, DatabaseConfig, ManagedReplicaService,
+    OrderedIdentityProviderKey, PackCompression, PayloadCompression,
 };
 use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
@@ -43,6 +43,10 @@ fn parse_replica_reclaim_limit(value: &str) -> Result<usize, String> {
     } else {
         Err("replica reclaim limit must be 1..=256".into())
     }
+}
+
+fn parse_ordered_identity_provider(value: &str) -> Result<OrderedIdentityProviderKey, String> {
+    OrderedIdentityProviderKey::parse(value).map_err(|error| error.message)
 }
 
 #[derive(Debug, Parser)]
@@ -343,6 +347,8 @@ mod cli_tests {
             "234881024",
             "--ordered-identity-memory-bytes",
             "226492416",
+            "--ordered-identity-provider",
+            "builtin.ordered.persistent-avl@1",
             "--query-wire-memory-bytes",
             "218103808",
             "--query-page-maximum-sessions",
@@ -437,6 +443,10 @@ mod cli_tests {
         assert_eq!(config.query_pages.maximum_page_rows, 73);
         assert_eq!(config.query_pages.session_ttl_millis, 4_567);
         assert_eq!(config.query_pages.maximum_token_bytes, 48);
+        assert_eq!(
+            config.ordered_identity_provider.to_string(),
+            "builtin.ordered.persistent-avl@1"
+        );
         let resources = config.resources;
         assert_eq!(resources.retained_memory_hard_bytes, 3_221_225_472);
         assert_eq!(resources.query_result_memory_hard_bytes, 234_881_024);
@@ -467,6 +477,24 @@ mod cli_tests {
             }
         );
         resources.validate().unwrap();
+    }
+
+    #[test]
+    fn ordered_identity_provider_cli_requires_a_complete_canonical_key() {
+        for invalid in ["missing-version", "provider@0", " provider@1", "provider@x"] {
+            assert!(
+                Cli::try_parse_from([
+                    "cogniviumd",
+                    "verify",
+                    "--data-dir",
+                    "unused",
+                    "--ordered-identity-provider",
+                    invalid,
+                ])
+                .is_err(),
+                "{invalid}"
+            );
+        }
     }
 
     #[test]
@@ -781,6 +809,13 @@ struct StorageTuning {
         default_value_t = 256_usize * 1024 * 1024
     )]
     ordered_identity_memory_bytes: usize,
+    #[arg(
+        long,
+        env = "COGNIVIUM_ORDERED_IDENTITY_PROVIDER",
+        default_value = "builtin.ordered.persistent-avl@1",
+        value_parser = parse_ordered_identity_provider
+    )]
+    ordered_identity_provider: OrderedIdentityProviderKey,
     #[arg(
         long,
         env = "COGNIVIUM_QUERY_WIRE_MEMORY_BYTES",
@@ -1470,6 +1505,7 @@ fn database_config(data_dir: PathBuf, tuning: &StorageTuning) -> DatabaseConfig 
     config.resources.retained_memory_hard_bytes = tuning.process_retained_memory_bytes;
     config.resources.query_result_memory_hard_bytes = tuning.query_result_memory_bytes;
     config.resources.ordered_identity_memory_hard_bytes = tuning.ordered_identity_memory_bytes;
+    config.ordered_identity_provider = tuning.ordered_identity_provider.clone();
     config.resources.query_wire_memory_hard_bytes = tuning.query_wire_memory_bytes;
     config.query_pages.maximum_sessions = tuning.query_page_maximum_sessions;
     config.query_pages.maximum_page_rows = tuning.query_page_maximum_rows;

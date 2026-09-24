@@ -1,5 +1,8 @@
 use cognivium_common::SharedMemoryBudget;
-use cognivium_index_ordered::{OrderedIdentity, OrderedIdentityDomain, OrderedIdentityIndex};
+use cognivium_index_ordered::{
+    OrderedIdentity, OrderedIdentityDirectory, OrderedIdentityDomain, OrderedIdentityProvider,
+    OrderedIdentityProviderKey,
+};
 use cognivium_types::{CommitSeq, ResourceId, TenantId};
 
 use crate::engine::State;
@@ -13,6 +16,7 @@ pub(in crate::engine) struct RebuildOutcome {
 pub(in crate::engine) fn rebuild(
     state: &State,
     memory: SharedMemoryBudget,
+    provider: &dyn OrderedIdentityProvider,
 ) -> Result<RebuildOutcome> {
     let claims = state
         .knowledge
@@ -26,25 +30,40 @@ pub(in crate::engine) fn rebuild(
             &resource.id,
         )
     });
-    match OrderedIdentityIndex::rebuild_fallible(
-        memory.clone(),
-        CommitSeq(state.commit_seq),
-        claims.chain(resources),
-    ) {
-        Ok(index) => Ok(RebuildOutcome {
-            directory: std::sync::Arc::new(index),
-            degraded: false,
-        }),
-        Err(error) if error.retryable => Ok(RebuildOutcome {
-            directory: std::sync::Arc::new(OrderedIdentityIndex::empty(memory)),
-            degraded: true,
-        }),
+    let key = provider.key();
+    let mut identities = claims.chain(resources);
+    match provider.rebuild_fallible(memory.clone(), CommitSeq(state.commit_seq), &mut identities) {
+        Ok(directory) => {
+            validate_directory(directory.as_ref(), &key, CommitSeq(state.commit_seq))?;
+            Ok(RebuildOutcome {
+                directory,
+                degraded: false,
+            })
+        }
+        Err(error) if error.retryable => {
+            let directory = provider.empty(memory).map_err(index_error)?;
+            validate_directory(directory.as_ref(), &key, CommitSeq(0))?;
+            Ok(RebuildOutcome {
+                directory,
+                degraded: true,
+            })
+        }
         Err(error) => Err(index_error(error)),
     }
 }
 
+fn validate_directory(
+    directory: &dyn OrderedIdentityDirectory,
+    expected_provider: &OrderedIdentityProviderKey,
+    expected_watermark: CommitSeq,
+) -> Result<()> {
+    let snapshot = directory.snapshot().map_err(index_error)?;
+    validate_snapshot(&snapshot, expected_provider, expected_watermark).map_err(index_error)
+}
+
 pub(in crate::engine) fn synchronize(
     index: &dyn cognivium_index_ordered::OrderedIdentityDirectory,
+    expected_provider: &OrderedIdentityProviderKey,
     state: &State,
     commit: u64,
 ) -> cognivium_common::Result<()> {
@@ -67,9 +86,22 @@ pub(in crate::engine) fn synchronize(
             )
         });
     let mut identities = claims.chain(resources);
-    index
-        .apply_commit_fallible(CommitSeq(commit), &mut identities)
-        .map(|_| ())
+    let snapshot = index.apply_commit_fallible(CommitSeq(commit), &mut identities)?;
+    validate_snapshot(&snapshot, expected_provider, CommitSeq(commit))
+}
+
+fn validate_snapshot(
+    snapshot: &cognivium_index_ordered::OrderedIdentityIndexSnapshot,
+    expected_provider: &OrderedIdentityProviderKey,
+    expected_watermark: CommitSeq,
+) -> cognivium_common::Result<()> {
+    if &snapshot.provider != expected_provider || snapshot.watermark != expected_watermark {
+        return Err(cognivium_common::StableError::new(
+            "ORDERED_IDENTITY_PROVIDER_CONTRACT",
+            "provider identity or published watermark differs from the requested operation",
+        ));
+    }
+    Ok(())
 }
 
 fn identity(

@@ -25,7 +25,10 @@ Claim/Resource查询可按逻辑ID进行常量结果内存流式分页；authori
 水位缺口不被越过，显式streaming稳定拒绝而auto在读取前回退；既有固定root会话跨目录降级以及checkpoint/
 compaction全部9个Storage发布点的Error/Panic共36个故障场景保持逐值一致，低预算重启保持普通查询可用并可在
 提高预算后完整重建。10,000行×30对持久ext4首页与完整40页报告已证明逐值等价、批量点查及结果池峰值降低
-97.03%以上；当前提交原生ARM64及物理HDD cold/mixed认证尚未完成。显式排序、聚合和关系仍使用有界
+97.03%以上。ADR-0276进一步交付稳定`id@version`、对象安全Provider构建SPI、不可替换注册表、Runtime注入和
+daemon显式选择；未知key在数据目录副作用前拒绝，rebuild/empty/apply的Provider身份及水位均在安装或推进时
+复核，注入Provider的启动、提交、streaming、指标和低预算降级测试通过。当前提交原生ARM64及物理HDD
+cold/mixed认证尚未完成。显式排序、聚合和关系仍使用有界
 materialized路径，warm-cache `read_bytes=0`不冒充物理HDD证据。
 
 ADR-0178 的[Authority Key-Space 准入验证](AUTHORITY_KEYSPACE_ADMISSION_VERIFICATION.md)将内部物理键

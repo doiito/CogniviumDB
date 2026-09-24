@@ -81,6 +81,13 @@ pub trait MutableIndex: Index {
 
 IndexBuilder 提供 ingest 和 finish，finish 统一返回运行时 handle 与可选的算法无关 artifact bytes。`IndexProvider::create` 同时接收 immutable descriptor 与已经规范化的 provider config，并必须重算、比对 `config_digest`；支持持久化的 provider 还实现 `open`，从 ArtifactStore 已完成强校验的 bytes 重建 handle。`ArtifactSnapshot` 可携带私有资源 owner，本地实现的 clone 共享同一次原始 byte charge，最后 owner 释放；该 charge 与 Provider decoded charge 是同一父池中的两个独立 owner。查询与变更 envelope 带 type URL 与 schema version；未知类型返回 UNSUPPORTED_CAPABILITY。
 
+逻辑顺序分页目录使用更窄的`OrderedIdentityProvider` SPI，因为它没有持久generation或任意query envelope。Provider
+以稳定`id@version`注册，只接收共享内存预算、目标commit和fallible `(domain, tenant, logical_id)`流，返回对象安全
+目录；目录负责连续水位、固定snapshot和exclusive lower-bound。Engine在任何数据库目录副作用前查找配置key，
+并在rebuild、低预算empty降级和在线apply后核对目录自报key及目标水位。注册表拒绝重复、替换、空表和超过64个
+Provider；未知或合同漂移失败关闭。需要配置bytes或持久文件的目录算法必须另建版本化Manifest、摘要与迁移合同，
+不能把该进程内SPI冒充制品兼容。
+
 超内存Provider可实现External扩展。`ExternalBuildSourceShape`冻结权威输入，`ExternalBuildPlan`冻结内存、run、scratch、final和同时占盘workspace硬帽；Runtime在source消费前准入，Store逐I/O复核。若仅凭source内存形状会产生过大空间上界，Provider可返回常量空间`ExternalBuildProfiler`，由Engine既有shape pass生成`ExternalBuildProjection`。Projection是provider-neutral envelope，绑定Provider、规范化配置、snapshot/count/bytes和Provider私有摘要，并给出主/辅助run的记录、payload、单记录与单批上界。Runtime只调用Provider的profile-aware计划器，builder必须用同一纯函数重算计划并在实际构建中复核摘要与上界；缺少Projection时回退保守计划。该扩展允许新增倒排、向量或其他索引算法自行定义投影，Engine和Store不理解其内部格式。
 
 ## 能力协商

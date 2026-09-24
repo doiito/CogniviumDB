@@ -1625,6 +1625,11 @@ mod tests {
         let metrics = db.metrics().unwrap();
         assert_eq!(metrics.query_page_streaming_sessions_total, 1);
         assert_eq!(metrics.query_page_streaming_pages_total, 1);
+        assert_eq!(
+            metrics.ordered_identity_provider_id,
+            "builtin.ordered.persistent-avl"
+        );
+        assert_eq!(metrics.ordered_identity_provider_version, 1);
         assert_eq!(metrics.ordered_identity_watermark, 3);
         assert_eq!(metrics.ordered_identity_entries, 3);
         assert!(metrics.ordered_identity_memory.used > 0);

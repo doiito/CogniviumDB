@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use cognivium_common::Deadline;
+use cognivium_index_ordered::OrderedIdentityProviderRegistry;
 use cognivium_integrity_tree::IntegrityTreeRegistry;
 use cognivium_resource_governor::{
     DeviceIdentity, DeviceIoGovernor, DeviceIoOperationLimits, DeviceIoRegistry,
@@ -46,6 +47,7 @@ pub struct DatabaseRuntime {
     registry: DeviceIoRegistry,
     resolver: Arc<dyn DeviceIdentityResolver>,
     integrity_registry: Arc<IntegrityTreeRegistry>,
+    ordered_identity_registry: Arc<OrderedIdentityProviderRegistry>,
     operation_device: Option<OperationDeviceBinding>,
 }
 
@@ -61,6 +63,10 @@ impl DatabaseRuntime {
             registry,
             resolver,
             integrity_registry: Arc::new(IntegrityTreeRegistry::with_builtins()),
+            ordered_identity_registry: Arc::new(
+                OrderedIdentityProviderRegistry::with_builtins()
+                    .expect("built-in ordered identity provider registry is valid"),
+            ),
             operation_device: None,
         }
     }
@@ -127,6 +133,19 @@ impl DatabaseRuntime {
         Ok(self)
     }
 
+    pub fn with_ordered_identity_registry(
+        mut self,
+        registry: Arc<OrderedIdentityProviderRegistry>,
+    ) -> Result<Self> {
+        if registry.is_empty().map_err(registry_error)? {
+            return Err(Error::InvalidInput(
+                "ordered identity provider registry must not be empty".into(),
+            ));
+        }
+        self.ordered_identity_registry = registry;
+        Ok(self)
+    }
+
     pub fn with_registry_capacity(max_devices: usize) -> Result<Self> {
         let registry = DeviceIoRegistry::new(max_devices).map_err(registry_error)?;
         Ok(Self::new(
@@ -179,6 +198,10 @@ impl DatabaseRuntime {
 
     pub(crate) fn integrity_tree_registry(&self) -> Arc<IntegrityTreeRegistry> {
         self.integrity_registry.clone()
+    }
+
+    pub(crate) fn ordered_identity_registry(&self) -> Arc<OrderedIdentityProviderRegistry> {
+        self.ordered_identity_registry.clone()
     }
 }
 
