@@ -13,6 +13,7 @@ mod posting_reader;
 mod provider;
 mod query;
 mod query_memory;
+mod semantic_scrub;
 mod source_io;
 mod term_directory;
 

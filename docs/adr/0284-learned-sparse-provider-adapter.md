@@ -1,6 +1,6 @@
 # ADR 0284：learned-sparse 分页 Provider 适配与生命周期边界
 
-- 状态：Partial；buffered/range adapter已实现，完整语义scrub按ADR-0285冻结设计，External/Engine仍开放
+- 状态：Partial；buffered/range adapter与ADR-0285完整语义scrub已实现，External/Engine仍开放
 - 日期：2026-09-24
 - 关联：ADR-0279、ADR-0282、ADR-0283、IndexProvider、IndexMemoryRuntime
 
@@ -49,6 +49,6 @@ overlay 容量达到上限返回可识别的 rebuild 信号，adapter 不清空�
 - canonical配置、artifact和查询结果在x86-64/ARM64使用固定宽度字段；
 - 全工作区测试、strict Clippy、production build、架构和正式文档门禁通过。
 
-External builder、Engine generation激活/恢复、完整语义scrub、真实模型质量与物理HDD/双原生证据仍是后续独立门禁，不因本adapter存在而自动完成。
+External builder、Engine generation激活/恢复、真实模型质量与物理HDD/双原生证据仍是后续独立门禁，不因本adapter存在而自动完成。
 
-截至 2026-09-24，已交付规范配置、descriptor/manifest/四文件双重绑定、typed buffered build、同路径内存重开、verified-range open、typed query/apply、统计/verify、全文件强摘要但保持`Structural`等级的scrub，以及通用runtime build/apply内存门禁。构建器跨批次/批内重复key和总entry上限均在live map改变前校验；manifest摘要、total bytes或range metadata漂移在payload打开前拒绝。其余开放项保持上述边界。
+截至 2026-09-24，已交付规范配置、descriptor/manifest/四文件双重绑定、typed buffered build、同路径内存重开、verified-range open、typed query/apply、统计/verify、通用runtime build/apply内存门禁，以及ADR-0285的强摘要加全量交叉语义`FullArtifact` scrub。构建器跨批次/批内重复key和总entry上限均在live map改变前校验；manifest摘要、total bytes或range metadata漂移在payload打开前拒绝。其余开放项保持上述边界。

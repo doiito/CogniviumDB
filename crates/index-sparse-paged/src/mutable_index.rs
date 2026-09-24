@@ -13,6 +13,7 @@ use cognivium_index_sparse_core::{SparseMutation, SparseSearchHit};
 use cognivium_types::{CommitSeq, ResourceId, TenantId};
 use serde::{Deserialize, Serialize};
 
+use crate::semantic_scrub::SparseSemanticScrubReport;
 use crate::{PagedSparseBase, PagedSparseReadBudget, PagedWeightedPosting};
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -178,6 +179,13 @@ impl PagedSparseIndex {
             .resident_memory_bytes()?
             .checked_add(self.memory.usage().used as u64)
             .ok_or_else(|| limit("paged sparse resident memory overflows"))
+    }
+
+    pub(crate) fn semantic_scrub(
+        &self,
+        budget: &mut ResourceBudget,
+    ) -> Result<SparseSemanticScrubReport> {
+        self.base.semantic_scrub(budget)
     }
 
     pub fn apply_memory_estimate(

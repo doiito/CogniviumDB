@@ -416,17 +416,22 @@ impl Index for SparseProviderIndex {
                 checked_bytes: 0,
             });
         };
-        let _memory = self
-            .query_memory
-            .reserve(self.config.scrub_buffer_bytes as usize)?;
-        let report =
-            scrub_range_artifact(artifact, budget, self.config.scrub_buffer_bytes as usize)?;
+        let report = {
+            let _memory = self
+                .query_memory
+                .reserve(self.config.scrub_buffer_bytes as usize)?;
+            scrub_range_artifact(artifact, budget, self.config.scrub_buffer_bytes as usize)?
+        };
+        let semantic = self.index.semantic_scrub(budget)?;
         Ok(IndexScrubReport {
-            depth: IndexIntegrityDepth::Structural,
+            depth: IndexIntegrityDepth::FullArtifact,
             checked_files: report.checked_files,
-            checked_entries: self.index.statistics()?.effective_documents,
-            checked_pages: 0,
-            checked_bytes: report.checked_bytes,
+            checked_entries: semantic.checked_entries,
+            checked_pages: semantic.checked_pages,
+            checked_bytes: report
+                .checked_bytes
+                .checked_add(semantic.checked_bytes)
+                .ok_or_else(|| corrupt("paged sparse scrub byte count overflows"))?,
         })
     }
 

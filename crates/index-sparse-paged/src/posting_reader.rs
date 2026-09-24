@@ -41,6 +41,13 @@ pub struct PostingExtentReader {
     limits: PostingExtentReadLimits,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct VerifiedPostingExtent {
+    pub(crate) postings: Vec<PagedWeightedPosting>,
+    pub(crate) page_count: u32,
+    pub(crate) final_page_crc: u32,
+}
+
 impl PostingExtentReader {
     pub fn open(
         source: Arc<dyn ArtifactByteSource>,
@@ -64,6 +71,16 @@ impl PostingExtentReader {
         extent: &PostingExtent,
         budget: &mut PagedSparseReadBudget<'_>,
     ) -> Result<Vec<PagedWeightedPosting>> {
+        self.read_verified(key, extent, budget)
+            .map(|verified| verified.postings)
+    }
+
+    pub(crate) fn read_verified(
+        &self,
+        key: &TermKey,
+        extent: &PostingExtent,
+        budget: &mut PagedSparseReadBudget<'_>,
+    ) -> Result<VerifiedPostingExtent> {
         let end = extent
             .offset
             .checked_add(extent.length)
@@ -130,7 +147,11 @@ impl PostingExtentReader {
                 "posting extent count, length or fences are inconsistent",
             ));
         }
-        Ok(postings)
+        Ok(VerifiedPostingExtent {
+            postings,
+            page_count: extent.page_count,
+            final_page_crc: previous_crc,
+        })
     }
 }
 

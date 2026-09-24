@@ -16,6 +16,7 @@ use crate::document_directory::{DocumentDirectory, DocumentDirectoryLimits};
 use crate::posting_page::PagedWeightedPosting;
 use crate::posting_reader::{PostingExtentReadLimits, PostingExtentReader};
 use crate::query_memory::PagedSparseQueryMemory;
+use crate::semantic_scrub::SparseSemanticScrubReport;
 use crate::source_io::{PagedSparseReadBudget, read_source};
 use crate::term_directory::{TermDirectory, TermDirectoryLimits, TermKey};
 
@@ -185,6 +186,33 @@ impl PagedSparseBase {
 
     pub fn sources(&self) -> &SparseArtifactSources {
         &self.sources
+    }
+
+    pub(crate) fn metadata(&self) -> &SparseArtifactMeta {
+        &self.meta
+    }
+
+    pub(crate) fn term_directory(&self) -> &TermDirectory {
+        &self.terms
+    }
+
+    pub(crate) fn posting_reader(&self) -> &PostingExtentReader {
+        &self.postings
+    }
+
+    pub(crate) fn limits(&self) -> PagedSparseQueryLimits {
+        self.limits
+    }
+
+    pub(crate) fn query_memory(&self) -> &PagedSparseQueryMemory {
+        &self.query_memory
+    }
+
+    pub(crate) fn semantic_scrub(
+        &self,
+        budget: &mut ResourceBudget,
+    ) -> Result<SparseSemanticScrubReport> {
+        crate::semantic_scrub::scrub(self, budget)
     }
 
     /// Resident provider-owned structures, excluding bytes owned by the

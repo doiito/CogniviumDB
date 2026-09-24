@@ -204,6 +204,40 @@ impl DocumentDirectory {
             Err(_) => Ok(None),
         }
     }
+
+    /// Visits every canonical document while retaining at most one decoded
+    /// leaf. The pass repeats leaf CRC, root-fence and cross-leaf order checks.
+    pub fn visit_entries(
+        &self,
+        budget: &mut PagedSparseReadBudget<'_>,
+        mut visitor: impl FnMut(&DocumentDirectoryEntry, &mut PagedSparseReadBudget<'_>) -> Result<()>,
+    ) -> Result<u64> {
+        let mut previous_key: Option<SparseDocumentKey> = None;
+        let mut visited = 0_u64;
+        for root in &self.roots {
+            budget.check_deadline()?;
+            let leaf = read_source(&*self.source, root.offset, root.length as usize, budget)?;
+            if checksum::hash(&leaf) != root.leaf_crc {
+                return Err(corrupt("document directory leaf root CRC mismatch"));
+            }
+            for entry in decode_leaf(&leaf, root, self.limits)? {
+                if previous_key.as_ref().is_some_and(|key| key >= &entry.key) {
+                    return Err(corrupt(
+                        "document directory entries are not increasing across leaves",
+                    ));
+                }
+                visitor(&entry, budget)?;
+                previous_key = Some(entry.key);
+                visited = visited
+                    .checked_add(1)
+                    .ok_or_else(|| corrupt("document directory visited count overflows"))?;
+            }
+        }
+        if visited != self.entry_count {
+            return Err(corrupt("document directory visited count is inconsistent"));
+        }
+        Ok(self.roots.len() as u64)
+    }
 }
 
 pub fn build_document_directory(

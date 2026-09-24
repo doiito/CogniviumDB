@@ -1,6 +1,6 @@
 # ADR 0285：learned-sparse 全量语义 scrub
 
-- 状态：Accepted；实现前冻结
+- 状态：Complete
 - 日期：2026-09-24
 - 关联：ADR-0282、ADR-0283、ADR-0284、`IndexIntegrityDepth::FullArtifact`
 
@@ -34,3 +34,5 @@ term directory 的规范顺序是 `(tenant, term_id)`，因此同一文档的 po
 - 文件继续保持 3000 行以内；全工作区测试、strict Clippy、production build、正式文档和本机架构门禁通过。
 
 Engine learned-sparse generation 接入必须等待本 ADR 的 `FullArtifact` 门禁完成；模型质量、External build、物理 HDD 与双原生性能仍是独立门禁。
+
+截至 2026-09-24，单叶目录遍历、全posting extent/page链验证、每文档增量摘要、metadata总量守恒、共享内存预准入和双遍I/O计量均已实现。自动化测试覆盖正常`FullArtifact`、所有文件摘要均合法但document/posting语义漂移、内存一字节不足和I/O一字节不足；未发布的内存handle继续只报告`Structural`。

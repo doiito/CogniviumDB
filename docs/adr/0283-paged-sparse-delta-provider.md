@@ -46,4 +46,4 @@ provider adapter必须使用现有 provider-neutral learned-sparse query/documen
 
 截至 2026-09-24，`PagedSparseIndex`已实现连续 commit、首次触达的分页base witness、update/delete/insert/noop、base遮蔽、overlay posting重建、影子校验后Arc CAS发布、caller/provider双I/O预算、共享父池retained/staging内存所有权、容量降级、current snapshot查询，以及与resident oracle逐bit对照。内存或I/O准入失败发生在相应读取/发布前，旧watermark保持不变。provider-neutral强类型查询/文档/mutation合同、capability，以及 runtime sparse build/apply内存治理转发也已交付；resident oracle与分页实现复用这些合同，不再各自定义同名载荷。
 
-当前buffered/range adapter已按[ADR-0284](0284-learned-sparse-provider-adapter.md)接入通用SPI，但External build、Engine generation激活/恢复和完整语义scrub未完成，仍不得宣称完整生产生命周期。
+当前buffered/range adapter已按[ADR-0284](0284-learned-sparse-provider-adapter.md)接入通用SPI，完整语义scrub已按[ADR-0285](0285-learned-sparse-full-semantic-scrub.md)交付；External build与Engine generation激活/恢复仍未完成，不得宣称完整生产生命周期。

@@ -342,14 +342,17 @@ fn typed_build_open_query_apply_and_scrub_use_one_provider_contract() {
             .as_str(),
         "doc-2"
     );
-    let mut scrub_budget = budget(1, total_bytes);
+    let mut scrub_budget = budget(1, total_bytes * 2);
     let scrub = reopened.scrub(&mut scrub_budget).unwrap();
     assert_eq!(
         scrub.depth,
-        cognivium_index_api::IndexIntegrityDepth::Structural
+        cognivium_index_api::IndexIntegrityDepth::FullArtifact
     );
     assert_eq!(scrub.checked_files, 4);
-    assert_eq!(scrub.checked_bytes, total_bytes);
+    assert_eq!(scrub.checked_entries, 2);
+    assert!(scrub.checked_pages >= 3);
+    assert!(scrub.checked_bytes > total_bytes);
+    assert!(scrub.checked_bytes <= total_bytes * 2);
 }
 
 #[test]
@@ -438,5 +441,128 @@ fn config_and_builder_reject_inconsistent_or_duplicate_inputs() {
             .unwrap_err()
             .code,
         "SPARSE_CONTRACT"
+    );
+}
+
+#[test]
+fn full_scrub_rejects_semantic_drift_with_valid_file_digests() {
+    let (provider, normalized, descriptor) = provider_and_descriptor();
+    let base = build_buffered_sparse_artifact(
+        &identity(),
+        descriptor.config_digest.clone(),
+        CommitSeq(7),
+        &documents(),
+        config().build,
+    )
+    .unwrap();
+    let mut changed = documents();
+    changed[0].embedding.entries[0].weight = 0.75;
+    let replacement = build_buffered_sparse_artifact(
+        &identity(),
+        descriptor.config_digest.clone(),
+        CommitSeq(7),
+        &changed,
+        config().build,
+    )
+    .unwrap();
+    let mut meta = base.descriptor;
+    meta.documents = SparseArtifactFile::from_bytes(&replacement.documents);
+    let meta = encode_sparse_artifact_meta(&meta, config().build.meta).unwrap();
+    let files = BTreeMap::from([
+        (SPARSE_META_FILE.to_owned(), meta),
+        (SPARSE_TERMS_FILE.to_owned(), base.term_directory),
+        (SPARSE_POSTINGS_FILE.to_owned(), base.postings),
+        (SPARSE_DOCUMENTS_FILE.to_owned(), replacement.documents),
+    ]);
+    let artifact = range_snapshot(
+        &descriptor,
+        cognivium_index_api::IndexWatermark {
+            base_seq: CommitSeq(7),
+            delta_seq: CommitSeq(7),
+            schema_generation: Generation(0),
+            policy_generation: Generation(0),
+        },
+        files,
+    );
+    let total_bytes = artifact.manifest.body.total_bytes;
+    let reopened = provider
+        .open_range(descriptor, &normalized, artifact)
+        .unwrap();
+    assert_eq!(
+        reopened
+            .scrub(&mut budget(1, total_bytes * 2))
+            .unwrap_err()
+            .code,
+        "PAGED_SPARSE_CORRUPT"
+    );
+}
+
+#[test]
+fn full_scrub_memory_and_io_admission_fail_closed() {
+    let (_, normalized, descriptor) = provider_and_descriptor();
+    let artifact = build_buffered_sparse_artifact(
+        &identity(),
+        descriptor.config_digest.clone(),
+        CommitSeq(7),
+        &documents(),
+        config().build,
+    )
+    .unwrap();
+    let files = BTreeMap::from([
+        (SPARSE_META_FILE.to_owned(), artifact.meta),
+        (SPARSE_TERMS_FILE.to_owned(), artifact.term_directory),
+        (SPARSE_POSTINGS_FILE.to_owned(), artifact.postings),
+        (SPARSE_DOCUMENTS_FILE.to_owned(), artifact.documents),
+    ]);
+    let snapshot = range_snapshot(
+        &descriptor,
+        cognivium_index_api::IndexWatermark {
+            base_seq: CommitSeq(7),
+            delta_seq: CommitSeq(7),
+            schema_generation: Generation(0),
+            policy_generation: Generation(0),
+        },
+        files,
+    );
+    let total_bytes = snapshot.manifest.body.total_bytes;
+    let limits = config().query;
+    let semantic_memory = crate::semantic_scrub::memory_upper_bound(
+        2,
+        limits.documents.maximum_tenant_bytes,
+        limits.documents.maximum_resource_id_bytes,
+        limits.documents.leaf_page_bytes,
+        limits.terms.leaf_page_bytes,
+        limits.postings.maximum_extent_bytes,
+        limits.postings.maximum_postings,
+        limits.postings.page.maximum_resource_id_bytes,
+    )
+    .unwrap();
+    let constrained = PagedSparseIndexProvider::new(
+        descriptor.provider.clone(),
+        PagedSparseResources::isolated((semantic_memory - 1) as usize),
+    );
+    let reopened = constrained
+        .open_range(descriptor.clone(), &normalized, snapshot.clone())
+        .unwrap();
+    assert_eq!(
+        reopened
+            .scrub(&mut budget(1, total_bytes * 2))
+            .unwrap_err()
+            .code,
+        "INDEX_QUERY_MEMORY"
+    );
+
+    let roomy = PagedSparseIndexProvider::new(
+        descriptor.provider.clone(),
+        PagedSparseResources::isolated(4 * 1024 * 1024),
+    );
+    let reopened = roomy.open_range(descriptor, &normalized, snapshot).unwrap();
+    let successful = reopened.scrub(&mut budget(1, total_bytes * 2)).unwrap();
+    assert_eq!(
+        reopened
+            .scrub(&mut budget(1, successful.checked_bytes - 1))
+            .unwrap_err()
+            .code,
+        "BUDGET_EXCEEDED"
     );
 }

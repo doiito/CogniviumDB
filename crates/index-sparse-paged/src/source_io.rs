@@ -6,6 +6,7 @@ use cognivium_index_api::ArtifactByteSource;
 #[derive(Debug)]
 pub struct PagedSparseReadBudget<'a> {
     caller: &'a mut ResourceBudget,
+    initial_provider_io: u64,
     remaining_provider_io: u64,
 }
 
@@ -17,6 +18,7 @@ impl<'a> PagedSparseReadBudget<'a> {
         caller.check_deadline()?;
         Ok(Self {
             caller,
+            initial_provider_io: maximum_provider_io,
             remaining_provider_io: maximum_provider_io,
         })
     }
@@ -42,6 +44,10 @@ impl<'a> PagedSparseReadBudget<'a> {
 
     pub const fn remaining_provider_io(&self) -> u64 {
         self.remaining_provider_io
+    }
+
+    pub const fn consumed_provider_io(&self) -> u64 {
+        self.initial_provider_io - self.remaining_provider_io
     }
 }
 

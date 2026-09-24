@@ -215,6 +215,41 @@ impl TermDirectory {
             Err(_) => Ok(None),
         }
     }
+
+    /// Visits every canonical entry while retaining at most one decoded leaf.
+    /// Root fences, leaf CRCs and cross-leaf key order are revalidated during
+    /// the pass so callers can use this as a deep-scrub primitive.
+    pub fn visit_entries(
+        &self,
+        budget: &mut PagedSparseReadBudget<'_>,
+        mut visitor: impl FnMut(&TermDirectoryEntry, &mut PagedSparseReadBudget<'_>) -> Result<()>,
+    ) -> Result<u64> {
+        let mut previous_key: Option<TermKey> = None;
+        let mut visited = 0_u64;
+        for root in &self.roots {
+            budget.check_deadline()?;
+            let leaf = read_source(&*self.source, root.offset, root.length as usize, budget)?;
+            if checksum::hash(&leaf) != root.leaf_crc {
+                return Err(corrupt("term directory leaf root CRC mismatch"));
+            }
+            for entry in decode_leaf(&leaf, root, self.limits)? {
+                if previous_key.as_ref().is_some_and(|key| key >= &entry.key) {
+                    return Err(corrupt(
+                        "term directory entries are not increasing across leaves",
+                    ));
+                }
+                visitor(&entry, budget)?;
+                previous_key = Some(entry.key);
+                visited = visited
+                    .checked_add(1)
+                    .ok_or_else(|| corrupt("term directory visited count overflows"))?;
+            }
+        }
+        if visited != self.entry_count {
+            return Err(corrupt("term directory visited count is inconsistent"));
+        }
+        Ok(self.roots.len() as u64)
+    }
 }
 
 pub fn build_term_directory(
