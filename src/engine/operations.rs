@@ -169,6 +169,13 @@ impl Database {
         let claim_vector_index = self.claim_vector_index.read().map_err(lock_error)?;
         let claim_vector_index_delta_seq = claim_vector_index.watermark().delta_seq.0;
         let claim_vector_index_generation = claim_vector_index.descriptor().generation.0;
+        let claim_sparse_index = self.claim_sparse_index.read().map_err(lock_error)?;
+        let claim_sparse_index_delta_seq = claim_sparse_index
+            .as_ref()
+            .map(|index| index.watermark().delta_seq.0);
+        let claim_sparse_index_generation = claim_sparse_index
+            .as_ref()
+            .map(|index| index.descriptor().generation.0);
         let claim_graph_index = self.claim_graph_index.read().map_err(lock_error)?;
         let claim_graph_index_delta_seq = claim_graph_index.watermark().delta_seq.0;
         let claim_graph_index_generation = claim_graph_index.descriptor().generation.0;
@@ -602,6 +609,8 @@ impl Database {
             claim_index_generation,
             claim_vector_index_delta_seq,
             claim_vector_index_generation,
+            claim_sparse_index_delta_seq,
+            claim_sparse_index_generation,
             claim_graph_index_delta_seq,
             claim_graph_index_generation,
             resource_index_delta_seq,

@@ -154,6 +154,14 @@ fn freeze_active_indexes(database: &Database) -> Result<Vec<Arc<dyn MutableIndex
     {
         indexes.push(index);
     }
+    if let Some(index) = database
+        .claim_sparse_index
+        .read()
+        .map_err(lock_error)?
+        .clone()
+    {
+        indexes.push(index);
+    }
     Ok(indexes)
 }
 

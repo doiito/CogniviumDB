@@ -5,7 +5,7 @@ mod external_source;
 mod graph_analytics;
 mod memory;
 #[path = "indexes/learned_sparse.rs"]
-mod sparse_generation;
+pub(super) mod sparse_generation;
 mod sync;
 
 use artifact_open::{PersistentOpenFailure, open_persistent_generation};
@@ -275,10 +275,7 @@ impl Database {
             .ok_or_else(|| Error::Conflict("target index generation is not ready".into()))?;
         let commit_seq = next_sequence(&state)?;
         let index = self.index_handle_or_rebuild(&state, &target)?;
-        index
-            .apply(&[noop_index_delta(commit_seq)?])
-            .map_err(index_error)?;
-        index.verify().map_err(index_error)?;
+        self.prepare_index_catalog_commit(&state, &target, index.as_ref(), CommitSeq(commit_seq))?;
         drop(state);
         self.retained_indexes
             .lock()
@@ -298,7 +295,19 @@ impl Database {
             "index.generation.activated",
             index_id.as_str(),
             generation.0,
-        )?;
+        );
+        if response.is_err() {
+            // The target was intentionally advanced to the catalog commit
+            // before WAL publication so the post-commit synchronizer can
+            // recognize and skip it. A failed catalog commit cannot rewind a
+            // mutable handle; discard it so a retry reopens the immutable
+            // artifact at its durable watermark.
+            self.retained_indexes
+                .lock()
+                .map_err(lock_error)?
+                .remove(&(index_id.clone(), generation));
+        }
+        let response = response?;
         self.set_active_index(&index_id, index)?;
         Ok(response)
     }
@@ -337,10 +346,7 @@ impl Database {
             .ok_or_else(|| Error::Conflict("rollback generation is not retained".into()))?;
         let commit_seq = next_sequence(&state)?;
         let index = self.index_handle_or_rebuild(&state, &target)?;
-        index
-            .apply(&[noop_index_delta(commit_seq)?])
-            .map_err(index_error)?;
-        index.verify().map_err(index_error)?;
+        self.prepare_index_catalog_commit(&state, &target, index.as_ref(), CommitSeq(commit_seq))?;
         drop(state);
         self.retained_indexes
             .lock()
@@ -360,7 +366,14 @@ impl Database {
             "index.generation.rolled_back",
             index_id.as_str(),
             target_generation.0,
-        )?;
+        );
+        if response.is_err() {
+            self.retained_indexes
+                .lock()
+                .map_err(lock_error)?
+                .remove(&(index_id.clone(), target_generation));
+        }
+        let response = response?;
         self.set_active_index(&index_id, index)?;
         Ok(response)
     }
@@ -613,7 +626,10 @@ impl Database {
         {
             runtime.push(("claim-graph-analytics", index));
         }
-        runtime
+        if let Some(index) = self.claim_sparse_index.read().map_err(lock_error)?.clone() {
+            runtime.push(("claim-sparse", index));
+        }
+        let mut health = runtime
             .into_iter()
             .map(|(name, runtime)| {
                 let index_id = IndexId::parse(name).map_err(index_error)?;
@@ -638,7 +654,36 @@ impl Database {
                     next_retry_at: pending.map(|value| value.next_retry_at),
                 })
             })
-            .collect()
+            .collect::<Result<Vec<_>>>()?;
+        for (index_id, pending) in &queue {
+            if health
+                .iter()
+                .any(|record| record.index_id == index_id.as_str())
+            {
+                continue;
+            }
+            let catalog = state
+                .catalog
+                .index_catalog
+                .active(index_id)
+                .map_err(index_error)?;
+            health.push(IndexHealthRecord {
+                index_id: index_id.as_str().into(),
+                status: pending.status,
+                runtime_generation: 0,
+                runtime_watermark: 0,
+                catalog_generation: catalog
+                    .as_ref()
+                    .map(|record| record.descriptor.generation.0),
+                catalog_watermark: catalog.as_ref().map(|record| record.watermark.delta_seq.0),
+                reason_code: Some(pending.reason_code.clone()),
+                trigger_seq: Some(pending.trigger_seq),
+                attempts: pending.attempts,
+                next_retry_at: Some(pending.next_retry_at),
+            });
+        }
+        health.sort_by(|left, right| left.index_id.cmp(&right.index_id));
+        Ok(health)
     }
 
     pub fn run_index_maintenance(&self, tenant: &str) -> Result<IndexMaintenanceResponse> {
@@ -822,6 +867,7 @@ impl Database {
                 &self.artifact_store,
                 &self.index_memory,
                 generation,
+                self.learned_sparse_runtime.as_ref(),
             ) {
                 Ok(index) => {
                     self.metrics
@@ -860,6 +906,34 @@ impl Database {
             .map_err(index_error)
     }
 
+    fn prepare_index_catalog_commit(
+        &self,
+        state: &State,
+        generation: &GenerationRecord,
+        index: &dyn MutableIndex,
+        commit_seq: CommitSeq,
+    ) -> Result<()> {
+        if generation.descriptor.id.as_str() == "claim-sparse" {
+            let runtime = self.learned_sparse_runtime.as_ref().ok_or_else(|| {
+                Error::IncompatibleFormat(
+                    "claim-sparse activation requires its exact model runtime".into(),
+                )
+            })?;
+            sparse_generation::prepare_catalog_commit(
+                state,
+                index,
+                &generation.provider_config,
+                runtime,
+                commit_seq,
+            )
+        } else {
+            index
+                .apply(&[noop_index_delta(commit_seq.0)?])
+                .and_then(|_| index.verify())
+                .map_err(index_error)
+        }
+    }
+
     pub(super) fn set_active_index(
         &self,
         index_id: &IndexId,
@@ -872,6 +946,7 @@ impl Database {
             }
             "claim-fulltext" => *self.claim_index.write().map_err(lock_error)? = index,
             "claim-vector" => *self.claim_vector_index.write().map_err(lock_error)? = index,
+            "claim-sparse" => *self.claim_sparse_index.write().map_err(lock_error)? = Some(index),
             "claim-graph" => *self.claim_graph_index.write().map_err(lock_error)? = index,
             "claim-graph-analytics" => {
                 *self
@@ -911,7 +986,12 @@ impl Database {
                 |current| Some(current.saturating_add(1)),
             );
         }
-        let failures = sync_indexes(&self.retained_indexes, state, seq)?;
+        let failures = sync_indexes(
+            &self.retained_indexes,
+            state,
+            seq,
+            self.learned_sparse_runtime.as_ref(),
+        )?;
         if failures.is_empty() {
             return Ok(());
         }
@@ -927,6 +1007,7 @@ impl Database {
                     failure.index_id.as_str(),
                     "claim-fulltext"
                         | "claim-vector"
+                        | "claim-sparse"
                         | "claim-graph"
                         | "memory-fulltext"
                         | "memory-temporal"
@@ -949,6 +1030,7 @@ impl Database {
                 failure.index_id.as_str(),
                 "claim-fulltext"
                     | "claim-vector"
+                    | "claim-sparse"
                     | "claim-graph"
                     | "claim-graph-analytics"
                     | "memory-fulltext"
@@ -980,6 +1062,10 @@ impl Database {
         let mut exact_fallbacks = 0_u64;
         for (index_id, _) in &fallback_indexes {
             if index_id.as_str() == "claim-graph-analytics" {
+                continue;
+            }
+            if index_id.as_str() == "claim-sparse" {
+                *self.claim_sparse_index.write().map_err(lock_error)? = None;
                 continue;
             }
             let fallback = if index_id.as_str().starts_with("memory-") {
@@ -1167,19 +1253,6 @@ pub(super) fn build_indexes(
     if let Some(runtime) = learned_sparse_runtime {
         registry.register(runtime.provider()).map_err(index_error)?;
     }
-    let sparse_id = IndexId::parse("claim-sparse").map_err(index_error)?;
-    if let Some(active) = state
-        .catalog
-        .index_catalog
-        .active(&sparse_id)
-        .map_err(index_error)?
-    {
-        validate_index_generation(&active)?;
-        return Err(Error::IncompatibleFormat(
-            "active claim-sparse generations require the complete activation and restart lifecycle"
-                .into(),
-        ));
-    }
     let claim_id = IndexId::parse("claim-current").map_err(index_error)?;
     let mut descriptor = IndexDescriptor {
         id: claim_id.clone(),
@@ -1218,6 +1291,71 @@ pub(super) fn build_indexes(
     let mut artifact_quarantines = 0_u64;
     let mut pending_rebuilds = BTreeMap::new();
 
+    let sparse_id = IndexId::parse("claim-sparse").map_err(index_error)?;
+    let claim_sparse_index = if let Some(active) = state
+        .catalog
+        .index_catalog
+        .active(&sparse_id)
+        .map_err(index_error)?
+    {
+        validate_index_generation(&active)?;
+        let runtime = learned_sparse_runtime.ok_or_else(|| {
+            Error::IncompatibleFormat(
+                "active claim-sparse generation requires its exact model runtime".into(),
+            )
+        })?;
+        runtime.require_provider_config(&active.provider_config)?;
+        match open_persistent_generation(
+            state,
+            &registry,
+            artifact_store,
+            index_memory,
+            &active,
+            Some(runtime),
+        ) {
+            Ok(index) => {
+                artifact_opens = artifact_opens.saturating_add(1);
+                Some(index)
+            }
+            Err(failure)
+                if failure.is_memory_pressure()
+                    || (mode == IndexStartupMode::ImmutableReplica
+                        && !failure.permits_immutable_degradation()) =>
+            {
+                return Err(failure.into_error());
+            }
+            Err(failure) => {
+                artifact_fallbacks = artifact_fallbacks.saturating_add(1);
+                let reason_code = failure.reason_code().to_owned();
+                pending_rebuilds.insert(
+                    sparse_id.clone(),
+                    PendingRebuild {
+                        trigger_seq: state.commit_seq,
+                        reason_code,
+                        attempts: 0,
+                        status: IndexHealthStatus::RebuildPending,
+                        next_retry_at: 0,
+                    },
+                );
+                if failure.should_quarantine() {
+                    let key = ArtifactKey {
+                        index_id: active.descriptor.id,
+                        generation: active.descriptor.generation,
+                    };
+                    if artifact_store
+                        .quarantine(&key, "startup artifact verification failed")
+                        .is_ok()
+                    {
+                        artifact_quarantines = artifact_quarantines.saturating_add(1);
+                    }
+                }
+                None
+            }
+        }
+    } else {
+        None
+    };
+
     for (logical_id, target) in [
         ("claim-fulltext", &mut claim_text_index),
         ("claim-vector", &mut claim_vector_index),
@@ -1232,7 +1370,14 @@ pub(super) fn build_indexes(
             continue;
         };
         validate_index_generation(&active)?;
-        match open_persistent_generation(state, &registry, artifact_store, index_memory, &active) {
+        match open_persistent_generation(
+            state,
+            &registry,
+            artifact_store,
+            index_memory,
+            &active,
+            learned_sparse_runtime,
+        ) {
             Ok(index) => {
                 *target = index;
                 artifact_opens = artifact_opens.saturating_add(1);
@@ -1293,7 +1438,14 @@ pub(super) fn build_indexes(
         .map_err(index_error)?;
     let claim_graph_index = if let Some(active) = active_graph {
         validate_index_generation(&active)?;
-        match open_persistent_generation(state, &registry, artifact_store, index_memory, &active) {
+        match open_persistent_generation(
+            state,
+            &registry,
+            artifact_store,
+            index_memory,
+            &active,
+            learned_sparse_runtime,
+        ) {
             Ok(index) => {
                 artifact_opens = artifact_opens.saturating_add(1);
                 index
@@ -1363,7 +1515,14 @@ pub(super) fn build_indexes(
         .map_err(index_error)?
     {
         validate_index_generation(&active)?;
-        match open_persistent_generation(state, &registry, artifact_store, index_memory, &active) {
+        match open_persistent_generation(
+            state,
+            &registry,
+            artifact_store,
+            index_memory,
+            &active,
+            learned_sparse_runtime,
+        ) {
             Ok(index) => {
                 artifact_opens = artifact_opens.saturating_add(1);
                 if let Some(stale_since) = index.stale_since() {
@@ -1474,7 +1633,14 @@ pub(super) fn build_indexes(
         };
         validate_index_generation(&active)?;
         let loaded = if active.artifact.is_some() {
-            open_persistent_generation(state, &registry, artifact_store, index_memory, &active)
+            open_persistent_generation(
+                state,
+                &registry,
+                artifact_store,
+                index_memory,
+                &active,
+                learned_sparse_runtime,
+            )
         } else {
             build_shadow_index(
                 state,
@@ -1534,6 +1700,7 @@ pub(super) fn build_indexes(
         registry,
         claim: claim_text_index,
         claim_vector: claim_vector_index,
+        claim_sparse: claim_sparse_index,
         claim_graph: claim_graph_index,
         claim_graph_analytics,
         resource: resource_index,

@@ -28,6 +28,12 @@ const INDEX_PROVIDER_ID: &str = "builtin.sparse.paged";
 const MAX_MODEL_LOAD_TIMEOUT_MILLIS: u64 = 30 * 60 * 1_000;
 const MAX_GENERATION_TIMEOUT_MILLIS: u64 = 24 * 60 * 60 * 1_000;
 const MAX_GENERATION_SCRUB_IO_BYTES: u64 = 256 * 1024 * 1024 * 1024;
+const MAX_MUTATION_TIMEOUT_MILLIS: u64 = 5 * 60 * 1_000;
+const MAX_CATCH_UP_TIMEOUT_MILLIS: u64 = 24 * 60 * 60 * 1_000;
+const MAX_QUERY_TIMEOUT_MILLIS: u64 = 5 * 60 * 1_000;
+const MAX_QUERY_IO_BYTES: u64 = 64 * 1024 * 1024 * 1024;
+const MAX_CATCH_UP_COMMITS: u64 = 10_000_000;
+const MAX_CATCH_UP_CLAIM_VERSIONS: u64 = 100_000_000;
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct LearnedSparseOnnxRuntimeConfig {
@@ -77,7 +83,12 @@ pub struct LearnedSparseRuntimeConfig {
     pub maximum_model_load_io_bytes: u64,
     pub model_load_timeout_millis: u64,
     pub inference_memory_hard_bytes: usize,
+    /// Transient query-role tokenization/inference and typed embedding output.
+    pub query_inference_memory_hard_bytes: usize,
+    /// Provider-side directory/posting/candidate work.
     pub query_memory_hard_bytes: usize,
+    pub maximum_query_io_bytes: u64,
+    pub query_timeout_millis: u64,
     /// Staging and declared native transient memory for one buffered
     /// generation projection. This child still competes through the process
     /// retained-memory parent.
@@ -85,6 +96,16 @@ pub struct LearnedSparseRuntimeConfig {
     pub generation_timeout_millis: u64,
     pub maximum_generation_scrub_io_bytes: u64,
     pub generation_scrub_timeout_millis: u64,
+    /// Owned typed mutations plus the declared inference transient peak for
+    /// one authoritative commit.
+    pub mutation_memory_hard_bytes: usize,
+    pub mutation_timeout_millis: u64,
+    /// Sorted historical references retained while replaying an artifact to a
+    /// fixed durable head.
+    pub catch_up_memory_hard_bytes: usize,
+    pub maximum_catch_up_commits: u64,
+    pub maximum_catch_up_claim_versions: u64,
+    pub catch_up_timeout_millis: u64,
     /// Canonical serialized [`PagedSparseConfig`]. Keeping this as bytes makes
     /// the exact descriptor digest visible at the Engine boundary.
     pub provider_config: Vec<u8>,
@@ -107,7 +128,13 @@ impl fmt::Debug for LearnedSparseRuntimeConfig {
                 "inference_memory_hard_bytes",
                 &self.inference_memory_hard_bytes,
             )
+            .field(
+                "query_inference_memory_hard_bytes",
+                &self.query_inference_memory_hard_bytes,
+            )
             .field("query_memory_hard_bytes", &self.query_memory_hard_bytes)
+            .field("maximum_query_io_bytes", &self.maximum_query_io_bytes)
+            .field("query_timeout_millis", &self.query_timeout_millis)
             .field(
                 "generation_memory_hard_bytes",
                 &self.generation_memory_hard_bytes,
@@ -121,6 +148,21 @@ impl fmt::Debug for LearnedSparseRuntimeConfig {
                 "generation_scrub_timeout_millis",
                 &self.generation_scrub_timeout_millis,
             )
+            .field(
+                "mutation_memory_hard_bytes",
+                &self.mutation_memory_hard_bytes,
+            )
+            .field("mutation_timeout_millis", &self.mutation_timeout_millis)
+            .field(
+                "catch_up_memory_hard_bytes",
+                &self.catch_up_memory_hard_bytes,
+            )
+            .field("maximum_catch_up_commits", &self.maximum_catch_up_commits)
+            .field(
+                "maximum_catch_up_claim_versions",
+                &self.maximum_catch_up_claim_versions,
+            )
+            .field("catch_up_timeout_millis", &self.catch_up_timeout_millis)
             .field(
                 "provider_config_digest",
                 &Digest::blake3(&self.provider_config),
@@ -152,6 +194,18 @@ impl LearnedSparseRuntimeConfig {
             || self.maximum_generation_scrub_io_bytes > MAX_GENERATION_SCRUB_IO_BYTES
             || self.generation_scrub_timeout_millis == 0
             || self.generation_scrub_timeout_millis > MAX_GENERATION_TIMEOUT_MILLIS
+            || self.mutation_timeout_millis == 0
+            || self.mutation_timeout_millis > MAX_MUTATION_TIMEOUT_MILLIS
+            || self.maximum_catch_up_commits == 0
+            || self.maximum_catch_up_commits > MAX_CATCH_UP_COMMITS
+            || self.maximum_catch_up_claim_versions == 0
+            || self.maximum_catch_up_claim_versions > MAX_CATCH_UP_CLAIM_VERSIONS
+            || self.catch_up_timeout_millis == 0
+            || self.catch_up_timeout_millis > MAX_CATCH_UP_TIMEOUT_MILLIS
+            || self.maximum_query_io_bytes == 0
+            || self.maximum_query_io_bytes > MAX_QUERY_IO_BYTES
+            || self.query_timeout_millis == 0
+            || self.query_timeout_millis > MAX_QUERY_TIMEOUT_MILLIS
             || usize::try_from(self.adapter.resident_memory_reservation_bytes)
                 .map_or(true, |bytes| bytes > self.inference_memory_hard_bytes)
         {
@@ -161,11 +215,20 @@ impl LearnedSparseRuntimeConfig {
             .validate_child_memory_limit(self.inference_memory_hard_bytes)
             .map_err(|error| invalid_stable("inference memory", error))?;
         resources
+            .validate_child_memory_limit(self.query_inference_memory_hard_bytes)
+            .map_err(|error| invalid_stable("query inference memory", error))?;
+        resources
             .validate_child_memory_limit(self.query_memory_hard_bytes)
             .map_err(|error| invalid_stable("query memory", error))?;
         resources
             .validate_child_memory_limit(self.generation_memory_hard_bytes)
             .map_err(|error| invalid_stable("generation memory", error))?;
+        resources
+            .validate_child_memory_limit(self.mutation_memory_hard_bytes)
+            .map_err(|error| invalid_stable("mutation memory", error))?;
+        resources
+            .validate_child_memory_limit(self.catch_up_memory_hard_bytes)
+            .map_err(|error| invalid_stable("catch-up memory", error))?;
         let provider: PagedSparseConfig =
             serde_json::from_slice(&self.provider_config).map_err(|error| {
                 invalid(format!(
@@ -204,11 +267,23 @@ pub(super) struct LearnedSparseRuntime {
     producers: SparseEmbeddingRegistry,
     model_provider_id: ProviderId,
     provider_config: Vec<u8>,
+    provider_config_digest: Digest,
     generation_memory: SharedMemoryBudget,
+    mutation_memory: SharedMemoryBudget,
+    catch_up_memory: SharedMemoryBudget,
+    query_inference_memory: SharedMemoryBudget,
     maximum_generation_entries: usize,
+    maximum_entries_per_document: usize,
+    maximum_apply_io_bytes: u64,
     generation_timeout: Duration,
     maximum_generation_scrub_io_bytes: u64,
     generation_scrub_timeout: Duration,
+    mutation_timeout: Duration,
+    maximum_catch_up_commits: u64,
+    maximum_catch_up_claim_versions: usize,
+    catch_up_timeout: Duration,
+    maximum_query_io_bytes: u64,
+    query_timeout: Duration,
 }
 
 impl fmt::Debug for LearnedSparseRuntime {
@@ -243,8 +318,17 @@ impl LearnedSparseRuntime {
         let query_memory = governor
             .memory_pool(config.query_memory_hard_bytes)
             .map_err(runtime_error)?;
+        let query_inference_memory = governor
+            .memory_pool(config.query_inference_memory_hard_bytes)
+            .map_err(runtime_error)?;
         let generation_memory = governor
             .memory_pool(config.generation_memory_hard_bytes)
+            .map_err(runtime_error)?;
+        let mutation_memory = governor
+            .memory_pool(config.mutation_memory_hard_bytes)
+            .map_err(runtime_error)?;
+        let catch_up_memory = governor
+            .memory_pool(config.catch_up_memory_hard_bytes)
             .map_err(runtime_error)?;
         let mut budget = ResourceBudget::new(
             1,
@@ -270,6 +354,14 @@ impl LearnedSparseRuntime {
             provider_config.build.documents.maximum_total_sparse_entries,
         )
         .map_err(|_| invalid("learned-sparse generation entry limit exceeds this architecture"))?;
+        let maximum_entries_per_document =
+            usize::try_from(provider_config.delta.maximum_entries_per_document).map_err(|_| {
+                invalid("learned-sparse mutation entry limit exceeds this architecture")
+            })?;
+        let maximum_catch_up_claim_versions =
+            usize::try_from(config.maximum_catch_up_claim_versions).map_err(|_| {
+                invalid("learned-sparse catch-up version limit exceeds this architecture")
+            })?;
         let producer: Arc<dyn SparseEmbeddingProducer> = Arc::new(
             FastEmbedSpladeProducer::from_verified_bundle(
                 &bundle,
@@ -292,12 +384,24 @@ impl LearnedSparseRuntime {
             provider,
             producers,
             model_provider_id,
+            provider_config_digest: Digest::blake3(&config.provider_config),
             provider_config: config.provider_config.clone(),
             generation_memory,
+            mutation_memory,
+            catch_up_memory,
+            query_inference_memory,
             maximum_generation_entries,
+            maximum_entries_per_document,
+            maximum_apply_io_bytes: provider_config.delta.maximum_apply_io_bytes,
             generation_timeout: Duration::from_millis(config.generation_timeout_millis),
             maximum_generation_scrub_io_bytes: config.maximum_generation_scrub_io_bytes,
             generation_scrub_timeout: Duration::from_millis(config.generation_scrub_timeout_millis),
+            mutation_timeout: Duration::from_millis(config.mutation_timeout_millis),
+            maximum_catch_up_commits: config.maximum_catch_up_commits,
+            maximum_catch_up_claim_versions,
+            catch_up_timeout: Duration::from_millis(config.catch_up_timeout_millis),
+            maximum_query_io_bytes: config.maximum_query_io_bytes,
+            query_timeout: Duration::from_millis(config.query_timeout_millis),
         })
     }
 
@@ -315,6 +419,18 @@ impl LearnedSparseRuntime {
         &self.generation_memory
     }
 
+    pub(super) fn mutation_memory(&self) -> &SharedMemoryBudget {
+        &self.mutation_memory
+    }
+
+    pub(super) fn catch_up_memory(&self) -> &SharedMemoryBudget {
+        &self.catch_up_memory
+    }
+
+    pub(super) fn query_inference_memory(&self) -> &SharedMemoryBudget {
+        &self.query_inference_memory
+    }
+
     pub(super) fn generation_budget(&self) -> ResourceBudget {
         ResourceBudget::new(
             self.maximum_generation_entries,
@@ -329,6 +445,53 @@ impl LearnedSparseRuntime {
             self.maximum_generation_scrub_io_bytes,
             Deadline::after(self.generation_scrub_timeout),
         )
+    }
+
+    pub(super) fn online_deadline(&self) -> Deadline {
+        Deadline::after(self.mutation_timeout)
+    }
+
+    pub(super) fn catch_up_deadline(&self) -> Deadline {
+        Deadline::after(self.catch_up_timeout)
+    }
+
+    pub(super) fn inference_budget(
+        &self,
+        documents: usize,
+        deadline: Deadline,
+    ) -> Result<ResourceBudget> {
+        let candidates = documents
+            .checked_mul(self.maximum_entries_per_document)
+            .ok_or_else(|| invalid("learned-sparse mutation candidate budget overflows"))?;
+        Ok(ResourceBudget::new(candidates, 0, deadline))
+    }
+
+    pub(super) fn apply_budget(&self, deadline: Deadline) -> ResourceBudget {
+        ResourceBudget::new(0, self.maximum_apply_io_bytes, deadline)
+    }
+
+    pub(super) fn maximum_catch_up_commits(&self) -> u64 {
+        self.maximum_catch_up_commits
+    }
+
+    pub(super) fn maximum_catch_up_claim_versions(&self) -> usize {
+        self.maximum_catch_up_claim_versions
+    }
+
+    pub(super) fn query_deadline(&self) -> Deadline {
+        Deadline::after(self.query_timeout)
+    }
+
+    pub(super) fn query_budget(
+        &self,
+        maximum_candidates: usize,
+        deadline: Deadline,
+    ) -> ResourceBudget {
+        ResourceBudget::new(maximum_candidates, self.maximum_query_io_bytes, deadline)
+    }
+
+    pub(super) fn provider_config_digest(&self) -> &Digest {
+        &self.provider_config_digest
     }
 
     pub(super) fn require_provider_config(&self, config: &[u8]) -> Result<()> {
@@ -400,11 +563,20 @@ mod tests {
             maximum_model_load_io_bytes: 1,
             model_load_timeout_millis: 1,
             inference_memory_hard_bytes: 3 * 1024 * 1024 * 1024,
+            query_inference_memory_hard_bytes: 1024,
             query_memory_hard_bytes: 1024,
+            maximum_query_io_bytes: 1,
+            query_timeout_millis: 1,
             generation_memory_hard_bytes: 1024,
             generation_timeout_millis: 1,
             maximum_generation_scrub_io_bytes: 1,
             generation_scrub_timeout_millis: 1,
+            mutation_memory_hard_bytes: 1024,
+            mutation_timeout_millis: 1,
+            catch_up_memory_hard_bytes: 1024,
+            maximum_catch_up_commits: 1,
+            maximum_catch_up_claim_versions: 1,
+            catch_up_timeout_millis: 1,
             provider_config: b"{}".to_vec(),
         }
     }
@@ -516,11 +688,20 @@ mod tests {
             maximum_model_load_io_bytes: 16 * 1024 * 1024 * 1024,
             model_load_timeout_millis: 60_000,
             inference_memory_hard_bytes: 3 * 1024 * 1024 * 1024,
+            query_inference_memory_hard_bytes: 64 * 1024 * 1024,
             query_memory_hard_bytes: 512 * 1024 * 1024,
+            maximum_query_io_bytes: 4 * 1024 * 1024 * 1024,
+            query_timeout_millis: 30_000,
             generation_memory_hard_bytes: 512 * 1024 * 1024,
             generation_timeout_millis: 60_000,
             maximum_generation_scrub_io_bytes: 16 * 1024 * 1024 * 1024,
             generation_scrub_timeout_millis: 60_000,
+            mutation_memory_hard_bytes: 64 * 1024 * 1024,
+            mutation_timeout_millis: 30_000,
+            catch_up_memory_hard_bytes: 64 * 1024 * 1024,
+            maximum_catch_up_commits: 1_000_000,
+            maximum_catch_up_claim_versions: 1_000_000,
+            catch_up_timeout_millis: 60_000,
             provider_config: valid_provider_config(),
         }
     }

@@ -44,7 +44,43 @@ pub(super) fn open_persistent_generation(
     artifact_store: &dyn ArtifactStore,
     index_memory: &IndexMemoryRuntime,
     generation: &GenerationRecord,
+    learned_sparse_runtime: Option<&learned_sparse::LearnedSparseRuntime>,
 ) -> std::result::Result<Arc<dyn MutableIndex>, PersistentOpenFailure> {
+    if generation.descriptor.id.as_str() == "claim-sparse" {
+        let runtime = learned_sparse_runtime.ok_or_else(|| PersistentOpenFailure::CatchUp {
+            error: Error::IncompatibleFormat(
+                "active claim-sparse generation requires its exact model runtime".into(),
+            ),
+            reason_code: "SPARSE_RUNTIME_UNAVAILABLE".into(),
+        })?;
+        runtime
+            .require_provider_config(&generation.provider_config)
+            .map_err(sparse_catch_up_failure)?;
+        let index = open_verified_artifact_generation(
+            state,
+            registry,
+            artifact_store,
+            index_memory,
+            generation,
+        )
+        .map_err(PersistentOpenFailure::Artifact)?;
+        sparse_generation::catch_up_generation(
+            state,
+            index.as_ref(),
+            &generation.provider_config,
+            runtime,
+        )
+        .map_err(sparse_catch_up_failure)?;
+        if index.watermark().delta_seq < generation.watermark.delta_seq {
+            return Err(PersistentOpenFailure::CatchUp {
+                error: corrupt_message(
+                    "recovered claim-sparse watermark is behind durable catalog",
+                ),
+                reason_code: "INDEX_CATCH_UP_WATERMARK".into(),
+            });
+        }
+        return Ok(index);
+    }
     let index = open_verified_artifact_generation(
         state,
         registry,
@@ -72,6 +108,16 @@ pub(super) fn open_persistent_generation(
         });
     }
     Ok(index)
+}
+
+fn sparse_catch_up_failure(error: Error) -> PersistentOpenFailure {
+    let reason_code = match &error {
+        Error::Backpressure { code, .. } | Error::CodedConflict { code, .. } => code.clone(),
+        Error::DeadlineExceeded => "DEADLINE_EXCEEDED".into(),
+        Error::IncompatibleFormat(_) => "SPARSE_RUNTIME_INCOMPATIBLE".into(),
+        _ => "LEARNED_SPARSE_CATCH_UP_FAILED".into(),
+    };
+    PersistentOpenFailure::CatchUp { error, reason_code }
 }
 
 fn open_verified_artifact_generation(

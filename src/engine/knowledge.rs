@@ -1,3 +1,4 @@
+use super::indexes::sparse_generation;
 use super::*;
 
 impl Database {
@@ -343,20 +344,72 @@ impl Database {
         let claim_index = self.claim_index.read().map_err(lock_error)?.clone();
         let claim_vector_index = self.claim_vector_index.read().map_err(lock_error)?.clone();
         let claim_graph_index = self.claim_graph_index.read().map_err(lock_error)?.clone();
+        let claim_sparse_index = self.claim_sparse_index.read().map_err(lock_error)?.clone();
+        let snapshot = request.snapshot_seq.unwrap_or(state.commit_seq);
+        let (sparse_channel, sparse_degradation) = if snapshot == state.commit_seq {
+            match (
+                self.learned_sparse_runtime.as_ref(),
+                claim_sparse_index.as_deref(),
+            ) {
+                (Some(runtime), Some(index)) => match sparse_generation::query(
+                    runtime,
+                    index,
+                    tenant,
+                    &request.query,
+                    request.max_candidates,
+                    CommitSeq(snapshot),
+                ) {
+                    Ok(channel) => (
+                        Some(retrieval::SparseRetrievalChannel {
+                            ranked_ids: channel.ranked_ids,
+                            generation: channel.generation,
+                            watermark: channel.watermark,
+                        }),
+                        None,
+                    ),
+                    Err(error) => (
+                        None,
+                        Some(format!("learned-sparse channel unavailable: {error}")),
+                    ),
+                },
+                (Some(_), None) => (
+                    None,
+                    Some("learned-sparse channel has no healthy active generation".into()),
+                ),
+                (None, Some(_)) => {
+                    return Err(Error::IncompatibleFormat(
+                        "active claim-sparse index has no model runtime".into(),
+                    ));
+                }
+                (None, None) => (None, None),
+            }
+        } else {
+            (None, None)
+        };
         let mut result = retrieval::retrieve(
             &state,
             claim_index.as_ref(),
             claim_vector_index.as_ref(),
             claim_graph_index.as_ref(),
+            sparse_channel.as_ref(),
             tenant,
             request,
         )?;
+        if let Some(reason) = sparse_degradation {
+            result.degradation.push(reason.clone());
+            result.trace.index_degradation_reason = Some(reason);
+        }
         let queue = self.rebuild_queue.lock().map_err(lock_error)?;
-        let mut reasons = ["claim-fulltext", "claim-vector", "claim-graph"]
-            .into_iter()
-            .filter_map(|name| IndexId::parse(name).ok())
-            .filter_map(|id| queue.get(&id).map(|item| item.reason_code.clone()))
-            .collect::<Vec<_>>();
+        let mut reasons = [
+            "claim-fulltext",
+            "claim-vector",
+            "claim-sparse",
+            "claim-graph",
+        ]
+        .into_iter()
+        .filter_map(|name| IndexId::parse(name).ok())
+        .filter_map(|id| queue.get(&id).map(|item| item.reason_code.clone()))
+        .collect::<Vec<_>>();
         reasons.sort();
         reasons.dedup();
         if !reasons.is_empty() {

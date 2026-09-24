@@ -17,11 +17,19 @@ struct Candidate {
     channels: HashSet<String>,
 }
 
+#[derive(Debug)]
+pub(crate) struct SparseRetrievalChannel {
+    pub(crate) ranked_ids: Vec<String>,
+    pub(crate) generation: u64,
+    pub(crate) watermark: u64,
+}
+
 pub(crate) fn retrieve(
     state: &State,
     text_index: &dyn Index,
     vector_index: &dyn Index,
     graph_index: &dyn Index,
+    sparse: Option<&SparseRetrievalChannel>,
     tenant: &str,
     request: &RetrievalRequest,
 ) -> Result<EvidenceBundle> {
@@ -53,7 +61,12 @@ pub(crate) fn retrieve(
             &query_terms,
             snapshot,
         ) {
-            Ok(ids) => Some(ids),
+            Ok(mut ids) => {
+                if let Some(sparse) = sparse {
+                    ids.extend(sparse.ranked_ids.iter().cloned());
+                }
+                Some(ids)
+            }
             Err(error) => {
                 degradation.push(format!("index fallback: {error}"));
                 None
@@ -104,6 +117,7 @@ pub(crate) fn retrieve(
         &mut candidates,
         &text_ranked,
         &vector_ranked,
+        sparse.map(|channel| channel.ranked_ids.as_slice()),
         request.max_candidates,
     )?;
 
@@ -263,11 +277,14 @@ pub(crate) fn retrieve(
             snapshot_seq: snapshot,
             text_candidates: text_ranked.len(),
             vector_candidates: vector_ranked.len(),
+            sparse_candidates: sparse.map_or(0, |channel| channel.ranked_ids.len()),
             expanded_candidates: expanded,
             filtered_candidates: seed_count,
             elapsed_micros,
             text_index_generation: text_index.descriptor().generation.0,
             vector_index_generation: vector_index.descriptor().generation.0,
+            sparse_index_generation: sparse.map(|channel| channel.generation),
+            sparse_index_watermark: sparse.map(|channel| channel.watermark),
             graph_index_generation: graph_index.descriptor().generation.0,
             graph_access_operator: Some(graph_access_operator),
             graph_adjacency_visits,
@@ -387,6 +404,7 @@ fn merge_ranked_channels(
     candidates: &mut HashMap<String, Candidate>,
     text_ranked: &[(String, f32)],
     vector_ranked: &[(String, f32)],
+    sparse_ranked: Option<&[String]>,
     maximum_items: usize,
 ) -> Result<()> {
     let text_ids = text_ranked
@@ -412,19 +430,26 @@ fn merge_ranked_channels(
             items: vector_ids.as_slice(),
         });
     }
+    if let Some(sparse_ids) = sparse_ranked.filter(|items| !items.is_empty()) {
+        channels.push(RankedChannel {
+            name: "learned_sparse",
+            weight: 1.0,
+            items: sparse_ids,
+        });
+    }
     if channels.is_empty() {
         return Ok(());
     }
     let maximum_items = u32::try_from(maximum_items)
         .map_err(|_| Error::InvalidInput("retrieval candidate limit exceeds u32".into()))?;
     let maximum_unique_candidates = maximum_items
-        .checked_mul(2)
+        .checked_mul(3)
         .ok_or_else(|| Error::InvalidInput("retrieval fusion candidate limit overflows".into()))?;
     let fused = reciprocal_rank_fusion(
         &channels,
         RrfLimits {
             rank_constant: 60,
-            maximum_channels: 2,
+            maximum_channels: 3,
             maximum_items_per_channel: maximum_items,
             maximum_unique_candidates,
         },
@@ -591,10 +616,25 @@ mod tests {
         let high_scale_text = vec![("a".into(), 1_000_000.0), ("b".into(), -99.0)];
         let low_scale_vector = vec![("b".into(), -1.0), ("a".into(), -2.0)];
         let high_scale_vector = vec![("b".into(), 10_000.0), ("a".into(), f32::NAN)];
+        let sparse = vec!["c".into(), "a".into()];
         let mut low_scale = HashMap::new();
         let mut high_scale = HashMap::new();
-        merge_ranked_channels(&mut low_scale, &low_scale_text, &low_scale_vector, 2).unwrap();
-        merge_ranked_channels(&mut high_scale, &high_scale_text, &high_scale_vector, 2).unwrap();
+        merge_ranked_channels(
+            &mut low_scale,
+            &low_scale_text,
+            &low_scale_vector,
+            Some(&sparse),
+            2,
+        )
+        .unwrap();
+        merge_ranked_channels(
+            &mut high_scale,
+            &high_scale_text,
+            &high_scale_vector,
+            Some(&sparse),
+            2,
+        )
+        .unwrap();
         let snapshot = |values: HashMap<String, Candidate>| {
             let mut values = values
                 .into_iter()
@@ -607,6 +647,12 @@ mod tests {
             values.sort();
             values
         };
-        assert_eq!(snapshot(low_scale), snapshot(high_scale));
+        let low_scale = snapshot(low_scale);
+        assert_eq!(low_scale, snapshot(high_scale));
+        assert!(
+            low_scale.iter().any(|(id, _, channels)| {
+                id == "c" && channels == &["learned_sparse".to_owned()]
+            })
+        );
     }
 }

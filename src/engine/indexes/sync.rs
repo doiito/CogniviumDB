@@ -11,13 +11,69 @@ pub(super) fn sync_indexes(
     indexes: &Mutex<RetainedIndexHandles>,
     state: &State,
     seq: u64,
+    learned_sparse_runtime: Option<&learned_sparse::LearnedSparseRuntime>,
 ) -> Result<Vec<IndexSyncFailure>> {
     let claims = claim_deltas(state, seq)?;
     let resources = resource_deltas(state, seq)?;
     let memories = memory_deltas(state, seq)?;
+    let has_sparse = indexes
+        .lock()
+        .map_err(lock_error)?
+        .keys()
+        .any(|(index_id, _)| index_id.as_str() == "claim-sparse");
+    let sparse_batch = has_sparse.then(|| {
+        learned_sparse_runtime
+            .ok_or_else(|| {
+                Error::Conflict("claim-sparse synchronization requires its model runtime".into())
+            })
+            .and_then(|runtime| {
+                sparse_generation::project_online_commit(state, CommitSeq(seq), runtime)
+            })
+    });
     let indexes = indexes.lock().map_err(lock_error)?;
     let mut failures = Vec::new();
     for ((index_id, generation), index) in indexes.iter() {
+        let watermark = index.watermark().delta_seq;
+        if watermark == CommitSeq(seq) {
+            continue;
+        }
+        if watermark.0.checked_add(1) != Some(seq) {
+            failures.push(IndexSyncFailure {
+                index_id: index_id.clone(),
+                generation: *generation,
+                reason_code: "INDEX_SYNC_WATERMARK_GAP".into(),
+            });
+            continue;
+        }
+        if index_id.as_str() == "claim-sparse" {
+            let (batch, runtime) = match (sparse_batch.as_ref(), learned_sparse_runtime) {
+                (Some(Ok(batch)), Some(runtime)) => (batch, runtime),
+                (Some(Err(error)), _) => {
+                    failures.push(IndexSyncFailure {
+                        index_id: index_id.clone(),
+                        generation: *generation,
+                        reason_code: sync_error_code(error),
+                    });
+                    continue;
+                }
+                _ => {
+                    failures.push(IndexSyncFailure {
+                        index_id: index_id.clone(),
+                        generation: *generation,
+                        reason_code: "SPARSE_RUNTIME_UNAVAILABLE".into(),
+                    });
+                    continue;
+                }
+            };
+            if let Err(error) = batch.apply(index.as_ref(), CommitSeq(seq), runtime) {
+                failures.push(IndexSyncFailure {
+                    index_id: index_id.clone(),
+                    generation: *generation,
+                    reason_code: sync_error_code(&error),
+                });
+            }
+            continue;
+        }
         let deltas = match index_id.as_str() {
             "claim-current"
             | "claim-fulltext"
@@ -47,6 +103,14 @@ pub(super) fn sync_indexes(
         }
     }
     Ok(failures)
+}
+
+fn sync_error_code(error: &Error) -> String {
+    match error {
+        Error::Backpressure { code, .. } | Error::CodedConflict { code, .. } => code.clone(),
+        Error::DeadlineExceeded => "DEADLINE_EXCEEDED".into(),
+        _ => "LEARNED_SPARSE_SYNC_FAILED".into(),
+    }
 }
 
 fn claim_deltas(state: &State, seq: u64) -> Result<Vec<IndexDelta>> {
@@ -137,7 +201,100 @@ fn memory_deltas(state: &State, seq: u64) -> Result<Vec<IndexDelta>> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use cognivium_common::{Digest, StableError};
+    use cognivium_index_api::{
+        CapabilitySet, ConsistencyCapability, FormatVersion, Index, IndexDescriptor, IndexQuery,
+        IndexStatistics, IndexWatermark, QueryCapability,
+    };
+    use cognivium_types::{CandidateSet, Domain, ProviderId};
+
     use super::*;
+
+    #[derive(Debug)]
+    struct WatermarkIndex {
+        descriptor: IndexDescriptor,
+        watermark: AtomicU64,
+        applies: AtomicU64,
+    }
+
+    impl WatermarkIndex {
+        fn new(watermark: u64) -> Self {
+            Self {
+                descriptor: IndexDescriptor {
+                    id: IndexId::parse("claim-current").unwrap(),
+                    provider: ProviderId::parse("fixture.index").unwrap(),
+                    domain: Domain::Claim,
+                    capabilities: CapabilitySet {
+                        queries: BTreeSet::from([QueryCapability::Exact]),
+                        consistency: ConsistencyCapability::DeltaAware,
+                        supports_pre_filter: false,
+                        supports_delete: true,
+                    },
+                    format: FormatVersion { major: 1, minor: 0 },
+                    generation: Generation(2),
+                    config_digest: Digest::blake3(b"{}"),
+                },
+                watermark: AtomicU64::new(watermark),
+                applies: AtomicU64::new(0),
+            }
+        }
+    }
+
+    impl Index for WatermarkIndex {
+        fn descriptor(&self) -> &IndexDescriptor {
+            &self.descriptor
+        }
+
+        fn watermark(&self) -> IndexWatermark {
+            let value = CommitSeq(self.watermark.load(Ordering::Relaxed));
+            IndexWatermark {
+                base_seq: value,
+                delta_seq: value,
+                schema_generation: Generation(0),
+                policy_generation: Generation(0),
+            }
+        }
+
+        fn search(
+            &self,
+            _query: &IndexQuery,
+            _budget: &mut ResourceBudget,
+        ) -> cognivium_common::Result<CandidateSet> {
+            Err(StableError::new("UNUSED", "fixture search is unused"))
+        }
+
+        fn statistics(&self) -> cognivium_common::Result<IndexStatistics> {
+            Ok(IndexStatistics {
+                entries: 0,
+                bytes: 0,
+                watermark: self.watermark(),
+            })
+        }
+
+        fn verify(&self) -> cognivium_common::Result<()> {
+            Ok(())
+        }
+
+        fn resident_memory_bytes(&self) -> cognivium_common::Result<u64> {
+            Ok(0)
+        }
+    }
+
+    impl MutableIndex for WatermarkIndex {
+        fn apply(&self, deltas: &[IndexDelta]) -> cognivium_common::Result<IndexWatermark> {
+            self.applies.fetch_add(1, Ordering::Relaxed);
+            if let Some(delta) = deltas.last() {
+                self.watermark.store(delta.commit_seq.0, Ordering::Relaxed);
+            }
+            Ok(self.watermark())
+        }
+
+        fn flush(&self) -> cognivium_common::Result<IndexWatermark> {
+            Ok(self.watermark())
+        }
+    }
 
     #[test]
     fn batches_every_resource_from_one_commit_in_stable_order() {
@@ -167,5 +324,32 @@ mod tests {
             deltas.iter().all(|delta| delta.commit_seq == CommitSeq(9)
                 && delta.operation == DeltaOperation::Delete)
         );
+    }
+
+    #[test]
+    fn preadvanced_commit_is_not_applied_twice_and_gaps_fail_closed() {
+        let current = Arc::new(WatermarkIndex::new(9));
+        let mut handles = RetainedIndexHandles::new();
+        handles.insert(
+            (
+                current.descriptor().id.clone(),
+                current.descriptor().generation,
+            ),
+            current.clone(),
+        );
+        let failures = sync_indexes(&Mutex::new(handles), &State::default(), 9, None).unwrap();
+        assert!(failures.is_empty());
+        assert_eq!(current.applies.load(Ordering::Relaxed), 0);
+
+        let gap = Arc::new(WatermarkIndex::new(7));
+        let mut handles = RetainedIndexHandles::new();
+        handles.insert(
+            (gap.descriptor().id.clone(), gap.descriptor().generation),
+            gap.clone(),
+        );
+        let failures = sync_indexes(&Mutex::new(handles), &State::default(), 9, None).unwrap();
+        assert_eq!(failures.len(), 1);
+        assert_eq!(failures[0].reason_code, "INDEX_SYNC_WATERMARK_GAP");
+        assert_eq!(gap.applies.load(Ordering::Relaxed), 0);
     }
 }

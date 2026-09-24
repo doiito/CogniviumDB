@@ -12,7 +12,7 @@ Engine adapter 负责把权威 Claim 文本投影成 typed `SparseDocument`/`Spa
 
 ## 运行时配置和供应链
 
-`DatabaseConfig` 增加可选 learned-sparse runtime 配置：绝对只读 bundle 路径、bundle limits、FastEmbed Rust adapter limits、模型加载 I/O/deadline、resident inference memory、paged query memory和规范 Provider config。默认 disabled；disabled 时不注册 provider、不创建模型 session，也不改变现有检索结果。
+`DatabaseConfig` 增加可选 learned-sparse runtime 配置：绝对只读 bundle 路径、bundle limits、FastEmbed Rust adapter limits、模型加载 I/O/deadline、resident inference memory、paged query memory、generation/online-mutation/catch-up彼此独立但共享父池的内存上限、各阶段deadline、最大catch-up commit/version数量和规范 Provider config。默认 disabled；disabled 时不注册 provider、不创建模型 session，也不改变现有检索结果。
 
 启用时，Engine 在构建索引 registry 前调用 `open_verified_bundle`，完成路径、普通文件、symlink、大小、摘要、tensor contract和模型身份验证，再从进程共享父内存取得独立 inference/query child pool并创建 Rust producer。bundle identity必须与 Provider config中的`SparseModelIdentity`逐字段相等。失败时 writable startup失败关闭；已经存在 active `claim-sparse` 而运行时未配置模型也失败关闭，不能静默换模型或打开不可查询的代际。
 
@@ -38,7 +38,9 @@ CLI/env 只传显式配置，不接受在线模型仓库URL或隐式用户cache�
 
 每个已提交权威序号只产生一个typed sparse batch：新/仍可见Claim执行document-role推理并upsert；离开Verified/Contested current view的Claim delete；无相关变更时noop。mutation按key规范排序且一个key每commit最多一次。推理和apply在WAL/Storage权威提交之后执行；失败不能回滚权威事实，而是标记该generation不健康、进入有界rebuild queue并使严格模式不可使用该通道。绝不在失败后推进虚假watermark或查询base-only结果。
 
-连续apply只允许当前watermark的next commit。重启时从artifact base watermark按durable record顺序重新投影typed mutations，直到固定head；模型identity或文本投影版本变化必须新建generation，禁止用新模型追平旧ordinal空间。overlay容量耗尽返回shadow rebuild信号，并由现有maintenance退避/合并队列治理。
+连续apply只允许当前watermark的next commit。协调器在每次commit后先核对runtime watermark：已由build/activate预推进到本次commit则跳过，恰好落后一位才apply，超前或落后多位均失败关闭，避免重复apply或跨gap伪造连续性。typed batch从`claim_versions`而不是仅从current map生成，使重启可逐commit重放历史状态；同一批只推理一次并复用于该模型identity下的所有retained generation。
+
+重启时从artifact base watermark按`(system_from, tenant, claim id)`顺序收集受硬数量和内存上限约束的历史版本，再逐commit投影typed mutations直到固定head；无Claim变化的commit显式noop。catch-up使用单一总deadline，单commit inference/apply各自使用共享截止点与有界candidate/I/O预算，不允许通过逐commit重置deadline绕开总门禁。模型identity或文本投影版本变化必须新建generation，禁止用新模型追平旧ordinal空间。overlay容量耗尽返回shadow rebuild信号，并由现有maintenance退避/合并队列治理。
 
 ## 查询、融合和权威复核
 
@@ -60,4 +62,6 @@ BM25、learned-sparse、dense、graph四通道先各自截断并保留rank/prove
 
 当前已进一步注册仅与`builtin.sparse.paged`兼容的`claim-sparse`构建域，并交付受父池治理的typed权威投影、显式snapshot watermark、buffered build、容量治理原子发布、verified-range重开、四文件`FullArtifact` scrub，以及连续typed noop后才写Ready Catalog的路径。空authority与document commit早于snapshot的水位合同已有固定测试；scrub、追平或Catalog失败仍隔离新artifact并保留旧active。
 
-激活/回滚、在线typed mutation、重启连续追平、查询融合和真实模型E2E尚未接入，因此本 ADR 仍是`Partial`。Ready generation当前不是可查询通道；启动遇到无法由本切片完整恢复的active `claim-sparse` Catalog时失败关闭，不会静默忽略或回退。不得从构建成功推断完整learned-sparse生命周期已交付。
+后续生命周期切片已实现active handle安装、同模型回滚、按`claim_versions`逐commit生成upsert/delete/noop、所有retained sparse generation共享一次推理结果、失败摘除与rebuild排队、受总commit/version/memory/deadline约束的restart catch-up，以及当前快照query-role推理和typed查询。同步器统一识别build/activate已预推进的commit并跳过重复apply，对gap或超前水位失败关闭。启动遇到active generation但缺少或不匹配模型runtime时失败关闭；artifact/provider失败遵循既有隔离、降级和维护队列语义。
+
+查询结果经tenant/current snapshot验证后仍由权威Claim状态、valid-time和Evidence路径复核；learned-sparse以独立rank加入当前BM25/dense RRF，原始dot-product不参与跨通道相加，trace报告候选数、generation和watermark。graph仍沿用RRF后的独立扩展规则，所以完整四通道RRF、严格/最佳努力显式模式、真实模型build→restart→query E2E及质量/性能证据尚未关闭，本 ADR 继续保持`Partial`。

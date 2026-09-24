@@ -565,6 +565,8 @@ pub struct MetricsSnapshot {
     pub claim_index_generation: u64,
     pub claim_vector_index_delta_seq: u64,
     pub claim_vector_index_generation: u64,
+    pub claim_sparse_index_delta_seq: Option<u64>,
+    pub claim_sparse_index_generation: Option<u64>,
     pub claim_graph_index_delta_seq: u64,
     pub claim_graph_index_generation: u64,
     pub resource_index_delta_seq: u64,
@@ -742,6 +744,7 @@ pub struct Database {
     metrics: Metrics,
     claim_index: RwLock<Arc<dyn MutableIndex>>,
     claim_vector_index: RwLock<Arc<dyn MutableIndex>>,
+    claim_sparse_index: RwLock<Option<Arc<dyn MutableIndex>>>,
     claim_graph_index: RwLock<Arc<dyn MutableIndex>>,
     claim_graph_analytics_index: RwLock<Option<Arc<dyn MutableIndex>>>,
     resource_index: RwLock<Arc<dyn MutableIndex>>,
@@ -774,6 +777,7 @@ struct BuiltIndexes {
     registry: Arc<IndexRegistry>,
     claim: Arc<dyn MutableIndex>,
     claim_vector: Arc<dyn MutableIndex>,
+    claim_sparse: Option<Arc<dyn MutableIndex>>,
     claim_graph: Arc<dyn MutableIndex>,
     claim_graph_analytics: Option<Arc<dyn MutableIndex>>,
     resource: Arc<dyn MutableIndex>,
@@ -1232,6 +1236,12 @@ impl Database {
                 index.clone(),
             );
         }
+        if let Some(index) = &indexes.claim_sparse {
+            retained_indexes.insert(
+                (index.descriptor().id.clone(), index.descriptor().generation),
+                index.clone(),
+            );
+        }
         let metrics = Metrics::default();
         metrics.recoveries.store(1, Ordering::Relaxed);
         metrics.ordered_identity_startup_degradations.store(
@@ -1297,6 +1307,7 @@ impl Database {
             metrics,
             claim_index: RwLock::new(indexes.claim),
             claim_vector_index: RwLock::new(indexes.claim_vector),
+            claim_sparse_index: RwLock::new(indexes.claim_sparse),
             claim_graph_index: RwLock::new(indexes.claim_graph),
             claim_graph_analytics_index: RwLock::new(indexes.claim_graph_analytics),
             resource_index: RwLock::new(indexes.resource),

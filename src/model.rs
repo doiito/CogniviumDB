@@ -420,6 +420,8 @@ pub struct RetrievalTrace {
     pub snapshot_seq: u64,
     pub text_candidates: usize,
     pub vector_candidates: usize,
+    #[serde(default)]
+    pub sparse_candidates: usize,
     pub expanded_candidates: usize,
     pub filtered_candidates: usize,
     pub elapsed_micros: u64,
@@ -427,6 +429,10 @@ pub struct RetrievalTrace {
     pub text_index_generation: u64,
     #[serde(default)]
     pub vector_index_generation: u64,
+    #[serde(default)]
+    pub sparse_index_generation: Option<u64>,
+    #[serde(default)]
+    pub sparse_index_watermark: Option<u64>,
     #[serde(default)]
     pub graph_index_generation: u64,
     #[serde(default)]
