@@ -1,0 +1,49 @@
+# ADR 0286：Engine learned-sparse generation、在线追平与检索边界
+
+- 状态：Accepted；实现前冻结
+- 日期：2026-09-24
+- 关联：ADR-0279、ADR-0282～0285、Engine index generation、hybrid retrieval
+
+## 目标与边界
+
+把 Rust learned-sparse producer 和分页 Provider 接入 Engine 的构建、发布、激活、在线提交、重启、回滚、备份恢复与检索路径。新增固定逻辑索引 `claim-sparse`，首个 provider id 为 `builtin.sparse.paged`，domain 为 `Claim`。该通道是 BM25 的语义补充，不替代 BM25、dense vector 或 graph。
+
+Engine adapter 负责把权威 Claim 文本投影成 typed `SparseDocument`/`SparseMutation`；不得把 ordinal/weight 编码进字符串 field、通用 `IndexDelta` 或 lexical `Analyzer`。Provider 继续拒绝 generic build/query/apply，保证模型命名空间不会出现旁路。生产实现保持 Rust；不启动 Python、shell、远程推理进程，也不在首次请求下载模型。
+
+## 运行时配置和供应链
+
+`DatabaseConfig` 增加可选 learned-sparse runtime 配置：绝对只读 bundle 路径、bundle limits、FastEmbed Rust adapter limits、模型加载 I/O/deadline、resident inference memory、paged query memory和规范 Provider config。默认 disabled；disabled 时不注册 provider、不创建模型 session，也不改变现有检索结果。
+
+启用时，Engine 在构建索引 registry 前调用 `open_verified_bundle`，完成路径、普通文件、symlink、大小、摘要、tensor contract和模型身份验证，再从进程共享父内存取得独立 inference/query child pool并创建 Rust producer。bundle identity必须与 Provider config中的`SparseModelIdentity`逐字段相等。失败时 writable startup失败关闭；已经存在 active `claim-sparse` 而运行时未配置模型也失败关闭，不能静默换模型或打开不可查询的代际。
+
+CLI/env 只传显式配置，不接受在线模型仓库URL或隐式用户cache。Debug、metrics和错误不得暴露路径内容或模型字节。x86-64/ARM64使用同一manifest身份，但native runtime制品各自接受供应链和原生测试门禁。
+
+## 构建、发布和激活
+
+通用 index management API 保持不变，但 `prepare_index_generation` 对 `LearnedSparse` capability分派到独立模块 `engine/indexes/learned_sparse.rs`。在持有固定权威 State snapshot期间按 `(tenant, claim id)` 排序访问当前 Verified/Contested Claim，使用与BM25相同的规范可检索文本拼接规则，逐条执行 document-role推理并形成typed文档。
+
+构建前先做不保留embedding的shape pass：核对文档数、文本总量/单条上限，逐条调用producer memory estimate并冻结最大推理峰值；随后把 producer transient、typed source batch和 Provider `build_sparse_memory` 放进同一父内存准入。buffered首版只在配置硬上限内启用；超过上限返回明确的`EXTERNAL_BUILD_REQUIRED`，不回退到无治理全量集合。External builder完成前不得宣称任意数据规模生产构建。
+
+发布复用 LocalArtifactStore 的私有namespace、容量permit、Manifest和no-replace原子切换。发布后必须以verified-range重开、执行ADR-0285 `FullArtifact` scrub、追平到当前head、verify，再写 Ready Catalog。任何推理、内存、I/O、容量、scrub或Catalog失败都不产生可激活generation，并保留旧active。
+
+激活、回滚、reclaim、reader lease、quarantine、backup/restore和restart使用现有generation状态机。`validate_index_generation`、`index_domain`、active handle安装和startup reopen显式列出`claim-sparse`，未知provider仍失败关闭。
+
+## 在线提交与故障语义
+
+每个已提交权威序号只产生一个typed sparse batch：新/仍可见Claim执行document-role推理并upsert；离开Verified/Contested current view的Claim delete；无相关变更时noop。mutation按key规范排序且一个key每commit最多一次。推理和apply在WAL/Storage权威提交之后执行；失败不能回滚权威事实，而是标记该generation不健康、进入有界rebuild queue并使严格模式不可使用该通道。绝不在失败后推进虚假watermark或查询base-only结果。
+
+连续apply只允许当前watermark的next commit。重启时从artifact base watermark按durable record顺序重新投影typed mutations，直到固定head；模型identity或文本投影版本变化必须新建generation，禁止用新模型追平旧ordinal空间。overlay容量耗尽返回shadow rebuild信号，并由现有maintenance退避/合并队列治理。
+
+## 查询、融合和权威复核
+
+`retrieve`在当前snapshot且通道健康时，对原始query执行query-role Rust推理，调用typed `search_sparse`。候选只携带tenant过滤证明，仍必须经过当前权威 Claim状态、valid-time、tenant、policy和Evidence复核。历史snapshot保持权威精确路径，不借用当前稀疏代际。
+
+BM25、learned-sparse、dense、graph四通道先各自截断并保留rank/provenance，再用有界RRF融合；不得直接相加dot-product、BM25或cosine原始分数。响应 trace 增加模型/索引generation、水位、候选数、authority examined/matched、推理/索引降级原因；best-effort模式明确列出缺失通道，strict模式失败。实体精确规则与graph扩展的现有后处理必须在四通道RRF语义稳定后单独版本化，不能冒充稀疏分数。
+
+## 模块与门禁
+
+实现拆为运行时配置/加载、权威投影、generation、sync、query adapter和测试模块；不继续扩大`engine.rs`或`indexes.rs`，每个文件保持3000行以内。
+
+验收至少覆盖：disabled兼容；真实离线bundle Rust推理；build→publish→FullArtifact→activate→query；update/delete/noop追平；推理失败、模型漂移、overlay满、内存/I/O/deadline/容量一字节不足；restart、rollback、reader pin、quarantine、backup/restore；跨tenant/状态/valid-time不泄漏；四通道RRF provenance；HTTP E2E。性能报告必须来自`/dev-data`持久盘，拆分tokenize/infer/postprocess/build/query P50/P95/P99、RSS和I/O；原生x86-64与ARM64均通过后才关闭平台门禁。
+
+本 ADR 完成后仍需独立交付External sparse build、目标中英文金标质量、物理HDD并发干扰和双原生性能，不能由功能E2E替代。
