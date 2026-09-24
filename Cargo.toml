@@ -26,6 +26,7 @@ members = [
     "crates/learned-sparse-fastembed",
     "crates/ranking",
     "crates/index-sparse-core",
+    "crates/index-sparse-paged",
     "crates/index-runtime",
     "crates/analyzer-unicode",
     "crates/index-artifact-local",

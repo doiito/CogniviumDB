@@ -618,6 +618,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "cognivium-index-sparse-paged"
+version = "0.1.0"
+dependencies = [
+ "cognivium-common",
+ "cognivium-types",
+]
+
+[[package]]
 name = "cognivium-index-vector-paged"
 version = "0.1.0"
 dependencies = [

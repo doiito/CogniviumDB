@@ -1,6 +1,6 @@
 # ADR 0282：learned-sparse 分页制品、预算查询与发布恢复
 
-- 状态：Accepted；先实现格式/查询 oracle，再接入通用 generation 生命周期
+- 状态：Partial；已实现posting page codec foundation，range Provider与generation仍开放
 - 日期：2026-09-24
 - 关联：ADR-0279、ArtifactStore、ExternalBuild、HDD、x86-64/ARM64
 
@@ -65,4 +65,4 @@ CRC使用共通可选硬件加速adapter，强身份使用BLAKE3；CRC不是认�
 
 ## 当前完成判定
 
-本 ADR 先于实现冻结。当前只有resident语义oracle；四文件分页格式、range provider、external build、generation/Engine生命周期、故障矩阵和双原生物理介质证据均未完成，状态保持`Accepted/Not implemented`。
+本 ADR 已先于实现冻结。当前已有resident语义oracle，以及独立`index-sparse-paged`的raw weighted-posting page codec：专属magic/version、tenant/term/page/前页链身份、严格ResourceId顺序、canonical有限正FP32、checked shape、header/encoded/decoded CRC与跨架构golden已自动化验证。term/document目录、压缩页、完整四文件强摘要、range Provider、external build、generation/Engine生命周期、故障矩阵和双原生物理介质证据均未完成，状态保持`Partial`。

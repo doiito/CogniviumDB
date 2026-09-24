@@ -12,6 +12,7 @@
 - ONNX Runtime 是显式供应链制品：Linux loader 用 `NOFOLLOW` 打开绝对路径，按上限流式读取并扣减 deadline/I/O budget，核对 BLAKE3 后通过 `/proc/self/fd/<fd>` 加载已验证 inode；同进程不同 runtime digest 或绕过该 adapter 的预初始化均失败关闭。
 - `index-sparse-core`实现与BM25 position posting分离的resident加权倒排语义oracle。base和delta按tenant/词表ordinal组织，overlay对base执行逐document遮蔽；一个commit先在影子overlay完成身份、稀疏shape、重复key和全局容量复核，再一次发布水位。查询只接受当前水位，按query term ID固定次序累加有限dot-product、按Resource ID稳定破同分，并对唯一候选只扣一次共享预算。
 - `ranking`实现不携带raw score的有界RRF。通道顺序先规范化，每通道重复候选、重复通道名、非有限/非正权重及候选上限均失败关闭；Engine现有text/vector融合已改用该共通模块，不再把BM25 overlap或cosine原始尺度混入RRF。
+- `index-sparse-paged`按ADR-0282先实现独立raw weighted-posting page codec。格式不与BM25共享record kind；header绑定tenant、term、page ordinal、continuation与前页CRC，payload只接受ResourceId严格递增、有限正FP32权重，并以header/encoded/decoded CRC、精确长度、尾随拒绝和跨架构BLAKE3 golden保护。它尚不是完整range Provider。
 - 所有新增产品源码为 Rust，`#![forbid(unsafe_code)]`；生产请求路径不调用 Python、shell、远程模型 API，也不在首次请求下载模型。其他语言实现只可用于离线 oracle。
 
 ## 已执行证据
@@ -19,8 +20,8 @@
 以下门禁在 Rust 1.98.1、本地 x86-64 环境通过：
 
 ```text
-cargo test -p cognivium-index-api -p cognivium-learned-sparse-model -p cognivium-learned-sparse-fastembed -p cognivium-index-sparse-core -p cognivium-ranking --offline
-cargo clippy -p cognivium-index-api -p cognivium-learned-sparse-model -p cognivium-learned-sparse-fastembed -p cognivium-index-sparse-core -p cognivium-ranking --all-targets --all-features --offline -- -D warnings
+cargo test -p cognivium-index-api -p cognivium-learned-sparse-model -p cognivium-learned-sparse-fastembed -p cognivium-index-sparse-core -p cognivium-index-sparse-paged -p cognivium-ranking --offline
+cargo clippy -p cognivium-index-api -p cognivium-learned-sparse-model -p cognivium-learned-sparse-fastembed -p cognivium-index-sparse-core -p cognivium-index-sparse-paged -p cognivium-ranking --all-targets --all-features --offline -- -D warnings
 cargo test --workspace --all-targets --all-features --offline
 cargo clippy --workspace --all-targets --all-features --offline -- -D warnings
 cargo build --locked --workspace --profile production --all-targets --all-features --offline
@@ -36,6 +37,6 @@ cargo build --locked --workspace --profile production --all-targets --all-featur
 
 - 尚未用真实 SPLADE ONNX/tokenizer bundle 与签名 ONNX Runtime 运行推理 E2E；当前仅证明 adapter 可构建、供应链边界和后处理 oracle。
 - fast runtime 内部后处理的输出还需与本项目 Rust oracle及非 Rust参考向量做真实模型逐项差分；deadline 只能在推理前后检查，ONNX 单次运行的协作式取消仍开放。
-- resident加权posting、base+delta语义oracle和可复用RRF已实现；分页artifact、generation/Engine learned-sparse接入、scrub、备份恢复、完整BM25+sparse+dense+graph融合、API/SDK与explain/provenance尚未实现。当前graph/entity规则仍在RRF后计分，不能宣称四通道尺度隔离已完成。
+- resident加权posting、base+delta语义oracle、可复用RRF和raw posting page codec已实现；term/document分页目录、完整artifact/range Provider、generation/Engine learned-sparse接入、scrub、备份恢复、完整BM25+sparse+dense+graph融合、API/SDK与explain/provenance尚未实现。当前graph/entity规则仍在RRF后计分，不能宣称四通道尺度隔离已完成。
 - 模型 session 当前为单实例互斥；批量调度、受限 session pool、并发公平性、native allocation 与进程 RSS 实测尚未完成。
 - 当前没有英文/中文金标 Recall/MRR/nDCG、持久磁盘性能、长稳、原生 ARM64 或物理 HDD 证据。不得据此宣称中文质量提升、生产启用或完整 learned-sparse 已交付。
