@@ -1,6 +1,6 @@
 # ADR 0284：learned-sparse 分页 Provider 适配与生命周期边界
 
-- 状态：Partial；buffered/range adapter已实现，External/Engine/完整语义scrub仍开放
+- 状态：Partial；buffered/range adapter已实现，完整语义scrub按ADR-0285冻结设计，External/Engine仍开放
 - 日期：2026-09-24
 - 关联：ADR-0279、ADR-0282、ADR-0283、IndexProvider、IndexMemoryRuntime
 
