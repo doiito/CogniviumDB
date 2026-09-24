@@ -2,6 +2,17 @@
 
 状态：Living document。每个 `Complete` 必须同时有实现、自动化测试和运维边界；只有 SPI 或设计不得标记完成。
 
+## 2026-09-24 新增需求：量化、learned-sparse、SDK 与 MCP
+
+以下四项已完成设计冻结，当前均为 `Planned`，不得从 ADR 的存在推断实现完成：
+
+- [ADR-0278](adr/0278-portable-rabitq-quantization.md)：可扩展量化 SPI、RaBitQ 1-bit 候选后端、FP32 精确重排、Extended 4/7-bit、x86-64 AVX2/AVX-512 与 ARM64 NEON 的差分/性能门禁。压缩收益按总 artifact/常驻内存实测，不使用理论位载荷冒充整索引收益。
+- [ADR-0279](adr/0279-rust-learned-sparse-retrieval.md)：生产路径完全使用 Rust 的 SPLADE/learned-sparse 推理，独立于 lexical Analyzer，复用加权倒排基础设施并以 RRF 加入 BM25/dense/graph hybrid。Python 或其他语言实现只能作为离线 oracle，不得成为 daemon 运行时。
+- [ADR-0280](adr/0280-python-typescript-sdk.md)：Python sync/async 与 TypeScript ESM SDK，共享现有 protocol golden、安全边界、分页和真实服务 E2E。
+- [ADR-0281](adr/0281-agent-mcp-server.md)：独立 Rust MCP server，经稳定 SDK 访问数据库，支持有界 resources/tools、最小权限、审计、取消和协议互操作；不直接依赖 Engine。
+
+所有新增生产代码继续使用 Rust 1.98.1；Linux x86-64 与原生 ARM64 是发布硬门禁。持久性能测试不得位于 `/tmp`/tmpfs，物理 HDD 结论必须来自物理机械盘 cold/warm/mixed 证据。
+
 ADR-0187及[整数块编码验证](INTEGER_CODEC_VERIFICATION.md)新增独立、可扩展的整数codec/kernel架构：
 128-value FOR-BitPack/Raw64独立块、块级encoded/decoded CRC、容器强摘要、选择性解码、typed v1/v2兼容
 和高熵完整成本回退均已实现。x86-64持久Virtual Disk五分布×30对证明可压缩分布减少46.05%～96.05%

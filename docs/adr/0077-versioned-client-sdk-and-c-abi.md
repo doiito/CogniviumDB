@@ -2,13 +2,13 @@
 
 - 状态：Accepted；按独立可验证切片实施
 - 日期：2026-09-11
-- 关联：API/ABI 边界、Rust/Go/Java 8 SDK、嵌入式调用、QueryContext、跨架构发布门禁
+- 关联：API/ABI 边界、Rust/Go/Java 8/Python/TypeScript SDK、嵌入式调用、QueryContext、跨架构发布门禁
 
 ## 背景与问题
 
 服务端已有 `/v1` HTTP/JSON 路由、稳定错误 envelope 和 Rust 进程内 API，但尚无可发布的客户端包或 C ABI。直接把内部 model、Rust ABI 或零散 URL 暴露给调用方，会让字段演进、错误重试、路径转义、deadline、鉴权和内存所有权在各语言中分叉。仅生成一组未经行为测试的类型也不能满足生产 SDK：网络故障与服务端业务错误必须可区分，写入幂等边界必须显式，响应与流式页必须有上限，Java 产物必须确实为 Java 8 bytecode，C 调用不得依赖 Rust 布局或让 panic 跨界。
 
-本 ADR 先冻结协议、所有权和兼容规则，再实现 Rust、Go、Java 8 与 C 的纵向切片。任一语言只有在真实服务 E2E、负路径和制品门禁通过后才记为已实现；通用 raw JSON transport 不冒充全部 typed API 或 Arrow streaming 已完成。
+本 ADR 先冻结协议、所有权和兼容规则，再实现 Rust、Go、Java 8、Python、TypeScript 与 C 的纵向切片。Python/TypeScript 的详细决策见 ADR-0280。任一语言只有在真实服务 E2E、负路径和制品门禁通过后才记为已实现；通用 raw JSON transport 不冒充全部 typed API 或 Arrow streaming 已完成。
 
 ## 决策
 
