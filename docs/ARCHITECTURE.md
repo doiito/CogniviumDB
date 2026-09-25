@@ -128,6 +128,7 @@ ADR-0271把repair transfer receipt升级为v2：HTTP客户端先显式构造Requ
 - `vector-metric`：向量数值信任边界；统一 Cosine/L2/L2-square/Inner Product/Poincaré/Lorentz、角色化单位归一化、scalar 与 little-endian 页字节 authority，并以可替换 kernel registry 隔离后续硬件实现。
 - `vector-graph`：VectorAlgorithm 子 SPI 的确定性分层邻接图；构建顺序、level、邻接和 tie-break 固定，tenant 间无入口或边，artifact v3 绑定 metric/曲率/normalization，decoder 使用 checked arithmetic 并兼容 v1/v2。
 - `index-api::quantization`：provider-neutral `VectorQuantizer`/`QuantizedVectorSet` SPI 与不可替换 registry；量化身份、能力、构建/打开内存、artifact shape、查询准备、候选估计和“概率误差估计/已证明下界”在类型上分离。
+- `vector-quantized`：可移植 FP16/BF16/SQ8 provider；统一版本化小端容器、逐段 CRC/完整摘要、FP16/BF16 ties-to-even、generation-segment 逐维 SQ8 参数及无分配四 metric 估计。三种独立量化图只负责候选，ANN 继续使用 FP32 authority 精排。
 - `vector-rabitq`：safe Rust 的可移植 RaBitQ 1-bit 标量 oracle；确定性 FHT/Kac 旋转、中心化符号码、逐向量校正因子，以及小端版本化 section CRC/全 payload BLAKE3 artifact。Cosine 在量化前规范化，L2 保持原空间；概率误差项不用于安全剪枝。
 - `vector-rabitq-graph`：独立量化分层候选图；artifact 只保留租户隔离拓扑、原向量摘要和量化 section，不保留重复 FP32。查询访问数同时受 `max_visits` 和请求 `ResourceBudget` 约束，结果交给 `index-ann` 的 FP32 authority table 精确重排。
 - `index-ann`：算法无关的持久向量 provider；固定 dimension/metric/normalization/seed，保存独立精确向量表，合并 base ANN 与 delta exact scan 后统一 exact rerank，并以 exact oracle 的 Recall@K 阈值阻止低质量 generation。打开时交叉验证图与向量表的 point count 和逐点 prepared 向量摘要。

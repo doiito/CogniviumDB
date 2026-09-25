@@ -58,7 +58,9 @@ impl VectorQuantizer for PortableRaBitQ1 {
         VectorQuantizerCapabilities {
             bits_per_dimension: 1,
             supports_l2: true,
+            supports_l2_squared: false,
             supports_cosine: true,
+            supports_inner_product: false,
             reports_error_estimate: true,
             portable_artifact: true,
         }

@@ -39,7 +39,11 @@ impl VectorQuantizerIdentity {
 pub struct VectorQuantizerCapabilities {
     pub bits_per_dimension: u8,
     pub supports_l2: bool,
+    #[serde(default)]
+    pub supports_l2_squared: bool,
     pub supports_cosine: bool,
+    #[serde(default)]
+    pub supports_inner_product: bool,
     pub reports_error_estimate: bool,
     pub portable_artifact: bool,
 }
@@ -48,7 +52,10 @@ impl VectorQuantizerCapabilities {
     pub fn validate(self) -> Result<Self> {
         if self.bits_per_dimension == 0
             || self.bits_per_dimension > 32
-            || (!self.supports_l2 && !self.supports_cosine)
+            || (!self.supports_l2
+                && !self.supports_l2_squared
+                && !self.supports_cosine
+                && !self.supports_inner_product)
             || !self.portable_artifact
         {
             return Err(contract("vector quantizer capabilities are invalid"));
@@ -60,10 +67,9 @@ impl VectorQuantizerCapabilities {
         match metric {
             VectorMetric::L2 => self.supports_l2,
             VectorMetric::Cosine => self.supports_cosine,
-            VectorMetric::L2Squared
-            | VectorMetric::InnerProduct
-            | VectorMetric::Poincare
-            | VectorMetric::Lorentz => false,
+            VectorMetric::L2Squared => self.supports_l2_squared,
+            VectorMetric::InnerProduct => self.supports_inner_product,
+            VectorMetric::Poincare | VectorMetric::Lorentz => false,
         }
     }
 }
@@ -310,7 +316,9 @@ mod tests {
             VectorQuantizerCapabilities {
                 bits_per_dimension: 1,
                 supports_l2: true,
+                supports_l2_squared: false,
                 supports_cosine: false,
+                supports_inner_product: false,
                 reports_error_estimate: false,
                 portable_artifact: true,
             }

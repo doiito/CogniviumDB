@@ -345,10 +345,9 @@ fn metric_byte(metric: VectorMetric) -> u8 {
     match metric {
         VectorMetric::Cosine => 1,
         VectorMetric::L2 => 2,
-        VectorMetric::L2Squared
-        | VectorMetric::InnerProduct
-        | VectorMetric::Poincare
-        | VectorMetric::Lorentz => 0,
+        VectorMetric::L2Squared => 3,
+        VectorMetric::InnerProduct => 4,
+        VectorMetric::Poincare | VectorMetric::Lorentz => 0,
     }
 }
 
@@ -356,6 +355,8 @@ fn parse_metric(value: u8) -> Result<VectorMetric> {
     match value {
         1 => Ok(VectorMetric::Cosine),
         2 => Ok(VectorMetric::L2),
+        3 => Ok(VectorMetric::L2Squared),
+        4 => Ok(VectorMetric::InnerProduct),
         _ => Err(corrupt("quantized graph metric is unknown")),
     }
 }

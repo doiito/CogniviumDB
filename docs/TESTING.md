@@ -244,6 +244,8 @@ resource-governor门禁证明bootstrap计数原子采纳、总额度少一拒绝
 
 ## 尚需外部认证
 
+FP16/BF16/SQ8 的默认单元与集成门禁覆盖位模式、四 metric 解码 oracle、artifact 损坏、预算、registry、量化图和 ANN FP32 精排。可选 production profile 必须把 `COGNIVIUM_QUANTIZED_PERF_REPORT` 设为持久卷绝对路径，运行 `cargo test --locked --offline --profile production -p cognivium-vector-quantized --test performance -- --ignored --exact persistent_scalar_quantizer_profile --nocapture`；测试执行至少 30 样本并报告完整 artifact/raw、build/full-scan P50/P95/P99 与合成 Recall@10。它是内存 CPU/容量 smoke，不是物理 HDD、真实领域质量或原生 ARM64认证；详见 [SCALAR_QUANTIZATION_VERIFICATION.md](SCALAR_QUANTIZATION_VERIFICATION.md)。
+
 30 天混合负载、断电级故障、磁盘满、文件系统差异、KMS/密钥轮换、漏洞扫描、渗透测试和跨版本滚动升级需要独立环境与时间窗口。通过这些门禁前版本标识保持 Production Preview。
 ## 有界备份发布门禁
 

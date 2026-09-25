@@ -461,6 +461,7 @@ dependencies = [
  "cognivium-index-artifact-local",
  "cognivium-types",
  "cognivium-vector-graph",
+ "cognivium-vector-quantized",
  "cognivium-vector-rabitq",
  "cognivium-vector-rabitq-graph",
  "serde",
@@ -1031,6 +1032,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "cognivium-vector-quantized"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "cognivium-common",
+ "cognivium-index-api",
+ "cognivium-types",
+ "cognivium-vector-rabitq-graph",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "cognivium-vector-rabitq"
 version = "0.1.0"
 dependencies = [
@@ -1121,6 +1135,7 @@ dependencies = [
  "cognivium-testkit",
  "cognivium-types",
  "cognivium-vector-graph",
+ "cognivium-vector-quantized",
  "cognivium-vector-rabitq",
  "cognivium-vector-rabitq-graph",
  "cognivium-wal",

@@ -66,6 +66,7 @@ use cognivium_storage_columnar::ColumnCodecRegistry;
 use cognivium_storage_local::{LocalStorage, LocalStorageConfig, StorageResources};
 use cognivium_types::{CommitSeq, Domain, Generation, IndexId, ProviderId, ResourceId, TenantId};
 use cognivium_vector_graph::DeterministicLayeredGraph;
+use cognivium_vector_quantized::{PortableBf16, PortableFp16, PortableSq8};
 use cognivium_vector_rabitq::PortableRaBitQ1;
 use cognivium_vector_rabitq_graph::QuantizedLayeredGraph;
 
@@ -199,6 +200,8 @@ mod state;
 mod test_config;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod vector_quantization_tests;
 mod verification;
 #[cfg(all(test, feature = "fault-injection"))]
 mod wal_tests;

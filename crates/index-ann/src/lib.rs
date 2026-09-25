@@ -926,6 +926,7 @@ mod tests {
     use cognivium_index_artifact_local::LocalArtifactStore;
     use cognivium_types::{Domain, IndexId};
     use cognivium_vector_graph::DeterministicLayeredGraph;
+    use cognivium_vector_quantized::{PortableBf16, PortableFp16, PortableSq8};
     use cognivium_vector_rabitq::PortableRaBitQ1;
     use cognivium_vector_rabitq_graph::QuantizedLayeredGraph;
 
@@ -944,6 +945,22 @@ mod tests {
                 Arc::new(PortableRaBitQ1::new()),
             )))
             .unwrap();
+        for (algorithm_id, quantizer) in [
+            (
+                "builtin.vector.graph-fp16",
+                Arc::new(PortableFp16::new())
+                    as Arc<dyn cognivium_index_api::quantization::VectorQuantizer>,
+            ),
+            ("builtin.vector.graph-bf16", Arc::new(PortableBf16::new())),
+            ("builtin.vector.graph-sq8", Arc::new(PortableSq8::new())),
+        ] {
+            algorithms
+                .register(Arc::new(QuantizedLayeredGraph::new(
+                    ProviderId::parse(algorithm_id).unwrap(),
+                    quantizer,
+                )))
+                .unwrap();
+        }
         let provider = AnnIndexProvider::new(ProviderId::parse("builtin.ann").unwrap(), algorithms);
         let normalized = provider.normalize_config(config).unwrap();
         let descriptor = IndexDescriptor {
@@ -1066,6 +1083,61 @@ mod tests {
                 .contains(&ResourceId::parse("quantized-07").unwrap())
         );
         output.index.verify().unwrap();
+    }
+
+    #[test]
+    fn scalar_quantized_graphs_preserve_fp32_rerank_for_all_euclidean_metrics() {
+        let cases = [
+            ("builtin.vector.graph-fp16", "l2"),
+            ("builtin.vector.graph-bf16", "l2_squared"),
+            ("builtin.vector.graph-sq8", "inner_product"),
+            ("builtin.vector.graph-sq8", "cosine"),
+        ];
+        let documents = (0..20)
+            .map(|value| {
+                delta(
+                    1,
+                    "tenant-a",
+                    &format!("scalar-{value:02}"),
+                    Some(
+                        (0..64)
+                            .map(|dimension| (((value + 2) * (dimension + 7)) as f32 * 0.009).sin())
+                            .collect(),
+                    ),
+                )
+            })
+            .collect::<Vec<_>>();
+        for (algorithm, metric) in cases {
+            let config = format!(
+                r#"{{
+                    "algorithm_id":"{algorithm}",
+                    "dimension":64,
+                    "metric":"{metric}",
+                    "max_visits":256,
+                    "rerank_factor":8,
+                    "min_recall":1.0,
+                    "recall_sample_size":16,
+                    "recall_k":5
+                }}"#
+            );
+            let (provider, descriptor, config) = setup(config.as_bytes());
+            let output = build(&provider, descriptor, &config, &documents);
+            assert_eq!(output.verification.recall_at_k, Some(1.0), "{algorithm}");
+            let result = search(
+                output.index.as_ref(),
+                "tenant-a",
+                documents[7].vector.as_ref().unwrap(),
+                5,
+                1,
+            );
+            assert!(
+                result
+                    .ids
+                    .contains(&ResourceId::parse("scalar-07").unwrap()),
+                "{algorithm}"
+            );
+            output.index.verify().unwrap();
+        }
     }
 
     #[test]
