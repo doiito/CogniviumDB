@@ -1,5 +1,5 @@
 use cognivium_common::{Digest, Result, StableError};
-use cognivium_index_api::{VectorBuildSpec, VectorMetric, VectorMetricSpec};
+use cognivium_index_api::{VectorBuildSpec, VectorMetric, VectorMetricSpec, VectorNormalization};
 use cognivium_types::ProviderId;
 use serde::{Deserialize, Serialize};
 
@@ -10,6 +10,7 @@ pub struct AnnConfig {
     pub dimension: u32,
     pub metric: VectorMetric,
     pub curvature: f64,
+    pub normalization: VectorNormalization,
     pub max_neighbors: u16,
     pub max_layers: u8,
     pub build_seed: u64,
@@ -29,6 +30,7 @@ impl Default for AnnConfig {
             dimension: 0,
             metric: VectorMetric::Cosine,
             curvature: 1.0,
+            normalization: VectorNormalization::None,
             max_neighbors: 16,
             max_layers: 12,
             build_seed: 7,
@@ -49,6 +51,7 @@ impl AnnConfig {
             dimension: self.dimension,
             metric: self.metric,
             curvature: self.curvature,
+            normalization: self.normalization,
             max_neighbors: self.max_neighbors,
             max_layers: self.max_layers,
             build_seed: self.build_seed,
@@ -92,7 +95,9 @@ fn validate_config(config: &AnnConfig) -> Result<()> {
             "ANN configuration or resource limits are invalid",
         ));
     }
-    VectorMetricSpec::new(config.metric, config.curvature)
+    let metric = VectorMetricSpec::new(config.metric, config.curvature)
+        .map_err(|error| StableError::new(error.code, error.message))?;
+    cognivium_index_api::validate_normalization(metric, config.normalization)
         .map_err(|error| StableError::new(error.code, error.message))?;
     algorithm_id(config)?;
     Ok(())

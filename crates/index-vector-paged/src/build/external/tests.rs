@@ -167,6 +167,7 @@ fn spec() -> RunSpec {
         dimension: 4,
         metric: VectorMetric::Cosine,
         curvature_bits: 1.0_f64.to_bits(),
+        normalization: cognivium_index_api::VectorNormalization::None,
         page_payload_bytes: maximum_record_bytes(4).unwrap(),
         snapshot: CommitSeq(9),
         config_digest: *blake3::hash(b"config").as_bytes(),

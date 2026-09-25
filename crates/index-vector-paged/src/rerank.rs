@@ -9,7 +9,7 @@ use crate::format::{MAX_PAGE_HEADER_BYTES, MAX_ROUTE_HEIGHT, PageFence, TenantSc
 use crate::model::DocumentKey;
 use crate::topk::StableTopK;
 use crate::{
-    BaseStorage, PagedVectorIndex, candidate_set, corrupt, distance, format, memory, score_vector,
+    BaseStorage, PagedVectorIndex, candidate_set, corrupt, distance, memory, score_vector,
 };
 
 pub(super) fn search(
@@ -47,7 +47,6 @@ pub(super) fn search(
             "vector rerank limit or candidate count is outside the configured range",
         ));
     }
-    format::validate_vector(&index.config, query)?;
     let _query_memory =
         index
             .resources
@@ -57,6 +56,7 @@ pub(super) fn search(
                 limit,
                 candidates.len(),
             )?)?;
+    let query = index.config.prepare_query_vector(query)?;
     budget.consume_candidates(candidates.len())?;
     let input_candidates = candidates.len();
     let unique = candidates.iter().cloned().collect::<BTreeSet<_>>();
@@ -76,7 +76,7 @@ pub(super) fn search(
             Some(Some(record)) => {
                 top.insert(
                     resource,
-                    score_vector(&index.config, query, &record.vector)?,
+                    score_vector(&index.config, &query, &record.vector)?,
                 );
                 matched = matched.saturating_add(1);
             }
@@ -95,7 +95,7 @@ pub(super) fn search(
                     if let Some(record) = records.get(&key) {
                         top.insert(
                             resource.clone(),
-                            score_vector(&index.config, query, &record.vector)?,
+                            score_vector(&index.config, &query, &record.vector)?,
                         );
                         matched = matched.saturating_add(1);
                     }
@@ -200,7 +200,7 @@ pub(super) fn search(
                                         resource.clone(),
                                         distance::score_bytes(
                                             index.config.metric_spec(),
-                                            query,
+                                            &query,
                                             vector,
                                         )?,
                                     );

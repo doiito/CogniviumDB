@@ -92,8 +92,11 @@ pub(crate) fn encode(
             -l2_squared / residual_code_ip,
             temporary_error,
         ),
-        VectorMetric::Poincare | VectorMetric::Lorentz => {
-            return Err(invalid("RaBitQ does not support hyperbolic metrics"));
+        VectorMetric::L2Squared
+        | VectorMetric::InnerProduct
+        | VectorMetric::Poincare
+        | VectorMetric::Lorentz => {
+            return Err(invalid("RaBitQ does not support this metric"));
         }
     };
     Ok(Factors {
@@ -122,8 +125,11 @@ pub(crate) fn query_terms(
     let add = match metric {
         VectorMetric::L2 => distance_squared,
         VectorMetric::Cosine => -dot,
-        VectorMetric::Poincare | VectorMetric::Lorentz => {
-            return Err(invalid("RaBitQ does not support hyperbolic metrics"));
+        VectorMetric::L2Squared
+        | VectorMetric::InnerProduct
+        | VectorMetric::Poincare
+        | VectorMetric::Lorentz => {
+            return Err(invalid("RaBitQ does not support this metric"));
         }
     };
     Ok((

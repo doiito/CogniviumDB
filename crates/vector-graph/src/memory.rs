@@ -132,6 +132,7 @@ mod tests {
             dimension: 4,
             metric: VectorMetric::Cosine,
             curvature: 1.0,
+            normalization: cognivium_index_api::VectorNormalization::None,
             max_neighbors: 8,
             max_layers: 4,
             build_seed: 1,

@@ -39,8 +39,9 @@ use cognivium_types::{
 };
 pub use cognivium_vector_metric::{
     PortableExactKernel, VectorMetric, VectorMetricKernel, VectorMetricRegistry, VectorMetricSpec,
-    exact_distance as exact_vector_distance, exact_distance_le_bytes, lorentz_to_poincare,
-    poincare_to_lorentz,
+    VectorNormalization, exact_distance as exact_vector_distance, exact_distance_le_bytes,
+    lorentz_to_poincare, poincare_to_lorentz, prepare_query_vector, prepare_stored_vector,
+    validate_normalization, validate_persisted_vector, validate_persisted_vector_le_bytes,
 };
 use serde::{Deserialize, Serialize};
 
@@ -446,6 +447,8 @@ pub struct VectorBuildSpec {
     pub metric: VectorMetric,
     #[serde(default = "canonical_vector_curvature")]
     pub curvature: f64,
+    #[serde(default)]
+    pub normalization: VectorNormalization,
     pub max_neighbors: u16,
     pub max_layers: u8,
     pub build_seed: u64,
@@ -454,6 +457,58 @@ pub struct VectorBuildSpec {
 impl VectorBuildSpec {
     pub fn metric_spec(self) -> Result<VectorMetricSpec> {
         VectorMetricSpec::new(self.metric, self.curvature).map_err(metric_error)
+    }
+
+    pub fn validate_normalization(self) -> Result<()> {
+        cognivium_vector_metric::validate_normalization(self.metric_spec()?, self.normalization)
+            .map_err(metric_error)
+    }
+
+    pub fn prepare_stored_vector<'a>(
+        self,
+        vector: &'a [f32],
+    ) -> Result<std::borrow::Cow<'a, [f32]>> {
+        self.validate_dimension(vector)?;
+        cognivium_vector_metric::prepare_stored_vector(
+            self.metric_spec()?,
+            self.normalization,
+            vector,
+        )
+        .map_err(metric_error)
+    }
+
+    pub fn prepare_query_vector<'a>(
+        self,
+        vector: &'a [f32],
+    ) -> Result<std::borrow::Cow<'a, [f32]>> {
+        self.validate_dimension(vector)?;
+        cognivium_vector_metric::prepare_query_vector(
+            self.metric_spec()?,
+            self.normalization,
+            vector,
+        )
+        .map_err(metric_error)
+    }
+
+    pub fn validate_stored_vector(self, vector: &[f32]) -> Result<()> {
+        self.validate_dimension(vector)?;
+        cognivium_vector_metric::validate_persisted_vector(
+            self.metric_spec()?,
+            self.normalization,
+            vector,
+        )
+        .map_err(metric_error)
+    }
+
+    fn validate_dimension(self, vector: &[f32]) -> Result<()> {
+        if vector.len() != usize::try_from(self.dimension).unwrap_or(usize::MAX) {
+            Err(StableError::new(
+                "VECTOR_DIMENSION_MISMATCH",
+                "vector dimension does not match build spec",
+            ))
+        } else {
+            Ok(())
+        }
     }
 }
 
@@ -602,6 +657,19 @@ pub fn vector_distance_with_spec(
             .is_finite()
             .then_some(distance)
             .ok_or_else(|| StableError::new("INVALID_VECTOR", "L2 distance is non-finite"));
+    }
+    if matches!(
+        spec.metric,
+        VectorMetric::L2Squared | VectorMetric::InnerProduct
+    ) {
+        let distance = cognivium_vector_metric::exact_distance(spec, left, right)
+            .map_err(metric_error)? as f32;
+        return distance.is_finite().then_some(distance).ok_or_else(|| {
+            StableError::new(
+                "INVALID_VECTOR",
+                "distance exceeds the f32 index score range",
+            )
+        });
     }
     let distance =
         cognivium_vector_metric::exact_distance(spec, left, right).map_err(metric_error)?;
@@ -1307,6 +1375,23 @@ mod tests {
         assert_eq!(
             vector_distance(VectorMetric::L2, &[0.0, 0.0], &[3.0, 4.0]).unwrap(),
             5.0
+        );
+        assert_eq!(
+            vector_distance(VectorMetric::L2Squared, &[0.0, 0.0], &[3.0, 4.0]).unwrap(),
+            25.0
+        );
+        assert_eq!(
+            vector_distance(VectorMetric::InnerProduct, &[1.0, 2.0], &[4.0, 6.0]).unwrap(),
+            -16.0
+        );
+        assert_eq!(
+            vector_score_with_spec(
+                VectorMetricSpec::canonical(VectorMetric::InnerProduct),
+                &[1.0, 2.0],
+                &[4.0, 6.0],
+            )
+            .unwrap(),
+            16.0
         );
         assert_eq!(
             vector_distance(VectorMetric::L2, &[f32::MAX], &[-f32::MAX])

@@ -7,7 +7,7 @@ use cognivium_common::{Deadline, Digest, ResourceBudget};
 use cognivium_index_api::{
     ArtifactKey, ArtifactManifestSeed, ArtifactRangeSnapshot, ArtifactSourceUsage, ArtifactStore,
     DeltaOperation, IndexDelta, IndexDescriptor, IndexProvider, IndexQuery, VectorMetric,
-    descriptor_digest,
+    VectorNormalization, descriptor_digest,
 };
 use cognivium_index_artifact_local::LocalArtifactStore;
 use cognivium_index_runtime::IndexMemoryRuntime;
@@ -31,6 +31,7 @@ const RUNTIME_BYTES: usize = 4 * 1024 * 1024 * 1024;
 struct CaseResult {
     name: String,
     metric: VectorMetric,
+    normalization: VectorNormalization,
     compression: PagedVectorCompression,
     compressible: bool,
     artifact_bytes: u64,
@@ -112,7 +113,7 @@ fn persistent_paged_vector_codec_and_scan_profile() {
                 page_bytes,
                 compressible,
                 compression,
-                VectorMetric::Cosine,
+                (VectorMetric::Cosine, VectorNormalization::None),
             ));
         }
     }
@@ -169,18 +170,18 @@ fn persistent_paged_vector_codec_and_scan_profile() {
 }
 
 #[test]
-#[ignore = "requires COGNIVIUM_HYPERBOLIC_HDD_ROOT and a new persistent-media report"]
-fn persistent_hyperbolic_exact_scan_profile() {
+#[ignore = "requires COGNIVIUM_VECTOR_METRIC_HDD_ROOT and a new persistent-media report"]
+fn persistent_vector_metric_exact_scan_profile() {
     let root = fs::canonicalize(
-        std::env::var_os("COGNIVIUM_HYPERBOLIC_HDD_ROOT")
-            .expect("persistent hyperbolic benchmark root required"),
+        std::env::var_os("COGNIVIUM_VECTOR_METRIC_HDD_ROOT")
+            .expect("persistent vector metric benchmark root required"),
     )
     .unwrap();
     assert_persistent(&root);
-    let documents = positive_env("COGNIVIUM_HYPERBOLIC_DOCUMENTS", 10_000);
-    let dimension = positive_env("COGNIVIUM_HYPERBOLIC_DIMENSION", DEFAULT_DIMENSION).max(2);
-    let page_bytes = positive_env("COGNIVIUM_HYPERBOLIC_PAGE_BYTES", 256 * 1024);
-    let (report, mut environment) = report_from_env("COGNIVIUM_HYPERBOLIC_HDD_REPORT").unwrap();
+    let documents = positive_env("COGNIVIUM_VECTOR_METRIC_DOCUMENTS", 10_000);
+    let dimension = positive_env("COGNIVIUM_VECTOR_METRIC_DIMENSION", DEFAULT_DIMENSION).max(2);
+    let page_bytes = positive_env("COGNIVIUM_VECTOR_METRIC_PAGE_BYTES", 256 * 1024);
+    let (report, mut environment) = report_from_env("COGNIVIUM_VECTOR_METRIC_HDD_REPORT").unwrap();
     environment["benchmark_root"] = json!(root);
     environment["filesystem"] =
         json!(command("stat", &["-f", "--format=%T", root.to_str().unwrap()]).unwrap());
@@ -190,12 +191,19 @@ fn persistent_hyperbolic_exact_scan_profile() {
         .tempdir_in(&root)
         .unwrap();
     let results = [
-        VectorMetric::Cosine,
-        VectorMetric::Poincare,
-        VectorMetric::Lorentz,
+        (VectorMetric::Cosine, VectorNormalization::None),
+        (VectorMetric::L2, VectorNormalization::None),
+        (VectorMetric::L2Squared, VectorNormalization::None),
+        (VectorMetric::InnerProduct, VectorNormalization::None),
+        (
+            VectorMetric::InnerProduct,
+            VectorNormalization::OnWriteAndQuery,
+        ),
+        (VectorMetric::Poincare, VectorNormalization::None),
+        (VectorMetric::Lorentz, VectorNormalization::None),
     ]
     .into_iter()
-    .map(|metric| {
+    .map(|(metric, normalization)| {
         run_case(
             workspace.path(),
             documents,
@@ -203,14 +211,14 @@ fn persistent_hyperbolic_exact_scan_profile() {
             page_bytes,
             false,
             PagedVectorCompression::Raw,
-            metric,
+            (metric, normalization),
         )
     })
     .collect::<Vec<_>>();
     write_report(
         report,
         &json!({
-            "schema":"cognivium-hyperbolic-paged-hdd-v1",
+            "schema":"cognivium-vector-metric-paged-hdd-v2",
             "implementation_revision":command("git", &["rev-parse", "HEAD"]).unwrap(),
             "environment":environment,
             "documents":documents,
@@ -236,10 +244,11 @@ fn run_case(
     page_bytes: usize,
     compressible: bool,
     compression: PagedVectorCompression,
-    metric: VectorMetric,
+    semantics: (VectorMetric, VectorNormalization),
 ) -> CaseResult {
+    let (metric, normalization) = semantics;
     let name = format!(
-        "{metric:?}-{}-{compression:?}",
+        "{metric:?}-{normalization:?}-{}-{compression:?}",
         if compressible {
             "compressible"
         } else {
@@ -257,6 +266,7 @@ fn run_case(
         dimension: u32::try_from(dimension).unwrap(),
         metric,
         curvature: 1.0,
+        normalization,
         data_page_bytes: page_bytes,
         directory_leaf_bytes: 64 * 1024,
         compression,
@@ -366,6 +376,7 @@ fn run_case(
     CaseResult {
         name,
         metric,
+        normalization,
         compression,
         compressible,
         artifact_bytes,
@@ -429,7 +440,10 @@ fn vector_values(
             .collect::<Vec<_>>()
     };
     match metric {
-        VectorMetric::Cosine | VectorMetric::L2 => values,
+        VectorMetric::Cosine
+        | VectorMetric::L2
+        | VectorMetric::L2Squared
+        | VectorMetric::InnerProduct => values,
         VectorMetric::Poincare => {
             let norm = values
                 .iter()
@@ -597,6 +611,7 @@ fn case_json(result: &CaseResult) -> Value {
     json!({
         "name":result.name,
         "metric":result.metric,
+        "normalization":result.normalization,
         "compression":result.compression,
         "distribution":if result.compressible { "compressible" } else { "incompressible" },
         "artifact_bytes":result.artifact_bytes,

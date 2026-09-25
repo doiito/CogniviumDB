@@ -1,5 +1,5 @@
 use cognivium_common::{Digest, Result, StableError};
-use cognivium_index_api::{VectorMetric, VectorMetricSpec};
+use cognivium_index_api::{VectorMetric, VectorMetricSpec, VectorNormalization};
 use cognivium_page_codec::PageCodecKey;
 use serde::{Deserialize, Serialize};
 
@@ -46,6 +46,7 @@ pub struct PagedVectorConfig {
     pub dimension: u32,
     pub metric: VectorMetric,
     pub curvature: f64,
+    pub normalization: VectorNormalization,
     pub data_page_bytes: usize,
     pub directory_leaf_bytes: usize,
     pub compression: PagedVectorCompression,
@@ -64,6 +65,7 @@ impl Default for PagedVectorConfig {
             dimension: 0,
             metric: VectorMetric::Cosine,
             curvature: 1.0,
+            normalization: VectorNormalization::None,
             data_page_bytes: 256 * 1024,
             directory_leaf_bytes: 64 * 1024,
             compression: PagedVectorCompression::AdaptiveLz4Fast,
@@ -113,7 +115,9 @@ pub(crate) fn validate_config(config: &PagedVectorConfig) -> Result<()> {
             "paged vector configuration or hard limits are invalid",
         ));
     }
-    VectorMetricSpec::new(config.metric, config.curvature)
+    let metric = VectorMetricSpec::new(config.metric, config.curvature)
+        .map_err(|error| StableError::new(error.code, error.message))?;
+    cognivium_index_api::validate_normalization(metric, config.normalization)
         .map_err(|error| StableError::new(error.code, error.message))?;
     Ok(())
 }
@@ -124,5 +128,44 @@ impl PagedVectorConfig {
             metric: self.metric,
             curvature: self.curvature,
         }
+    }
+
+    pub(crate) fn prepare_stored_vector<'a>(
+        &self,
+        vector: &'a [f32],
+    ) -> Result<std::borrow::Cow<'a, [f32]>> {
+        validate_dimension(self, vector)?;
+        cognivium_index_api::prepare_stored_vector(self.metric_spec(), self.normalization, vector)
+            .map_err(|error| StableError::new(error.code, error.message))
+    }
+
+    pub(crate) fn prepare_query_vector<'a>(
+        &self,
+        vector: &'a [f32],
+    ) -> Result<std::borrow::Cow<'a, [f32]>> {
+        validate_dimension(self, vector)?;
+        cognivium_index_api::prepare_query_vector(self.metric_spec(), self.normalization, vector)
+            .map_err(|error| StableError::new(error.code, error.message))
+    }
+
+    pub(crate) fn validate_stored_vector(&self, vector: &[f32]) -> Result<()> {
+        validate_dimension(self, vector)?;
+        cognivium_index_api::validate_persisted_vector(
+            self.metric_spec(),
+            self.normalization,
+            vector,
+        )
+        .map_err(|error| StableError::new(error.code, error.message))
+    }
+}
+
+fn validate_dimension(config: &PagedVectorConfig, vector: &[f32]) -> Result<()> {
+    if vector.len() != usize::try_from(config.dimension).unwrap_or(usize::MAX) {
+        Err(StableError::new(
+            "INVALID_VECTOR",
+            "vector dimension does not match the configured dimension",
+        ))
+    } else {
+        Ok(())
     }
 }

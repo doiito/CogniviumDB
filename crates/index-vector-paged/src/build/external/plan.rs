@@ -269,6 +269,7 @@ mod tests {
             dimension,
             metric: VectorMetric::Cosine,
             curvature_bits: 1.0_f64.to_bits(),
+            normalization: cognivium_index_api::VectorNormalization::None,
             page_payload_bytes: crate::build::external::run::maximum_record_bytes(dimension)
                 .unwrap()
                 .max(config().data_page_bytes),

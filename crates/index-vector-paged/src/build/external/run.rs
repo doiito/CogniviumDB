@@ -6,7 +6,7 @@ use std::sync::Arc;
 use cognivium_common::Digest;
 use cognivium_common::{Result, StableError, checksum};
 use cognivium_index_api::{
-    ArtifactByteSource, ArtifactFileEmitter, VectorMetric, VectorMetricSpec,
+    ArtifactByteSource, ArtifactFileEmitter, VectorMetric, VectorMetricSpec, VectorNormalization,
 };
 use cognivium_types::{CommitSeq, ResourceId, TenantId};
 
@@ -18,7 +18,7 @@ const FILE_MAGIC: &[u8; 8] = b"CVPVRUN1";
 const PAGE_MAGIC: &[u8; 8] = b"CVPVPAG1";
 const FOOTER_MAGIC: &[u8; 8] = b"CVPVEND1";
 const MAJOR: u16 = 1;
-const MINOR: u16 = 1;
+const MINOR: u16 = 2;
 const FILE_HEADER_BYTES: usize = 96;
 const PAGE_PREFIX_BYTES: usize = 160;
 const FILE_FOOTER_BYTES: usize = 128;
@@ -34,6 +34,7 @@ pub(crate) struct RunSpec {
     pub(crate) dimension: u32,
     pub(crate) metric: VectorMetric,
     pub(crate) curvature_bits: u64,
+    pub(crate) normalization: VectorNormalization,
     pub(crate) page_payload_bytes: usize,
     pub(crate) snapshot: CommitSeq,
     pub(crate) config_digest: [u8; 32],
@@ -52,6 +53,8 @@ impl RunSpec {
             || self.page_payload_bytes < minimum
             || self.page_payload_bytes > u32::MAX as usize
             || self.metric_spec().is_err()
+            || cognivium_index_api::validate_normalization(self.metric_spec()?, self.normalization)
+                .is_err()
         {
             return Err(limit("external run specification is invalid"));
         }
@@ -661,6 +664,7 @@ fn encode_file_header(spec: RunSpec) -> Result<Vec<u8>> {
     bytes.extend_from_slice(&spec.config_digest);
     put_u32(&mut bytes, 0);
     put_u64(&mut bytes, spec.curvature_bits);
+    bytes.push(encode_normalization(spec.normalization));
     bytes.resize(FILE_HEADER_BYTES, 0);
     let crc = crc_with_zero(&bytes, FILE_HEADER_CRC_OFFSET)?;
     overwrite_u32(&mut bytes, FILE_HEADER_CRC_OFFSET, crc)?;
@@ -680,7 +684,8 @@ fn parse_file_header(bytes: &[u8], spec: RunSpec) -> Result<()> {
         || get_u64(bytes, 32)? != spec.snapshot.0
         || bytes[40..72] != spec.config_digest
         || get_u64(bytes, 76)? != spec.curvature_bits
-        || bytes[84..].iter().any(|byte| *byte != 0)
+        || bytes[84] != encode_normalization(spec.normalization)
+        || bytes[85..].iter().any(|byte| *byte != 0)
         || crc_with_zero(bytes, FILE_HEADER_CRC_OFFSET)? != get_u32(bytes, 72)?
     {
         return Err(corrupt("external run file header is invalid"));
@@ -994,8 +999,7 @@ fn validate_vector(spec: RunSpec, vector: &[f32]) -> Result<()> {
     if vector.len() != spec.dimension as usize || vector.iter().any(|value| !value.is_finite()) {
         return Err(corrupt("external run vector is invalid"));
     }
-    cognivium_index_api::exact_vector_distance(spec.metric_spec()?, vector, vector)
-        .map(|_| ())
+    cognivium_index_api::validate_persisted_vector(spec.metric_spec()?, spec.normalization, vector)
         .map_err(|error| corrupt(error.message))
 }
 
@@ -1061,6 +1065,17 @@ fn encode_metric(metric: VectorMetric) -> u32 {
         VectorMetric::L2 => 2,
         VectorMetric::Poincare => 3,
         VectorMetric::Lorentz => 4,
+        VectorMetric::L2Squared => 5,
+        VectorMetric::InnerProduct => 6,
+    }
+}
+
+fn encode_normalization(value: VectorNormalization) -> u8 {
+    match value {
+        VectorNormalization::None => 0,
+        VectorNormalization::OnWrite => 1,
+        VectorNormalization::QueryTime => 2,
+        VectorNormalization::OnWriteAndQuery => 3,
     }
 }
 
@@ -1231,6 +1246,7 @@ mod tests {
             dimension,
             metric: VectorMetric::Cosine,
             curvature_bits: 1.0_f64.to_bits(),
+            normalization: VectorNormalization::None,
             page_payload_bytes: maximum_record_bytes(dimension).unwrap(),
             snapshot: CommitSeq(9),
             config_digest: *blake3::hash(b"config").as_bytes(),
@@ -1425,7 +1441,7 @@ mod tests {
         ]);
         assert_eq!(
             Digest::blake3(&bytes).value,
-            "441394887120888b0ff4352b8a900a2e57eee94781cc014012d98839272f9ae0"
+            "4a30c4d823f0a2fc80e2fa51e7e9281fa94d258f29613a42f2d04d12be67546e"
         );
     }
 }

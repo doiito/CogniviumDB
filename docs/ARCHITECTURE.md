@@ -125,11 +125,12 @@ ADR-0271把repair transfer receipt升级为v2：HTTP客户端先显式构造Requ
 - `ranking`：不接收通道原始分数的有界RRF共通模块；通道名/权重/候选数/唯一候选数失败关闭，按通道名规范累加并输出逐通道rank provenance。
 - `index-bm25`：仅依赖 Index/Analyzer contracts 的持久全文 provider；二进制文档表和 tenant 前缀 postings 保存 delta-coded positions，支持 Any/All/Phrase、稳定 BM25 排序、bounded delta overlay、artifact reopen 与结构复核。
 - `index-bm25-core` / `index-bm25-paged`：前者集中I/O无关且由浮点位模式与artifact golden锁定的配置、文档建模、候选集合、phrase和BM25排序；后者提供独立三文件分页格式、分层按需目录、term连续extent、document metadata点查、版本化页codec/双CRC、合并range读取、独立查询内存子池和有界overlay，并以受治理tagged run、固定fan-in归并、目录外排及流式三文件final实现External构建。分页Provider已进入Claim/Memory通用generation、备份、恢复和fallback生命周期；默认切换及规模/介质认证仍由硬门禁决定。
-- `vector-graph`：VectorAlgorithm 子 SPI 的确定性分层邻接图；构建顺序、level、邻接和 tie-break 固定，tenant 间无入口或边，artifact decoder 使用 checked arithmetic 并在分配前验证最小尺寸。
+- `vector-metric`：向量数值信任边界；统一 Cosine/L2/L2-square/Inner Product/Poincaré/Lorentz、角色化单位归一化、scalar 与 little-endian 页字节 authority，并以可替换 kernel registry 隔离后续硬件实现。
+- `vector-graph`：VectorAlgorithm 子 SPI 的确定性分层邻接图；构建顺序、level、邻接和 tie-break 固定，tenant 间无入口或边，artifact v3 绑定 metric/曲率/normalization，decoder 使用 checked arithmetic 并兼容 v1/v2。
 - `index-api::quantization`：provider-neutral `VectorQuantizer`/`QuantizedVectorSet` SPI 与不可替换 registry；量化身份、能力、构建/打开内存、artifact shape、查询准备、候选估计和“概率误差估计/已证明下界”在类型上分离。
 - `vector-rabitq`：safe Rust 的可移植 RaBitQ 1-bit 标量 oracle；确定性 FHT/Kac 旋转、中心化符号码、逐向量校正因子，以及小端版本化 section CRC/全 payload BLAKE3 artifact。Cosine 在量化前规范化，L2 保持原空间；概率误差项不用于安全剪枝。
 - `vector-rabitq-graph`：独立量化分层候选图；artifact 只保留租户隔离拓扑、原向量摘要和量化 section，不保留重复 FP32。查询访问数同时受 `max_visits` 和请求 `ResourceBudget` 约束，结果交给 `index-ann` 的 FP32 authority table 精确重排。
-- `index-ann`：算法无关的持久向量 provider；固定 dimension/metric/seed，保存独立精确向量表，合并 base ANN 与 delta exact scan 后统一 exact rerank，并以 exact oracle 的 Recall@K 阈值阻止低质量 generation。打开时交叉验证图与向量表的 point count 和逐点向量摘要。
+- `index-ann`：算法无关的持久向量 provider；固定 dimension/metric/normalization/seed，保存独立精确向量表，合并 base ANN 与 delta exact scan 后统一 exact rerank，并以 exact oracle 的 Recall@K 阈值阻止低质量 generation。打开时交叉验证图与向量表的 point count 和逐点 prepared 向量摘要。
 - `engine`：对外 facade 和单提交器装配根；内部按 knowledge、semantic、resources、indexes、query、query wire、persistence、operations、statistics 模块隔离幂等状态、索引水位、门禁、时态读取、checkpoint、备份与校验；query 再按planning、access、materialized/streaming page session、result memory、scalar constraint规范化和relationship seek拆分。流式页只持固定目录根、authority snapshot、计划及累计游标，materialized继续覆盖显式排序/聚合/关系；query wire独立完成JSON长度计数、父池准入、固定buffer编码和最后body owner计费，statistics 的 typed temporal 与 scalar ordered delta 位于独立子模块；Claim 图 handle 与全文/向量共享 generation、水位、隔离和自愈生命周期。
 - `retrieval`：Unicode 文本词项/中文二元组、精确余弦、BM25/dense/learned-sparse/graph proximity四通道纯rank RRF、CSR/CSC provider 或确定性权威回退的受预算图扩展、证据打包。第一次有界RRF生成图种子，graph独立排名后第二次RRF才产生最终候选；entity exact作为有界强规则保持可解释。
 - `api`：鉴权、输入限制、稳定错误 envelope、健康检查和 HTTP 路由。

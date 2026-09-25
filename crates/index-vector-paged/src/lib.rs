@@ -151,11 +151,11 @@ impl PagedVectorIndex {
                 "vector query limit is outside the configured range",
             ));
         }
-        format::validate_vector(&self.config, query)?;
         let _query_memory = self
             .resources
             .query_memory
             .reserve(memory::query_scratch_bytes(&self.config, limit)?)?;
+        let query = self.config.prepare_query_vector(query)?;
         let overlay = self.overlay()?;
         let overlay_work = overlay
             .changes
@@ -182,7 +182,7 @@ impl PagedVectorIndex {
                     }
                     top.insert(
                         ResourceId::parse(key.id.clone()).map_err(|_| corrupt_identity())?,
-                        score_vector(&self.config, query, &record.vector)?,
+                        score_vector(&self.config, &query, &record.vector)?,
                     );
                 }
             }
@@ -217,7 +217,7 @@ impl PagedVectorIndex {
                                     resource.clone(),
                                     distance::score_bytes(
                                         self.config.metric_spec(),
-                                        query,
+                                        &query,
                                         vector,
                                     )?,
                                 );
@@ -237,7 +237,7 @@ impl PagedVectorIndex {
             if let Some(record) = record {
                 top.insert(
                     ResourceId::parse(key.id.clone()).map_err(|_| corrupt_identity())?,
-                    score_vector(&self.config, query, &record.vector)?,
+                    score_vector(&self.config, &query, &record.vector)?,
                 );
             }
         }
@@ -422,9 +422,9 @@ impl MutableIndex for PagedVectorIndex {
                         .vector
                         .as_ref()
                         .map(|vector| {
-                            format::validate_vector(&self.config, vector)?;
+                            let vector = self.config.prepare_stored_vector(vector)?;
                             Ok(VectorRecord {
-                                vector: vector.clone(),
+                                vector: vector.into_owned(),
                                 source_commit: delta.commit_seq,
                             })
                         })
@@ -482,11 +482,11 @@ impl IndexBuilder for Builder {
             match delta.operation {
                 DeltaOperation::Upsert => {
                     if let Some(vector) = &delta.vector {
-                        format::validate_vector(&self.config, vector)?;
+                        let vector = self.config.prepare_stored_vector(vector)?;
                         records.insert(
                             key,
                             VectorRecord {
-                                vector: vector.clone(),
+                                vector: vector.into_owned(),
                                 source_commit: delta.commit_seq,
                             },
                         );

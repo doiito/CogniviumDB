@@ -109,7 +109,7 @@ impl AnnIndex {
                 "positive vector limit within u32 is required",
             ));
         }
-        validate_vector(&self.config.spec(), query)?;
+        let query = self.config.spec().prepare_query_vector(query)?;
         let candidate_limit = u32::try_from(
             limit
                 .saturating_mul(usize::from(self.config.rerank_factor))
@@ -118,7 +118,7 @@ impl AnnIndex {
         .unwrap_or(u32::MAX);
         let base_candidates = self.graph.search(
             tenant,
-            query,
+            &query,
             self.config.max_visits,
             candidate_limit,
             budget,
@@ -159,7 +159,7 @@ impl AnnIndex {
                     .ok_or_else(|| StableError::new("INDEX_CORRUPT", "ANN vector is missing"))?;
                 let score = vector_score_with_spec(
                     self.config.spec().metric_spec()?,
-                    query,
+                    &query,
                     &record.vector,
                 )?;
                 Ok((resource_id(&key.id)?, score))
@@ -349,9 +349,9 @@ impl MutableIndex for AnnIndex {
                         .vector
                         .as_ref()
                         .map(|vector| {
-                            validate_vector(&self.config.spec(), vector)?;
+                            let vector = self.config.spec().prepare_stored_vector(vector)?;
                             Ok(VectorRecord {
-                                vector: vector.clone(),
+                                vector: vector.into_owned(),
                                 source_commit: delta.commit_seq,
                             })
                         })
@@ -415,11 +415,11 @@ impl IndexBuilder for Builder {
             match delta.operation {
                 DeltaOperation::Upsert => {
                     if let Some(vector) = &delta.vector {
-                        validate_vector(&self.config.spec(), vector)?;
+                        let vector = self.config.spec().prepare_stored_vector(vector)?;
                         vectors.insert(
                             key,
                             VectorRecord {
-                                vector: vector.clone(),
+                                vector: vector.into_owned(),
                                 source_commit: delta.commit_seq,
                             },
                         );
@@ -870,7 +870,7 @@ fn validate_vector(spec: &VectorBuildSpec, vector: &[f32]) -> Result<()> {
             "vector dimension does not match ANN descriptor",
         ));
     }
-    vector_distance_with_spec(spec.metric_spec()?, vector, vector).map(|_| ())
+    spec.validate_stored_vector(vector)
 }
 
 fn vector_digest(vector: &[f32]) -> Digest {
@@ -1458,6 +1458,40 @@ mod tests {
             );
             assert_eq!(nearest.scores[0].id.as_str(), "point-2");
             output.index.verify().unwrap();
+        }
+    }
+
+    #[test]
+    fn ann_supports_complete_p0_metrics_and_role_normalization() {
+        let vectors = [vec![10.0, 0.0], vec![1.0, 1.0], vec![-4.0, 0.0]];
+        for config in [
+            br#"{"dimension":2,"metric":"l2_squared","normalization":"on_write_and_query","max_visits":128,"min_recall":1.0,"recall_sample_size":3,"recall_k":2}"#.as_slice(),
+            br#"{"dimension":2,"metric":"inner_product","normalization":"on_write_and_query","max_visits":128,"min_recall":1.0,"recall_sample_size":3,"recall_k":2}"#.as_slice(),
+        ] {
+            let (provider, descriptor, normalized) = setup(config);
+            let deltas = vectors
+                .iter()
+                .enumerate()
+                .map(|(index, vector)| {
+                    delta(
+                        1,
+                        "tenant-euclidean",
+                        &format!("point-{index}"),
+                        Some(vector.clone()),
+                    )
+                })
+                .collect::<Vec<_>>();
+            let output = build(&provider, descriptor, &normalized, &deltas);
+            output.index.verify().unwrap();
+            let nearest = search(
+                output.index.as_ref(),
+                "tenant-euclidean",
+                &[50.0, 0.0],
+                3,
+                1,
+            );
+            assert_eq!(nearest.scores[0].id.as_str(), "point-0");
+            assert_eq!(output.verification.recall_at_k, Some(1.0));
         }
     }
 }

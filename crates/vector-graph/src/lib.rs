@@ -45,7 +45,7 @@ impl VectorCandidateIndex for Graph {
         limit: u32,
         budget: &mut cognivium_common::ResourceBudget,
     ) -> Result<Vec<ResourceId>> {
-        validate_query(&self.spec, query)?;
+        let query = prepare_query(&self.spec, query)?;
         if max_visits == 0 || limit == 0 {
             return Err(StableError::new(
                 "INVALID_VECTOR_QUERY",
@@ -58,7 +58,7 @@ impl VectorCandidateIndex for Graph {
         let mut current = usize::try_from(*entry).map_err(|_| corrupt())?;
         let mut visits = 1_u32;
         budget.consume_candidates(1)?;
-        let mut current_distance = self.distance(query, current)?;
+        let mut current_distance = self.distance(&query, current)?;
         let top_layer = self.nodes[current].level;
         for layer in (1..=top_layer).rev() {
             loop {
@@ -70,7 +70,7 @@ impl VectorCandidateIndex for Graph {
                     visits += 1;
                     budget.consume_candidates(1)?;
                     let neighbor = usize::try_from(*neighbor).map_err(|_| corrupt())?;
-                    let distance = self.distance(query, neighbor)?;
+                    let distance = self.distance(&query, neighbor)?;
                     if distance < best.1
                         || (distance == best.1
                             && self.nodes[neighbor].resource_id < self.nodes[best.0].resource_id)
@@ -115,7 +115,7 @@ impl VectorCandidateIndex for Graph {
                 if seen.insert(neighbor) {
                     visits += 1;
                     budget.consume_candidates(1)?;
-                    let distance = self.distance(query, neighbor)?;
+                    let distance = self.distance(&query, neighbor)?;
                     frontier.push((neighbor, distance));
                     ranked.push((neighbor, distance));
                 }
@@ -163,7 +163,8 @@ impl VectorCandidateIndex for Graph {
             {
                 return Err(corrupt());
             }
-            vector_distance_with_spec(self.spec.metric_spec()?, &node.vector, &node.vector)
+            self.spec
+                .validate_stored_vector(&node.vector)
                 .map_err(|_| corrupt())?;
             for (layer, neighbors) in node.neighbors.iter().enumerate() {
                 if neighbors.len() > usize::from(self.spec.max_neighbors) {
@@ -287,17 +288,17 @@ impl VectorAlgorithm for DeterministicLayeredGraph {
         }
         let mut nodes = points
             .iter()
-            .map(|point| {
+            .map(|point| -> Result<Node> {
                 let level = assigned_level(spec, point);
-                Node {
+                Ok(Node {
                     tenant: point.tenant.clone(),
                     resource_id: point.resource_id.clone(),
-                    vector: point.vector.clone(),
+                    vector: spec.prepare_stored_vector(&point.vector)?.into_owned(),
                     level,
                     neighbors: vec![Vec::new(); usize::from(level) + 1],
-                }
+                })
             })
-            .collect::<Vec<_>>();
+            .collect::<Result<Vec<_>>>()?;
         for index in 0..nodes.len() {
             for layer in 0..=nodes[index].level {
                 nodes[index].neighbors[usize::from(layer)] =
@@ -488,18 +489,22 @@ pub(crate) fn validate_spec(spec: &VectorBuildSpec) -> Result<()> {
     {
         Err(invalid_spec())
     } else {
-        spec.metric_spec().map(|_| ()).map_err(|_| invalid_spec())
+        spec.metric_spec().map_err(|_| invalid_spec())?;
+        spec.validate_normalization().map_err(|_| invalid_spec())
     }
 }
 
-fn validate_query(spec: &VectorBuildSpec, query: &[f32]) -> Result<()> {
+fn prepare_query<'a>(
+    spec: &VectorBuildSpec,
+    query: &'a [f32],
+) -> Result<std::borrow::Cow<'a, [f32]>> {
     if query.len() != usize::try_from(spec.dimension).unwrap_or(usize::MAX) {
         return Err(StableError::new(
             "VECTOR_DIMENSION_MISMATCH",
             "query dimension does not match graph",
         ));
     }
-    vector_distance_with_spec(spec.metric_spec()?, query, query).map(|_| ())
+    spec.prepare_query_vector(query)
 }
 
 pub(crate) fn invalid_spec() -> StableError {
@@ -530,6 +535,7 @@ mod tests {
             dimension: 2,
             metric,
             curvature: 1.0,
+            normalization: cognivium_index_api::VectorNormalization::None,
             max_neighbors: 4,
             max_layers: 6,
             build_seed: 42,
@@ -599,6 +605,41 @@ mod tests {
                 .map(|(id, _)| id)
                 .collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn p0_metrics_and_normalization_round_trip_through_graph_artifact() {
+        let tenant = TenantId::parse("tenant-a").unwrap();
+        let points = [
+            ("a", vec![10.0, 0.0]),
+            ("b", vec![1.0, 1.0]),
+            ("c", vec![-4.0, 0.0]),
+        ]
+        .into_iter()
+        .map(|(id, vector)| VectorPoint {
+            tenant: tenant.clone(),
+            resource_id: ResourceId::parse(id).unwrap(),
+            vector,
+        })
+        .collect::<Vec<_>>();
+        for metric in [VectorMetric::L2Squared, VectorMetric::InnerProduct] {
+            let mut spec = spec(metric);
+            spec.normalization = cognivium_index_api::VectorNormalization::OnWriteAndQuery;
+            let artifact = algorithm().build(&spec, &points).unwrap();
+            assert!(artifact.starts_with(b"CGVGRPH3"));
+            let graph = algorithm().open(&spec, &artifact).unwrap();
+            graph.verify().unwrap();
+            let result = graph
+                .search(&tenant, &[50.0, 0.0], 100, 3, &mut budget())
+                .unwrap();
+            assert_eq!(result[0].as_str(), "a");
+            assert_eq!(
+                graph
+                    .vector_digest(&tenant, &points[0].resource_id)
+                    .unwrap(),
+                Some(vector_digest(&[1.0, 0.0]))
+            );
+        }
     }
 
     #[test]
@@ -726,6 +767,7 @@ mod tests {
                 dimension: 2,
                 metric,
                 curvature,
+                normalization: cognivium_index_api::VectorNormalization::None,
                 max_neighbors: 4,
                 max_layers: 6,
                 build_seed: 42,

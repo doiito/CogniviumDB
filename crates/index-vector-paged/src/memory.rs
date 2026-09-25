@@ -179,6 +179,10 @@ pub(crate) fn apply(
 }
 
 pub(crate) fn query_scratch_bytes(config: &PagedVectorConfig, limit: usize) -> Result<usize> {
+    let prepared_query = usize::try_from(config.dimension)
+        .ok()
+        .and_then(|dimension| dimension.checked_mul(std::mem::size_of::<f32>()))
+        .ok_or_else(|| contract("paged vector prepared-query memory overflow"))?;
     let page = config
         .data_page_bytes
         .checked_mul(3)
@@ -195,6 +199,7 @@ pub(crate) fn query_scratch_bytes(config: &PagedVectorConfig, limit: usize) -> R
         .and_then(|bytes| bytes.checked_add(MAX_PAGE_HEADER_BYTES))
         .and_then(|bytes| bytes.checked_add(leaf))
         .and_then(|bytes| bytes.checked_add(heap))
+        .and_then(|bytes| bytes.checked_add(prepared_query))
         .and_then(|bytes| bytes.checked_add(64 * 1024))
         .ok_or_else(|| contract("paged vector query memory overflow"))
 }
@@ -204,6 +209,10 @@ pub(crate) fn rerank_query_scratch_bytes(
     limit: usize,
     candidates: usize,
 ) -> Result<usize> {
+    let prepared_query = usize::try_from(config.dimension)
+        .ok()
+        .and_then(|dimension| dimension.checked_mul(std::mem::size_of::<f32>()))
+        .ok_or_else(|| contract("paged vector prepared-query memory overflow"))?;
     // One coalesced encoded extent remains live while one page is decoded and
     // the codec keeps its bounded page-sized session scratch.
     let data_pages = config
@@ -227,6 +236,7 @@ pub(crate) fn rerank_query_scratch_bytes(
         .checked_add(route_nodes)
         .and_then(|bytes| bytes.checked_add(candidate_work))
         .and_then(|bytes| bytes.checked_add(heap))
+        .and_then(|bytes| bytes.checked_add(prepared_query))
         .and_then(|bytes| bytes.checked_add(MAX_PAGE_HEADER_BYTES))
         .and_then(|bytes| bytes.checked_add(64 * 1024))
         .ok_or_else(|| contract("paged vector rerank query memory overflow"))

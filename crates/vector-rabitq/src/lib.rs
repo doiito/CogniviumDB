@@ -502,9 +502,14 @@ mod tests {
     }
 
     #[test]
-    fn hyperbolic_metrics_are_rejected_before_build_or_memory_admission() {
+    fn unsupported_metrics_are_rejected_before_build_or_memory_admission() {
         let quantizer = PortableRaBitQ1::new();
-        for metric in [VectorMetric::Poincare, VectorMetric::Lorentz] {
+        for metric in [
+            VectorMetric::L2Squared,
+            VectorMetric::InnerProduct,
+            VectorMetric::Poincare,
+            VectorMetric::Lorentz,
+        ] {
             let spec = spec(metric, 64);
             assert_eq!(
                 quantizer.validate(spec).unwrap_err().code,

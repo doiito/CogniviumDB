@@ -34,6 +34,7 @@ fn config(compression: PagedVectorCompression) -> PagedVectorConfig {
         dimension: DIMENSION as u32,
         metric: VectorMetric::Cosine,
         curvature: 1.0,
+        normalization: cognivium_index_api::VectorNormalization::None,
         data_page_bytes: 16 * 1024,
         directory_leaf_bytes: 16 * 1024,
         compression,
@@ -1212,5 +1213,39 @@ fn hyperbolic_paged_build_reopen_exact_scan_and_delta_are_consistent() {
             )
             .unwrap();
         assert_eq!(result.scores[0].id.as_str(), "point-new");
+    }
+}
+
+#[test]
+fn p0_metrics_and_normalization_survive_paged_reopen_and_delta() {
+    for metric in [VectorMetric::L2Squared, VectorMetric::InnerProduct] {
+        let mut config = config(PagedVectorCompression::Raw);
+        config.dimension = 2;
+        config.metric = metric;
+        config.normalization = cognivium_index_api::VectorNormalization::OnWriteAndQuery;
+        let opened = publish_and_open(
+            config,
+            &[
+                upsert(1, "tenant-euclidean", "a", vec![10.0, 0.0]),
+                upsert(2, "tenant-euclidean", "b", vec![1.0, 1.0]),
+                upsert(3, "tenant-euclidean", "c", vec![-4.0, 0.0]),
+            ],
+            8 * 1024 * 1024,
+        );
+        opened.index.verify().unwrap();
+        let result = opened
+            .index
+            .search(
+                &query("tenant-euclidean", vec![50.0, 0.0], 3, CommitSeq(3)),
+                &mut budget(),
+            )
+            .unwrap();
+        assert_eq!(result.scores[0].id.as_str(), "a");
+
+        opened
+            .index
+            .apply(&[upsert(4, "tenant-euclidean", "d", vec![100.0, 1.0])])
+            .unwrap();
+        opened.index.verify().unwrap();
     }
 }

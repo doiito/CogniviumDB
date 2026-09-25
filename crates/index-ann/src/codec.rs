@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use cognivium_common::{Result, StableError};
-use cognivium_index_api::{VectorBuildSpec, vector_distance_with_spec};
+use cognivium_index_api::VectorBuildSpec;
 use cognivium_types::{CommitSeq, ResourceId, TenantId};
 
 use crate::{DocumentKey, VectorRecord};
@@ -78,7 +78,8 @@ pub(crate) fn decode(
         for _ in 0..dimension {
             vector.push(f32::from_bits(reader.u32()?));
         }
-        vector_distance_with_spec(spec.metric_spec()?, &vector, &vector).map_err(|_| corrupt())?;
+        spec.validate_stored_vector(&vector)
+            .map_err(|_| corrupt())?;
         if vectors
             .insert(
                 key,

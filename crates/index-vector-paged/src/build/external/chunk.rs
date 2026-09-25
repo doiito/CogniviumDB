@@ -9,7 +9,6 @@ use cognivium_index_api::{
 use crate::PagedVectorConfig;
 use crate::build::external::run::{RunEmitter, RunRecord, RunSpec, RunSummary};
 use crate::build::external::workspace::TrackedWorkspace;
-use crate::format;
 
 const RUN_RECORD_OWNER_BYTES: u64 = 160;
 const SORT_POINTER_BYTES: u64 = 8;
@@ -109,8 +108,8 @@ fn to_run_record(
         DeltaOperation::Upsert => delta
             .vector
             .map(|vector| {
-                format::validate_vector(config, &vector)?;
-                Ok(vector)
+                let vector = config.prepare_stored_vector(&vector)?;
+                Ok(vector.into_owned())
             })
             .transpose()?,
         DeltaOperation::Delete => None,

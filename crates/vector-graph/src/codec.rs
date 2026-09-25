@@ -1,5 +1,5 @@
 use cognivium_common::Result;
-use cognivium_index_api::{VectorBuildSpec, VectorMetric};
+use cognivium_index_api::{VectorBuildSpec, VectorMetric, VectorNormalization};
 use cognivium_types::{ResourceId, TenantId};
 
 use crate::memory::GraphShape;
@@ -7,13 +7,15 @@ use crate::{Graph, Node, corrupt, entries, invalid_spec, lookup, validate_spec};
 
 const MAGIC_V1: &[u8; 8] = b"CGVGRPH1";
 const MAGIC_V2: &[u8; 8] = b"CGVGRPH2";
+const MAGIC_V3: &[u8; 8] = b"CGVGRPH3";
 const MAX_STRING_BYTES: usize = 4_096;
 
 pub(crate) fn encode(graph: &Graph) -> Result<Vec<u8>> {
-    let mut output = MAGIC_V2.to_vec();
+    let mut output = MAGIC_V3.to_vec();
     put_u32(&mut output, graph.spec.dimension);
     output.push(encode_metric(graph.spec.metric));
     put_u64(&mut output, graph.spec.curvature.to_bits());
+    output.push(encode_normalization(graph.spec.normalization));
     put_u16(&mut output, graph.spec.max_neighbors);
     output.push(graph.spec.max_layers);
     put_u64(&mut output, graph.spec.build_seed);
@@ -50,10 +52,16 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Graph> {
     } else {
         f64::from_bits(reader.u64()?)
     };
+    let normalization = if version >= 3 {
+        decode_normalization(reader.u8()?)?
+    } else {
+        VectorNormalization::None
+    };
     let spec = VectorBuildSpec {
         dimension,
         metric,
         curvature,
+        normalization,
         max_neighbors: reader.u16()?,
         max_layers: reader.u8()?,
         build_seed: reader.u64()?,
@@ -74,6 +82,8 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Graph> {
         for _ in 0..dimension {
             vector.push(f32::from_bits(reader.u32()?));
         }
+        spec.validate_stored_vector(&vector)
+            .map_err(|_| corrupt())?;
         let mut neighbors = Vec::new();
         for _ in 0..=level {
             let count = usize::from(reader.u16()?);
@@ -112,10 +122,16 @@ pub(crate) fn inspect(bytes: &[u8]) -> Result<(VectorBuildSpec, GraphShape)> {
     } else {
         f64::from_bits(reader.u64()?)
     };
+    let normalization = if version >= 3 {
+        decode_normalization(reader.u8()?)?
+    } else {
+        VectorNormalization::None
+    };
     let spec = VectorBuildSpec {
         dimension,
         metric,
         curvature,
+        normalization,
         max_neighbors: reader.u16()?,
         max_layers: reader.u8()?,
         build_seed: reader.u64()?,
@@ -218,6 +234,8 @@ fn encode_metric(metric: VectorMetric) -> u8 {
         VectorMetric::L2 => 1,
         VectorMetric::Poincare => 2,
         VectorMetric::Lorentz => 3,
+        VectorMetric::L2Squared => 4,
+        VectorMetric::InnerProduct => 5,
     }
 }
 
@@ -225,8 +243,29 @@ fn decode_metric(value: u8, version: u8) -> Result<VectorMetric> {
     match (value, version) {
         (0, _) => Ok(VectorMetric::Cosine),
         (1, _) => Ok(VectorMetric::L2),
-        (2, 2) => Ok(VectorMetric::Poincare),
-        (3, 2) => Ok(VectorMetric::Lorentz),
+        (2, 2 | 3) => Ok(VectorMetric::Poincare),
+        (3, 2 | 3) => Ok(VectorMetric::Lorentz),
+        (4, 3) => Ok(VectorMetric::L2Squared),
+        (5, 3) => Ok(VectorMetric::InnerProduct),
+        _ => Err(corrupt()),
+    }
+}
+
+fn encode_normalization(value: VectorNormalization) -> u8 {
+    match value {
+        VectorNormalization::None => 0,
+        VectorNormalization::OnWrite => 1,
+        VectorNormalization::QueryTime => 2,
+        VectorNormalization::OnWriteAndQuery => 3,
+    }
+}
+
+fn decode_normalization(value: u8) -> Result<VectorNormalization> {
+    match value {
+        0 => Ok(VectorNormalization::None),
+        1 => Ok(VectorNormalization::OnWrite),
+        2 => Ok(VectorNormalization::QueryTime),
+        3 => Ok(VectorNormalization::OnWriteAndQuery),
         _ => Err(corrupt()),
     }
 }
@@ -242,6 +281,8 @@ impl<'a> Reader<'a> {
             1
         } else if bytes.starts_with(MAGIC_V2) {
             2
+        } else if bytes.starts_with(MAGIC_V3) {
+            3
         } else {
             return Err(corrupt());
         };
@@ -341,6 +382,23 @@ mod tests {
         let graph = decode(&bytes).unwrap();
         assert_eq!(graph.spec.metric, VectorMetric::Cosine);
         assert_eq!(graph.spec.curvature.to_bits(), 1.0_f64.to_bits());
-        assert!(encode(&graph).unwrap().starts_with(MAGIC_V2));
+        assert_eq!(graph.spec.normalization, VectorNormalization::None);
+        assert!(encode(&graph).unwrap().starts_with(MAGIC_V3));
+    }
+
+    #[test]
+    fn version_two_graph_defaults_to_no_normalization() {
+        let mut bytes = MAGIC_V2.to_vec();
+        put_u32(&mut bytes, 2);
+        bytes.push(2);
+        put_u64(&mut bytes, 4.0_f64.to_bits());
+        put_u16(&mut bytes, 4);
+        bytes.push(3);
+        put_u64(&mut bytes, 7);
+        put_u32(&mut bytes, 0);
+        let graph = decode(&bytes).unwrap();
+        assert_eq!(graph.spec.metric, VectorMetric::Poincare);
+        assert_eq!(graph.spec.curvature.to_bits(), 4.0_f64.to_bits());
+        assert_eq!(graph.spec.normalization, VectorNormalization::None);
     }
 }

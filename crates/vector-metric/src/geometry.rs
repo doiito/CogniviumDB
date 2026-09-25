@@ -14,7 +14,7 @@ pub fn validate_vector(spec: VectorMetricSpec, vector: &[f32]) -> Result<(), Met
                 return Err(invalid("cosine vector must have a non-zero norm"));
             }
         }
-        VectorMetric::L2 => {}
+        VectorMetric::L2 | VectorMetric::L2Squared | VectorMetric::InnerProduct => {}
         VectorMetric::Poincare => {
             validate_poincare_norm(norm_squared_f32(vector)?, spec.curvature)?
         }
@@ -32,13 +32,62 @@ pub fn validate_vector_f64(spec: VectorMetricSpec, vector: &[f64]) -> Result<(),
                 return Err(invalid("cosine vector must have a non-zero norm"));
             }
         }
-        VectorMetric::L2 => {}
+        VectorMetric::L2 | VectorMetric::L2Squared | VectorMetric::InnerProduct => {}
         VectorMetric::Poincare => {
             validate_poincare_norm(norm_squared_f64(vector)?, spec.curvature)?
         }
         VectorMetric::Lorentz => validate_lorentz_f64(vector, spec.curvature)?,
     }
     Ok(())
+}
+
+/// Validates one little-endian f32 vector without allocating decoded storage.
+pub fn validate_vector_le_bytes(spec: VectorMetricSpec, vector: &[u8]) -> Result<(), MetricError> {
+    spec.validate()?;
+    if vector.is_empty() || !vector.len().is_multiple_of(4) {
+        return Err(invalid("encoded vector has an invalid byte length"));
+    }
+    let mut norm = 0.0;
+    let mut spatial_norm = 0.0;
+    let mut time = None;
+    for (index, bytes) in vector.as_chunks::<4>().0.iter().enumerate() {
+        let value = f32::from_le_bytes(*bytes);
+        if !value.is_finite() {
+            return Err(invalid("encoded vector contains a non-finite value"));
+        }
+        let value = f64::from(value);
+        norm = finite_add(norm, value * value)?;
+        if index == 0 {
+            time = Some(value);
+        } else {
+            spatial_norm = finite_add(spatial_norm, value * value)?;
+        }
+    }
+    match spec.metric {
+        VectorMetric::Cosine if norm <= f64::from(f32::EPSILON) => {
+            Err(invalid("cosine vector must have a non-zero norm"))
+        }
+        VectorMetric::Cosine
+        | VectorMetric::L2
+        | VectorMetric::L2Squared
+        | VectorMetric::InnerProduct => Ok(()),
+        VectorMetric::Poincare => validate_poincare_norm(norm, spec.curvature),
+        VectorMetric::Lorentz => {
+            let time = time.ok_or_else(|| invalid("Lorentz vector is empty"))?;
+            if time <= 0.0 || vector.len() < 8 {
+                return Err(invalid(
+                    "Lorentz vector requires a positive time coordinate and spatial coordinates",
+                ));
+            }
+            let time_squared = time * time;
+            validate_lorentz_norm(
+                spatial_norm - time_squared,
+                spec.curvature,
+                time_squared.max(spatial_norm),
+                LORENTZ_RELATIVE_TOLERANCE_F32,
+            )
+        }
+    }
 }
 
 pub fn exact_distance(
@@ -50,6 +99,8 @@ pub fn exact_distance(
     match spec.metric {
         VectorMetric::Cosine => cosine_distance_f32(left, right),
         VectorMetric::L2 => Ok(l2_squared_f32(left, right)?.sqrt()),
+        VectorMetric::L2Squared => l2_squared_f32(left, right),
+        VectorMetric::InnerProduct => finite_value(-dot_product_f32(left, right)?),
         VectorMetric::Poincare => poincare_distance_f32(left, right, spec.curvature),
         VectorMetric::Lorentz => lorentz_distance_f32(left, right, spec.curvature),
     }
@@ -65,6 +116,11 @@ pub fn exact_distance_le_bytes(
     validate_vector(spec, left)?;
     if right.len() != left.len().saturating_mul(4) || right.is_empty() {
         return Err(invalid("encoded vector has an invalid byte length"));
+    }
+    match spec.metric {
+        VectorMetric::L2Squared => return l2_squared_le_bytes(left, right),
+        VectorMetric::InnerProduct => return finite_value(-dot_product_le_bytes(left, right)?),
+        _ => {}
     }
     let mut dot = 0.0;
     let mut difference_squared = 0.0;
@@ -96,6 +152,8 @@ pub fn exact_distance_le_bytes(
     match spec.metric {
         VectorMetric::Cosine => cosine_from_parts(dot, norm_squared_f32(left)?, right_norm),
         VectorMetric::L2 => finite_distance(difference_squared.sqrt()),
+        VectorMetric::L2Squared => finite_distance(difference_squared),
+        VectorMetric::InnerProduct => finite_value(-dot),
         VectorMetric::Poincare => {
             validate_poincare_norm(right_norm, spec.curvature)?;
             poincare_from_parts(
@@ -129,6 +187,31 @@ pub fn exact_distance_le_bytes(
     }
 }
 
+fn l2_squared_le_bytes(left: &[f32], right: &[u8]) -> Result<f64, MetricError> {
+    left.iter()
+        .zip(right.as_chunks::<4>().0)
+        .try_fold(0.0, |total, (left, bytes)| {
+            let right = f32::from_le_bytes(*bytes);
+            if !right.is_finite() {
+                return Err(invalid("encoded vector contains a non-finite value"));
+            }
+            let difference = f64::from(*left) - f64::from(right);
+            finite_add(total, difference * difference)
+        })
+}
+
+fn dot_product_le_bytes(left: &[f32], right: &[u8]) -> Result<f64, MetricError> {
+    left.iter()
+        .zip(right.as_chunks::<4>().0)
+        .try_fold(0.0, |total, (left, bytes)| {
+            let right = f32::from_le_bytes(*bytes);
+            if !right.is_finite() {
+                return Err(invalid("encoded vector contains a non-finite value"));
+            }
+            finite_add(total, f64::from(*left) * f64::from(right))
+        })
+}
+
 pub fn exact_distance_f64(
     spec: VectorMetricSpec,
     left: &[f64],
@@ -138,6 +221,8 @@ pub fn exact_distance_f64(
     match spec.metric {
         VectorMetric::Cosine => cosine_distance_f64(left, right),
         VectorMetric::L2 => Ok(l2_squared_f64(left, right)?.sqrt()),
+        VectorMetric::L2Squared => l2_squared_f64(left, right),
+        VectorMetric::InnerProduct => finite_value(-dot_product_f64(left, right)?),
         VectorMetric::Poincare => poincare_distance_f64(left, right, spec.curvature),
         VectorMetric::Lorentz => lorentz_distance_f64(left, right, spec.curvature),
     }
@@ -423,6 +508,20 @@ fn l2_squared_f64(left: &[f64], right: &[f64]) -> Result<f64, MetricError> {
         })
 }
 
+fn dot_product_f32(left: &[f32], right: &[f32]) -> Result<f64, MetricError> {
+    left.iter()
+        .zip(right)
+        .try_fold(0.0, |total, (left, right)| {
+            finite_add(total, f64::from(*left) * f64::from(*right))
+        })
+}
+
+fn dot_product_f64(left: &[f64], right: &[f64]) -> Result<f64, MetricError> {
+    left.iter()
+        .zip(right)
+        .try_fold(0.0, |total, (left, right)| finite_add(total, left * right))
+}
+
 fn norm_squared_f32(vector: &[f32]) -> Result<f64, MetricError> {
     vector.iter().try_fold(0.0, |total, value| {
         finite_add(total, f64::from(*value) * f64::from(*value))
@@ -449,6 +548,14 @@ fn finite_distance(value: f64) -> Result<f64, MetricError> {
         Ok(value)
     } else {
         Err(invalid("distance is non-finite or negative"))
+    }
+}
+
+fn finite_value(value: f64) -> Result<f64, MetricError> {
+    if value.is_finite() {
+        Ok(value)
+    } else {
+        Err(invalid("distance is non-finite"))
     }
 }
 

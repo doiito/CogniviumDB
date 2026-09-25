@@ -1,8 +1,10 @@
 use std::sync::Arc;
 
 use crate::{
-    PortableExactKernel, VectorMetric, VectorMetricRegistry, VectorMetricSpec, exact_distance,
-    exact_distance_f64, lorentz_to_poincare, poincare_to_lorentz, validate_vector,
+    PortableExactKernel, VectorMetric, VectorMetricRegistry, VectorMetricSpec, VectorNormalization,
+    exact_distance, exact_distance_f64, lorentz_to_poincare, poincare_to_lorentz,
+    prepare_query_vector, prepare_stored_vector, validate_persisted_vector,
+    validate_persisted_vector_le_bytes, validate_vector,
 };
 
 #[test]
@@ -14,6 +16,86 @@ fn poincare_known_distance_and_curvature_scaling_are_exact() {
     let curved = VectorMetricSpec::new(VectorMetric::Poincare, 4.0).unwrap();
     let scaled = exact_distance_f64(curved, &[0.0], &[0.25]).unwrap();
     assert!((scaled - distance / 2.0).abs() < 1.0e-14);
+}
+
+#[test]
+fn euclidean_ordering_values_cover_l2_squared_and_inner_product() {
+    let left = [1.0, 2.0];
+    let right = [4.0, 6.0];
+    let l2 = exact_distance(VectorMetricSpec::canonical(VectorMetric::L2), &left, &right).unwrap();
+    let squared = exact_distance(
+        VectorMetricSpec::canonical(VectorMetric::L2Squared),
+        &left,
+        &right,
+    )
+    .unwrap();
+    let inner = exact_distance(
+        VectorMetricSpec::canonical(VectorMetric::InnerProduct),
+        &left,
+        &right,
+    )
+    .unwrap();
+    assert_eq!(l2, 5.0);
+    assert_eq!(squared, 25.0);
+    assert_eq!(inner, -16.0);
+}
+
+#[test]
+fn normalization_policy_is_role_specific_and_persisted() {
+    let spec = VectorMetricSpec::canonical(VectorMetric::InnerProduct);
+    let input = [3.0, 4.0];
+    let stored = prepare_stored_vector(spec, VectorNormalization::OnWrite, &input).unwrap();
+    assert_eq!(stored.as_ref(), &[0.6, 0.8]);
+    validate_persisted_vector(spec, VectorNormalization::OnWrite, &stored).unwrap();
+    assert!(validate_persisted_vector(spec, VectorNormalization::OnWrite, &input).is_err());
+    assert!(matches!(
+        prepare_query_vector(spec, VectorNormalization::OnWrite, &input).unwrap(),
+        std::borrow::Cow::Borrowed(_)
+    ));
+    let query = prepare_query_vector(spec, VectorNormalization::QueryTime, &input).unwrap();
+    assert_eq!(query.as_ref(), &[0.6, 0.8]);
+    let near_unit =
+        prepare_query_vector(spec, VectorNormalization::QueryTime, &[1.000_05, 0.0]).unwrap();
+    assert_eq!(near_unit.as_ref(), &[1.0, 0.0]);
+}
+
+#[test]
+fn normalization_rejects_zero_and_hyperbolic_vectors() {
+    let l2 = VectorMetricSpec::canonical(VectorMetric::L2);
+    assert!(prepare_stored_vector(l2, VectorNormalization::None, &[0.0, 0.0]).is_ok());
+    assert!(prepare_stored_vector(l2, VectorNormalization::OnWrite, &[0.0, 0.0]).is_err());
+    let hyperbolic = VectorMetricSpec::canonical(VectorMetric::Poincare);
+    assert!(prepare_query_vector(hyperbolic, VectorNormalization::QueryTime, &[0.1, 0.0]).is_err());
+}
+
+#[test]
+fn persisted_byte_validation_covers_normalization_and_manifolds_without_decode_buffer() {
+    let encoded = |values: &[f32]| {
+        values
+            .iter()
+            .flat_map(|value| value.to_le_bytes())
+            .collect::<Vec<_>>()
+    };
+    let inner = VectorMetricSpec::canonical(VectorMetric::InnerProduct);
+    validate_persisted_vector_le_bytes(inner, VectorNormalization::OnWrite, &encoded(&[0.6, 0.8]))
+        .unwrap();
+    assert!(
+        validate_persisted_vector_le_bytes(
+            inner,
+            VectorNormalization::OnWrite,
+            &encoded(&[3.0, 4.0]),
+        )
+        .is_err()
+    );
+    let poincare = VectorMetricSpec::canonical(VectorMetric::Poincare);
+    assert!(
+        validate_persisted_vector_le_bytes(
+            poincare,
+            VectorNormalization::None,
+            &encoded(&[1.0, 0.0]),
+        )
+        .is_err()
+    );
 }
 
 #[test]

@@ -281,6 +281,7 @@ fn run_case(
             dimension: u32::try_from(dimension).unwrap(),
             metric: VectorMetric::Cosine,
             curvature: 1.0,
+            normalization: cognivium_index_api::VectorNormalization::None,
             data_page_bytes: page_bytes,
             directory_leaf_bytes: 64 * 1024,
             compression,

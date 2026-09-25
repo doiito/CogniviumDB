@@ -573,6 +573,7 @@ impl DataIndex {
                 &decoded,
                 &page,
                 vector_bytes,
+                config,
                 base_watermark,
                 &mut previous_id,
                 &mut visitor,
@@ -767,6 +768,7 @@ impl DataIndex {
             &decoded,
             &page,
             vector_bytes,
+            context.config,
             context.base_watermark,
             &mut previous,
             &mut routed_visitor,
@@ -1577,6 +1579,7 @@ fn parse_page_records(
     bytes: &[u8],
     page: &PageHeader<'_>,
     vector_bytes: usize,
+    config: &PagedVectorConfig,
     base_watermark: CommitSeq,
     previous_id: &mut Option<String>,
     visitor: &mut impl FnMut(&ResourceId, CommitSeq, &[u8]) -> Result<()>,
@@ -1604,7 +1607,12 @@ fn parse_page_records(
             return Err(corrupt("vector record commit exceeds the base watermark"));
         }
         let vector = reader.take(vector_bytes)?;
-        validate_vector_bytes(vector)?;
+        cognivium_index_api::validate_persisted_vector_le_bytes(
+            config.metric_spec(),
+            config.normalization,
+            vector,
+        )
+        .map_err(|error| corrupt(error.message))?;
         first.get_or_insert(id);
         last = Some(id);
         visitor(&resource, source_commit, vector)?;
@@ -1627,31 +1635,8 @@ fn parse_page_records(
     Ok(())
 }
 
-fn validate_vector_bytes(bytes: &[u8]) -> Result<()> {
-    if bytes.is_empty() || !bytes.len().is_multiple_of(4) {
-        return Err(corrupt("vector record byte shape is invalid"));
-    }
-    for chunk in bytes.as_chunks::<4>().0 {
-        let value = f32::from_le_bytes(*chunk);
-        if !value.is_finite() {
-            return Err(corrupt("vector record contains a non-finite value"));
-        }
-    }
-    Ok(())
-}
-
 pub(crate) fn validate_vector(config: &PagedVectorConfig, vector: &[f32]) -> Result<()> {
-    if vector.len() != usize::try_from(config.dimension).unwrap_or(usize::MAX)
-        || vector.iter().any(|value| !value.is_finite())
-    {
-        return Err(StableError::new(
-            "INVALID_VECTOR",
-            "vector dimension or element is invalid",
-        ));
-    }
-    cognivium_index_api::exact_vector_distance(config.metric_spec(), vector, vector)
-        .map(|_| ())
-        .map_err(|error| StableError::new(error.code, error.message))
+    config.validate_stored_vector(vector)
 }
 
 fn validate_location(location: TenantLocation, file_bytes: u64) -> Result<()> {
@@ -1672,6 +1657,8 @@ fn encode_metric(metric: VectorMetric) -> u16 {
         VectorMetric::L2 => 2,
         VectorMetric::Poincare => 3,
         VectorMetric::Lorentz => 4,
+        VectorMetric::L2Squared => 5,
+        VectorMetric::InnerProduct => 6,
     }
 }
 
@@ -1681,6 +1668,8 @@ fn decode_metric(value: u16) -> Result<VectorMetric> {
         2 => Ok(VectorMetric::L2),
         3 => Ok(VectorMetric::Poincare),
         4 => Ok(VectorMetric::Lorentz),
+        5 => Ok(VectorMetric::L2Squared),
+        6 => Ok(VectorMetric::InnerProduct),
         _ => Err(incompatible("paged vector metric is unsupported")),
     }
 }
@@ -1744,6 +1733,7 @@ mod tests {
             dimension: 2,
             metric: VectorMetric::L2,
             curvature: 1.0,
+            normalization: cognivium_index_api::VectorNormalization::None,
             data_page_bytes: 16 * 1024,
             directory_leaf_bytes: 16 * 1024,
             compression: PagedVectorCompression::Raw,

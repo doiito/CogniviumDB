@@ -1,13 +1,18 @@
 #![forbid(unsafe_code)]
 
 mod geometry;
+mod normalization;
 mod registry;
 
 use std::fmt::{Display, Formatter};
 
 pub use geometry::{
     exact_distance, exact_distance_f64, exact_distance_le_bytes, lorentz_to_poincare,
-    poincare_to_lorentz, validate_vector, validate_vector_f64,
+    poincare_to_lorentz, validate_vector, validate_vector_f64, validate_vector_le_bytes,
+};
+pub use normalization::{
+    prepare_query_vector, prepare_stored_vector, validate_normalization, validate_persisted_vector,
+    validate_persisted_vector_le_bytes,
 };
 pub use registry::{PortableExactKernel, VectorMetricKernel, VectorMetricRegistry};
 use serde::{Deserialize, Serialize};
@@ -18,8 +23,35 @@ use serde::{Deserialize, Serialize};
 pub enum VectorMetric {
     Cosine,
     L2,
+    L2Squared,
+    InnerProduct,
     Poincare,
     Lorentz,
+}
+
+/// Controls where Euclidean vectors are normalized to unit length. Persisted
+/// index metadata includes this value so readers cannot silently change the
+/// distance space used by a writer.
+#[derive(Debug, Default, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "snake_case")]
+pub enum VectorNormalization {
+    #[default]
+    None,
+    OnWrite,
+    QueryTime,
+    OnWriteAndQuery,
+}
+
+impl VectorNormalization {
+    #[must_use]
+    pub const fn normalizes_write(self) -> bool {
+        matches!(self, Self::OnWrite | Self::OnWriteAndQuery)
+    }
+
+    #[must_use]
+    pub const fn normalizes_query(self) -> bool {
+        matches!(self, Self::QueryTime | Self::OnWriteAndQuery)
+    }
 }
 
 /// Complete metric identity. `curvature` is the positive magnitude of the
@@ -57,12 +89,17 @@ impl VectorMetricSpec {
                 "curvature must be finite, positive, and have a finite reciprocal",
             ));
         }
-        if matches!(self.metric, VectorMetric::Cosine | VectorMetric::L2)
-            && self.curvature.to_bits() != 1.0_f64.to_bits()
+        if matches!(
+            self.metric,
+            VectorMetric::Cosine
+                | VectorMetric::L2
+                | VectorMetric::L2Squared
+                | VectorMetric::InnerProduct
+        ) && self.curvature.to_bits() != 1.0_f64.to_bits()
         {
             return Err(MetricError::new(
                 "NON_CANONICAL_CURVATURE",
-                "cosine and L2 require canonical curvature 1.0",
+                "Euclidean metrics require canonical curvature 1.0",
             ));
         }
         Ok(self)

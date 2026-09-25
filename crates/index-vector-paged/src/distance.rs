@@ -8,6 +8,14 @@ pub(crate) fn score_bytes(spec: VectorMetricSpec, query: &[f32], vector: &[u8]) 
     match spec.metric {
         VectorMetric::Cosine => cosine_score(query, vector),
         VectorMetric::L2 => l2_score(query, vector),
+        VectorMetric::L2Squared | VectorMetric::InnerProduct => {
+            let distance = exact_distance_le_bytes(spec, query, vector)
+                .map_err(|error| corrupt(error.message))? as f32;
+            distance
+                .is_finite()
+                .then_some(-distance)
+                .ok_or_else(|| corrupt("distance exceeds the f32 score range"))
+        }
         VectorMetric::Poincare | VectorMetric::Lorentz => {
             let distance = exact_distance_le_bytes(spec, query, vector)
                 .map_err(|error| corrupt(error.message))? as f32;
@@ -91,7 +99,12 @@ mod tests {
 
     #[test]
     fn byte_kernel_matches_canonical_scalar_scores_bit_for_bit() {
-        for metric in [VectorMetric::Cosine, VectorMetric::L2] {
+        for metric in [
+            VectorMetric::Cosine,
+            VectorMetric::L2,
+            VectorMetric::L2Squared,
+            VectorMetric::InnerProduct,
+        ] {
             for (left, right) in [
                 (vec![1.0, 2.0, 3.0], vec![3.0, 2.0, 1.0]),
                 (vec![-7.5, 0.25, 91.0], vec![0.5, -3.0, 8.0]),
@@ -100,6 +113,9 @@ mod tests {
                 let expected = match metric {
                     VectorMetric::Cosine => 1.0 - vector_distance(metric, &left, &right).unwrap(),
                     VectorMetric::L2 => -vector_distance(metric, &left, &right).unwrap(),
+                    VectorMetric::L2Squared | VectorMetric::InnerProduct => {
+                        -vector_distance(metric, &left, &right).unwrap()
+                    }
                     VectorMetric::Poincare | VectorMetric::Lorentz => unreachable!(),
                 };
                 assert_eq!(

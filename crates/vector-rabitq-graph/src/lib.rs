@@ -522,6 +522,7 @@ fn validate_spec(spec: VectorBuildSpec) -> Result<()> {
         || spec
             .metric_spec()
             .is_ok_and(|metric| metric.is_hyperbolic())
+        || spec.normalization != cognivium_index_api::VectorNormalization::None
         || !(2..=256).contains(&spec.max_neighbors)
         || spec.max_layers == 0
         || spec.max_layers > 32
@@ -574,6 +575,7 @@ mod tests {
             dimension: 64,
             metric: VectorMetric::Cosine,
             curvature: 1.0,
+            normalization: cognivium_index_api::VectorNormalization::None,
             max_neighbors: 8,
             max_layers: 6,
             build_seed: 19,
@@ -635,6 +637,14 @@ mod tests {
             ..spec()
         };
         assert!(algorithm.open(&wrong, &artifact).is_err());
+        let normalized = VectorBuildSpec {
+            normalization: cognivium_index_api::VectorNormalization::OnWrite,
+            ..spec()
+        };
+        assert_eq!(
+            algorithm.validate(&normalized).unwrap_err().code,
+            "INVALID_RABITQ_GRAPH_SPEC"
+        );
     }
 
     #[test]
