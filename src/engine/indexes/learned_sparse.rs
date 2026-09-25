@@ -12,8 +12,8 @@ use cognivium_index_api::memory::{MemoryEstimator, checked_add, checked_mul, to_
 #[cfg(test)]
 use cognivium_index_api::sparse::SparseDocument;
 use cognivium_index_api::sparse::{
-    SparseDocumentKey, SparseEmbeddingProducer, SparseEmbeddingRequest, SparseIndexQuery,
-    SparseInferenceShape, SparseInputRole, SparseMutation,
+    SparseDocumentKey, SparseEmbedding, SparseEmbeddingProducer, SparseEmbeddingRequest,
+    SparseIndexQuery, SparseInferenceShape, SparseInputRole, SparseMutation,
 };
 use cognivium_index_api::{IndexIntegrityDepth, MutableIndex, descriptor_digest};
 use cognivium_types::{CommitSeq, ResourceId, TenantId};
@@ -267,39 +267,63 @@ fn build_projected_mutations(
     let mut mutations = Vec::with_capacity(plan.changes.max(1));
     let mut previous = None;
     let mut actual_upserts = 0_usize;
-    for claim in claims {
-        let key = SparseDocumentKey {
-            tenant: TenantId::parse(&claim.tenant_id).map_err(super::index_error)?,
-            resource_id: ResourceId::parse(&claim.id).map_err(super::index_error)?,
-        };
-        if previous.as_ref().is_some_and(|value| value >= &key) {
+    let batch_limit = usize::from(producer.limits().maximum_batch_size);
+    if batch_limit == 0 {
+        return Err(Error::InvalidInput(
+            "learned-sparse producer batch limit must be positive".into(),
+        ));
+    }
+    let mut offset = 0_usize;
+    while offset < claims.len() {
+        if !eligible(claims[offset]) {
+            let key = mutation_key(claims[offset])?;
+            validate_mutation_key_order(previous.as_ref(), &key)?;
+            previous = Some(key.clone());
+            mutations.push(SparseMutation::delete(key));
+            offset += 1;
+            continue;
+        }
+
+        let mut keys = Vec::new();
+        let mut texts = Vec::new();
+        keys.try_reserve_exact(batch_limit.min(claims.len() - offset))
+            .map_err(|_| projection_error("sparse mutation key batch allocation failed"))?;
+        texts
+            .try_reserve_exact(batch_limit.min(claims.len() - offset))
+            .map_err(|_| projection_error("sparse mutation text batch allocation failed"))?;
+        while offset < claims.len() && eligible(claims[offset]) && texts.len() < batch_limit {
+            let key = mutation_key(claims[offset])?;
+            validate_mutation_key_order(previous.as_ref(), &key)?;
+            previous = Some(key.clone());
+            keys.push(key);
+            texts.push(claim_search_text(claims[offset])?);
+            offset += 1;
+        }
+        let mut requests = Vec::new();
+        requests
+            .try_reserve_exact(texts.len())
+            .map_err(|_| projection_error("sparse inference request batch allocation failed"))?;
+        requests.extend(texts.iter().map(|text| SparseEmbeddingRequest {
+            role: SparseInputRole::Document,
+            text,
+        }));
+        let embeddings = producer
+            .embed_batch(&requests, budget)
+            .map_err(super::index_error)?;
+        if embeddings.len() != keys.len() {
             return Err(Error::Conflict(
-                "learned-sparse mutation projection contains unordered or duplicate keys".into(),
+                "learned-sparse producer returned the wrong batch length".into(),
             ));
         }
-        let mutation = if eligible(claim) {
-            let text = claim_search_text(claim)?;
-            let embedding = producer
-                .embed(
-                    SparseEmbeddingRequest {
-                        role: SparseInputRole::Document,
-                        text: &text,
-                    },
-                    budget,
-                )
-                .map_err(super::index_error)?;
+        for (key, embedding) in keys.into_iter().zip(embeddings) {
             embedding
                 .validate(producer.identity(), producer.limits())
                 .map_err(super::index_error)?;
+            mutations.push(SparseMutation::upsert(key, embedding));
             actual_upserts = actual_upserts
                 .checked_add(1)
                 .ok_or_else(|| projection_error("sparse upsert count overflows"))?;
-            SparseMutation::upsert(key.clone(), embedding)
-        } else {
-            SparseMutation::delete(key.clone())
-        };
-        previous = Some(key);
-        mutations.push(mutation);
+        }
     }
     if mutations.is_empty() {
         mutations.push(SparseMutation::noop());
@@ -316,6 +340,25 @@ fn build_projected_mutations(
         mutations,
         _memory: reservation,
     })
+}
+
+fn mutation_key(claim: &Claim) -> Result<SparseDocumentKey> {
+    Ok(SparseDocumentKey {
+        tenant: TenantId::parse(&claim.tenant_id).map_err(super::index_error)?,
+        resource_id: ResourceId::parse(&claim.id).map_err(super::index_error)?,
+    })
+}
+
+fn validate_mutation_key_order(
+    previous: Option<&SparseDocumentKey>,
+    key: &SparseDocumentKey,
+) -> Result<()> {
+    if previous.is_some_and(|value| value >= key) {
+        return Err(Error::Conflict(
+            "learned-sparse mutation projection contains unordered or duplicate keys".into(),
+        ));
+    }
+    Ok(())
 }
 
 pub(super) fn prepare_generation(
@@ -877,7 +920,6 @@ fn mutation_projection_plan<'a>(
     let mut changes = 0_usize;
     let mut upserts = 0_usize;
     let mut maximum_text_bytes = 0_u64;
-    let mut maximum_transient = 0_u64;
     let mut retained = MemoryEstimator::new();
     for claim in claims {
         TenantId::parse(&claim.tenant_id).map_err(super::index_error)?;
@@ -907,7 +949,6 @@ fn mutation_projection_plan<'a>(
                 .map_err(super::index_error)?;
             estimate.checked_total().map_err(super::index_error)?;
             maximum_text_bytes = maximum_text_bytes.max(input_bytes);
-            maximum_transient = maximum_transient.max(estimate.transient_bytes);
             retained
                 .add_allocation(
                     estimate
@@ -928,6 +969,36 @@ fn mutation_projection_plan<'a>(
         .add_vec_capacity(changes.max(1), size_of::<SparseMutation>() as u64)
         .map_err(super::index_error)?;
     let retained_bytes = retained.bytes();
+    let maximum_batch = upserts.min(usize::from(limits.maximum_batch_size));
+    let (batch_text_bytes, maximum_transient, batch_control_bytes) = if maximum_batch == 0 {
+        (0, 0, 0)
+    } else {
+        let batch = u64::try_from(maximum_batch)
+            .map_err(|_| projection_error("sparse batch size exceeds this architecture"))?;
+        let batch_text_bytes =
+            checked_mul(maximum_text_bytes, batch).map_err(super::index_error)?;
+        let token_upper_bound =
+            checked_mul(u64::from(limits.maximum_tokens), batch).map_err(super::index_error)?;
+        let estimate = producer
+            .estimate_memory(SparseInferenceShape {
+                input_bytes: batch_text_bytes,
+                token_upper_bound,
+                batch_size: batch,
+            })
+            .map_err(super::index_error)?;
+        estimate.checked_total().map_err(super::index_error)?;
+        let control_per_item = (size_of::<String>()
+            + size_of::<SparseDocumentKey>()
+            + size_of::<SparseEmbeddingRequest<'static>>()
+            + size_of::<SparseEmbedding>()) as u64;
+        let batch_control_bytes =
+            checked_mul(control_per_item, batch).map_err(super::index_error)?;
+        (
+            batch_text_bytes,
+            estimate.transient_bytes,
+            batch_control_bytes,
+        )
+    };
     let reference_bytes = if include_reference_storage {
         checked_mul(changes as u64, size_of::<&Claim>() as u64).map_err(super::index_error)?
     } else {
@@ -937,7 +1008,11 @@ fn mutation_projection_plan<'a>(
         retained_bytes,
         checked_add(
             reference_bytes,
-            checked_add(maximum_text_bytes, maximum_transient).map_err(super::index_error)?,
+            checked_add(
+                batch_control_bytes,
+                checked_add(batch_text_bytes, maximum_transient).map_err(super::index_error)?,
+            )
+            .map_err(super::index_error)?,
         )
         .map_err(super::index_error)?,
     )
@@ -977,6 +1052,7 @@ mod tests {
     struct FixtureProducer {
         identity: SparseModelIdentity,
         observed: Mutex<Vec<(SparseInputRole, String)>>,
+        observed_batches: Mutex<Vec<usize>>,
     }
 
     impl FixtureProducer {
@@ -993,6 +1069,7 @@ mod tests {
                     output_transform: SparseOutputTransform::SpladeMaxLog1pRelu,
                 },
                 observed: Mutex::new(Vec::new()),
+                observed_batches: Mutex::new(Vec::new()),
             }
         }
     }
@@ -1006,7 +1083,7 @@ mod tests {
             SparseEmbeddingLimits {
                 maximum_input_bytes: 1_024,
                 maximum_tokens: 128,
-                maximum_batch_size: 1,
+                maximum_batch_size: 2,
                 maximum_non_zero: 2,
             }
         }
@@ -1044,6 +1121,25 @@ mod tests {
                     output_non_zero: 1,
                 },
             })
+        }
+
+        fn embed_batch(
+            &self,
+            requests: &[SparseEmbeddingRequest<'_>],
+            budget: &mut ResourceBudget,
+        ) -> cognivium_common::Result<Vec<SparseEmbedding>> {
+            if requests.is_empty() || requests.len() > usize::from(self.limits().maximum_batch_size)
+            {
+                return Err(cognivium_common::StableError::new(
+                    "FIXTURE_BATCH",
+                    "fixture batch is invalid",
+                ));
+            }
+            self.observed_batches.lock().unwrap().push(requests.len());
+            requests
+                .iter()
+                .map(|request| self.embed(*request, budget))
+                .collect()
         }
     }
 
@@ -1170,5 +1266,39 @@ mod tests {
             project_commit_mutations(&state, CommitSeq(10), &producer, &memory, &mut noop_budget)
                 .unwrap();
         assert_eq!(noop.mutations(), &[SparseMutation::Noop]);
+    }
+
+    #[test]
+    fn mutation_projection_batches_consecutive_upserts_and_delete_is_a_barrier() {
+        let claims = [
+            claim("claim:a", "tenant-a", ClaimStatus::Verified, 9),
+            claim("claim:b", "tenant-a", ClaimStatus::Contested, 9),
+            claim("claim:c", "tenant-a", ClaimStatus::Rejected, 9),
+            claim("claim:d", "tenant-a", ClaimStatus::Verified, 9),
+            claim("claim:e", "tenant-a", ClaimStatus::Verified, 9),
+            claim("claim:f", "tenant-a", ClaimStatus::Verified, 9),
+        ];
+        let references = claims.iter().collect::<Vec<_>>();
+        let producer = FixtureProducer::new();
+        let plan = mutation_projection_plan(references.iter().copied(), &producer, false).unwrap();
+        let memory = SharedMemoryBudget::new(plan.peak_bytes);
+        let mut budget = ResourceBudget::new(5, 0, Deadline::after(Duration::from_secs(1)));
+        let projected =
+            project_sorted_mutations(&references, &producer, &memory, &mut budget).unwrap();
+        assert_eq!(projected.mutations().len(), 6);
+        assert!(matches!(
+            projected.mutations()[2],
+            SparseMutation::Delete { .. }
+        ));
+        assert_eq!(*producer.observed_batches.lock().unwrap(), vec![2, 2, 1]);
+        drop(projected);
+        assert_eq!(memory.usage().used, 0);
+
+        let producer = FixtureProducer::new();
+        let one_short = SharedMemoryBudget::new(plan.peak_bytes - 1);
+        let mut budget = ResourceBudget::new(5, 0, Deadline::after(Duration::from_secs(1)));
+        assert!(project_sorted_mutations(&references, &producer, &one_short, &mut budget).is_err());
+        assert!(producer.observed_batches.lock().unwrap().is_empty());
+        assert_eq!(one_short.usage().used, 0);
     }
 }

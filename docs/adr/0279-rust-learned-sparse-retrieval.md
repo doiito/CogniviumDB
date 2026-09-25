@@ -86,4 +86,4 @@ BM25、learned-sparse、dense 和 graph proximity 保持独立通道。默认融
 
 本 ADR 只冻结设计。只有 Rust 推理、加权索引、hybrid 集成、模型供应链、双架构和质量/性能证据全部完成后，learned-sparse 才能标记为生产完成。
 
-截至 2026-09-25，独立 SPI/registry、Rust SPLADE max-pooling、摘要绑定离线 bundle、受治理 ONNX Runtime adapter、resident/分页加权posting base+delta、四文件artifact、Engine generation/同步/重启/查询生命周期已实现。检索使用不接收原始分数的有界RRF：BM25/dense/learned-sparse先生成图种子，graph proximity独立排名后再做四通道融合；`strict | best_effort`模式显式约束已激活可选通道的缺失语义。详见 [learned-sparse foundation 验证](../LEARNED_SPARSE_FOUNDATION_VERIFICATION.md)。尚无真实模型全生命周期 E2E、External sparse build、双原生目标语种质量与物理磁盘性能证据，因此本项仍为 `Partial`。
+截至 2026-09-25，独立SPI/registry、对象安全batch、Rust SPLADE max-pooling、摘要绑定离线bundle、受治理ONNX Runtime adapter、resident/分页加权posting base+delta、四文件artifact、External sparse build、Engine generation/同步/重启/查询生命周期已实现。ADR-0293进一步交付启动预付资源的有界session pool、FIFO公平/队列上限/同deadline/RAII归还，以及在线与catch-up连续upsert切批。检索使用不接收原始分数的有界RRF：BM25/dense/learned-sparse先生成图种子，graph proximity独立排名后再做四通道融合；`strict | best_effort`模式显式约束已激活可选通道的缺失语义。详见 [learned-sparse foundation 验证](../LEARNED_SPARSE_FOUNDATION_VERIFICATION.md)。尚无真实模型全生命周期E2E、native allocation/RSS、双原生目标语种质量与物理磁盘性能证据，因此本项仍为`Partial`。

@@ -25,12 +25,20 @@ use fastembed::{
     UserDefinedSparseModel,
 };
 
+mod session_pool;
+use session_pool::SessionPool;
+pub use session_pool::SessionPoolSnapshot;
+
 const HASH_BUFFER_BYTES: usize = 128 * 1024;
+const MAX_SESSION_POOL_SIZE: u16 = 64;
+const MAX_SESSION_WAITERS: u32 = 4_096;
 static RUNTIME_DIGEST: OnceLock<Mutex<Option<Digest>>> = OnceLock::new();
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FastEmbedSpladeConfig {
     pub intra_threads: u16,
+    pub session_pool_size: u16,
+    pub maximum_session_waiters: u32,
     pub maximum_materialized_model_bytes: u64,
     pub maximum_tokenizer_file_bytes: u64,
     pub resident_memory_reservation_bytes: u64,
@@ -40,6 +48,8 @@ impl Default for FastEmbedSpladeConfig {
     fn default() -> Self {
         Self {
             intra_threads: 1,
+            session_pool_size: 1,
+            maximum_session_waiters: 256,
             maximum_materialized_model_bytes: 2 * 1024 * 1024 * 1024,
             maximum_tokenizer_file_bytes: 32 * 1024 * 1024,
             resident_memory_reservation_bytes: 3 * 1024 * 1024 * 1024,
@@ -50,6 +60,10 @@ impl Default for FastEmbedSpladeConfig {
 impl FastEmbedSpladeConfig {
     pub fn validate(self) -> Result<Self> {
         if self.intra_threads == 0
+            || self.session_pool_size == 0
+            || self.session_pool_size > MAX_SESSION_POOL_SIZE
+            || self.maximum_session_waiters == 0
+            || self.maximum_session_waiters > MAX_SESSION_WAITERS
             || self.maximum_materialized_model_bytes == 0
             || self.maximum_tokenizer_file_bytes == 0
             || self.resident_memory_reservation_bytes == 0
@@ -63,7 +77,7 @@ impl FastEmbedSpladeConfig {
 pub struct FastEmbedSpladeProducer {
     identity: SparseModelIdentity,
     limits: SparseEmbeddingLimits,
-    runtime: Mutex<SparseTextEmbedding>,
+    runtime: SessionPool<SparseTextEmbedding>,
     _resident_memory: MemoryReservation,
 }
 
@@ -100,14 +114,16 @@ impl FastEmbedSpladeProducer {
                     .checked_add(bytes)
                     .ok_or_else(|| adapter_error("SPLADE materialized model size overflow"))
             })?;
+        let pool_materialized_bytes =
+            checked_pool_materialized_bytes(total, config.session_pool_size)?;
         if total > config.maximum_materialized_model_bytes
-            || total > config.resident_memory_reservation_bytes
+            || pool_materialized_bytes > config.resident_memory_reservation_bytes
         {
             return Err(adapter_error(
                 "SPLADE bundle exceeds the materialized model limit",
             ));
         }
-        io_budget.ensure_io(total)?;
+        io_budget.ensure_io(pool_materialized_bytes)?;
         let resident_bytes = usize::try_from(config.resident_memory_reservation_bytes)
             .map_err(|_| adapter_error("SPLADE memory reservation exceeds this architecture"))?;
         let resident_memory = memory.reserve(resident_bytes)?;
@@ -118,61 +134,37 @@ impl FastEmbedSpladeProducer {
             config.maximum_tokenizer_file_bytes,
             io_budget,
         )?;
-        let model = UserDefinedSparseModel::new(
-            bundle.read_member_accounted(
-                ModelFileRole::Model,
-                config.maximum_materialized_model_bytes,
-                io_budget,
-            )?,
-            TokenizerFiles {
-                tokenizer_file: read_small(
-                    bundle,
-                    ModelFileRole::Tokenizer,
-                    config.maximum_tokenizer_file_bytes,
-                    io_budget,
-                )?,
-                config_file: read_small(
-                    bundle,
-                    ModelFileRole::ModelConfig,
-                    config.maximum_tokenizer_file_bytes,
-                    io_budget,
-                )?,
-                special_tokens_map_file: read_small(
-                    bundle,
-                    ModelFileRole::SpecialTokens,
-                    config.maximum_tokenizer_file_bytes,
-                    io_budget,
-                )?,
-                tokenizer_config_file: read_small(
-                    bundle,
-                    ModelFileRole::TokenizerConfig,
-                    config.maximum_tokenizer_file_bytes,
-                    io_budget,
-                )?,
-            },
-            SparseModel::SPLADEPPV1,
-        );
         let max_length = usize::try_from(manifest.inference_limits.maximum_tokens)
             .map_err(|_| adapter_error("SPLADE token limit exceeds this architecture"))?;
-        let runtime = SparseTextEmbedding::try_new_from_user_defined(
-            model,
-            InitOptionsUserDefined::new()
-                .with_max_length(max_length)
-                .with_intra_threads(usize::from(config.intra_threads)),
-        )
-        .map_err(|value| adapter_error(format!("SPLADE runtime initialization failed: {value}")))?;
-        validate_vocabulary_mapping(
-            &vocabulary,
-            manifest.identity.vocabulary_size,
-            runtime.tokenizer.get_vocab_size(true),
-            |token| runtime.tokenizer.token_to_id(token),
-        )?;
+        let session_count = usize::from(config.session_pool_size);
+        let mut sessions = Vec::new();
+        sessions
+            .try_reserve_exact(session_count)
+            .map_err(|_| adapter_error("SPLADE session pool allocation failed"))?;
+        for _ in 0..session_count {
+            let runtime = create_runtime(bundle, config, max_length, io_budget)?;
+            validate_vocabulary_mapping(
+                &vocabulary,
+                manifest.identity.vocabulary_size,
+                runtime.tokenizer.get_vocab_size(true),
+                |token| runtime.tokenizer.token_to_id(token),
+            )?;
+            sessions.push(runtime);
+        }
         Ok(Self {
             identity: manifest.identity.clone(),
             limits: manifest.inference_limits,
-            runtime: Mutex::new(runtime),
+            runtime: SessionPool::new(
+                sessions,
+                usize::try_from(config.maximum_session_waiters)
+                    .map_err(|_| adapter_error("SPLADE waiter limit exceeds this architecture"))?,
+            )?,
             _resident_memory: resident_memory,
         })
+    }
+
+    pub fn pool_snapshot(&self) -> Result<SessionPoolSnapshot> {
+        self.runtime.snapshot()
     }
 }
 
@@ -194,58 +186,152 @@ impl SparseEmbeddingProducer for FastEmbedSpladeProducer {
         request: SparseEmbeddingRequest<'_>,
         budget: &mut ResourceBudget,
     ) -> Result<SparseEmbedding> {
-        budget.check_deadline()?;
-        if request.text.len() > self.limits.maximum_input_bytes as usize {
-            return Err(adapter_error("SPLADE input exceeds its byte limit"));
-        }
-        let mut runtime = self
-            .runtime
-            .lock()
-            .map_err(|_| StableError::new("LOCK_POISONED", "SPLADE runtime lock poisoned"))?;
-        let token_count = runtime
-            .tokenizer
-            .encode(request.text, true)
-            .map_err(|value| adapter_error(format!("SPLADE tokenization failed: {value}")))?
-            .len();
-        if token_count > self.limits.maximum_tokens as usize {
-            return Err(adapter_error("SPLADE tokenizer exceeded its token limit"));
-        }
-        budget.check_deadline()?;
-        let output = runtime
-            .embed([request.text], Some(1))
-            .map_err(|value| adapter_error(format!("SPLADE inference failed: {value}")))?
+        self.embed_batch(&[request], budget)?
             .pop()
-            .ok_or_else(|| adapter_error("SPLADE inference returned no output"))?;
-        if output.indices.len() != output.values.len() {
-            return Err(adapter_error("SPLADE runtime returned misaligned output"));
-        }
-        budget.consume_candidates(output.indices.len())?;
-        let entries = output
-            .indices
-            .into_iter()
-            .zip(output.values)
-            .map(|(term_id, weight)| {
-                Ok(SparseEntry {
-                    term_id: u32::try_from(term_id)
-                        .map_err(|_| adapter_error("SPLADE term ordinal overflow"))?,
-                    weight,
-                })
-            })
-            .collect::<Result<Vec<_>>>()?;
-        let embedding = SparseEmbedding {
-            identity: self.identity.clone(),
-            usage: SparseInferenceUsage {
-                input_bytes: request.text.len() as u64,
-                token_count: u32::try_from(token_count)
-                    .map_err(|_| adapter_error("SPLADE token count overflow"))?,
-                output_non_zero: u32::try_from(entries.len())
-                    .map_err(|_| adapter_error("SPLADE output count overflow"))?,
-            },
-            entries,
-        };
-        embedding.validate(&self.identity, self.limits)?;
-        Ok(embedding)
+            .ok_or_else(|| adapter_error("SPLADE inference returned no output"))
     }
+
+    fn embed_batch(
+        &self,
+        requests: &[SparseEmbeddingRequest<'_>],
+        budget: &mut ResourceBudget,
+    ) -> Result<Vec<SparseEmbedding>> {
+        budget.check_deadline()?;
+        if requests.is_empty() || requests.len() > usize::from(self.limits.maximum_batch_size) {
+            return Err(adapter_error("SPLADE inference batch exceeds its limit"));
+        }
+        let mut runtime = self.runtime.acquire(budget.deadline())?;
+        let runtime = runtime.get_mut();
+        let mut token_counts = Vec::new();
+        let mut texts = Vec::new();
+        token_counts
+            .try_reserve_exact(requests.len())
+            .map_err(|_| adapter_error("SPLADE token count allocation failed"))?;
+        texts
+            .try_reserve_exact(requests.len())
+            .map_err(|_| adapter_error("SPLADE input batch allocation failed"))?;
+        for request in requests {
+            if request.text.len() > self.limits.maximum_input_bytes as usize {
+                return Err(adapter_error("SPLADE input exceeds its byte limit"));
+            }
+            let token_count = runtime
+                .tokenizer
+                .encode(request.text, true)
+                .map_err(|value| adapter_error(format!("SPLADE tokenization failed: {value}")))?
+                .len();
+            if token_count > self.limits.maximum_tokens as usize {
+                return Err(adapter_error("SPLADE tokenizer exceeded its token limit"));
+            }
+            token_counts.push(token_count);
+            texts.push(request.text);
+        }
+        budget.check_deadline()?;
+        let outputs = runtime
+            .embed(&texts, Some(requests.len()))
+            .map_err(|value| adapter_error(format!("SPLADE inference failed: {value}")))?;
+        budget.check_deadline()?;
+        if outputs.len() != requests.len() {
+            return Err(adapter_error(
+                "SPLADE inference output count does not match its input batch",
+            ));
+        }
+        let mut embeddings = Vec::new();
+        embeddings
+            .try_reserve_exact(requests.len())
+            .map_err(|_| adapter_error("SPLADE output batch allocation failed"))?;
+        let mut total_non_zero = 0_usize;
+        for ((request, token_count), output) in requests.iter().zip(token_counts).zip(outputs) {
+            if output.indices.len() != output.values.len() {
+                return Err(adapter_error("SPLADE runtime returned misaligned output"));
+            }
+            total_non_zero = total_non_zero
+                .checked_add(output.indices.len())
+                .ok_or_else(|| adapter_error("SPLADE batch output count overflow"))?;
+            let entries = output
+                .indices
+                .into_iter()
+                .zip(output.values)
+                .map(|(term_id, weight)| {
+                    Ok(SparseEntry {
+                        term_id: u32::try_from(term_id)
+                            .map_err(|_| adapter_error("SPLADE term ordinal overflow"))?,
+                        weight,
+                    })
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let embedding = SparseEmbedding {
+                identity: self.identity.clone(),
+                usage: SparseInferenceUsage {
+                    input_bytes: u64::try_from(request.text.len())
+                        .map_err(|_| adapter_error("SPLADE input length overflow"))?,
+                    token_count: u32::try_from(token_count)
+                        .map_err(|_| adapter_error("SPLADE token count overflow"))?,
+                    output_non_zero: u32::try_from(entries.len())
+                        .map_err(|_| adapter_error("SPLADE output count overflow"))?,
+                },
+                entries,
+            };
+            embedding.validate(&self.identity, self.limits)?;
+            embeddings.push(embedding);
+        }
+        budget.consume_candidates(total_non_zero)?;
+        Ok(embeddings)
+    }
+}
+
+fn create_runtime(
+    bundle: &VerifiedSparseModelBundle,
+    config: FastEmbedSpladeConfig,
+    max_length: usize,
+    io_budget: &mut ResourceBudget,
+) -> Result<SparseTextEmbedding> {
+    let model = UserDefinedSparseModel::new(
+        bundle.read_member_accounted(
+            ModelFileRole::Model,
+            config.maximum_materialized_model_bytes,
+            io_budget,
+        )?,
+        TokenizerFiles {
+            tokenizer_file: read_small(
+                bundle,
+                ModelFileRole::Tokenizer,
+                config.maximum_tokenizer_file_bytes,
+                io_budget,
+            )?,
+            config_file: read_small(
+                bundle,
+                ModelFileRole::ModelConfig,
+                config.maximum_tokenizer_file_bytes,
+                io_budget,
+            )?,
+            special_tokens_map_file: read_small(
+                bundle,
+                ModelFileRole::SpecialTokens,
+                config.maximum_tokenizer_file_bytes,
+                io_budget,
+            )?,
+            tokenizer_config_file: read_small(
+                bundle,
+                ModelFileRole::TokenizerConfig,
+                config.maximum_tokenizer_file_bytes,
+                io_budget,
+            )?,
+        },
+        SparseModel::SPLADEPPV1,
+    );
+    SparseTextEmbedding::try_new_from_user_defined(
+        model,
+        InitOptionsUserDefined::new()
+            .with_max_length(max_length)
+            .with_intra_threads(usize::from(config.intra_threads)),
+    )
+    .map_err(|value| adapter_error(format!("SPLADE runtime initialization failed: {value}")))
+}
+
+fn checked_pool_materialized_bytes(bytes_per_session: u64, sessions: u16) -> Result<u64> {
+    bytes_per_session
+        .checked_mul(u64::from(sessions))
+        .ok_or_else(|| adapter_error("SPLADE session pool materialized size overflow"))
 }
 
 /// Loads a digest-pinned ONNX Runtime library through its verified file
@@ -462,9 +548,14 @@ fn estimate_memory_for(
         .checked_mul(shape.batch_size)
         .and_then(|values| values.checked_mul(std::mem::size_of::<SparseEntry>() as u64))
         .ok_or_else(|| adapter_error("SPLADE output memory overflow"))?;
+    let batch_control_bytes = (std::mem::size_of::<&str>() + std::mem::size_of::<usize>()) as u64;
+    let batch_control_bytes = batch_control_bytes
+        .checked_mul(shape.batch_size)
+        .ok_or_else(|| adapter_error("SPLADE batch control memory overflow"))?;
     Ok(SparseMemoryEstimate {
         transient_bytes: logits
             .checked_add(token_tensors)
+            .and_then(|bytes| bytes.checked_add(batch_control_bytes))
             .ok_or_else(|| adapter_error("SPLADE transient memory overflow"))?,
         output_bytes,
     })
@@ -519,14 +610,30 @@ mod tests {
 
     #[test]
     fn config_and_tensor_contract_fail_closed() {
-        assert!(
+        for invalid in [
             FastEmbedSpladeConfig {
                 intra_threads: 0,
                 ..FastEmbedSpladeConfig::default()
-            }
-            .validate()
-            .is_err()
-        );
+            },
+            FastEmbedSpladeConfig {
+                session_pool_size: 0,
+                ..FastEmbedSpladeConfig::default()
+            },
+            FastEmbedSpladeConfig {
+                session_pool_size: MAX_SESSION_POOL_SIZE + 1,
+                ..FastEmbedSpladeConfig::default()
+            },
+            FastEmbedSpladeConfig {
+                maximum_session_waiters: 0,
+                ..FastEmbedSpladeConfig::default()
+            },
+            FastEmbedSpladeConfig {
+                maximum_session_waiters: MAX_SESSION_WAITERS + 1,
+                ..FastEmbedSpladeConfig::default()
+            },
+        ] {
+            assert!(invalid.validate().is_err());
+        }
         let mut contract = OnnxSparseContract {
             input_ids: "input_ids".into(),
             attention_mask: "attention_mask".into(),
@@ -539,6 +646,8 @@ mod tests {
         validate_tensor_contract(&contract).unwrap();
         contract.output = "unknown".into();
         assert!(validate_tensor_contract(&contract).is_err());
+        assert_eq!(checked_pool_materialized_bytes(17, 3).unwrap(), 51);
+        assert!(checked_pool_materialized_bytes(u64::MAX, 2).is_err());
     }
 
     #[test]
@@ -582,8 +691,23 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(estimate.transient_bytes, 62_521_344);
+        assert_eq!(
+            estimate.transient_bytes,
+            62_521_344 + (size_of::<&str>() + size_of::<usize>()) as u64
+        );
         assert_eq!(estimate.output_bytes, 16_384);
+        let full_batch = estimate_memory_for(
+            &identity(),
+            limits,
+            SparseInferenceShape {
+                input_bytes: 800,
+                token_upper_bound: 4_096,
+                batch_size: 8,
+            },
+        )
+        .unwrap();
+        assert_eq!(full_batch.transient_bytes, estimate.transient_bytes * 8);
+        assert_eq!(full_batch.output_bytes, estimate.output_bytes * 8);
         assert!(
             estimate_memory_for(
                 &identity(),
@@ -592,6 +716,18 @@ mod tests {
                     input_bytes: 100,
                     token_upper_bound: 513,
                     batch_size: 1,
+                },
+            )
+            .is_err()
+        );
+        assert!(
+            estimate_memory_for(
+                &identity(),
+                limits,
+                SparseInferenceShape {
+                    input_bytes: 900,
+                    token_upper_bound: 4_608,
+                    batch_size: 9,
                 },
             )
             .is_err()

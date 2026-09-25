@@ -36,7 +36,7 @@ shape pass按State中稳定的Claim键序验证所有候选；build source以相
 
 ## 在线提交与故障语义
 
-每个已提交权威序号只产生一个typed sparse batch：新/仍可见Claim执行document-role推理并upsert；离开Verified/Contested current view的Claim delete；无相关变更时noop。mutation按key规范排序且一个key每commit最多一次。推理和apply在WAL/Storage权威提交之后执行；失败不能回滚权威事实，而是标记该generation不健康、进入有界rebuild queue并使严格模式不可使用该通道。绝不在失败后推进虚假watermark或查询base-only结果。
+每个已提交权威序号只产生一个typed sparse mutation集合：新/仍可见Claim执行document-role推理并upsert；离开Verified/Contested current view的Claim delete；无相关变更时noop。mutation按key规范排序且一个key每commit最多一次。连续eligible upsert按producer声明上限组成有界推理batch，Delete保持顺序屏障；完整batch瞬时峰值在首次推理前一次准入。推理和apply在WAL/Storage权威提交之后执行；失败不能回滚权威事实，而是标记该generation不健康、进入有界rebuild queue并使严格模式不可使用该通道。绝不在失败后推进虚假watermark或查询base-only结果。
 
 连续apply只允许当前watermark的next commit。协调器在每次commit后先核对runtime watermark：已由build/activate预推进到本次commit则跳过，恰好落后一位才apply，超前或落后多位均失败关闭，避免重复apply或跨gap伪造连续性。typed batch从`claim_versions`而不是仅从current map生成，使重启可逐commit重放历史状态；同一批只推理一次并复用于该模型identity下的所有retained generation。
 
@@ -63,6 +63,8 @@ BM25、learned-sparse、dense、graph四通道先各自截断并保留rank/prove
 当前已进一步注册仅与`builtin.sparse.paged`兼容的`claim-sparse`构建域，并交付受父池治理的typed权威shape pass与逐条推理source、显式snapshot watermark、External multi-run/multi-pass build、容量治理原子发布、verified-range重开、四文件`FullArtifact` scrub，以及连续typed noop后才写Ready Catalog的路径。空authority与document commit早于snapshot的水位合同已有固定测试；计划容量不足在source消费前拒绝，scrub、追平或Catalog失败仍隔离新artifact并保留旧active。
 
 后续生命周期切片已实现active handle安装、同模型回滚、按`claim_versions`逐commit生成upsert/delete/noop、所有retained sparse generation共享一次推理结果、失败摘除与rebuild排队、受总commit/version/memory/deadline约束的restart catch-up，以及当前快照query-role推理和typed查询。同步器统一识别build/activate已预推进的commit并跳过重复apply，对gap或超前水位失败关闭。启动遇到active generation但缺少或不匹配模型runtime时失败关闭；artifact/provider失败遵循既有隔离、降级和维护队列语义。
+
+ADR-0293已将在线同步和restart catch-up的连续upsert接入对象安全batch SPI；Delete继续作为顺序屏障。离线预创建的有界session pool以FIFO ticket、队列上限、同一绝对deadline和RAII lease治理并发，全部session的常驻内存与加载I/O在启动时预付。组件级软件门禁已关闭，真实模型并发吞吐、native allocation/RSS与双原生长稳仍开放。
 
 查询结果经tenant/snapshot验证后仍由权威Claim版本、valid-time和Evidence路径复核；learned-sparse原始dot-product不参与跨通道相加，trace报告候选数、generation和watermark。四通道RRF与严格/最佳努力显式模式已按下述细化设计实现；真实模型build→restart→query E2E及质量/性能证据尚未关闭，本 ADR 继续保持`Partial`。
 

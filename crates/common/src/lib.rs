@@ -146,6 +146,13 @@ impl ResourceBudget {
         self.deadline.check()
     }
 
+    /// Returns the shared absolute deadline without extending its window.
+    /// Resource adapters use this to bound blocking admission on the same
+    /// deadline as the work that follows.
+    pub const fn deadline(&self) -> Deadline {
+        self.deadline
+    }
+
     pub fn consume_io(&mut self, bytes: u64) -> Result<()> {
         self.deadline.check()?;
         self.remaining_io_bytes = self

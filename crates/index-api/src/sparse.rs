@@ -237,6 +237,31 @@ pub trait SparseEmbeddingProducer: Send + Sync + std::fmt::Debug {
         request: SparseEmbeddingRequest<'_>,
         budget: &mut ResourceBudget,
     ) -> Result<SparseEmbedding>;
+
+    /// Produces a bounded ordered batch. Implementations may override this to
+    /// use one native inference call; the default preserves compatibility and
+    /// applies the same validation to each result.
+    fn embed_batch(
+        &self,
+        requests: &[SparseEmbeddingRequest<'_>],
+        budget: &mut ResourceBudget,
+    ) -> Result<Vec<SparseEmbedding>> {
+        let limits = self.limits();
+        let maximum = usize::from(limits.maximum_batch_size);
+        if requests.is_empty() || requests.len() > maximum {
+            return Err(contract("sparse inference batch exceeds its contract"));
+        }
+        let mut output = Vec::new();
+        output
+            .try_reserve_exact(requests.len())
+            .map_err(|_| contract("sparse inference batch allocation failed"))?;
+        for request in requests {
+            let embedding = self.embed(*request, budget)?;
+            embedding.validate(self.identity(), limits)?;
+            output.push(embedding);
+        }
+        Ok(output)
+    }
 }
 
 #[derive(Default)]
@@ -467,6 +492,40 @@ mod tests {
         assert_eq!(embedding.identity.revision, "fixture-v1");
         assert_eq!(embedding.entries.len(), 2);
         assert_eq!(budget.remaining_candidates(), 0);
+    }
+
+    #[test]
+    fn default_batch_is_ordered_bounded_and_all_or_error() {
+        let producer = FixtureProducer {
+            identity: identity("fixture.batch"),
+        };
+        let requests = [
+            SparseEmbeddingRequest {
+                role: SparseInputRole::Document,
+                text: "first",
+            },
+            SparseEmbeddingRequest {
+                role: SparseInputRole::Query,
+                text: "second-longer",
+            },
+        ];
+        let mut budget = ResourceBudget::new(4, 0, Deadline::after(Duration::from_secs(1)));
+        let output = producer.embed_batch(&requests, &mut budget).unwrap();
+        assert_eq!(output.len(), 2);
+        assert_eq!(output[0].usage.input_bytes, 5);
+        assert_eq!(output[1].usage.input_bytes, 13);
+        assert_eq!(budget.remaining_candidates(), 0);
+
+        let mut untouched = ResourceBudget::new(8, 0, Deadline::after(Duration::from_secs(1)));
+        assert!(producer.embed_batch(&[], &mut untouched).is_err());
+        assert_eq!(untouched.remaining_candidates(), 8);
+        let oversized = vec![requests[0]; usize::from(limits().maximum_batch_size) + 1];
+        assert!(producer.embed_batch(&oversized, &mut untouched).is_err());
+        assert_eq!(untouched.remaining_candidates(), 8);
+
+        let mut insufficient = ResourceBudget::new(2, 0, Deadline::after(Duration::from_secs(1)));
+        assert!(producer.embed_batch(&requests, &mut insufficient).is_err());
+        assert_eq!(insufficient.remaining_candidates(), 0);
     }
 
     #[test]
