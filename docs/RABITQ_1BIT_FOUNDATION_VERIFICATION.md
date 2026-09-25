@@ -41,4 +41,4 @@
 - 尚未在领域金标与百万级数据上建立 Recall@K、build/query latency、并发重建和失败 generation 不影响 active generation 的完整矩阵。
 - 尚未在非 tmpfs 的指定持久 HDD/NVMe 上完成至少 30 对 warm/cold/mixed A/B；不得从 1-bit payload 推导整索引 32 倍或热层 4 倍收益。
 - 未实现 AVX2、AVX-512 或 ARM64 NEON。只有 scalar profile 证明热点、差分结果满足冻结误差包络且两种原生架构门禁通过后才可启用。
-- Extended 4-bit/7-bit、分页 range-readable 冷层和 direct approximate top-k 仍是独立后续格式，不计入本切片。
+- Extended 4-bit/7-bit 已由独立 [ADR-0294](adr/0294-extended-rabitq-quantization.md) 和[验证记录](EXTENDED_RABITQ_VERIFICATION.md)交付，不改变本切片格式；分页 range-readable 冷层和 direct approximate top-k 仍是独立后续项目。

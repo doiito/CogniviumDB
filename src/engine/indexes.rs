@@ -1226,10 +1226,14 @@ pub(super) fn build_indexes(
         )))
         .map_err(index_error)?;
     let vector_quantizers = VectorQuantizerRegistry::default();
-    let rabitq_id = ProviderId::parse("builtin.vector.rabitq1").map_err(index_error)?;
-    vector_quantizers
-        .register(Arc::new(PortableRaBitQ1::new()))
-        .map_err(index_error)?;
+    for quantizer in [
+        Arc::new(PortableRaBitQ1::new())
+            as Arc<dyn cognivium_index_api::quantization::VectorQuantizer>,
+        Arc::new(PortableRaBitQ4::new()),
+        Arc::new(PortableRaBitQ7::new()),
+    ] {
+        vector_quantizers.register(quantizer).map_err(index_error)?;
+    }
     vector_quantizers
         .register(Arc::new(PortableFp16::new()))
         .map_err(index_error)?;
@@ -1239,15 +1243,10 @@ pub(super) fn build_indexes(
     vector_quantizers
         .register(Arc::new(PortableSq8::new()))
         .map_err(index_error)?;
-    vector_algorithms
-        .register(Arc::new(QuantizedLayeredGraph::new(
-            ProviderId::parse("builtin.vector.graph-rabitq1").map_err(index_error)?,
-            vector_quantizers
-                .quantizer(&rabitq_id)
-                .map_err(index_error)?,
-        )))
-        .map_err(index_error)?;
     for (quantizer_id, algorithm_id) in [
+        ("builtin.vector.rabitq1", "builtin.vector.graph-rabitq1"),
+        ("builtin.vector.rabitq4", "builtin.vector.graph-rabitq4"),
+        ("builtin.vector.rabitq7", "builtin.vector.graph-rabitq7"),
         ("builtin.vector.fp16", "builtin.vector.graph-fp16"),
         ("builtin.vector.bf16", "builtin.vector.graph-bf16"),
         ("builtin.vector.sq8", "builtin.vector.graph-sq8"),

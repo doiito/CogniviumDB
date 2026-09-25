@@ -57,7 +57,7 @@ portable scalar 内核是语义 oracle。x86-64 依次允许 AVX2、AVX-512；AR
 3. 实现独立量化候选图算法并接入 `index-ann` 的 FP32 精确重排、recall 激活门禁与 artifact 生命周期。
 4. 在持久磁盘完成常驻内存、artifact 大小、构建、warm/cold 查询和并发重建 A/B；结果决定是否作为可选配置发布。
 5. 仅在 scalar profile 证明热点后实现 AVX2/AVX-512/NEON，并完成双原生差分和性能门禁。
-6. 另行实现 Extended 4/7-bit 与分页冷层，不复用 1-bit 完成状态。
+6. 另行实现 Extended 4/7-bit 与分页冷层，不复用 1-bit 完成状态。Extended portable scalar 已由 [ADR-0294](0294-extended-rabitq-quantization.md) 独立交付，分页冷层继续开放。
 
 ## 验证门禁
 
@@ -79,4 +79,4 @@ portable scalar 内核是语义 oracle。x86-64 依次允许 AVX2、AVX-512；AR
 
 ## 当前完成判定
 
-本 ADR 的第 2、3 步已有独立可验证切片：`VectorQuantizer` SPI/不可替换 registry、safe Rust portable 1-bit codec/估计器、完整性 artifact、独立量化候选图，以及 `index-ann` 的 FP32 精排和 recall 激活门禁均已实现，证据见 [RaBitQ 1-bit foundation 验证](../RABITQ_1BIT_FOUNDATION_VERIFICATION.md)。这不表示组合需求完成：真实领域质量集、总 artifact/常驻内存 A/B、持久盘并发构建、原生 ARM64、SIMD 与 Extended 4/7-bit 仍分别开放，默认算法仍不切换。
+本 ADR 的第 2、3 步已有独立可验证切片：`VectorQuantizer` SPI/不可替换 registry、safe Rust portable 1-bit codec/估计器、完整性 artifact、独立量化候选图，以及 `index-ann` 的 FP32 精排和 recall 激活门禁均已实现，证据见 [RaBitQ 1-bit foundation 验证](../RABITQ_1BIT_FOUNDATION_VERIFICATION.md)。Extended 4/7-bit portable scalar 另由 [ADR-0294](0294-extended-rabitq-quantization.md) 与[验证记录](../EXTENDED_RABITQ_VERIFICATION.md)交付。这不表示组合需求完成：真实领域质量集、持久盘并发构建、原生 ARM64、SIMD与分页冷层仍分别开放，默认算法仍不切换。

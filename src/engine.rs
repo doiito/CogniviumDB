@@ -67,7 +67,7 @@ use cognivium_storage_local::{LocalStorage, LocalStorageConfig, StorageResources
 use cognivium_types::{CommitSeq, Domain, Generation, IndexId, ProviderId, ResourceId, TenantId};
 use cognivium_vector_graph::DeterministicLayeredGraph;
 use cognivium_vector_quantized::{PortableBf16, PortableFp16, PortableSq8};
-use cognivium_vector_rabitq::PortableRaBitQ1;
+use cognivium_vector_rabitq::{PortableRaBitQ1, PortableRaBitQ4, PortableRaBitQ7};
 use cognivium_vector_rabitq_graph::QuantizedLayeredGraph;
 
 use crate::device_io::DatabaseRuntime;

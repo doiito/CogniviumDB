@@ -1,5 +1,11 @@
 # 性能验证报告
 
+## Extended RaBitQ 4-bit/7-bit（ADR-0294）
+
+[验证记录](EXTENDED_RABITQ_VERIFICATION.md)与[原始 JSON](performance-reports/rabitq-extended-x86_64.json)保存 x86-64 release、256×128 Cosine 合成语料、8 query、30轮的1/4/7-bit对照。4/7-bit的artifact/raw为0.1539/0.2477，Recall@10为0.975/1.000，平均绝对距离误差为0.005725/0.000644；1-bit分别为0.0601、0.925和0.044935。质量/空间折中得到实证，但portable 4/7-bit全扫描P50为1,098.9/801.1 µs，明显慢于exact FP32的134.6 µs，因此保持显式opt-in并把查询位平面点积列为SIMD首要候选。
+
+报告写入持久`/dev-data`而非tmpfs，但计时路径本身是内存CPU profile，不包含物理设备读取。它不关闭领域金标、百万规模、物理HDD/NVMe cold/warm、并发重建、原生ARM64或AVX2/AVX-512/NEON门禁，也不授权直接近似top-k或默认算法切换。
+
 最新范围来源预算对照见[ADR-0051 验证记录](RANGE_SOURCE_VERIFICATION.md)：同完整历史下将重叠 Run 16→4，缺失点查实际读取 17→5；同时报告形成文件的额外维护/写入成本和历史点查回归。旧过滤/路由实验的结论保留各自提交及配置语境，不将新夹具冒充同一组历史基准。
 
 ## 索引故障后的 Typed Authority 与小 Pack 合并（ADR-0181～0183）

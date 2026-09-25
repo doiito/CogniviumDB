@@ -927,7 +927,7 @@ mod tests {
     use cognivium_types::{Domain, IndexId};
     use cognivium_vector_graph::DeterministicLayeredGraph;
     use cognivium_vector_quantized::{PortableBf16, PortableFp16, PortableSq8};
-    use cognivium_vector_rabitq::PortableRaBitQ1;
+    use cognivium_vector_rabitq::{PortableRaBitQ1, PortableRaBitQ4, PortableRaBitQ7};
     use cognivium_vector_rabitq_graph::QuantizedLayeredGraph;
 
     use super::*;
@@ -945,6 +945,24 @@ mod tests {
                 Arc::new(PortableRaBitQ1::new()),
             )))
             .unwrap();
+        for (algorithm_id, quantizer) in [
+            (
+                "builtin.vector.graph-rabitq4",
+                Arc::new(PortableRaBitQ4::new())
+                    as Arc<dyn cognivium_index_api::quantization::VectorQuantizer>,
+            ),
+            (
+                "builtin.vector.graph-rabitq7",
+                Arc::new(PortableRaBitQ7::new()),
+            ),
+        ] {
+            algorithms
+                .register(Arc::new(QuantizedLayeredGraph::new(
+                    ProviderId::parse(algorithm_id).unwrap(),
+                    quantizer,
+                )))
+                .unwrap();
+        }
         for (algorithm_id, quantizer) in [
             (
                 "builtin.vector.graph-fp16",
@@ -1048,17 +1066,7 @@ mod tests {
     const CONFIG: &[u8] = br#"{"dimension":2}"#;
 
     #[test]
-    fn rabitq_candidate_graph_integrates_with_exact_rerank_and_recall_gate() {
-        let config = br#"{
-            "algorithm_id":"builtin.vector.graph-rabitq1",
-            "dimension":64,
-            "max_visits":256,
-            "rerank_factor":8,
-            "min_recall":1.0,
-            "recall_sample_size":16,
-            "recall_k":5
-        }"#;
-        let (provider, descriptor, config) = setup(config);
+    fn rabitq_candidate_graphs_integrate_with_exact_rerank_and_recall_gate() {
         let documents = (0..20)
             .map(|value| {
                 delta(
@@ -1073,16 +1081,35 @@ mod tests {
                 )
             })
             .collect::<Vec<_>>();
-        let output = build(&provider, descriptor, &config, &documents);
-        assert_eq!(output.verification.recall_at_k, Some(1.0));
-        let query = documents[7].vector.as_ref().unwrap();
-        let result = search(output.index.as_ref(), "tenant-a", query, 5, 1);
-        assert!(
-            result
-                .ids
-                .contains(&ResourceId::parse("quantized-07").unwrap())
-        );
-        output.index.verify().unwrap();
+        for algorithm in [
+            "builtin.vector.graph-rabitq1",
+            "builtin.vector.graph-rabitq4",
+            "builtin.vector.graph-rabitq7",
+        ] {
+            let requested = format!(
+                r#"{{
+                    "algorithm_id":"{algorithm}",
+                    "dimension":64,
+                    "max_visits":256,
+                    "rerank_factor":8,
+                    "min_recall":1.0,
+                    "recall_sample_size":16,
+                    "recall_k":5
+                }}"#
+            );
+            let (provider, descriptor, config) = setup(requested.as_bytes());
+            let output = build(&provider, descriptor, &config, &documents);
+            assert_eq!(output.verification.recall_at_k, Some(1.0));
+            let query = documents[7].vector.as_ref().unwrap();
+            let result = search(output.index.as_ref(), "tenant-a", query, 5, 1);
+            assert!(
+                result
+                    .ids
+                    .contains(&ResourceId::parse("quantized-07").unwrap()),
+                "algorithm {algorithm} lost the exact self match"
+            );
+            output.index.verify().unwrap();
+        }
     }
 
     #[test]

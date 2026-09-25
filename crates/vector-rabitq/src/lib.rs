@@ -1,15 +1,22 @@
 #![forbid(unsafe_code)]
 
-//! Portable RaBitQ 1-bit quantization.
+//! Portable RaBitQ 1-bit and Extended 4/7-bit quantization.
 //!
 //! The scalar implementation is the semantic oracle on every supported CPU.
 //! It uses deterministic FHT/Kac rotation, centered sign codes and per-vector
-//! distance/error factors. Approximate results are intended for candidate
+//! distance/error factors. Extended formats add deterministic magnitude codes
+//! in canonical bit planes. Approximate results are intended for candidate
 //! generation followed by exact FP32 reranking.
 
+mod bitplanes;
+mod extended;
+mod extended_format;
+mod extended_math;
 mod format;
 mod math;
 mod transform;
+
+pub use extended::{PortableRaBitQ4, PortableRaBitQ7};
 
 use cognivium_common::{ResourceBudget, Result, StableError};
 use cognivium_index_api::FormatVersion;
