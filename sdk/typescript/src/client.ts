@@ -21,6 +21,7 @@ import {
 import { InvalidRequestError, ProtocolError, RequestTimeoutError } from "./errors.js";
 import type {
   ApiResponse,
+  EvidenceBundle,
   GraphRagOptions,
   JsonObject,
   JsonValue,
@@ -28,6 +29,7 @@ import type {
   SemanticExport,
 } from "./models.js";
 import { parseQueryPage, validateIteratorLimits } from "./pagination.js";
+import { parseEvidenceBundle } from "./retrieval.js";
 import { FetchTransport, type Transport } from "./transport.js";
 
 export interface CallOptions {
@@ -128,7 +130,7 @@ export class Client {
     throw new InvalidRequestError("query page iterator exceeded maxPages");
   }
 
-  graphRag(options: GraphRagOptions): Promise<JsonValue> {
+  graphRag(options: GraphRagOptions): Promise<EvidenceBundle> {
     const request: Record<string, JsonValue> = {
       query: options.query,
       query_vector: [...(options.queryVector ?? [])],
@@ -139,7 +141,7 @@ export class Client {
     };
     if (options.validTime !== undefined) request.valid_time = options.validTime;
     if (options.snapshotSeq !== undefined) request.snapshot_seq = options.snapshotSeq;
-    return this.#json(GRAPH_RAG, request, call(options));
+    return this.#json(GRAPH_RAG, request, call(options)).then(parseEvidenceBundle);
   }
 
   registerContext(request: JsonObject, options: MutationOptions): Promise<JsonValue> {

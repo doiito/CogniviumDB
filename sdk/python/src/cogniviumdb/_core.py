@@ -175,9 +175,13 @@ def _raise_server_error(status: int, headers: Mapping[str, str], body: bytes) ->
 
 def _decode_json(body: bytes, context: str) -> Any:
     try:
-        return json.loads(body.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        return json.loads(body.decode("utf-8"), parse_constant=_reject_json_constant)
+    except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as error:
         raise ProtocolError(f"{context} is not valid UTF-8 JSON") from error
+
+
+def _reject_json_constant(value: str) -> None:
+    raise ValueError(f"non-finite JSON constant {value}")
 
 
 def _decode_export(

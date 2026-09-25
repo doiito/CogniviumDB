@@ -24,8 +24,9 @@ from .endpoint import (
     semantic_export,
 )
 from .errors import InvalidRequestError, ProtocolError, RequestTimeoutError
-from .models import ApiResponse, JsonObject, RetrievalMode, SemanticExport
+from .models import ApiResponse, EvidenceBundle, JsonObject, RetrievalMode, SemanticExport
 from .pagination import QueryPageExecution, parse_query_page, validate_iterator_limits
+from .retrieval import parse_evidence_bundle
 from .transport import AsyncTransport, HttpxAsyncTransport
 
 
@@ -145,7 +146,7 @@ class AsyncClient:
         snapshot_seq: int | None = None,
         mode: RetrievalMode = "strict",
         timeout: float | None = None,
-    ) -> Any:
+    ) -> EvidenceBundle:
         request: JsonObject = {
             "query": query,
             "query_vector": list(query_vector),
@@ -158,7 +159,9 @@ class AsyncClient:
             request["valid_time"] = valid_time
         if snapshot_seq is not None:
             request["snapshot_seq"] = snapshot_seq
-        return await self._json(GRAPH_RAG, request, RequestOptions(timeout=timeout))
+        return parse_evidence_bundle(
+            await self._json(GRAPH_RAG, request, RequestOptions(timeout=timeout))
+        )
 
     async def register_context(
         self,

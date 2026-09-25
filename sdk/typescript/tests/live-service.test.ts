@@ -34,8 +34,8 @@ test("live production service contract", { skip: baseUrl === undefined || token 
     ),
   );
   assert.equal(typeof committed.commitSeq, "number");
-  const bundle = record(await client.graphRag({ query: "typescript sdk", queryVector: [1, 0], maxCandidates: 10 }));
-  assert.ok(Array.isArray(bundle.facts));
+  const bundle = await client.graphRag({ query: "typescript sdk", queryVector: [1, 0], maxCandidates: 10 });
+  assert.ok(bundle.facts.length > 0);
   const rows: JsonValue[] = [];
   for await (const row of client.iterateQueryRows(
     { cypher: "MATCH (c:Claim) RETURN c.id LIMIT 10" },

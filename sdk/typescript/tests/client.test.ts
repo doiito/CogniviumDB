@@ -37,6 +37,60 @@ function jsonResponse(value: unknown, status = 200): TransportResponse {
   );
 }
 
+function retrievalBundle(withFact = false): Record<string, unknown> {
+  const claim = {
+    id: "claim-1",
+    tenant_id: "tenant-a",
+    subject: "entity:a",
+    predicate: "status",
+    object: { type: "string", value: "healthy" },
+    status: "verified",
+    valid_from: 0,
+    valid_to: null,
+    system_from: 7,
+    system_to: null,
+    evidence_ids: ["evidence-1"],
+    confidence: 0.99,
+    text: "healthy",
+    embedding: [1, 0],
+    observation_id: "observation-1",
+    attributes: { region: "east" },
+    superseded_by: null,
+  };
+  return {
+    snapshot_seq: 7,
+    valid_time: 1,
+    facts: withFact
+      ? [{ claim, score: 0.75, channels: ["learned_sparse"] }]
+      : [],
+    evidence: [],
+    conflicts: [],
+    conflict_relations: [],
+    missing_evidence: [],
+    truncated: false,
+    degradation: ["fixture degradation"],
+    trace: {
+      trace_id: "trace-1",
+      snapshot_seq: 7,
+      text_candidates: 1,
+      vector_candidates: 0,
+      sparse_candidates: 1,
+      expanded_candidates: 1,
+      filtered_candidates: 1,
+      elapsed_micros: 42,
+      text_index_generation: 2,
+      vector_index_generation: 3,
+      sparse_index_generation: 4,
+      sparse_index_watermark: 7,
+      graph_index_generation: 5,
+      graph_access_operator: "paged_csr",
+      graph_adjacency_visits: 6,
+      index_degradation_reason: "fixture degradation",
+    },
+    future_field: { preserved: true },
+  };
+}
+
 class FakeTransport implements Transport {
   readonly requests: TransportRequest[] = [];
   constructor(readonly responses: TransportResponse[]) {}
@@ -145,4 +199,35 @@ test("semantic export validates media and proof headers", async () => {
   });
   assert.equal(exported.snapshotSeq, 7);
   assert.match(transport.requests[0]?.url ?? "", /document%2Fa/u);
+});
+
+test("GraphRAG returns typed sparse provenance and rejects malformed shapes", async () => {
+  const transport = new FakeTransport([jsonResponse(retrievalBundle(true))]);
+  const bundle = await new Client(config(), { transport }).graphRag({ query: "healthy" });
+  assert.equal(bundle.facts[0]?.claim.object.value, "healthy");
+  assert.deepEqual(bundle.facts[0]?.channels, ["learned_sparse"]);
+  assert.equal(bundle.trace.sparseCandidates, 1);
+  assert.equal(bundle.trace.sparseIndexGeneration, 4);
+  assert.equal(bundle.trace.sparseIndexWatermark, 7);
+  assert.deepEqual(bundle.raw.future_field, { preserved: true });
+
+  const malformed = retrievalBundle();
+  const trace = malformed.trace as Record<string, unknown>;
+  malformed.trace = { ...trace, snapshot_seq: true };
+  await assert.rejects(
+    new Client(config(), { transport: new FakeTransport([jsonResponse(malformed)]) }).graphRag({
+      query: "healthy",
+    }),
+    ProtocolError,
+  );
+
+  const unsafe = retrievalBundle();
+  const unsafeTrace = unsafe.trace as Record<string, unknown>;
+  unsafe.trace = { ...unsafeTrace, sparse_index_watermark: Number.MAX_SAFE_INTEGER + 1 };
+  await assert.rejects(
+    new Client(config(), { transport: new FakeTransport([jsonResponse(unsafe)]) }).graphRag({
+      query: "healthy",
+    }),
+    ProtocolError,
+  );
 });

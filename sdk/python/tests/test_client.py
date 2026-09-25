@@ -12,6 +12,7 @@ from cogniviumdb import (
     AsyncClient,
     Client,
     ClientConfig,
+    EvidenceBundle,
     InvalidRequestError,
     ProtocolError,
     RequestOptions,
@@ -34,6 +35,60 @@ def _json_response(value: object, *, status: int = 200) -> TransportResponse:
         },
         body=json.dumps(value, ensure_ascii=False).encode(),
     )
+
+
+def _retrieval_bundle(*, with_fact: bool = False) -> dict[str, Any]:
+    claim = {
+        "id": "claim-1",
+        "tenant_id": "tenant-a",
+        "subject": "entity:a",
+        "predicate": "status",
+        "object": {"type": "string", "value": "healthy"},
+        "status": "verified",
+        "valid_from": 0,
+        "valid_to": None,
+        "system_from": 7,
+        "system_to": None,
+        "evidence_ids": ["evidence-1"],
+        "confidence": 0.99,
+        "text": "healthy",
+        "embedding": [1.0, 0.0],
+        "observation_id": "observation-1",
+        "attributes": {"region": "east"},
+        "superseded_by": None,
+    }
+    return {
+        "snapshot_seq": 7,
+        "valid_time": 1,
+        "facts": [{"claim": claim, "score": 0.75, "channels": ["learned_sparse"]}]
+        if with_fact
+        else [],
+        "evidence": [],
+        "conflicts": [],
+        "conflict_relations": [],
+        "missing_evidence": [],
+        "truncated": False,
+        "degradation": ["fixture degradation"],
+        "trace": {
+            "trace_id": "trace-1",
+            "snapshot_seq": 7,
+            "text_candidates": 1,
+            "vector_candidates": 0,
+            "sparse_candidates": 1,
+            "expanded_candidates": 1,
+            "filtered_candidates": 1,
+            "elapsed_micros": 42,
+            "text_index_generation": 2,
+            "vector_index_generation": 3,
+            "sparse_index_generation": 4,
+            "sparse_index_watermark": 7,
+            "graph_index_generation": 5,
+            "graph_access_operator": "paged_csr",
+            "graph_adjacency_visits": 6,
+            "index_degradation_reason": "fixture degradation",
+        },
+        "future_field": {"preserved": True},
+    }
 
 
 class FakeSyncTransport:
@@ -197,12 +252,13 @@ def test_sync_query_iterator_is_bounded_and_uses_opaque_continuation() -> None:
 
 def test_async_client_uses_the_same_contract_and_closes() -> None:
     async def scenario() -> None:
-        transport = FakeAsyncTransport([_json_response({"facts": []})])
+        transport = FakeAsyncTransport([_json_response(_retrieval_bundle())])
         async with AsyncClient(_config(), transport=transport) as client:
             value = await client.graph_rag(
                 query="disk pressure", max_candidates=25, mode="best_effort"
             )
-            assert value == {"facts": []}
+            assert isinstance(value, EvidenceBundle)
+            assert value.trace.sparse_index_generation == 4
             request_body = json.loads((transport.requests[0].body or b"").decode())
             assert request_body["mode"] == "best_effort"
             assert request_body["max_candidates"] == 25
@@ -225,6 +281,46 @@ def test_async_client_uses_the_same_contract_and_closes() -> None:
             assert rows == [1, 2]
 
     asyncio.run(scenario())
+
+
+def test_graph_rag_returns_typed_provenance_and_rejects_malformed_shapes() -> None:
+    bundle = _retrieval_bundle(with_fact=True)
+    client = Client(_config(), transport=FakeSyncTransport([_json_response(bundle)]))
+    parsed = client.graph_rag(query="healthy")
+    assert isinstance(parsed, EvidenceBundle)
+    assert parsed.facts[0].claim.object.value == "healthy"
+    assert parsed.facts[0].channels == ("learned_sparse",)
+    assert parsed.trace.sparse_candidates == 1
+    assert parsed.trace.sparse_index_generation == 4
+    assert parsed.trace.sparse_index_watermark == 7
+    assert parsed.raw["future_field"] == {"preserved": True}
+
+    malformed = _retrieval_bundle()
+    malformed["trace"] = {**malformed["trace"], "snapshot_seq": True}
+    with pytest.raises(ProtocolError, match="snapshot_seq"):
+        Client(_config(), transport=FakeSyncTransport([_json_response(malformed)])).graph_rag(
+            query="healthy"
+        )
+
+    non_finite = _json_response(_retrieval_bundle()).body.replace(
+        b'"elapsed_micros": 42', b'"elapsed_micros": NaN'
+    )
+    with pytest.raises(ProtocolError):
+        Client(
+            _config(),
+            transport=FakeSyncTransport(
+                [
+                    TransportResponse(
+                        200,
+                        {
+                            "content-type": "application/json",
+                            "x-cognivium-protocol-version": "1",
+                        },
+                        non_finite,
+                    )
+                ]
+            ),
+        ).graph_rag(query="healthy")
 
 
 def test_request_options_redacts_approval_credential() -> None:

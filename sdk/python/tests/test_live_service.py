@@ -41,7 +41,7 @@ def test_live_service_sync_and_async_contract() -> None:
         committed = client.ingest(observation, idempotency_key="python-sdk-e2e-ingest")
         assert committed["commitSeq"] >= 1
         bundle = client.graph_rag(query="python sdk", query_vector=(1.0, 0.0), max_candidates=10)
-        assert bundle["facts"]
+        assert bundle.facts
         rows = list(
             client.iter_query_rows(
                 {"cypher": "MATCH (c:Claim) RETURN c.id LIMIT 10"},
@@ -95,6 +95,6 @@ def test_live_service_sync_and_async_contract() -> None:
     async def async_read() -> None:
         async with AsyncClient(config) as client:
             bundle = await client.graph_rag(query="python sdk", max_candidates=10)
-            assert bundle["facts"]
+            assert bundle.facts
 
     asyncio.run(async_read())

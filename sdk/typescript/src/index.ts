@@ -25,15 +25,32 @@ export {
 } from "./errors.js";
 export type {
   ApiResponse,
+  ArtifactEvidenceRef,
+  Claim,
+  ClaimStatus,
+  ContradictionEvidenceLink,
+  ContradictionPolarity,
+  ContradictionRelation,
+  ContradictionResolution,
+  ContradictionResolutionKind,
+  ContradictionResolver,
+  ContradictionResolverKind,
+  ContradictionStatus,
+  Evidence,
+  EvidenceBundle,
   GraphRagOptions,
   JsonObject,
   JsonPrimitive,
   JsonValue,
   QueryIteratorOptions,
   QueryPageExecution,
+  RankedFact,
   RetrievalMode,
+  RetrievalTrace,
   SemanticExport,
+  TypedValue,
 } from "./models.js";
 export type { QueryPage } from "./pagination.js";
+export { parseEvidenceBundle } from "./retrieval.js";
 export { FetchTransport, TransportRequest, TransportResponse } from "./transport.js";
 export type { FetchImplementation, Transport } from "./transport.js";
