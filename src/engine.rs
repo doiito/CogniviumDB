@@ -190,7 +190,9 @@ mod retention_catalog_tests;
 #[allow(dead_code)] // wired into the retention provider publication stage
 mod retention_projection;
 mod retention_runtime;
-pub use self::learned_sparse::{LearnedSparseOnnxRuntimeConfig, LearnedSparseRuntimeConfig};
+pub use self::learned_sparse::{
+    LearnedSparseInferenceSnapshot, LearnedSparseOnnxRuntimeConfig, LearnedSparseRuntimeConfig,
+};
 pub use recovery::{RecoveryConfig, RecoveryStats};
 mod semantic;
 #[cfg(test)]
@@ -492,6 +494,7 @@ pub struct MetricsSnapshot {
     pub paged_fulltext_query_memory_admissions_total: u64,
     pub paged_fulltext_query_memory_rejections: u64,
     pub paged_fulltext_io: PagedFullTextMetricsSnapshot,
+    pub learned_sparse_inference: Option<LearnedSparseInferenceSnapshot>,
     pub retention_runtime: RetentionRuntimeSnapshot,
     pub index_generations_reclaimed_total: u64,
     pub index_reclaim_lease_skips_total: u64,

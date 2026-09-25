@@ -2500,6 +2500,7 @@ mod tests {
         assert_eq!(value["authorization"]["forbidden"], 1);
         assert_eq!(value["authorization"]["constraintDenied"], 1);
         assert_eq!(value["authorization"]["configurationGeneration"], 1);
+        assert!(value["learned_sparse_inference"].is_null());
     }
 
     #[tokio::test]

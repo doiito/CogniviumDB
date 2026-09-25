@@ -20,6 +20,7 @@
 - `claim-sparse`构建路径已接入通用generation协调器：只接受运行时绑定的规范Provider配置，typed source冻结完整State snapshot水位，经过受治理External build、原子发布、verified-range重开和四文件`FullArtifact` scrub后，再以typed noop连续推进到Catalog提交序号并写Ready。文档最大commit不再被误作快照水位，空authority和长期未修改Claim均有Provider回归。
 - active lifecycle已接入：激活/同模型回滚预推进后由共通同步器识别并跳过重复apply；在线提交从`claim_versions`按typed key稳定生成upsert/delete/noop，同一批推理复用于所有retained sparse generation。失败generation被摘除，active通道进入可观测rebuild队列；restart按硬commit/version/memory/deadline门禁逐commit追平，缺少或漂移模型时失败关闭。当前快照执行query-role推理和typed sparse search，候选经权威复核后参与BM25/dense/sparse预融合与graph proximity最终四通道RRF；trace携带候选数、generation和watermark。历史快照不借用当前稀疏索引，返回的Claim也固定为请求快照的权威版本。
 - ADR-0293已交付对象安全batch SPI及顺序兼容实现。原生adapter以一次调用处理整个batch并逐项验证输出；Engine在线提交与restart catch-up把连续eligible upsert按模型上限切批，Delete保持顺序屏障。batch文本、请求、输出控制块和tensor峰值在第一次推理前由原父池一次准入，少一字节不会执行producer。
+- 同一session pool的锁内快照已接入统一Engine metrics：禁用runtime时字段为`null`，启用时公开configured/available/in-use/queued、并发/排队峰值、acquisition及deadline/queue拒绝累计值。观测句柄与registry共享同一producer所有权，不复制session；指标不包含模型路径、输入文本或tenant信息，也不在读取时重置。
 - 所有新增产品源码为 Rust，`#![forbid(unsafe_code)]`；生产请求路径不调用 Python、shell、远程模型 API，也不在首次请求下载模型。其他语言实现只可用于离线 oracle。
 
 ## 已执行证据
@@ -38,7 +39,7 @@ cargo build --locked --workspace --profile production --all-targets --all-featur
 ./scripts/check-formal-docs.sh
 ```
 
-覆盖 canonical identity、重复 registry、不匹配/重复/非有限稀疏项、SPLADE 数值 oracle、mask/shape/limit/budget、bundle 篡改、路径穿越、symlink、I/O budget、tensor contract、vocabulary/tokenizer ordinal 漂移、resident oracle、tenant隔离、update/delete/insert/noop、事务失败回滚、snapshot/candidate预算、RRF/raw-score隔离，以及batch兼容/上限/内存公式、FIFO公平性、queue hard cap、deadline撤销、panic归还、并发峰值、跨batch/Delete屏障和推理前一字节不足。分页目录golden、四文件强绑定、canonical meta、paged base+delta/resident逐bit等价、base witness复用、父池内存先准入、连续水位、extent/fence/计数、损坏、容量和双层I/O预算也已覆盖。External专项还覆盖空输入、96文档multi-run/multi-pass、buffered逐文件字节oracle、query/scrub、容量前置拒绝，以及run header/footer/record损坏。真实多run故障矩阵包含20个Error、8个panic和16个独立进程退出case；Store另覆盖8个发布耐久阶段，并验证严格staging inventory、旧布局迁移、read-only零协调、资源归零和健康重试。新增依赖已锁入`Cargo.lock`；在线模型下载不是依赖feature。
+覆盖 canonical identity、重复 registry、不匹配/重复/非有限稀疏项、SPLADE 数值 oracle、mask/shape/limit/budget、bundle 篡改、路径穿越、symlink、I/O budget、tensor contract、vocabulary/tokenizer ordinal 漂移、resident oracle、tenant隔离、update/delete/insert/noop、事务失败回滚、snapshot/candidate预算、RRF/raw-score隔离，以及batch兼容/上限/内存公式、FIFO公平性、queue hard cap、deadline撤销、panic归还、并发峰值、跨batch/Delete屏障、推理前一字节不足和禁用态metrics。分页目录golden、四文件强绑定、canonical meta、paged base+delta/resident逐bit等价、base witness复用、父池内存先准入、连续水位、extent/fence/计数、损坏、容量和双层I/O预算也已覆盖。External专项还覆盖空输入、96文档multi-run/multi-pass、buffered逐文件字节oracle、query/scrub、容量前置拒绝，以及run header/footer/record损坏。真实多run故障矩阵包含20个Error、8个panic和16个独立进程退出case；Store另覆盖8个发布耐久阶段，并验证严格staging inventory、旧布局迁移、read-only零协调、资源归零和健康重试。新增依赖已锁入`Cargo.lock`；在线模型下载不是依赖feature。
 
 运行时接入后的工作区全目标测试以退出码 0 完成，包含 431 个 Engine 测试与 177 个 replication repair/进程故障矩阵；四通道融合与显式完整性模式切片随后以当前代码执行Engine library 443个测试，结果为438 passed、5 ignored。locked/offline production 全目标构建通过。`cargo audit` 未报告已知漏洞；审计期间发现的 `RUSTSEC-2026-0285` 已通过将 `rustls` 升级至 0.23.45 修复。依赖树仍有 `RUSTSEC-2024-0436` 的 build-time `paste` 不再维护警告，来自 tokenizer 的传递依赖。该警告不冒充漏洞，但在依赖升级或受控替换前保持供应链跟踪项。
 

@@ -211,6 +211,11 @@ impl Database {
         let paged_vector_io = self.paged_vector_metrics.snapshot();
         let paged_fulltext_query_memory = self.paged_fulltext_query_memory.snapshot();
         let paged_fulltext_io = self.paged_fulltext_metrics.snapshot();
+        let learned_sparse_inference = self
+            .learned_sparse_runtime
+            .as_ref()
+            .map(learned_sparse::LearnedSparseRuntime::inference_snapshot)
+            .transpose()?;
         let retention_runtime = self.retention_runtime.snapshot()?;
         let (
             projection_migration_memory,
@@ -384,6 +389,7 @@ impl Database {
             paged_fulltext_query_memory_admissions_total: paged_fulltext_query_memory.admissions,
             paged_fulltext_query_memory_rejections: paged_fulltext_query_memory.rejections,
             paged_fulltext_io,
+            learned_sparse_inference,
             retention_runtime,
             index_generations_reclaimed_total: self
                 .metrics

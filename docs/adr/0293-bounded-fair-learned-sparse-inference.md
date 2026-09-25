@@ -30,13 +30,18 @@
 6. Engine在线提交和restart catch-up按规范Claim顺序把连续eligible项切成不超过模型上限的批次；Delete作为
    顺序屏障。规划用`max_text_bytes × min(upserts,batch_limit)`和batch tensor shape保守覆盖瞬时文本与推理
    峰值，仍在第一次推理前从原有父池一次准入。External generation保持逐条source，以免重新引入全量文本。
+7. Engine保留同一producer的具体只读句柄，仅用于把pool快照接入统一`/metrics`；registry仍是执行分派权威，
+   不增加第二个session owner。禁用时指标字段为`null`，启用时在pool mutex内一次复制configured/available/
+   in-use/queued、峰值、acquisition、deadline和queue拒绝累计值。指标不包含路径、文本、tenant或模型内容，
+   读取不清零、不排队、不取得session，也不得把分时快照解释为跨字段事务或性能认证。
 
 ## 模块边界
 
 - `index-api::sparse`：兼容的batch SPI与通用合同，不依赖具体推理runtime；
 - `learned-sparse-fastembed/session_pool.rs`：泛型公平池、deadline、背压、快照和所有权；
 - `learned-sparse-fastembed`：离线session批量构建与真实batch推理；
-- `engine/indexes/learned_sparse.rs`：权威mutation的有界切批和内存规划，不拥有session实现。
+- `engine/indexes/learned_sparse.rs`：权威mutation的有界切批和内存规划，不拥有session实现；
+- `engine::learned_sparse`与统一metrics：只保存同一具体producer的观测句柄并转换无敏感信息快照。
 
 所有生产文件保持低于3,000行，只使用safe Rust。pool不是异步executor，不创建隐藏工作线程，也不声称可以
 中断已经进入原生ONNX调用的单次推理；deadline覆盖准入、排队及推理前后，原生协作式取消仍是独立门禁。
@@ -54,7 +59,7 @@
 ## 实现状态（2026-09-25）
 
 对象安全batch SPI、兼容默认实现、离线预创建的有界session pool、FIFO ticket、同一绝对deadline、queue hard
-cap、RAII归还和无业务标识快照均已实现。原生adapter一次提交整个batch并验证输出数量、顺序、usage与实际nnz；
+cap、RAII归还和无业务标识快照均已实现；pool快照通过统一Engine metrics以可选字段公开。原生adapter一次提交整个batch并验证输出数量、顺序、usage与实际nnz；
 Engine在线同步和重启追平把连续upsert切成有界batch，Delete保持屏障，完整瞬时峰值在首次推理前一次准入。
 
 自动测试已覆盖旧producer兼容、空批/超限、FIFO不可越过、并发峰值、队列满、排队超时、panic归还、配置上下界、

@@ -21,6 +21,7 @@ use cognivium_learned_sparse_fastembed::{
 use cognivium_learned_sparse_model::{ModelBundleLimits, open_verified_bundle};
 use cognivium_resource_governor::{ResourceGovernor, ResourceGovernorConfig};
 use cognivium_types::ProviderId;
+use serde::Serialize;
 
 use crate::error::{Error, Result};
 
@@ -34,6 +35,37 @@ const MAX_QUERY_TIMEOUT_MILLIS: u64 = 5 * 60 * 1_000;
 const MAX_QUERY_IO_BYTES: u64 = 64 * 1024 * 1024 * 1024;
 const MAX_CATCH_UP_COMMITS: u64 = 10_000_000;
 const MAX_CATCH_UP_CLAIM_VERSIONS: u64 = 100_000_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct LearnedSparseInferenceSnapshot {
+    pub configured_sessions: usize,
+    pub available_sessions: usize,
+    pub in_use_sessions: usize,
+    pub queued_waiters: usize,
+    pub peak_in_use_sessions: usize,
+    pub peak_queued_waiters: usize,
+    pub acquisitions: u64,
+    pub deadline_rejections: u64,
+    pub queue_rejections: u64,
+}
+
+impl From<cognivium_learned_sparse_fastembed::SessionPoolSnapshot>
+    for LearnedSparseInferenceSnapshot
+{
+    fn from(value: cognivium_learned_sparse_fastembed::SessionPoolSnapshot) -> Self {
+        Self {
+            configured_sessions: value.configured_sessions,
+            available_sessions: value.available_sessions,
+            in_use_sessions: value.in_use_sessions,
+            queued_waiters: value.queued_waiters,
+            peak_in_use_sessions: value.peak_in_use_sessions,
+            peak_queued_waiters: value.peak_queued_waiters,
+            acquisitions: value.acquisitions,
+            deadline_rejections: value.deadline_rejections,
+            queue_rejections: value.queue_rejections,
+        }
+    }
+}
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct LearnedSparseOnnxRuntimeConfig {
@@ -264,6 +296,7 @@ pub(super) fn validate_config(
 
 pub(super) struct LearnedSparseRuntime {
     provider: Arc<PagedSparseIndexProvider>,
+    inference_producer: Arc<FastEmbedSpladeProducer>,
     producers: SparseEmbeddingRegistry,
     model_provider_id: ProviderId,
     provider_config: Vec<u8>,
@@ -362,7 +395,7 @@ impl LearnedSparseRuntime {
             usize::try_from(config.maximum_catch_up_claim_versions).map_err(|_| {
                 invalid("learned-sparse catch-up version limit exceeds this architecture")
             })?;
-        let producer: Arc<dyn SparseEmbeddingProducer> = Arc::new(
+        let inference_producer = Arc::new(
             FastEmbedSpladeProducer::from_verified_bundle(
                 &bundle,
                 config.adapter,
@@ -372,6 +405,7 @@ impl LearnedSparseRuntime {
             .map_err(runtime_error)?,
         );
         let producers = SparseEmbeddingRegistry::default();
+        let producer: Arc<dyn SparseEmbeddingProducer> = inference_producer.clone();
         producers.register(producer).map_err(runtime_error)?;
         let provider = Arc::new(PagedSparseIndexProvider::new(
             ProviderId::parse(INDEX_PROVIDER_ID).map_err(runtime_error)?,
@@ -382,6 +416,7 @@ impl LearnedSparseRuntime {
             .map_err(runtime_error)?;
         Ok(Self {
             provider,
+            inference_producer,
             producers,
             model_provider_id,
             provider_config_digest: Digest::blake3(&config.provider_config),
@@ -412,6 +447,13 @@ impl LearnedSparseRuntime {
     pub(super) fn producer(&self) -> Result<Arc<dyn SparseEmbeddingProducer>> {
         self.producers
             .producer(&self.model_provider_id)
+            .map_err(runtime_error)
+    }
+
+    pub(super) fn inference_snapshot(&self) -> Result<LearnedSparseInferenceSnapshot> {
+        self.inference_producer
+            .pool_snapshot()
+            .map(Into::into)
             .map_err(runtime_error)
     }
 
@@ -710,6 +752,30 @@ mod tests {
     #[test]
     fn disabled_runtime_is_a_zero_work_configuration() {
         validate_config(None, &ResourceGovernorConfig::default()).unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let database = Database::open(DatabaseConfig::new(root.path())).unwrap();
+        assert_eq!(database.metrics().unwrap().learned_sparse_inference, None);
+    }
+
+    #[test]
+    fn inference_snapshot_is_complete_and_serializes_without_sensitive_fields() {
+        let snapshot = LearnedSparseInferenceSnapshot::from(
+            cognivium_learned_sparse_fastembed::SessionPoolSnapshot {
+                configured_sessions: 3,
+                available_sessions: 1,
+                in_use_sessions: 2,
+                queued_waiters: 4,
+                peak_in_use_sessions: 3,
+                peak_queued_waiters: 7,
+                acquisitions: 11,
+                deadline_rejections: 13,
+                queue_rejections: 17,
+            },
+        );
+        let value = serde_json::to_value(snapshot).unwrap();
+        assert_eq!(value["configured_sessions"], 3);
+        assert_eq!(value["queue_rejections"], 17);
+        assert_eq!(value.as_object().unwrap().len(), 9);
     }
 
     #[test]
