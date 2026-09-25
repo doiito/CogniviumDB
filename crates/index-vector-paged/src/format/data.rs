@@ -1649,18 +1649,9 @@ pub(crate) fn validate_vector(config: &PagedVectorConfig, vector: &[f32]) -> Res
             "vector dimension or element is invalid",
         ));
     }
-    if config.metric == VectorMetric::Cosine {
-        let norm = vector
-            .iter()
-            .fold(0.0_f32, |sum, value| sum + value * value);
-        if !norm.is_finite() || norm.sqrt() <= f32::EPSILON {
-            return Err(StableError::new(
-                "INVALID_VECTOR",
-                "cosine vector must have a finite non-zero norm",
-            ));
-        }
-    }
-    Ok(())
+    cognivium_index_api::exact_vector_distance(config.metric_spec(), vector, vector)
+        .map(|_| ())
+        .map_err(|error| StableError::new(error.code, error.message))
 }
 
 fn validate_location(location: TenantLocation, file_bytes: u64) -> Result<()> {
@@ -1679,6 +1670,8 @@ fn encode_metric(metric: VectorMetric) -> u16 {
     match metric {
         VectorMetric::Cosine => 1,
         VectorMetric::L2 => 2,
+        VectorMetric::Poincare => 3,
+        VectorMetric::Lorentz => 4,
     }
 }
 
@@ -1686,6 +1679,8 @@ fn decode_metric(value: u16) -> Result<VectorMetric> {
     match value {
         1 => Ok(VectorMetric::Cosine),
         2 => Ok(VectorMetric::L2),
+        3 => Ok(VectorMetric::Poincare),
+        4 => Ok(VectorMetric::Lorentz),
         _ => Err(incompatible("paged vector metric is unsupported")),
     }
 }
@@ -1748,6 +1743,7 @@ mod tests {
         PagedVectorConfig {
             dimension: 2,
             metric: VectorMetric::L2,
+            curvature: 1.0,
             data_page_bytes: 16 * 1024,
             directory_leaf_bytes: 16 * 1024,
             compression: PagedVectorCompression::Raw,

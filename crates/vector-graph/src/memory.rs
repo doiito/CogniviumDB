@@ -131,6 +131,7 @@ mod tests {
         let spec = VectorBuildSpec {
             dimension: 4,
             metric: VectorMetric::Cosine,
+            curvature: 1.0,
             max_neighbors: 8,
             max_layers: 4,
             build_seed: 1,

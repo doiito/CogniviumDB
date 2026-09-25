@@ -1,5 +1,5 @@
 use cognivium_common::{Digest, Result, StableError};
-use cognivium_index_api::VectorMetric;
+use cognivium_index_api::{VectorMetric, VectorMetricSpec};
 use cognivium_page_codec::PageCodecKey;
 use serde::{Deserialize, Serialize};
 
@@ -45,6 +45,7 @@ impl PagedVectorConfig {
 pub struct PagedVectorConfig {
     pub dimension: u32,
     pub metric: VectorMetric,
+    pub curvature: f64,
     pub data_page_bytes: usize,
     pub directory_leaf_bytes: usize,
     pub compression: PagedVectorCompression,
@@ -62,6 +63,7 @@ impl Default for PagedVectorConfig {
         Self {
             dimension: 0,
             metric: VectorMetric::Cosine,
+            curvature: 1.0,
             data_page_bytes: 256 * 1024,
             directory_leaf_bytes: 64 * 1024,
             compression: PagedVectorCompression::AdaptiveLz4Fast,
@@ -93,6 +95,7 @@ pub(crate) fn validate_config(config: &PagedVectorConfig) -> Result<()> {
         .and_then(|bytes| bytes.checked_add(2 + 1 + 8));
     if config.dimension == 0
         || config.dimension > 65_536
+        || (config.metric == VectorMetric::Lorentz && config.dimension < 2)
         || !(MIN_PAGE_BYTES..=MAX_PAGE_BYTES).contains(&config.data_page_bytes)
         || !(MIN_PAGE_BYTES..=MAX_PAGE_BYTES).contains(&config.directory_leaf_bytes)
         || minimum_record.is_none_or(|bytes| bytes > config.data_page_bytes)
@@ -110,5 +113,16 @@ pub(crate) fn validate_config(config: &PagedVectorConfig) -> Result<()> {
             "paged vector configuration or hard limits are invalid",
         ));
     }
+    VectorMetricSpec::new(config.metric, config.curvature)
+        .map_err(|error| StableError::new(error.code, error.message))?;
     Ok(())
+}
+
+impl PagedVectorConfig {
+    pub(crate) fn metric_spec(&self) -> VectorMetricSpec {
+        VectorMetricSpec {
+            metric: self.metric,
+            curvature: self.curvature,
+        }
+    }
 }

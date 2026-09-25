@@ -16,6 +16,7 @@ members = [
     "crates/ordered-statistics",
     "crates/persistent-map",
     "crates/scalar",
+    "crates/vector-metric",
     "crates/types",
     "crates/storage-api",
     "crates/storage-columnar",

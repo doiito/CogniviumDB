@@ -496,6 +496,7 @@ fn run_spec_from_digest(
     RunSpec {
         dimension: config.dimension,
         metric: config.metric,
+        curvature_bits: config.curvature.to_bits(),
         page_payload_bytes: config
             .data_page_bytes
             .max(maximum_record_bytes(config.dimension)?),

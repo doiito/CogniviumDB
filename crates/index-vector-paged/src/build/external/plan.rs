@@ -268,6 +268,7 @@ mod tests {
         RunSpec {
             dimension,
             metric: VectorMetric::Cosine,
+            curvature_bits: 1.0_f64.to_bits(),
             page_payload_bytes: crate::build::external::run::maximum_record_bytes(dimension)
                 .unwrap()
                 .max(config().data_page_bytes),

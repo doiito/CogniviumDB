@@ -157,6 +157,7 @@ fn config() -> PagedVectorConfig {
     PagedVectorConfig {
         dimension: 4,
         metric: VectorMetric::Cosine,
+        curvature: 1.0,
         ..PagedVectorConfig::default()
     }
 }
@@ -165,6 +166,7 @@ fn spec() -> RunSpec {
     RunSpec {
         dimension: 4,
         metric: VectorMetric::Cosine,
+        curvature_bits: 1.0_f64.to_bits(),
         page_payload_bytes: maximum_record_bytes(4).unwrap(),
         snapshot: CommitSeq(9),
         config_digest: *blake3::hash(b"config").as_bytes(),

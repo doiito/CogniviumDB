@@ -280,6 +280,7 @@ fn run_case(
         let config = PagedVectorConfig {
             dimension: u32::try_from(dimension).unwrap(),
             metric: VectorMetric::Cosine,
+            curvature: 1.0,
             data_page_bytes: page_bytes,
             directory_leaf_bytes: 64 * 1024,
             compression,

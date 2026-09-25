@@ -67,7 +67,10 @@ impl VectorQuantizer for PortableRaBitQ1 {
     fn validate(&self, spec: VectorQuantizationSpec) -> Result<()> {
         spec.validate()?;
         self.identity.validate()?;
-        self.capabilities().validate()?;
+        let capabilities = self.capabilities().validate()?;
+        if !capabilities.supports(spec.metric) {
+            return Err(contract("RaBitQ does not support the requested metric"));
+        }
         transform::padded_dimension(spec.dimension as usize)?;
         Ok(())
     }
@@ -496,6 +499,29 @@ mod tests {
                 .is_err()
         );
         quantizer.build(spec(VectorMetric::L2, 64), &zero).unwrap();
+    }
+
+    #[test]
+    fn hyperbolic_metrics_are_rejected_before_build_or_memory_admission() {
+        let quantizer = PortableRaBitQ1::new();
+        for metric in [VectorMetric::Poincare, VectorMetric::Lorentz] {
+            let spec = spec(metric, 64);
+            assert_eq!(
+                quantizer.validate(spec).unwrap_err().code,
+                "RABITQ_CONTRACT"
+            );
+            assert!(
+                quantizer
+                    .build_memory(
+                        spec,
+                        VectorQuantizationInput {
+                            vector_count: 1,
+                            vector_elements: 64,
+                        },
+                    )
+                    .is_err()
+            );
+        }
     }
 
     #[test]

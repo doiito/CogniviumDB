@@ -60,6 +60,7 @@ impl VectorQuantizerCapabilities {
         match metric {
             VectorMetric::L2 => self.supports_l2,
             VectorMetric::Cosine => self.supports_cosine,
+            VectorMetric::Poincare | VectorMetric::Lorentz => false,
         }
     }
 }

@@ -477,6 +477,7 @@ dependencies = [
  "cognivium-graph-analytics-api",
  "cognivium-scalar",
  "cognivium-types",
+ "cognivium-vector-metric",
  "serde",
  "serde_json",
 ]
@@ -1020,6 +1021,13 @@ dependencies = [
  "cognivium-common",
  "cognivium-index-api",
  "cognivium-types",
+]
+
+[[package]]
+name = "cognivium-vector-metric"
+version = "0.1.0"
+dependencies = [
+ "serde",
 ]
 
 [[package]]

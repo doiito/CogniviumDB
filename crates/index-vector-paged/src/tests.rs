@@ -33,6 +33,7 @@ fn config(compression: PagedVectorCompression) -> PagedVectorConfig {
     PagedVectorConfig {
         dimension: DIMENSION as u32,
         metric: VectorMetric::Cosine,
+        curvature: 1.0,
         data_page_bytes: 16 * 1024,
         directory_leaf_bytes: 16 * 1024,
         compression,
@@ -1140,4 +1141,76 @@ fn capability_contract_is_exact_and_range_open_only() {
             .queries,
         BTreeSet::from([QueryCapability::VectorKnn, QueryCapability::VectorRerank,])
     );
+}
+
+#[test]
+fn hyperbolic_paged_build_reopen_exact_scan_and_delta_are_consistent() {
+    let cases = [
+        (
+            VectorMetric::Poincare,
+            4.0,
+            vec![
+                vec![0.0, 0.0],
+                vec![0.1, 0.0],
+                vec![0.2, 0.0],
+                vec![0.0, 0.3],
+            ],
+            vec![0.15, 0.05],
+        ),
+        (
+            VectorMetric::Lorentz,
+            4.0,
+            [0.0_f32, 0.25, 0.5, 0.75]
+                .into_iter()
+                .map(|value| vec![0.5 * value.cosh(), 0.5 * value.sinh()])
+                .collect(),
+            vec![0.5 * 0.6_f32.cosh(), 0.5 * 0.6_f32.sinh()],
+        ),
+    ];
+    for (metric, curvature, vectors, delta_vector) in cases {
+        let mut config = config(PagedVectorCompression::Raw);
+        config.dimension = 2;
+        config.metric = metric;
+        config.curvature = curvature;
+        let deltas = vectors
+            .iter()
+            .enumerate()
+            .map(|(index, vector)| {
+                upsert(
+                    index as u64 + 1,
+                    "tenant-hyperbolic",
+                    &format!("point-{index}"),
+                    vector.clone(),
+                )
+            })
+            .collect::<Vec<_>>();
+        let opened = publish_and_open(config, &deltas, 8 * 1024 * 1024);
+        opened.index.verify().unwrap();
+        let result = opened
+            .index
+            .search(
+                &query("tenant-hyperbolic", vectors[2].clone(), 4, CommitSeq(4)),
+                &mut budget(),
+            )
+            .unwrap();
+        assert_eq!(result.scores[0].id.as_str(), "point-2");
+
+        opened
+            .index
+            .apply(&[upsert(
+                5,
+                "tenant-hyperbolic",
+                "point-new",
+                delta_vector.clone(),
+            )])
+            .unwrap();
+        let result = opened
+            .index
+            .search(
+                &query("tenant-hyperbolic", delta_vector, 1, CommitSeq(5)),
+                &mut budget(),
+            )
+            .unwrap();
+        assert_eq!(result.scores[0].id.as_str(), "point-new");
+    }
 }

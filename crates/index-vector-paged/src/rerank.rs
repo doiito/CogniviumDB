@@ -76,7 +76,7 @@ pub(super) fn search(
             Some(Some(record)) => {
                 top.insert(
                     resource,
-                    score_vector(index.config.metric, query, &record.vector)?,
+                    score_vector(&index.config, query, &record.vector)?,
                 );
                 matched = matched.saturating_add(1);
             }
@@ -95,7 +95,7 @@ pub(super) fn search(
                     if let Some(record) = records.get(&key) {
                         top.insert(
                             resource.clone(),
-                            score_vector(index.config.metric, query, &record.vector)?,
+                            score_vector(&index.config, query, &record.vector)?,
                         );
                         matched = matched.saturating_add(1);
                     }
@@ -198,7 +198,11 @@ pub(super) fn search(
                                 if targets.contains(resource.as_str()) {
                                     top.insert(
                                         resource.clone(),
-                                        distance::score_bytes(index.config.metric, query, vector)?,
+                                        distance::score_bytes(
+                                            index.config.metric_spec(),
+                                            query,
+                                            vector,
+                                        )?,
                                     );
                                     matched = matched.saturating_add(1);
                                 }

@@ -1,5 +1,5 @@
 use cognivium_common::{Digest, Result, StableError};
-use cognivium_index_api::{VectorBuildSpec, VectorMetric};
+use cognivium_index_api::{VectorBuildSpec, VectorMetric, VectorMetricSpec};
 use cognivium_types::ProviderId;
 use serde::{Deserialize, Serialize};
 
@@ -9,6 +9,7 @@ pub struct AnnConfig {
     pub algorithm_id: String,
     pub dimension: u32,
     pub metric: VectorMetric,
+    pub curvature: f64,
     pub max_neighbors: u16,
     pub max_layers: u8,
     pub build_seed: u64,
@@ -27,6 +28,7 @@ impl Default for AnnConfig {
             algorithm_id: "builtin.vector.graph".into(),
             dimension: 0,
             metric: VectorMetric::Cosine,
+            curvature: 1.0,
             max_neighbors: 16,
             max_layers: 12,
             build_seed: 7,
@@ -46,6 +48,7 @@ impl AnnConfig {
         VectorBuildSpec {
             dimension: self.dimension,
             metric: self.metric,
+            curvature: self.curvature,
             max_neighbors: self.max_neighbors,
             max_layers: self.max_layers,
             build_seed: self.build_seed,
@@ -71,6 +74,7 @@ pub(crate) fn algorithm_id(config: &AnnConfig) -> Result<ProviderId> {
 fn validate_config(config: &AnnConfig) -> Result<()> {
     if config.dimension == 0
         || config.dimension > 65_536
+        || (config.metric == VectorMetric::Lorentz && config.dimension < 2)
         || !(2..=256).contains(&config.max_neighbors)
         || config.max_layers == 0
         || config.max_layers > 32
@@ -88,6 +92,8 @@ fn validate_config(config: &AnnConfig) -> Result<()> {
             "ANN configuration or resource limits are invalid",
         ));
     }
+    VectorMetricSpec::new(config.metric, config.curvature)
+        .map_err(|error| StableError::new(error.code, error.message))?;
     algorithm_id(config)?;
     Ok(())
 }

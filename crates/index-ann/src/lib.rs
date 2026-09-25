@@ -15,8 +15,9 @@ use cognivium_index_api::{
     ArtifactSnapshot, CapabilitySet, ConsistencyCapability, DeltaOperation, FormatVersion, Index,
     IndexBuildOutput, IndexBuilder, IndexDelta, IndexDescriptor, IndexProvider, IndexQuery,
     IndexStatistics, IndexVerificationReport, IndexWatermark, MutableIndex, QueryCapability,
-    VectorAlgorithm, VectorAlgorithmRegistry, VectorBuildSpec, VectorCandidateIndex, VectorMetric,
-    VectorPoint, descriptor_digest, vector_distance,
+    VectorAlgorithm, VectorAlgorithmRegistry, VectorBuildSpec, VectorCandidateIndex,
+    VectorMetricSpec, VectorPoint, descriptor_digest, vector_distance_with_spec,
+    vector_score_with_spec,
 };
 use cognivium_types::{
     CandidateSet, CommitSeq, FilterProvenance, Generation, IdSet, ProviderId, ResourceId, ScoredId,
@@ -156,11 +157,11 @@ impl AnnIndex {
                     .and_then(Option::as_ref)
                     .or_else(|| self.base.get(&key))
                     .ok_or_else(|| StableError::new("INDEX_CORRUPT", "ANN vector is missing"))?;
-                let distance = vector_distance(self.config.metric, query, &record.vector)?;
-                let score = match self.config.metric {
-                    VectorMetric::Cosine => 1.0 - distance,
-                    VectorMetric::L2 => -distance,
-                };
+                let score = vector_score_with_spec(
+                    self.config.spec().metric_spec()?,
+                    query,
+                    &record.vector,
+                )?;
                 Ok((resource_id(&key.id)?, score))
             })
             .collect::<Result<Vec<_>>>()?;
@@ -772,7 +773,7 @@ fn recall_report(
     for (key, record) in sample_records.into_iter().take(sample_limit) {
         let tenant = TenantId::parse(key.tenant.clone())?;
         let exact = exact_top(
-            config.metric,
+            config.spec().metric_spec()?,
             vectors,
             &tenant,
             &record.vector,
@@ -826,7 +827,7 @@ fn sample_hash(seed: u64, key: &DocumentKey) -> u64 {
 }
 
 fn exact_top(
-    metric: VectorMetric,
+    metric: VectorMetricSpec,
     vectors: &BTreeMap<DocumentKey, VectorRecord>,
     tenant: &TenantId,
     query: &[f32],
@@ -838,7 +839,7 @@ fn exact_top(
         .map(|(key, record)| {
             Ok((
                 resource_id(&key.id)?,
-                vector_distance(metric, query, &record.vector)?,
+                vector_distance_with_spec(metric, query, &record.vector)?,
             ))
         })
         .collect::<Result<Vec<_>>>()?;
@@ -869,7 +870,7 @@ fn validate_vector(spec: &VectorBuildSpec, vector: &[f32]) -> Result<()> {
             "vector dimension does not match ANN descriptor",
         ));
     }
-    vector_distance(spec.metric, vector, vector).map(|_| ())
+    vector_distance_with_spec(spec.metric_spec()?, vector, vector).map(|_| ())
 }
 
 fn vector_digest(vector: &[f32]) -> Digest {
@@ -919,7 +920,9 @@ mod tests {
     use std::time::Duration;
 
     use cognivium_common::{Deadline, ResourceBudget};
-    use cognivium_index_api::{ArtifactKey, ArtifactManifestSeed, ArtifactStore, VectorAlgorithm};
+    use cognivium_index_api::{
+        ArtifactKey, ArtifactManifestSeed, ArtifactStore, VectorAlgorithm, VectorMetric,
+    };
     use cognivium_index_artifact_local::LocalArtifactStore;
     use cognivium_types::{Domain, IndexId};
     use cognivium_vector_graph::DeterministicLayeredGraph;
@@ -1094,7 +1097,7 @@ mod tests {
                 .map(|item| item.id.clone())
                 .collect::<Vec<_>>(),
             exact_top(
-                VectorMetric::Cosine,
+                VectorMetricSpec::canonical(VectorMetric::Cosine),
                 &vectors,
                 &TenantId::parse("tenant-a").unwrap(),
                 &query,
@@ -1408,5 +1411,53 @@ mod tests {
         let mut builder = provider.create(descriptor, &config).unwrap();
         builder.ingest(&fixture()).unwrap();
         assert_eq!(builder.finish().unwrap_err().code, "RECALL_GATE_FAILED");
+    }
+
+    #[test]
+    fn ann_supports_poincare_and_lorentz_build_open_search_and_recall() {
+        let cases = [
+            (
+                br#"{"dimension":2,"metric":"poincare","curvature":4.0,"max_visits":128,"min_recall":1.0,"recall_sample_size":4,"recall_k":2}"#.as_slice(),
+                vec![
+                    vec![0.0, 0.0],
+                    vec![0.1, 0.0],
+                    vec![0.2, 0.0],
+                    vec![0.0, 0.3],
+                ],
+            ),
+            (
+                br#"{"dimension":2,"metric":"lorentz","curvature":4.0,"max_visits":128,"min_recall":1.0,"recall_sample_size":4,"recall_k":2}"#.as_slice(),
+                [0.0_f32, 0.25, 0.5, 0.75]
+                    .into_iter()
+                    .map(|value| vec![0.5 * value.cosh(), 0.5 * value.sinh()])
+                    .collect(),
+            ),
+        ];
+        for (config, vectors) in cases {
+            let (provider, descriptor, normalized) = setup(config);
+            let deltas = vectors
+                .iter()
+                .enumerate()
+                .map(|(index, vector)| {
+                    delta(
+                        1,
+                        "tenant-hyperbolic",
+                        &format!("point-{index}"),
+                        Some(vector.clone()),
+                    )
+                })
+                .collect::<Vec<_>>();
+            let output = build(&provider, descriptor, &normalized, &deltas);
+            assert_eq!(output.verification.recall_at_k, Some(1.0));
+            let nearest = search(
+                output.index.as_ref(),
+                "tenant-hyperbolic",
+                &vectors[2],
+                4,
+                1,
+            );
+            assert_eq!(nearest.scores[0].id.as_str(), "point-2");
+            output.index.verify().unwrap();
+        }
     }
 }

@@ -518,6 +518,10 @@ fn quantization_spec(spec: VectorBuildSpec) -> VectorQuantizationSpec {
 
 fn validate_spec(spec: VectorBuildSpec) -> Result<()> {
     if !(64..=65_536).contains(&spec.dimension)
+        || spec.metric_spec().is_err()
+        || spec
+            .metric_spec()
+            .is_ok_and(|metric| metric.is_hyperbolic())
         || !(2..=256).contains(&spec.max_neighbors)
         || spec.max_layers == 0
         || spec.max_layers > 32
@@ -569,6 +573,7 @@ mod tests {
         VectorBuildSpec {
             dimension: 64,
             metric: VectorMetric::Cosine,
+            curvature: 1.0,
             max_neighbors: 8,
             max_layers: 6,
             build_seed: 19,

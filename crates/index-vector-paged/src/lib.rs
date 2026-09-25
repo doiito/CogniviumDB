@@ -23,8 +23,8 @@ use cognivium_index_api::{
     ConsistencyCapability, DeltaOperation, ExternalBuildPlan, ExternalBuildSourceShape,
     ExternalIndexBuilder, FormatVersion, Index, IndexBuildMode, IndexBuildOutput, IndexBuilder,
     IndexDelta, IndexDescriptor, IndexProvider, IndexQuery, IndexScrubReport, IndexStatistics,
-    IndexVerificationReport, IndexWatermark, MutableIndex, QueryCapability, VectorMetric,
-    descriptor_digest, vector_distance,
+    IndexVerificationReport, IndexWatermark, MutableIndex, QueryCapability, descriptor_digest,
+    vector_score_with_spec,
 };
 use cognivium_page_codec::PageCodecRuntime;
 use cognivium_types::{
@@ -182,7 +182,7 @@ impl PagedVectorIndex {
                     }
                     top.insert(
                         ResourceId::parse(key.id.clone()).map_err(|_| corrupt_identity())?,
-                        score_vector(self.config.metric, query, &record.vector)?,
+                        score_vector(&self.config, query, &record.vector)?,
                     );
                 }
             }
@@ -215,7 +215,11 @@ impl PagedVectorIndex {
                             if !overlay.changes.contains_key(&key) {
                                 top.insert(
                                     resource.clone(),
-                                    distance::score_bytes(self.config.metric, query, vector)?,
+                                    distance::score_bytes(
+                                        self.config.metric_spec(),
+                                        query,
+                                        vector,
+                                    )?,
                                 );
                             }
                             Ok(())
@@ -233,7 +237,7 @@ impl PagedVectorIndex {
             if let Some(record) = record {
                 top.insert(
                     ResourceId::parse(key.id.clone()).map_err(|_| corrupt_identity())?,
-                    score_vector(self.config.metric, query, &record.vector)?,
+                    score_vector(&self.config, query, &record.vector)?,
                 );
             }
         }
@@ -882,12 +886,8 @@ fn validate_key(key: &DocumentKey) -> Result<()> {
     Ok(())
 }
 
-fn score_vector(metric: VectorMetric, query: &[f32], vector: &[f32]) -> Result<f32> {
-    let distance = vector_distance(metric, query, vector)?;
-    Ok(match metric {
-        VectorMetric::Cosine => 1.0 - distance,
-        VectorMetric::L2 => -distance,
-    })
+fn score_vector(config: &PagedVectorConfig, query: &[f32], vector: &[f32]) -> Result<f32> {
+    vector_score_with_spec(config.metric_spec(), query, vector)
 }
 
 fn update_entry_delta(current: i64, before: bool, after: bool) -> Result<i64> {

@@ -5,7 +5,9 @@ use std::sync::Arc;
 #[cfg(test)]
 use cognivium_common::Digest;
 use cognivium_common::{Result, StableError, checksum};
-use cognivium_index_api::{ArtifactByteSource, ArtifactFileEmitter, VectorMetric};
+use cognivium_index_api::{
+    ArtifactByteSource, ArtifactFileEmitter, VectorMetric, VectorMetricSpec,
+};
 use cognivium_types::{CommitSeq, ResourceId, TenantId};
 
 use crate::config::MAX_STRING_BYTES;
@@ -16,7 +18,7 @@ const FILE_MAGIC: &[u8; 8] = b"CVPVRUN1";
 const PAGE_MAGIC: &[u8; 8] = b"CVPVPAG1";
 const FOOTER_MAGIC: &[u8; 8] = b"CVPVEND1";
 const MAJOR: u16 = 1;
-const MINOR: u16 = 0;
+const MINOR: u16 = 1;
 const FILE_HEADER_BYTES: usize = 96;
 const PAGE_PREFIX_BYTES: usize = 160;
 const FILE_FOOTER_BYTES: usize = 128;
@@ -31,18 +33,25 @@ const TOMBSTONE_FLAG: u16 = 2;
 pub(crate) struct RunSpec {
     pub(crate) dimension: u32,
     pub(crate) metric: VectorMetric,
+    pub(crate) curvature_bits: u64,
     pub(crate) page_payload_bytes: usize,
     pub(crate) snapshot: CommitSeq,
     pub(crate) config_digest: [u8; 32],
 }
 
 impl RunSpec {
+    fn metric_spec(self) -> Result<VectorMetricSpec> {
+        VectorMetricSpec::new(self.metric, f64::from_bits(self.curvature_bits))
+            .map_err(|error| limit(error.message))
+    }
+
     pub(crate) fn validate(self) -> Result<Self> {
         let minimum = maximum_record_bytes(self.dimension)?;
         if self.dimension == 0
             || self.dimension > 65_536
             || self.page_payload_bytes < minimum
             || self.page_payload_bytes > u32::MAX as usize
+            || self.metric_spec().is_err()
         {
             return Err(limit("external run specification is invalid"));
         }
@@ -651,6 +660,7 @@ fn encode_file_header(spec: RunSpec) -> Result<Vec<u8>> {
     put_u64(&mut bytes, spec.snapshot.0);
     bytes.extend_from_slice(&spec.config_digest);
     put_u32(&mut bytes, 0);
+    put_u64(&mut bytes, spec.curvature_bits);
     bytes.resize(FILE_HEADER_BYTES, 0);
     let crc = crc_with_zero(&bytes, FILE_HEADER_CRC_OFFSET)?;
     overwrite_u32(&mut bytes, FILE_HEADER_CRC_OFFSET, crc)?;
@@ -669,7 +679,8 @@ fn parse_file_header(bytes: &[u8], spec: RunSpec) -> Result<()> {
         || get_u32(bytes, 28)? != MAX_STRING_BYTES as u32
         || get_u64(bytes, 32)? != spec.snapshot.0
         || bytes[40..72] != spec.config_digest
-        || bytes[76..].iter().any(|byte| *byte != 0)
+        || get_u64(bytes, 76)? != spec.curvature_bits
+        || bytes[84..].iter().any(|byte| *byte != 0)
         || crc_with_zero(bytes, FILE_HEADER_CRC_OFFSET)? != get_u32(bytes, 72)?
     {
         return Err(corrupt("external run file header is invalid"));
@@ -983,15 +994,9 @@ fn validate_vector(spec: RunSpec, vector: &[f32]) -> Result<()> {
     if vector.len() != spec.dimension as usize || vector.iter().any(|value| !value.is_finite()) {
         return Err(corrupt("external run vector is invalid"));
     }
-    if spec.metric == VectorMetric::Cosine {
-        let norm = vector
-            .iter()
-            .fold(0.0_f32, |sum, value| sum + value * value);
-        if !norm.is_finite() || norm.sqrt() <= f32::EPSILON {
-            return Err(corrupt("external run cosine vector has zero norm"));
-        }
-    }
-    Ok(())
+    cognivium_index_api::exact_vector_distance(spec.metric_spec()?, vector, vector)
+        .map(|_| ())
+        .map_err(|error| corrupt(error.message))
 }
 
 fn encoded_record_bytes(spec: RunSpec, record: &RunRecord) -> Result<usize> {
@@ -1054,6 +1059,8 @@ fn encode_metric(metric: VectorMetric) -> u32 {
     match metric {
         VectorMetric::Cosine => 1,
         VectorMetric::L2 => 2,
+        VectorMetric::Poincare => 3,
+        VectorMetric::Lorentz => 4,
     }
 }
 
@@ -1223,6 +1230,7 @@ mod tests {
         RunSpec {
             dimension,
             metric: VectorMetric::Cosine,
+            curvature_bits: 1.0_f64.to_bits(),
             page_payload_bytes: maximum_record_bytes(dimension).unwrap(),
             snapshot: CommitSeq(9),
             config_digest: *blake3::hash(b"config").as_bytes(),
@@ -1417,7 +1425,7 @@ mod tests {
         ]);
         assert_eq!(
             Digest::blake3(&bytes).value,
-            "02066a69077e9ebec07f3ba24cffa979fce4455e1b2d47dea6ff1a505c1993ab"
+            "441394887120888b0ff4352b8a900a2e57eee94781cc014012d98839272f9ae0"
         );
     }
 }

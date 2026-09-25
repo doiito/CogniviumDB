@@ -250,6 +250,7 @@ fn metric_byte(metric: VectorMetric) -> u8 {
     match metric {
         VectorMetric::L2 => 1,
         VectorMetric::Cosine => 2,
+        VectorMetric::Poincare | VectorMetric::Lorentz => 0,
     }
 }
 

@@ -37,6 +37,11 @@ pub use cognivium_scalar::{OrderedNumber, OrderedScalar, lexical_prefix_upper_bo
 use cognivium_types::{
     CandidateSet, CommitSeq, Domain, Generation, IndexId, ProviderId, ResourceId, TenantId,
 };
+pub use cognivium_vector_metric::{
+    PortableExactKernel, VectorMetric, VectorMetricKernel, VectorMetricRegistry, VectorMetricSpec,
+    exact_distance as exact_vector_distance, exact_distance_le_bytes, lorentz_to_poincare,
+    poincare_to_lorentz,
+};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
@@ -395,13 +400,6 @@ pub trait Analyzer: Send + Sync + std::fmt::Debug {
     }
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum VectorMetric {
-    Cosine,
-    L2,
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub struct VectorPoint {
     pub tenant: TenantId,
@@ -442,13 +440,25 @@ impl VectorMemoryInput {
     }
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
 pub struct VectorBuildSpec {
     pub dimension: u32,
     pub metric: VectorMetric,
+    #[serde(default = "canonical_vector_curvature")]
+    pub curvature: f64,
     pub max_neighbors: u16,
     pub max_layers: u8,
     pub build_seed: u64,
+}
+
+impl VectorBuildSpec {
+    pub fn metric_spec(self) -> Result<VectorMetricSpec> {
+        VectorMetricSpec::new(self.metric, self.curvature).map_err(metric_error)
+    }
+}
+
+const fn canonical_vector_curvature() -> f64 {
+    1.0
 }
 
 pub trait VectorCandidateIndex: Send + Sync + std::fmt::Debug {
@@ -539,6 +549,15 @@ impl VectorAlgorithmRegistry {
 }
 
 pub fn vector_distance(metric: VectorMetric, left: &[f32], right: &[f32]) -> Result<f32> {
+    vector_distance_with_spec(VectorMetricSpec::canonical(metric), left, right)
+}
+
+pub fn vector_distance_with_spec(
+    spec: VectorMetricSpec,
+    left: &[f32],
+    right: &[f32],
+) -> Result<f32> {
+    spec.validate().map_err(metric_error)?;
     if left.is_empty()
         || left.len() != right.len()
         || left.iter().chain(right).any(|value| !value.is_finite())
@@ -548,52 +567,66 @@ pub fn vector_distance(metric: VectorMetric, left: &[f32], right: &[f32]) -> Res
             "vectors must have equal positive dimensions and finite values",
         ));
     }
-    match metric {
-        VectorMetric::Cosine => {
-            let (mut dot, mut left_norm, mut right_norm) = (0.0_f32, 0.0_f32, 0.0_f32);
-            for (left, right) in left.iter().zip(right) {
-                dot += left * right;
-                left_norm += left * left;
-                right_norm += right * right;
-            }
-            let divisor = left_norm.sqrt() * right_norm.sqrt();
-            if !divisor.is_finite() || divisor <= f32::EPSILON {
-                return Err(StableError::new(
-                    "INVALID_VECTOR",
-                    "cosine vectors must have a finite non-zero norm",
-                ));
-            }
-            let distance = 1.0 - dot / divisor;
-            if distance.is_finite() {
-                Ok(distance.clamp(0.0, 2.0))
-            } else {
-                Err(StableError::new(
-                    "INVALID_VECTOR",
-                    "cosine distance is non-finite",
-                ))
-            }
+    if spec.metric == VectorMetric::Cosine {
+        let (mut dot, mut left_norm, mut right_norm) = (0.0_f32, 0.0_f32, 0.0_f32);
+        for (left, right) in left.iter().zip(right) {
+            dot += left * right;
+            left_norm += left * left;
+            right_norm += right * right;
         }
-        VectorMetric::L2 => {
-            let squared = left
-                .iter()
-                .zip(right)
-                .try_fold(0.0_f32, |total, (left, right)| {
-                    let difference = left - right;
-                    let next = total + difference * difference;
-                    next.is_finite().then_some(next)
-                })
-                .ok_or_else(|| StableError::new("INVALID_VECTOR", "L2 distance is non-finite"))?;
-            let distance = squared.sqrt();
-            if distance.is_finite() {
-                Ok(distance)
-            } else {
-                Err(StableError::new(
-                    "INVALID_VECTOR",
-                    "L2 distance is non-finite",
-                ))
-            }
+        let divisor = left_norm.sqrt() * right_norm.sqrt();
+        if !divisor.is_finite() || divisor <= f32::EPSILON {
+            return Err(StableError::new(
+                "INVALID_VECTOR",
+                "cosine vectors must have a finite non-zero norm",
+            ));
         }
+        let distance = 1.0 - dot / divisor;
+        return distance
+            .is_finite()
+            .then(|| distance.clamp(0.0, 2.0))
+            .ok_or_else(|| StableError::new("INVALID_VECTOR", "cosine distance is non-finite"));
     }
+    if spec.metric == VectorMetric::L2 {
+        let squared = left
+            .iter()
+            .zip(right)
+            .try_fold(0.0_f32, |total, (left, right)| {
+                let difference = left - right;
+                let next = total + difference * difference;
+                next.is_finite().then_some(next)
+            })
+            .ok_or_else(|| StableError::new("INVALID_VECTOR", "L2 distance is non-finite"))?;
+        let distance = squared.sqrt();
+        return distance
+            .is_finite()
+            .then_some(distance)
+            .ok_or_else(|| StableError::new("INVALID_VECTOR", "L2 distance is non-finite"));
+    }
+    let distance =
+        cognivium_vector_metric::exact_distance(spec, left, right).map_err(metric_error)?;
+    let distance = distance as f32;
+    if distance.is_finite() {
+        Ok(distance)
+    } else {
+        Err(StableError::new(
+            "INVALID_VECTOR",
+            "distance exceeds the f32 index score range",
+        ))
+    }
+}
+
+pub fn vector_score_with_spec(spec: VectorMetricSpec, left: &[f32], right: &[f32]) -> Result<f32> {
+    let distance = vector_distance_with_spec(spec, left, right)?;
+    Ok(if spec.metric == VectorMetric::Cosine {
+        1.0 - distance
+    } else {
+        -distance
+    })
+}
+
+fn metric_error(error: cognivium_vector_metric::MetricError) -> StableError {
+    StableError::new(error.code, error.message)
 }
 
 #[derive(Default)]

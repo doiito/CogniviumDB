@@ -5,16 +5,15 @@ use cognivium_types::{ResourceId, TenantId};
 use crate::memory::GraphShape;
 use crate::{Graph, Node, corrupt, entries, invalid_spec, lookup, validate_spec};
 
-const MAGIC: &[u8; 8] = b"CGVGRPH1";
+const MAGIC_V1: &[u8; 8] = b"CGVGRPH1";
+const MAGIC_V2: &[u8; 8] = b"CGVGRPH2";
 const MAX_STRING_BYTES: usize = 4_096;
 
 pub(crate) fn encode(graph: &Graph) -> Result<Vec<u8>> {
-    let mut output = MAGIC.to_vec();
+    let mut output = MAGIC_V2.to_vec();
     put_u32(&mut output, graph.spec.dimension);
-    output.push(match graph.spec.metric {
-        VectorMetric::Cosine => 0,
-        VectorMetric::L2 => 1,
-    });
+    output.push(encode_metric(graph.spec.metric));
+    put_u64(&mut output, graph.spec.curvature.to_bits());
     put_u16(&mut output, graph.spec.max_neighbors);
     output.push(graph.spec.max_layers);
     put_u64(&mut output, graph.spec.build_seed);
@@ -43,16 +42,18 @@ pub(crate) fn encode(graph: &Graph) -> Result<Vec<u8>> {
 }
 
 pub(crate) fn decode(bytes: &[u8]) -> Result<Graph> {
-    let mut reader = Reader::new(bytes)?;
+    let (mut reader, version) = Reader::new(bytes)?;
     let dimension = reader.u32()?;
-    let metric = match reader.u8()? {
-        0 => VectorMetric::Cosine,
-        1 => VectorMetric::L2,
-        _ => return Err(corrupt()),
+    let metric = decode_metric(reader.u8()?, version)?;
+    let curvature = if version == 1 {
+        1.0
+    } else {
+        f64::from_bits(reader.u64()?)
     };
     let spec = VectorBuildSpec {
         dimension,
         metric,
+        curvature,
         max_neighbors: reader.u16()?,
         max_layers: reader.u8()?,
         build_seed: reader.u64()?,
@@ -103,16 +104,18 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Graph> {
 }
 
 pub(crate) fn inspect(bytes: &[u8]) -> Result<(VectorBuildSpec, GraphShape)> {
-    let mut reader = Reader::new(bytes)?;
+    let (mut reader, version) = Reader::new(bytes)?;
     let dimension = reader.u32()?;
-    let metric = match reader.u8()? {
-        0 => VectorMetric::Cosine,
-        1 => VectorMetric::L2,
-        _ => return Err(corrupt()),
+    let metric = decode_metric(reader.u8()?, version)?;
+    let curvature = if version == 1 {
+        1.0
+    } else {
+        f64::from_bits(reader.u64()?)
     };
     let spec = VectorBuildSpec {
         dimension,
         metric,
+        curvature,
         max_neighbors: reader.u16()?,
         max_layers: reader.u8()?,
         build_seed: reader.u64()?,
@@ -209,20 +212,46 @@ fn put_u64(output: &mut Vec<u8>, value: u64) {
     output.extend_from_slice(&value.to_le_bytes());
 }
 
+fn encode_metric(metric: VectorMetric) -> u8 {
+    match metric {
+        VectorMetric::Cosine => 0,
+        VectorMetric::L2 => 1,
+        VectorMetric::Poincare => 2,
+        VectorMetric::Lorentz => 3,
+    }
+}
+
+fn decode_metric(value: u8, version: u8) -> Result<VectorMetric> {
+    match (value, version) {
+        (0, _) => Ok(VectorMetric::Cosine),
+        (1, _) => Ok(VectorMetric::L2),
+        (2, 2) => Ok(VectorMetric::Poincare),
+        (3, 2) => Ok(VectorMetric::Lorentz),
+        _ => Err(corrupt()),
+    }
+}
+
 struct Reader<'a> {
     bytes: &'a [u8],
     position: usize,
 }
 
 impl<'a> Reader<'a> {
-    fn new(bytes: &'a [u8]) -> Result<Self> {
-        if bytes.len() < MAGIC.len() || &bytes[..MAGIC.len()] != MAGIC {
+    fn new(bytes: &'a [u8]) -> Result<(Self, u8)> {
+        let version = if bytes.starts_with(MAGIC_V1) {
+            1
+        } else if bytes.starts_with(MAGIC_V2) {
+            2
+        } else {
             return Err(corrupt());
-        }
-        Ok(Self {
-            bytes,
-            position: MAGIC.len(),
-        })
+        };
+        Ok((
+            Self {
+                bytes,
+                position: MAGIC_V1.len(),
+            },
+            version,
+        ))
     }
 
     fn remaining(&self) -> usize {
@@ -289,13 +318,29 @@ mod tests {
 
     #[test]
     fn impossible_count_is_rejected_before_allocation() {
-        let mut bytes = MAGIC.to_vec();
+        let mut bytes = MAGIC_V2.to_vec();
         put_u32(&mut bytes, 2);
         bytes.push(1);
+        put_u64(&mut bytes, 1.0_f64.to_bits());
         put_u16(&mut bytes, 4);
         bytes.push(3);
         put_u64(&mut bytes, 7);
         put_u32(&mut bytes, u32::MAX);
         assert_eq!(decode(&bytes).unwrap_err().code, "VECTOR_INDEX_CORRUPT");
+    }
+
+    #[test]
+    fn legacy_graph_header_defaults_to_canonical_curvature() {
+        let mut bytes = MAGIC_V1.to_vec();
+        put_u32(&mut bytes, 2);
+        bytes.push(0);
+        put_u16(&mut bytes, 4);
+        bytes.push(3);
+        put_u64(&mut bytes, 7);
+        put_u32(&mut bytes, 0);
+        let graph = decode(&bytes).unwrap();
+        assert_eq!(graph.spec.metric, VectorMetric::Cosine);
+        assert_eq!(graph.spec.curvature.to_bits(), 1.0_f64.to_bits());
+        assert!(encode(&graph).unwrap().starts_with(MAGIC_V2));
     }
 }

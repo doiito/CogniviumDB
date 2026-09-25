@@ -92,6 +92,9 @@ pub(crate) fn encode(
             -l2_squared / residual_code_ip,
             temporary_error,
         ),
+        VectorMetric::Poincare | VectorMetric::Lorentz => {
+            return Err(invalid("RaBitQ does not support hyperbolic metrics"));
+        }
     };
     Ok(Factors {
         add: finite_f32(add, "RaBitQ additive factor overflows")?,
@@ -119,6 +122,9 @@ pub(crate) fn query_terms(
     let add = match metric {
         VectorMetric::L2 => distance_squared,
         VectorMetric::Cosine => -dot,
+        VectorMetric::Poincare | VectorMetric::Lorentz => {
+            return Err(invalid("RaBitQ does not support hyperbolic metrics"));
+        }
     };
     Ok((
         finite_f32(add, "RaBitQ query additive term overflows")?,

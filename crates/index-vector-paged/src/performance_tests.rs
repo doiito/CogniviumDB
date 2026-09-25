@@ -30,6 +30,7 @@ const RUNTIME_BYTES: usize = 4 * 1024 * 1024 * 1024;
 #[derive(Debug)]
 struct CaseResult {
     name: String,
+    metric: VectorMetric,
     compression: PagedVectorCompression,
     compressible: bool,
     artifact_bytes: u64,
@@ -111,6 +112,7 @@ fn persistent_paged_vector_codec_and_scan_profile() {
                 page_bytes,
                 compressible,
                 compression,
+                VectorMetric::Cosine,
             ));
         }
     }
@@ -166,6 +168,67 @@ fn persistent_paged_vector_codec_and_scan_profile() {
     .unwrap();
 }
 
+#[test]
+#[ignore = "requires COGNIVIUM_HYPERBOLIC_HDD_ROOT and a new persistent-media report"]
+fn persistent_hyperbolic_exact_scan_profile() {
+    let root = fs::canonicalize(
+        std::env::var_os("COGNIVIUM_HYPERBOLIC_HDD_ROOT")
+            .expect("persistent hyperbolic benchmark root required"),
+    )
+    .unwrap();
+    assert_persistent(&root);
+    let documents = positive_env("COGNIVIUM_HYPERBOLIC_DOCUMENTS", 10_000);
+    let dimension = positive_env("COGNIVIUM_HYPERBOLIC_DIMENSION", DEFAULT_DIMENSION).max(2);
+    let page_bytes = positive_env("COGNIVIUM_HYPERBOLIC_PAGE_BYTES", 256 * 1024);
+    let (report, mut environment) = report_from_env("COGNIVIUM_HYPERBOLIC_HDD_REPORT").unwrap();
+    environment["benchmark_root"] = json!(root);
+    environment["filesystem"] =
+        json!(command("stat", &["-f", "--format=%T", root.to_str().unwrap()]).unwrap());
+    environment["cache_state"] = json!("warm exact scans; host page cache is not evicted");
+    let workspace = tempfile::Builder::new()
+        .prefix("hyperbolic-paged-hdd-")
+        .tempdir_in(&root)
+        .unwrap();
+    let results = [
+        VectorMetric::Cosine,
+        VectorMetric::Poincare,
+        VectorMetric::Lorentz,
+    ]
+    .into_iter()
+    .map(|metric| {
+        run_case(
+            workspace.path(),
+            documents,
+            dimension,
+            page_bytes,
+            false,
+            PagedVectorCompression::Raw,
+            metric,
+        )
+    })
+    .collect::<Vec<_>>();
+    write_report(
+        report,
+        &json!({
+            "schema":"cognivium-hyperbolic-paged-hdd-v1",
+            "implementation_revision":command("git", &["rev-parse", "HEAD"]).unwrap(),
+            "environment":environment,
+            "documents":documents,
+            "dimension":dimension,
+            "samples_per_metric":SAMPLES,
+            "timed_scope":"verified range-open plus exact warm full-tenant scan; no host cache eviction",
+            "validation_tier":if documents >= 100_000 { "hdd-regression" } else { "smoke-only" },
+            "limitations":[
+                "physical HDD certification requires ROTA=1 and non-zero physical-read evidence",
+                "warm-cache results do not predict cold latency",
+                "the executing host does not certify native ARM64 performance"
+            ],
+            "cases":results.iter().map(case_json).collect::<Vec<_>>(),
+        }),
+    )
+    .unwrap();
+}
+
 fn run_case(
     root: &Path,
     documents: usize,
@@ -173,9 +236,10 @@ fn run_case(
     page_bytes: usize,
     compressible: bool,
     compression: PagedVectorCompression,
+    metric: VectorMetric,
 ) -> CaseResult {
     let name = format!(
-        "{}-{compression:?}",
+        "{metric:?}-{}-{compression:?}",
         if compressible {
             "compressible"
         } else {
@@ -191,7 +255,8 @@ fn run_case(
     );
     let config = PagedVectorConfig {
         dimension: u32::try_from(dimension).unwrap(),
-        metric: VectorMetric::Cosine,
+        metric,
+        curvature: 1.0,
         data_page_bytes: page_bytes,
         directory_leaf_bytes: 64 * 1024,
         compression,
@@ -206,7 +271,7 @@ fn run_case(
     let encoded = serde_json::to_vec(&config).unwrap();
     let normalized = provider.normalize_config(&encoded).unwrap();
     let descriptor = benchmark_descriptor(&provider, &normalized, &name);
-    let deltas = fixture(documents, dimension, compressible);
+    let deltas = fixture(documents, dimension, compressible, metric);
     let runtime = IndexMemoryRuntime::isolated(RUNTIME_BYTES);
     let process_before = process_snapshot();
     let io_before = process_io_counters();
@@ -269,7 +334,7 @@ fn run_case(
         .open_range(&provider, descriptor, &normalized, snapshot)
         .unwrap();
     let before_queries = source_usage(&sources);
-    let query_vector = vector_values(37, dimension, compressible);
+    let query_vector = vector_values(37, dimension, compressible, metric);
     let query = IndexQuery::VectorKnn {
         tenant: TenantId::parse("tenant-benchmark").unwrap(),
         vector: query_vector,
@@ -300,6 +365,7 @@ fn run_case(
     drop(runtime);
     CaseResult {
         name,
+        metric,
         compression,
         compressible,
         artifact_bytes,
@@ -317,7 +383,12 @@ fn run_case(
     }
 }
 
-fn fixture(documents: usize, dimension: usize, compressible: bool) -> Vec<IndexDelta> {
+fn fixture(
+    documents: usize,
+    dimension: usize,
+    compressible: bool,
+    metric: VectorMetric,
+) -> Vec<IndexDelta> {
     (0..documents)
         .map(|ordinal| IndexDelta {
             commit_seq: CommitSeq(ordinal as u64 + 1),
@@ -327,7 +398,7 @@ fn fixture(documents: usize, dimension: usize, compressible: bool) -> Vec<IndexD
             fields: BTreeMap::new(),
             ordered_fields: BTreeMap::new(),
             text: None,
-            vector: Some(vector_values(ordinal, dimension, compressible)),
+            vector: Some(vector_values(ordinal, dimension, compressible, metric)),
             prior_vector_presence: None,
             links: Vec::new(),
             graph: None,
@@ -335,22 +406,53 @@ fn fixture(documents: usize, dimension: usize, compressible: bool) -> Vec<IndexD
         .collect()
 }
 
-fn vector_values(seed: usize, dimension: usize, compressible: bool) -> Vec<f32> {
-    if compressible {
-        return (0..dimension)
+fn vector_values(
+    seed: usize,
+    dimension: usize,
+    compressible: bool,
+    metric: VectorMetric,
+) -> Vec<f32> {
+    let mut values = if compressible {
+        (0..dimension)
             .map(|column| ((column % 8) + 1) as f32 / 8.0)
-            .collect();
+            .collect::<Vec<_>>()
+    } else {
+        let mut state = (seed as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        (0..dimension)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                let mantissa = (state as u32) & 0x007f_ffff;
+                f32::from_bits(0x3f00_0000 | mantissa)
+            })
+            .collect::<Vec<_>>()
+    };
+    match metric {
+        VectorMetric::Cosine | VectorMetric::L2 => values,
+        VectorMetric::Poincare => {
+            let norm = values
+                .iter()
+                .map(|value| f64::from(*value) * f64::from(*value))
+                .sum::<f64>()
+                .sqrt();
+            for value in &mut values {
+                *value = (f64::from(*value) * 0.7 / norm) as f32;
+            }
+            values
+        }
+        VectorMetric::Lorentz => {
+            values.truncate(dimension - 1);
+            let spatial_norm = values
+                .iter()
+                .map(|value| f64::from(*value) * f64::from(*value))
+                .sum::<f64>();
+            let mut lorentz = Vec::with_capacity(dimension);
+            lorentz.push((1.0 + spatial_norm).sqrt() as f32);
+            lorentz.extend(values);
+            lorentz
+        }
     }
-    let mut state = (seed as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15);
-    (0..dimension)
-        .map(|_| {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            let mantissa = (state as u32) & 0x007f_ffff;
-            f32::from_bits(0x3f00_0000 | mantissa)
-        })
-        .collect()
 }
 
 fn benchmark_descriptor(
@@ -494,6 +596,7 @@ fn process_delta(
 fn case_json(result: &CaseResult) -> Value {
     json!({
         "name":result.name,
+        "metric":result.metric,
         "compression":result.compression,
         "distribution":if result.compressible { "compressible" } else { "incompressible" },
         "artifact_bytes":result.artifact_bytes,

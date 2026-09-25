@@ -10,6 +10,7 @@ blake3 = "1.8.5"
 cognivium-common = { path = "../common" }
 cognivium-graph-analytics-api = { path = "../graph-analytics-api" }
 cognivium-scalar = { path = "../scalar" }
+cognivium-vector-metric = { path = "../vector-metric" }
 cognivium-types = { path = "../types" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"

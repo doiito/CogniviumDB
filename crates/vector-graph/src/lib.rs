@@ -9,7 +9,7 @@ use cognivium_common::{Digest, Result, StableError};
 use cognivium_index_api::memory::IndexMemoryEstimate;
 use cognivium_index_api::{
     FormatVersion, VectorAlgorithm, VectorBuildSpec, VectorCandidateIndex, VectorMemoryInput,
-    VectorPoint, vector_distance,
+    VectorPoint, vector_distance_with_spec,
 };
 use cognivium_types::{ProviderId, ResourceId, TenantId};
 
@@ -32,7 +32,7 @@ pub(crate) struct Graph {
 
 impl Graph {
     fn distance(&self, query: &[f32], node: usize) -> Result<f32> {
-        vector_distance(self.spec.metric, query, &self.nodes[node].vector)
+        vector_distance_with_spec(self.spec.metric_spec()?, query, &self.nodes[node].vector)
     }
 }
 
@@ -163,7 +163,8 @@ impl VectorCandidateIndex for Graph {
             {
                 return Err(corrupt());
             }
-            vector_distance(self.spec.metric, &node.vector, &node.vector).map_err(|_| corrupt())?;
+            vector_distance_with_spec(self.spec.metric_spec()?, &node.vector, &node.vector)
+                .map_err(|_| corrupt())?;
             for (layer, neighbors) in node.neighbors.iter().enumerate() {
                 if neighbors.len() > usize::from(self.spec.max_neighbors) {
                     return Err(corrupt());
@@ -282,7 +283,7 @@ impl VectorAlgorithm for DeterministicLayeredGraph {
                     "vector point dimension does not match build spec",
                 ));
             }
-            vector_distance(spec.metric, &point.vector, &point.vector)?;
+            vector_distance_with_spec(spec.metric_spec()?, &point.vector, &point.vector)?;
         }
         let mut nodes = points
             .iter()
@@ -349,6 +350,7 @@ fn select_neighbors(
     index: usize,
     layer: u8,
 ) -> Result<Vec<u32>> {
+    let metric = spec.metric_spec()?;
     let mut eligible = nodes
         .iter()
         .enumerate()
@@ -358,7 +360,7 @@ fn select_neighbors(
         .map(|(candidate, node)| {
             Ok((
                 candidate,
-                vector_distance(spec.metric, &nodes[index].vector, &node.vector)?,
+                vector_distance_with_spec(metric, &nodes[index].vector, &node.vector)?,
             ))
         })
         .collect::<Result<Vec<_>>>()?;
@@ -397,11 +399,11 @@ fn select_neighbors(
     values.sort_by(|left, right| {
         let left_index = usize::try_from(*left).unwrap_or(usize::MAX);
         let right_index = usize::try_from(*right).unwrap_or(usize::MAX);
-        vector_distance(spec.metric, &nodes[index].vector, &nodes[left_index].vector)
+        vector_distance_with_spec(metric, &nodes[index].vector, &nodes[left_index].vector)
             .unwrap_or(f32::INFINITY)
             .total_cmp(
-                &vector_distance(
-                    spec.metric,
+                &vector_distance_with_spec(
+                    metric,
                     &nodes[index].vector,
                     &nodes[right_index].vector,
                 )
@@ -479,13 +481,14 @@ fn assigned_level(spec: &VectorBuildSpec, point: &VectorPoint) -> u8 {
 pub(crate) fn validate_spec(spec: &VectorBuildSpec) -> Result<()> {
     if spec.dimension == 0
         || spec.dimension > 65_536
+        || (spec.metric == cognivium_index_api::VectorMetric::Lorentz && spec.dimension < 2)
         || !(2..=256).contains(&spec.max_neighbors)
         || spec.max_layers == 0
         || spec.max_layers > 32
     {
         Err(invalid_spec())
     } else {
-        Ok(())
+        spec.metric_spec().map(|_| ()).map_err(|_| invalid_spec())
     }
 }
 
@@ -496,7 +499,7 @@ fn validate_query(spec: &VectorBuildSpec, query: &[f32]) -> Result<()> {
             "query dimension does not match graph",
         ));
     }
-    vector_distance(spec.metric, query, query).map(|_| ())
+    vector_distance_with_spec(spec.metric_spec()?, query, query).map(|_| ())
 }
 
 pub(crate) fn invalid_spec() -> StableError {
@@ -514,7 +517,8 @@ mod tests {
     use super::*;
     use cognivium_common::{Deadline, ResourceBudget};
     use cognivium_index_api::{
-        VectorAlgorithm, VectorAlgorithmRegistry, VectorBuildSpec, VectorMetric, vector_distance,
+        VectorAlgorithm, VectorAlgorithmRegistry, VectorBuildSpec, VectorMetric,
+        vector_distance_with_spec,
     };
 
     fn algorithm() -> DeterministicLayeredGraph {
@@ -525,6 +529,7 @@ mod tests {
         VectorBuildSpec {
             dimension: 2,
             metric,
+            curvature: 1.0,
             max_neighbors: 4,
             max_layers: 6,
             build_seed: 42,
@@ -576,7 +581,8 @@ mod tests {
             .map(|point| {
                 (
                     point.resource_id.clone(),
-                    vector_distance(spec.metric, &query, &point.vector).unwrap(),
+                    vector_distance_with_spec(spec.metric_spec().unwrap(), &query, &point.vector)
+                        .unwrap(),
                 )
             })
             .collect::<Vec<_>>();
@@ -691,5 +697,62 @@ mod tests {
                 .code,
             "DUPLICATE_VECTOR_ALGORITHM"
         );
+    }
+
+    #[test]
+    fn hyperbolic_graph_build_open_search_and_verify_use_exact_metric() {
+        let cases = [
+            (
+                VectorMetric::Poincare,
+                4.0,
+                vec![
+                    vec![0.0, 0.0],
+                    vec![0.1, 0.0],
+                    vec![0.2, 0.0],
+                    vec![0.0, 0.3],
+                ],
+            ),
+            (
+                VectorMetric::Lorentz,
+                4.0,
+                [0.0_f32, 0.25, 0.5, 0.75]
+                    .into_iter()
+                    .map(|value| vec![0.5 * value.cosh(), 0.5 * value.sinh()])
+                    .collect(),
+            ),
+        ];
+        for (metric, curvature, vectors) in cases {
+            let spec = VectorBuildSpec {
+                dimension: 2,
+                metric,
+                curvature,
+                max_neighbors: 4,
+                max_layers: 6,
+                build_seed: 42,
+            };
+            let points = vectors
+                .iter()
+                .enumerate()
+                .map(|(index, vector)| VectorPoint {
+                    tenant: TenantId::parse("tenant-hyperbolic").unwrap(),
+                    resource_id: ResourceId::parse(format!("point-{index}")).unwrap(),
+                    vector: vector.clone(),
+                })
+                .collect::<Vec<_>>();
+            let artifact = algorithm().build(&spec, &points).unwrap();
+            let graph = algorithm().open(&spec, &artifact).unwrap();
+            graph.verify().unwrap();
+            let mut budget = ResourceBudget::new(128, 0, Deadline::after(Duration::from_secs(1)));
+            let nearest = graph
+                .search(
+                    &TenantId::parse("tenant-hyperbolic").unwrap(),
+                    &vectors[2],
+                    128,
+                    4,
+                    &mut budget,
+                )
+                .unwrap();
+            assert_eq!(nearest[0], ResourceId::parse("point-2").unwrap());
+        }
     }
 }

@@ -1,0 +1,13 @@
+[package]
+name = "cognivium-vector-metric"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98.1"
+license = "Apache-2.0"
+description = "Validated portable vector metric kernels for CogniviumDB"
+
+[dependencies]
+serde = { version = "1.0.229", features = ["derive"] }
+
+[lints]
+workspace = true

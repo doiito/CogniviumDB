@@ -155,6 +155,7 @@ fn sections<'a>(
     let spec = VectorBuildSpec {
         dimension: u32_at(bytes, 8)?,
         metric: parse_metric(bytes[12])?,
+        curvature: 1.0,
         max_neighbors: u16_at(bytes, 14)?,
         max_layers: bytes[13],
         build_seed: u64_at(bytes, 16)?,
@@ -343,6 +344,7 @@ fn metric_byte(metric: VectorMetric) -> u8 {
     match metric {
         VectorMetric::Cosine => 1,
         VectorMetric::L2 => 2,
+        VectorMetric::Poincare | VectorMetric::Lorentz => 0,
     }
 }
 
