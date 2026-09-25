@@ -1,6 +1,6 @@
 # ADR 0282：learned-sparse 分页制品、预算查询与发布恢复
 
-- 状态：Partial；已实现四文件buffered artifact foundation，完整Provider与generation仍开放
+- 状态：Partial；四文件分页、External generation 与 Engine 生命周期已实现，硬件/故障认证仍开放
 - 日期：2026-09-24
 - 关联：ADR-0279、ArtifactStore、ExternalBuild、HDD、x86-64/ARM64
 
@@ -65,4 +65,4 @@ CRC使用共通可选硬件加速adapter，强身份使用BLAKE3；CRC不是认�
 
 ## 当前完成判定
 
-本 ADR 已先于实现冻结。当前已有resident语义oracle，以及独立`index-sparse-paged`的raw weighted-posting page codec、小根/分页叶term目录、连续posting extent reader、`(tenant, ResourceId)`小根/分页叶document目录、canonical meta、有界四文件builder、分页查询、resident delta组合层与buffered/range Provider adapter：专属magic/version、tenant/term/page/前页链身份、严格ResourceId顺序、canonical有限正FP32、空稀疏文档保留、文档稀疏序列BLAKE3、完整模型/配置/水位/shape/文件长度及BLAKE3绑定、descriptor/manifest双重绑定、根/计数守恒、查询与overlay父级内存准入、连续原子apply、base遮蔽、唯一候选预算、稳定f64点积、双I/O预算、CRC和跨架构golden已自动化验证；ADR-0285再交付完整交叉语义scrub。压缩页、生产External build、generation/Engine生命周期、完整故障矩阵和双原生物理介质证据仍未完成，状态保持`Partial`；delta、provider与scrub细节见[ADR-0283](0283-paged-sparse-delta-provider.md)、[ADR-0284](0284-learned-sparse-provider-adapter.md)和[ADR-0285](0285-learned-sparse-full-semantic-scrub.md)。
+本 ADR 已先于实现冻结。当前已有resident语义oracle，以及独立`index-sparse-paged`的raw weighted-posting page codec、小根/分页叶term目录、连续posting extent reader、`(tenant, ResourceId)`小根/分页叶document目录、canonical meta、有界四文件builder、分页查询、resident delta组合层与buffered/range Provider adapter：专属magic/version、tenant/term/page/前页链身份、严格ResourceId顺序、canonical有限正FP32、空稀疏文档保留、文档稀疏序列BLAKE3、完整模型/配置/水位/shape/文件长度及BLAKE3绑定、descriptor/manifest双重绑定、根/计数守恒、查询与overlay父级内存准入、连续原子apply、base遮蔽、唯一候选预算、稳定f64点积、双I/O预算、CRC和跨架构golden已自动化验证；ADR-0285再交付完整交叉语义scrub。ADR-0291已实现typed authority stream、受限run/merge和四文件流式final的生产External路径，并由Engine generation使用。压缩页、完整发布故障矩阵、真实模型E2E和双原生物理介质证据仍未完成，状态保持`Partial`；delta、provider、scrub与External细节见[ADR-0283](0283-paged-sparse-delta-provider.md)、[ADR-0284](0284-learned-sparse-provider-adapter.md)、[ADR-0285](0285-learned-sparse-full-semantic-scrub.md)和[ADR-0291](0291-learned-sparse-external-generation.md)。

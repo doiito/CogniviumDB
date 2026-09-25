@@ -82,6 +82,118 @@ struct BuiltLeaf {
     sparse_entry_count: u64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DocumentLeafDescriptor {
+    pub(crate) length: u32,
+    pub(crate) crc: u32,
+    pub(crate) first_key: SparseDocumentKey,
+    pub(crate) last_key: SparseDocumentKey,
+    pub(crate) entry_count: u32,
+    pub(crate) sparse_entry_count: u64,
+}
+
+pub(crate) fn document_entry_encoded_bytes(entry: &DocumentDirectoryEntry) -> Result<usize> {
+    encoded_entry_bytes(entry)
+}
+
+pub(crate) fn encode_document_leaf_page(
+    entries: &[DocumentDirectoryEntry],
+    ordinal: u64,
+    limits: DocumentDirectoryLimits,
+) -> Result<(Vec<u8>, DocumentLeafDescriptor)> {
+    let mut leaves = Vec::with_capacity(1);
+    finish_leaf(&mut leaves, entries, ordinal, limits.validate()?)?;
+    let leaf = leaves.pop().expect("finish_leaf emits one leaf");
+    let descriptor = DocumentLeafDescriptor {
+        length: checked_u32(leaf.bytes.len(), "leaf length")?,
+        crc: checksum::hash(&leaf.bytes),
+        first_key: leaf.first_key,
+        last_key: leaf.last_key,
+        entry_count: leaf.entry_count,
+        sparse_entry_count: leaf.sparse_entry_count,
+    };
+    Ok((leaf.bytes, descriptor))
+}
+
+pub(crate) fn encode_document_directory_prefix(
+    leaves: &[DocumentLeafDescriptor],
+    entry_count: u64,
+    total_sparse_entries: u64,
+    limits: DocumentDirectoryLimits,
+) -> Result<(Vec<u8>, u64)> {
+    let limits = limits.validate()?;
+    if leaves.len() > limits.maximum_leaves as usize
+        || (entry_count == 0) != leaves.is_empty()
+        || leaves
+            .iter()
+            .map(|leaf| u64::from(leaf.entry_count))
+            .sum::<u64>()
+            != entry_count
+        || leaves
+            .iter()
+            .map(|leaf| leaf.sparse_entry_count)
+            .sum::<u64>()
+            != total_sparse_entries
+    {
+        return Err(limit("streamed document directory leaf shape is invalid"));
+    }
+    let root_bytes = leaves.iter().try_fold(0_usize, |total, leaf| {
+        total
+            .checked_add(encoded_root_bytes(&leaf.first_key, &leaf.last_key)?)
+            .ok_or_else(|| limit("document directory root length overflows"))
+    })?;
+    if root_bytes > limits.maximum_root_bytes as usize {
+        return Err(limit("document directory root exceeds its byte limit"));
+    }
+    let leaves_offset = (FILE_HEADER_BYTES as u64)
+        .checked_add(root_bytes as u64)
+        .ok_or_else(|| limit("document directory leaf offset overflows"))?;
+    let file_bytes = leaves.iter().try_fold(leaves_offset, |total, leaf| {
+        total
+            .checked_add(u64::from(leaf.length))
+            .ok_or_else(|| limit("document directory file length overflows"))
+    })?;
+    if file_bytes > limits.maximum_directory_bytes {
+        return Err(limit("document directory file exceeds its byte limit"));
+    }
+    let mut root = Vec::with_capacity(root_bytes);
+    let mut offset = leaves_offset;
+    for (ordinal, leaf) in leaves.iter().enumerate() {
+        put_u64(&mut root, ordinal as u64);
+        put_u64(&mut root, offset);
+        put_u32(&mut root, leaf.length);
+        put_u32(&mut root, leaf.entry_count);
+        put_u32(&mut root, leaf.crc);
+        encode_key(&mut root, &leaf.first_key)?;
+        encode_key(&mut root, &leaf.last_key)?;
+        put_u64(&mut root, leaf.sparse_entry_count);
+        offset = offset
+            .checked_add(u64::from(leaf.length))
+            .ok_or_else(|| limit("document directory leaf offset overflows"))?;
+    }
+    let mut output = Vec::with_capacity(FILE_HEADER_BYTES + root.len());
+    output.extend_from_slice(FILE_MAGIC);
+    put_u16(&mut output, FORMAT_MAJOR);
+    put_u16(&mut output, FORMAT_MINOR);
+    put_u32(&mut output, FILE_HEADER_BYTES as u32);
+    put_u64(&mut output, entry_count);
+    put_u32(&mut output, checked_u32(leaves.len(), "leaf count")?);
+    put_u32(&mut output, limits.leaf_page_bytes);
+    put_u32(&mut output, checked_u32(root.len(), "root length")?);
+    put_u32(&mut output, checksum::hash(&root));
+    put_u64(&mut output, leaves_offset);
+    put_u64(&mut output, file_bytes);
+    put_u64(&mut output, total_sparse_entries);
+    put_u32(&mut output, 0);
+    put_u32(&mut output, 0);
+    put_u32(&mut output, 0);
+    put_u32(&mut output, 0);
+    output.extend_from_slice(&root);
+    let crc = calculate_crc_with_zero(&output[..FILE_HEADER_BYTES], FILE_HEADER_CRC_OFFSET)?;
+    overwrite_u32(&mut output, FILE_HEADER_CRC_OFFSET, crc)?;
+    Ok((output, file_bytes))
+}
+
 #[derive(Debug)]
 pub struct DocumentDirectory {
     source: Arc<dyn ArtifactByteSource>,

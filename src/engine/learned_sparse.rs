@@ -666,6 +666,7 @@ mod tests {
                 maximum_resident_bytes: 256 * 1024 * 1024,
                 maximum_apply_io_bytes: 256 * 1024 * 1024,
             },
+            external: cognivium_index_sparse_paged::SparseExternalBuildConfig::default(),
             maximum_open_io_bytes: 16 * 1024 * 1024,
             open_deadline_millis: 30_000,
             scrub_buffer_bytes: 1024 * 1024,

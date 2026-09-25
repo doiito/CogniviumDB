@@ -458,6 +458,54 @@ impl IndexDeltaSource for CheckedDeltaSource<'_> {
         self.previous_commit = Some(delta.commit_seq);
         Ok(Some(delta))
     }
+
+    fn next_sparse(&mut self) -> Result<Option<cognivium_index_api::sparse::SparseDocument>> {
+        if self.exhausted {
+            return Ok(None);
+        }
+        let Some(document) = self.inner.next_sparse()? else {
+            self.exhausted = true;
+            return Ok(None);
+        };
+        if document.source_commit > self.shape.snapshot {
+            return Err(error(
+                "ARTIFACT_EXTERNAL_SOURCE",
+                "external sparse source watermark is invalid",
+            ));
+        }
+        self.records = self
+            .records
+            .checked_add(1)
+            .ok_or_else(|| error("ARTIFACT_LIMIT", "external source record count overflow"))?;
+        let record_bytes = document
+            .embedding
+            .usage
+            .input_bytes
+            .checked_add(document.key.tenant.as_str().len() as u64)
+            .and_then(|bytes| bytes.checked_add(document.key.resource_id.as_str().len() as u64))
+            .and_then(|bytes| {
+                (document.embedding.entries.len() as u64)
+                    .checked_mul(8)
+                    .and_then(|entries| bytes.checked_add(entries))
+            })
+            .and_then(|bytes| bytes.checked_add(512))
+            .ok_or_else(|| error("ARTIFACT_LIMIT", "external sparse record bytes overflow"))?;
+        self.bytes = self
+            .bytes
+            .checked_add(record_bytes)
+            .ok_or_else(|| error("ARTIFACT_LIMIT", "external source byte count overflow"))?;
+        if self.records > self.shape.maximum_records
+            || self.bytes > self.shape.maximum_input_bytes
+            || record_bytes > self.shape.maximum_record_bytes
+            || document.embedding.usage.input_bytes > self.shape.maximum_text_bytes
+        {
+            return Err(error(
+                "ARTIFACT_EXTERNAL_SOURCE",
+                "external sparse source exceeds its declared shape",
+            ));
+        }
+        Ok(Some(document))
+    }
 }
 
 impl LocalArtifactStore {

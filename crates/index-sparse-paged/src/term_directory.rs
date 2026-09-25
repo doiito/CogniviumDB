@@ -94,6 +94,114 @@ struct BuiltLeaf {
     entry_count: u32,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TermLeafDescriptor {
+    pub(crate) length: u32,
+    pub(crate) crc: u32,
+    pub(crate) first_key: TermKey,
+    pub(crate) last_key: TermKey,
+    pub(crate) first_posting_offset: u64,
+    pub(crate) last_posting_end: u64,
+    pub(crate) entry_count: u32,
+}
+
+pub(crate) fn term_entry_encoded_bytes(entry: &TermDirectoryEntry) -> Result<usize> {
+    encoded_entry_bytes(entry)
+}
+
+pub(crate) fn encode_term_leaf_page(
+    entries: &[TermDirectoryEntry],
+    ordinal: u64,
+    limits: TermDirectoryLimits,
+) -> Result<(Vec<u8>, TermLeafDescriptor)> {
+    let mut leaves = Vec::with_capacity(1);
+    finish_leaf(&mut leaves, entries, ordinal, limits.validate()?)?;
+    let leaf = leaves.pop().expect("finish_leaf emits one leaf");
+    let descriptor = TermLeafDescriptor {
+        length: checked_u32(leaf.bytes.len(), "leaf length")?,
+        crc: checksum::hash(&leaf.bytes),
+        first_key: leaf.first_key,
+        last_key: leaf.last_key,
+        first_posting_offset: leaf.first_posting_offset,
+        last_posting_end: leaf.last_posting_end,
+        entry_count: leaf.entry_count,
+    };
+    Ok((leaf.bytes, descriptor))
+}
+
+pub(crate) fn encode_term_directory_prefix(
+    leaves: &[TermLeafDescriptor],
+    entry_count: u64,
+    postings_bytes: u64,
+    limits: TermDirectoryLimits,
+) -> Result<(Vec<u8>, u64)> {
+    let limits = limits.validate()?;
+    if leaves.len() > limits.maximum_leaves as usize
+        || (entry_count == 0) != leaves.is_empty()
+        || leaves
+            .iter()
+            .map(|leaf| u64::from(leaf.entry_count))
+            .sum::<u64>()
+            != entry_count
+    {
+        return Err(limit("streamed term directory leaf shape is invalid"));
+    }
+    let root_bytes = leaves.iter().try_fold(0_usize, |total, leaf| {
+        total
+            .checked_add(encoded_root_bytes(&leaf.first_key, &leaf.last_key)?)
+            .ok_or_else(|| limit("term directory root length overflows"))
+    })?;
+    if root_bytes > limits.maximum_root_bytes as usize {
+        return Err(limit("term directory root exceeds its byte limit"));
+    }
+    let leaves_offset = (FILE_HEADER_BYTES as u64)
+        .checked_add(root_bytes as u64)
+        .ok_or_else(|| limit("term directory leaf offset overflows"))?;
+    let file_bytes = leaves.iter().try_fold(leaves_offset, |total, leaf| {
+        total
+            .checked_add(u64::from(leaf.length))
+            .ok_or_else(|| limit("term directory file length overflows"))
+    })?;
+    if file_bytes > limits.maximum_directory_bytes {
+        return Err(limit("term directory file exceeds its byte limit"));
+    }
+    let mut root = Vec::with_capacity(root_bytes);
+    let mut offset = leaves_offset;
+    for (ordinal, leaf) in leaves.iter().enumerate() {
+        put_u64(&mut root, ordinal as u64);
+        put_u64(&mut root, offset);
+        put_u32(&mut root, leaf.length);
+        put_u32(&mut root, leaf.entry_count);
+        put_u32(&mut root, leaf.crc);
+        encode_key(&mut root, &leaf.first_key)?;
+        encode_key(&mut root, &leaf.last_key)?;
+        put_u64(&mut root, leaf.first_posting_offset);
+        put_u64(&mut root, leaf.last_posting_end);
+        offset = offset
+            .checked_add(u64::from(leaf.length))
+            .ok_or_else(|| limit("term directory leaf offset overflows"))?;
+    }
+    let mut output = Vec::with_capacity(FILE_HEADER_BYTES + root.len());
+    output.extend_from_slice(FILE_MAGIC);
+    put_u16(&mut output, FORMAT_MAJOR);
+    put_u16(&mut output, FORMAT_MINOR);
+    put_u32(&mut output, FILE_HEADER_BYTES as u32);
+    put_u64(&mut output, entry_count);
+    put_u32(&mut output, checked_u32(leaves.len(), "leaf count")?);
+    put_u32(&mut output, limits.leaf_page_bytes);
+    put_u32(&mut output, checked_u32(root.len(), "root length")?);
+    put_u32(&mut output, checksum::hash(&root));
+    put_u64(&mut output, leaves_offset);
+    put_u64(&mut output, file_bytes);
+    put_u64(&mut output, postings_bytes);
+    put_u32(&mut output, 0);
+    put_u32(&mut output, 0);
+    output.extend_from_slice(&root);
+    let crc = calculate_crc_with_zero(&output[..FILE_HEADER_BYTES], FILE_HEADER_CRC_OFFSET)?;
+    overwrite_u32(&mut output, FILE_HEADER_CRC_OFFSET, crc)?;
+    Ok((output, file_bytes))
+}
+
 #[derive(Debug)]
 pub struct TermDirectory {
     source: Arc<dyn ArtifactByteSource>,

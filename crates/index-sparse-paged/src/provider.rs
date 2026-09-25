@@ -10,7 +10,8 @@ use cognivium_index_api::sparse::{
 };
 use cognivium_index_api::{
     ArtifactByteSource, ArtifactFile, ArtifactOpenMode, ArtifactRangeFile, ArtifactRangeSnapshot,
-    CapabilitySet, ConsistencyCapability, FormatVersion, Index, IndexBuildOutput, IndexBuilder,
+    CapabilitySet, ConsistencyCapability, ExternalBuildPlan, ExternalBuildSourceShape,
+    ExternalIndexBuilder, FormatVersion, Index, IndexBuildMode, IndexBuildOutput, IndexBuilder,
     IndexDelta, IndexDescriptor, IndexIntegrityDepth, IndexProvider, IndexQuery, IndexScrubReport,
     IndexStatistics, IndexVerificationReport, IndexWatermark, MutableIndex, QueryCapability,
     descriptor_digest, scrub_range_artifact,
@@ -109,6 +110,10 @@ impl IndexProvider for PagedSparseIndexProvider {
         ArtifactOpenMode::VerifiedRange
     }
 
+    fn build_mode(&self) -> IndexBuildMode {
+        IndexBuildMode::External
+    }
+
     fn validate(&self, config: &[u8]) -> Result<Digest> {
         parse_config(config).map(|(_, _, digest)| digest)
     }
@@ -137,6 +142,37 @@ impl IndexProvider for PagedSparseIndexProvider {
             total_entries: 0,
             watermark: CommitSeq(0),
         }))
+    }
+
+    fn external_build_plan(
+        &self,
+        descriptor: &IndexDescriptor,
+        normalized_config: &[u8],
+        source: ExternalBuildSourceShape,
+    ) -> Result<ExternalBuildPlan> {
+        let config = self.validated(descriptor, normalized_config)?;
+        let spec = crate::external::run::RunSpec {
+            snapshot: source.snapshot,
+            config_digest: *blake3::hash(normalized_config).as_bytes(),
+            maximum_tenant_bytes: config.build.documents.maximum_tenant_bytes,
+            maximum_resource_id_bytes: config.build.documents.maximum_resource_id_bytes,
+        };
+        crate::external::plan_external(&config, source, spec)
+    }
+
+    fn create_external(
+        &self,
+        descriptor: IndexDescriptor,
+        normalized_config: &[u8],
+        plan: ExternalBuildPlan,
+    ) -> Result<Box<dyn ExternalIndexBuilder>> {
+        let config = self.validated(&descriptor, normalized_config)?;
+        Ok(Box::new(crate::external::SparseExternalBuilder::new(
+            descriptor,
+            config,
+            plan,
+            normalized_config,
+        )?))
     }
 
     fn open_range_memory(

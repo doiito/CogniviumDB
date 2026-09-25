@@ -22,7 +22,7 @@ CLI/env 只传显式配置，不接受在线模型仓库URL或隐式用户cache�
 
 通用 index management API 保持不变，但 `prepare_index_generation` 对 `LearnedSparse` capability分派到独立模块 `engine/indexes/learned_sparse.rs`。在持有固定权威 State snapshot期间按 `(tenant, claim id)` 排序访问当前 Verified/Contested Claim，使用与BM25相同的规范可检索文本拼接规则，逐条执行 document-role推理并形成typed文档。
 
-构建前先做不保留embedding的shape pass：核对文档数、文本总量/单条上限，逐条调用producer memory estimate并冻结最大推理峰值；随后把 producer transient、typed source batch和 Provider `build_sparse_memory` 放进同一父内存准入。buffered首版只在配置硬上限内启用；超过上限返回明确的`EXTERNAL_BUILD_REQUIRED`，不回退到无治理全量集合。External builder完成前不得宣称任意数据规模生产构建。
+构建前先做不保留embedding的shape pass：核对文档数、文本总量/单条上限，逐条调用producer memory estimate并冻结最大推理峰值。build pass通过typed External source逐条执行推理，推理瞬态与单条document所有权来自generation父内存；Provider另对run/merge/layout峰值一次准入。不得收集全量document或posting，也不得在External失败时回退到无治理buffered集合。
 
 发布复用 LocalArtifactStore 的私有namespace、容量permit、Manifest和no-replace原子切换。发布后必须以verified-range重开、执行ADR-0285 `FullArtifact` scrub、追平到当前head、verify，再写 Ready Catalog。任何推理、内存、I/O、容量、scrub或Catalog失败都不产生可激活generation，并保留旧active。
 
@@ -32,7 +32,7 @@ CLI/env 只传显式配置，不接受在线模型仓库URL或隐式用户cache�
 
 投影实现位于独立的 `engine/indexes/learned_sparse.rs`，固定版本化文本为 `subject + U+0020 + predicate + U+0020 + object canonical search text + U+0020 + claim text`，与现有 Claim 全文入口共享同一函数，避免通道间文本漂移。只投影当前 `Verified`/`Contested` Claim；先验证并计算全部输入 shape、输出上界、单次最大推理峰值和 typed document 所有权，再从共享父内存的 generation child pool 一次准入。准入失败发生在模型推理前。
 
-准入后才收集引用并按 `(tenant, claim id)` 排序，逐条执行 document-role 推理；`SparseDocument.source_commit` 使用该当前 Claim 版本的 `system_from`，builder必须通过独立typed watermark调用把artifact总水位绑定到构建时固定 State snapshot，不能从最大document commit推导，否则空库或长期未修改Claim会产生虚假落后水位。推理预算、输出形状或重复 typed key 任一失败时整体丢弃，reservation 随所有权释放；峰值阶段结束后只保留覆盖 typed documents 的 charge。首版 buffered 构建不通过分批推理规避总输出内存上限，超限明确要求 External build。
+shape pass按State中稳定的Claim键序验证所有候选；build source以相同顺序逐条执行document-role推理，不复制Claim集合。`SparseDocument.source_commit` 使用该当前 Claim 版本的 `system_from`，builder必须通过独立typed watermark把artifact总水位绑定到构建时固定 State snapshot，不能从最大document commit推导，否则空库或长期未修改Claim会产生虚假落后水位。推理预算、输出形状、source shape漂移或重复 typed key 任一失败时整体丢弃，reservation与Store私有staging随所有权释放。buffered builder只保留为小输入格式oracle，不属于Engine生产generation路径。
 
 ## 在线提交与故障语义
 
@@ -54,13 +54,13 @@ BM25、learned-sparse、dense、graph四通道先各自截断并保留rank/prove
 
 验收至少覆盖：disabled兼容；真实离线bundle Rust推理；build→publish→FullArtifact→activate→query；update/delete/noop追平；推理失败、模型漂移、overlay满、内存/I/O/deadline/容量一字节不足；restart、rollback、reader pin、quarantine、backup/restore；跨tenant/状态/valid-time不泄漏；四通道RRF provenance；HTTP E2E。性能报告必须来自`/dev-data`持久盘，拆分tokenize/infer/postprocess/build/query P50/P95/P99、RSS和I/O；原生x86-64与ARM64均通过后才关闭平台门禁。
 
-本 ADR 完成后仍需独立交付External sparse build、目标中英文金标质量、物理HDD并发干扰和双原生性能，不能由功能E2E替代。
+本 ADR 的External sparse build已由ADR-0291交付；目标中英文金标质量、真实模型全生命周期E2E、物理HDD并发干扰和双原生性能仍须独立关闭，不能由组件功能测试替代。
 
 ## 实现状态（2026-09-24）
 
 首个运行时切片已实现：`DatabaseConfig` 可选配置在任何数据库目录创建前完成静态校验；启用时以同一个 deadline/I/O budget 校验离线模型 bundle 和摘要固定的原生 ONNX Runtime，建立共享父内存下相互独立的 inference/query child pool，构造 Rust producer registry，并仅在成功后向 Engine 的不可替换索引 registry 注册 `builtin.sparse.paged`。bundle 与 Provider 模型身份必须完全相等，Provider 配置必须是规范 JSON；路径及原始配置字节不进入 `Debug`，资源耗尽保留可重试背压语义。默认 disabled 的零 I/O/零 session 行为已有回归测试。
 
-当前已进一步注册仅与`builtin.sparse.paged`兼容的`claim-sparse`构建域，并交付受父池治理的typed权威投影、显式snapshot watermark、buffered build、容量治理原子发布、verified-range重开、四文件`FullArtifact` scrub，以及连续typed noop后才写Ready Catalog的路径。空authority与document commit早于snapshot的水位合同已有固定测试；scrub、追平或Catalog失败仍隔离新artifact并保留旧active。
+当前已进一步注册仅与`builtin.sparse.paged`兼容的`claim-sparse`构建域，并交付受父池治理的typed权威shape pass与逐条推理source、显式snapshot watermark、External multi-run/multi-pass build、容量治理原子发布、verified-range重开、四文件`FullArtifact` scrub，以及连续typed noop后才写Ready Catalog的路径。空authority与document commit早于snapshot的水位合同已有固定测试；计划容量不足在source消费前拒绝，scrub、追平或Catalog失败仍隔离新artifact并保留旧active。
 
 后续生命周期切片已实现active handle安装、同模型回滚、按`claim_versions`逐commit生成upsert/delete/noop、所有retained sparse generation共享一次推理结果、失败摘除与rebuild排队、受总commit/version/memory/deadline约束的restart catch-up，以及当前快照query-role推理和typed查询。同步器统一识别build/activate已预推进的commit并跳过重复apply，对gap或超前水位失败关闭。启动遇到active generation但缺少或不匹配模型runtime时失败关闭；artifact/provider失败遵循既有隔离、降级和维护队列语义。
 

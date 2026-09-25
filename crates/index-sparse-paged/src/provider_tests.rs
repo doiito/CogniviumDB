@@ -125,6 +125,7 @@ fn config() -> PagedSparseConfig {
             maximum_resident_bytes: 1024 * 1024,
             maximum_apply_io_bytes: 1024 * 1024,
         },
+        external: SparseExternalBuildConfig::default(),
         maximum_open_io_bytes: 4 * 1024 * 1024,
         open_deadline_millis: 10_000,
         scrub_buffer_bytes: 4_096,

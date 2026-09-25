@@ -244,6 +244,17 @@ pub trait IndexDeltaSource {
     }
 
     fn next(&mut self) -> Result<Option<IndexDelta>>;
+
+    /// Reads one typed learned-sparse document from an externally governed
+    /// authority stream. Generic providers keep the fail-closed default;
+    /// sparse providers must not coerce vocabulary ordinals through generic
+    /// text or vector fields.
+    fn next_sparse(&mut self) -> Result<Option<crate::sparse::SparseDocument>> {
+        Err(StableError::new(
+            "UNSUPPORTED_EXTERNAL_SOURCE",
+            "external source does not provide typed learned-sparse documents",
+        ))
+    }
 }
 
 pub trait ArtifactBuildWorkspace {

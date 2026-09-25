@@ -7,6 +7,49 @@ use crate::{BufferedSparseArtifactLimits, PagedSparseQueryLimits, SparseDeltaLim
 const MAX_OPEN_DEADLINE_MILLIS: u64 = 300_000;
 const MAX_SCRUB_BUFFER_BYTES: u32 = 16 * 1024 * 1024;
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct SparseExternalBuildConfig {
+    pub run_memory_bytes: u64,
+    pub read_window_bytes: u32,
+    pub fan_in: u16,
+    pub maximum_runs: u32,
+    pub maximum_merge_passes: u16,
+    pub maximum_scratch_bytes: u64,
+    pub maximum_final_bytes: u64,
+}
+
+impl Default for SparseExternalBuildConfig {
+    fn default() -> Self {
+        Self {
+            run_memory_bytes: 16 * 1024 * 1024,
+            read_window_bytes: 256 * 1024,
+            fan_in: 16,
+            maximum_runs: 4_096,
+            maximum_merge_passes: 16,
+            maximum_scratch_bytes: 2 * 1024 * 1024 * 1024 * 1024,
+            maximum_final_bytes: 2 * 1024 * 1024 * 1024 * 1024,
+        }
+    }
+}
+
+impl SparseExternalBuildConfig {
+    fn validate(self) -> Result<Self> {
+        if !(64 * 1024..=1024 * 1024 * 1024).contains(&self.run_memory_bytes)
+            || !(4 * 1024..=4 * 1024 * 1024).contains(&self.read_window_bytes)
+            || !(2..=256).contains(&self.fan_in)
+            || self.maximum_runs == 0
+            || self.maximum_merge_passes == 0
+            || u64::from(self.read_window_bytes) > self.run_memory_bytes
+            || self.maximum_scratch_bytes < self.run_memory_bytes
+            || self.maximum_final_bytes == 0
+        {
+            return Err(invalid("sparse external build limits are invalid"));
+        }
+        Ok(self)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct PagedSparseConfig {
@@ -14,6 +57,8 @@ pub struct PagedSparseConfig {
     pub build: BufferedSparseArtifactLimits,
     pub query: PagedSparseQueryLimits,
     pub delta: SparseDeltaLimits,
+    #[serde(default)]
+    pub external: SparseExternalBuildConfig,
     pub maximum_open_io_bytes: u64,
     pub open_deadline_millis: u64,
     pub scrub_buffer_bytes: u32,
@@ -27,6 +72,7 @@ impl PagedSparseConfig {
         self.build.validate()?;
         self.query.validate(self.model.vocabulary_size)?;
         self.delta.validate(self.model.vocabulary_size)?;
+        self.external.validate()?;
         let required_overlay_pool = self
             .delta
             .maximum_resident_bytes
