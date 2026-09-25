@@ -8,7 +8,7 @@ use axum::http::{HeaderValue, Response, StatusCode};
 use axum::routing::{get, post};
 use cognivium_client::{
     Client, ClientConfig, ClientError, Endpoint, PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER,
-    RequestOptions,
+    RequestOptions, SemanticExportFormat, SemanticExportOptions,
 };
 
 async fn serve(app: Router) -> (String, tokio::task::JoinHandle<()>) {
@@ -225,5 +225,118 @@ async fn request_timeout_is_classified_without_automatic_retry() {
     ));
     tokio::time::sleep(Duration::from_millis(120)).await;
     assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 1);
+    task.abort();
+}
+
+#[tokio::test]
+async fn semantic_export_validates_media_length_proofs_and_encoded_path() {
+    let handler = |request: Request| async move {
+        assert_eq!(
+            request.uri().path_and_query().unwrap().as_str(),
+            "/v1/semantic/documents/document%2Fa/export?format=n_quads&snapshot_seq=7&maximum_bytes=4096&deadline_ms=800"
+        );
+        assert_eq!(
+            request.headers()["accept"],
+            "application/ld+json, application/n-quads"
+        );
+        let body = b"<urn:a> <urn:b> <urn:c> .\n";
+        Response::builder()
+            .status(StatusCode::OK)
+            .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
+            .header("content-type", "application/n-quads")
+            .header("content-length", body.len())
+            .header("x-request-id", "trace-export")
+            .header("x-cognivium-export-profile", "safe-v1")
+            .header("x-cognivium-dataset-digest", "blake3:dataset")
+            .header("x-cognivium-content-digest", "blake3:content")
+            .header("x-cognivium-context-hash", "blake3:context")
+            .header("x-cognivium-document-version", "2")
+            .header("x-cognivium-snapshot-seq", "7")
+            .header("x-cognivium-context-generation", "3")
+            .body(Body::from(body.as_slice()))
+            .unwrap()
+    };
+    let app = Router::new().route("/v1/semantic/documents/{*id}", get(handler));
+    let (base, task) = serve(app).await;
+    let client = Client::new(
+        ClientConfig::builder(base, "secret-token")
+            .allow_insecure_loopback(true)
+            .build()
+            .unwrap(),
+    )
+    .unwrap();
+    let export = client
+        .semantic_export(
+            "document/a",
+            &SemanticExportOptions {
+                format: SemanticExportFormat::NQuads,
+                snapshot_seq: Some(7),
+                maximum_bytes: 4096,
+                deadline_ms: 800,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(export.media_type, "application/n-quads");
+    assert_eq!(export.snapshot_seq, 7);
+    assert_eq!(export.document_version, 2);
+    assert_eq!(export.trace_id.as_deref(), Some("trace-export"));
+    task.abort();
+}
+
+#[tokio::test]
+async fn semantic_export_rejects_missing_proof_headers() {
+    let app = Router::new().route(
+        "/v1/semantic/documents/{*id}",
+        get(|| async {
+            Response::builder()
+                .status(StatusCode::OK)
+                .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
+                .header("content-type", "application/ld+json")
+                .header("content-length", 2)
+                .header("x-cognivium-export-profile", "safe-v1")
+                .body(Body::from("{}"))
+                .unwrap()
+        }),
+    );
+    let (base, task) = serve(app).await;
+    let client = Client::new(
+        ClientConfig::builder(base, "secret-token")
+            .allow_insecure_loopback(true)
+            .build()
+            .unwrap(),
+    )
+    .unwrap();
+    let error = client
+        .semantic_export("document", &SemanticExportOptions::default())
+        .await
+        .unwrap_err();
+    assert!(matches!(error, ClientError::Protocol(_)));
+    task.abort();
+}
+
+#[tokio::test]
+async fn readiness_preserves_not_ready_payload_as_health_state() {
+    let app = Router::new().route(
+        "/health/ready",
+        get(|| async {
+            versioned(
+                Response::builder()
+                    .status(StatusCode::SERVICE_UNAVAILABLE)
+                    .body(Body::from(r#"{"status":"not_ready","commit_seq":null}"#))
+                    .unwrap(),
+            )
+        }),
+    );
+    let (base, task) = serve(app).await;
+    let client = Client::new(
+        ClientConfig::builder(base, "secret-token")
+            .allow_insecure_loopback(true)
+            .build()
+            .unwrap(),
+    )
+    .unwrap();
+    let health: serde_json::Value = client.readiness().await.unwrap();
+    assert_eq!(health["status"], "not_ready");
     task.abort();
 }

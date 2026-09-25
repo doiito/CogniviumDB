@@ -146,6 +146,7 @@ impl Client {
                 max_response_bytes: self.config.max_response_bytes,
             })
             .await?;
+        let (version, trace_id) = validate_response_envelope(endpoint, &response)?;
         let status = response.status;
         let is_json = response.header("content-type").is_some_and(|value| {
             value
@@ -153,37 +154,11 @@ impl Client {
                 .next()
                 .is_some_and(|media_type| media_type.trim() == "application/json")
         });
-        let version = response
-            .header(PROTOCOL_VERSION_HEADER)
-            .ok_or_else(|| ClientError::Protocol("response omitted protocol version".into()))?
-            .to_owned();
-        if version != PROTOCOL_VERSION {
-            return Err(ClientError::Protocol(format!(
-                "server selected unsupported protocol version {version:?}"
-            )));
-        }
-        let trace_id = response.header("x-request-id").map(ToOwned::to_owned);
         let bytes = response.body;
         if !bytes.is_empty() && !is_json {
             return Err(ClientError::Protocol(
                 "non-empty response is not application/json".into(),
             ));
-        }
-        if !(200..300).contains(&status) {
-            let envelope: ErrorEnvelope = serde_json::from_slice(&bytes).map_err(|error| {
-                ClientError::Protocol(format!(
-                    "HTTP {status} response is not a valid error envelope: {error}"
-                ))
-            })?;
-            return Err(ClientError::Server(Box::new(ServerError {
-                status,
-                code: envelope.code,
-                retryable: envelope.retryable,
-                message: envelope.message,
-                trace_id: envelope.trace_id,
-                details: envelope.details,
-                raw_body: bytes,
-            })));
         }
         Ok(ApiResponse {
             status,
@@ -192,6 +167,91 @@ impl Client {
             body: bytes,
         })
     }
+
+    pub(crate) async fn execute_binary(
+        &self,
+        endpoint: &Endpoint,
+        options: RequestOptions,
+    ) -> Result<crate::TransportResponse, ClientError> {
+        validate_options(endpoint, &options, false, self.config.request_timeout)?;
+        let url = self
+            .config
+            .base_url
+            .join(endpoint.path_and_query())
+            .map_err(|error| ClientError::request(format!("invalid endpoint URL: {error}")))?;
+        if url.origin() != self.config.base_url.origin() {
+            return Err(ClientError::request(
+                "endpoint changed the configured origin",
+            ));
+        }
+        let response = self
+            .transport
+            .execute(TransportRequest {
+                method: endpoint.method(),
+                url: url.to_string(),
+                headers: vec![
+                    TransportHeader::sensitive(
+                        "authorization",
+                        format!("Bearer {}", self.config.bearer_token),
+                    ),
+                    TransportHeader::public("accept", "application/ld+json, application/n-quads"),
+                    TransportHeader::public(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION),
+                    TransportHeader::public("user-agent", self.config.user_agent.clone()),
+                ],
+                body: None,
+                timeout: options.timeout.unwrap_or(self.config.request_timeout),
+                max_response_bytes: self.config.max_response_bytes,
+            })
+            .await?;
+        validate_response_envelope(endpoint, &response)?;
+        Ok(response)
+    }
+}
+
+fn validate_response_envelope(
+    endpoint: &Endpoint,
+    response: &crate::TransportResponse,
+) -> Result<(String, Option<String>), ClientError> {
+    let version = response
+        .header(PROTOCOL_VERSION_HEADER)
+        .ok_or_else(|| ClientError::Protocol("response omitted protocol version".into()))?
+        .to_owned();
+    if version != PROTOCOL_VERSION {
+        return Err(ClientError::Protocol(format!(
+            "server selected unsupported protocol version {version:?}"
+        )));
+    }
+    let trace_id = response.header("x-request-id").map(ToOwned::to_owned);
+    if !endpoint.accepts_status(response.status) {
+        let is_json = response.header("content-type").is_some_and(|value| {
+            value
+                .split(';')
+                .next()
+                .is_some_and(|media_type| media_type.trim() == "application/json")
+        });
+        if !is_json {
+            return Err(ClientError::Protocol(format!(
+                "HTTP {} error response is not application/json",
+                response.status
+            )));
+        }
+        let envelope: ErrorEnvelope = serde_json::from_slice(&response.body).map_err(|error| {
+            ClientError::Protocol(format!(
+                "HTTP {} response is not a valid error envelope: {error}",
+                response.status
+            ))
+        })?;
+        return Err(ClientError::Server(Box::new(ServerError {
+            status: response.status,
+            code: envelope.code,
+            retryable: envelope.retryable,
+            message: envelope.message,
+            trace_id: envelope.trace_id,
+            details: envelope.details,
+            raw_body: response.body.clone(),
+        })));
+    }
+    Ok((version, trace_id))
 }
 
 fn validate_options(

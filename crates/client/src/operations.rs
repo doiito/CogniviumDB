@@ -4,6 +4,13 @@ use serde::de::DeserializeOwned;
 use crate::{Client, ClientError, Endpoint, RequestOptions};
 
 impl Client {
+    pub async fn readiness<Response>(&self) -> Result<Response, ClientError>
+    where
+        Response: DeserializeOwned,
+    {
+        self.send_without_body(Endpoint::readiness()).await
+    }
+
     pub async fn ingest<Request, Response>(
         &self,
         idempotency_key: impl Into<String>,

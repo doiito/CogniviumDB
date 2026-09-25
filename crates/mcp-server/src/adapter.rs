@@ -1,0 +1,63 @@
+use std::fmt;
+
+use cognivium_client::{Client, ClientError, SemanticExport, SemanticExportOptions};
+use serde_json::Value;
+
+#[derive(Clone)]
+pub struct CogniviumAdapter {
+    client: Client,
+}
+
+impl fmt::Debug for CogniviumAdapter {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("CogniviumAdapter")
+            .finish_non_exhaustive()
+    }
+}
+
+impl CogniviumAdapter {
+    pub fn new(client: Client) -> Self {
+        Self { client }
+    }
+
+    pub async fn query(&self, request: &Value) -> Result<Value, ClientError> {
+        self.client.query(request).await
+    }
+
+    pub async fn readiness(&self) -> Result<Value, ClientError> {
+        self.client.readiness().await
+    }
+
+    pub async fn graph_rag(&self, request: &Value) -> Result<Value, ClientError> {
+        self.client.graph_rag(request).await
+    }
+
+    pub async fn ingest(
+        &self,
+        idempotency_key: String,
+        request: &Value,
+    ) -> Result<Value, ClientError> {
+        self.client.ingest(idempotency_key, request).await
+    }
+
+    pub async fn search_memories(&self, request: &Value) -> Result<Value, ClientError> {
+        self.client.search_memories(request).await
+    }
+
+    pub async fn upsert_memory(
+        &self,
+        idempotency_key: String,
+        request: &Value,
+    ) -> Result<Value, ClientError> {
+        self.client.upsert_memory(idempotency_key, request).await
+    }
+
+    pub async fn semantic_export(
+        &self,
+        document_id: &str,
+        options: &SemanticExportOptions,
+    ) -> Result<SemanticExport, ClientError> {
+        self.client.semantic_export(document_id, options).await
+    }
+}

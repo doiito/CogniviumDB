@@ -5,12 +5,14 @@ mod config;
 mod endpoint;
 mod error;
 mod operations;
+mod semantic_export;
 mod transport;
 
 pub use client::{ApiResponse, Client, RequestOptions};
 pub use config::{ClientConfig, ClientConfigBuilder};
 pub use endpoint::{Endpoint, HttpMethod};
 pub use error::{ClientError, ServerError, TransportFailure};
+pub use semantic_export::{SemanticExport, SemanticExportFormat, SemanticExportOptions};
 pub use transport::{
     Transport, TransportFuture, TransportHeader, TransportRequest, TransportResponse,
 };

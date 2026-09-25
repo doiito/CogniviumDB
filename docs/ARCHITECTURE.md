@@ -136,6 +136,7 @@ ADR-0271把repair transfer receipt升级为v2：HTTP客户端先显式构造Requ
 - `client`：不依赖 Engine/storage/index 的 Rust async HTTP SDK；Transport SPI、版本协商、同 origin、TLS、幂等和有限响应读取保持在客户端边界。
 - `sdk/python`：Python 3.10+ sync/async SDK；`config`、`endpoint`、`transport`、`errors`、`models`、`pagination`和两个client模块共享协议规则但不共享连接池。端点由提交态manifest约束，默认transport启用证书校验、关闭重定向/自动重试并逐块限制响应；分页只传递不透明continuation，受总deadline、页数、行数和cursor防环共同限制。该包不依赖Engine或索引内部模块。
 - `sdk/typescript`：Node.js 20+ ESM SDK；strict TypeScript按config/endpoints/transport/errors/models/pagination/client拆分并生成声明文件，运行时零第三方依赖。原生fetch transport使用manual redirect，组合调用方cancel与独立deadline，Content-Length和实际ReadableStream逐块读取共同受限；请求凭据/正文位于私有字段，AsyncIterable分页不预取且只传递不透明continuation。该包同样不依赖Engine或索引内部模块。
+- `mcp-server`：独立的 MCP `2026-07-28` stdio adapter，只依赖稳定 Rust HTTP client；`config/capabilities/adapter/server/audit/validation`分别承担配置、冻结catalog、API端口、协议调度、脱敏审计和输入复杂度门禁。默认只发布query/GraphRAG/Memory search/semantic export等只读工具，写工具必须显式allowlist并携带幂等键；stdout只承载协议帧，日志固定写stderr。架构脚本阻止其依赖根数据库、Engine、storage或index实现。
 - `ffi`：唯一允许受审计 `unsafe` 的 C ABI adapter；opaque database/buffer registry、输入/结果/retained hard limit 和 JSON operation dispatch 分模块实现，不暴露 Rust 布局或 allocator。
 - `cogniviumd`：serve、verify、checkpoint、backup 管理命令。
 

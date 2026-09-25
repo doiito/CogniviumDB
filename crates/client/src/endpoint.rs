@@ -26,6 +26,15 @@ pub struct Endpoint {
 }
 
 impl Endpoint {
+    pub fn readiness() -> Self {
+        Self::fixed(
+            HttpMethod::Get,
+            "/health/ready",
+            false,
+            BodyPolicy::Forbidden,
+        )
+    }
+
     pub fn ingest() -> Self {
         Self::fixed(
             HttpMethod::Post,
@@ -293,6 +302,46 @@ impl Endpoint {
         )
     }
 
+    pub fn semantic_export(
+        document_id: &str,
+        format: &str,
+        snapshot_seq: Option<u64>,
+        maximum_bytes: usize,
+        deadline_ms: u64,
+    ) -> Result<Self, ClientError> {
+        if !matches!(format, "compacted_json_ld" | "n_quads") {
+            return Err(ClientError::request(
+                "semantic export format is unsupported",
+            ));
+        }
+        if !(1..=64 * 1024 * 1024).contains(&maximum_bytes) {
+            return Err(ClientError::request(
+                "semantic export maximum_bytes must be within 1..=67108864",
+            ));
+        }
+        if !(1..=30_000).contains(&deadline_ms) {
+            return Err(ClientError::request(
+                "semantic export deadline_ms must be within 1..=30000",
+            ));
+        }
+        let mut query = vec![format!("format={format}")];
+        if let Some(value) = snapshot_seq {
+            query.push(format!("snapshot_seq={value}"));
+        }
+        query.push(format!("maximum_bytes={maximum_bytes}"));
+        query.push(format!("deadline_ms={deadline_ms}"));
+        Ok(Self::with_query(
+            HttpMethod::Get,
+            &format!(
+                "/v1/semantic/documents/{}/export",
+                encode_path_segment(document_id)?
+            ),
+            query,
+            false,
+            BodyPolicy::Forbidden,
+        ))
+    }
+
     pub const fn method(&self) -> HttpMethod {
         self.method
     }
@@ -311,6 +360,13 @@ impl Endpoint {
 
     pub const fn requires_approval(&self) -> bool {
         self.requires_approval
+    }
+
+    pub(crate) fn accepts_status(&self, status: u16) -> bool {
+        (200..300).contains(&status)
+            || (self.method == HttpMethod::Get
+                && self.path_and_query == "/health/ready"
+                && status == 503)
     }
 
     fn fixed(
@@ -416,6 +472,14 @@ mod tests {
         );
         assert!(Endpoint::contradictions_for_claim("claim:a", false, None, 0).is_err());
         assert!(Endpoint::contradictions_for_claim("claim:a", false, None, 257).is_err());
+        assert_eq!(
+            Endpoint::semantic_export("document/a", "n_quads", Some(7), 4096, 800)
+                .unwrap()
+                .path_and_query(),
+            "/v1/semantic/documents/document%2Fa/export?format=n_quads&snapshot_seq=7&maximum_bytes=4096&deadline_ms=800"
+        );
+        assert!(Endpoint::semantic_export("document", "rdf_xml", None, 1, 1).is_err());
+        assert!(Endpoint::semantic_export("document", "n_quads", None, 0, 1).is_err());
     }
 
     #[test]

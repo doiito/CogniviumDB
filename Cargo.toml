@@ -60,6 +60,7 @@ members = [
     "crates/replication-http",
     "crates/replication-mirror",
     "crates/client",
+    "crates/mcp-server",
     "crates/ffi",
 ]
 resolver = "3"

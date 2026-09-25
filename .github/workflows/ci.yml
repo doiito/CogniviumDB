@@ -78,6 +78,10 @@ jobs:
         run: ./scripts/check-client-abi.sh
       - name: Run cross-language SDK E2E on the native architecture
         run: ./scripts/test-client-sdk-e2e.sh
+      - name: Verify MCP stdio contracts, limits and configuration safety
+        run: ./scripts/check-mcp-server.sh
+      - name: Run MCP adapter E2E on the native architecture
+        run: ./scripts/test-mcp-server-e2e.sh
       - name: Run isolated publication fault and process recovery gates
         run: ./scripts/test-publication-faults.sh
       - name: Check out pinned previous writer for downgrade rejection

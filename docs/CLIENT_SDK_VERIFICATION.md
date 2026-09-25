@@ -9,7 +9,7 @@
 
 `./scripts/check-client-sdk.sh` 已通过：
 
-- Rust：6 个 crate unit、共享 golden、3 个 HTTP 负路径、3 个Transport SPI/脱敏测试和live-service可选入口；strict Clippy无warning；
+- Rust：6 个 crate unit、共享 golden、6 个 HTTP 合同/负路径、3 个Transport SPI/脱敏测试和live-service可选入口；semantic export验证媒体类型、长度、proof头及动态路径，readiness保留503健康状态而不误解析为业务错误；strict Clippy无warning；
 - Go：共享 golden、路径/鉴权/协议/超时/重定向/请求响应上限测试，`go test`、`go vet` 与 `go test -race` 均通过；
 - Java：`javac --release 8 -Xlint:all -Werror` 通过，`javap` 为 major version 52；golden/path、HTTPS 默认、token 脱敏、请求响应上限、协议缺失、timeout 零重试、401 结构化错误且单次调用均通过。
 - Python：ruff、严格mypy与本地契约/负路径测试通过；sync/async transport分离连接池并执行TLS、无重定向、零自动重试和响应双限流；分页具备绝对总deadline、页数/行数上限和cursor防环。wheel与sdist在同一固定epoch双构建逐字节相同，制品成员allowlist、LICENSE、`py.typed`和离线无依赖安装smoke均通过。

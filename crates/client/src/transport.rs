@@ -113,6 +113,10 @@ impl TransportResponse {
             .get(&name.to_ascii_lowercase())
             .map(String::as_str)
     }
+
+    pub fn headers(&self) -> &BTreeMap<String, String> {
+        &self.headers
+    }
 }
 
 pub type TransportFuture<'a> =
