@@ -4,6 +4,13 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::emitter_io::BoundedWriter;
+use crate::file_source::GovernedArtifactSource;
+use crate::staging::OwnedStaging;
+use crate::{
+    LocalArtifactStore, MANIFEST_FILE, MAX_ARTIFACT_FILES, MAX_MANIFEST_BYTES, error, io_error,
+    json_error, validate_digest, validate_filename, validate_key,
+};
 use cognivium_common::stream_io::DigestingWriter;
 use cognivium_common::{Digest, Result};
 use cognivium_index_api::memory::index_delta_memory_bytes;
@@ -18,35 +25,11 @@ use cognivium_index_api::{
 use cognivium_resource_governor::IoContext;
 use cognivium_resource_governor::stream_io::GovernedWriter;
 use cognivium_types::CommitSeq;
-use uuid::Uuid;
-
-use crate::emitter_io::BoundedWriter;
-use crate::file_source::GovernedArtifactSource;
-use crate::{
-    LocalArtifactStore, MANIFEST_FILE, MAX_ARTIFACT_FILES, MAX_MANIFEST_BYTES, error, io_error,
-    json_error, validate_digest, validate_filename, validate_key,
-};
 
 #[derive(Debug, Clone)]
 struct ScratchEntry {
     path: PathBuf,
     metadata: ArtifactFile,
-}
-
-struct OwnedStaging<'a> {
-    store: &'a LocalArtifactStore,
-    path: PathBuf,
-    context: IoContext,
-}
-
-impl Drop for OwnedStaging<'_> {
-    fn drop(&mut self) {
-        if self.path.exists() {
-            let _ = crate::io::metadata(&self.store.device_io, self.context, || {
-                fs::remove_dir_all(&self.path)
-            });
-        }
-    }
 }
 
 #[derive(Debug)]
@@ -544,9 +527,6 @@ impl LocalArtifactStore {
                 "published artifact generation is immutable",
             ));
         }
-        let parent = final_path
-            .parent()
-            .ok_or_else(|| error("INVALID_ARTIFACT_PATH", "artifact parent is missing"))?;
         let live_file_count = u64::from(plan.maximum_scratch_entries)
             .checked_add(u64::from(plan.final_file_count))
             .ok_or_else(|| error("ARTIFACT_LIMIT", "external live file count overflow"))?;
@@ -559,12 +539,7 @@ impl LocalArtifactStore {
             self.capacity_emergency_reserve_bytes,
             &self.capacity_counters,
         )?;
-        let staging = OwnedStaging {
-            store: self,
-            path: parent.join(format!(".tmp-{}", Uuid::now_v7())),
-            context,
-        };
-        crate::io::metadata(&self.device_io, context, || fs::create_dir(&staging.path))?;
+        let staging = OwnedStaging::create(self, context)?;
         (|| {
             let mut checked_source = CheckedDeltaSource::new(source, source_shape);
             let mut workspace =
@@ -608,21 +583,7 @@ impl LocalArtifactStore {
                 &self.device_io,
                 context,
             )?;
-            #[cfg(test)]
-            self.maybe_fail(crate::PublishFailurePoint::TemporaryDirectorySync)?;
-            crate::io::sync_directory(&staging.path, &self.device_io, context)?;
-            #[cfg(test)]
-            self.maybe_fail(crate::PublishFailurePoint::Rename)?;
-            crate::io::metadata(&self.device_io, context, || {
-                fs::rename(&staging.path, &final_path)
-            })?;
-            #[cfg(test)]
-            self.maybe_fail(crate::PublishFailurePoint::ParentDirectorySync)
-                .inspect_err(|_| self.quarantine_uncertain_publish(&final_path, context))?;
-            if let Err(value) = crate::io::sync_directory(parent, &self.device_io, context) {
-                self.quarantine_uncertain_publish(&final_path, context);
-                return Err(value);
-            }
+            self.install_staging(&staging.path, &final_path, context)?;
             Ok(ExternalPublishedArtifacts {
                 manifest,
                 output,
@@ -663,9 +624,6 @@ impl LocalArtifactStore {
                 "published artifact generation is immutable",
             ));
         }
-        let parent = final_path
-            .parent()
-            .ok_or_else(|| error("INVALID_ARTIFACT_PATH", "artifact parent is missing"))?;
         let live_file_count = u64::from(plan.maximum_scratch_entries)
             .checked_add(u64::from(plan.final_file_count))
             .ok_or_else(|| error("ARTIFACT_LIMIT", "workspace live file count overflow"))?;
@@ -678,12 +636,7 @@ impl LocalArtifactStore {
             self.capacity_emergency_reserve_bytes,
             &self.capacity_counters,
         )?;
-        let staging = OwnedStaging {
-            store: self,
-            path: parent.join(format!(".tmp-{}", Uuid::now_v7())),
-            context,
-        };
-        crate::io::metadata(&self.device_io, context, || fs::create_dir(&staging.path))?;
+        let staging = OwnedStaging::create(self, context)?;
         (|| {
             let mut workspace = LocalExternalWorkspace::new(self, &staging.path, context, plan);
             let output = producer.produce(&mut workspace)?;
@@ -711,21 +664,7 @@ impl LocalArtifactStore {
                 &self.device_io,
                 context,
             )?;
-            #[cfg(test)]
-            self.maybe_fail(crate::PublishFailurePoint::TemporaryDirectorySync)?;
-            crate::io::sync_directory(&staging.path, &self.device_io, context)?;
-            #[cfg(test)]
-            self.maybe_fail(crate::PublishFailurePoint::Rename)?;
-            crate::io::metadata(&self.device_io, context, || {
-                fs::rename(&staging.path, &final_path)
-            })?;
-            #[cfg(test)]
-            self.maybe_fail(crate::PublishFailurePoint::ParentDirectorySync)
-                .inspect_err(|_| self.quarantine_uncertain_publish(&final_path, context))?;
-            if let Err(value) = crate::io::sync_directory(parent, &self.device_io, context) {
-                self.quarantine_uncertain_publish(&final_path, context);
-                return Err(value);
-            }
+            self.install_staging(&staging.path, &final_path, context)?;
             Ok(ArtifactWorkspacePublishedArtifacts {
                 manifest,
                 output,

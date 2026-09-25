@@ -113,7 +113,8 @@ ADR-0271把repair transfer receipt升级为v2：HTTP客户端先显式构造Requ
 - `index-graph-analytics`：将固定Claim authority snapshot按tenant投影为分析图，预计算命名job并发布Node-domain派生generation；制品采用有界Raw/LZ4/Zstandard页、encoded/decoded CRC、文件强摘要，变更只标记stale并进入统一重建队列。
 - `index-graph-analytics` v2：`external`只负责受治理runs/join/磁盘算法/final readback，`format_v2`只负责版本化二进制页与目录，`range`只负责小根打开、tenant/job分页和I/O收据；三者不得反向依赖Engine。
 - `index-catalog`：独立验证 generation 的 building/ready/active/retired/failed 状态机、watermark 门禁、乐观激活与安全回滚。
-- `index-artifact-local`：实现与索引算法解耦的 byte-oriented ArtifactStore；统一生成 manifest，原子发布不可变 generation，打开前校验身份、摘要、长度、目录集合和资源上限；Manifest 与完整 snapshot 使用调用方注入的父级内存子池，clone 共享唯一 charge，资源背压与内容损坏分离，只有不可信或未引用制品进入隔离。
+- `index-artifact-local`：实现与索引算法解耦的 byte-oriented ArtifactStore；统一生成 manifest，通过独立私有staging、严格两遍启动协调、no-replace安装和父目录耐久屏障原子发布不可变 generation，打开前校验身份、摘要、长度、目录集合和资源上限；Manifest 与完整 snapshot 使用调用方注入的父级内存子池，clone 共享唯一 charge，资源背压与内容损坏分离，只有不可信或未引用制品进入隔离。
+- `index-testkit`：仅用于索引Provider集成验证的可复用黑盒故障装饰器；对typed source、External builder/workspace和byte source按调用序号注入错误、panic、独立进程退出、短写、短读或损坏。生产Provider和Store不依赖该crate，也不暴露测试故障开关。
 - `index-runtime`：不依赖 Engine 和具体算法的 Provider 内存管理层；在 create/open/apply 前执行 checked 峰值准入，验证操作后常驻合同，以最后 `Arc` owner 释放计费，并分类统计 build/open/apply、拒绝与合同违规。
 - `analyzer-unicode`：Index API 下的可注册文本分析器实现，提供确定性中文 unigram/bigram 与 Latin 归一、position/offset 和三层资源限制。
 - `index-api::sparse`：与 lexical Analyzer 分离的 learned-sparse foundation；模型/tokenizer/vocabulary digest 共同绑定稳定 identity，输出仅允许按词表ordinal严格递增的有限正权重，并由不可替换 registry 装配 producer。查询、builder document和commit mutation均为provider-neutral强类型；`Index`/`MutableIndex`/`IndexBuilder`/`IndexProvider`的可选扩展默认fail-closed，runtime对typed build/apply复用统一内存准入和健康熔断。

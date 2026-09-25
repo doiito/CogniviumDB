@@ -75,6 +75,27 @@ pub(crate) fn sync_directory(
     })
 }
 
+pub(crate) fn rename_no_replace(
+    source: &Path,
+    target: &Path,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+) -> Result<bool> {
+    metadata(governor, context, || {
+        match rustix::fs::renameat_with(
+            rustix::fs::CWD,
+            source,
+            rustix::fs::CWD,
+            target,
+            rustix::fs::RenameFlags::NOREPLACE,
+        ) {
+            Ok(()) => Ok(true),
+            Err(rustix::io::Errno::EXIST | rustix::io::Errno::NOTEMPTY) => Ok(false),
+            Err(value) => Err(std::io::Error::from_raw_os_error(value.raw_os_error())),
+        }
+    })
+}
+
 pub(crate) fn metadata<T>(
     governor: &DeviceIoGovernor,
     context: IoContext,

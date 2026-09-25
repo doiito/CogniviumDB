@@ -31,6 +31,7 @@ mod memory;
 mod performance;
 mod range_metrics;
 mod range_open;
+mod staging;
 mod stream_publish;
 pub use capacity::{ArtifactCapacityKind, ArtifactCapacityPlan, ArtifactCapacitySnapshot};
 pub use export::ArtifactExportView;
@@ -59,11 +60,11 @@ pub struct LocalArtifactStore {
     fallback_io_context: IoContext,
     read_only: bool,
     #[cfg(test)]
-    failure: Mutex<Option<PublishFailurePoint>>,
+    failure: Mutex<Option<PublishFailure>>,
 }
 
 #[cfg(test)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum PublishFailurePoint {
     ScratchWrite,
     ScratchOpen,
@@ -72,6 +73,23 @@ enum PublishFailurePoint {
     TemporaryDirectorySync,
     Rename,
     ParentDirectorySync,
+    StagingDirectorySync,
+}
+
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PublishFailureAction {
+    Error,
+    Panic,
+    Exit,
+}
+
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PublishFailure {
+    point: PublishFailurePoint,
+    remaining: u64,
+    action: PublishFailureAction,
 }
 
 impl LocalArtifactStore {
@@ -119,7 +137,13 @@ impl LocalArtifactStore {
         if read_only {
             let generations = root.join("generations");
             let quarantine = root.join("quarantine");
-            for path in [root.as_path(), generations.as_path(), quarantine.as_path()] {
+            let staging = root.join(staging::DIRECTORY);
+            for path in [
+                root.as_path(),
+                generations.as_path(),
+                quarantine.as_path(),
+                staging.as_path(),
+            ] {
                 let metadata =
                     io::metadata(&device_io, context, || match fs::symlink_metadata(path) {
                         Ok(metadata) => Ok(Some(metadata)),
@@ -142,9 +166,12 @@ impl LocalArtifactStore {
             io::metadata(&device_io, context, || {
                 fs::create_dir_all(root.join("quarantine"))
             })?;
+            io::metadata(&device_io, context, || {
+                fs::create_dir_all(root.join(staging::DIRECTORY))
+            })?;
             io::sync_directory(&root, &device_io, context)?;
         }
-        Ok(Self {
+        let store = Self {
             root,
             max_file_bytes: DEFAULT_MAX_ARTIFACT_FILE_BYTES,
             max_generation_bytes: DEFAULT_MAX_ARTIFACT_GENERATION_BYTES,
@@ -157,7 +184,11 @@ impl LocalArtifactStore {
             read_only,
             #[cfg(test)]
             failure: Mutex::new(None),
-        })
+        };
+        if !read_only {
+            store.initialize_staging()?;
+        }
+        Ok(store)
     }
 
     fn io_context(&self) -> IoContext {
@@ -215,27 +246,46 @@ impl LocalArtifactStore {
 
     #[cfg(test)]
     fn inject_once(&self, point: PublishFailurePoint) {
-        *self.failure.lock().unwrap() = Some(point);
+        self.inject(point, 1, PublishFailureAction::Error);
+    }
+
+    #[cfg(test)]
+    fn inject(&self, point: PublishFailurePoint, occurrence: u64, action: PublishFailureAction) {
+        assert!(occurrence != 0, "fault occurrence must be positive");
+        *self.failure.lock().unwrap() = Some(PublishFailure {
+            point,
+            remaining: occurrence,
+            action,
+        });
     }
 
     #[cfg(test)]
     fn maybe_fail(&self, point: PublishFailurePoint) -> Result<()> {
         let mut failure = self.failure.lock().unwrap();
-        if failure.as_ref() == Some(&point) {
-            *failure = None;
-            Err(error(
+        let Some(armed) = failure.as_mut() else {
+            return Ok(());
+        };
+        if armed.point != point {
+            return Ok(());
+        }
+        armed.remaining = armed.remaining.saturating_sub(1);
+        if armed.remaining != 0 {
+            return Ok(());
+        }
+        let action = armed.action;
+        *failure = None;
+        drop(failure);
+        match action {
+            PublishFailureAction::Error => Err(error(
                 "ARTIFACT_INJECTED_FAILURE",
                 format!("injected artifact I/O failure at {point:?}"),
-            ))
-        } else {
-            Ok(())
+            )),
+            PublishFailureAction::Panic => panic!("injected artifact panic at {point:?}"),
+            PublishFailureAction::Exit => std::process::exit(86),
         }
     }
 
     fn quarantine_uncertain_publish(&self, final_path: &Path, context: IoContext) {
-        if !final_path.exists() {
-            return;
-        }
         let destination = self
             .root
             .join("quarantine")
@@ -318,9 +368,6 @@ impl ArtifactStore for LocalArtifactStore {
                 "published artifact generation is immutable",
             ));
         }
-        let parent = final_path
-            .parent()
-            .ok_or_else(|| error("INVALID_ARTIFACT_PATH", "artifact parent is missing"))?;
         let _capacity = capacity::reserve_buffered(
             manifest.body.files.values().map(|file| file.bytes),
             u64::try_from(manifest_bytes.len())
@@ -331,43 +378,24 @@ impl ArtifactStore for LocalArtifactStore {
             self.capacity_emergency_reserve_bytes,
             &self.capacity_counters,
         )?;
-        let temporary = parent.join(format!(".tmp-{}", Uuid::now_v7()));
-        io::metadata(&self.device_io, context, || fs::create_dir(&temporary))?;
-        let result = (|| {
+        let staging = staging::OwnedStaging::create(self, context)?;
+        (|| {
             for (name, bytes) in &files {
                 #[cfg(test)]
                 self.maybe_fail(PublishFailurePoint::FileSync)?;
-                io::write_new_synced(&temporary.join(name), bytes, &self.device_io, context)?;
+                io::write_new_synced(&staging.path.join(name), bytes, &self.device_io, context)?;
             }
             #[cfg(test)]
             self.maybe_fail(PublishFailurePoint::FileSync)?;
             io::write_new_synced(
-                &temporary.join(MANIFEST_FILE),
+                &staging.path.join(MANIFEST_FILE),
                 &manifest_bytes,
                 &self.device_io,
                 context,
             )?;
-            #[cfg(test)]
-            self.maybe_fail(PublishFailurePoint::TemporaryDirectorySync)?;
-            io::sync_directory(&temporary, &self.device_io, context)?;
-            #[cfg(test)]
-            self.maybe_fail(PublishFailurePoint::Rename)?;
-            io::metadata(&self.device_io, context, || {
-                fs::rename(&temporary, &final_path)
-            })?;
-            #[cfg(test)]
-            self.maybe_fail(PublishFailurePoint::ParentDirectorySync)
-                .inspect_err(|_| self.quarantine_uncertain_publish(&final_path, context))?;
-            if let Err(value) = io::sync_directory(parent, &self.device_io, context) {
-                self.quarantine_uncertain_publish(&final_path, context);
-                return Err(value);
-            }
+            self.install_staging(&staging.path, &final_path, context)?;
             Ok(manifest)
-        })();
-        if result.is_err() && temporary.exists() {
-            let _ = io::metadata(&self.device_io, context, || fs::remove_dir_all(&temporary));
-        }
-        result
+        })()
     }
 
     fn publish_streaming(
@@ -1007,6 +1035,7 @@ mod tests {
             PublishFailurePoint::TemporaryDirectorySync,
             PublishFailurePoint::Rename,
             PublishFailurePoint::ParentDirectorySync,
+            PublishFailurePoint::StagingDirectorySync,
         ] {
             let directory = tempfile::tempdir().unwrap();
             let store = LocalArtifactStore::open(directory.path()).unwrap();

@@ -480,7 +480,7 @@ fn builder_contract_failures_never_publish_or_leave_staging() {
         (15, BuilderMode::ScratchPartialFailure),
         (16, BuilderMode::FinalPartialFailure),
     ] {
-        let root = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
         let store = LocalArtifactStore::open(root.path()).unwrap();
         let seed = seed(generation);
         let mut source = source(vec![delta(7, "a"), delta(7, "b")]);
@@ -705,11 +705,12 @@ fn every_external_workspace_io_phase_fails_without_visibility() {
         crate::PublishFailurePoint::TemporaryDirectorySync,
         crate::PublishFailurePoint::Rename,
         crate::PublishFailurePoint::ParentDirectorySync,
+        crate::PublishFailurePoint::StagingDirectorySync,
     ]
     .into_iter()
     .enumerate()
     {
-        let root = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
         let store = LocalArtifactStore::open(root.path()).unwrap();
         store.inject_once(point);
         let seed = seed(100 + offset as u64);
@@ -733,5 +734,156 @@ fn every_external_workspace_io_phase_fails_without_visibility() {
                 .count(),
             0
         );
+    }
+}
+
+#[test]
+fn every_external_workspace_publication_phase_process_exit_recovers() {
+    for point in [
+        crate::PublishFailurePoint::ScratchWrite,
+        crate::PublishFailurePoint::ScratchOpen,
+        crate::PublishFailurePoint::ScratchRemove,
+        crate::PublishFailurePoint::FileSync,
+        crate::PublishFailurePoint::TemporaryDirectorySync,
+        crate::PublishFailurePoint::Rename,
+        crate::PublishFailurePoint::ParentDirectorySync,
+        crate::PublishFailurePoint::StagingDirectorySync,
+    ] {
+        let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("--exact")
+            .arg("external_workspace::tests::external_workspace_publication_process_exit_probe")
+            .arg("--nocapture")
+            .env("COGNIVIUM_ARTIFACT_EXIT_ROOT", root.path())
+            .env(
+                "COGNIVIUM_ARTIFACT_EXIT_POINT",
+                serde_json::to_string(&point).unwrap(),
+            )
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(86), "fault point {point:?}");
+
+        let store = LocalArtifactStore::open(root.path()).unwrap();
+        assert!(
+            fs::read_dir(root.path().join(crate::staging::DIRECTORY))
+                .unwrap()
+                .all(|entry| entry.unwrap().file_name() == ".layout-v1"),
+            "fault point {point:?} left private staging after reopen"
+        );
+        let failed_seed = seed(500);
+        if store.contains(&failed_seed.key).unwrap() {
+            let manifest_bytes = fs::read(
+                store
+                    .generation_path(&failed_seed.key)
+                    .unwrap()
+                    .join(MANIFEST_FILE),
+            )
+            .unwrap();
+            let manifest: ArtifactManifest = serde_json::from_slice(&manifest_bytes).unwrap();
+            store
+                .open(&failed_seed.key, &manifest.manifest_digest)
+                .unwrap();
+        } else {
+            let mut source = source(vec![delta(7, "a"), delta(7, "b")]);
+            store
+                .publish_external(
+                    failed_seed,
+                    &mut source,
+                    plan(),
+                    Box::new(TestBuilder(BuilderMode::Success)),
+                )
+                .unwrap();
+        }
+        let mut source = source(vec![delta(7, "a"), delta(7, "b")]);
+        store
+            .publish_external(
+                seed(501),
+                &mut source,
+                plan(),
+                Box::new(TestBuilder(BuilderMode::Success)),
+            )
+            .unwrap();
+    }
+}
+
+#[test]
+fn external_workspace_publication_process_exit_probe() {
+    let Some(root) = std::env::var_os("COGNIVIUM_ARTIFACT_EXIT_ROOT") else {
+        return;
+    };
+    let point: crate::PublishFailurePoint =
+        serde_json::from_str(&std::env::var("COGNIVIUM_ARTIFACT_EXIT_POINT").unwrap()).unwrap();
+    let store = LocalArtifactStore::open(root).unwrap();
+    store.inject(point, 1, crate::PublishFailureAction::Exit);
+    let mut source = source(vec![delta(7, "a"), delta(7, "b")]);
+    let _ = store.publish_external(
+        seed(500),
+        &mut source,
+        plan(),
+        Box::new(TestBuilder(BuilderMode::Success)),
+    );
+    panic!("process-exit fault point {point:?} was not reached");
+}
+
+#[test]
+fn external_workspace_publication_panics_cleanup_and_retry() {
+    for (offset, point) in [
+        crate::PublishFailurePoint::ScratchWrite,
+        crate::PublishFailurePoint::ScratchOpen,
+        crate::PublishFailurePoint::ScratchRemove,
+        crate::PublishFailurePoint::FileSync,
+        crate::PublishFailurePoint::TemporaryDirectorySync,
+        crate::PublishFailurePoint::Rename,
+        crate::PublishFailurePoint::ParentDirectorySync,
+        crate::PublishFailurePoint::StagingDirectorySync,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+        let store = LocalArtifactStore::open(root.path()).unwrap();
+        store.inject(point, 1, crate::PublishFailureAction::Panic);
+        let failed_seed = seed(600 + offset as u64);
+        let mut failed_source = source(vec![delta(7, "a"), delta(7, "b")]);
+        let unwind = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = store.publish_external(
+                failed_seed.clone(),
+                &mut failed_source,
+                plan(),
+                Box::new(TestBuilder(BuilderMode::Success)),
+            );
+        }));
+        assert!(unwind.is_err(), "fault point {point:?}");
+        if store.contains(&failed_seed.key).unwrap() {
+            let manifest_bytes = fs::read(
+                store
+                    .generation_path(&failed_seed.key)
+                    .unwrap()
+                    .join(MANIFEST_FILE),
+            )
+            .unwrap();
+            let manifest: ArtifactManifest = serde_json::from_slice(&manifest_bytes).unwrap();
+            store
+                .open(&failed_seed.key, &manifest.manifest_digest)
+                .unwrap();
+        }
+        assert!(
+            fs::read_dir(root.path().join(crate::staging::DIRECTORY))
+                .unwrap()
+                .all(|entry| entry.unwrap().file_name() == ".layout-v1")
+        );
+        assert_eq!(
+            store.device_io.snapshot().unwrap().capacity.reserved_bytes,
+            0
+        );
+        let mut retry_source = source(vec![delta(7, "a"), delta(7, "b")]);
+        store
+            .publish_external(
+                seed(700 + offset as u64),
+                &mut retry_source,
+                plan(),
+                Box::new(TestBuilder(BuilderMode::Success)),
+            )
+            .unwrap();
     }
 }

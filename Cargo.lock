@@ -650,11 +650,22 @@ dependencies = [
  "cognivium-index-artifact-local",
  "cognivium-index-runtime",
  "cognivium-index-sparse-core",
+ "cognivium-index-testkit",
+ "cognivium-resource-governor",
  "cognivium-testkit",
  "cognivium-types",
  "serde",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "cognivium-index-testkit"
+version = "0.1.0"
+dependencies = [
+ "cognivium-common",
+ "cognivium-index-api",
+ "serde",
 ]
 
 [[package]]

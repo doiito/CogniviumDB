@@ -13,6 +13,7 @@ use cognivium_resource_governor::IoContext;
 use cognivium_resource_governor::stream_io::GovernedWriter;
 
 use crate::emitter_io::BoundedWriter;
+use crate::staging::OwnedStaging;
 use crate::*;
 
 #[derive(Debug)]
@@ -118,9 +119,6 @@ impl LocalArtifactStore {
                 "published artifact generation is immutable",
             ));
         }
-        let parent = final_path
-            .parent()
-            .ok_or_else(|| error("INVALID_ARTIFACT_PATH", "artifact parent is missing"))?;
         let _capacity = capacity::reserve_streaming(
             producer_maximum,
             file_count,
@@ -130,12 +128,11 @@ impl LocalArtifactStore {
             self.capacity_emergency_reserve_bytes,
             &self.capacity_counters,
         )?;
-        let temporary = parent.join(format!(".tmp-{}", Uuid::now_v7()));
-        crate::io::metadata(&self.device_io, context, || fs::create_dir(&temporary))?;
-        let result = (|| {
+        let staging = OwnedStaging::create(self, context)?;
+        (|| {
             let mut sink = LocalBuildSink {
                 store: self,
-                directory: &temporary,
+                directory: &staging.path,
                 context,
                 maximum_file_bytes: self.max_file_bytes,
                 maximum_total_bytes: producer_maximum,
@@ -171,33 +168,14 @@ impl LocalArtifactStore {
                 ));
             }
             crate::io::write_new_synced(
-                &temporary.join(MANIFEST_FILE),
+                &staging.path.join(MANIFEST_FILE),
                 &manifest_bytes,
                 &self.device_io,
                 context,
             )?;
-            #[cfg(test)]
-            self.maybe_fail(PublishFailurePoint::TemporaryDirectorySync)?;
-            crate::io::sync_directory(&temporary, &self.device_io, context)?;
-            #[cfg(test)]
-            self.maybe_fail(PublishFailurePoint::Rename)?;
-            crate::io::metadata(&self.device_io, context, || {
-                fs::rename(&temporary, &final_path)
-            })?;
-            #[cfg(test)]
-            self.maybe_fail(PublishFailurePoint::ParentDirectorySync)
-                .inspect_err(|_| self.quarantine_uncertain_publish(&final_path, context))?;
-            if let Err(value) = crate::io::sync_directory(parent, &self.device_io, context) {
-                self.quarantine_uncertain_publish(&final_path, context);
-                return Err(value);
-            }
+            self.install_staging(&staging.path, &final_path, context)?;
             Ok(manifest)
-        })();
-        if result.is_err() && temporary.exists() {
-            let _ =
-                crate::io::metadata(&self.device_io, context, || fs::remove_dir_all(&temporary));
-        }
-        result
+        })()
     }
 }
 
@@ -444,6 +422,7 @@ mod tests {
             PublishFailurePoint::TemporaryDirectorySync,
             PublishFailurePoint::Rename,
             PublishFailurePoint::ParentDirectorySync,
+            PublishFailurePoint::StagingDirectorySync,
         ]
         .into_iter()
         .enumerate()
