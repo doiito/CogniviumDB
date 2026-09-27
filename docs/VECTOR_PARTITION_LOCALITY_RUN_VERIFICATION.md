@@ -37,6 +37,6 @@ shape边界及跨架构golden。1,000条乱序typed记录在每run最多7条、f
 ## 未完成边界
 
 该结果不表示format 1.3可用。共享Artifact-workspace External Sort内核及locality多run/多pass外排
-及独立assignment adapter已经完成；下一步把最终merge run factory接入训练/profile/assignment，持久化
-模型artifact，再实现分区封页的FP32/量化双数据发射、partition-directory/point-route联动、跨文件scrub
+及独立assignment adapter已经完成；下一步把最终merge run factory接入训练/profile/assignment，将规范
+模型envelope写入final，再实现分区封页的FP32/量化双数据发射、partition-directory/point-route联动、跨文件scrub
 和完整故障矩阵。ADR-0303版本硬闸继续关闭。
