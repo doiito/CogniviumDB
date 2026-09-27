@@ -7,6 +7,7 @@ const MAGIC: &[u8; 8] = b"CGVPTRN1";
 const MAJOR: u16 = 1;
 const MINOR: u16 = 0;
 const FIXED_HEADER_BYTES: usize = 192;
+pub(super) const POINT_ROUTE_NODE_PREFIX_BYTES: usize = FIXED_HEADER_BYTES;
 const HEADER_CRC_OFFSET: usize = 120;
 const RESTART_INTERVAL: usize = 16;
 
@@ -237,6 +238,32 @@ pub fn decode_point_route_node(bytes: &[u8], maximum_node_bytes: usize) -> Resul
         next_leaf_offset,
         entries,
     })
+}
+
+pub(super) fn inspect_point_route_node_bytes(
+    prefix: &[u8],
+    maximum_node_bytes: usize,
+) -> Result<usize> {
+    validate_node_limit(maximum_node_bytes)?;
+    if prefix.len() != FIXED_HEADER_BYTES || prefix[..8] != MAGIC[..] {
+        return Err(corrupt("point-route node sizing prefix is invalid"));
+    }
+    let major = u16::from_le_bytes(prefix[8..10].try_into().unwrap());
+    let minor = u16::from_le_bytes(prefix[10..12].try_into().unwrap());
+    if major != MAJOR || minor != MINOR {
+        return Err(StableError::new(
+            "INCOMPATIBLE_FORMAT",
+            "point-route node version is unsupported",
+        ));
+    }
+    let header_bytes = u32::from_le_bytes(prefix[12..16].try_into().unwrap()) as usize;
+    let node_bytes = u32::from_le_bytes(prefix[36..40].try_into().unwrap()) as usize;
+    if !(FIXED_HEADER_BYTES..=maximum_node_bytes).contains(&header_bytes)
+        || !(header_bytes..=maximum_node_bytes).contains(&node_bytes)
+    {
+        return Err(corrupt("point-route node sizing fields are invalid"));
+    }
+    Ok(node_bytes)
 }
 
 enum EntryRef<'a> {

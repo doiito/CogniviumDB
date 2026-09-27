@@ -1,7 +1,7 @@
 # Vector Point Route格式基础验证
 
 日期：2026-09-28
-状态：Node codec/file header/staging writer/bounded batch reader complete；完整point-route未完成
+状态：Node codec/file header/staging writer/bounded batch reader/structural scrub complete；完整point-route未完成
 
 ## 已实现
 
@@ -22,6 +22,11 @@
   前重新验证FP32文件边界。内存估算显式覆盖output、双frontier、visited和前缀解压工作集。
 - 独立原子metrics覆盖root/node读取、字节、共享候选、命中/缺失、source/CRC失败、预算/deadline拒绝
   及单层最大任务数，并支持并发reader共享观测而不共享请求预算。
+- 独立structural scrub从header末尾顺序读取全部node，以增量BLAKE3和后序proof stack验证无gap节点区、
+  唯一root、全部parent/child locator/fence/count、全局leaf键顺序及leaf物理链；visitor只产生严格有序
+  record，且所有locator先验证FP32局部边界。报告类型不宣称`FullArtifact`。
+- scrub I/O/deadline逐段扣账，空树零node I/O；公开保守内存估算覆盖最大fanout×height proof stack、
+  prefix展开和node读取工作集，scrub读取/node/digest失败进入独立metrics。
 
 固定单条fixture的node BLAKE3为：
 
@@ -37,16 +42,19 @@ cargo clippy -p cognivium-index-vector-paged --all-targets --all-features -- -D 
 cargo check -p cognivium-index-vector-paged --target aarch64-unknown-linux-gnu --features blake3/pure
 ```
 
-15项定向测试通过，覆盖40条跨restart叶、跨tenant内部范围、精确/缺失路由、重复键、node限制、
+20项定向测试通过，覆盖40条跨restart叶、跨tenant内部范围、精确/缺失路由、重复键、node限制、
 locator文件边界、固定golden、空/非空header、identity/root/计数绑定，以及对完整node和header每一个
 byte分别翻转后的拒绝。10,000条fixture进一步证明多层树递归计数、child-before-parent、child CRC、
 全部叶链、末尾root、最终节点摘要，以及buffered/streaming逐字节相同。3,000条批量oracle同时覆盖
 命中/缺失、node共享、逐层offset顺序、候选预算少1零node I/O、过期零node I/O、I/O少1无结果、root
 损坏、重签校验和但parent fence错误、空/乱序batch、显式内存单调性和4路并发隔离。strict Clippy
-和ARM64纯Rust交叉检查通过；后者不替代原生ARM64运行与双向工件互换。
+和ARM64纯Rust交叉检查通过。另以3,000条多层树证明structural scrub逐条有序visitor、精确I/O字节/
+调用、完整归约和内存合同，并覆盖I/O少1、过期零额外读取、有效校验和orphan root、错误节点区摘要、
+有效树但断裂leaf链与规范空树。整个crate为100项通过、2项介质测试按环境显式忽略；交叉检查不替代
+原生ARM64运行与双向工件互换。
 
 ## 开放项
 
 本记录不能证明完整point-route。writer正式内存/容量计划、External sorted-output接入、Error/panic/
-进程退出矩阵、顺序scrub、FP32反向交叉证明、External构建、发布恢复、format 1.3集成、reader随机
+进程退出矩阵、FP32反向交叉证明与`FullArtifact`组合、External构建、发布恢复、format 1.3集成、reader随机
 property/fuzz及持久介质性能仍未实现。默认writer/query路径没有改变。

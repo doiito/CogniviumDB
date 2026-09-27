@@ -1,6 +1,6 @@
 # ADR 0299：向量精确Point Route格式与有界批量定位
 
-- 状态：Accepted；节点codec、文件header、staging writer与批量reader已实现，scrub尚未实现
+- 状态：Accepted；节点codec、文件header、staging writer、批量reader与structural scrub已实现，FP32双向scrub尚未实现
 - 日期：2026-09-27
 - 关联：ADR-0129、ADR-0130、ADR-0298
 
@@ -106,6 +106,20 @@ FP32扫描。
 只验证第1项不得声明`FullArtifact`。普通open只验证header、外部Manifest身份和根形状；触及node
 逐次验证。备份发布、跨架构消费和管理verify必须执行完整双向证明。
 
+第1项由独立structural scrub实现，不复用查询遍历：从256字节header末尾到EOF严格顺序读取。每个node
+先读取固定192字节size prefix，在扣除剩余node I/O后读取余段；两段共同进入节点区BLAKE3。解码后的
+后序node归约为有界proof stack：leaf产生包含offset/bytes/CRC/level/fence/subtree count的proof；
+internal只能消费stack末尾恰好等于自身child数量的连续proof，并逐项匹配parent声明，然后生成父proof。
+EOF时stack必须只剩header声明的root。这样可拒绝orphan、alias、提前parent、gap、重叠和重签CRC后的
+locator/fence/count篡改，而无需常驻全树。
+
+scrub同时维护独立于树归约的全局leaf序列：键必须跨leaf严格递增，前一leaf的`next_leaf_offset`必须
+等于下一leaf物理offset，末leaf必须为零；每条locator先做FP32局部文件边界验证，再通过严格有序visitor
+交给第2项merge equality。header计数、height、root、节点摘要和实际读字节全部匹配后只返回
+`PointRouteStructuralScrubReport`。该类型名称和API不得被上层解释为`FullArtifact`；第2项尚未成功时，
+备份/激活/管理verify仍失败关闭。scrub公开保守内存估算，覆盖最大fanout×height proof stack、单node
+压缩键展开和读取buffer；candidate预算留给visitor，结构扫描只扣I/O/deadline。
+
 ## 指标和失败语义
 
 独立记录root/node读取次数与字节、唯一node数、候选/命中/缺失数、共享node与共享FP32页次数、
@@ -162,6 +176,12 @@ I/O前一次性扣除候选预算，并用架构稳定的保守公式公开outpu
 parent声明交叉验证，root count与header绑定。结果只在完整batch成功时返回；候选预算少1/过期在零
 node I/O失败，后段I/O少1、源错误或损坏不暴露部分locator。独立原子metrics区分root/node read、
 共享候选、命中/缺失、CRC、source read失败与budget/deadline拒绝。
+
+structural scrub现按上述设计实现：固定prefix/余段两次有界顺序读取，节点区增量BLAKE3，后序proof
+stack逐项绑定child offset/bytes/CRC/level/fence/subtree count，全局leaf key顺序与物理链验证，以及
+locator FP32局部边界和严格有序visitor。EOF必须唯一归约到header root并匹配全部计数、height、字节与
+摘要；公开报告类型明确命名为`Structural`，并提供最大fanout×height proof、node前缀展开和读取buffer
+的保守内存估算。空树不触发node I/O。
 
 这仍不是point-route功能完成。writer的正式内存/容量计划与External sort适配、双向scrub、format 1.3
 组合及故障/性能矩阵仍按本ADR保持开放。

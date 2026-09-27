@@ -3,6 +3,7 @@
 mod file;
 mod format;
 mod reader;
+mod scrub;
 mod writer;
 
 use std::cmp::Ordering;
@@ -20,6 +21,7 @@ pub use format::{
     encode_point_route_leaf,
 };
 pub use reader::{PointRouteIndex, PointRouteMetrics, PointRouteMetricsSnapshot};
+pub use scrub::PointRouteStructuralScrubReport;
 pub use writer::{PointRouteStreamOutput, PointRouteStreamWriter, build_point_route_file};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -102,5 +104,7 @@ pub(crate) fn limit(message: impl Into<String>) -> StableError {
     StableError::new("PAGED_VECTOR_POINT_ROUTE_LIMIT", message)
 }
 
+#[cfg(test)]
+mod scrub_tests;
 #[cfg(test)]
 mod tests;

@@ -32,6 +32,10 @@ struct MetricsInner {
     budget_rejections: AtomicU64,
     deadline_rejections: AtomicU64,
     maximum_level_tasks: AtomicU64,
+    scrub_read_calls: AtomicU64,
+    scrub_read_bytes: AtomicU64,
+    scrub_nodes_verified: AtomicU64,
+    digest_failures: AtomicU64,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -55,6 +59,10 @@ pub struct PointRouteMetricsSnapshot {
     pub budget_rejections: u64,
     pub deadline_rejections: u64,
     pub maximum_level_tasks: u64,
+    pub scrub_read_calls: u64,
+    pub scrub_read_bytes: u64,
+    pub scrub_nodes_verified: u64,
+    pub digest_failures: u64,
 }
 
 impl PointRouteMetrics {
@@ -75,7 +83,36 @@ impl PointRouteMetrics {
             budget_rejections: load(&self.inner.budget_rejections),
             deadline_rejections: load(&self.inner.deadline_rejections),
             maximum_level_tasks: load(&self.inner.maximum_level_tasks),
+            scrub_read_calls: load(&self.inner.scrub_read_calls),
+            scrub_read_bytes: load(&self.inner.scrub_read_bytes),
+            scrub_nodes_verified: load(&self.inner.scrub_nodes_verified),
+            digest_failures: load(&self.inner.digest_failures),
         }
+    }
+
+    pub(super) fn record_rejection(&self, error: &StableError) {
+        match error.code.as_str() {
+            "BUDGET_EXCEEDED" => add(&self.inner.budget_rejections, 1),
+            "DEADLINE_EXCEEDED" => add(&self.inner.deadline_rejections, 1),
+            _ => {}
+        }
+    }
+
+    pub(super) fn record_scrub_read(&self, bytes: usize) {
+        add(&self.inner.scrub_read_calls, 1);
+        add(&self.inner.scrub_read_bytes, bytes as u64);
+    }
+
+    pub(super) fn record_scrub_node(&self) {
+        add(&self.inner.scrub_nodes_verified, 1);
+    }
+
+    pub(super) fn record_read_failure(&self) {
+        add(&self.inner.read_failures, 1);
+    }
+
+    pub(super) fn record_digest_failure(&self) {
+        add(&self.inner.digest_failures, 1);
     }
 }
 
@@ -136,6 +173,26 @@ impl PointRouteIndex {
         IndexMemoryEstimate::new(checked_add(checked_add(output, tasks)?, node_work)?, 0)
     }
 
+    pub fn structural_scrub_memory(&self) -> Result<IndexMemoryEstimate> {
+        super::scrub::structural_scrub_memory(self.maximum_node_bytes, self.summary)
+    }
+
+    pub fn scrub_structural(
+        &self,
+        budget: &mut ResourceBudget,
+        visitor: impl FnMut(&super::PointRouteRecord, &mut ResourceBudget) -> Result<()>,
+    ) -> Result<super::PointRouteStructuralScrubReport> {
+        super::scrub::scrub_point_route(
+            self.source.as_ref(),
+            self.maximum_node_bytes,
+            self.identity,
+            self.summary,
+            budget,
+            &self.metrics,
+            visitor,
+        )
+    }
+
     pub fn locate(
         &self,
         keys: &[PointRouteKey],
@@ -149,7 +206,7 @@ impl PointRouteIndex {
         }
         // Complete candidate preflight precedes allocations and the first node read.
         if let Err(error) = budget.consume_candidates(keys.len()) {
-            self.record_rejection(&error);
+            self.metrics.record_rejection(&error);
             return Err(error);
         }
         self.batch_memory(keys.len())?;
@@ -250,7 +307,7 @@ impl PointRouteIndex {
     ) -> Result<super::PointRouteNode> {
         validate_locator(locator, self.summary, self.maximum_node_bytes)?;
         if let Err(error) = budget.consume_io(u64::from(locator.bytes)) {
-            self.record_rejection(&error);
+            self.metrics.record_rejection(&error);
             return Err(error);
         }
         let mut bytes = Vec::new();
@@ -259,7 +316,7 @@ impl PointRouteIndex {
             .map_err(|_| limit("point-route node allocation failed"))?;
         bytes.resize(locator.bytes as usize, 0);
         if let Err(error) = self.source.read_exact_at(locator.offset, &mut bytes) {
-            add(&self.metrics.inner.read_failures, 1);
+            self.metrics.record_read_failure();
             return Err(source_io(error));
         }
         add(&self.metrics.inner.read_calls, 1);
@@ -287,14 +344,6 @@ impl PointRouteIndex {
             &self.metrics.inner.misses,
             candidates.saturating_sub(hits) as u64,
         );
-    }
-
-    fn record_rejection(&self, error: &StableError) {
-        match error.code.as_str() {
-            "BUDGET_EXCEEDED" => add(&self.metrics.inner.budget_rejections, 1),
-            "DEADLINE_EXCEEDED" => add(&self.metrics.inner.deadline_rejections, 1),
-            _ => {}
-        }
     }
 }
 
