@@ -94,6 +94,20 @@ struct TestWorkspaceProducer;
 #[derive(Debug)]
 struct RewritingEmitter;
 
+#[derive(Debug, Clone, Copy)]
+enum SeekableFailureMode {
+    Error,
+    Overrun,
+    Panic,
+    Exit,
+}
+
+#[derive(Debug)]
+struct FailingSeekableProducer(SeekableFailureMode);
+
+#[derive(Debug)]
+struct FailingSeekableEmitter(SeekableFailureMode);
+
 impl ArtifactSeekableFileEmitter for RewritingEmitter {
     fn maximum_bytes(&self) -> u64 {
         8
@@ -117,6 +131,53 @@ impl ArtifactSeekableFileEmitter for RewritingEmitter {
             ));
         }
         Ok(())
+    }
+}
+
+impl ArtifactSeekableFileEmitter for FailingSeekableEmitter {
+    fn maximum_bytes(&self) -> u64 {
+        8
+    }
+
+    fn emit(&mut self, output: &mut dyn ArtifactReadWriteSeek) -> Result<()> {
+        output
+            .write_all(b"partial")
+            .map_err(|error| StableError::new("TEST_SEEKABLE", error.to_string()))?;
+        match self.0 {
+            SeekableFailureMode::Error => Err(StableError {
+                code: "TEST_SEEKABLE_FAILURE".into(),
+                message: "injected seekable emitter failure".into(),
+                retryable: true,
+            }),
+            SeekableFailureMode::Overrun => output
+                .write_all(b"xx")
+                .map_err(|error| StableError::new("TEST_SEEKABLE_OVERRUN", error.to_string())),
+            SeekableFailureMode::Panic => panic!("injected seekable emitter panic"),
+            SeekableFailureMode::Exit => std::process::exit(86),
+        }
+    }
+}
+
+impl ArtifactWorkspaceProducer for FailingSeekableProducer {
+    fn plan(&self) -> ArtifactWorkspacePlan {
+        ArtifactWorkspacePlan {
+            maximum_scratch_bytes: 8,
+            maximum_workspace_bytes: 9,
+            maximum_scratch_entries: 1,
+            maximum_final_bytes: 1,
+            final_file_count: 1,
+        }
+    }
+
+    fn produce(
+        self: Box<Self>,
+        workspace: &mut dyn ArtifactBuildWorkspace,
+    ) -> Result<ArtifactWorkspaceBuildOutput> {
+        workspace.write_seekable_scratch(&mut FailingSeekableEmitter(self.0))?;
+        Err(StableError::new(
+            "TEST_SEEKABLE_FAILURE",
+            "failing seekable emitter unexpectedly completed",
+        ))
     }
 }
 
@@ -455,6 +516,136 @@ fn generic_workspace_publication_is_atomic_verified_and_typed() {
         .unwrap();
     assert_eq!(snapshot.files.len(), 2);
     assert_eq!(snapshot.files["data.bin"].metadata.bytes, 4);
+}
+
+#[test]
+fn seekable_scratch_error_and_overrun_never_publish_or_leak_capacity() {
+    for (offset, mode, expected) in [
+        (0, SeekableFailureMode::Error, "TEST_SEEKABLE_FAILURE"),
+        (1, SeekableFailureMode::Overrun, "TEST_SEEKABLE_OVERRUN"),
+    ] {
+        let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+        let store = LocalArtifactStore::open(root.path()).unwrap();
+        let seed = seed(700 + offset);
+        let error = store
+            .publish_workspace(seed.clone(), Box::new(FailingSeekableProducer(mode)))
+            .unwrap_err();
+        assert_eq!(error.code, expected);
+        assert!(!store.contains(&seed.key).unwrap());
+        assert_eq!(
+            store.device_io.snapshot().unwrap().capacity.reserved_bytes,
+            0
+        );
+        assert!(
+            fs::read_dir(root.path().join(crate::staging::DIRECTORY))
+                .unwrap()
+                .all(|entry| entry.unwrap().file_name() == ".layout-v1")
+        );
+    }
+}
+
+#[test]
+fn seekable_scratch_panic_cleans_staging_and_allows_retry() {
+    let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let store = LocalArtifactStore::open(root.path()).unwrap();
+    let failed_seed = seed(710);
+    let unwind = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = store.publish_workspace(
+            failed_seed.clone(),
+            Box::new(FailingSeekableProducer(SeekableFailureMode::Panic)),
+        );
+    }));
+    assert!(unwind.is_err());
+    assert!(!store.contains(&failed_seed.key).unwrap());
+    assert_eq!(
+        store.device_io.snapshot().unwrap().capacity.reserved_bytes,
+        0
+    );
+    assert!(
+        fs::read_dir(root.path().join(crate::staging::DIRECTORY))
+            .unwrap()
+            .all(|entry| entry.unwrap().file_name() == ".layout-v1")
+    );
+    store
+        .publish_workspace(seed(711), Box::new(TestWorkspaceProducer))
+        .unwrap();
+}
+
+#[test]
+fn seekable_scratch_process_exit_is_reconciled_before_retry() {
+    let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .arg("--exact")
+        .arg("external_workspace::tests::seekable_scratch_emitter_process_exit_probe")
+        .arg("--nocapture")
+        .env("COGNIVIUM_SEEKABLE_EXIT_ROOT", root.path())
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(86));
+
+    let store = LocalArtifactStore::open(root.path()).unwrap();
+    assert!(!store.contains(&seed(720).key).unwrap());
+    assert!(
+        fs::read_dir(root.path().join(crate::staging::DIRECTORY))
+            .unwrap()
+            .all(|entry| entry.unwrap().file_name() == ".layout-v1")
+    );
+    store
+        .publish_workspace(seed(721), Box::new(TestWorkspaceProducer))
+        .unwrap();
+}
+
+#[test]
+fn seekable_scratch_emitter_process_exit_probe() {
+    let Some(root) = std::env::var_os("COGNIVIUM_SEEKABLE_EXIT_ROOT") else {
+        return;
+    };
+    let store = LocalArtifactStore::open(root).unwrap();
+    let _ = store.publish_workspace(
+        seed(720),
+        Box::new(FailingSeekableProducer(SeekableFailureMode::Exit)),
+    );
+    panic!("seekable emitter process-exit hook was not reached");
+}
+
+#[test]
+fn every_generic_seekable_workspace_io_phase_fails_without_visibility() {
+    for (offset, point) in [
+        crate::PublishFailurePoint::ScratchWrite,
+        crate::PublishFailurePoint::ScratchOpen,
+        crate::PublishFailurePoint::ScratchRemove,
+        crate::PublishFailurePoint::FileSync,
+        crate::PublishFailurePoint::TemporaryDirectorySync,
+        crate::PublishFailurePoint::Rename,
+        crate::PublishFailurePoint::ParentDirectorySync,
+        crate::PublishFailurePoint::StagingDirectorySync,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+        let store = LocalArtifactStore::open(root.path()).unwrap();
+        store.inject_once(point);
+        let seed = seed(730 + offset as u64);
+        assert_eq!(
+            store
+                .publish_workspace(seed.clone(), Box::new(TestWorkspaceProducer))
+                .unwrap_err()
+                .code,
+            "ARTIFACT_INJECTED_FAILURE"
+        );
+        assert!(!store.contains(&seed.key).unwrap());
+        assert_eq!(
+            store.device_io.snapshot().unwrap().capacity.reserved_bytes,
+            0
+        );
+        assert!(
+            fs::read_dir(root.path().join(crate::staging::DIRECTORY))
+                .unwrap()
+                .all(|entry| entry.unwrap().file_name() == ".layout-v1"),
+            "fault point {point:?} left private staging"
+        );
+    }
 }
 
 #[test]

@@ -69,12 +69,14 @@ byte分别翻转后的拒绝。10,000条fixture进一步证明多层树递归计
 5,000条sorted cursor与buffered helper逐字节相同；tuple前缀、跨tenant和UTF-8顺序与typed比较一致，
 48字节value的每一bit翻转均被拒绝，并覆盖非法escape/trailing、cursor中途错误与逆序输入。
 
-通用workspace/store回归为57项通过、3项持久介质测试显式忽略；API增至34项，资源治理42项通过。
+通用workspace/store回归为62项通过、3项持久介质测试显式忽略；API为34项，资源治理42项通过。
 seekable测试覆盖同文件读写回填、实际EOF/高水位一致、完整摘要重开、计划峰值，以及声明上限以内仍
 试图越过已写高水位制造稀疏洞的拒绝。共通verified copy另覆盖64 KiB分块次数、长度/摘要/源I/O错误
 及错误后的consume-once语义。真实LocalArtifactStore测试以5,000条记录串联seekable scratch、两次
 structural scrub、强摘要copy final、final重开、scratch删除、Manifest原子发布及发布后精确查询，并以
 `full_artifact=false`明确不冒充FP32双向证明。strict Clippy、架构、正式文档与ARM64交叉检查均通过。
+seekable scratch另覆盖中途可重试错误、计划越界、panic、独立进程写入prefix后退出及全部八个Store I/O/
+发布故障点；每个case均验证generation不可见、staging可收敛、capacity归零并可健康重试。
 
 ## 开放项
 
