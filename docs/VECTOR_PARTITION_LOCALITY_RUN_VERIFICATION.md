@@ -21,6 +21,10 @@
   typed ID、dimension、有限FP32及严格`(tenant, resource ID)`顺序。assignment source在首读前绑定模型
   verify/spec/model shape、冻结locality shape与identity，沿调用方共享预算逐条产生assignment并直接喂给
   locality sort，不构造全量assigned集合。
+- `PartitionLocalityAuthorityFactory`为内存与磁盘authority提供同一可重开端口；规范训练计划绑定provider
+  identity、完整spec、精确vector shape和provider内存估算。训练provider每次visit都获得新cursor并复核
+  count/order/vector，训练产物必须匹配计划。组合helper再重开来源完成profile及assignment，并从精确shape
+  构造SortPlan；Reject/Raw由领域层覆盖，调用方只能配置资源策略。
 - key/value BLAKE3 golden冻结跨x86-64/ARM64 wire语义。
 
 ## 自动验证
@@ -32,7 +36,7 @@ shape边界及跨架构golden。1,000条乱序typed记录在每run最多7条、f
 空输入。点路由原有10,000条、137-run、5-pass持久workspace发布E2E保持通过。strict Clippy、ARM64
 纯Rust交叉编译、架构与正式文档门禁通过。另以真实portable centroid provider完成三条FP32 authority的
 训练、模型打开、预算化assignment、3-run/2-pass sort与typed cursor回读，并证明增量shape与batch shape
-完全相同、逆序authority失败关闭。
+完全相同、逆序authority及篡改训练内存计划失败关闭。
 
 ## 未完成边界
 

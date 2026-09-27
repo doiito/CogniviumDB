@@ -10,8 +10,6 @@ use cognivium_external_sort::{
 };
 use cognivium_index_api::VectorMetric;
 use cognivium_index_api::partitioning::{VectorPartitioner, VectorPartitioningSpec};
-use cognivium_index_api::quantization::VectorQuantizationInput;
-use cognivium_index_api::segmented_quantization::ReplayableVectorSource;
 use cognivium_index_api::{
     ArtifactBuildWorkspace, ArtifactFile, ArtifactFileEmitter, ArtifactRangeFile,
     ArtifactReadWriteSeek, ArtifactSeekableFileEmitter, ScratchArtifact, ScratchId,
@@ -231,23 +229,11 @@ impl PartitionLocalityAuthoritySource for VecAuthoritySource {
 }
 
 #[derive(Debug)]
-struct VecReplaySource {
-    vectors: Vec<Vec<f32>>,
-}
+struct VecAuthorityFactory(Vec<PartitionLocalityAuthorityRecord>);
 
-impl ReplayableVectorSource for VecReplaySource {
-    fn shape(&self) -> VectorQuantizationInput {
-        VectorQuantizationInput {
-            vector_count: self.vectors.len() as u64,
-            vector_elements: (self.vectors.len() * identity().dimension as usize) as u64,
-        }
-    }
-
-    fn visit(&mut self, visitor: &mut dyn FnMut(u64, &[f32]) -> Result<()>) -> Result<()> {
-        for (ordinal, vector) in self.vectors.iter().enumerate() {
-            visitor(ordinal as u64, vector)?;
-        }
-        Ok(())
+impl PartitionLocalityAuthorityFactory for VecAuthorityFactory {
+    fn open(&self) -> Result<Box<dyn PartitionLocalityAuthoritySource + '_>> {
+        Ok(Box::new(VecAuthoritySource(self.0.clone().into_iter())))
     }
 }
 
@@ -541,8 +527,8 @@ fn replayed_authority_profiles_assigns_and_sorts_without_collecting_assigned_rec
             vector: vec![10.0, 10.0, 10.0, 10.0],
         },
     ];
-    let mut profiling = VecAuthoritySource(authority.clone().into_iter());
-    let shape = profile_partition_locality_authority(&mut profiling, identity).unwrap();
+    let factory = VecAuthorityFactory(authority);
+    let shape = profile_partition_locality_factory(&factory, identity).unwrap();
     assert_eq!(shape.record_count, 3);
 
     let partitioner = PortableCentroidPartitioner::new();
@@ -554,51 +540,46 @@ fn replayed_authority_profiles_assigns_and_sorts_without_collecting_assigned_rec
         max_training_vectors: 3,
         training_iterations: 3,
     };
-    let mut replay = VecReplaySource {
-        vectors: authority
-            .iter()
-            .map(|record| record.vector.clone())
-            .collect(),
-    };
-    let artifact = partitioner.train_model(&spec, &mut replay).unwrap();
-    let model = partitioner.open_model(&spec, &artifact).unwrap();
+    let training_plan = plan_partition_model_training(&partitioner, spec.clone(), 3).unwrap();
+    assert!(training_plan.memory.peak_bytes >= training_plan.memory.retained_bytes);
+    let trained =
+        train_partition_model_from_authority(&factory, &partitioner, &training_plan).unwrap();
+    let model = partitioner.open_model(&spec, &trained.artifact).unwrap();
     let mut budget = ResourceBudget::new(
-        authority.len() * spec.partition_count as usize,
+        3 * spec.partition_count as usize,
         0,
         Deadline::after(Duration::from_secs(5)),
     );
-    let mut replayed = VecAuthoritySource(authority.into_iter());
-    let mut assigned = PartitionLocalityAssignmentSource::new(
-        &mut replayed,
+    let mut workspace = MemoryWorkspace::default();
+    let output = assign_and_sort_partition_locality(
+        &factory,
         model.as_ref(),
         &mut budget,
-        shape,
-        identity,
-    )
-    .unwrap();
-    let mut workspace = MemoryWorkspace::default();
-    let output = sort_partition_locality_records(
-        &mut assigned,
         &mut workspace,
-        plan_with(
-            shape,
-            SortPolicy {
-                maximum_records_per_run: 1,
-                fan_in: 2,
-                ..SortPolicy::default()
-            },
-        ),
-        shape,
-        identity,
+        SortPolicy {
+            maximum_records_per_run: 1,
+            fan_in: 2,
+            ..SortPolicy::default()
+        },
     )
     .unwrap();
-    assert_eq!(output.receipt.source_records, 3);
-    let mut cursor = output.run.as_ref().unwrap().cursor().unwrap();
+    assert_eq!(output.shape, shape);
+    assert_eq!(output.sort.receipt.source_records, 3);
+    let mut cursor = output.sort.run.as_ref().unwrap().cursor().unwrap();
     let mut keys = Vec::new();
     while let Some(record) = cursor.next_record().unwrap() {
         keys.push(record.key);
     }
     assert!(keys.windows(2).all(|pair| pair[0] < pair[1]));
+
+    let mut forged = training_plan;
+    forged.memory.peak_bytes += 1;
+    assert_eq!(
+        train_partition_model_from_authority(&factory, &partitioner, &forged)
+            .unwrap_err()
+            .code,
+        "PAGED_VECTOR_PARTITION_LOCALITY_CONTRACT"
+    );
 }
 
 #[test]

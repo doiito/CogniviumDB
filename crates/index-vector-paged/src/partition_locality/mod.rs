@@ -1,15 +1,15 @@
 //! Canonical External Sort wire for partition-locality ordered vector authority.
 
+mod authority;
+
 use std::fmt::Debug;
 use std::sync::Arc;
 
-use cognivium_common::{ResourceBudget, Result, StableError, checksum};
+use cognivium_common::{Result, StableError, checksum};
 use cognivium_external_sort::{
     DuplicatePolicy, RunCompression, RunReader, SortPlan, SortRecord, SourceShape,
 };
-use cognivium_index_api::partitioning::{
-    LocalityKey, VectorPartitionAssignment, VectorPartitionModel,
-};
+use cognivium_index_api::partitioning::{LocalityKey, VectorPartitionAssignment};
 use cognivium_index_api::{
     ArtifactBuildWorkspace, ArtifactByteSource, ArtifactSourceCursor, ScratchArtifact, ScratchId,
 };
@@ -18,6 +18,15 @@ use serde::Serialize;
 
 use crate::artifact_sort::{
     ArtifactSortErrorDomain, ArtifactSortReceipt, EncodedSortRecordSource, sort_artifact_records,
+};
+
+pub use authority::{
+    PartitionLocalityAssignedSortOutput, PartitionLocalityAssignmentSource,
+    PartitionLocalityAuthorityFactory, PartitionLocalityAuthorityRecord,
+    PartitionLocalityAuthoritySource, PartitionModelTrainingOutput, PartitionModelTrainingPlan,
+    assign_and_sort_partition_locality, plan_partition_model_training,
+    profile_partition_locality_authority, profile_partition_locality_factory,
+    train_partition_model_from_authority,
 };
 
 const KEY_MAGIC: &[u8; 8] = b"CGVPLK01";
@@ -226,172 +235,6 @@ pub struct PartitionLocalityShapeAccumulator {
     shape: PartitionLocalityShape,
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct PartitionLocalityAuthorityRecord {
-    pub tenant: TenantId,
-    pub resource_id: ResourceId,
-    pub source_commit: CommitSeq,
-    pub vector: Vec<f32>,
-}
-
-impl PartitionLocalityAuthorityRecord {
-    fn validate(&self, identity: PartitionLocalityIdentity) -> Result<()> {
-        identity.validate()?;
-        if self.tenant.as_str().len() > crate::config::MAX_STRING_BYTES
-            || self.resource_id.as_str().len() > crate::config::MAX_STRING_BYTES
-            || self.vector.len() != identity.dimension as usize
-            || self.vector.iter().any(|value| !value.is_finite())
-        {
-            return Err(corrupt("partition-locality authority record is invalid"));
-        }
-        Ok(())
-    }
-}
-
-pub trait PartitionLocalityAuthoritySource: Debug {
-    fn next_authority(&mut self) -> Result<Option<PartitionLocalityAuthorityRecord>>;
-}
-
-pub fn profile_partition_locality_authority(
-    source: &mut dyn PartitionLocalityAuthoritySource,
-    identity: PartitionLocalityIdentity,
-) -> Result<PartitionLocalityShape> {
-    let mut shape = PartitionLocalityShapeAccumulator::new(identity)?;
-    let mut previous = None::<(TenantId, ResourceId)>;
-    while let Some(record) = source.next_authority()? {
-        record.validate(identity)?;
-        if previous.as_ref().is_some_and(|(tenant, resource)| {
-            (tenant, resource) >= (&record.tenant, &record.resource_id)
-        }) {
-            return Err(corrupt(
-                "partition-locality authority profile source is not strictly ordered",
-            ));
-        }
-        shape.push_key(&record.tenant, &record.resource_id)?;
-        previous = Some((record.tenant, record.resource_id));
-    }
-    shape.finish()
-}
-
-pub struct PartitionLocalityAssignmentSource<'a> {
-    source: &'a mut dyn PartitionLocalityAuthoritySource,
-    model: &'a dyn VectorPartitionModel,
-    budget: &'a mut ResourceBudget,
-    identity: PartitionLocalityIdentity,
-    frozen_shape: PartitionLocalityShape,
-    observed: PartitionLocalityShapeAccumulator,
-    previous: Option<(TenantId, ResourceId)>,
-    finished: bool,
-}
-
-impl std::fmt::Debug for PartitionLocalityAssignmentSource<'_> {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("PartitionLocalityAssignmentSource")
-            .field("identity", &self.identity)
-            .field("frozen_shape", &self.frozen_shape)
-            .field("finished", &self.finished)
-            .finish_non_exhaustive()
-    }
-}
-
-impl<'a> PartitionLocalityAssignmentSource<'a> {
-    pub fn new(
-        source: &'a mut dyn PartitionLocalityAuthoritySource,
-        model: &'a dyn VectorPartitionModel,
-        budget: &'a mut ResourceBudget,
-        shape: PartitionLocalityShape,
-        identity: PartitionLocalityIdentity,
-    ) -> Result<Self> {
-        let identity = identity.validate()?;
-        let shape = shape.validate()?;
-        model.verify()?;
-        let spec = model.spec();
-        let model_shape = model.shape();
-        if shape.dimension != identity.dimension
-            || spec.dimension != identity.dimension
-            || spec.partition_count != identity.partition_count
-            || model_shape.dimension != identity.dimension
-            || model_shape.partition_count != identity.partition_count
-            || model_shape.locality_key_bytes != LocalityKey::BYTES as u8
-        {
-            return Err(contract(
-                "partition-locality assignment model, shape, and identity disagree",
-            ));
-        }
-        Ok(Self {
-            source,
-            model,
-            budget,
-            identity,
-            frozen_shape: shape,
-            observed: PartitionLocalityShapeAccumulator::new(identity)?,
-            previous: None,
-            finished: false,
-        })
-    }
-
-    fn finish_source(&mut self) -> Result<()> {
-        let observed = self.observed.shape.validate()?;
-        if observed != self.frozen_shape {
-            return Err(contract(
-                "partition-locality authority disagrees with its frozen shape",
-            ));
-        }
-        self.finished = true;
-        Ok(())
-    }
-}
-
-impl PartitionLocalityRecordSource for PartitionLocalityAssignmentSource<'_> {
-    fn next_record(&mut self) -> Result<Option<PartitionLocalityRecord>> {
-        if self.finished {
-            return Ok(None);
-        }
-        let Some(record) = self.source.next_authority()? else {
-            self.finish_source()?;
-            return Ok(None);
-        };
-        record.validate(self.identity)?;
-        if self.previous.as_ref().is_some_and(|(tenant, resource)| {
-            (tenant, resource) >= (&record.tenant, &record.resource_id)
-        }) {
-            return Err(corrupt(
-                "partition-locality authority source is not strictly ordered",
-            ));
-        }
-        let mut observed = self.observed;
-        observed.push_key(&record.tenant, &record.resource_id)?;
-        if observed.shape.record_count > self.frozen_shape.record_count
-            || observed.shape.tenant_bytes > self.frozen_shape.tenant_bytes
-            || observed.shape.resource_id_bytes > self.frozen_shape.resource_id_bytes
-            || observed.shape.maximum_tuple_bytes > self.frozen_shape.maximum_tuple_bytes
-        {
-            return Err(contract(
-                "partition-locality authority exceeds its frozen shape",
-            ));
-        }
-        let assignment = self.model.assign(&record.vector, self.budget)?;
-        if assignment.partition_ordinal >= self.identity.partition_count {
-            return Err(corrupt(
-                "partition model returned an out-of-range assignment",
-            ));
-        }
-        self.observed = observed;
-        self.previous = Some((record.tenant.clone(), record.resource_id.clone()));
-        Ok(Some(PartitionLocalityRecord {
-            key: PartitionLocalityKey::new(
-                record.tenant,
-                assignment.partition_ordinal,
-                assignment.locality_key,
-                record.resource_id,
-            ),
-            source_commit: record.source_commit,
-            vector: record.vector,
-        }))
-    }
-}
-
 impl PartitionLocalityShapeAccumulator {
     pub fn new(identity: PartitionLocalityIdentity) -> Result<Self> {
         let identity = identity.validate()?;
@@ -444,6 +287,10 @@ impl PartitionLocalityShapeAccumulator {
 
     pub fn finish(self) -> Result<PartitionLocalityShape> {
         self.shape.validate()
+    }
+
+    pub const fn shape(&self) -> PartitionLocalityShape {
+        self.shape
     }
 }
 
@@ -840,7 +687,7 @@ fn corrupt(message: impl Into<String>) -> StableError {
     StableError::new("PAGED_VECTOR_PARTITION_LOCALITY_CORRUPT", message)
 }
 
-fn contract(message: impl Into<String>) -> StableError {
+pub(super) fn contract(message: impl Into<String>) -> StableError {
     StableError::new("PAGED_VECTOR_PARTITION_LOCALITY_CONTRACT", message)
 }
 

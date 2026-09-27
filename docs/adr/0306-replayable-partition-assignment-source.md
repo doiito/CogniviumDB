@@ -1,6 +1,6 @@
 # ADR 0306：可重放分区训练与Assignment Source
 
-- 状态：Accepted；独立训练/profile/assignment适配层先行，format 1.3 producer后续接线
+- 状态：Accepted；可重放factory、规范训练计划及profile/assignment/sort适配层完成，format 1.3 producer后续接线
 - 日期：2026-09-28
 - 关联：ADR-0298、ADR-0302、ADR-0303、ADR-0305
 
@@ -18,8 +18,8 @@ shape与assignment读取不同的逻辑来源，则可能把模型、冻结计�
 
 ### 单一可重放authority
 
-把`OrderedCursorFactory`及其向量replay adapter作为构建层共通端口。分区构建按以下顺序重开同一已验证
-authority来源：
+以公开`PartitionLocalityAuthorityFactory`作为内存与磁盘构建层共通端口，每次打开只保留一个当前record。
+分区构建按以下顺序重开同一已验证authority来源：
 
 1. partitioner训练；provider可按`ReplayableVectorSource`合同执行确定性多遍访问；
 2. 常量空间profile，精确累计record、tenant/ID总字节及同record最大tuple；
@@ -41,7 +41,9 @@ assignment factory构造时验证模型自身、spec dimension/partition count�
 
 ### 所有权与可复用性
 
-训练函数返回规范模型artifact并立即执行inspect；调用方随后通过同一provider打开模型。assignment source
+训练计划在首个visit前绑定provider identity、完整spec、精确vector count/elements及provider
+`IndexMemoryEstimate`；执行时重建规范计划并逐字段相等，拒绝任何篡改。训练函数返回规范模型artifact并
+立即执行inspect，要求训练count/dimension/partition/locality宽度与计划一致；调用方随后通过同一provider打开模型。assignment source
 借用factory、model及预算，不拥有workspace、不发布文件，也不决定sort策略。它只完成
 `OrderedRecordCursor -> PartitionLocalityRecordSource`适配，因此可同时用于buffered与external producer。
 

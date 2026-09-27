@@ -57,7 +57,7 @@ repair发布准备实现完整候选namespace身份快照、语义验证器写�
 
 [ADR-0305](docs/adr/0305-partition-locality-run-and-shared-artifact-sort.md)进一步冻结分区locality run：External Sort字节key与`(tenant, partition ordinal, locality, resource ID)`类型顺序完全一致，value逐bit保存FP32并以完整key摘要防止有效key/value互换；精确shape使用同一记录tuple最大值，verified cursor只从强校验run产生类型化记录。Artifact-workspace外排现已抽成算法无关私有内核，point-route与locality分别保留typed codec、plan门禁及稳定错误域；locality已通过143个初始run、5轮归并的typed E2E。assignment pass与1.3双数据发射继续开放，验证见[Locality Run验证](docs/VECTOR_PARTITION_LOCALITY_RUN_VERIFICATION.md)。
 
-[ADR-0306](docs/adr/0306-replayable-partition-assignment-source.md)又将分区训练/profile/assignment固定为同一可重放authority的独立顺序遍历：增量shape accumulator严格验证typed ID、FP32与来源顺序，assignment source在首读前绑定模型spec/shape/identity并沿调用方预算逐条产生locality record。真实portable centroid训练→打开→assignment→locality多轮外排已验证；模型final接线及format 1.3组合producer仍保持硬闸关闭。
+[ADR-0306](docs/adr/0306-replayable-partition-assignment-source.md)又将分区训练/profile/assignment固定为同一可重放authority的独立顺序遍历：公开factory每次训练visit/profile/assignment均重开来源并复核typed ID、FP32、数量与严格顺序；规范训练计划绑定provider identity、完整spec、输入shape和峰值/retained内存，篡改在训练前拒绝。统一helper以常量空间执行profile→预算化assignment→精确SortPlan→locality多轮外排，并强制Reject/Raw领域策略。真实portable centroid端到端已验证；模型final与format 1.3组合producer仍保持硬闸关闭。
 
 [ADR-0307](docs/adr/0307-partition-model-file-envelope.md)进一步交付provider-neutral分区模型文件：固定little-endian header绑定provider identity、完整训练spec/shape与私有artifact摘要，body BLAKE3、header CRC和全零reserved覆盖整个文件；consume-once emitter不复制payload，inspect在完整性验证后借用artifact slice。Store-owned final阶段使用精确零scratch workspace计划，写后以64 KiB有界窗口重算artifact/body/完整文件摘要并交叉验证元数据；真实持久workspace已完成原子Manifest发布与range重开。完整规范文件摘要成为partition-directory与point-route的跨文件模型身份。验证见[分区模型文件验证](docs/VECTOR_PARTITION_MODEL_FILE_VERIFICATION.md)。
 
