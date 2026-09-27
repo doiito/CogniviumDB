@@ -2,6 +2,8 @@
 
 mod file;
 mod format;
+mod plan;
+mod writer;
 
 use std::cmp::Ordering;
 
@@ -17,6 +19,12 @@ pub use format::{
     EncodedPartitionDirectoryNode, PartitionDirectoryChild, PartitionDirectoryNode,
     PartitionDirectoryNodeEntry, PartitionDirectoryNodeKind, decode_partition_directory_node,
     encode_partition_directory_internal, encode_partition_directory_leaf,
+};
+pub use plan::{
+    PartitionDirectoryBuildPlan, PartitionDirectoryBuildShape, plan_partition_directory_build,
+};
+pub use writer::{
+    PartitionDirectoryStreamOutput, PartitionDirectoryStreamWriter, build_partition_directory_file,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

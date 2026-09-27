@@ -7,6 +7,7 @@ const MAGIC: &[u8; 8] = b"CGVPDN1\0";
 const MAJOR: u16 = 1;
 const MINOR: u16 = 0;
 const FIXED_HEADER_BYTES: usize = 160;
+pub(super) const PARTITION_DIRECTORY_NODE_PREFIX_BYTES: usize = FIXED_HEADER_BYTES;
 const HEADER_CRC_OFFSET: usize = 124;
 const RESTART_INTERVAL: usize = 16;
 
