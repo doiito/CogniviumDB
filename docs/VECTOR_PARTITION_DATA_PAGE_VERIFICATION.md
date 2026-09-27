@@ -1,7 +1,7 @@
-# 分区局部向量数据页wire验证记录
+# 分区局部向量数据页与文件验证记录
 
 日期：2026-09-28
-状态：通用record/page wire complete；文件计划、writer/reader与format 1.3组合producer未完成
+状态：record/page/file wire、精确计划、writer与顺序语义readback complete；format 1.3组合producer未完成
 
 ## 已交付
 
@@ -18,23 +18,35 @@
 - Raw、LZ4-fast和Zstandard-level-1统一通过共享`PageCodecRuntime`扩展点；codec最坏输出先受page上限约束，
   只有encoded payload严格小于decoded payload时才保留压缩，否则生成唯一Raw表示。解码同时执行16 KiB～
   4 MiB绝对上限和1～4096显式最大膨胀倍率。
+- 256字节文件header绑定page identity、目标页、请求codec、partition/representation model摘要、
+  representation-independent locality layout摘要、精确record/page/tenant/非空partition/file计数和完整
+  page-region BLAKE3；header CRC与全零reserved覆盖其余字节，空文件有唯一表示。
+- planner从可重放source按真实partition边界执行与writer相同的封页和codec决策，冻结精确final bytes、shape、
+  page/layout摘要和零retained内存上界；workspace计划为零scratch、一个精确final。writer第二次重放逐项比较
+  全部shape和摘要，source数量、顺序、表示或内容漂移均使私有输出失败。
+- final写出后通过`ArtifactByteSource`按物理offset重开，逐页复核offset/ordinal链、全部CRC、全局tuple顺序、
+  tenant/partition连续性、layout/page/file摘要和精确EOF。readback只保留一页及上一typed key；codec session
+  内存由共享runtime预算独立承担。
 
 ## 自动验证
 
-10项定向测试覆盖Raw FP32逐bit往返、两种内置压缩codec、不可获益时Raw回退、跨tenant/partition、重复、
+16项定向测试覆盖Raw FP32逐bit往返、两种内置压缩codec、不可获益时Raw回退、跨tenant/partition、重复、
 错误表示宽度、非有限FP32、空页、错误identity/offset/ordinal、截断/尾随、伪造count和独立fence/decoded
-checksum。Raw规范页的每一个bit位置均逐一翻转并确认失败关闭。跨x86-64/ARM64固定fixture页BLAKE3为：
+checksum；另覆盖空文件、93-record/3-partition多页精确计划、二次source漂移、伪造内存计划、数据区损坏及
+持久`LocalArtifactStore`原子发布/重开。Raw规范页与文件header的每一个bit位置均逐一翻转并确认失败关闭。
+跨x86-64/ARM64固定fixture页和文件header BLAKE3分别为：
 
 ```text
 0d83a3925fd36c47d18a6cfe2dd0c4833bbd8aa9f92aa77c1b22698cccf330a0
+5c4dfdc7f6430043fe7e1902930f36935479d910ba171ac956d99b6a1133b0b0
 ```
 
-当前paged-vector库完整测试为162项通过、2项库内介质测试显式忽略；另有3项持久介质性能测试仅在提供
+当前paged-vector库完整测试为168项通过、2项库内介质测试显式忽略；另有3项持久介质性能测试仅在提供
 持久测试根时运行。strict Clippy通过。双架构交叉编译与正式文档/架构门禁在提交前复核。
 
 ## 未完成边界
 
-该结果只证明page wire，不表示format 1.3可构建或查询。下一阶段仍须实现256字节文件header、精确容量/
-内存计划、有界流式封页、source重放一致性、写后顺序scrub、量化表示provider端口，以及从page observation
-单遍派生partition-directory和point-route。两个数据文件的record/layout一致性、FP32 locator反向证明、
+该结果证明独立数据文件可以被精确构建和完整校验，不表示format 1.3已经组合或可查询。下一阶段仍须实现
+locality sorted-run到FP32 source的适配、量化表示provider端口，以及从page observation单遍派生
+partition-directory和point-route。两个数据文件的record/layout一致性、FP32 locator反向证明、
 查询extent扫描、故障注入和持久HDD性能门禁完成前，版本硬闸继续拒绝1.3发布。

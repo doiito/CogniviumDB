@@ -1,6 +1,17 @@
+use std::io;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use cognivium_common::Result;
+use cognivium_index_api::{
+    ArtifactBuildWorkspace, ArtifactByteSource, ArtifactFileEmitter, ArtifactManifestSeed,
+    ArtifactStore, ArtifactWorkspaceBuildOutput, ArtifactWorkspacePlan, ArtifactWorkspaceProducer,
+    ArtifactWorkspaceVerification, FormatVersion, IndexWatermark,
+};
+use cognivium_index_artifact_local::LocalArtifactStore;
 use cognivium_page_codec::{
     PageCodecDecoderPool, PageCodecEncoderPool, PageCodecKey, PageCodecRuntime,
 };
+use cognivium_types::{Generation, IndexId, ProviderId};
 
 use super::*;
 
@@ -86,6 +97,115 @@ fn pools() -> (PageCodecEncoderPool, PageCodecDecoderPool) {
         PageCodecEncoderPool::with_runtime(runtime.clone()),
         PageCodecDecoderPool::with_runtime(runtime),
     )
+}
+
+#[derive(Debug)]
+struct VecRecordFactory {
+    records: Vec<PartitionDataRecord>,
+    opens: AtomicUsize,
+    drift_after_first_open: bool,
+}
+
+impl VecRecordFactory {
+    fn new(records: Vec<PartitionDataRecord>) -> Self {
+        Self {
+            records,
+            opens: AtomicUsize::new(0),
+            drift_after_first_open: false,
+        }
+    }
+
+    fn drifting(records: Vec<PartitionDataRecord>) -> Self {
+        Self {
+            records,
+            opens: AtomicUsize::new(0),
+            drift_after_first_open: true,
+        }
+    }
+}
+
+impl PartitionDataRecordFactory for VecRecordFactory {
+    fn open(&self) -> Result<Box<dyn PartitionDataRecordSource + '_>> {
+        let open = self.opens.fetch_add(1, Ordering::Relaxed);
+        let mut records = self.records.clone();
+        if self.drift_after_first_open && open != 0 {
+            records.last_mut().unwrap().representation[0] ^= 1;
+        }
+        Ok(Box::new(VecRecordSource {
+            records: records.into_iter(),
+        }))
+    }
+}
+
+#[derive(Debug)]
+struct VecRecordSource {
+    records: std::vec::IntoIter<PartitionDataRecord>,
+}
+
+impl PartitionDataRecordSource for VecRecordSource {
+    fn next_record(&mut self) -> Result<Option<PartitionDataRecord>> {
+        Ok(self.records.next())
+    }
+}
+
+#[derive(Debug)]
+struct BytesSource(Vec<u8>);
+
+impl ArtifactByteSource for BytesSource {
+    fn len(&self) -> u64 {
+        self.0.len() as u64
+    }
+
+    fn read_exact_at(&self, offset: u64, output: &mut [u8]) -> io::Result<()> {
+        let start = usize::try_from(offset)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "offset"))?;
+        let end = start
+            .checked_add(output.len())
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "range"))?;
+        let source = self
+            .0
+            .get(start..end)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "range"))?;
+        output.copy_from_slice(source);
+        Ok(())
+    }
+}
+
+fn file_records() -> Vec<PartitionDataRecord> {
+    let identity = quantized_identity(512);
+    let mut records = Vec::new();
+    for (tenant, partition, count) in [
+        ("tenant-a", 0_u32, 40_u16),
+        ("tenant-a", 1_u32, 20_u16),
+        ("tenant-b", 0_u32, 33_u16),
+    ] {
+        for sequence in 0..count {
+            let mut locality = [0_u8; LocalityKey::BYTES];
+            locality[..2].copy_from_slice(&sequence.to_be_bytes());
+            locality[15] = (sequence as u8).wrapping_mul(29);
+            records.push(PartitionDataRecord {
+                key: PartitionDataKey::new(
+                    TenantId::parse(tenant).unwrap(),
+                    partition,
+                    LocalityKey(locality),
+                    ResourceId::parse(format!("resource-{sequence:05}")).unwrap(),
+                ),
+                source_commit: CommitSeq(10_000 + u64::from(sequence)),
+                representation: vec![(sequence as u8) & 3; identity.representation_bytes as usize],
+            });
+        }
+    }
+    records
+}
+
+fn file_config(codec: PageCodecKey) -> PartitionDataBuildConfig {
+    PartitionDataBuildConfig {
+        page: quantized_identity(512),
+        target_decoded_payload_bytes: 16 * 1024,
+        requested_codec: codec,
+        partition_model_digest: [0x31; 32],
+        representation_model_digest: [0x72; 32],
+    }
 }
 
 fn roundtrip(
@@ -386,4 +506,209 @@ fn page_wire_has_a_cross_architecture_golden_digest() {
         blake3::hash(&page).to_hex().as_str(),
         "0d83a3925fd36c47d18a6cfe2dd0c4833bbd8aa9f92aa77c1b22698cccf330a0"
     );
+}
+
+#[test]
+fn exact_file_plan_emits_and_semantically_reopens_multiple_partitions() {
+    let factory = VecRecordFactory::new(file_records());
+    let runtime = PageCodecRuntime::isolated_with_builtins();
+    let plan =
+        plan_partition_data_build(&factory, file_config(PageCodecKey::zstd_level1()), &runtime)
+            .unwrap();
+    assert_eq!(plan.shape.record_count, 93);
+    assert_eq!(plan.shape.page_count, 5);
+    assert_eq!(plan.shape.tenant_count, 2);
+    assert_eq!(plan.shape.nonempty_partition_count, 3);
+    assert_eq!(plan.final_bytes, plan.summary.file_bytes);
+    assert!(plan.memory.peak_bytes > u64::from(plan.config.page.maximum_page_bytes));
+
+    let mut emitter =
+        PartitionDataFileEmitter::new(&factory, plan.clone(), runtime.clone()).unwrap();
+    let mut file = Vec::new();
+    emitter.emit(&mut file).unwrap();
+    assert_eq!(file.len() as u64, plan.final_bytes);
+    assert_eq!(factory.opens.load(Ordering::Relaxed), 2);
+    let report = verify_partition_data_source(&BytesSource(file.clone()), &plan, &runtime).unwrap();
+    assert_eq!(report.checked_bytes, file.len() as u64);
+    assert_eq!(report.checked_pages, 5);
+    assert_eq!(report.checked_records, 93);
+    assert_eq!(report.file_digest, *blake3::hash(&file).as_bytes());
+    assert!(emitter.emit(&mut Vec::new()).is_err());
+}
+
+#[test]
+fn empty_file_plan_and_header_are_canonical() {
+    let factory = VecRecordFactory::new(Vec::new());
+    let runtime = PageCodecRuntime::isolated_with_builtins();
+    let plan =
+        plan_partition_data_build(&factory, file_config(PageCodecKey::raw()), &runtime).unwrap();
+    assert_eq!(plan.shape, PartitionDataBuildShape::default());
+    assert_eq!(plan.final_bytes, PARTITION_DATA_FILE_HEADER_BYTES as u64);
+    assert_eq!(
+        plan.identity.locality_layout_digest,
+        *blake3::hash(&[]).as_bytes()
+    );
+    assert_eq!(plan.summary.pages_digest, *blake3::hash(&[]).as_bytes());
+    let mut emitter =
+        PartitionDataFileEmitter::new(&factory, plan.clone(), runtime.clone()).unwrap();
+    let mut file = Vec::new();
+    emitter.emit(&mut file).unwrap();
+    let report = verify_partition_data_source(&BytesSource(file), &plan, &runtime).unwrap();
+    assert_eq!(report.checked_pages, 0);
+    assert_eq!(report.checked_records, 0);
+}
+
+#[test]
+fn file_header_detects_every_single_bit_change_and_has_frozen_bytes() {
+    let factory = VecRecordFactory::new(file_records());
+    let runtime = PageCodecRuntime::isolated_with_builtins();
+    let plan = plan_partition_data_build(&factory, file_config(PageCodecKey::lz4_fast()), &runtime)
+        .unwrap();
+    let header = encode_partition_data_file_header(plan.identity, plan.summary).unwrap();
+    assert_eq!(
+        blake3::hash(&header).to_hex().as_str(),
+        "5c4dfdc7f6430043fe7e1902930f36935479d910ba171ac956d99b6a1133b0b0"
+    );
+    assert_eq!(
+        inspect_partition_data_file_header(&header, plan.identity).unwrap(),
+        plan.summary
+    );
+    for index in 0..header.len() {
+        for bit in 0..8 {
+            let mut damaged = header;
+            damaged[index] ^= 1 << bit;
+            assert!(inspect_partition_data_file_header(&damaged, plan.identity).is_err());
+        }
+    }
+}
+
+#[test]
+fn replay_drift_and_forged_plan_fail_closed() {
+    let runtime = PageCodecRuntime::isolated_with_builtins();
+    let drifting = VecRecordFactory::drifting(file_records());
+    let plan = plan_partition_data_build(
+        &drifting,
+        file_config(PageCodecKey::zstd_level1()),
+        &runtime,
+    )
+    .unwrap();
+    let mut emitter =
+        PartitionDataFileEmitter::new(&drifting, plan.clone(), runtime.clone()).unwrap();
+    assert!(emitter.emit(&mut Vec::new()).is_err());
+
+    let stable = VecRecordFactory::new(file_records());
+    let mut forged = plan;
+    forged.memory.peak_bytes -= 1;
+    let opens = stable.opens.load(Ordering::Relaxed);
+    assert!(PartitionDataFileEmitter::new(&stable, forged, runtime).is_err());
+    assert_eq!(stable.opens.load(Ordering::Relaxed), opens);
+}
+
+#[test]
+fn semantic_readback_rejects_damage_outside_the_header() {
+    let factory = VecRecordFactory::new(file_records());
+    let runtime = PageCodecRuntime::isolated_with_builtins();
+    let plan =
+        plan_partition_data_build(&factory, file_config(PageCodecKey::zstd_level1()), &runtime)
+            .unwrap();
+    let mut emitter =
+        PartitionDataFileEmitter::new(&factory, plan.clone(), runtime.clone()).unwrap();
+    let mut file = Vec::new();
+    emitter.emit(&mut file).unwrap();
+    file[PARTITION_DATA_FILE_HEADER_BYTES + 7] ^= 1;
+    assert!(verify_partition_data_source(&BytesSource(file), &plan, &runtime).is_err());
+}
+
+#[derive(Debug)]
+struct DataFileProducer {
+    plan: PartitionDataBuildPlan,
+    workspace_plan: ArtifactWorkspacePlan,
+    records: Vec<PartitionDataRecord>,
+    runtime: PageCodecRuntime,
+}
+
+impl DataFileProducer {
+    fn new() -> Self {
+        let records = file_records();
+        let factory = VecRecordFactory::new(records.clone());
+        let runtime = PageCodecRuntime::isolated_with_builtins();
+        let plan =
+            plan_partition_data_build(&factory, file_config(PageCodecKey::zstd_level1()), &runtime)
+                .unwrap();
+        let workspace_plan = partition_data_workspace_plan(&plan, &runtime).unwrap();
+        Self {
+            plan,
+            workspace_plan,
+            records,
+            runtime,
+        }
+    }
+}
+
+impl ArtifactWorkspaceProducer for DataFileProducer {
+    fn plan(&self) -> ArtifactWorkspacePlan {
+        self.workspace_plan
+    }
+
+    fn produce(
+        self: Box<Self>,
+        workspace: &mut dyn ArtifactBuildWorkspace,
+    ) -> Result<ArtifactWorkspaceBuildOutput> {
+        let factory = VecRecordFactory::new(self.records);
+        let mut emitter =
+            PartitionDataFileEmitter::new(&factory, self.plan.clone(), self.runtime.clone())?;
+        let receipt = write_partition_data_final(
+            workspace,
+            PARTITION_QUANTIZED_DATA_FILE_NAME,
+            &mut emitter,
+        )?;
+        Ok(ArtifactWorkspaceBuildOutput::new(
+            ArtifactWorkspaceVerification {
+                checked_files: 1,
+                checked_entries: self.plan.shape.record_count,
+                checked_pages: self.plan.shape.page_count,
+                checked_bytes: receipt.checked_bytes,
+                full_artifact: true,
+                verification_digest: receipt.file.digest.clone(),
+            },
+            receipt,
+        ))
+    }
+}
+
+#[test]
+fn persistent_workspace_writes_reopens_and_atomically_publishes_data_file() {
+    let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let store = LocalArtifactStore::open(root.path()).unwrap();
+    let published = store
+        .publish_workspace(
+            ArtifactManifestSeed {
+                format: FormatVersion { major: 1, minor: 3 },
+                key: cognivium_index_api::ArtifactKey {
+                    index_id: IndexId::parse("partition-data-workspace").unwrap(),
+                    generation: Generation(1),
+                },
+                provider: ProviderId::parse("builtin.vector.paged").unwrap(),
+                descriptor_digest: cognivium_common::Digest::blake3(b"descriptor"),
+                config_digest: cognivium_common::Digest::blake3(b"config"),
+                watermark: IndexWatermark {
+                    base_seq: CommitSeq(10),
+                    delta_seq: CommitSeq(10),
+                    schema_generation: Generation(1),
+                    policy_generation: Generation(1),
+                },
+            },
+            Box::new(DataFileProducer::new()),
+        )
+        .unwrap();
+    assert_eq!(published.manifest.body.files.len(), 1);
+    assert_eq!(published.workspace.final_write_calls, 1);
+    assert_eq!(published.workspace.final_open_calls, 1);
+    assert!(published.workspace.final_read_calls > 1);
+    assert_eq!(published.workspace.scratch_write_calls, 0);
+    let receipt = published
+        .output
+        .into_receipt::<PartitionDataFinalReceipt>()
+        .unwrap();
+    assert_eq!(receipt.checked_bytes, receipt.file.bytes);
 }

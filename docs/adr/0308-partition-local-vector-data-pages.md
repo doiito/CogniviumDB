@@ -1,6 +1,6 @@
 # ADR 0308：分区局部向量双表示数据页
 
-- 状态：Accepted；wire/计划/writer/reader按本设计分阶段实现，format 1.3硬闸保持关闭
+- 状态：Accepted；page/file wire、精确计划、流式writer与顺序语义readback已实现，组合producer继续推进
 - 日期：2026-09-28
 - 关联：ADR-0298、ADR-0303、ADR-0304、ADR-0305、ADR-0307
 
@@ -45,7 +45,7 @@ page由固定前缀加tenant、首末完整`(locality key, resource ID)`fence组
 
 decoded payload逐条编码`locality key[16] || resource_id_bytes:u32 || source_commit:u64 ||
 representation[fixed] || resource_id UTF-8`。page CRC保护record边界和全部表示字节；decoder同时验证typed ID、
-固定宽度、有限FP32、严格tuple顺序、header fence、partition边界及规范重编码。量化provider在页codec解压和
+固定宽度、有限FP32、严格tuple顺序、header fence、partition边界及规范Raw回退。量化provider在页codec解压和
 外层完整性验证后再解释representation bytes。
 
 ### 页大小、压缩与HDD顺序性
@@ -73,14 +73,16 @@ summary。
 
 ### 计划与校验
 
-`PartitionDataBuildShape`由已冻结locality shape、representation宽度及同record最大ID计算最坏record/page/
-file字节、page count、writer/codec峰值；所有乘加使用checked算术。writer逐条复核shape并在finish要求精确
+`PartitionDataBuildShape`由可重放locality source、representation宽度、真实partition边界与同record ID
+模拟同一封页/codec决策，得到精确page count、page-region bytes/digest及有界writer峰值；所有乘加使用
+checked算术。writer逐条复核shape并在finish要求精确
 record/tenant/partition计数。final写后按物理offset顺序完成header、全部page CRC、page-region摘要、全局tuple
 顺序与partition连续性scrub；FP32再与point-route逐条反向交叉，两个文件与partition-directory进行record
 count/range/首页CRC双向证明后才能标记`FullArtifact`。
 
 ## 激活与未完成边界
 
-本ADR不宣称当前已具备format 1.3。实现顺序为：通用wire与精确plan、FP32 writer/reader、量化表示端口、
+本ADR不宣称当前已具备format 1.3。通用wire、精确plan、双表示文件writer与顺序reader已经完成；后续顺序为：
+locality-run FP32 adapter、量化表示端口、
 双writer组合、directory/point-route单遍派生、跨文件scrub、查询extent扫描、故障矩阵和持久HDD性能门禁。
 在这些项目全部完成前，ADR-0303版本硬闸继续拒绝1.3发布。

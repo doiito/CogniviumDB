@@ -1,14 +1,33 @@
 //! Locality-ordered, partition-bounded vector representation pages.
 
+mod file;
 mod page;
+mod plan;
+mod reader;
+mod stream;
+mod writer;
 
 use cognivium_common::{Result, StableError};
 use cognivium_index_api::partitioning::LocalityKey;
 use cognivium_types::{CommitSeq, ResourceId, TenantId};
 
+pub use file::{
+    PARTITION_DATA_FILE_HEADER_BYTES, PartitionDataFileIdentity, PartitionDataFileSummary,
+    encode_partition_data_file_header, inspect_partition_data_file_header,
+};
 pub use page::{
     PARTITION_DATA_PAGE_FIXED_HEADER_BYTES, PartitionDataDecodedPage, PartitionDataPagePosition,
     PartitionDataPageSummary, decode_partition_data_page, encode_partition_data_page,
+};
+pub use plan::{
+    PartitionDataBuildConfig, PartitionDataBuildPlan, PartitionDataBuildShape,
+    PartitionDataRecordFactory, PartitionDataRecordSource, partition_data_workspace_plan,
+    plan_partition_data_build,
+};
+pub use reader::{PartitionDataVerificationReport, verify_partition_data_source};
+pub use writer::{
+    PARTITION_FP32_DATA_FILE_NAME, PARTITION_QUANTIZED_DATA_FILE_NAME, PartitionDataFileEmitter,
+    PartitionDataFinalReceipt, write_partition_data_final,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,7 +38,7 @@ pub enum PartitionDataRepresentation {
 }
 
 impl PartitionDataRepresentation {
-    fn decode(value: u8) -> Result<Self> {
+    pub(super) fn decode(value: u8) -> Result<Self> {
         match value {
             1 => Ok(Self::Fp32Authority),
             2 => Ok(Self::QuantizedCandidate),
@@ -87,7 +106,7 @@ impl PartitionDataKey {
         }
     }
 
-    fn validate(&self, identity: PartitionDataPageIdentity) -> Result<()> {
+    pub(super) fn validate(&self, identity: PartitionDataPageIdentity) -> Result<()> {
         if self.partition_ordinal >= identity.partition_count
             || self.tenant.as_str().len() > crate::config::MAX_STRING_BYTES
             || self.resource_id.as_str().len() > crate::config::MAX_STRING_BYTES
@@ -151,10 +170,22 @@ impl PartitionDataRecord {
         Ok(vector)
     }
 
-    fn validate(&self, identity: PartitionDataPageIdentity) -> Result<()> {
+    pub(super) fn validate(&self, identity: PartitionDataPageIdentity) -> Result<()> {
         self.key.validate(identity)?;
         if self.representation.len() != identity.representation_bytes as usize {
             return Err(corrupt("partition data representation width is invalid"));
+        }
+        let maximum_representation_capacity = (identity.representation_bytes as usize)
+            .checked_mul(2)
+            .and_then(|value| value.checked_add(64))
+            .ok_or_else(|| limit("partition data representation capacity bound overflows"))?;
+        if self.key.tenant.allocation_bytes() > crate::config::MAX_STRING_BYTES
+            || self.key.resource_id.allocation_bytes() > crate::config::MAX_STRING_BYTES
+            || self.representation.capacity() > maximum_representation_capacity
+        {
+            return Err(limit(
+                "partition data record owns noncanonical excess capacity",
+            ));
         }
         if identity.representation == PartitionDataRepresentation::Fp32Authority
             && self
@@ -170,15 +201,28 @@ impl PartitionDataRecord {
     }
 }
 
-fn contract(message: impl Into<String>) -> StableError {
+pub(super) fn decoded_record_bytes(
+    record: &PartitionDataRecord,
+    identity: PartitionDataPageIdentity,
+) -> Result<usize> {
+    record.validate(identity)?;
+    16_usize
+        .checked_add(4)
+        .and_then(|value| value.checked_add(8))
+        .and_then(|value| value.checked_add(identity.representation_bytes as usize))
+        .and_then(|value| value.checked_add(record.key.resource_id.as_str().len()))
+        .ok_or_else(|| limit("partition data decoded record bytes overflow"))
+}
+
+pub(super) fn contract(message: impl Into<String>) -> StableError {
     StableError::new("PAGED_VECTOR_PARTITION_DATA_CONTRACT", message)
 }
 
-fn corrupt(message: impl Into<String>) -> StableError {
+pub(super) fn corrupt(message: impl Into<String>) -> StableError {
     StableError::new("PAGED_VECTOR_PARTITION_DATA_CORRUPT", message)
 }
 
-fn limit(message: impl Into<String>) -> StableError {
+pub(super) fn limit(message: impl Into<String>) -> StableError {
     StableError::new("PAGED_VECTOR_PARTITION_DATA_LIMIT", message)
 }
 

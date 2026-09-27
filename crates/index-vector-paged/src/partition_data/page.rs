@@ -70,8 +70,11 @@ pub fn encode_partition_data_page(
             "partition data decoded payload exceeds its page limit",
         ));
     }
+    let decoded_bytes = u32::try_from(decoded.len())
+        .map_err(|_| limit("partition data decoded bytes exceed u32"))?;
+    let decoded_crc32 = checksum::hash(&decoded);
     let (codec, encoded) = if requested_codec == PageCodecKey::raw() {
-        (PageCodecKey::raw(), decoded.clone())
+        (PageCodecKey::raw(), decoded)
     } else {
         let codec = encoders
             .runtime()
@@ -96,7 +99,7 @@ pub fn encode_partition_data_page(
         if candidate.len() < decoded.len() {
             (requested_codec, candidate)
         } else {
-            (PageCodecKey::raw(), decoded.clone())
+            (PageCodecKey::raw(), decoded)
         }
     };
     let page_bytes = header_bytes
@@ -109,8 +112,6 @@ pub fn encode_partition_data_page(
         u32::try_from(page_bytes).map_err(|_| limit("partition data page bytes exceed u32"))?;
     let header_bytes_u32 =
         u32::try_from(header_bytes).map_err(|_| limit("partition data header bytes exceed u32"))?;
-    let decoded_bytes = u32::try_from(decoded.len())
-        .map_err(|_| limit("partition data decoded bytes exceed u32"))?;
     let encoded_bytes = u32::try_from(encoded.len())
         .map_err(|_| limit("partition data encoded bytes exceed u32"))?;
     let record_count = u32::try_from(records.len())
@@ -119,7 +120,6 @@ pub fn encode_partition_data_page(
         .page_offset
         .checked_add(u64::from(page_bytes_u32))
         .ok_or_else(|| limit("partition data next page offset overflows"))?;
-    let decoded_crc32 = checksum::hash(&decoded);
     let encoded_crc32 = checksum::hash(&encoded);
     let mut page = vec![0_u8; header_bytes];
     page[..8].copy_from_slice(MAGIC);
