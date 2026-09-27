@@ -2,6 +2,9 @@ use std::collections::BTreeSet;
 
 use cognivium_common::{ResourceBudget, Result};
 use cognivium_index_api::partitioning::VectorPartitionerRegistry;
+use cognivium_index_api::segmented_quantization::{
+    SegmentedQuantizationModelShape, SegmentedVectorQuantizerRegistry,
+};
 use cognivium_index_api::{
     ArtifactFile, ArtifactRangeFile, ArtifactRangeSnapshot, ArtifactScrubReport,
     scrub_range_artifact,
@@ -17,12 +20,14 @@ use crate::partition_directory::{
     PartitionDirectoryStructuralScrubReport,
 };
 use crate::partition_model::{PARTITION_MODEL_FILE_NAME, PartitionModelFileSummary};
+use crate::partition_quantization_model::PARTITION_QUANTIZATION_MODEL_FILE_NAME;
 use crate::point_route::{
     POINT_ROUTE_FILE_HEADER_BYTES, PointRouteIndex, PointRouteMetrics,
     PointRouteStructuralScrubReport,
 };
 
 use super::scrub_model::verify_and_open_model;
+use super::scrub_quantization_model::verify_and_open_quantization_model;
 use super::scrub_route::{PointRouteDataScrubReport, PointRouteDataVerifier};
 use super::{
     PARTITION_DIRECTORY_FILE_NAME, PairedPartitionRangeSource, PairedPartitionRangeVerification,
@@ -33,6 +38,7 @@ use super::{
 pub struct PartitionedFullScrubBudgets<'a> {
     pub artifact_hash: &'a mut ResourceBudget,
     pub model: &'a mut ResourceBudget,
+    pub quantization_model: &'a mut ResourceBudget,
     pub data: &'a mut ResourceBudget,
     pub assignment: &'a mut ResourceBudget,
     pub directory: &'a mut ResourceBudget,
@@ -44,6 +50,7 @@ pub struct PartitionedFullArtifactScrubReport {
     pub full_artifact: bool,
     pub artifact: ArtifactScrubReport,
     pub model: PartitionModelFileSummary,
+    pub quantization_model: SegmentedQuantizationModelShape,
     pub data: PairedPartitionRangeVerification,
     pub directory: PartitionDirectoryStructuralScrubReport,
     pub point_route: PointRouteStructuralScrubReport,
@@ -56,6 +63,7 @@ pub fn scrub_partitioned_full_artifact(
     artifact: &ArtifactRangeSnapshot,
     plan: &PartitionedFullScrubPlan,
     registry: &VectorPartitionerRegistry,
+    quantization_registry: &SegmentedVectorQuantizerRegistry,
     codecs: &PageCodecRuntime,
     budgets: PartitionedFullScrubBudgets<'_>,
 ) -> Result<PartitionedFullArtifactScrubReport> {
@@ -64,6 +72,7 @@ pub fn scrub_partitioned_full_artifact(
     let PartitionedFullScrubBudgets {
         artifact_hash,
         model: model_budget,
+        quantization_model: quantization_model_budget,
         data: data_budget,
         assignment,
         directory: directory_budget,
@@ -79,6 +88,13 @@ pub fn scrub_partitioned_full_artifact(
         registry,
         plan.maximum_model_resident_bytes,
         model_budget,
+    )?;
+    let quantization_model_file = file(artifact, PARTITION_QUANTIZATION_MODEL_FILE_NAME)?;
+    let opened_quantization_model = verify_and_open_quantization_model(
+        quantization_model_file.source.as_ref(),
+        &plan.generation.quantization_model,
+        quantization_registry,
+        quantization_model_budget,
     )?;
 
     data_budget.ensure_io(plan.data_read_bytes)?;
@@ -146,7 +162,10 @@ pub fn scrub_partitioned_full_artifact(
         ));
     }
     let model_checked_bytes = opened_model.checked_bytes;
+    let quantization_model_shape = opened_quantization_model.model.shape().clone();
+    let quantization_model_checked_bytes = opened_quantization_model.checked_bytes;
     drop(opened_model.model);
+    drop(opened_quantization_model.model);
 
     point_route_budget.consume_io(POINT_ROUTE_FILE_HEADER_BYTES as u64)?;
     let route_file = file(artifact, PARTITION_POINT_ROUTE_FILE_NAME)?;
@@ -183,6 +202,7 @@ pub fn scrub_partitioned_full_artifact(
     let checked_bytes = [
         artifact_report.checked_bytes,
         model_checked_bytes,
+        quantization_model_checked_bytes,
         plan.data_read_bytes,
         directory_report.checked_bytes,
         point_route_report.checked_bytes,
@@ -198,6 +218,7 @@ pub fn scrub_partitioned_full_artifact(
         full_artifact: true,
         artifact: artifact_report,
         model: plan.generation.model.summary.clone(),
+        quantization_model: quantization_model_shape,
         data: data_report,
         directory: directory_report,
         point_route: point_route_report,
@@ -213,6 +234,7 @@ fn validate_snapshot(
 ) -> Result<()> {
     let expected_names = BTreeSet::from([
         PARTITION_MODEL_FILE_NAME,
+        PARTITION_QUANTIZATION_MODEL_FILE_NAME,
         PARTITION_FP32_DATA_FILE_NAME,
         PARTITION_QUANTIZED_DATA_FILE_NAME,
         PARTITION_POINT_ROUTE_FILE_NAME,
@@ -235,7 +257,7 @@ fn validate_snapshot(
             != expected_names
     {
         return Err(corrupt(
-            "partitioned artifact Manifest identity or five-file set is invalid",
+            "partitioned artifact Manifest identity or six-file set is invalid",
         ));
     }
     let expected_model = ArtifactFile {
@@ -244,7 +266,10 @@ fn validate_snapshot(
             plan.generation.model.summary.file_digest,
         ),
     };
+    let expected_quantization_model = plan.generation.quantization_model.file.clone();
     if file(artifact, PARTITION_MODEL_FILE_NAME)?.metadata != expected_model
+        || file(artifact, PARTITION_QUANTIZATION_MODEL_FILE_NAME)?.metadata
+            != expected_quantization_model
         || file(artifact, PARTITION_FP32_DATA_FILE_NAME)?
             .metadata
             .bytes

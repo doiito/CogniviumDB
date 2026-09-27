@@ -1,6 +1,6 @@
 # ADR 0314：分区五文件发布快照的FullArtifact证明
 
-- 状态：Accepted；实现与发布后E2E已完成
+- 状态：Accepted foundation；五文件证明已由ADR-0315扩展为六文件证明
 - 日期：2026-09-28
 - 关联：ADR-0307、ADR-0308、ADR-0312、ADR-0313
 
@@ -66,5 +66,5 @@ receipt。成功receipt明确记录五文件hash、两份data验证、目录/rou
 
 ## 非目标与后续
 
-本ADR不启用format 1.3发布，也不实现partition query、量化模型final或Engine生命周期。物理HDD上的route随机读取
+本ADR本身不启用format 1.3发布；量化模型final与六文件扩展已由ADR-0315完成，partition query与Engine生命周期仍开放。物理HDD上的route随机读取
 放大、百万级RSS、原生x86-64/ARM64互产互读仍是独立硬门禁；未取得这些证据前不得把本功能描述为性能认证完成。

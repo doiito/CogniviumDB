@@ -3,8 +3,8 @@
 ## 当前结论
 
 format 1.3仍保持硬关闭。本里程碑完成了查询路径第一个独立生产前置件：按Partition Directory物理range执行的
-受预算、页内存有界、顺序读取器；同时冻结了最终六文件生命周期和模块化查询数据流。量化模型final、完整查询
-协调器、overlay/Engine生命周期及非功能证据仍未完成，因此不能宣称format 1.3可发布。
+受预算、页内存有界、顺序读取器；最终六文件生命周期也已实现并纳入发布后证明。完整查询协调器、
+overlay/Engine生命周期及非功能证据仍未完成，因此不能宣称format 1.3可发布。
 
 ## 已验证能力
 
@@ -16,6 +16,10 @@ format 1.3仍保持硬关闭。本里程碑完成了查询路径第一个独立�
 - directory首page CRC、page count、record count和range bytes全部闭合；
 - I/O或candidate预算少1均在零payload读取时失败；首CRC错配不返回成功receipt；
 - 压缩多页真实writer输出可被范围读取器完整读回。
+- quantization model作为第六final由同一workspace写入、重开并完整BLAKE3 readback；
+- 发布后scrub从不可替换registry复核provider identity/capabilities/spec/shape、声明与实际resident memory、
+  `verify()`及fixed-width code shape，并与量化data/directory的model digest和record width闭合；
+- 空/非空六文件E2E、六文件golden和新增workspace故障点的error/panic/process-exit重试矩阵通过。
 
 ## 资源语义
 
@@ -25,7 +29,6 @@ range即使大于内存也逐页推进。
 
 ## 未完成硬门禁
 
-- quantization model第六final及六文件发布后FullArtifact scrub；
 - partition model probe、directory批量命中、fixed-width量化评分、候选TopK；
 - Point Route批量定位、唯一FP32页精排和overlay合并；
 - Engine build/open、备份恢复、故障注入与完整E2E；

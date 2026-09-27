@@ -7,8 +7,10 @@ use cognivium_index_api::partitioning::{LocalityKey, VectorPartitioner};
 use cognivium_index_api::partitioning::{
     VectorPartitionModelShape, VectorPartitionerIdentity, VectorPartitioningSpec,
 };
-use cognivium_index_api::quantization::VectorQuantizationInput;
-use cognivium_index_api::segmented_quantization::ReplayableVectorSource;
+use cognivium_index_api::quantization::{VectorQuantizationInput, VectorQuantizationSpec};
+use cognivium_index_api::segmented_quantization::{
+    ReplayableVectorSource, SegmentedVectorQuantizer,
+};
 use cognivium_index_api::{
     ArtifactBuildWorkspace, ArtifactFile, ArtifactFileEmitter, ArtifactManifestSeed,
     ArtifactRangeFile, ArtifactRangeSnapshot, ArtifactSeekableFileEmitter, ArtifactStore,
@@ -20,6 +22,7 @@ use cognivium_index_artifact_local::LocalArtifactStore;
 use cognivium_page_codec::{PageCodecKey, PageCodecRuntime};
 use cognivium_types::{CommitSeq, Generation, IndexId, ProviderId, ResourceId, TenantId};
 use cognivium_vector_partition_centroid::PortableCentroidPartitioner;
+use cognivium_vector_rabitq::SegmentedRaBitQ4;
 
 use crate::partition_data::{
     PARTITION_FP32_DATA_FILE_NAME, PARTITION_POINT_ROUTE_FILE_NAME,
@@ -31,11 +34,17 @@ use crate::partition_data::{
 use crate::partition_model::{
     PARTITION_MODEL_FILE_NAME, PartitionModelFileEmitter, PartitionModelFilePlan,
 };
+use crate::partition_quantization_model::{
+    PARTITION_QUANTIZATION_MODEL_FILE_NAME, PartitionQuantizationModelFileEmitter,
+    PartitionQuantizationModelFilePlan,
+};
 use crate::point_route::{
     PointRouteFileIdentity, PointRouteKey, PointRoutePipelineShape, plan_point_route_pipeline,
 };
 
 use super::*;
+
+const QUANT_CODE_BYTES: u32 = 140;
 
 #[derive(Debug)]
 struct TestFactory {
@@ -73,7 +82,7 @@ fn page_identity(representation: PartitionDataRepresentation) -> PartitionDataPa
         dimension: 256,
         representation_bytes: match representation {
             PartitionDataRepresentation::Fp32Authority => 256 * 4,
-            PartitionDataRepresentation::QuantizedCandidate => 32,
+            PartitionDataRepresentation::QuantizedCandidate => QUANT_CODE_BYTES,
         },
         partition_count: 8,
         maximum_decoded_payload_bytes: 64 * 1024,
@@ -86,6 +95,7 @@ fn config(
     representation: PartitionDataRepresentation,
     codec: PageCodecKey,
     partition_model_digest: [u8; 32],
+    quantization_model_digest: [u8; 32],
 ) -> PartitionDataBuildConfig {
     PartitionDataBuildConfig {
         page: page_identity(representation),
@@ -94,8 +104,51 @@ fn config(
         partition_model_digest,
         representation_model_digest: match representation {
             PartitionDataRepresentation::Fp32Authority => [0; 32],
-            PartitionDataRepresentation::QuantizedCandidate => [0x72; 32],
+            PartitionDataRepresentation::QuantizedCandidate => quantization_model_digest,
         },
+    }
+}
+
+#[derive(Debug, Clone)]
+struct TestQuantizationModel {
+    spec: VectorQuantizationSpec,
+    artifact: Arc<Vec<u8>>,
+}
+
+impl TestQuantizationModel {
+    fn new() -> Self {
+        let spec = VectorQuantizationSpec {
+            dimension: 256,
+            metric: VectorMetric::L2,
+            build_seed: 0x1020_3040_5060_7080,
+        };
+        let quantizer = SegmentedRaBitQ4::new();
+        let mut source = ModelTrainingSource(
+            (0..32)
+                .map(|row| test_vector(row + 700, spec.dimension as usize))
+                .collect(),
+        );
+        let artifact = Arc::new(quantizer.train_model(spec, &mut source).unwrap());
+        let model = Self { spec, artifact };
+        assert_eq!(
+            model.plan().code_shape.code_bytes_per_vector,
+            QUANT_CODE_BYTES
+        );
+        model
+    }
+
+    fn emitter(&self) -> PartitionQuantizationModelFileEmitter {
+        PartitionQuantizationModelFileEmitter::new(
+            &SegmentedRaBitQ4::new(),
+            self.spec,
+            self.artifact.clone(),
+            16 * 1024 * 1024,
+        )
+        .unwrap()
+    }
+
+    fn plan(&self) -> PartitionQuantizationModelFilePlan {
+        self.emitter().plan()
     }
 }
 
@@ -209,7 +262,10 @@ fn records() -> (Vec<PartitionDataRecord>, Vec<PartitionDataRecord>) {
             quantized.push(PartitionDataRecord {
                 key,
                 source_commit,
-                representation: vec![(ordinal as u8) ^ (partition as u8); 32],
+                representation: vec![
+                    (ordinal as u8) ^ (partition as u8);
+                    QUANT_CODE_BYTES as usize
+                ],
             });
         }
     }
@@ -244,7 +300,7 @@ fn assigned_records(model: &TestModel) -> (Vec<PartitionDataRecord>, Vec<Partiti
         .map(|record| PartitionDataRecord {
             key: record.key.clone(),
             source_commit: record.source_commit,
-            representation: vec![(record.source_commit.0 % 251) as u8; 32],
+            representation: vec![(record.source_commit.0 % 251) as u8; QUANT_CODE_BYTES as usize],
         })
         .collect();
     (fp32, quantized)
@@ -252,6 +308,7 @@ fn assigned_records(model: &TestModel) -> (Vec<PartitionDataRecord>, Vec<Partiti
 
 fn generation_plan(
     model: PartitionModelFilePlan,
+    quantization_model: PartitionQuantizationModelFilePlan,
     fp32_records: &[PartitionDataRecord],
     quantized_records: &[PartitionDataRecord],
     runtime: &PageCodecRuntime,
@@ -265,6 +322,7 @@ fn generation_plan(
             PartitionDataRepresentation::Fp32Authority,
             PageCodecKey::lz4_fast(),
             partition_model_digest,
+            [0; 32],
         ),
         runtime,
     )
@@ -275,6 +333,7 @@ fn generation_plan(
             PartitionDataRepresentation::QuantizedCandidate,
             PageCodecKey::zstd_level1(),
             partition_model_digest,
+            digest_bytes(&quantization_model.file.digest),
         ),
         runtime,
     )
@@ -307,12 +366,21 @@ fn generation_plan(
     )
     .unwrap();
     let fp32_route = plan_fp32_route_pipeline(composite, point_route).unwrap();
-    plan_partitioned_generation(model, fp32_route, quantized, 16 * 1024, runtime).unwrap()
+    plan_partitioned_generation(
+        model,
+        quantization_model,
+        fp32_route,
+        quantized,
+        16 * 1024,
+        runtime,
+    )
+    .unwrap()
 }
 
 #[derive(Debug)]
 struct GenerationProducer {
     model: TestModel,
+    quantization_model: TestQuantizationModel,
     fp32: Vec<PartitionDataRecord>,
     quantized: Vec<PartitionDataRecord>,
     plan: PartitionedGenerationPlan,
@@ -330,9 +398,17 @@ impl GenerationProducer {
         quantized: Vec<PartitionDataRecord>,
     ) -> Self {
         let runtime = PageCodecRuntime::isolated_with_builtins();
-        let plan = generation_plan(model.plan(), &fp32, &quantized, &runtime);
+        let quantization_model = TestQuantizationModel::new();
+        let plan = generation_plan(
+            model.plan(),
+            quantization_model.plan(),
+            &fp32,
+            &quantized,
+            &runtime,
+        );
         Self {
             model,
+            quantization_model,
             fp32,
             quantized,
             plan,
@@ -347,6 +423,7 @@ impl GenerationProducer {
         let fp32 = TestFactory::new(self.fp32);
         let quantized = TestFactory::new(self.quantized);
         let mut model_emitter = self.model.emitter();
+        let mut quantization_model_emitter = self.quantization_model.emitter();
         let deadline = Deadline::after(Duration::from_secs(30));
         let mut point_scratch = ResourceBudget::new(10_000_000, 1 << 30, deadline);
         let mut point_final = ResourceBudget::new(10_000_000, 1 << 30, deadline);
@@ -355,6 +432,7 @@ impl GenerationProducer {
         let receipt = build_partitioned_generation_finals(
             PartitionedGenerationInputs {
                 model: &mut model_emitter,
+                quantization_model: &mut quantization_model_emitter,
                 fp32: &fp32,
                 quantized: &quantized,
             },
@@ -363,6 +441,7 @@ impl GenerationProducer {
             self.runtime,
             PartitionedGenerationFinalNames {
                 model: PARTITION_MODEL_FILE_NAME,
+                quantization_model: PARTITION_QUANTIZATION_MODEL_FILE_NAME,
                 fp32: PARTITION_FP32_DATA_FILE_NAME,
                 quantized: PARTITION_QUANTIZED_DATA_FILE_NAME,
                 point_route: PARTITION_POINT_ROUTE_FILE_NAME,
@@ -378,6 +457,7 @@ impl GenerationProducer {
         let mut hasher = blake3::Hasher::new();
         for digest in [
             &receipt.model.file.digest,
+            &receipt.quantization_model.file.digest,
             &receipt.fp32_route.fp32_file.digest,
             &receipt.quantized.file.digest,
             &receipt.fp32_route.point_route_file.digest,
@@ -405,7 +485,7 @@ impl GenerationProducer {
             .ok_or_else(|| super::limit("test verification bytes overflow"))?;
         Ok(ArtifactWorkspaceBuildOutput::new(
             ArtifactWorkspaceVerification {
-                checked_files: 5,
+                checked_files: 6,
                 checked_entries: receipt.range_verification.record_count,
                 checked_pages,
                 checked_bytes,
@@ -449,6 +529,10 @@ fn seed(generation: u64) -> ArtifactManifestSeed {
     }
 }
 
+fn digest_bytes(digest: &Digest) -> [u8; 32] {
+    *blake3::Hash::from_hex(&digest.value).unwrap().as_bytes()
+}
+
 fn full_scrub(
     snapshot: &ArtifactRangeSnapshot,
     plan: &PartitionedFullScrubPlan,
@@ -458,9 +542,15 @@ fn full_scrub(
     registry
         .register(Arc::new(PortableCentroidPartitioner::new()))
         .unwrap();
+    let quantization_registry =
+        cognivium_index_api::segmented_quantization::SegmentedVectorQuantizerRegistry::default();
+    quantization_registry
+        .register(Arc::new(SegmentedRaBitQ4::new()))
+        .unwrap();
     let deadline = Deadline::after(Duration::from_secs(30));
     let mut artifact_hash = ResourceBudget::new(0, u64::MAX, deadline);
     let mut model_budget = ResourceBudget::new(0, u64::MAX, deadline);
+    let mut quantization_model_budget = ResourceBudget::new(0, u64::MAX, deadline);
     let mut data_budget = ResourceBudget::new(0, u64::MAX, deadline);
     let mut assignment_budget = ResourceBudget::new(100_000, 0, deadline);
     let mut directory_budget = ResourceBudget::new(0, u64::MAX, deadline);
@@ -469,10 +559,12 @@ fn full_scrub(
         snapshot,
         plan,
         &registry,
+        &quantization_registry,
         runtime,
         PartitionedFullScrubBudgets {
             artifact_hash: &mut artifact_hash,
             model: &mut model_budget,
+            quantization_model: &mut quantization_model_budget,
             data: &mut data_budget,
             assignment: &mut assignment_budget,
             directory: &mut directory_budget,
@@ -483,11 +575,11 @@ fn full_scrub(
 }
 
 #[test]
-fn persistent_generation_publishes_five_verified_finals_and_cleans_scratch() {
+fn persistent_generation_publishes_six_verified_finals_and_cleans_scratch() {
     let (fp32, quantized) = records();
     let producer = GenerationProducer::new(fp32, quantized);
     let plan = producer.plan.clone();
-    assert_eq!(plan.workspace.final_file_count, 5);
+    assert_eq!(plan.workspace.final_file_count, 6);
     assert_ne!(
         plan.fp32_route.composite.fp32.shape.page_count,
         plan.quantized.shape.page_count
@@ -497,8 +589,8 @@ fn persistent_generation_publishes_five_verified_finals_and_cleans_scratch() {
     let published = store
         .publish_workspace(seed(1), Box::new(producer))
         .unwrap();
-    assert_eq!(published.manifest.body.files.len(), 5);
-    assert_eq!(published.workspace.final_write_calls, 5);
+    assert_eq!(published.manifest.body.files.len(), 6);
+    assert_eq!(published.workspace.final_write_calls, 6);
     assert_eq!(
         published.workspace.scratch_write_calls,
         published.workspace.scratch_remove_calls
@@ -517,6 +609,7 @@ fn persistent_generation_publishes_five_verified_finals_and_cleans_scratch() {
     let mut golden = blake3::Hasher::new();
     for digest in [
         &receipt.model.file.digest,
+        &receipt.quantization_model.file.digest,
         &receipt.fp32_route.fp32_file.digest,
         &receipt.quantized.file.digest,
         &receipt.fp32_route.point_route_file.digest,
@@ -526,7 +619,7 @@ fn persistent_generation_publishes_five_verified_finals_and_cleans_scratch() {
     }
     assert_eq!(
         golden.finalize().to_hex().as_str(),
-        "c561ca6786871629a71e563a5bb334f8af3e95777f4fe131bdddb23ae096ee5c"
+        "25e3bba3f18c7a5596976393b08ff01a6ad2cd59c56701fccc2836087ea79385"
     );
     assert_eq!(
         receipt.directory_final_scrub.fp32_covered_bytes,
@@ -541,7 +634,7 @@ fn persistent_generation_publishes_five_verified_finals_and_cleans_scratch() {
 }
 
 #[test]
-fn published_five_file_snapshot_proves_full_artifact_semantics() {
+fn published_six_file_snapshot_proves_full_artifact_semantics() {
     let model = TestModel::new();
     let (fp32, quantized) = assigned_records(&model);
     let producer = GenerationProducer::with_model(model, fp32, quantized);
@@ -568,7 +661,7 @@ fn published_five_file_snapshot_proves_full_artifact_semantics() {
     scrub_plan.validate_with_runtime(&runtime).unwrap();
     let report = full_scrub(&snapshot, &scrub_plan, &runtime);
     assert!(report.full_artifact);
-    assert_eq!(report.artifact.checked_files, 5);
+    assert_eq!(report.artifact.checked_files, 6);
     assert_eq!(report.checked_assignments, 96);
     assert_eq!(report.route_data.checked_routes, 96);
     assert_eq!(report.data.record_count, 96);
@@ -599,9 +692,12 @@ fn published_five_file_snapshot_proves_full_artifact_semantics() {
     )
     .unwrap();
     let empty_registry = cognivium_index_api::partitioning::VectorPartitionerRegistry::default();
+    let empty_quantization_registry =
+        cognivium_index_api::segmented_quantization::SegmentedVectorQuantizerRegistry::default();
     let deadline = Deadline::after(Duration::from_secs(30));
     let mut no_io = ResourceBudget::new(0, 0, deadline);
     let mut no_model = ResourceBudget::new(0, 0, deadline);
+    let mut no_quantization_model = ResourceBudget::new(0, 0, deadline);
     let mut no_data = ResourceBudget::new(0, 0, deadline);
     let mut no_assignment = ResourceBudget::new(0, 0, deadline);
     let mut no_directory = ResourceBudget::new(0, 0, deadline);
@@ -611,10 +707,12 @@ fn published_five_file_snapshot_proves_full_artifact_semantics() {
             &snapshot,
             &wrong_seed_plan,
             &empty_registry,
+            &empty_quantization_registry,
             &runtime,
             PartitionedFullScrubBudgets {
                 artifact_hash: &mut no_io,
                 model: &mut no_model,
+                quantization_model: &mut no_quantization_model,
                 data: &mut no_data,
                 assignment: &mut no_assignment,
                 directory: &mut no_directory,
@@ -630,9 +728,19 @@ fn published_five_file_snapshot_proves_full_artifact_semantics() {
     registry
         .register(Arc::new(PortableCentroidPartitioner::new()))
         .unwrap();
+    let quantization_registry =
+        cognivium_index_api::segmented_quantization::SegmentedVectorQuantizerRegistry::default();
+    quantization_registry
+        .register(Arc::new(SegmentedRaBitQ4::new()))
+        .unwrap();
     let mut artifact_hash = ResourceBudget::new(0, u64::MAX, deadline);
     let mut model_budget = ResourceBudget::new(0, u64::MAX, deadline);
-    let mut data_budget = ResourceBudget::new(0, scrub_plan.data_read_bytes - 1, deadline);
+    let mut quantization_model_budget = ResourceBudget::new(
+        0,
+        scrub_plan.generation.quantization_model.file.bytes - 1,
+        deadline,
+    );
+    let mut data_budget = ResourceBudget::new(0, u64::MAX, deadline);
     let mut assignment_budget = ResourceBudget::new(100_000, 0, deadline);
     let mut directory_budget = ResourceBudget::new(0, u64::MAX, deadline);
     let mut point_route_budget = ResourceBudget::new(0, u64::MAX, deadline);
@@ -641,10 +749,12 @@ fn published_five_file_snapshot_proves_full_artifact_semantics() {
             &snapshot,
             &scrub_plan,
             &registry,
+            &quantization_registry,
             &runtime,
             PartitionedFullScrubBudgets {
                 artifact_hash: &mut artifact_hash,
                 model: &mut model_budget,
+                quantization_model: &mut quantization_model_budget,
                 data: &mut data_budget,
                 assignment: &mut assignment_budget,
                 directory: &mut directory_budget,
@@ -658,6 +768,36 @@ fn published_five_file_snapshot_proves_full_artifact_semantics() {
 
     let mut artifact_hash = ResourceBudget::new(0, u64::MAX, deadline);
     let mut model_budget = ResourceBudget::new(0, u64::MAX, deadline);
+    let mut quantization_model_budget = ResourceBudget::new(0, u64::MAX, deadline);
+    let mut data_budget = ResourceBudget::new(0, scrub_plan.data_read_bytes - 1, deadline);
+    let mut assignment_budget = ResourceBudget::new(100_000, 0, deadline);
+    let mut directory_budget = ResourceBudget::new(0, u64::MAX, deadline);
+    let mut point_route_budget = ResourceBudget::new(0, u64::MAX, deadline);
+    assert_eq!(
+        scrub_partitioned_full_artifact(
+            &snapshot,
+            &scrub_plan,
+            &registry,
+            &quantization_registry,
+            &runtime,
+            PartitionedFullScrubBudgets {
+                artifact_hash: &mut artifact_hash,
+                model: &mut model_budget,
+                quantization_model: &mut quantization_model_budget,
+                data: &mut data_budget,
+                assignment: &mut assignment_budget,
+                directory: &mut directory_budget,
+                point_route: &mut point_route_budget,
+            },
+        )
+        .unwrap_err()
+        .code,
+        "BUDGET_EXCEEDED"
+    );
+
+    let mut artifact_hash = ResourceBudget::new(0, u64::MAX, deadline);
+    let mut model_budget = ResourceBudget::new(0, u64::MAX, deadline);
+    let mut quantization_model_budget = ResourceBudget::new(0, u64::MAX, deadline);
     let mut data_budget = ResourceBudget::new(0, u64::MAX, deadline);
     let mut assignment_budget = ResourceBudget::new(96 * 8 - 1, 0, deadline);
     let mut directory_budget = ResourceBudget::new(0, u64::MAX, deadline);
@@ -667,10 +807,12 @@ fn published_five_file_snapshot_proves_full_artifact_semantics() {
             &snapshot,
             &scrub_plan,
             &registry,
+            &quantization_registry,
             &runtime,
             PartitionedFullScrubBudgets {
                 artifact_hash: &mut artifact_hash,
                 model: &mut model_budget,
+                quantization_model: &mut quantization_model_budget,
                 data: &mut data_budget,
                 assignment: &mut assignment_budget,
                 directory: &mut directory_budget,
@@ -716,7 +858,7 @@ fn empty_published_snapshot_is_a_complete_full_artifact() {
 }
 
 #[test]
-fn empty_generation_has_five_canonical_files_and_no_range_entries() {
+fn empty_generation_has_six_canonical_files_and_no_range_entries() {
     let producer = GenerationProducer::new(Vec::new(), Vec::new());
     let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
     let store = LocalArtifactStore::open(root.path()).unwrap();
@@ -727,7 +869,7 @@ fn empty_generation_has_five_canonical_files_and_no_range_entries() {
         .output
         .into_receipt::<PartitionedGenerationReceipt>()
         .unwrap();
-    assert_eq!(published.manifest.body.files.len(), 5);
+    assert_eq!(published.manifest.body.files.len(), 6);
     assert_eq!(receipt.range_verification.record_count, 0);
     assert_eq!(receipt.range_verification.partition_count, 0);
     assert_eq!(receipt.directory_summary.entry_count, 0);
@@ -741,6 +883,8 @@ fn planner_rejects_any_locality_stream_mismatch_before_workspace_io() {
     let runtime = PageCodecRuntime::isolated_with_builtins();
     let model = TestModel::new();
     let model_plan = model.plan();
+    let quantization_model = TestQuantizationModel::new();
+    let quantization_model_plan = quantization_model.plan();
     let partition_model_digest = model_plan.summary.file_digest;
     let fp32_factory = TestFactory::new(fp32.clone());
     let quantized_factory = TestFactory::new(quantized);
@@ -750,6 +894,7 @@ fn planner_rejects_any_locality_stream_mismatch_before_workspace_io() {
             PartitionDataRepresentation::Fp32Authority,
             PageCodecKey::raw(),
             partition_model_digest,
+            [0; 32],
         ),
         &runtime,
     )
@@ -760,6 +905,7 @@ fn planner_rejects_any_locality_stream_mismatch_before_workspace_io() {
             PartitionDataRepresentation::QuantizedCandidate,
             PageCodecKey::raw(),
             partition_model_digest,
+            digest_bytes(&quantization_model_plan.file.digest),
         ),
         &runtime,
     )
@@ -790,9 +936,16 @@ fn planner_rejects_any_locality_stream_mismatch_before_workspace_io() {
     .unwrap();
     let fp32_route = plan_fp32_route_pipeline(composite, point_route).unwrap();
     assert_eq!(
-        plan_partitioned_generation(model_plan, fp32_route, quantized_plan, 16 * 1024, &runtime,)
-            .unwrap_err()
-            .code,
+        plan_partitioned_generation(
+            model_plan,
+            quantization_model_plan,
+            fp32_route,
+            quantized_plan,
+            16 * 1024,
+            &runtime,
+        )
+        .unwrap_err()
+        .code,
         "PAGED_VECTOR_PARTITION_GENERATION_CONTRACT"
     );
 }
@@ -801,7 +954,13 @@ fn planner_rejects_any_locality_stream_mismatch_before_workspace_io() {
 fn locality_digest_includes_source_commit_drift() {
     let (fp32, quantized) = records();
     let runtime = PageCodecRuntime::isolated_with_builtins();
-    let plan = generation_plan(TestModel::new().plan(), &fp32, &quantized, &runtime);
+    let plan = generation_plan(
+        TestModel::new().plan(),
+        TestQuantizationModel::new().plan(),
+        &fp32,
+        &quantized,
+        &runtime,
+    );
     let mut changed = quantized;
     changed[64].source_commit = CommitSeq(777_777);
     let changed_factory = TestFactory::new(changed);
@@ -817,7 +976,13 @@ fn locality_digest_includes_source_commit_drift() {
 fn planner_rejects_a_different_canonical_model_file() {
     let (fp32, quantized) = records();
     let runtime = PageCodecRuntime::isolated_with_builtins();
-    let valid = generation_plan(TestModel::new().plan(), &fp32, &quantized, &runtime);
+    let valid = generation_plan(
+        TestModel::new().plan(),
+        TestQuantizationModel::new().plan(),
+        &fp32,
+        &quantized,
+        &runtime,
+    );
     let mut different_model = TestModel::new();
     Arc::make_mut(&mut different_model.artifact)[0] ^= 0x80;
     different_model.shape.model_digest = Digest::blake3(different_model.artifact.as_slice());
@@ -825,6 +990,7 @@ fn planner_rejects_a_different_canonical_model_file() {
     assert_eq!(
         plan_partitioned_generation(
             different_model.plan(),
+            valid.quantization_model,
             valid.fp32_route,
             valid.quantized,
             valid.directory.maximum_node_bytes as usize,

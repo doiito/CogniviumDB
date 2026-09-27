@@ -1,6 +1,6 @@
 # ADR 0315：分区查询内核与六文件生命周期
 
-- 状态：Accepted；受预算范围读取基础已实现，完整查询与六文件生命周期继续推进
+- 状态：Accepted；受预算范围读取与六文件生命周期已实现，完整查询继续推进
 - 日期：2026-09-28
 - 关联：ADR-0296、ADR-0298、ADR-0303、ADR-0313、ADR-0314
 
@@ -65,8 +65,8 @@ FP32页。任何预算少1必须在对应阶段的首个payload读取前失败�
 
 ## 激活顺序与硬闸
 
-1. 交付受预算的partition range reader及损坏/预算测试；
-2. 把quantization model加入组合plan、workspace、故障矩阵和发布后六文件scrub；
+1. 已交付受预算的partition range reader及损坏/预算测试；
+2. 已把quantization model加入组合plan、workspace、故障矩阵和发布后六文件scrub；
 3. 实现partition probe、directory批量定位、量化候选scan与FP32精排内核；
 4. 接入overlay、Engine build/open/backup/restore和E2E；
 5. 通过百万级RSS、领域Recall、真实持久盘HDD、x86-64/ARM64原生互产互读门禁后，一次性打开1.3。

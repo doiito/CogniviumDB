@@ -8,6 +8,7 @@ mod plan;
 mod scrub;
 mod scrub_model;
 mod scrub_plan;
+mod scrub_quantization_model;
 mod scrub_route;
 mod source;
 

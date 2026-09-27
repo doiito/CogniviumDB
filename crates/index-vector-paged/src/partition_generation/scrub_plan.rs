@@ -58,8 +58,11 @@ impl PartitionedFullScrubPlan {
             )?,
         )?;
         let model_read_bytes = checked_add(
-            generation.model.summary.file_bytes,
-            generation.model.summary.artifact_bytes,
+            checked_add(
+                generation.model.summary.file_bytes,
+                generation.model.summary.artifact_bytes,
+            )?,
+            generation.quantization_model.file.bytes,
         )?;
         let route_record_bytes = checked_add(
             ROUTE_RECORD_OWNER_BYTES,
@@ -86,6 +89,10 @@ impl PartitionedFullScrubPlan {
             generation.model.summary.artifact_bytes,
             maximum_model_resident_bytes,
         )?;
+        let quantization_model_open_memory = checked_add(
+            generation.quantization_model.file.bytes,
+            generation.quantization_model.maximum_model_resident_bytes,
+        )?;
         let directory_scrub_memory = partition_directory_scrub_memory_upper_bound(
             generation.directory.maximum_node_bytes as usize,
             generation.directory.maximum_height,
@@ -105,6 +112,7 @@ impl PartitionedFullScrubPlan {
         let memory = IndexMemoryEstimate::new(
             (hash_buffer_bytes as u64)
                 .max(model_open_memory)
+                .max(quantization_model_open_memory)
                 .max(data_directory_memory)
                 .max(route_memory),
             0,

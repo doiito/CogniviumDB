@@ -1,6 +1,6 @@
 # ADR 0313：分区模型与数据文件的同代际身份绑定
 
-- 状态：Accepted；五文件Store-owned流水线已实现
+- 状态：Accepted foundation；五文件合同已由ADR-0315六文件生命周期扩展
 - 日期：2026-09-28
 - 关联：ADR-0307、ADR-0308、ADR-0311、ADR-0312
 
@@ -62,4 +62,4 @@ receipt冒充发布后证据。
 - 单文件保持3000行以内，模型、数据、目录、route及组合协调器继续保持独立模块。
 
 ADR-0314随后关闭发布后FullArtifact证明。本ADR自身不解除format 1.3硬闸；partition probe/range query、
-quantization model final、Engine生命周期、百万级RSS、双原生互产互读和物理HDD门禁仍须关闭。
+quantization model final已由ADR-0315关闭；Engine生命周期、百万级RSS、双原生互产互读和物理HDD门禁仍须关闭。

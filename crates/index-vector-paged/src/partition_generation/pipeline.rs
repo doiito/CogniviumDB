@@ -16,6 +16,10 @@ use crate::partition_directory::{
 use crate::partition_model::{
     PartitionModelFileEmitter, PartitionModelFinalReceipt, write_partition_model_final,
 };
+use crate::partition_quantization_model::{
+    PartitionQuantizationModelFileEmitter, PartitionQuantizationModelFinalReceipt,
+    write_partition_quantization_model_final,
+};
 
 use super::emitter::PartitionDirectorySeekableEmitter;
 use super::{
@@ -27,6 +31,7 @@ pub const PARTITION_DIRECTORY_FILE_NAME: &str = "vector.partition-directory.bin"
 #[derive(Debug, Clone, Copy)]
 pub struct PartitionedGenerationFinalNames<'a> {
     pub model: &'a str,
+    pub quantization_model: &'a str,
     pub fp32: &'a str,
     pub quantized: &'a str,
     pub point_route: &'a str,
@@ -43,6 +48,7 @@ pub struct PartitionedGenerationBudgets<'a> {
 
 pub struct PartitionedGenerationInputs<'a> {
     pub model: &'a mut PartitionModelFileEmitter,
+    pub quantization_model: &'a mut PartitionQuantizationModelFileEmitter,
     pub fp32: &'a dyn PartitionDataRecordFactory,
     pub quantized: &'a dyn PartitionDataRecordFactory,
 }
@@ -52,6 +58,10 @@ impl fmt::Debug for PartitionedGenerationInputs<'_> {
         formatter
             .debug_struct("PartitionedGenerationInputs")
             .field("model", &"PartitionModelFileEmitter")
+            .field(
+                "quantization_model",
+                &"PartitionQuantizationModelFileEmitter",
+            )
             .field("fp32", &"dyn PartitionDataRecordFactory")
             .field("quantized", &"dyn PartitionDataRecordFactory")
             .finish()
@@ -61,6 +71,7 @@ impl fmt::Debug for PartitionedGenerationInputs<'_> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PartitionedGenerationReceipt {
     pub model: PartitionModelFinalReceipt,
+    pub quantization_model: PartitionQuantizationModelFinalReceipt,
     pub fp32_route: Fp32RoutePipelineReceipt,
     pub quantized: PartitionDataFinalReceipt,
     pub range_verification: PairedPartitionRangeVerification,
@@ -82,6 +93,7 @@ pub fn build_partitioned_generation_finals(
 ) -> Result<PartitionedGenerationReceipt> {
     let PartitionedGenerationInputs {
         model: model_emitter,
+        quantization_model: quantization_model_emitter,
         fp32: fp32_factory,
         quantized: quantized_factory,
     } = inputs;
@@ -103,6 +115,22 @@ pub fn build_partitioned_generation_finals(
     if model.summary != plan.model.summary {
         return Err(super::corrupt(
             "partition model final summary changed during generation build",
+        ));
+    }
+
+    if quantization_model_emitter.plan() != plan.quantization_model {
+        return Err(super::contract(
+            "quantization model emitter disagrees with the frozen generation plan",
+        ));
+    }
+    let quantization_model = write_partition_quantization_model_final(
+        workspace,
+        names.quantization_model,
+        quantization_model_emitter,
+    )?;
+    if quantization_model.file != plan.quantization_model.file {
+        return Err(super::corrupt(
+            "quantization model final changed during generation build",
         ));
     }
 
@@ -232,6 +260,7 @@ pub fn build_partitioned_generation_finals(
     }
     Ok(PartitionedGenerationReceipt {
         model,
+        quantization_model,
         fp32_route,
         quantized,
         range_verification,
@@ -247,6 +276,7 @@ pub fn build_partitioned_generation_finals(
 fn validate_names(names: PartitionedGenerationFinalNames<'_>) -> Result<()> {
     let names = [
         names.model,
+        names.quantization_model,
         names.fp32,
         names.quantized,
         names.point_route,

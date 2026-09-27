@@ -28,6 +28,6 @@ key和source commit。paged-vector完整测试为192项通过、2项库内介质
 
 ## 未完成边界
 
-观察端口本身不缓存派生记录，也不冒充跨文件完整性证明。五文件generation现以有界双range cursor核对FP32与
+观察端口本身不缓存派生记录，也不冒充跨文件完整性证明。六文件generation现以有界双range cursor核对FP32与
 量化partition边界，流式生成并双重scrub directory。下一步仍须纳入模型final并实现发布后的range/locator双向
 FullArtifact证明与查询。完成查询、原生双架构互产互读和物理HDD门禁前，format 1.3保持不可发布。
