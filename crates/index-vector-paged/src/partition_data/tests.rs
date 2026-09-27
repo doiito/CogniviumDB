@@ -6,9 +6,10 @@ use std::time::Duration;
 use cognivium_common::{Deadline, Digest, ResourceBudget, Result, StableError};
 use cognivium_external_sort::{DuplicatePolicy, SortPolicy};
 use cognivium_index_api::{
-    ArtifactBuildWorkspace, ArtifactByteSource, ArtifactFileEmitter, ArtifactManifestSeed,
-    ArtifactStore, ArtifactWorkspaceBuildOutput, ArtifactWorkspacePlan, ArtifactWorkspaceProducer,
-    ArtifactWorkspaceVerification, FormatVersion, IndexWatermark,
+    ArtifactBuildWorkspace, ArtifactByteSource, ArtifactFile, ArtifactFileEmitter,
+    ArtifactManifestSeed, ArtifactRangeFile, ArtifactSeekableFileEmitter, ArtifactStore,
+    ArtifactWorkspaceBuildOutput, ArtifactWorkspacePlan, ArtifactWorkspaceProducer,
+    ArtifactWorkspaceVerification, FormatVersion, IndexWatermark, ScratchArtifact, ScratchId,
 };
 use cognivium_index_artifact_local::LocalArtifactStore;
 use cognivium_page_codec::{
@@ -1321,15 +1322,9 @@ impl CompositePipelineProducer {
             runtime,
         }
     }
-}
 
-impl ArtifactWorkspaceProducer for CompositePipelineProducer {
-    fn plan(&self) -> ArtifactWorkspacePlan {
-        self.plan.workspace
-    }
-
-    fn produce(
-        self: Box<Self>,
+    fn produce_in(
+        self,
         workspace: &mut dyn ArtifactBuildWorkspace,
     ) -> Result<ArtifactWorkspaceBuildOutput> {
         let factory = VecRecordFactory::new(self.records);
@@ -1377,6 +1372,38 @@ impl ArtifactWorkspaceProducer for CompositePipelineProducer {
     }
 }
 
+impl ArtifactWorkspaceProducer for CompositePipelineProducer {
+    fn plan(&self) -> ArtifactWorkspacePlan {
+        self.plan.workspace
+    }
+
+    fn produce(
+        self: Box<Self>,
+        workspace: &mut dyn ArtifactBuildWorkspace,
+    ) -> Result<ArtifactWorkspaceBuildOutput> {
+        (*self).produce_in(workspace)
+    }
+}
+
+fn composite_seed(generation: u64) -> ArtifactManifestSeed {
+    ArtifactManifestSeed {
+        format: FormatVersion { major: 1, minor: 3 },
+        key: cognivium_index_api::ArtifactKey {
+            index_id: IndexId::parse("partition-composite-workspace").unwrap(),
+            generation: Generation(generation),
+        },
+        provider: ProviderId::parse("builtin.vector.paged").unwrap(),
+        descriptor_digest: Digest::blake3(b"composite-descriptor"),
+        config_digest: Digest::blake3(b"composite-config"),
+        watermark: IndexWatermark {
+            base_seq: CommitSeq(10),
+            delta_seq: CommitSeq(10),
+            schema_generation: Generation(1),
+            policy_generation: Generation(1),
+        },
+    }
+}
+
 #[test]
 fn persistent_composite_pipeline_publishes_two_verified_finals_and_cleans_scratch() {
     let producer = CompositePipelineProducer::new();
@@ -1393,25 +1420,7 @@ fn persistent_composite_pipeline_publishes_two_verified_finals_and_cleans_scratc
     let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
     let store = LocalArtifactStore::open(root.path()).unwrap();
     let published = store
-        .publish_workspace(
-            ArtifactManifestSeed {
-                format: FormatVersion { major: 1, minor: 3 },
-                key: cognivium_index_api::ArtifactKey {
-                    index_id: IndexId::parse("partition-composite-workspace").unwrap(),
-                    generation: Generation(1),
-                },
-                provider: ProviderId::parse("builtin.vector.paged").unwrap(),
-                descriptor_digest: Digest::blake3(b"composite-descriptor"),
-                config_digest: Digest::blake3(b"composite-config"),
-                watermark: IndexWatermark {
-                    base_seq: CommitSeq(10),
-                    delta_seq: CommitSeq(10),
-                    schema_generation: Generation(1),
-                    policy_generation: Generation(1),
-                },
-            },
-            Box::new(producer),
-        )
+        .publish_workspace(composite_seed(1), Box::new(producer))
         .unwrap();
     assert_eq!(published.manifest.body.files.len(), 2);
     assert_eq!(published.workspace.final_write_calls, 2);
@@ -1435,4 +1444,256 @@ fn persistent_composite_pipeline_publishes_two_verified_finals_and_cleans_scratc
     );
     assert!(receipt.scratch_peak_bytes <= plan.workspace.maximum_scratch_bytes);
     assert!(receipt.scratch_peak_entries <= plan.workspace.maximum_scratch_entries);
+}
+
+#[derive(Debug, Clone, Copy)]
+enum CompositeFaultAction {
+    Error,
+    Panic,
+    Exit,
+}
+
+struct CompositeFaultWorkspace<'a> {
+    inner: &'a mut dyn ArtifactBuildWorkspace,
+    calls: std::cell::Cell<u64>,
+    fail_at: u64,
+    action: CompositeFaultAction,
+}
+
+impl CompositeFaultWorkspace<'_> {
+    fn trip(&self) -> Result<()> {
+        let call = self
+            .calls
+            .get()
+            .checked_add(1)
+            .ok_or_else(|| StableError::new("TEST_COMPOSITE_FAULT", "call count overflow"))?;
+        self.calls.set(call);
+        if call != self.fail_at {
+            return Ok(());
+        }
+        match self.action {
+            CompositeFaultAction::Error => Err(StableError::new(
+                "TEST_COMPOSITE_FAULT",
+                "injected composite workspace failure",
+            )),
+            CompositeFaultAction::Panic => panic!("injected composite workspace panic"),
+            CompositeFaultAction::Exit => std::process::exit(86),
+        }
+    }
+}
+
+impl ArtifactBuildWorkspace for CompositeFaultWorkspace<'_> {
+    fn write_scratch(&mut self, emitter: &mut dyn ArtifactFileEmitter) -> Result<ScratchArtifact> {
+        self.trip()?;
+        self.inner.write_scratch(emitter)
+    }
+
+    fn write_seekable_scratch(
+        &mut self,
+        emitter: &mut dyn ArtifactSeekableFileEmitter,
+    ) -> Result<ScratchArtifact> {
+        self.trip()?;
+        self.inner.write_seekable_scratch(emitter)
+    }
+
+    fn open_scratch(&self, id: ScratchId) -> Result<ScratchArtifact> {
+        self.trip()?;
+        self.inner.open_scratch(id)
+    }
+
+    fn remove_scratch(&mut self, id: ScratchId) -> Result<()> {
+        self.trip()?;
+        self.inner.remove_scratch(id)
+    }
+
+    fn write_final(
+        &mut self,
+        name: &str,
+        emitter: &mut dyn ArtifactFileEmitter,
+    ) -> Result<ArtifactFile> {
+        self.trip()?;
+        self.inner.write_final(name, emitter)
+    }
+
+    fn open_final(&self, name: &str) -> Result<ArtifactRangeFile> {
+        self.trip()?;
+        self.inner.open_final(name)
+    }
+}
+
+#[derive(Debug)]
+struct CompositeFaultProducer {
+    inner: CompositePipelineProducer,
+    fail_at: u64,
+    action: CompositeFaultAction,
+}
+
+#[derive(Debug)]
+struct CompositeFaultReceipt {
+    pipeline: Fp32RoutePipelineReceipt,
+    workspace_calls: u64,
+}
+
+impl CompositeFaultProducer {
+    fn new(fail_at: u64, action: CompositeFaultAction) -> Self {
+        Self {
+            inner: CompositePipelineProducer::new(),
+            fail_at,
+            action,
+        }
+    }
+}
+
+impl ArtifactWorkspaceProducer for CompositeFaultProducer {
+    fn plan(&self) -> ArtifactWorkspacePlan {
+        self.inner.plan.workspace
+    }
+
+    fn produce(
+        self: Box<Self>,
+        workspace: &mut dyn ArtifactBuildWorkspace,
+    ) -> Result<ArtifactWorkspaceBuildOutput> {
+        let mut faulting = CompositeFaultWorkspace {
+            inner: workspace,
+            calls: std::cell::Cell::new(0),
+            fail_at: self.fail_at,
+            action: self.action,
+        };
+        let output = self.inner.produce_in(&mut faulting)?;
+        let verification = output.verification.clone();
+        let pipeline = output.into_receipt::<Fp32RoutePipelineReceipt>()?;
+        Ok(ArtifactWorkspaceBuildOutput::new(
+            verification,
+            CompositeFaultReceipt {
+                pipeline,
+                workspace_calls: faulting.calls.get(),
+            },
+        ))
+    }
+}
+
+fn composite_workspace_call_count() -> u64 {
+    let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let store = LocalArtifactStore::open(root.path()).unwrap();
+    let published = store
+        .publish_workspace(
+            composite_seed(800),
+            Box::new(CompositeFaultProducer::new(
+                u64::MAX,
+                CompositeFaultAction::Error,
+            )),
+        )
+        .unwrap();
+    let receipt = published
+        .output
+        .into_receipt::<CompositeFaultReceipt>()
+        .unwrap();
+    assert_eq!(
+        receipt.pipeline.fp32_verification.checked_records,
+        receipt.pipeline.point_route_final_scrub.entry_count
+    );
+    receipt.workspace_calls
+}
+
+fn retry_composite_generation(root: &std::path::Path, generation: u64) {
+    let store = LocalArtifactStore::open(root).unwrap();
+    let seed = composite_seed(generation);
+    assert!(!store.contains(&seed.key).unwrap());
+    store
+        .publish_workspace(seed, Box::new(CompositePipelineProducer::new()))
+        .unwrap();
+}
+
+#[test]
+fn composite_pipeline_every_workspace_call_error_is_invisible_and_retryable() {
+    let calls = composite_workspace_call_count();
+    assert!(calls > 10);
+    for fail_at in 1..=calls {
+        let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+        let store = LocalArtifactStore::open(root.path()).unwrap();
+        let seed = composite_seed(900 + fail_at);
+        let error = store
+            .publish_workspace(
+                seed.clone(),
+                Box::new(CompositeFaultProducer::new(
+                    fail_at,
+                    CompositeFaultAction::Error,
+                )),
+            )
+            .unwrap_err();
+        assert_eq!(error.code, "TEST_COMPOSITE_FAULT", "call {fail_at}");
+        assert!(!store.contains(&seed.key).unwrap(), "call {fail_at}");
+        drop(store);
+        retry_composite_generation(root.path(), seed.key.generation.0);
+    }
+}
+
+#[test]
+fn composite_pipeline_every_workspace_call_panic_is_invisible_and_retryable() {
+    let calls = composite_workspace_call_count();
+    for fail_at in 1..=calls {
+        let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+        let store = LocalArtifactStore::open(root.path()).unwrap();
+        let seed = composite_seed(1_000 + fail_at);
+        let unwind = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = store.publish_workspace(
+                seed.clone(),
+                Box::new(CompositeFaultProducer::new(
+                    fail_at,
+                    CompositeFaultAction::Panic,
+                )),
+            );
+        }));
+        assert!(unwind.is_err(), "call {fail_at}");
+        assert!(!store.contains(&seed.key).unwrap(), "call {fail_at}");
+        drop(store);
+        retry_composite_generation(root.path(), seed.key.generation.0);
+    }
+}
+
+#[test]
+fn composite_pipeline_every_workspace_call_process_exit_recovers_and_retries() {
+    let calls = composite_workspace_call_count();
+    for fail_at in 1..=calls {
+        let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+        let generation = 1_100 + fail_at;
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("--exact")
+            .arg("partition_data::tests::composite_pipeline_process_exit_probe")
+            .arg("--nocapture")
+            .env("COGNIVIUM_COMPOSITE_EXIT_ROOT", root.path())
+            .env("COGNIVIUM_COMPOSITE_EXIT_CALL", fail_at.to_string())
+            .env(
+                "COGNIVIUM_COMPOSITE_EXIT_GENERATION",
+                generation.to_string(),
+            )
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(86), "call {fail_at}");
+        retry_composite_generation(root.path(), generation);
+    }
+}
+
+#[test]
+fn composite_pipeline_process_exit_probe() {
+    let Some(root) = std::env::var_os("COGNIVIUM_COMPOSITE_EXIT_ROOT") else {
+        return;
+    };
+    let fail_at = std::env::var("COGNIVIUM_COMPOSITE_EXIT_CALL")
+        .unwrap()
+        .parse::<u64>()
+        .unwrap();
+    let generation = std::env::var("COGNIVIUM_COMPOSITE_EXIT_GENERATION")
+        .unwrap()
+        .parse::<u64>()
+        .unwrap();
+    let store = LocalArtifactStore::open(root).unwrap();
+    let _ = store.publish_workspace(
+        composite_seed(generation),
+        Box::new(CompositeFaultProducer::new(
+            fail_at,
+            CompositeFaultAction::Exit,
+        )),
+    );
+    panic!("composite process-exit call {fail_at} was not reached");
 }

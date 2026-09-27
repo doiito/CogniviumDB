@@ -1,7 +1,7 @@
 # Point Route派生Spool验证记录
 
 日期：2026-09-28
-状态：复合wire/emitter/cursor与Store-owned双final流水线 complete；组合故障矩阵未完成
+状态：复合wire/emitter/cursor、Store-owned双final流水线与workspace故障矩阵 complete
 
 ## 已交付
 
@@ -27,6 +27,9 @@
 - 组合pipeline plan把复合scratch、FP32 final、Point Route sort/tree scratch与final copy的真实并存阶段取峰值，
   冻结scratch bytes/entries、final bytes/files、workspace和内存。持久`LocalArtifactStore` E2E已完成复合scratch→
   FP32 final语义重开→Reject-duplicate External Sort→tree scratch/final双scrub→全部scratch回收与原子Manifest发布。
+- 测试专用透明workspace装饰器不改变生产接口，自动发现成功路径的全部真实workspace调用，并在每个调用前分别
+  注入error、panic和独立进程退出；每个点均证明generation不可见、Store重开可协调私有状态，随后同generation
+  可完整重试。Store外层fsync/rename阶段继续由共通发布内核的全边界矩阵覆盖。
 
 ## 自动化证据
 
@@ -48,6 +51,6 @@ b689c3ef1e841bc5b848f610eef17ffe460986837a480f4926e602f5303db3d2
 
 ## 未完成边界
 
-本记录已证明spool子格式、复合容量计划、双cursor和完整Store-owned双final生命周期。下一步须补齐组合pipeline
-逐I/O边界错误/panic/进程退出矩阵，并把量化data、partition directory纳入同一generation plan。完成跨文件
+本记录已证明spool子格式、复合容量计划、双cursor、完整Store-owned双final生命周期及其workspace调用故障原子性。
+下一步须把量化data、partition directory纳入同一generation plan。完成跨文件
 FullArtifact scrub、查询、百万级RSS与双原生/物理HDD门禁前，format 1.3不可发布。

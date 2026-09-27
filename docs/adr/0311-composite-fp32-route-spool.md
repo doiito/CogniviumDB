@@ -1,6 +1,6 @@
 # ADR 0311：FP32数据与Point Route复合派生Scratch
 
-- 状态：Accepted；顺序复合scratch、双cursor、External Sort/tree及Store-owned双final生命周期已实现，组合故障矩阵继续推进
+- 状态：Accepted；顺序复合scratch、双cursor、External Sort/tree、Store-owned双final生命周期及全workspace调用故障矩阵已实现
 - 日期：2026-09-28
 - 关联：ADR-0299、ADR-0300、ADR-0301、ADR-0302、ADR-0308、ADR-0310
 
