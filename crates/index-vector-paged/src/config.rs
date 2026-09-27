@@ -31,6 +31,8 @@ pub struct PagedVectorCandidateQuantization {
     pub build_seed: u64,
     pub rerank_factor: u16,
     pub exact_scan_threshold: u64,
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub rerank_max_gap_bytes: usize,
 }
 
 impl Default for PagedVectorCandidateQuantization {
@@ -40,6 +42,7 @@ impl Default for PagedVectorCandidateQuantization {
             build_seed: 7,
             rerank_factor: 8,
             exact_scan_threshold: 4_096,
+            rerank_max_gap_bytes: 0,
         }
     }
 }
@@ -78,6 +81,12 @@ impl PagedVectorConfig {
         self.data_page_bytes
             .saturating_mul(4)
             .clamp(MIN_SCAN_EXTENT_BYTES, MAX_SCAN_EXTENT_BYTES)
+    }
+
+    pub(crate) fn rerank_max_gap_bytes(&self) -> usize {
+        self.candidate_quantization
+            .as_ref()
+            .map_or(0, |candidate| candidate.rerank_max_gap_bytes)
     }
 }
 
@@ -161,6 +170,7 @@ pub(crate) fn validate_config(config: &PagedVectorConfig) -> Result<()> {
                     || candidate.rerank_factor > 64
                     || candidate.exact_scan_threshold == 0
                     || candidate.exact_scan_threshold > config.max_documents
+                    || candidate.rerank_max_gap_bytes > config.scan_extent_bytes()
                     || u64::from(config.max_query_k)
                         .checked_mul(u64::from(candidate.rerank_factor))
                         .is_none_or(|value| value > u64::from(config.max_rerank_candidates))
@@ -177,6 +187,10 @@ pub(crate) fn validate_config(config: &PagedVectorConfig) -> Result<()> {
     cognivium_index_api::validate_normalization(metric, config.normalization)
         .map_err(|error| StableError::new(error.code, error.message))?;
     Ok(())
+}
+
+fn is_zero_usize(value: &usize) -> bool {
+    *value == 0
 }
 
 impl PagedVectorConfig {
@@ -224,5 +238,43 @@ fn validate_dimension(config: &PagedVectorConfig, vector: &[f32]) -> Result<()> 
         ))
     } else {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zero_rerank_gap_preserves_the_existing_quantized_config_shape() {
+        let candidate = PagedVectorCandidateQuantization::default();
+        let encoded = serde_json::to_value(&candidate).unwrap();
+        assert!(encoded.get("rerank_max_gap_bytes").is_none());
+        let decoded: PagedVectorCandidateQuantization = serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded, candidate);
+    }
+
+    #[test]
+    fn rerank_gap_must_fit_one_bounded_scan_extent() {
+        let mut config = PagedVectorConfig {
+            dimension: 64,
+            max_documents: 10_000,
+            candidate_quantization: Some(PagedVectorCandidateQuantization {
+                exact_scan_threshold: 1,
+                rerank_max_gap_bytes: MAX_SCAN_EXTENT_BYTES + 1,
+                ..PagedVectorCandidateQuantization::default()
+            }),
+            ..PagedVectorConfig::default()
+        };
+        assert_eq!(
+            validate_config(&config).unwrap_err().code,
+            "INVALID_INDEX_CONFIG"
+        );
+        config
+            .candidate_quantization
+            .as_mut()
+            .unwrap()
+            .rerank_max_gap_bytes = config.scan_extent_bytes();
+        validate_config(&config).unwrap();
     }
 }

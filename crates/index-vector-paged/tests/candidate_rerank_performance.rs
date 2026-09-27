@@ -68,6 +68,8 @@ struct MetricDelta {
     rerank_matched_candidates: u64,
     rerank_distinct_pages: u64,
     rerank_data_extents: u64,
+    rerank_target_page_bytes: u64,
+    rerank_gap_bytes: u64,
     budget_aborts: u64,
     deadline_aborts: u64,
 }
@@ -658,6 +660,8 @@ fn metric_delta(
         rerank_matched_candidates: delta!(rerank_matched_candidates),
         rerank_distinct_pages: delta!(rerank_distinct_pages),
         rerank_data_extents: delta!(rerank_data_extents),
+        rerank_target_page_bytes: delta!(rerank_target_page_bytes),
+        rerank_gap_bytes: delta!(rerank_gap_bytes),
         budget_aborts: delta!(budget_aborts),
         deadline_aborts: delta!(deadline_aborts),
     }
@@ -690,6 +694,8 @@ fn add_metrics(left: MetricDelta, right: MetricDelta) -> MetricDelta {
         rerank_matched_candidates: add!(rerank_matched_candidates),
         rerank_distinct_pages: add!(rerank_distinct_pages),
         rerank_data_extents: add!(rerank_data_extents),
+        rerank_target_page_bytes: add!(rerank_target_page_bytes),
+        rerank_gap_bytes: add!(rerank_gap_bytes),
         budget_aborts: add!(budget_aborts),
         deadline_aborts: add!(deadline_aborts),
     }

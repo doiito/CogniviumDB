@@ -6,6 +6,7 @@ use cognivium_types::{CandidateSet, CommitSeq, ResourceId, TenantId};
 
 use crate::config::{MAX_COLLISION_LEAVES, PagedVectorConfig};
 use crate::format::{MAX_PAGE_HEADER_BYTES, MAX_ROUTE_HEIGHT, PageFence, TenantScanContext};
+use crate::metrics::RerankMetricUpdate;
 use crate::model::DocumentKey;
 use crate::topk::StableTopK;
 use crate::{
@@ -86,6 +87,8 @@ pub(super) fn search(
     }
     let mut distinct_pages = 0_usize;
     let mut data_extents = 0_usize;
+    let mut target_page_bytes = 0_u64;
+    let mut gap_bytes = 0_u64;
     if !base_candidates.is_empty() {
         match &index.base {
             BaseStorage::Memory(records) => {
@@ -162,20 +165,37 @@ pub(super) fn search(
                     while extent_start < fences.len() {
                         let mut extent_end = extent_start + 1;
                         let mut extent_bytes = fences[extent_start].data_bytes as usize;
+                        let mut extent_target_bytes = extent_bytes;
+                        let extent_offset = fences[extent_start].data_offset;
                         while let Some(next) = fences.get(extent_end) {
                             let previous = &fences[extent_end - 1];
                             let previous_end = previous
                                 .data_offset
                                 .checked_add(u64::from(previous.data_bytes))
                                 .ok_or_else(|| corrupt("routed data page range overflows"))?;
-                            let Some(combined) = extent_bytes.checked_add(next.data_bytes as usize)
+                            let gap =
+                                next.data_offset.checked_sub(previous_end).ok_or_else(|| {
+                                    corrupt("routed data pages overlap or are unordered")
+                                })?;
+                            let next_end = next
+                                .data_offset
+                                .checked_add(u64::from(next.data_bytes))
+                                .ok_or_else(|| corrupt("routed data page range overflows"))?;
+                            let Some(combined) = next_end
+                                .checked_sub(extent_offset)
+                                .and_then(|bytes| usize::try_from(bytes).ok())
                             else {
                                 break;
                             };
-                            if previous_end != next.data_offset || combined > extent_limit {
+                            if gap > index.config.rerank_max_gap_bytes() as u64
+                                || combined > extent_limit
+                            {
                                 break;
                             }
                             extent_bytes = combined;
+                            extent_target_bytes = extent_target_bytes
+                                .checked_add(next.data_bytes as usize)
+                                .ok_or_else(|| corrupt("rerank target page bytes overflow"))?;
                             extent_end += 1;
                         }
                         budget.check_deadline()?;
@@ -210,19 +230,27 @@ pub(super) fn search(
                             },
                         )?;
                         data_extents = data_extents.saturating_add(1);
+                        target_page_bytes = target_page_bytes
+                            .checked_add(extent_target_bytes as u64)
+                            .ok_or_else(|| corrupt("rerank target page bytes overflow"))?;
+                        gap_bytes = gap_bytes
+                            .checked_add((extent_bytes - extent_target_bytes) as u64)
+                            .ok_or_else(|| corrupt("rerank gap bytes overflow"))?;
                         extent_start = extent_end;
                     }
                 }
             }
         }
     }
-    index.resources.metrics.record_rerank(
-        input_candidates,
+    index.resources.metrics.record_rerank(RerankMetricUpdate {
+        candidates: input_candidates,
         unique_candidates,
-        matched,
+        matched_candidates: matched,
         distinct_pages,
         data_extents,
-    );
+        target_page_bytes,
+        gap_bytes,
+    });
     candidate_set(
         index.descriptor.domain,
         snapshot,
@@ -237,6 +265,7 @@ fn io_upper_bound(config: &PagedVectorConfig, candidates: usize) -> Result<u64> 
     let page_bytes = config
         .data_page_bytes
         .checked_add(MAX_PAGE_HEADER_BYTES)
+        .and_then(|bytes| bytes.checked_add(config.rerank_max_gap_bytes()))
         .and_then(|bytes| u64::try_from(bytes).ok())
         .ok_or_else(|| StableError::new("BUDGET_EXCEEDED", "data page size exceeds u64"))?;
     let candidate_count = u64::try_from(candidates)

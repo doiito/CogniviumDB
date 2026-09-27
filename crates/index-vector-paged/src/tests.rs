@@ -794,6 +794,57 @@ fn rerank_coalesces_adjacent_candidate_pages_into_one_verified_extent() {
 }
 
 #[test]
+fn rerank_coalesces_bounded_gaps_without_scoring_skipped_pages() {
+    let deltas = (0..700)
+        .map(|row| {
+            upsert(
+                row as u64 + 1,
+                "tenant-alpha",
+                &format!("vector-{row:05}"),
+                vector_dim(row, 64),
+            )
+        })
+        .collect::<Vec<_>>();
+    let mut configuration = config(PagedVectorCompression::Raw);
+    configuration.dimension = 64;
+    configuration.candidate_quantization = Some(PagedVectorCandidateQuantization {
+        exact_scan_threshold: 1,
+        rerank_max_gap_bytes: 256 * 1024,
+        ..PagedVectorCandidateQuantization::default()
+    });
+    let opened = publish_and_open_minor(configuration, &deltas, 64 * 1024 * 1024, 2);
+    let candidates = [
+        "vector-00000",
+        "vector-00200",
+        "vector-00400",
+        "vector-00699",
+    ];
+    let snapshot = opened.index.watermark().delta_seq;
+    let needle = vector_dim(91, 64);
+    let actual = opened
+        .index
+        .search(
+            &rerank_query("tenant-alpha", needle.clone(), &candidates, 4, snapshot),
+            &mut budget(),
+        )
+        .unwrap();
+    assert_eq!(
+        observed(&actual),
+        expected_rerank(&deltas, "tenant-alpha", &needle, &candidates, 4)
+    );
+    let metrics = opened.provider.metrics_snapshot();
+    assert!(metrics.rerank_distinct_pages >= 3);
+    assert_eq!(metrics.rerank_data_extents, 1);
+    assert!(metrics.rerank_gap_bytes > 0);
+    assert_eq!(
+        metrics.data_source_read_bytes,
+        metrics.rerank_target_page_bytes + metrics.rerank_gap_bytes
+    );
+    assert_eq!(metrics.pages_verified, metrics.rerank_distinct_pages);
+    assert_eq!(metrics.rerank_matched_candidates, candidates.len() as u64);
+}
+
+#[test]
 fn rerank_budget_preflight_rejects_before_any_artifact_read() {
     let opened = publish_and_open_minor(
         config(PagedVectorCompression::Raw),

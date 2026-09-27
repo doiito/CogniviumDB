@@ -27,6 +27,8 @@ struct PagedVectorMetricsInner {
     rerank_matched_candidates: AtomicU64,
     rerank_distinct_pages: AtomicU64,
     rerank_data_extents: AtomicU64,
+    rerank_target_page_bytes: AtomicU64,
+    rerank_gap_bytes: AtomicU64,
     quantized_queries: AtomicU64,
     quantized_code_records: AtomicU64,
     quantized_code_pages: AtomicU64,
@@ -67,6 +69,8 @@ pub struct PagedVectorMetricsSnapshot {
     pub rerank_matched_candidates: u64,
     pub rerank_distinct_pages: u64,
     pub rerank_data_extents: u64,
+    pub rerank_target_page_bytes: u64,
+    pub rerank_gap_bytes: u64,
     pub quantized_queries: u64,
     pub quantized_code_records: u64,
     pub quantized_code_pages: u64,
@@ -74,6 +78,17 @@ pub struct PagedVectorMetricsSnapshot {
     pub quantized_code_bytes: u64,
     pub budget_aborts: u64,
     pub deadline_aborts: u64,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RerankMetricUpdate {
+    pub(crate) candidates: usize,
+    pub(crate) unique_candidates: usize,
+    pub(crate) matched_candidates: usize,
+    pub(crate) distinct_pages: usize,
+    pub(crate) data_extents: usize,
+    pub(crate) target_page_bytes: u64,
+    pub(crate) gap_bytes: u64,
 }
 
 impl PagedVectorMetrics {
@@ -102,6 +117,8 @@ impl PagedVectorMetrics {
             rerank_matched_candidates: load(&self.inner.rerank_matched_candidates),
             rerank_distinct_pages: load(&self.inner.rerank_distinct_pages),
             rerank_data_extents: load(&self.inner.rerank_data_extents),
+            rerank_target_page_bytes: load(&self.inner.rerank_target_page_bytes),
+            rerank_gap_bytes: load(&self.inner.rerank_gap_bytes),
             quantized_queries: load(&self.inner.quantized_queries),
             quantized_code_records: load(&self.inner.quantized_code_records),
             quantized_code_pages: load(&self.inner.quantized_code_pages),
@@ -166,25 +183,26 @@ impl PagedVectorMetrics {
         increment(&self.inner.overlay_records_scanned, records as u64);
     }
 
-    pub(crate) fn record_rerank(
-        &self,
-        candidates: usize,
-        unique_candidates: usize,
-        matched_candidates: usize,
-        distinct_pages: usize,
-        data_extents: usize,
-    ) {
-        increment(&self.inner.rerank_candidates, candidates as u64);
+    pub(crate) fn record_rerank(&self, update: RerankMetricUpdate) {
+        increment(&self.inner.rerank_candidates, update.candidates as u64);
         increment(
             &self.inner.rerank_unique_candidates,
-            unique_candidates as u64,
+            update.unique_candidates as u64,
         );
         increment(
             &self.inner.rerank_matched_candidates,
-            matched_candidates as u64,
+            update.matched_candidates as u64,
         );
-        increment(&self.inner.rerank_distinct_pages, distinct_pages as u64);
-        increment(&self.inner.rerank_data_extents, data_extents as u64);
+        increment(
+            &self.inner.rerank_distinct_pages,
+            update.distinct_pages as u64,
+        );
+        increment(&self.inner.rerank_data_extents, update.data_extents as u64);
+        increment(
+            &self.inner.rerank_target_page_bytes,
+            update.target_page_bytes,
+        );
+        increment(&self.inner.rerank_gap_bytes, update.gap_bytes);
     }
 
     pub(crate) fn record_quantized_scan(

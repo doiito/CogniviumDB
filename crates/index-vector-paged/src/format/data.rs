@@ -615,8 +615,9 @@ impl DataIndex {
         })
     }
 
-    /// Reads physically adjacent routed pages with one positioned source call,
-    /// while preserving each page as an independent integrity and codec unit.
+    /// Reads one bounded routed span with one positioned source call. Target
+    /// pages remain independent integrity/codec units; configured gaps are
+    /// charged as physical bytes but never interpreted as candidate records.
     pub(crate) fn read_routed_extent(
         &self,
         tenant: &TenantId,
@@ -632,8 +633,14 @@ impl DataIndex {
         let mut extent_end = extent_start;
         for fence in fences {
             let page_end = self.validate_routed_fence(fence, expected_tenant)?;
-            if fence.data_offset != extent_end {
-                return Err(corrupt("routed data extent pages are not adjacent"));
+            let gap = fence
+                .data_offset
+                .checked_sub(extent_end)
+                .ok_or_else(|| corrupt("routed data extent pages overlap or are unordered"))?;
+            if gap > context.config.rerank_max_gap_bytes() as u64 {
+                return Err(corrupt(
+                    "routed data extent gap exceeds its configured limit",
+                ));
             }
             extent_end = page_end;
         }
