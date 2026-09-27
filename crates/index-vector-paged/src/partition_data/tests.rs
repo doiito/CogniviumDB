@@ -175,6 +175,33 @@ impl ArtifactByteSource for BytesSource {
     }
 }
 
+#[derive(Debug)]
+struct CountingBytesSource {
+    bytes: Vec<u8>,
+    reads: Arc<AtomicUsize>,
+}
+
+impl ArtifactByteSource for CountingBytesSource {
+    fn len(&self) -> u64 {
+        self.bytes.len() as u64
+    }
+
+    fn read_exact_at(&self, offset: u64, output: &mut [u8]) -> io::Result<()> {
+        self.reads.fetch_add(1, Ordering::Relaxed);
+        let start = usize::try_from(offset)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "offset"))?;
+        let end = start
+            .checked_add(output.len())
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "range"))?;
+        let source = self
+            .bytes
+            .get(start..end)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "range"))?;
+        output.copy_from_slice(source);
+        Ok(())
+    }
+}
+
 #[derive(Debug, Default)]
 struct RecordingObserver {
     pages: Vec<(PartitionDataPageSummary, Vec<PartitionDataKey>)>,
@@ -625,6 +652,121 @@ fn exact_file_plan_emits_and_semantically_reopens_multiple_partitions() {
     assert_eq!(report.checked_records, 93);
     assert_eq!(report.file_digest, *blake3::hash(&file).as_bytes());
     assert!(emitter.emit(&mut Vec::new()).is_err());
+}
+
+#[test]
+fn query_extent_scan_is_sequential_bounded_and_preflights_complete_budgets() {
+    let records = file_records();
+    let factory = VecRecordFactory::new(records.clone());
+    let runtime = PageCodecRuntime::isolated_with_builtins();
+    let plan =
+        plan_partition_data_build(&factory, file_config(PageCodecKey::zstd_level1()), &runtime)
+            .unwrap();
+    let mut observer = RecordingObserver::default();
+    let mut emitter = PartitionDataFileEmitter::new_observed(
+        &factory,
+        plan.clone(),
+        runtime.clone(),
+        &mut observer,
+    )
+    .unwrap();
+    let mut file = Vec::new();
+    emitter.emit(&mut file).unwrap();
+    drop(emitter);
+
+    let selected = observer
+        .pages
+        .iter()
+        .filter(|(_, keys)| {
+            keys.first()
+                .is_some_and(|key| key.tenant.as_str() == "tenant-a" && key.partition_ordinal == 0)
+        })
+        .collect::<Vec<_>>();
+    assert!(!selected.is_empty());
+    let first = selected.first().unwrap().0;
+    let last = selected.last().unwrap().0;
+    let extent = PartitionDataQueryExtent {
+        record_count: selected
+            .iter()
+            .map(|(summary, _)| u64::from(summary.record_count))
+            .sum(),
+        data_offset: first.page_offset,
+        data_bytes: last.next_page_offset - first.page_offset,
+        page_count: selected.len() as u32,
+        first_page_crc32: first.header_crc32,
+    };
+    let reads = Arc::new(AtomicUsize::new(0));
+    let source = Arc::new(CountingBytesSource {
+        bytes: file,
+        reads: reads.clone(),
+    });
+    let reader = PartitionDataExtentReader::open(source, plan, runtime).unwrap();
+    assert!(reader.scan_memory().unwrap().peak_bytes >= extent.data_bytes);
+    let tenant = TenantId::parse("tenant-a").unwrap();
+
+    let payload_reads_before = reads.load(Ordering::Relaxed);
+    let mut budget = ResourceBudget::new(
+        extent.record_count as usize,
+        extent.data_bytes,
+        Deadline::after(Duration::from_secs(30)),
+    );
+    let mut actual = Vec::new();
+    let report = reader
+        .scan(&tenant, 0, extent, &mut budget, |record, _| {
+            actual.push(record.key.clone());
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(report.checked_bytes, extent.data_bytes);
+    assert_eq!(report.checked_pages, extent.page_count);
+    assert_eq!(report.checked_records, extent.record_count);
+    assert_eq!(budget.remaining_io_bytes(), 0);
+    assert_eq!(budget.remaining_candidates(), 0);
+    assert_eq!(
+        actual,
+        records
+            .iter()
+            .filter(|record| { record.key.tenant == tenant && record.key.partition_ordinal == 0 })
+            .map(|record| record.key.clone())
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        reads.load(Ordering::Relaxed) - payload_reads_before,
+        extent.page_count as usize * 2
+    );
+
+    for (candidate_bytes, io_bytes) in [
+        (extent.record_count as usize - 1, extent.data_bytes),
+        (extent.record_count as usize, extent.data_bytes - 1),
+    ] {
+        let before = reads.load(Ordering::Relaxed);
+        let mut budget = ResourceBudget::new(
+            candidate_bytes,
+            io_bytes,
+            Deadline::after(Duration::from_secs(30)),
+        );
+        assert_eq!(
+            reader
+                .scan(&tenant, 0, extent, &mut budget, |_, _| Ok(()))
+                .unwrap_err()
+                .code,
+            "BUDGET_EXCEEDED"
+        );
+        assert_eq!(reads.load(Ordering::Relaxed), before);
+    }
+
+    let mut wrong_crc = extent;
+    wrong_crc.first_page_crc32 ^= 1;
+    let mut budget = ResourceBudget::new(
+        extent.record_count as usize,
+        extent.data_bytes,
+        Deadline::after(Duration::from_secs(30)),
+    );
+    assert!(
+        reader
+            .scan(&tenant, 0, wrong_crc, &mut budget, |_, _| Ok(()))
+            .is_err()
+    );
 }
 
 #[test]

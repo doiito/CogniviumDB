@@ -9,6 +9,7 @@ mod composite_route_source;
 mod composite_source;
 mod composite_writer;
 mod derivation;
+mod extent_reader;
 mod file;
 mod observation;
 mod page;
@@ -40,6 +41,9 @@ pub use composite_reader::{
 pub use composite_route_source::Fp32RouteCompositeRouteCursor;
 pub use composite_writer::Fp32RouteCompositeEmitter;
 pub use derivation::{Fp32PointRouteObserver, PointRouteDerivationSink};
+pub use extent_reader::{
+    PartitionDataExtentReadReport, PartitionDataExtentReader, PartitionDataQueryExtent,
+};
 pub use file::{
     PARTITION_DATA_FILE_HEADER_BYTES, PartitionDataFileIdentity, PartitionDataFileSummary,
     encode_partition_data_file_header, inspect_partition_data_file_header,
