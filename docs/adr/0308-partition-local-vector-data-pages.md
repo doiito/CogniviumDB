@@ -83,6 +83,7 @@ count/range/首页CRC双向证明后才能标记`FullArtifact`。
 ## 激活与未完成边界
 
 本ADR不宣称当前已具备format 1.3。通用wire、精确plan、双表示文件writer、顺序reader、locality-run FP32
-adapter以及ADR-0309固定宽量化表示端口已经完成；后续顺序为：双writer组合、directory/point-route单遍派生、
-跨文件scrub、查询extent扫描、故障矩阵和持久HDD性能门禁。
+adapter以及ADR-0309固定宽量化表示端口已经完成；ADR-0311/0312又完成双writer组合、directory/point-route
+有界派生和全workspace调用故障矩阵。后续顺序为：模型final、发布后跨文件scrub、查询extent扫描和持久HDD
+性能门禁。
 在这些项目全部完成前，ADR-0303版本硬闸继续拒绝1.3发布。

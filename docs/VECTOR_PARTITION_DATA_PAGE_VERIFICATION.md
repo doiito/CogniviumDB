@@ -1,7 +1,7 @@
 # 分区局部向量数据页与文件验证记录
 
 日期：2026-09-28
-状态：record/page/file wire、精确计划、writer、顺序语义readback及locality双表示source complete；format 1.3组合producer未完成
+状态：record/page/file wire、精确计划、writer、顺序语义readback、locality双表示source及四文件组合producer complete
 
 ## 已交付
 
@@ -47,12 +47,12 @@ checksum；另覆盖空文件、93-record/3-partition多页精确计划、二次
 5c4dfdc7f6430043fe7e1902930f36935479d910ba171ac956d99b6a1133b0b0
 ```
 
-当前paged-vector库完整测试为180项通过、2项库内介质测试显式忽略；另有3项持久介质性能测试仅在提供
+当前paged-vector库完整测试为188项通过、2项库内介质测试显式忽略；另有3项持久介质性能测试仅在提供
 持久测试根时运行。strict Clippy通过。双架构交叉编译与正式文档/架构门禁在提交前复核。
 
 ## 未完成边界
 
-该结果证明两个representation都可从真实locality run精确规划和完整校验，不表示format 1.3已经组合或可查询。
-下一阶段仍须从page observation单遍派生partition-directory和point-route，并冻结双final组合生命周期。
-两个数据文件的逐记录交叉证明、FP32 locator反向证明、
-查询extent扫描、故障注入和持久HDD性能门禁完成前，版本硬闸继续拒绝1.3发布。
+两个representation现已进入同一Store-owned四文件generation，并由有界双range cursor流式构造partition
+directory；详见[四文件Generation验证](VECTOR_PARTITION_GENERATION_VERIFICATION.md)。这仍不表示format 1.3
+可查询。下一步须纳入模型final和发布后双向FullArtifact scrub；随后接入partition probe、量化range扫描、FP32
+局部精排、overlay和物理HDD门禁。在这些门禁关闭前，版本硬闸继续拒绝1.3发布。

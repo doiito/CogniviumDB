@@ -13,6 +13,7 @@ mod file;
 mod observation;
 mod page;
 mod plan;
+mod range_cursor;
 mod reader;
 mod route_spool;
 mod source;
@@ -55,6 +56,7 @@ pub use plan::{
     PartitionDataRecordFactory, PartitionDataRecordSource, partition_data_workspace_plan,
     plan_partition_data_build,
 };
+pub use range_cursor::{PartitionDataPhysicalRange, PartitionDataRangeCursor};
 pub use reader::{PartitionDataVerificationReport, verify_partition_data_source};
 pub use route_spool::{
     POINT_ROUTE_SPOOL_HEADER_BYTES, PointRouteSpoolBodyWriter, PointRouteSpoolCursor,

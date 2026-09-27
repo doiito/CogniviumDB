@@ -142,6 +142,7 @@ impl ArtifactFileEmitter for PartitionDataFileEmitter<'_> {
 pub struct PartitionDataFinalReceipt {
     pub file: ArtifactFile,
     pub checked_bytes: u64,
+    pub verification: super::PartitionDataVerificationReport,
 }
 
 pub fn write_partition_data_final(
@@ -180,6 +181,7 @@ pub fn write_partition_data_final(
     Ok(PartitionDataFinalReceipt {
         file,
         checked_bytes: report.checked_bytes,
+        verification: report,
     })
 }
 

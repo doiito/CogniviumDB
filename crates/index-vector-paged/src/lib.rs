@@ -10,6 +10,7 @@ mod metrics;
 mod model;
 pub mod partition_data;
 pub mod partition_directory;
+pub mod partition_generation;
 pub mod partition_locality;
 pub mod partition_model;
 pub mod point_route;
