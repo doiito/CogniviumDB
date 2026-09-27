@@ -6,6 +6,7 @@ mod observation;
 mod page;
 mod plan;
 mod reader;
+mod route_spool;
 mod source;
 mod stream;
 mod writer;
@@ -32,6 +33,10 @@ pub use plan::{
     plan_partition_data_build,
 };
 pub use reader::{PartitionDataVerificationReport, verify_partition_data_source};
+pub use route_spool::{
+    POINT_ROUTE_SPOOL_HEADER_BYTES, PointRouteSpoolBodyWriter, PointRouteSpoolCursor,
+    PointRouteSpoolSummary, encode_point_route_spool_header, inspect_point_route_spool_header,
+};
 pub use source::{PartitionLocalityFp32DataFactory, PartitionLocalityQuantizedDataFactory};
 pub use writer::{
     PARTITION_FP32_DATA_FILE_NAME, PARTITION_QUANTIZED_DATA_FILE_NAME, PartitionDataFileEmitter,

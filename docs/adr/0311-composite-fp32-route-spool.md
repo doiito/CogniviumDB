@@ -1,6 +1,6 @@
 # ADR 0311：FP32数据与Point Route复合派生Scratch
 
-- 状态：Accepted；按本设计实现wire、精确上界、reader与组合生命周期
+- 状态：Accepted；spool wire、流式body writer与有界cursor已实现，复合scratch与组合生命周期继续推进
 - 日期：2026-09-28
 - 关联：ADR-0299、ADR-0300、ADR-0301、ADR-0302、ADR-0308、ADR-0310
 

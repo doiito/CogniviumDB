@@ -18,7 +18,7 @@ use super::{
 
 const KEY_MAGIC: &[u8; 8] = b"CGVPSK01";
 const VALUE_MAGIC: &[u8; 8] = b"CGVPSV01";
-const VALUE_BYTES: usize = 48;
+pub(crate) const POINT_ROUTE_SORT_VALUE_BYTES: usize = 48;
 const VALUE_CRC_OFFSET: usize = 40;
 const MAJOR: u16 = 1;
 const MINOR: u16 = 0;
@@ -52,13 +52,13 @@ pub(super) fn point_route_sort_source_shape(shape: PointRoutePipelineShape) -> R
         key_bytes,
         value_bytes: shape
             .record_count
-            .checked_mul(VALUE_BYTES as u64)
+            .checked_mul(POINT_ROUTE_SORT_VALUE_BYTES as u64)
             .ok_or_else(|| limit("point-route sort value bytes overflow"))?,
         maximum_key_bytes,
         maximum_value_bytes: if shape.record_count == 0 {
             0
         } else {
-            VALUE_BYTES as u32
+            POINT_ROUTE_SORT_VALUE_BYTES as u32
         },
     }
     .validate()
@@ -181,7 +181,7 @@ impl<C: PointRouteSortedCursor> ArtifactSeekableFileEmitter for PointRouteSeekab
 pub fn encode_point_route_sort_record(
     record: &PointRouteRecord,
     identity: PointRouteFileIdentity,
-) -> Result<(Vec<u8>, [u8; VALUE_BYTES])> {
+) -> Result<(Vec<u8>, [u8; POINT_ROUTE_SORT_VALUE_BYTES])> {
     record.key.validate()?;
     record.locator.validate(
         crate::format::DATA_HEADER_BYTES as u64,
@@ -203,7 +203,7 @@ pub fn encode_point_route_sort_record(
     encode_component(&mut key, tenant);
     encode_component(&mut key, resource);
 
-    let mut value = [0_u8; VALUE_BYTES];
+    let mut value = [0_u8; POINT_ROUTE_SORT_VALUE_BYTES];
     value[..8].copy_from_slice(VALUE_MAGIC);
     value[8..10].copy_from_slice(&MAJOR.to_le_bytes());
     value[10..12].copy_from_slice(&MINOR.to_le_bytes());
@@ -259,7 +259,7 @@ pub fn decode_point_route_sort_record(
     Ok(record)
 }
 
-pub(super) fn maximum_sort_key_bytes() -> Result<usize> {
+pub(crate) fn maximum_sort_key_bytes() -> Result<usize> {
     KEY_MAGIC
         .len()
         .checked_add(crate::config::MAX_STRING_BYTES.saturating_mul(4))
@@ -286,9 +286,9 @@ pub(super) fn validate_point_route_sort_plan(
     let expected_value_bytes = plan
         .shape
         .records
-        .checked_mul(VALUE_BYTES as u64)
+        .checked_mul(POINT_ROUTE_SORT_VALUE_BYTES as u64)
         .ok_or_else(|| limit("point-route external run value bytes overflow"))?;
-    if plan.shape.maximum_value_bytes as usize != VALUE_BYTES
+    if plan.shape.maximum_value_bytes as usize != POINT_ROUTE_SORT_VALUE_BYTES
         || plan.shape.value_bytes != expected_value_bytes
         || plan.shape.maximum_key_bytes as usize > maximum_sort_key_bytes()?
     {
@@ -356,7 +356,7 @@ fn decode_component(bytes: &[u8], offset: &mut usize) -> Result<Vec<u8>> {
 }
 
 fn decode_value(bytes: &[u8]) -> Result<PointLocator> {
-    if bytes.len() != VALUE_BYTES || bytes[..8] != VALUE_MAGIC[..] {
+    if bytes.len() != POINT_ROUTE_SORT_VALUE_BYTES || bytes[..8] != VALUE_MAGIC[..] {
         return Err(corrupt("point-route sort value envelope is invalid"));
     }
     if read_u16(bytes, 8)? != MAJOR || read_u16(bytes, 10)? != MINOR {
@@ -381,7 +381,7 @@ fn decode_value(bytes: &[u8]) -> Result<PointLocator> {
 }
 
 fn value_crc(bytes: &[u8]) -> u32 {
-    let mut copy = [0_u8; VALUE_BYTES];
+    let mut copy = [0_u8; POINT_ROUTE_SORT_VALUE_BYTES];
     copy.copy_from_slice(bytes);
     copy[VALUE_CRC_OFFSET..VALUE_CRC_OFFSET + 4].fill(0);
     checksum::hash(&copy)

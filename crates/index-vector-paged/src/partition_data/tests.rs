@@ -1,4 +1,5 @@
 use std::io;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use cognivium_common::{Result, StableError};
@@ -782,6 +783,121 @@ fn fp32_observer_derives_exact_point_locators_without_retaining_vectors() {
         assert_eq!(routed.key, expected.key);
         assert_eq!(routed.source_commit, expected.source_commit);
     }
+}
+
+#[test]
+fn point_route_spool_streams_reopens_and_detects_damage() {
+    use crate::point_route::{PointRouteFileIdentity, PointRouteRecordSource};
+
+    let records = fp32_file_records();
+    let factory = VecRecordFactory::new(records);
+    let runtime = PageCodecRuntime::isolated_with_builtins();
+    let plan = plan_partition_data_build(
+        &factory,
+        fp32_file_config(PageCodecKey::lz4_fast()),
+        &runtime,
+    )
+    .unwrap();
+    let mut sink = RecordingPointRouteSink::default();
+    let mut fp32_file = Vec::new();
+    {
+        let mut observer = Fp32PointRouteObserver::new(&mut sink, plan.clone()).unwrap();
+        let mut emitter =
+            PartitionDataFileEmitter::new_observed(&factory, plan.clone(), runtime, &mut observer)
+                .unwrap();
+        emitter.emit(&mut fp32_file).unwrap();
+    }
+    let identity = PointRouteFileIdentity {
+        fp32_data_file_bytes: plan.final_bytes,
+        partition_model_digest: plan.config.partition_model_digest,
+        locality_layout_digest: plan.identity.locality_layout_digest,
+    };
+    let fp32_digest = *blake3::hash(&fp32_file).as_bytes();
+    let mut body = Vec::new();
+    let summary = {
+        let mut writer = PointRouteSpoolBodyWriter::new(&mut body, identity);
+        for record in &sink.records {
+            writer.push(record).unwrap();
+        }
+        writer.finish().unwrap()
+    };
+    assert_eq!(summary.record_count, sink.records.len() as u64);
+    assert_eq!(summary.body_bytes, body.len() as u64);
+    let header = encode_point_route_spool_header(identity, fp32_digest, summary).unwrap();
+    assert_eq!(
+        blake3::hash(&header).to_hex().as_str(),
+        "39eb5b75b644077ae3d79b42c76166f6ba0043dcd0c406dad5b00d8bb7e076a1"
+    );
+    assert_eq!(
+        inspect_point_route_spool_header(&header, identity, fp32_digest).unwrap(),
+        summary
+    );
+    let mut spool = header.to_vec();
+    spool.extend_from_slice(&body);
+    let source: Arc<dyn ArtifactByteSource> = Arc::new(BytesSource(spool.clone()));
+    let mut cursor =
+        PointRouteSpoolCursor::open(source, 0, spool.len() as u64, identity, fp32_digest).unwrap();
+    assert_eq!(cursor.summary(), summary);
+    let mut reopened = Vec::new();
+    while let Some(record) = cursor.next_record().unwrap() {
+        reopened.push(record);
+    }
+    assert_eq!(reopened, sink.records);
+    assert!(cursor.next_record().unwrap().is_none());
+
+    for byte in 0..header.len() {
+        for bit in 0..8 {
+            let mut damaged = header;
+            damaged[byte] ^= 1 << bit;
+            assert!(inspect_point_route_spool_header(&damaged, identity, fp32_digest).is_err());
+        }
+    }
+
+    for offset in [
+        0,
+        56,
+        88,
+        120,
+        POINT_ROUTE_SPOOL_HEADER_BYTES + 20,
+        spool.len() - 1,
+    ] {
+        let mut damaged = spool.clone();
+        damaged[offset] ^= 1;
+        let source: Arc<dyn ArtifactByteSource> = Arc::new(BytesSource(damaged));
+        if let Ok(mut cursor) =
+            PointRouteSpoolCursor::open(source, 0, spool.len() as u64, identity, fp32_digest)
+        {
+            while cursor.next_record().is_ok_and(|record| record.is_some()) {}
+            assert!(cursor.next_record().is_err());
+        }
+    }
+    assert!(
+        PointRouteSpoolCursor::open(
+            Arc::new(BytesSource(spool)),
+            0,
+            summary.file_bytes,
+            identity,
+            [0x99; 32],
+        )
+        .is_err()
+    );
+
+    let mut empty_body = Vec::new();
+    let empty_summary = PointRouteSpoolBodyWriter::new(&mut empty_body, identity)
+        .finish()
+        .unwrap();
+    assert!(empty_body.is_empty());
+    let empty_header =
+        encode_point_route_spool_header(identity, fp32_digest, empty_summary).unwrap();
+    let mut empty_cursor = PointRouteSpoolCursor::open(
+        Arc::new(BytesSource(empty_header.to_vec())),
+        0,
+        POINT_ROUTE_SPOOL_HEADER_BYTES as u64,
+        identity,
+        fp32_digest,
+    )
+    .unwrap();
+    assert!(empty_cursor.next_record().unwrap().is_none());
 }
 
 #[test]
