@@ -130,7 +130,7 @@ fn golden_node_bytes_are_stable() {
 
 fn identity() -> PointRouteFileIdentity {
     PointRouteFileIdentity {
-        fp32_data_file_bytes: 9_000_000,
+        fp32_data_file_bytes: 100_000_000,
         partition_model_digest: *blake3::hash(b"partition-model").as_bytes(),
         locality_layout_digest: *blake3::hash(b"locality-layout").as_bytes(),
     }
@@ -189,5 +189,121 @@ fn nonempty_header_requires_a_last_root_and_consistent_counts() {
             }
         )
         .is_err()
+    );
+}
+
+fn visit_tree(
+    bytes: &[u8],
+    offset: u64,
+    length: u32,
+    expected_crc: u32,
+    leaves: &mut Vec<(u64, u64)>,
+) -> (u64, u64) {
+    let start = offset as usize;
+    let end = start + length as usize;
+    let encoded = &bytes[start..end];
+    assert_eq!(cognivium_common::checksum::hash(encoded), expected_crc);
+    let node = decode_point_route_node(encoded, 16 * 1024).unwrap();
+    match node.kind {
+        PointRouteNodeKind::Leaf => {
+            leaves.push((offset, node.next_leaf_offset));
+            (node.entries.len() as u64, 1)
+        }
+        PointRouteNodeKind::Internal => {
+            let mut records = 0;
+            let mut nodes = 1;
+            for entry in node.entries {
+                let PointRouteNodeEntry::Internal(child) = entry else {
+                    panic!("internal node contains leaf entry");
+                };
+                assert!(child.child_offset < offset);
+                let (child_records, child_nodes) = visit_tree(
+                    bytes,
+                    child.child_offset,
+                    child.child_bytes,
+                    child.child_crc32,
+                    leaves,
+                );
+                assert_eq!(child_records, u64::from(child.entry_count));
+                records += child_records;
+                nodes += child_nodes;
+            }
+            (records, nodes)
+        }
+    }
+}
+
+#[test]
+fn bounded_stream_writer_builds_multilevel_tree_leaf_chain_and_readback_digest() {
+    let records = (0..10_000)
+        .map(|index| record("tenant", &format!("resource-{index:08}"), index))
+        .collect::<Vec<_>>();
+    let (bytes, summary) = build_point_route_file(records.clone(), 16 * 1024, identity()).unwrap();
+    assert_eq!(summary.entry_count, records.len() as u64);
+    assert!(summary.leaf_count > 1);
+    assert!(summary.maximum_height > 1);
+    assert_eq!(
+        summary.root_offset + u64::from(summary.root_bytes),
+        bytes.len() as u64
+    );
+    assert_eq!(
+        summary.nodes_digest,
+        *blake3::hash(&bytes[POINT_ROUTE_FILE_HEADER_BYTES..]).as_bytes()
+    );
+    assert_eq!(
+        inspect_point_route_file_header(
+            &bytes[..POINT_ROUTE_FILE_HEADER_BYTES],
+            16 * 1024,
+            identity(),
+        )
+        .unwrap(),
+        summary
+    );
+    let mut leaves = Vec::new();
+    let (record_count, node_count) = visit_tree(
+        &bytes,
+        summary.root_offset,
+        summary.root_bytes,
+        summary.root_crc32,
+        &mut leaves,
+    );
+    assert_eq!(record_count, summary.entry_count);
+    assert_eq!(node_count, summary.node_count);
+    assert_eq!(leaves.len() as u64, summary.leaf_count);
+    for pair in leaves.windows(2) {
+        assert_eq!(pair[0].1, pair[1].0);
+    }
+    assert_eq!(leaves.last().unwrap().1, 0);
+
+    let mut writer =
+        PointRouteStreamWriter::new(std::io::Cursor::new(Vec::new()), 16 * 1024, identity())
+            .unwrap();
+    for record in records {
+        writer.push(record).unwrap();
+    }
+    let streamed = writer.finish().unwrap();
+    assert_eq!(streamed.summary, summary);
+    assert_eq!(streamed.output.into_inner(), bytes);
+}
+
+#[test]
+fn stream_writer_empty_and_order_fail_closed() {
+    let empty =
+        PointRouteStreamWriter::new(std::io::Cursor::new(Vec::new()), 16 * 1024, identity())
+            .unwrap()
+            .finish()
+            .unwrap();
+    assert_eq!(
+        empty.output.into_inner(),
+        build_empty_point_route_file(16 * 1024, identity()).unwrap()
+    );
+
+    let mut writer =
+        PointRouteStreamWriter::new(std::io::Cursor::new(Vec::new()), 16 * 1024, identity())
+            .unwrap();
+    writer.push(record("a", "2", 2)).unwrap();
+    assert_eq!(
+        writer.push(record("a", "1", 1)).unwrap_err().code,
+        "PAGED_VECTOR_POINT_ROUTE_CORRUPT"
     );
 }

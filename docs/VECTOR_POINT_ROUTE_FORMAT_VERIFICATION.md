@@ -1,7 +1,7 @@
 # Vector Point Route格式基础验证
 
 日期：2026-09-27
-状态：Node codec/file header complete；完整point-route未完成
+状态：Node codec/file header/staging writer complete；完整point-route未完成
 
 ## 已实现
 
@@ -14,6 +14,8 @@
 - decoder在字符串分配前验证重建长度上限。
 - 规范256字节文件header，绑定最大node、FP32文件长度、partition model/layout摘要、计数、末尾root
   locator/CRC与节点区BLAKE3；空文件为唯一表示，非空root必须恰好结束于EOF。
+- `Read+Write+Seek`私有staging writer，逐条严格有序输入、有界叶/node层、child-before-parent、末尾
+  root、跨物理节点叶链、最终节点区顺序readback摘要和header回填；buffered helper复用相同writer。
 
 固定单条fixture的node BLAKE3为：
 
@@ -29,14 +31,15 @@ cargo clippy -p cognivium-index-vector-paged --all-targets --all-features -- -D 
 cargo check -p cognivium-index-vector-paged --target aarch64-unknown-linux-gnu --features blake3/pure
 ```
 
-7项定向测试通过，覆盖40条跨restart叶、跨tenant内部范围、精确/缺失路由、重复键、node限制、
+9项定向测试通过，覆盖40条跨restart叶、跨tenant内部范围、精确/缺失路由、重复键、node限制、
 locator文件边界、固定golden、空/非空header、identity/root/计数绑定，以及对完整node和header每一个
-byte分别翻转后的拒绝。strict Clippy和ARM64
+byte分别翻转后的拒绝。10,000条fixture进一步证明多层树递归计数、child-before-parent、child CRC、
+全部叶链、末尾root、最终节点摘要，以及buffered/streaming逐字节相同。strict Clippy和ARM64
 纯Rust交叉检查通过；后者不替代原生ARM64运行与双向工件互换。
 
 ## 开放项
 
-本记录不能证明完整point-route。受限后序流式writer、多层树、节点区摘要最终readback、
-ArtifactByteSource批量reader、candidate/I/O/deadline少1、同node共享、顺序scrub、FP32反向
+本记录不能证明完整point-route。writer正式内存/容量计划、External sorted-output接入、Error/panic/
+进程退出矩阵、ArtifactByteSource批量reader、candidate/I/O/deadline少1、同node共享、顺序scrub、FP32反向
 交叉证明、External构建、发布恢复、format 1.3集成和持久介质性能仍未实现。默认writer/query路径
 没有改变。

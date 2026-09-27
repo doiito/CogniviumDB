@@ -71,6 +71,7 @@ pub struct EncodedPointRouteNode {
     pub last_key: PointRouteKey,
     pub level: u16,
     pub entry_count: u32,
+    pub subtree_entry_count: u32,
     pub crc32: u32,
 }
 
@@ -345,6 +346,17 @@ fn encode_node(
         last_key,
         level,
         entry_count: checked_u32(entries.len())?,
+        subtree_entry_count: match kind {
+            PointRouteNodeKind::Leaf => checked_u32(entries.len())?,
+            PointRouteNodeKind::Internal => entries.iter().try_fold(0_u32, |total, entry| {
+                let EntryRef::Internal(child) = entry else {
+                    return Err(corrupt("internal point-route node contains a leaf"));
+                };
+                total
+                    .checked_add(child.entry_count)
+                    .ok_or_else(|| limit("point-route subtree entry count overflows"))
+            })?,
+        },
     })
 }
 
