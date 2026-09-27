@@ -1,0 +1,231 @@
+use std::fmt::Debug;
+use std::io::{Read, Seek, Write};
+
+use cognivium_common::{Result, StableError, checksum};
+use cognivium_types::{ResourceId, TenantId};
+
+use super::{
+    PointLocator, PointRouteBuildPlan, PointRouteFileIdentity, PointRouteRecord,
+    PointRouteStreamOutput, PointRouteStreamWriter, corrupt, limit,
+};
+
+const KEY_MAGIC: &[u8; 8] = b"CGVPSK01";
+const VALUE_MAGIC: &[u8; 8] = b"CGVPSV01";
+const VALUE_BYTES: usize = 48;
+const VALUE_CRC_OFFSET: usize = 40;
+const MAJOR: u16 = 1;
+const MINOR: u16 = 0;
+
+pub trait PointRouteSortedCursor: Debug {
+    fn advance(&mut self) -> Result<bool>;
+    fn current(&self) -> Result<(&[u8], &[u8])>;
+}
+
+pub fn encode_point_route_sort_record(
+    record: &PointRouteRecord,
+    identity: PointRouteFileIdentity,
+) -> Result<(Vec<u8>, [u8; VALUE_BYTES])> {
+    record.key.validate()?;
+    record.locator.validate(
+        crate::format::DATA_HEADER_BYTES as u64,
+        identity.fp32_data_file_bytes,
+    )?;
+    let tenant = record.key.tenant.as_str().as_bytes();
+    let resource = record.key.resource_id.as_str().as_bytes();
+    let capacity = KEY_MAGIC
+        .len()
+        .checked_add(tenant.len().saturating_mul(2))
+        .and_then(|value| value.checked_add(1))
+        .and_then(|value| value.checked_add(resource.len().saturating_mul(2)))
+        .and_then(|value| value.checked_add(1))
+        .ok_or_else(|| limit("point-route sort key length overflows"))?;
+    let mut key = Vec::new();
+    key.try_reserve_exact(capacity)
+        .map_err(|_| limit("point-route sort key allocation failed"))?;
+    key.extend_from_slice(KEY_MAGIC);
+    encode_component(&mut key, tenant);
+    encode_component(&mut key, resource);
+
+    let mut value = [0_u8; VALUE_BYTES];
+    value[..8].copy_from_slice(VALUE_MAGIC);
+    value[8..10].copy_from_slice(&MAJOR.to_le_bytes());
+    value[10..12].copy_from_slice(&MINOR.to_le_bytes());
+    value[12..16].copy_from_slice(&record.locator.partition_ordinal.to_le_bytes());
+    value[16..24].copy_from_slice(&record.locator.fp32_page_offset.to_le_bytes());
+    value[24..28].copy_from_slice(&record.locator.fp32_page_bytes.to_le_bytes());
+    value[28..32].copy_from_slice(&record.locator.record_ordinal.to_le_bytes());
+    value[32..36].copy_from_slice(&record.locator.page_header_crc32.to_le_bytes());
+    let crc = value_crc(&value);
+    value[VALUE_CRC_OFFSET..VALUE_CRC_OFFSET + 4].copy_from_slice(&crc.to_le_bytes());
+    Ok((key, value))
+}
+
+pub fn decode_point_route_sort_record(
+    key: &[u8],
+    value: &[u8],
+    identity: PointRouteFileIdentity,
+) -> Result<PointRouteRecord> {
+    let maximum_key_bytes = KEY_MAGIC
+        .len()
+        .checked_add(crate::config::MAX_STRING_BYTES.saturating_mul(4))
+        .and_then(|length| length.checked_add(2))
+        .ok_or_else(|| limit("point-route sort key limit overflows"))?;
+    if key.len() > maximum_key_bytes || !key.starts_with(KEY_MAGIC) {
+        return Err(corrupt("point-route sort key envelope is invalid"));
+    }
+    let mut offset = KEY_MAGIC.len();
+    let tenant = decode_component(key, &mut offset)?;
+    let resource = decode_component(key, &mut offset)?;
+    if offset != key.len() {
+        return Err(corrupt("point-route sort key has trailing bytes"));
+    }
+    let record = PointRouteRecord {
+        key: super::PointRouteKey::new(
+            TenantId::parse(
+                String::from_utf8(tenant)
+                    .map_err(|_| corrupt("point-route sort tenant is not UTF-8"))?,
+            )
+            .map_err(type_error)?,
+            ResourceId::parse(
+                String::from_utf8(resource)
+                    .map_err(|_| corrupt("point-route sort resource ID is not UTF-8"))?,
+            )
+            .map_err(type_error)?,
+        ),
+        locator: decode_value(value)?,
+    };
+    record.key.validate()?;
+    record.locator.validate(
+        crate::format::DATA_HEADER_BYTES as u64,
+        identity.fp32_data_file_bytes,
+    )?;
+    let (canonical_key, canonical_value) = encode_point_route_sort_record(&record, identity)?;
+    if canonical_key != key || canonical_value.as_slice() != value {
+        return Err(corrupt("point-route sort record is not canonical"));
+    }
+    Ok(record)
+}
+
+pub fn write_point_route_sorted_cursor<W: Read + Write + Seek>(
+    output: W,
+    cursor: &mut dyn PointRouteSortedCursor,
+    maximum_node_bytes: usize,
+    identity: PointRouteFileIdentity,
+    plan: PointRouteBuildPlan,
+) -> Result<PointRouteStreamOutput<W>> {
+    let mut writer = PointRouteStreamWriter::new(output, maximum_node_bytes, identity, plan)?;
+    while cursor.advance()? {
+        let (key, value) = cursor.current()?;
+        writer.push(decode_point_route_sort_record(key, value, identity)?)?;
+    }
+    writer.finish()
+}
+
+fn encode_component(output: &mut Vec<u8>, component: &[u8]) {
+    for byte in component {
+        output.push(1);
+        output.push(*byte);
+    }
+    output.push(0);
+}
+
+fn decode_component(bytes: &[u8], offset: &mut usize) -> Result<Vec<u8>> {
+    let mut output = Vec::new();
+    let remaining = bytes.len().saturating_sub(*offset) / 2;
+    output
+        .try_reserve_exact(remaining.min(crate::config::MAX_STRING_BYTES))
+        .map_err(|_| limit("point-route sort key allocation failed"))?;
+    loop {
+        let tag = *bytes
+            .get(*offset)
+            .ok_or_else(|| corrupt("point-route sort key component is truncated"))?;
+        *offset = offset
+            .checked_add(1)
+            .ok_or_else(|| corrupt("point-route sort key offset overflows"))?;
+        if tag == 0 {
+            break;
+        }
+        if tag != 1 {
+            return Err(corrupt("point-route sort key escape tag is invalid"));
+        }
+        let byte = *bytes
+            .get(*offset)
+            .ok_or_else(|| corrupt("point-route sort key escape is truncated"))?;
+        *offset = offset
+            .checked_add(1)
+            .ok_or_else(|| corrupt("point-route sort key offset overflows"))?;
+        output.push(byte);
+        if output.len() > crate::config::MAX_STRING_BYTES {
+            return Err(limit("point-route sort key component exceeds its limit"));
+        }
+    }
+    Ok(output)
+}
+
+fn decode_value(bytes: &[u8]) -> Result<PointLocator> {
+    if bytes.len() != VALUE_BYTES || bytes[..8] != VALUE_MAGIC[..] {
+        return Err(corrupt("point-route sort value envelope is invalid"));
+    }
+    if read_u16(bytes, 8)? != MAJOR || read_u16(bytes, 10)? != MINOR {
+        return Err(StableError::new(
+            "INCOMPATIBLE_FORMAT",
+            "point-route sort value version is unsupported",
+        ));
+    }
+    if bytes[36..40].iter().any(|byte| *byte != 0)
+        || bytes[44..48].iter().any(|byte| *byte != 0)
+        || read_u32(bytes, VALUE_CRC_OFFSET)? != value_crc(bytes)
+    {
+        return Err(corrupt("point-route sort value integrity is invalid"));
+    }
+    Ok(PointLocator {
+        partition_ordinal: read_u32(bytes, 12)?,
+        fp32_page_offset: read_u64(bytes, 16)?,
+        fp32_page_bytes: read_u32(bytes, 24)?,
+        record_ordinal: read_u32(bytes, 28)?,
+        page_header_crc32: read_u32(bytes, 32)?,
+    })
+}
+
+fn value_crc(bytes: &[u8]) -> u32 {
+    let mut copy = [0_u8; VALUE_BYTES];
+    copy.copy_from_slice(bytes);
+    copy[VALUE_CRC_OFFSET..VALUE_CRC_OFFSET + 4].fill(0);
+    checksum::hash(&copy)
+}
+
+fn read_u16(bytes: &[u8], offset: usize) -> Result<u16> {
+    Ok(u16::from_le_bytes(
+        bytes
+            .get(offset..offset + 2)
+            .ok_or_else(|| corrupt("point-route sort value is truncated"))?
+            .try_into()
+            .unwrap(),
+    ))
+}
+
+fn read_u32(bytes: &[u8], offset: usize) -> Result<u32> {
+    Ok(u32::from_le_bytes(
+        bytes
+            .get(offset..offset + 4)
+            .ok_or_else(|| corrupt("point-route sort value is truncated"))?
+            .try_into()
+            .unwrap(),
+    ))
+}
+
+fn read_u64(bytes: &[u8], offset: usize) -> Result<u64> {
+    Ok(u64::from_le_bytes(
+        bytes
+            .get(offset..offset + 8)
+            .ok_or_else(|| corrupt("point-route sort value is truncated"))?
+            .try_into()
+            .unwrap(),
+    ))
+}
+
+fn type_error(error: impl std::fmt::Display) -> StableError {
+    corrupt(format!(
+        "point-route sort key has an invalid typed value: {error}"
+    ))
+}

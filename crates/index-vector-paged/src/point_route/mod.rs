@@ -1,5 +1,6 @@
 //! Exact `(tenant, resource_id)` routing for locality-ordered vector data.
 
+mod external;
 mod file;
 mod format;
 mod plan;
@@ -12,6 +13,10 @@ use std::cmp::Ordering;
 use cognivium_common::{Result, StableError};
 use cognivium_types::{ResourceId, TenantId};
 
+pub use external::{
+    PointRouteSortedCursor, decode_point_route_sort_record, encode_point_route_sort_record,
+    write_point_route_sorted_cursor,
+};
 pub use file::{
     POINT_ROUTE_FILE_HEADER_BYTES, PointRouteFileIdentity, PointRouteFileSummary,
     build_empty_point_route_file, encode_point_route_file_header, inspect_point_route_file_header,
@@ -106,6 +111,8 @@ pub(crate) fn limit(message: impl Into<String>) -> StableError {
     StableError::new("PAGED_VECTOR_POINT_ROUTE_LIMIT", message)
 }
 
+#[cfg(test)]
+mod external_tests;
 #[cfg(test)]
 mod scrub_tests;
 #[cfg(test)]

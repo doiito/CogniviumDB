@@ -88,6 +88,19 @@ header在私有staging内最后回填；完整sync、reopen、header/节点摘�
 绑定均成功后才参与generation原子发布。Error、panic、进程退出、ENOSPC或计划低报不产生可见1.3
 generation，旧generation保持可读。
 
+第二个External sort与point-route之间使用独立typed cursor端口，不泄漏某个sort实现的run reader。
+sort key必须与规范tuple比较逐字节同序：固定domain后，tenant和Resource ID的每个原始字节编码为
+`0x01, byte`，字段终止为`0x00`；因此字段前缀、任意UTF-8字节和tuple边界均保持顺序且可无歧义解码。
+sort value为固定48字节little-endian locator envelope，绑定magic/version/reserved及完整CRC。decoder先
+限制总长度和单字段上限，再构造typed key并验证locator局部FP32边界。对象安全cursor只暴露
+`advance/current`借用，adapter每次只解码一个record并交给带正式plan的writer；乱序、重复、shape少/
+多、cursor错误或非规范wire全部失败，不收集完整输出。
+
+当前Store workspace只提供顺序`Write` emitter，而canonical writer需要私有`Read+Write+Seek` staging
+完成header/叶链回填和最终readback。不得用全量内存缓冲规避这一边界；集成层必须提供store-owned、
+受容量计划约束的seekable scratch，再以verified-range顺序复制为final并重开scrub。该workspace能力、
+故障清理与发布接线是独立交付项。
+
 ## 有界批量读取
 
 公开内部API接收严格递增且唯一的`PointRouteKey`切片并返回等长`Vec<Option<PointLocator>>`，由调用方
@@ -182,6 +195,12 @@ writer逐字节相同。10,000条fixture验证多叶/多层计数、child CRC、
 数量/键长并在finish要求精确count，实际node/leaf/height/final bytes逐项不得超过冻结上界。固定
 10,000条shape的容量、字节和内存golden及超高树、少/多输入、伪造plan测试已覆盖低报边界；上层
 External run/pass/scratch合并计划仍未接入。
+
+External sorted-record端口现已实现：order-preserving tuple key对tenant/Resource ID逐字节转义并以字段
+终止符分隔，固定48字节locator value绑定版本、保留零区与完整CRC；decode执行长度、UTF-8、typed ID、
+规范重编码和FP32局部边界验证。对象安全`advance/current` cursor逐项驱动正式planned writer，5,000条
+fixture与buffered路径逐字节一致；cursor错误、逆序、非规范key及value每一bit翻转全部失败关闭。它不
+代表store workspace已接入seekable staging，后者仍按本ADR保持开放。
 
 `ArtifactByteSource`批量reader现也已实现：open只读取并常驻256字节header；严格有序候选在任何node
 I/O前一次性扣除候选预算，并用架构稳定的保守公式公开output、双level frontier、累计visited与最坏
