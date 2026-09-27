@@ -8,6 +8,7 @@ mod memory;
 mod metrics;
 mod model;
 pub mod partition_directory;
+pub mod partition_locality;
 pub mod point_route;
 mod quantized_search;
 mod query_memory;
