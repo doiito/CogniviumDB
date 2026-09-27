@@ -202,6 +202,8 @@ External sorted-record端口现已实现：order-preserving tuple key对tenant/R
 fixture与buffered路径逐字节一致；cursor错误、逆序、非规范key及value每一bit翻转全部失败关闭。
 `PointRouteSeekableEmitter`进一步把该cursor、规范build plan和身份绑定成consume-once workspace端口，
 声明的最大值恰为final上界，成功后才暴露summary，重复消费失败关闭。通用Store接线见ADR-0300。
+ADR-0301又以O(1)只读cursor把受治理`ArtifactByteSource`接到通用External Sort run reader；PointRoute
+run cursor要求精确48字节value shape、Reject重复策略与Raw framing，并仍逐条执行本层规范decode。
 
 `ArtifactByteSource`批量reader现也已实现：open只读取并常驻256字节header；严格有序候选在任何node
 I/O前一次性扣除候选预算，并用架构稳定的保守公式公开output、双level frontier、累计visited与最坏
@@ -217,6 +219,6 @@ locator FP32局部边界和严格有序visitor。EOF必须唯一归约到header 
 摘要；公开报告类型明确命名为`Structural`，并提供最大fanout×height proof、node前缀展开和读取buffer
 的保守内存估算。空树不触发node I/O。
 
-这仍不是point-route功能完成。第二External sort的run/pass/scratch组合计划、scratch到final组装、双向
+这仍不是point-route功能完成。第二External sort的spill/merge/pass/scratch组合计划、双向
 scrub、format 1.3组合及故障/性能矩阵仍按本ADR保持开放。
 验证边界见[Point Route格式基础验证](../VECTOR_POINT_ROUTE_FORMAT_VERIFICATION.md)。

@@ -14,8 +14,9 @@ use cognivium_common::{Result, StableError};
 use cognivium_types::{ResourceId, TenantId};
 
 pub use external::{
-    PointRouteSeekableEmitter, PointRouteSortedCursor, decode_point_route_sort_record,
-    encode_point_route_sort_record, write_point_route_sorted_cursor,
+    PointRouteExternalRunCursor, PointRouteSeekableEmitter, PointRouteSortedCursor,
+    decode_point_route_sort_record, encode_point_route_sort_record,
+    write_point_route_sorted_cursor,
 };
 pub use file::{
     POINT_ROUTE_FILE_HEADER_BYTES, PointRouteFileIdentity, PointRouteFileSummary,

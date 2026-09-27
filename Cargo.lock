@@ -674,6 +674,7 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "cognivium-common",
+ "cognivium-external-sort",
  "cognivium-index-api",
  "cognivium-index-artifact-local",
  "cognivium-index-runtime",

@@ -8,6 +8,7 @@ license = "Apache-2.0"
 [dependencies]
 blake3 = "1.8.5"
 cognivium-common = { path = "../common" }
+cognivium-external-sort = { path = "../external-sort" }
 cognivium-index-api = { path = "../index-api" }
 cognivium-page-codec = { path = "../page-codec" }
 cognivium-types = { path = "../types" }

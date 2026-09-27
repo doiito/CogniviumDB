@@ -1,9 +1,14 @@
+use std::io;
+use std::sync::Arc;
 use std::time::Duration;
 
 use cognivium_common::{Deadline, Digest, ResourceBudget, Result, StableError};
+use cognivium_external_sort::{
+    DuplicatePolicy, RunWriter, SortPlan, SortPolicy, SortRecord, SourceShape,
+};
 use cognivium_index_api::{
-    ArtifactBuildWorkspace, ArtifactFile, ArtifactSeekableFileEmitter, ArtifactStore,
-    ArtifactWorkspaceBuildOutput, ArtifactWorkspacePlan, ArtifactWorkspaceProducer,
+    ArtifactBuildWorkspace, ArtifactByteSource, ArtifactFile, ArtifactSeekableFileEmitter,
+    ArtifactStore, ArtifactWorkspaceBuildOutput, ArtifactWorkspacePlan, ArtifactWorkspaceProducer,
     ArtifactWorkspaceVerification, FormatVersion, IndexWatermark, VerifiedArtifactCopyEmitter,
 };
 use cognivium_index_artifact_local::LocalArtifactStore;
@@ -16,6 +21,29 @@ struct WireCursor {
     records: Vec<(Vec<u8>, Vec<u8>)>,
     position: Option<usize>,
     fail_at: Option<usize>,
+}
+
+#[derive(Debug)]
+struct WireBytesSource(Vec<u8>);
+
+impl ArtifactByteSource for WireBytesSource {
+    fn len(&self) -> u64 {
+        self.0.len() as u64
+    }
+
+    fn read_exact_at(&self, offset: u64, output: &mut [u8]) -> io::Result<()> {
+        let start = usize::try_from(offset)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "offset"))?;
+        let end = start
+            .checked_add(output.len())
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "range"))?;
+        output.copy_from_slice(
+            self.0
+                .get(start..end)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "range"))?,
+        );
+        Ok(())
+    }
 }
 
 #[derive(Debug)]
@@ -176,6 +204,56 @@ fn cursor_for(records: &[PointRouteRecord]) -> WireCursor {
     }
 }
 
+fn external_run_for(records: &[PointRouteRecord]) -> (Vec<u8>, SortPlan) {
+    let wire = records
+        .iter()
+        .map(|record| {
+            let (key, value) = encode_point_route_sort_record(record, wire_identity()).unwrap();
+            SortRecord::new(key, value.to_vec()).unwrap()
+        })
+        .collect::<Vec<_>>();
+    let shape = SourceShape {
+        records: wire.len() as u64,
+        key_bytes: wire.iter().map(|record| record.key().len() as u64).sum(),
+        value_bytes: wire.iter().map(|record| record.value().len() as u64).sum(),
+        maximum_key_bytes: wire
+            .iter()
+            .map(|record| record.key().len() as u32)
+            .max()
+            .unwrap(),
+        maximum_value_bytes: wire
+            .iter()
+            .map(|record| record.value().len() as u32)
+            .max()
+            .unwrap(),
+    };
+    let plan = SortPlan::build(
+        shape,
+        SortPolicy {
+            duplicate_policy: DuplicatePolicy::Reject,
+            ..SortPolicy::default()
+        },
+    )
+    .unwrap();
+    let body_bytes = wire
+        .iter()
+        .map(|record| record.encoded_bytes().unwrap())
+        .sum();
+    let mut writer = RunWriter::new(
+        Vec::new(),
+        plan,
+        wire.len() as u64,
+        body_bytes,
+        wire.first().unwrap().key(),
+        wire.last().unwrap().key(),
+    )
+    .unwrap();
+    for record in &wire {
+        writer.push(record).unwrap();
+    }
+    (writer.finish().unwrap(), plan)
+}
+
 #[test]
 fn sort_key_wire_order_is_exactly_the_typed_tuple_order() {
     let mut records = [
@@ -249,6 +327,58 @@ fn sorted_cursor_is_byte_identical_to_buffered_writer_without_collecting_in_adap
     .unwrap();
     assert_eq!(actual.summary, expected_summary);
     assert_eq!(actual.output.into_inner(), expected);
+}
+
+#[test]
+fn governed_external_run_cursor_is_byte_identical_to_buffered_point_route() {
+    let records = (0..5_000)
+        .map(|index| wire_record("tenant", &format!("resource-{index:08}"), index))
+        .collect::<Vec<_>>();
+    let (expected, expected_summary) =
+        build_point_route_file(records.clone(), 16 * 1024, wire_identity()).unwrap();
+    let point_plan = plan_point_route_build(
+        PointRouteBuildShape::from_records(&records).unwrap(),
+        16 * 1024,
+    )
+    .unwrap();
+    let (run, sort_plan) = external_run_for(&records);
+    let mut cursor =
+        PointRouteExternalRunCursor::open(Arc::new(WireBytesSource(run.clone())), sort_plan)
+            .unwrap();
+    assert_eq!(cursor.record_count(), records.len() as u64);
+    let actual = write_point_route_sorted_cursor(
+        std::io::Cursor::new(Vec::new()),
+        &mut cursor,
+        16 * 1024,
+        wire_identity(),
+        point_plan,
+    )
+    .unwrap();
+    assert_eq!(actual.summary, expected_summary);
+    assert_eq!(actual.output.into_inner(), expected);
+
+    let mut damaged = run;
+    let middle = damaged.len() / 2;
+    damaged[middle] ^= 1;
+    assert!(
+        PointRouteExternalRunCursor::open(Arc::new(WireBytesSource(damaged)), sort_plan).is_err()
+    );
+
+    let wrong_plan = SortPlan::build(
+        SourceShape {
+            key_bytes: sort_plan.shape.key_bytes + 1,
+            ..sort_plan.shape
+        },
+        sort_plan.policy,
+    )
+    .unwrap();
+    assert!(
+        PointRouteExternalRunCursor::open(
+            Arc::new(WireBytesSource(external_run_for(&records).0)),
+            wrong_plan
+        )
+        .is_err()
+    );
 }
 
 #[test]

@@ -1,8 +1,12 @@
 use std::fmt::Debug;
 use std::io::{Read, Seek, Write};
+use std::sync::Arc;
 
 use cognivium_common::{Result, StableError, checksum};
-use cognivium_index_api::{ArtifactReadWriteSeek, ArtifactSeekableFileEmitter};
+use cognivium_external_sort::{DuplicatePolicy, RunCompression, RunReader, SortPlan, SortRecord};
+use cognivium_index_api::{
+    ArtifactByteSource, ArtifactReadWriteSeek, ArtifactSeekableFileEmitter, ArtifactSourceCursor,
+};
 use cognivium_types::{ResourceId, TenantId};
 
 use super::{
@@ -20,6 +24,58 @@ const MINOR: u16 = 0;
 pub trait PointRouteSortedCursor: Debug {
     fn advance(&mut self) -> Result<bool>;
     fn current(&self) -> Result<(&[u8], &[u8])>;
+}
+
+#[derive(Debug)]
+pub struct PointRouteExternalRunCursor {
+    reader: RunReader<ArtifactSourceCursor>,
+    current: Option<SortRecord>,
+}
+
+impl PointRouteExternalRunCursor {
+    pub fn open(source: Arc<dyn ArtifactByteSource>, plan: SortPlan) -> Result<Self> {
+        let plan = plan.validate()?;
+        let maximum_key_bytes = maximum_sort_key_bytes()?;
+        let expected_value_bytes = plan
+            .shape
+            .records
+            .checked_mul(VALUE_BYTES as u64)
+            .ok_or_else(|| limit("point-route external run value bytes overflow"))?;
+        if plan.shape.records == 0
+            || plan.shape.maximum_value_bytes as usize != VALUE_BYTES
+            || plan.shape.value_bytes != expected_value_bytes
+            || plan.shape.maximum_key_bytes as usize > maximum_key_bytes
+            || plan.policy.duplicate_policy != DuplicatePolicy::Reject
+            || plan.policy.run_compression != RunCompression::Raw
+        {
+            return Err(corrupt(
+                "point-route external run plan has an incompatible wire shape",
+            ));
+        }
+        Ok(Self {
+            reader: RunReader::open(ArtifactSourceCursor::new(source), plan)?,
+            current: None,
+        })
+    }
+
+    pub fn record_count(&self) -> u64 {
+        self.reader.record_count()
+    }
+}
+
+impl PointRouteSortedCursor for PointRouteExternalRunCursor {
+    fn advance(&mut self) -> Result<bool> {
+        self.current = self.reader.next_record()?;
+        Ok(self.current.is_some())
+    }
+
+    fn current(&self) -> Result<(&[u8], &[u8])> {
+        let record = self
+            .current
+            .as_ref()
+            .ok_or_else(|| corrupt("point-route external run cursor has no current record"))?;
+        Ok((record.key(), record.value()))
+    }
 }
 
 #[derive(Debug)]
@@ -127,11 +183,7 @@ pub fn decode_point_route_sort_record(
     value: &[u8],
     identity: PointRouteFileIdentity,
 ) -> Result<PointRouteRecord> {
-    let maximum_key_bytes = KEY_MAGIC
-        .len()
-        .checked_add(crate::config::MAX_STRING_BYTES.saturating_mul(4))
-        .and_then(|length| length.checked_add(2))
-        .ok_or_else(|| limit("point-route sort key limit overflows"))?;
+    let maximum_key_bytes = maximum_sort_key_bytes()?;
     if key.len() > maximum_key_bytes || !key.starts_with(KEY_MAGIC) {
         return Err(corrupt("point-route sort key envelope is invalid"));
     }
@@ -166,6 +218,14 @@ pub fn decode_point_route_sort_record(
         return Err(corrupt("point-route sort record is not canonical"));
     }
     Ok(record)
+}
+
+fn maximum_sort_key_bytes() -> Result<usize> {
+    KEY_MAGIC
+        .len()
+        .checked_add(crate::config::MAX_STRING_BYTES.saturating_mul(4))
+        .and_then(|length| length.checked_add(2))
+        .ok_or_else(|| limit("point-route sort key limit overflows"))
 }
 
 pub fn write_point_route_sorted_cursor<W: Read + Write + Seek>(
