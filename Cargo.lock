@@ -1048,6 +1048,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "cognivium-vector-partition-centroid"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "cognivium-common",
+ "cognivium-index-api",
+ "cognivium-types",
+]
+
+[[package]]
 name = "cognivium-vector-quantized"
 version = "0.1.0"
 dependencies = [

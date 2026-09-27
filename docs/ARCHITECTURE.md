@@ -129,6 +129,7 @@ ADR-0271把repair transfer receipt升级为v2：HTTP客户端先显式构造Requ
 - `vector-metric`：向量数值信任边界；统一 Cosine/L2/L2-square/Inner Product/Poincaré/Lorentz、角色化单位归一化、scalar 与 little-endian 页字节 authority，并以可替换 kernel registry 隔离后续硬件实现。
 - `vector-graph`：VectorAlgorithm 子 SPI 的确定性分层邻接图；构建顺序、level、邻接和 tie-break 固定，tenant 间无入口或边，artifact v3 绑定 metric/曲率/normalization，decoder 使用 checked arithmetic 并兼容 v1/v2。
 - `index-api::quantization`：provider-neutral `VectorQuantizer`/`QuantizedVectorSet` SPI 与不可替换 registry；量化身份、能力、构建/打开内存、artifact shape、查询准备、候选估计和“概率误差估计/已证明下界”在类型上分离。
+- `index-api::partitioning` / `vector-partition-centroid`：与量化算法正交的coarse partition SPI、不可替换registry和首个portable provider。固定seed priority sample限制训练驻留集，L2/Cosine centroid模型使用规范小端工件、CRC与完整摘要；prepared query绑定provider/format/metric/dimension/model digest，assign/probe为全部centroid工作预付候选预算并返回固定16字节局部性key。该foundation尚未拥有分页物理布局或Engine生命周期。
 - `vector-quantized`：可移植 FP16/BF16/SQ8 provider；统一版本化小端容器、逐段 CRC/完整摘要、FP16/BF16 ties-to-even、generation-segment 逐维 SQ8 参数及无分配四 metric 估计。三种独立量化图只负责候选，ANN 继续使用 FP32 authority 精排。
 - `vector-rabitq`：可移植 RaBitQ 1/4/7-bit 语义与artifact层；1-bit格式保持独立兼容，Extended使用确定性幅值缩放搜索、规范位平面和无分配点积。各格式共享确定性 FHT/Kac 旋转、中心化码、逐向量校正因子、小端 section CRC 与全 payload BLAKE3；Cosine 在量化前规范化，L2 保持原空间，概率误差项不用于安全剪枝。
 - `vector-rabitq-kernel`：不理解provider、artifact、图或租户的查询内核适配层。portable safe Rust 是逐坐标`f64` oracle；x86-64 AVX2与ARM64 NEON经运行时feature detection选择并与oracle bit-exact。unsafe由架构门禁限制在两个intrinsic模块，Engine只使用`Portable | Auto`策略，分派不改变持久身份和常驻shape。

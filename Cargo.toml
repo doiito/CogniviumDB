@@ -39,6 +39,7 @@ members = [
     "crates/vector-rabitq-kernel",
     "crates/vector-rabitq",
     "crates/vector-quantized",
+    "crates/vector-partition-centroid",
     "crates/vector-rabitq-graph",
     "crates/index-ann",
     "crates/index-vector-paged",

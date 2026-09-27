@@ -5,6 +5,7 @@ mod artifact_scrub;
 mod artifact_source;
 mod external_build;
 pub mod memory;
+pub mod partitioning;
 pub mod quantization;
 pub mod segmented_quantization;
 pub mod sparse;

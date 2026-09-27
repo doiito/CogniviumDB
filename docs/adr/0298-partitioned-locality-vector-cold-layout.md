@@ -1,6 +1,6 @@
 # ADR 0298：可扩展分区局部性的向量冷层布局
 
-- 状态：Proposed；设计冻结后再实现 format 1.3
+- 状态：Accepted；第1步SPI与portable centroid foundation已实现，format 1.3尚未实现
 - 日期：2026-09-27
 - 关联：ADR-0129、ADR-0296、ADR-0297
 
@@ -134,3 +134,17 @@ artifact互换。任一门禁失败保持显式opt-in；不得据此自动启用
 该设计把“量化算法”“coarse分区”“物理布局”“ID定位”和“authority评分”拆成独立可替换边界，
 同时针对ADR-0297证实的全码扫描和离散精排根因。代价是新增模型、point locator、两次外排和1.3
 格式复杂度；在完成实现与物理介质证据前，它只是一项已冻结的设计，不得标记为已交付能力。
+
+## 实施快照（2026-09-27）
+
+实施顺序第1步的基础部分已经落地：`index-api::partitioning`提供对象安全
+`VectorPartitioner`/`VectorPartitionModel`、不可替换registry、类型安全且绑定模型摘要的prepared
+query、固定16字节`LocalityKey`以及训练/打开内存合同。首个独立crate提供L2/Cosine确定性coarse
+centroid、固定seed有界priority sample、固定迭代和空簇修复；模型工件使用规范little-endian格式、
+header/payload CRC和外部可绑定的完整BLAKE3摘要。assign/probe扫描的全部centroid均计入候选预算，
+`nprobe`非法、预算少1、模型错配、非有限数、零Cosine向量及工件损坏均失败关闭。固定工件摘要锁定
+跨架构字节语义；实现和证据见[向量分区基础验证](../VECTOR_PARTITION_FOUNDATION_VERIFICATION.md)。
+
+这不表示format 1.3已经交付。point-route、partition directory、locality/locator双External sort、
+分区码扫描、FP32局部精排、overlay、完整scrub、Engine生命周期、性能和原生双架构互换仍按上述
+第2～5步保持开放；默认writer和查询路径不变。
