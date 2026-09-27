@@ -41,9 +41,18 @@ impl OrderedCursorFactory for MapCursorFactory {
     }
 }
 
-struct CursorVectorSource<'a> {
+pub(crate) struct CursorVectorSource<'a> {
     factory: &'a dyn OrderedCursorFactory,
     shape: VectorQuantizationInput,
+}
+
+impl<'a> CursorVectorSource<'a> {
+    pub(crate) fn new(
+        factory: &'a dyn OrderedCursorFactory,
+        shape: VectorQuantizationInput,
+    ) -> Self {
+        Self { factory, shape }
+    }
 }
 
 impl ReplayableVectorSource for CursorVectorSource<'_> {
@@ -84,10 +93,7 @@ pub(crate) fn train_model(
             .ok_or_else(|| limit("quantized source element count overflows"))?,
     };
     quantizer.train_memory(spec, input)?;
-    let mut source = CursorVectorSource {
-        factory,
-        shape: input,
-    };
+    let mut source = CursorVectorSource::new(factory, input);
     let artifact = quantizer.train_model(spec, &mut source)?;
     quantizer.inspect_model(spec, &artifact)?;
     Ok(artifact)

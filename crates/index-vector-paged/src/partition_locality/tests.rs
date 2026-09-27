@@ -2,15 +2,21 @@ use std::collections::BTreeMap;
 use std::io;
 use std::io::Cursor;
 use std::sync::Arc;
+use std::time::Duration;
 
-use cognivium_common::{Digest, Result, StableError};
+use cognivium_common::{Deadline, Digest, ResourceBudget, Result, StableError};
 use cognivium_external_sort::{
     DuplicatePolicy, RunCompression, RunWriter, SortPlan, SortPolicy, SortRecord,
 };
+use cognivium_index_api::VectorMetric;
+use cognivium_index_api::partitioning::{VectorPartitioner, VectorPartitioningSpec};
+use cognivium_index_api::quantization::VectorQuantizationInput;
+use cognivium_index_api::segmented_quantization::ReplayableVectorSource;
 use cognivium_index_api::{
     ArtifactBuildWorkspace, ArtifactFile, ArtifactFileEmitter, ArtifactRangeFile,
     ArtifactReadWriteSeek, ArtifactSeekableFileEmitter, ScratchArtifact, ScratchId,
 };
+use cognivium_vector_partition_centroid::PortableCentroidPartitioner;
 
 use super::*;
 
@@ -212,6 +218,36 @@ struct VecRecordSource(std::vec::IntoIter<PartitionLocalityRecord>);
 impl PartitionLocalityRecordSource for VecRecordSource {
     fn next_record(&mut self) -> Result<Option<PartitionLocalityRecord>> {
         Ok(self.0.next())
+    }
+}
+
+#[derive(Debug)]
+struct VecAuthoritySource(std::vec::IntoIter<PartitionLocalityAuthorityRecord>);
+
+impl PartitionLocalityAuthoritySource for VecAuthoritySource {
+    fn next_authority(&mut self) -> Result<Option<PartitionLocalityAuthorityRecord>> {
+        Ok(self.0.next())
+    }
+}
+
+#[derive(Debug)]
+struct VecReplaySource {
+    vectors: Vec<Vec<f32>>,
+}
+
+impl ReplayableVectorSource for VecReplaySource {
+    fn shape(&self) -> VectorQuantizationInput {
+        VectorQuantizationInput {
+            vector_count: self.vectors.len() as u64,
+            vector_elements: (self.vectors.len() * identity().dimension as usize) as u64,
+        }
+    }
+
+    fn visit(&mut self, visitor: &mut dyn FnMut(u64, &[f32]) -> Result<()>) -> Result<()> {
+        for (ordinal, vector) in self.vectors.iter().enumerate() {
+            visitor(ordinal as u64, vector)?;
+        }
+        Ok(())
     }
 }
 
@@ -477,6 +513,126 @@ fn empty_locality_sort_has_no_run_and_no_scratch() {
     assert!(output.run.is_none());
     assert_eq!(output.receipt, PartitionLocalitySortReceipt::default());
     assert!(workspace.scratch.is_empty());
+}
+
+#[test]
+fn replayed_authority_profiles_assigns_and_sorts_without_collecting_assigned_records() {
+    let identity = PartitionLocalityIdentity {
+        dimension: 4,
+        partition_count: 2,
+    };
+    let authority = vec![
+        PartitionLocalityAuthorityRecord {
+            tenant: TenantId::parse("a").unwrap(),
+            resource_id: ResourceId::parse("1").unwrap(),
+            source_commit: CommitSeq(1),
+            vector: vec![0.0, 0.0, 0.0, 0.0],
+        },
+        PartitionLocalityAuthorityRecord {
+            tenant: TenantId::parse("a").unwrap(),
+            resource_id: ResourceId::parse("2").unwrap(),
+            source_commit: CommitSeq(2),
+            vector: vec![1.0, 1.0, 1.0, 1.0],
+        },
+        PartitionLocalityAuthorityRecord {
+            tenant: TenantId::parse("b").unwrap(),
+            resource_id: ResourceId::parse("1").unwrap(),
+            source_commit: CommitSeq(3),
+            vector: vec![10.0, 10.0, 10.0, 10.0],
+        },
+    ];
+    let mut profiling = VecAuthoritySource(authority.clone().into_iter());
+    let shape = profile_partition_locality_authority(&mut profiling, identity).unwrap();
+    assert_eq!(shape.record_count, 3);
+
+    let partitioner = PortableCentroidPartitioner::new();
+    let spec = VectorPartitioningSpec {
+        dimension: 4,
+        metric: VectorMetric::L2,
+        build_seed: 7,
+        partition_count: 2,
+        max_training_vectors: 3,
+        training_iterations: 3,
+    };
+    let mut replay = VecReplaySource {
+        vectors: authority
+            .iter()
+            .map(|record| record.vector.clone())
+            .collect(),
+    };
+    let artifact = partitioner.train_model(&spec, &mut replay).unwrap();
+    let model = partitioner.open_model(&spec, &artifact).unwrap();
+    let mut budget = ResourceBudget::new(
+        authority.len() * spec.partition_count as usize,
+        0,
+        Deadline::after(Duration::from_secs(5)),
+    );
+    let mut replayed = VecAuthoritySource(authority.into_iter());
+    let mut assigned = PartitionLocalityAssignmentSource::new(
+        &mut replayed,
+        model.as_ref(),
+        &mut budget,
+        shape,
+        identity,
+    )
+    .unwrap();
+    let mut workspace = MemoryWorkspace::default();
+    let output = sort_partition_locality_records(
+        &mut assigned,
+        &mut workspace,
+        plan_with(
+            shape,
+            SortPolicy {
+                maximum_records_per_run: 1,
+                fan_in: 2,
+                ..SortPolicy::default()
+            },
+        ),
+        shape,
+        identity,
+    )
+    .unwrap();
+    assert_eq!(output.receipt.source_records, 3);
+    let mut cursor = output.run.as_ref().unwrap().cursor().unwrap();
+    let mut keys = Vec::new();
+    while let Some(record) = cursor.next_record().unwrap() {
+        keys.push(record.key);
+    }
+    assert!(keys.windows(2).all(|pair| pair[0] < pair[1]));
+}
+
+#[test]
+fn authority_profile_rejects_order_drift_and_shape_accumulator_matches_batch() {
+    let records = vec![
+        record("a", 0, [0; 16], "1", 1.0),
+        record("b", 1, [1; 16], "1", 2.0),
+    ];
+    let mut accumulator = PartitionLocalityShapeAccumulator::new(identity()).unwrap();
+    for record in &records {
+        accumulator.push(record).unwrap();
+    }
+    assert_eq!(
+        accumulator.finish().unwrap(),
+        PartitionLocalityShape::from_records(&records, identity()).unwrap()
+    );
+
+    let unordered = records
+        .iter()
+        .rev()
+        .map(|record| PartitionLocalityAuthorityRecord {
+            tenant: record.key.tenant.clone(),
+            resource_id: record.key.resource_id.clone(),
+            source_commit: record.source_commit,
+            vector: record.vector.clone(),
+        })
+        .collect::<Vec<_>>();
+    let mut source = VecAuthoritySource(unordered.into_iter());
+    assert_eq!(
+        profile_partition_locality_authority(&mut source, identity())
+            .unwrap_err()
+            .code,
+        "PAGED_VECTOR_PARTITION_LOCALITY_CORRUPT"
+    );
 }
 
 #[test]

@@ -1,7 +1,7 @@
 # 向量分区Locality Run验证记录
 
 日期：2026-09-28
-状态：wire/shape/共享Artifact Sort/typed多轮外排 complete；format 1.3 producer未完成
+状态：wire/shape/共享Artifact Sort/typed多轮外排/assignment adapter complete；format 1.3 producer未完成
 
 ## 已交付
 
@@ -17,19 +17,26 @@
   各自typed source adapter、wire codec、plan门禁、稳定错误域与最终run wrapper。
 - locality生产排序入口在读取source前验证identity/shape/plan，支持空输入，并返回typed verified cursor与
   source/run/pass/scratch收据；最终run仍由调用方显式管理生命周期。
+- 增量shape accumulator与batch helper共享一套checked累计；authority profiler只驻留当前记录，验证
+  typed ID、dimension、有限FP32及严格`(tenant, resource ID)`顺序。assignment source在首读前绑定模型
+  verify/spec/model shape、冻结locality shape与identity，沿调用方共享预算逐条产生assignment并直接喂给
+  locality sort，不构造全量assigned集合。
 - key/value BLAKE3 golden冻结跨x86-64/ARM64 wire语义。
 
 ## 自动验证
 
-10项定向测试覆盖typed/wire顺序、UTF-8前缀、ordinal数值序、FP32逐bit round-trip、key/value互绑、
+12项定向测试覆盖typed/wire顺序、UTF-8前缀、ordinal数值序、FP32逐bit round-trip、key/value互绑、
 全字节损坏、非有限值、same-record最大值、精确总字节、verified run cursor、policy/identity/assignment/
 shape边界及跨架构golden。1,000条乱序typed记录在每run最多7条、fan-in=3下产生143个初始run并完成
 5轮归并，最终typed顺序与内存oracle一致；负例覆盖跨初始run重复、冻结shape漂移、错误identity与规范
 空输入。点路由原有10,000条、137-run、5-pass持久workspace发布E2E保持通过。strict Clippy、ARM64
-纯Rust交叉编译、架构与正式文档门禁通过。
+纯Rust交叉编译、架构与正式文档门禁通过。另以真实portable centroid provider完成三条FP32 authority的
+训练、模型打开、预算化assignment、3-run/2-pass sort与typed cursor回读，并证明增量shape与batch shape
+完全相同、逆序authority失败关闭。
 
 ## 未完成边界
 
 该结果不表示format 1.3可用。共享Artifact-workspace External Sort内核及locality多run/多pass外排
-已经完成；下一步实现partition assignment source、分区封页的FP32/量化双数据发射、partition-directory/
-point-route联动、跨文件scrub和完整故障矩阵。ADR-0303版本硬闸继续关闭。
+及独立assignment adapter已经完成；下一步把最终merge run factory接入训练/profile/assignment，持久化
+模型artifact，再实现分区封页的FP32/量化双数据发射、partition-directory/point-route联动、跨文件scrub
+和完整故障矩阵。ADR-0303版本硬闸继续关闭。
