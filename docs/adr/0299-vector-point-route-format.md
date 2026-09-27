@@ -1,6 +1,6 @@
 # ADR 0299：向量精确Point Route格式与有界批量定位
 
-- 状态：Accepted；节点codec、文件header与staging writer已实现，reader/scrub尚未实现
+- 状态：Accepted；节点codec、文件header、staging writer与批量reader已实现，scrub尚未实现
 - 日期：2026-09-27
 - 关联：ADR-0129、ADR-0130、ADR-0298
 
@@ -155,6 +155,14 @@ EOF，header每个byte的单bit损坏均被拒绝。
 parent、root最后写入。finish顺序回读最终节点区计算BLAKE3，再回填header；buffered helper与直接
 writer逐字节相同。10,000条fixture验证多叶/多层计数、child CRC、叶链与root末尾约束。
 
-这仍不是point-route功能完成。writer的正式内存/容量计划与External sort适配、有界批量reader、
-双向scrub、format 1.3组合及故障/性能矩阵仍按本ADR保持开放。
+`ArtifactByteSource`批量reader现也已实现：open只读取并常驻256字节header；严格有序候选在任何node
+I/O前一次性扣除候选预算，并用架构稳定的保守公式公开output、双level frontier、累计visited与最坏
+前缀解压node工作集。查询逐层推进，每层任务按物理offset递增，同一物理node每批至多读取一次；每次
+读取前扣除完整I/O并检查共同deadline。child位置、level、CRC、精确首末fence和子树entry count均与
+parent声明交叉验证，root count与header绑定。结果只在完整batch成功时返回；候选预算少1/过期在零
+node I/O失败，后段I/O少1、源错误或损坏不暴露部分locator。独立原子metrics区分root/node read、
+共享候选、命中/缺失、CRC、source read失败与budget/deadline拒绝。
+
+这仍不是point-route功能完成。writer的正式内存/容量计划与External sort适配、双向scrub、format 1.3
+组合及故障/性能矩阵仍按本ADR保持开放。
 验证边界见[Point Route格式基础验证](../VECTOR_POINT_ROUTE_FORMAT_VERIFICATION.md)。
