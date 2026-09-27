@@ -185,6 +185,33 @@ fn cross_architecture_file_digest_is_frozen() {
     );
 }
 
+#[test]
+fn file_plan_binds_identity_shape_summary_and_retained_memory() {
+    let (partitioner, spec, shape, artifact) = fixture(VectorMetric::L2);
+    let emitter = PartitionModelFileEmitter::new(
+        partitioner.identity().clone(),
+        spec,
+        shape,
+        artifact.clone(),
+    )
+    .unwrap();
+    let plan = emitter.plan().unwrap();
+    plan.validate().unwrap();
+    assert_eq!(plan.memory.retained_bytes, artifact.len() as u64);
+    assert_eq!(
+        plan.memory.peak_bytes,
+        artifact.len() as u64 + VERIFY_BUFFER_BYTES as u64
+    );
+    assert_eq!(plan.summary.file_digest, emitter.summary().file_digest);
+
+    let mut forged = plan;
+    forged.memory.peak_bytes -= 1;
+    assert_eq!(
+        forged.validate().unwrap_err().code,
+        "PAGED_VECTOR_PARTITION_MODEL_CONTRACT"
+    );
+}
+
 #[derive(Debug, Clone)]
 struct PublishedModelReceipt {
     final_receipt: PartitionModelFinalReceipt,

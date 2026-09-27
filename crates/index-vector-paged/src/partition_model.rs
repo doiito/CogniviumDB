@@ -4,6 +4,7 @@ use std::io::Write;
 use std::sync::Arc;
 
 use cognivium_common::{Digest, Result, StableError, checksum};
+use cognivium_index_api::memory::{IndexMemoryEstimate, checked_add};
 use cognivium_index_api::partitioning::{
     LocalityKey, VectorPartitionModelShape, VectorPartitionerIdentity, VectorPartitioningSpec,
 };
@@ -31,6 +32,49 @@ pub struct PartitionModelFileSummary {
     pub artifact_digest: [u8; 32],
     pub body_digest: [u8; 32],
     pub file_digest: [u8; 32],
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PartitionModelFilePlan {
+    pub identity: VectorPartitionerIdentity,
+    pub spec: VectorPartitioningSpec,
+    pub shape: VectorPartitionModelShape,
+    pub summary: PartitionModelFileSummary,
+    pub memory: IndexMemoryEstimate,
+}
+
+impl PartitionModelFilePlan {
+    pub fn new(
+        identity: VectorPartitionerIdentity,
+        spec: VectorPartitioningSpec,
+        shape: VectorPartitionModelShape,
+        summary: PartitionModelFileSummary,
+    ) -> Result<Self> {
+        validate_expected_summary(&identity, &spec, &shape, &summary)?;
+        let retained = summary.artifact_bytes;
+        let memory =
+            IndexMemoryEstimate::new(checked_add(retained, VERIFY_BUFFER_BYTES as u64)?, retained)?;
+        Ok(Self {
+            identity,
+            spec,
+            shape,
+            summary,
+            memory,
+        })
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        let rebuilt = Self::new(
+            self.identity.clone(),
+            self.spec.clone(),
+            self.shape.clone(),
+            self.summary.clone(),
+        )?;
+        if *self != rebuilt {
+            return Err(contract("partition model file plan is not canonical"));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug)]
@@ -86,6 +130,15 @@ impl PartitionModelFileEmitter {
 
     pub fn shape(&self) -> &VectorPartitionModelShape {
         &self.shape
+    }
+
+    pub fn plan(&self) -> Result<PartitionModelFilePlan> {
+        PartitionModelFilePlan::new(
+            self.identity.clone(),
+            self.spec.clone(),
+            self.shape.clone(),
+            self.summary.clone(),
+        )
     }
 }
 

@@ -47,12 +47,12 @@ checksum；另覆盖空文件、93-record/3-partition多页精确计划、二次
 5c4dfdc7f6430043fe7e1902930f36935479d910ba171ac956d99b6a1133b0b0
 ```
 
-当前paged-vector库完整测试为188项通过、2项库内介质测试显式忽略；另有3项持久介质性能测试仅在提供
+当前paged-vector库完整测试为190项通过、2项库内介质测试显式忽略；另有3项持久介质性能测试仅在提供
 持久测试根时运行。strict Clippy通过。双架构交叉编译与正式文档/架构门禁在提交前复核。
 
 ## 未完成边界
 
-两个representation现已进入同一Store-owned四文件generation，并由有界双range cursor流式构造partition
-directory；详见[四文件Generation验证](VECTOR_PARTITION_GENERATION_VERIFICATION.md)。这仍不表示format 1.3
+两个representation现已与partition model进入同一Store-owned五文件generation，并由有界双range cursor流式构造partition
+directory；详见[五文件Generation验证](VECTOR_PARTITION_GENERATION_VERIFICATION.md)。这仍不表示format 1.3
 可查询。下一步须纳入模型final和发布后双向FullArtifact scrub；随后接入partition probe、量化range扫描、FP32
 局部精排、overlay和物理HDD门禁。在这些门禁关闭前，版本硬闸继续拒绝1.3发布。

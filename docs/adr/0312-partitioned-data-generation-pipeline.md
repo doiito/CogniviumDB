@@ -94,5 +94,6 @@ scrub必须从发布的四文件重新证明：
 - 每个真实workspace调用覆盖error、panic、独立进程退出后的不可见性、重开协调与同generation重试；
 - x86-64/ARM64交叉编译和wire golden通过，百万级RSS及物理HDD顺序扫描报告完成。
 
-完成本ADR不自动解除format 1.3硬闸；模型final、跨文件FullArtifact scrub、分区查询、Engine生命周期、
-双原生互产互读和物理HDD门禁仍须独立关闭。
+ADR-0313在本流水线外层增加partition model final，形成五文件同代际generation；本ADR冻结的四个派生文件合同保持不变。
+完成本ADR不自动解除format 1.3硬闸；跨文件FullArtifact scrub、分区查询、Engine生命周期、双原生互产互读
+和物理HDD门禁仍须独立关闭。

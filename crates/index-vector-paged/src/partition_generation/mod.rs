@@ -9,7 +9,7 @@ mod source;
 
 pub use pipeline::{
     PARTITION_DIRECTORY_FILE_NAME, PartitionedGenerationBudgets, PartitionedGenerationFinalNames,
-    PartitionedGenerationReceipt, build_partitioned_generation_finals,
+    PartitionedGenerationInputs, PartitionedGenerationReceipt, build_partitioned_generation_finals,
 };
 pub use plan::{PartitionedGenerationPlan, plan_partitioned_generation};
 pub use source::{PairedPartitionRangeSource, PairedPartitionRangeVerification};

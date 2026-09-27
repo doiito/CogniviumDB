@@ -1,6 +1,6 @@
 # ADR 0307：分区模型文件的Provider-Neutral强校验封装
 
-- 状态：Accepted；模型envelope与独立workspace final阶段完成，format 1.3组合producer后续接线
+- 状态：Accepted；模型envelope、独立workspace及五文件组合producer已实现
 - 日期：2026-09-28
 - 关联：ADR-0298、ADR-0303、ADR-0304、ADR-0306
 

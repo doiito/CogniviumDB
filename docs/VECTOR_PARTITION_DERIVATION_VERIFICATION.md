@@ -23,11 +23,11 @@
 多tenant、三partition、五个压缩页的测试逐页把观察到的offset/bytes/ordinal重新切片并调用生产decoder，完整
 summary与全部typed key逐项相等；最终观察计数和两个摘要与精确build plan一致。另覆盖中间页故障、finish
 故障、consume-once及空文件。FP32派生测试再按每条locator重开对应生产页，复核header CRC、页内record、typed
-key和source commit。paged-vector完整测试为188项通过、2项库内介质测试显式忽略，另有3项持久介质
+key和source commit。paged-vector完整测试为190项通过、2项库内介质测试显式忽略，另有3项持久介质
 性能测试需要显式持久测试根。
 
 ## 未完成边界
 
-观察端口本身不缓存派生记录，也不冒充跨文件完整性证明。四文件generation现以有界双range cursor核对FP32与
+观察端口本身不缓存派生记录，也不冒充跨文件完整性证明。五文件generation现以有界双range cursor核对FP32与
 量化partition边界，流式生成并双重scrub directory。下一步仍须纳入模型final并实现发布后的range/locator双向
 FullArtifact证明与查询。完成查询、原生双架构互产互读和物理HDD门禁前，format 1.3保持不可发布。

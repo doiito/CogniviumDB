@@ -52,5 +52,5 @@ b689c3ef1e841bc5b848f610eef17ffe460986837a480f4926e602f5303db3d2
 ## 未完成边界
 
 本记录已证明spool子格式、复合容量计划、双cursor、完整Store-owned双final生命周期及其workspace调用故障原子性。
-量化data与partition directory现已由ADR-0312纳入同一generation plan。下一步须纳入模型final并完成跨文件
-FullArtifact scrub、查询、百万级RSS与双原生/物理HDD门禁；在此之前format 1.3不可发布。
+量化data、partition directory与partition model现已由ADR-0312/0313纳入同一generation plan。下一步须完成
+跨文件FullArtifact scrub、查询、百万级RSS与双原生/物理HDD门禁；在此之前format 1.3不可发布。

@@ -11,9 +11,11 @@ use crate::partition_directory::{
     PartitionDirectoryBuildPlan, PartitionDirectoryBuildShape, PartitionDirectoryFileIdentity,
     plan_partition_directory_build,
 };
+use crate::partition_model::PartitionModelFilePlan;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PartitionedGenerationPlan {
+    pub model: PartitionModelFilePlan,
     pub fp32_route: Fp32RoutePipelinePlan,
     pub quantized: PartitionDataBuildPlan,
     pub directory_identity: PartitionDirectoryFileIdentity,
@@ -25,6 +27,7 @@ pub struct PartitionedGenerationPlan {
 impl PartitionedGenerationPlan {
     pub fn validate_with_runtime(&self, codecs: &PageCodecRuntime) -> Result<()> {
         let rebuilt = plan_partitioned_generation(
+            self.model.clone(),
             self.fp32_route.clone(),
             self.quantized.clone(),
             self.directory.maximum_node_bytes as usize,
@@ -40,11 +43,13 @@ impl PartitionedGenerationPlan {
 }
 
 pub fn plan_partitioned_generation(
+    model: PartitionModelFilePlan,
     fp32_route: Fp32RoutePipelinePlan,
     quantized: PartitionDataBuildPlan,
     maximum_directory_node_bytes: usize,
     codecs: &PageCodecRuntime,
 ) -> Result<PartitionedGenerationPlan> {
+    model.validate()?;
     fp32_route.validate()?;
     fp32_route.composite.fp32.validate_with_runtime(codecs)?;
     quantized.validate_with_runtime(codecs)?;
@@ -53,6 +58,11 @@ pub fn plan_partitioned_generation(
         || quantized.config.page.representation != PartitionDataRepresentation::QuantizedCandidate
         || fp32.config.page.dimension != quantized.config.page.dimension
         || fp32.config.page.partition_count != quantized.config.page.partition_count
+        || fp32.config.page.dimension != model.spec.dimension
+        || fp32.config.page.partition_count != model.spec.partition_count
+        || model.shape.dimension != model.spec.dimension
+        || model.shape.partition_count != model.spec.partition_count
+        || fp32.config.partition_model_digest != model.summary.file_digest
         || fp32.config.partition_model_digest != quantized.config.partition_model_digest
         || fp32.identity.locality_layout_digest != quantized.identity.locality_layout_digest
         || fp32.shape.record_count != quantized.shape.record_count
@@ -86,7 +96,10 @@ pub fn plan_partitioned_generation(
     let point_route_final = fp32_route.point_route.tree.final_bytes_upper_bound;
     let maximum_final_bytes = checked_add(
         checked_add(
-            checked_add(fp32.final_bytes, point_route_final)?,
+            checked_add(
+                checked_add(model.summary.file_bytes, fp32.final_bytes)?,
+                point_route_final,
+            )?,
             quantized.final_bytes,
         )?,
         directory.final_bytes_upper_bound,
@@ -97,31 +110,42 @@ pub fn plan_partitioned_generation(
         .max(directory.final_bytes_upper_bound);
     let maximum_scratch_entries = fp32_route.workspace.maximum_scratch_entries.max(1);
     let directory_copy_stage = checked_add(maximum_final_bytes, directory.final_bytes_upper_bound)?;
+    let fp32_route_stage = checked_add(
+        model.summary.file_bytes,
+        fp32_route.workspace.maximum_workspace_bytes,
+    )?;
     let maximum_workspace_bytes = fp32_route
         .workspace
         .maximum_workspace_bytes
+        .max(fp32_route_stage)
         .max(directory_copy_stage);
     let workspace = ArtifactWorkspacePlan {
         maximum_scratch_bytes,
         maximum_workspace_bytes,
         maximum_scratch_entries,
         maximum_final_bytes,
-        final_file_count: 4,
+        final_file_count: 5,
     }
     .validate()?;
     let directory_stage_memory = checked_add(
         checked_add(fp32.memory.peak_bytes, quantized.memory.peak_bytes)?,
         directory.memory.peak_bytes,
     )?;
+    let retained = model.memory.retained_bytes;
+    let generation_stage_peak = fp32_route
+        .memory
+        .peak_bytes
+        .max(quantized.memory.peak_bytes)
+        .max(directory_stage_memory);
     let memory = IndexMemoryEstimate::new(
-        fp32_route
+        model
             .memory
             .peak_bytes
-            .max(quantized.memory.peak_bytes)
-            .max(directory_stage_memory),
-        0,
+            .max(checked_add(retained, generation_stage_peak)?),
+        retained,
     )?;
     Ok(PartitionedGenerationPlan {
+        model,
         fp32_route,
         quantized,
         directory_identity,

@@ -1,7 +1,7 @@
 # 向量分区模型文件验证记录
 
 日期：2026-09-28
-状态：规范envelope/流式emitter/零复制inspect/Store-owned final readback complete；format 1.3组合producer未完成
+状态：规范envelope/流式emitter/零复制inspect、Store-owned readback及五文件组合producer complete
 
 ## 已交付
 
@@ -17,6 +17,9 @@
 - 独立workspace计划精确声明零scratch、一个final文件及模型文件字节；final写出后立即通过range source重开，
   以64 KiB固定窗口顺序重算artifact/body/完整文件三个BLAKE3，并比较provider identity原字节、规范header、
   Artifact长度/摘要和emitter收据，不随模型大小分配第二份文件。
+- `PartitionModelFilePlan`把identity/spec/shape/summary与artifact retained bytes、64 KiB验证窗口冻结为可复用
+  规范计划；五文件组合producer要求两份data、Point Route及Partition Directory均绑定完整模型文件摘要，并在
+  模型final存活期间计算后续workspace和memory峰值。
 
 ## 自动验证
 
@@ -35,6 +38,6 @@ ARM64纯Rust交叉编译、架构与正式文档门禁通过。
 
 ## 未完成边界
 
-该结果不表示format 1.3可发布。模型独立final阶段已完成；下一步须把它与最终merge-run训练/profile/
-assignment及locality run纳入同一个组合容量/生命周期计划，随后完成registry/config身份比较、双数据、
-partition-directory、point-route及跨文件full scrub的原子组合。ADR-0303版本硬闸继续关闭。
+该结果不表示format 1.3可发布。模型已与双data、Partition Directory和Point Route进入同一个组合容量/生命周期
+计划；下一步须把最终训练/profile/assignment及locality run接入上游，并从发布snapshot完成registry/config
+身份比较和五文件FullArtifact scrub。ADR-0303版本硬闸继续关闭。

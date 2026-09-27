@@ -1,7 +1,7 @@
 # 固定宽向量码模型端口验证记录
 
 日期：2026-09-28
-状态：provider-neutral SPI、RaBitQ 4/7-bit adapter、locality量化source及四文件组合producer complete
+状态：provider-neutral SPI、RaBitQ 4/7-bit adapter、locality量化source及五文件组合producer complete
 
 ## 已交付合同
 
@@ -34,6 +34,6 @@
 
 ## 未完成边界
 
-该端口和四文件组合producer已关闭量化算法到通用data final及partition directory的边界，但不表示format 1.3
-可发布。模型final和发布后跨文件FullArtifact scrub仍须完成；查询仍须实现按partition读取码range并用FP32
+该端口和五文件组合producer已关闭量化算法到通用data final、partition model及partition directory的边界，但不表示format 1.3
+可发布。发布后跨文件FullArtifact scrub仍须完成；查询仍须实现按partition读取码range并用FP32
 authority精排，并通过领域Recall、原生ARM64和物理HDD cold/warm/mixed门禁。在这些条件关闭前不会默认激活。

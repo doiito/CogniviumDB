@@ -1,3 +1,5 @@
+use std::fmt;
+
 use cognivium_common::{ResourceBudget, Result};
 use cognivium_index_api::{ArtifactBuildWorkspace, ArtifactFile, VerifiedArtifactCopyEmitter};
 use cognivium_page_codec::PageCodecRuntime;
@@ -11,6 +13,9 @@ use crate::partition_directory::{
     PartitionDirectoryFileSummary, PartitionDirectoryIndex, PartitionDirectoryMetrics,
     PartitionDirectoryStructuralScrubReport,
 };
+use crate::partition_model::{
+    PartitionModelFileEmitter, PartitionModelFinalReceipt, write_partition_model_final,
+};
 
 use super::emitter::PartitionDirectorySeekableEmitter;
 use super::{
@@ -21,6 +26,7 @@ pub const PARTITION_DIRECTORY_FILE_NAME: &str = "vector.partition-directory.bin"
 
 #[derive(Debug, Clone, Copy)]
 pub struct PartitionedGenerationFinalNames<'a> {
+    pub model: &'a str,
     pub fp32: &'a str,
     pub quantized: &'a str,
     pub point_route: &'a str,
@@ -35,8 +41,26 @@ pub struct PartitionedGenerationBudgets<'a> {
     pub directory_final: &'a mut ResourceBudget,
 }
 
+pub struct PartitionedGenerationInputs<'a> {
+    pub model: &'a mut PartitionModelFileEmitter,
+    pub fp32: &'a dyn PartitionDataRecordFactory,
+    pub quantized: &'a dyn PartitionDataRecordFactory,
+}
+
+impl fmt::Debug for PartitionedGenerationInputs<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("PartitionedGenerationInputs")
+            .field("model", &"PartitionModelFileEmitter")
+            .field("fp32", &"dyn PartitionDataRecordFactory")
+            .field("quantized", &"dyn PartitionDataRecordFactory")
+            .finish()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PartitionedGenerationReceipt {
+    pub model: PartitionModelFinalReceipt,
     pub fp32_route: Fp32RoutePipelineReceipt,
     pub quantized: PartitionDataFinalReceipt,
     pub range_verification: PairedPartitionRangeVerification,
@@ -49,14 +73,18 @@ pub struct PartitionedGenerationReceipt {
 }
 
 pub fn build_partitioned_generation_finals(
-    fp32_factory: &dyn PartitionDataRecordFactory,
-    quantized_factory: &dyn PartitionDataRecordFactory,
+    inputs: PartitionedGenerationInputs<'_>,
     workspace: &mut dyn ArtifactBuildWorkspace,
     plan: PartitionedGenerationPlan,
     codecs: PageCodecRuntime,
     names: PartitionedGenerationFinalNames<'_>,
     budgets: PartitionedGenerationBudgets<'_>,
 ) -> Result<PartitionedGenerationReceipt> {
+    let PartitionedGenerationInputs {
+        model: model_emitter,
+        fp32: fp32_factory,
+        quantized: quantized_factory,
+    } = inputs;
     plan.validate_with_runtime(&codecs)?;
     validate_names(names)?;
     let PartitionedGenerationBudgets {
@@ -65,6 +93,18 @@ pub fn build_partitioned_generation_finals(
         directory_scratch,
         directory_final,
     } = budgets;
+
+    if model_emitter.plan()? != plan.model {
+        return Err(super::contract(
+            "partition model emitter disagrees with the frozen generation plan",
+        ));
+    }
+    let model = write_partition_model_final(workspace, names.model, model_emitter)?;
+    if model.summary != plan.model.summary {
+        return Err(super::corrupt(
+            "partition model final summary changed during generation build",
+        ));
+    }
 
     let fp32_route = build_fp32_route_finals(
         fp32_factory,
@@ -191,6 +231,7 @@ pub fn build_partitioned_generation_finals(
         ));
     }
     Ok(PartitionedGenerationReceipt {
+        model,
         fp32_route,
         quantized,
         range_verification,
@@ -205,6 +246,7 @@ pub fn build_partitioned_generation_finals(
 
 fn validate_names(names: PartitionedGenerationFinalNames<'_>) -> Result<()> {
     let names = [
+        names.model,
         names.fp32,
         names.quantized,
         names.point_route,
