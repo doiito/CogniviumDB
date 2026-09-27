@@ -16,6 +16,9 @@
   locator/CRC与节点区BLAKE3；空文件为唯一表示，非空root必须恰好结束于EOF。
 - `Read+Write+Seek`私有staging writer，逐条严格有序输入、有界叶/node层、child-before-parent、末尾
   root、跨物理节点叶链、最终节点区顺序readback摘要和header回填；buffered helper复用相同writer。
+- 正式build plan以前置shape的record count及tenant/ID最大字节冻结最坏entry、保证fanout、leaf/node数、
+  height、final/readback字节与writer peak；全部checked，单项放不下、fanout不收敛、超过8层和低报均在
+  对应边界失败。stream writer要求规范plan，逐条核对shape且finish要求精确数量。
 - `ArtifactByteSource`批量reader只常驻header，严格有序/唯一输入、候选预算预扣、逐node I/O/deadline
   扣账、批内物理node去重和逐层offset顺序调度；查询结果为all-or-error。
 - parent/child位置、level、CRC、精确fence与subtree count交叉验证，root count绑定header；locator在返回
@@ -42,7 +45,7 @@ cargo clippy -p cognivium-index-vector-paged --all-targets --all-features -- -D 
 cargo check -p cognivium-index-vector-paged --target aarch64-unknown-linux-gnu --features blake3/pure
 ```
 
-20项定向测试通过，覆盖40条跨restart叶、跨tenant内部范围、精确/缺失路由、重复键、node限制、
+22项定向测试通过，覆盖40条跨restart叶、跨tenant内部范围、精确/缺失路由、重复键、node限制、
 locator文件边界、固定golden、空/非空header、identity/root/计数绑定，以及对完整node和header每一个
 byte分别翻转后的拒绝。10,000条fixture进一步证明多层树递归计数、child-before-parent、child CRC、
 全部叶链、末尾root、最终节点摘要，以及buffered/streaming逐字节相同。3,000条批量oracle同时覆盖
@@ -50,11 +53,15 @@ byte分别翻转后的拒绝。10,000条fixture进一步证明多层树递归计
 损坏、重签校验和但parent fence错误、空/乱序batch、显式内存单调性和4路并发隔离。strict Clippy
 和ARM64纯Rust交叉检查通过。另以3,000条多层树证明structural scrub逐条有序visitor、精确I/O字节/
 调用、完整归约和内存合同，并覆盖I/O少1、过期零额外读取、有效校验和orphan root、错误节点区摘要、
-有效树但断裂leaf链与规范空树。整个crate为100项通过、2项介质测试按环境显式忽略；交叉检查不替代
+有效树但断裂leaf链与规范空树。整个crate为102项通过、2项介质测试按环境显式忽略；交叉检查不替代
 原生ARM64运行与双向工件互换。
+
+10,000条、16 KiB node的固定shape plan冻结为leaf保证容量256、internal保证容量171、leaf/node上界
+40/41、高度2、final/readback上界672,000/671,744字节及writer peak 189,398字节；实际输出逐项不超
+上界。测试另覆盖空计划、超8层不收敛shape、输入少/多于声明及被篡改计划的拒绝。
 
 ## 开放项
 
-本记录不能证明完整point-route。writer正式内存/容量计划、External sorted-output接入、Error/panic/
+本记录不能证明完整point-route。External sorted-output接入及其run/pass/scratch组合计划、Error/panic/
 进程退出矩阵、FP32反向交叉证明与`FullArtifact`组合、External构建、发布恢复、format 1.3集成、reader随机
 property/fuzz及持久介质性能仍未实现。默认writer/query路径没有改变。

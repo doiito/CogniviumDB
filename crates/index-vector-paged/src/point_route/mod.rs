@@ -2,6 +2,7 @@
 
 mod file;
 mod format;
+mod plan;
 mod reader;
 mod scrub;
 mod writer;
@@ -20,6 +21,7 @@ pub use format::{
     PointRouteNodeKind, decode_point_route_node, encode_point_route_internal,
     encode_point_route_leaf,
 };
+pub use plan::{PointRouteBuildPlan, PointRouteBuildShape, plan_point_route_build};
 pub use reader::{PointRouteIndex, PointRouteMetrics, PointRouteMetricsSnapshot};
 pub use scrub::PointRouteStructuralScrubReport;
 pub use writer::{PointRouteStreamOutput, PointRouteStreamWriter, build_point_route_file};

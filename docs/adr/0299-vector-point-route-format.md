@@ -75,6 +75,15 @@ writer只接受按规范键排序的游标，可直接消费第二个External so
 冻结：最大entry bytes、node数/height、final bytes、writer peak、External run/pass/scratch及最终
 readback工作量。
 
+point-route自身的正式plan输入由前置shape pass冻结为record count、最大tenant字节和最大Resource ID
+字节，并绑定最大node bytes。按无前缀共享、每条均独占restart的保守编码计算leaf/internal entry上界；
+node固定头及首末完整键单独计入。由此求leaf/internal最小保证fanout，逐层ceil-div直到唯一root，得到
+height、node/leaf数和`header + node_count × maximum_node_bytes`最终字节上界；多leaf而internal fanout
+小于2、单项放不下、超过8层或任一checked算术失败均在正式record流首读前拒绝。peak内存覆盖pending+
+待回填前叶、每层child frontier、双编码node和64 KiB最终摘要readback；source/External sort内存由上层
+计划另行相加，不能重复声明。writer逐条核对键长/数量不超过plan，finish要求数量恰好相等，且实际
+height/node/leaf/final bytes不得超过冻结上界；计划低报失败且staging不可发布。
+
 header在私有staging内最后回填；完整sync、reopen、header/节点摘要、全量semantic scrub和Manifest
 绑定均成功后才参与generation原子发布。Error、panic、进程退出、ENOSPC或计划低报不产生可见1.3
 generation，旧generation保持可读。
@@ -168,6 +177,11 @@ EOF，header每个byte的单bit损坏均被拒绝。
 逐层折叠；每层至多保留一个未完成node，叶链只额外保留前一叶到下一物理offset确定。child均先于
 parent、root最后写入。finish顺序回读最终节点区计算BLAKE3，再回填header；buffered helper与直接
 writer逐字节相同。10,000条fixture验证多叶/多层计数、child CRC、叶链与root末尾约束。
+
+正式build plan也已接入writer：规范shape与node配置重新计算后必须逐字段相等，writer在push前限制
+数量/键长并在finish要求精确count，实际node/leaf/height/final bytes逐项不得超过冻结上界。固定
+10,000条shape的容量、字节和内存golden及超高树、少/多输入、伪造plan测试已覆盖低报边界；上层
+External run/pass/scratch合并计划仍未接入。
 
 `ArtifactByteSource`批量reader现也已实现：open只读取并常驻256字节header；严格有序候选在任何node
 I/O前一次性扣除候选预算，并用架构稳定的保守公式公开output、双level frontier、累计visited与最坏

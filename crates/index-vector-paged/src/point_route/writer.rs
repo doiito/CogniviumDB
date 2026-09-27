@@ -4,9 +4,10 @@ use cognivium_common::{Result, StableError, checksum};
 
 use super::file::{MAX_POINT_ROUTE_HEIGHT, POINT_ROUTE_FILE_HEADER_BYTES};
 use super::{
-    EncodedPointRouteNode, PointRouteChild, PointRouteFileIdentity, PointRouteFileSummary,
-    PointRouteRecord, corrupt, decode_point_route_node, encode_point_route_file_header,
-    encode_point_route_internal, encode_point_route_leaf, limit,
+    EncodedPointRouteNode, PointRouteBuildPlan, PointRouteBuildShape, PointRouteChild,
+    PointRouteFileIdentity, PointRouteFileSummary, PointRouteRecord, corrupt,
+    decode_point_route_node, encode_point_route_file_header, encode_point_route_internal,
+    encode_point_route_leaf, limit, plan_point_route_build,
 };
 
 #[derive(Debug)]
@@ -27,6 +28,7 @@ pub struct PointRouteStreamWriter<W> {
     output: W,
     maximum_node_bytes: usize,
     identity: PointRouteFileIdentity,
+    plan: PointRouteBuildPlan,
     offset: u64,
     pending_leaf: Vec<PointRouteRecord>,
     written_leaf: Option<WrittenLeaf>,
@@ -42,9 +44,13 @@ impl<W: Read + Write + Seek> PointRouteStreamWriter<W> {
         mut output: W,
         maximum_node_bytes: usize,
         identity: PointRouteFileIdentity,
+        plan: PointRouteBuildPlan,
     ) -> Result<Self> {
         // Reuse the canonical empty encoder as configuration validation.
         super::build_empty_point_route_file(maximum_node_bytes, identity)?;
+        if plan != plan_point_route_build(plan.shape, maximum_node_bytes)? {
+            return Err(corrupt("point-route build plan is not canonical"));
+        }
         if output.seek(SeekFrom::End(0)).map_err(stream_io)? != 0 {
             return Err(corrupt("point-route staging output is not empty"));
         }
@@ -55,6 +61,7 @@ impl<W: Read + Write + Seek> PointRouteStreamWriter<W> {
             output,
             maximum_node_bytes,
             identity,
+            plan,
             offset: POINT_ROUTE_FILE_HEADER_BYTES as u64,
             pending_leaf: Vec::new(),
             written_leaf: None,
@@ -68,6 +75,17 @@ impl<W: Read + Write + Seek> PointRouteStreamWriter<W> {
 
     pub fn push(&mut self, record: PointRouteRecord) -> Result<()> {
         record.key.validate()?;
+        let next_count = self
+            .entry_count
+            .checked_add(1)
+            .ok_or_else(|| limit("point-route entry count overflows"))?;
+        if next_count > self.plan.shape.record_count
+            || record.key.tenant.as_str().len() > self.plan.shape.maximum_tenant_bytes as usize
+            || record.key.resource_id.as_str().len()
+                > self.plan.shape.maximum_resource_id_bytes as usize
+        {
+            return Err(limit("point-route record exceeds its frozen build shape"));
+        }
         record.locator.validate(
             crate::format::DATA_HEADER_BYTES as u64,
             self.identity.fp32_data_file_bytes,
@@ -97,14 +115,16 @@ impl<W: Read + Write + Seek> PointRouteStreamWriter<W> {
             Err(error) => return Err(error),
         }
         self.previous_key = Some(record.key);
-        self.entry_count = self
-            .entry_count
-            .checked_add(1)
-            .ok_or_else(|| limit("point-route entry count overflows"))?;
+        self.entry_count = next_count;
         Ok(())
     }
 
     pub fn finish(mut self) -> Result<PointRouteStreamOutput<W>> {
+        if self.entry_count != self.plan.shape.record_count {
+            return Err(corrupt(
+                "point-route input count disagrees with its frozen build shape",
+            ));
+        }
         if self.entry_count == 0 {
             let header =
                 super::build_empty_point_route_file(self.maximum_node_bytes, self.identity)?;
@@ -159,6 +179,13 @@ impl<W: Read + Write + Seek> PointRouteStreamWriter<W> {
             root_crc32: root.child_crc32,
             nodes_digest,
         };
+        if summary.node_count > self.plan.node_count_upper_bound
+            || summary.leaf_count > self.plan.leaf_count_upper_bound
+            || summary.maximum_height > self.plan.maximum_height
+            || summary.file_bytes > self.plan.final_bytes_upper_bound
+        {
+            return Err(corrupt("point-route writer exceeded its frozen build plan"));
+        }
         let header =
             encode_point_route_file_header(self.maximum_node_bytes, self.identity, summary)?;
         self.rewrite(0, &header)?;
@@ -289,11 +316,15 @@ impl<W: Read + Write + Seek> PointRouteStreamWriter<W> {
     }
 
     fn write_bytes(&mut self, bytes: &[u8]) -> Result<()> {
-        self.output.write_all(bytes).map_err(stream_io)?;
-        self.offset = self
+        let next_offset = self
             .offset
             .checked_add(bytes.len() as u64)
             .ok_or_else(|| limit("point-route file offset overflows"))?;
+        if next_offset > self.plan.final_bytes_upper_bound {
+            return Err(corrupt("point-route writer exceeded planned final bytes"));
+        }
+        self.output.write_all(bytes).map_err(stream_io)?;
+        self.offset = next_offset;
         Ok(())
     }
 
@@ -353,8 +384,11 @@ pub fn build_point_route_file(
     maximum_node_bytes: usize,
     identity: PointRouteFileIdentity,
 ) -> Result<(Vec<u8>, PointRouteFileSummary)> {
+    let records = records.into_iter().collect::<Vec<_>>();
+    let shape = PointRouteBuildShape::from_records(&records)?;
+    let plan = plan_point_route_build(shape, maximum_node_bytes)?;
     let cursor = std::io::Cursor::new(Vec::new());
-    let mut writer = PointRouteStreamWriter::new(cursor, maximum_node_bytes, identity)?;
+    let mut writer = PointRouteStreamWriter::new(cursor, maximum_node_bytes, identity, plan)?;
     for record in records {
         writer.push(record)?;
     }

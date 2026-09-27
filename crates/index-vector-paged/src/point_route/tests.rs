@@ -281,9 +281,18 @@ fn bounded_stream_writer_builds_multilevel_tree_leaf_chain_and_readback_digest()
     }
     assert_eq!(leaves.last().unwrap().1, 0);
 
-    let mut writer =
-        PointRouteStreamWriter::new(std::io::Cursor::new(Vec::new()), 16 * 1024, identity())
-            .unwrap();
+    let plan = plan_point_route_build(
+        PointRouteBuildShape::from_records(&records).unwrap(),
+        16 * 1024,
+    )
+    .unwrap();
+    let mut writer = PointRouteStreamWriter::new(
+        std::io::Cursor::new(Vec::new()),
+        16 * 1024,
+        identity(),
+        plan,
+    )
+    .unwrap();
     for record in records {
         writer.push(record).unwrap();
     }
@@ -294,19 +303,34 @@ fn bounded_stream_writer_builds_multilevel_tree_leaf_chain_and_readback_digest()
 
 #[test]
 fn stream_writer_empty_and_order_fail_closed() {
-    let empty =
-        PointRouteStreamWriter::new(std::io::Cursor::new(Vec::new()), 16 * 1024, identity())
-            .unwrap()
-            .finish()
-            .unwrap();
+    let empty_plan = plan_point_route_build(PointRouteBuildShape::default(), 16 * 1024).unwrap();
+    let empty = PointRouteStreamWriter::new(
+        std::io::Cursor::new(Vec::new()),
+        16 * 1024,
+        identity(),
+        empty_plan,
+    )
+    .unwrap()
+    .finish()
+    .unwrap();
     assert_eq!(
         empty.output.into_inner(),
         build_empty_point_route_file(16 * 1024, identity()).unwrap()
     );
 
-    let mut writer =
-        PointRouteStreamWriter::new(std::io::Cursor::new(Vec::new()), 16 * 1024, identity())
-            .unwrap();
+    let planned = vec![record("a", "1", 1), record("a", "2", 2)];
+    let plan = plan_point_route_build(
+        PointRouteBuildShape::from_records(&planned).unwrap(),
+        16 * 1024,
+    )
+    .unwrap();
+    let mut writer = PointRouteStreamWriter::new(
+        std::io::Cursor::new(Vec::new()),
+        16 * 1024,
+        identity(),
+        plan,
+    )
+    .unwrap();
     writer.push(record("a", "2", 2)).unwrap();
     assert_eq!(
         writer.push(record("a", "1", 1)).unwrap_err().code,
@@ -643,4 +667,101 @@ fn concurrent_batches_have_independent_budgets_and_results() {
         }
     });
     assert_eq!(metrics.snapshot().batches, 4);
+}
+
+#[test]
+fn build_plan_has_stable_bounds_and_actual_output_stays_below_them() {
+    let shape = PointRouteBuildShape {
+        record_count: 10_000,
+        maximum_tenant_bytes: 6,
+        maximum_resource_id_bytes: 17,
+    };
+    let plan = plan_point_route_build(shape, 16 * 1024).unwrap();
+    assert_eq!(plan.leaf_capacity_lower_bound, 256);
+    assert_eq!(plan.internal_capacity_lower_bound, 171);
+    assert_eq!(plan.leaf_count_upper_bound, 40);
+    assert_eq!(plan.node_count_upper_bound, 41);
+    assert_eq!(plan.maximum_height, 2);
+    assert_eq!(plan.final_bytes_upper_bound, 672_000);
+    assert_eq!(plan.final_readback_bytes_upper_bound, 671_744);
+    assert_eq!(plan.memory.peak_bytes, 189_398);
+
+    let records = (0..10_000)
+        .map(|index| record("tenant", &format!("resource-{index:08}"), index))
+        .collect::<Vec<_>>();
+    assert_eq!(PointRouteBuildShape::from_records(&records).unwrap(), shape);
+    let (_, summary) = build_point_route_file(records, 16 * 1024, identity()).unwrap();
+    assert!(summary.leaf_count <= plan.leaf_count_upper_bound);
+    assert!(summary.node_count <= plan.node_count_upper_bound);
+    assert!(summary.maximum_height <= plan.maximum_height);
+    assert!(summary.file_bytes <= plan.final_bytes_upper_bound);
+}
+
+#[test]
+fn build_plan_and_writer_reject_underreported_or_nonreducing_shapes() {
+    let empty = plan_point_route_build(PointRouteBuildShape::default(), 16 * 1024).unwrap();
+    assert_eq!(
+        empty.final_bytes_upper_bound,
+        POINT_ROUTE_FILE_HEADER_BYTES as u64
+    );
+    assert_eq!(empty.node_count_upper_bound, 0);
+
+    let impossible = PointRouteBuildShape {
+        record_count: u32::MAX as u64,
+        maximum_tenant_bytes: 1_150,
+        maximum_resource_id_bytes: 1_150,
+    };
+    assert_eq!(
+        plan_point_route_build(impossible, 16 * 1024)
+            .unwrap_err()
+            .code,
+        "PAGED_VECTOR_POINT_ROUTE_LIMIT"
+    );
+
+    let planned_records = vec![record("a", "1", 1), record("a", "2", 2)];
+    let plan = plan_point_route_build(
+        PointRouteBuildShape::from_records(&planned_records).unwrap(),
+        16 * 1024,
+    )
+    .unwrap();
+    let mut underfilled = PointRouteStreamWriter::new(
+        std::io::Cursor::new(Vec::new()),
+        16 * 1024,
+        identity(),
+        plan,
+    )
+    .unwrap();
+    underfilled.push(planned_records[0].clone()).unwrap();
+    assert_eq!(
+        underfilled.finish().unwrap_err().code,
+        "PAGED_VECTOR_POINT_ROUTE_CORRUPT"
+    );
+
+    let mut exceeded = PointRouteStreamWriter::new(
+        std::io::Cursor::new(Vec::new()),
+        16 * 1024,
+        identity(),
+        plan,
+    )
+    .unwrap();
+    exceeded.push(planned_records[0].clone()).unwrap();
+    exceeded.push(planned_records[1].clone()).unwrap();
+    assert_eq!(
+        exceeded.push(record("a", "3", 3)).unwrap_err().code,
+        "PAGED_VECTOR_POINT_ROUTE_LIMIT"
+    );
+
+    let mut forged = plan;
+    forged.final_bytes_upper_bound += 1;
+    assert_eq!(
+        PointRouteStreamWriter::new(
+            std::io::Cursor::new(Vec::new()),
+            16 * 1024,
+            identity(),
+            forged,
+        )
+        .unwrap_err()
+        .code,
+        "PAGED_VECTOR_POINT_ROUTE_CORRUPT"
+    );
 }
