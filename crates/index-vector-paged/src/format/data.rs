@@ -1752,6 +1752,7 @@ mod tests {
             max_query_k: 10,
             max_rerank_candidates: 100,
             candidate_quantization: None,
+            partitioning: None,
         }
     }
 

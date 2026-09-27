@@ -20,6 +20,7 @@ use std::sync::{Arc, RwLock};
 
 use cognivium_common::{Digest, ResourceBudget, Result, SharedMemoryBudget, StableError};
 use cognivium_index_api::memory::IndexMemoryEstimate;
+use cognivium_index_api::partitioning::VectorPartitionerRegistry;
 use cognivium_index_api::segmented_quantization::{
     SegmentedVectorQuantizationModel, SegmentedVectorQuantizerRegistry,
 };
@@ -37,7 +38,10 @@ use cognivium_types::{
 };
 use serde::{Deserialize, Serialize};
 
-pub use config::{PagedVectorCandidateQuantization, PagedVectorCompression, PagedVectorConfig};
+pub use config::{
+    PagedVectorCandidateQuantization, PagedVectorCompression, PagedVectorConfig,
+    PagedVectorPartitioning,
+};
 pub use metrics::{PagedVectorMetrics, PagedVectorMetricsSnapshot};
 pub use query_memory::{PagedVectorQueryMemory, PagedVectorQueryMemorySnapshot};
 
@@ -64,6 +68,7 @@ pub struct PagedVectorResources {
     pub query_memory: PagedVectorQueryMemory,
     pub metrics: PagedVectorMetrics,
     pub segmented_quantizers: Arc<SegmentedVectorQuantizerRegistry>,
+    pub partitioners: Arc<VectorPartitionerRegistry>,
 }
 
 impl PagedVectorResources {
@@ -73,6 +78,7 @@ impl PagedVectorResources {
             query_memory: PagedVectorQueryMemory::new(query_memory),
             metrics: PagedVectorMetrics::default(),
             segmented_quantizers: Arc::new(SegmentedVectorQuantizerRegistry::default()),
+            partitioners: Arc::new(VectorPartitionerRegistry::default()),
         }
     }
 
@@ -82,6 +88,7 @@ impl PagedVectorResources {
             query_memory: PagedVectorQueryMemory::isolated(query_memory_bytes),
             metrics: PagedVectorMetrics::default(),
             segmented_quantizers: Arc::new(SegmentedVectorQuantizerRegistry::default()),
+            partitioners: Arc::new(VectorPartitionerRegistry::default()),
         }
     }
 }
@@ -670,6 +677,12 @@ impl PagedVectorIndexProvider {
             return Err(StableError::new(
                 "UNSUPPORTED_INDEX_FORMAT",
                 "candidate quantization requires paged vector format 1.2",
+            ));
+        }
+        if config.partitioning.is_some() {
+            return Err(StableError::new(
+                "UNSUPPORTED_INDEX_FORMAT",
+                "partitioned locality requires the complete paged vector format 1.3",
             ));
         }
         if digest != descriptor.config_digest {

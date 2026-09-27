@@ -278,6 +278,7 @@ fn run_case(
         max_query_k: 1_000,
         max_rerank_candidates: 100_000,
         candidate_quantization: None,
+        partitioning: None,
     };
     let encoded = serde_json::to_vec(&config).unwrap();
     let normalized = provider.normalize_config(&encoded).unwrap();

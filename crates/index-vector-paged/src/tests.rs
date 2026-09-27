@@ -15,6 +15,7 @@ use cognivium_index_api::{
 use cognivium_index_artifact_local::LocalArtifactStore;
 use cognivium_index_runtime::IndexMemoryRuntime;
 use cognivium_types::{CommitSeq, Domain, Generation, IndexId, ProviderId, ResourceId, TenantId};
+use cognivium_vector_partition_centroid::PortableCentroidPartitioner;
 use cognivium_vector_rabitq::SegmentedRaBitQ4;
 use tempfile::TempDir;
 
@@ -52,6 +53,7 @@ fn config(compression: PagedVectorCompression) -> PagedVectorConfig {
         max_query_k: 100,
         max_rerank_candidates: 10_000,
         candidate_quantization: None,
+        partitioning: None,
     }
 }
 
@@ -1367,6 +1369,63 @@ fn capability_contract_is_exact_and_range_open_only() {
             .unwrap()
             .queries,
         BTreeSet::from([QueryCapability::VectorKnn, QueryCapability::VectorRerank,])
+    );
+}
+
+#[test]
+fn partitioning_config_is_injectable_but_cannot_publish_a_partial_format() {
+    let provider = provider(8 * 1024 * 1024);
+    let partitioner_id = ProviderId::parse("builtin.vector.partition.centroid").unwrap();
+    provider
+        .resources
+        .partitioners
+        .register(Arc::new(PortableCentroidPartitioner::new()))
+        .unwrap();
+    assert_eq!(
+        provider
+            .resources
+            .partitioners
+            .partitioner(&partitioner_id)
+            .unwrap()
+            .identity()
+            .provider_id,
+        partitioner_id
+    );
+
+    let mut config = config(PagedVectorCompression::Raw);
+    config.candidate_quantization = Some(PagedVectorCandidateQuantization {
+        exact_scan_threshold: 1,
+        ..PagedVectorCandidateQuantization::default()
+    });
+    config.partitioning = Some(PagedVectorPartitioning {
+        partition_count: 16,
+        max_partitions_per_tenant: 16,
+        nprobe: 4,
+        ..PagedVectorPartitioning::default()
+    });
+    let (normalized, digest) = normalized(&provider, &config);
+    let descriptor = descriptor_with_minor(&provider, digest, 1, 2);
+    let error = provider
+        .external_build_plan(
+            &descriptor,
+            &normalized,
+            ExternalBuildSourceShape {
+                snapshot: CommitSeq(1),
+                maximum_records: 1,
+                maximum_input_bytes: 256,
+                maximum_record_bytes: 256,
+                maximum_text_bytes: 0,
+            },
+        )
+        .unwrap_err();
+    assert_eq!(error.code, "UNSUPPORTED_INDEX_FORMAT");
+    assert!(error.message.contains("complete paged vector format 1.3"));
+    assert_eq!(
+        provider
+            .capabilities_for_format(FormatVersion { major: 1, minor: 3 })
+            .unwrap_err()
+            .code,
+        "UNSUPPORTED_INDEX_FORMAT"
     );
 }
 

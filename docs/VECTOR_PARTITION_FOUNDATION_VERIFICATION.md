@@ -1,7 +1,7 @@
 # 向量分区基础验证记录
 
 日期：2026-09-27
-状态：Foundation complete；分页format 1.3与生产激活未完成
+状态：SPI/model/config/runtime registration foundation complete；分页format 1.3与生产激活未完成
 
 ## 交付边界
 
@@ -13,6 +13,12 @@
 - 固定seed、与批次无关、最多`max_training_vectors`条的流式priority sample；
 - 规范little-endian v1.0模型、固定128字节header、header/payload IEEE CRC和完整工件摘要；
 - 固定16字节locality key；训练、打开驻留内存与assign/probe候选工作量合同。
+- 分页向量规范`partitioning`配置，覆盖provider、训练、probe、逐tenant分区、skew及point-route/
+  partition-directory节点上限；`partitioning=None`不改变旧配置JSON字段集合。
+- `PagedVectorResources`注入独立partitioner registry，Engine启动显式注册portable centroid；分页存储
+  crate不依赖具体算法crate。
+- 当前Provider版本硬闸保持1.0～1.2；带分区配置的旧descriptor与1.3 descriptor均拒绝，完整文件集未
+  交付前不能生成可发布的伪1.3 Manifest。
 
 分区SPI独立于量化SPI，存储provider无需理解算法私有模型。查询`nprobe`不合法、prepared query
 来自另一模型、维度或数值非法、候选预算不足及工件任一受保护字节损坏均返回稳定错误；不会静默
@@ -39,6 +45,11 @@ cargo clippy -p cognivium-index-api --all-targets --all-features -- -D warnings
 ARM64 GNU交叉检查使用纯Rust摘要路径通过；本机缺少ARM64 C/NEON sysroot，默认摘要构建路径因此
 不能替代后续原生ARM64执行与工件互换门禁。
 
+配置/注册阶段另通过4项config定向测试和1项Provider测试：覆盖旧JSON兼容、完整规范round-trip、
+provider/spec映射、缺失量化、错误metric/provider、partition/nprobe/tenant/skew/node每个边界、registry
+注入可发现，以及partition配置与旧format和未交付1.3的前置拒绝。数据库主库编译证明Engine内置注册
+路径依赖完整；这不是完整Engine format 1.3 E2E。
+
 固定L2 fixture的模型BLAKE3为：
 
 ```text
@@ -47,8 +58,9 @@ ARM64 GNU交叉检查使用纯Rust摘要路径通过；本机缺少ARM64 C/NEON 
 
 ## 尚未关闭的门禁
 
-该结果不代表分区冷层已可用。format 1.3的partition directory与point-route、locality/locator双
-External sort、同分区连续FP32/量化码发射、按分区查询、显式rerank、overlay、全量双向scrub、
+该结果不代表分区冷层已可用。point-route格式、第二External sort及独立生产pipeline内核已经实现；
+format 1.3的partition directory、locality External sort、同分区连续FP32/量化码发射、按分区查询、
+显式rerank、overlay、全量双向scrub、
 Store/Runtime/Engine生命周期、随机格式fuzz、百万级RSS和故障矩阵仍待实现。随后还必须完成领域
 Recall/NDCG、最终FP32 score逐bit、原生x86-64/ARM64工件互换，以及独占物理HDD cold/warm/mixed
 和重建干扰的至少30个平衡样本。完成前默认writer/query不启用该能力，也不据此启用新的SIMD、

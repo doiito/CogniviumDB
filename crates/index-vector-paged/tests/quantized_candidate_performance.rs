@@ -415,6 +415,7 @@ fn build_arm(
                 rerank_max_gap_bytes,
             }
         }),
+        partitioning: None,
     };
     let normalized = provider
         .normalize_config(&serde_json::to_vec(&config).unwrap())

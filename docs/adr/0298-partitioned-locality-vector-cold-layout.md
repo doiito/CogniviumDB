@@ -145,7 +145,12 @@ header/payload CRC和外部可绑定的完整BLAKE3摘要。assign/probe扫描�
 `nprobe`非法、预算少1、模型错配、非有限数、零Cosine向量及工件损坏均失败关闭。固定工件摘要锁定
 跨架构字节语义；实现和证据见[向量分区基础验证](../VECTOR_PARTITION_FOUNDATION_VERIFICATION.md)。
 
-这不表示format 1.3已经交付。point-route、partition directory、locality/locator双External sort、
-分区码扫描、FP32局部精排、overlay、完整scrub、Engine生命周期、性能和原生双架构互换仍按上述
-第2～5步保持开放；point-route细节合同由[ADR-0299](0299-vector-point-route-format.md)冻结，默认
-writer和查询路径不变。
+ADR-0303又补齐分页向量的规范`partitioning`配置、独立`VectorPartitionerRegistry`依赖注入及Engine
+内置portable centroid注册。训练、probe、逐tenant分区与两个树节点上限全部进入config digest；旧配置
+在`partitioning=None`时保持原JSON字段集合。当前版本硬闸仍只接受1.0～1.2，带分区配置的旧descriptor
+和1.3 descriptor都失败关闭，禁止现有writer产生语义不完整的伪1.3制品。
+
+这不表示format 1.3已经交付。point-route基础与独立生产构建内核已经落地，但partition directory、
+locality External sort、同分区连续FP32/量化码、分区码扫描、FP32局部精排、overlay、完整scrub、完整
+Engine生命周期、性能和原生双架构互换仍按上述第3～5步保持开放；point-route细节合同由
+[ADR-0299](0299-vector-point-route-format.md)冻结，默认writer和查询路径不变。

@@ -1,4 +1,5 @@
 use cognivium_common::{Digest, Result, StableError};
+use cognivium_index_api::partitioning::VectorPartitioningSpec;
 use cognivium_index_api::quantization::VectorQuantizationSpec;
 use cognivium_index_api::{VectorMetric, VectorMetricSpec, VectorNormalization};
 use cognivium_page_codec::PageCodecKey;
@@ -33,6 +34,60 @@ pub struct PagedVectorCandidateQuantization {
     pub exact_scan_threshold: u64,
     #[serde(default, skip_serializing_if = "is_zero_usize")]
     pub rerank_max_gap_bytes: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct PagedVectorPartitioning {
+    pub provider_id: String,
+    pub build_seed: u64,
+    pub partition_count: u32,
+    pub max_training_vectors: u64,
+    pub training_iterations: u16,
+    pub nprobe: u32,
+    pub max_partitions_per_tenant: u32,
+    pub maximum_partition_skew_permille: u32,
+    pub point_route_node_bytes: usize,
+    pub partition_directory_node_bytes: usize,
+}
+
+impl Default for PagedVectorPartitioning {
+    fn default() -> Self {
+        Self {
+            provider_id: "builtin.vector.partition.centroid".into(),
+            build_seed: 7,
+            partition_count: 256,
+            max_training_vectors: 100_000,
+            training_iterations: 12,
+            nprobe: 8,
+            max_partitions_per_tenant: 256,
+            maximum_partition_skew_permille: 8_000,
+            point_route_node_bytes: 64 * 1024,
+            partition_directory_node_bytes: 64 * 1024,
+        }
+    }
+}
+
+impl PagedVectorPartitioning {
+    pub(crate) fn provider(&self) -> Result<ProviderId> {
+        ProviderId::parse(self.provider_id.clone()).map_err(|_| {
+            StableError::new(
+                "INVALID_INDEX_CONFIG",
+                "partitioning provider_id is invalid",
+            )
+        })
+    }
+
+    pub(crate) fn spec(&self, config: &PagedVectorConfig) -> VectorPartitioningSpec {
+        VectorPartitioningSpec {
+            dimension: config.dimension,
+            metric: config.metric,
+            build_seed: self.build_seed,
+            partition_count: self.partition_count,
+            max_training_vectors: self.max_training_vectors,
+            training_iterations: self.training_iterations,
+        }
+    }
 }
 
 impl Default for PagedVectorCandidateQuantization {
@@ -109,6 +164,8 @@ pub struct PagedVectorConfig {
     pub max_rerank_candidates: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub candidate_quantization: Option<PagedVectorCandidateQuantization>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partitioning: Option<PagedVectorPartitioning>,
 }
 
 impl Default for PagedVectorConfig {
@@ -129,6 +186,7 @@ impl Default for PagedVectorConfig {
             max_query_k: 10_000,
             max_rerank_candidates: 100_000,
             candidate_quantization: None,
+            partitioning: None,
         }
     }
 }
@@ -176,6 +234,21 @@ pub(crate) fn validate_config(config: &PagedVectorConfig) -> Result<()> {
                         .is_none_or(|value| value > u64::from(config.max_rerank_candidates))
                     || candidate.provider().is_err()
             })
+        || config.partitioning.as_ref().is_some_and(|partitioning| {
+            config.candidate_quantization.is_none()
+                || !matches!(config.metric, VectorMetric::L2 | VectorMetric::Cosine)
+                || partitioning.provider().is_err()
+                || partitioning.spec(config).validate().is_err()
+                || u64::from(partitioning.partition_count) > config.max_documents
+                || partitioning.nprobe == 0
+                || partitioning.nprobe > partitioning.max_partitions_per_tenant
+                || partitioning.max_partitions_per_tenant == 0
+                || partitioning.max_partitions_per_tenant > partitioning.partition_count
+                || !(1_000..=1_000_000).contains(&partitioning.maximum_partition_skew_permille)
+                || !(MIN_PAGE_BYTES..=MAX_PAGE_BYTES).contains(&partitioning.point_route_node_bytes)
+                || !(MIN_PAGE_BYTES..=MAX_PAGE_BYTES)
+                    .contains(&partitioning.partition_directory_node_bytes)
+        })
     {
         return Err(StableError::new(
             "INVALID_INDEX_CONFIG",
@@ -245,6 +318,20 @@ fn validate_dimension(config: &PagedVectorConfig, vector: &[f32]) -> Result<()> 
 mod tests {
     use super::*;
 
+    fn partitioned_config() -> PagedVectorConfig {
+        PagedVectorConfig {
+            dimension: 64,
+            metric: VectorMetric::Cosine,
+            max_documents: 10_000,
+            candidate_quantization: Some(PagedVectorCandidateQuantization {
+                exact_scan_threshold: 1,
+                ..PagedVectorCandidateQuantization::default()
+            }),
+            partitioning: Some(PagedVectorPartitioning::default()),
+            ..PagedVectorConfig::default()
+        }
+    }
+
     #[test]
     fn zero_rerank_gap_preserves_the_existing_quantized_config_shape() {
         let candidate = PagedVectorCandidateQuantization::default();
@@ -252,6 +339,99 @@ mod tests {
         assert!(encoded.get("rerank_max_gap_bytes").is_none());
         let decoded: PagedVectorCandidateQuantization = serde_json::from_value(encoded).unwrap();
         assert_eq!(decoded, candidate);
+    }
+
+    #[test]
+    fn absent_partitioning_preserves_legacy_json_and_complete_config_round_trips() {
+        let legacy = PagedVectorConfig {
+            dimension: 64,
+            ..PagedVectorConfig::default()
+        };
+        let legacy_json = serde_json::to_value(&legacy).unwrap();
+        assert!(legacy_json.get("partitioning").is_none());
+
+        let configured = partitioned_config();
+        validate_config(&configured).unwrap();
+        let encoded = serde_json::to_vec(&configured).unwrap();
+        let (decoded, canonical, _) = parse_config(&encoded).unwrap();
+        assert_eq!(decoded, configured);
+        assert_eq!(canonical, encoded);
+        let partitioning = decoded.partitioning.unwrap();
+        assert_eq!(
+            partitioning.provider().unwrap().as_str(),
+            "builtin.vector.partition.centroid"
+        );
+        assert_eq!(partitioning.spec(&configured).dimension, 64);
+        assert_eq!(partitioning.spec(&configured).partition_count, 256);
+    }
+
+    #[test]
+    fn every_partitioning_boundary_fails_closed() {
+        let valid = partitioned_config();
+        let mut invalid = Vec::new();
+
+        let mut value = valid.clone();
+        value.candidate_quantization = None;
+        invalid.push(value);
+        let mut value = valid.clone();
+        value.metric = VectorMetric::InnerProduct;
+        invalid.push(value);
+        let mut value = valid.clone();
+        value.partitioning.as_mut().unwrap().provider_id.clear();
+        invalid.push(value);
+        let mut value = valid.clone();
+        value.partitioning.as_mut().unwrap().partition_count = 0;
+        invalid.push(value);
+        let mut value = valid.clone();
+        value.partitioning.as_mut().unwrap().partition_count = 10_001;
+        invalid.push(value);
+        let mut value = valid.clone();
+        value.partitioning.as_mut().unwrap().nprobe = 0;
+        invalid.push(value);
+        let mut value = valid.clone();
+        value.partitioning.as_mut().unwrap().nprobe = 257;
+        invalid.push(value);
+        let mut value = valid.clone();
+        value
+            .partitioning
+            .as_mut()
+            .unwrap()
+            .max_partitions_per_tenant = 0;
+        invalid.push(value);
+        let mut value = valid.clone();
+        value
+            .partitioning
+            .as_mut()
+            .unwrap()
+            .max_partitions_per_tenant = 257;
+        invalid.push(value);
+        for skew in [999, 1_000_001] {
+            let mut value = valid.clone();
+            value
+                .partitioning
+                .as_mut()
+                .unwrap()
+                .maximum_partition_skew_permille = skew;
+            invalid.push(value);
+        }
+        for node_bytes in [MIN_PAGE_BYTES - 1, MAX_PAGE_BYTES + 1] {
+            let mut value = valid.clone();
+            value.partitioning.as_mut().unwrap().point_route_node_bytes = node_bytes;
+            invalid.push(value);
+            let mut value = valid.clone();
+            value
+                .partitioning
+                .as_mut()
+                .unwrap()
+                .partition_directory_node_bytes = node_bytes;
+            invalid.push(value);
+        }
+        for value in invalid {
+            assert_eq!(
+                validate_config(&value).unwrap_err().code,
+                "INVALID_INDEX_CONFIG"
+            );
+        }
     }
 
     #[test]

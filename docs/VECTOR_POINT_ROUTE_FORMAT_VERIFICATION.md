@@ -69,7 +69,7 @@ byte分别翻转后的拒绝。10,000条fixture进一步证明多层树递归计
 损坏、重签校验和但parent fence错误、空/乱序batch、显式内存单调性和4路并发隔离。strict Clippy
 和ARM64纯Rust交叉检查通过。另以3,000条多层树证明structural scrub逐条有序visitor、精确I/O字节/
 调用、完整归约和内存合同，并覆盖I/O少1、过期零额外读取、有效校验和orphan root、错误节点区摘要、
-有效树但断裂leaf链与规范空树。整个crate为114项通过、2项介质测试按环境显式忽略；交叉检查不替代
+有效树但断裂leaf链与规范空树。整个crate为117项通过、2项介质测试按环境显式忽略；交叉检查不替代
 原生ARM64运行与双向工件互换。
 
 10,000条、16 KiB node的固定shape plan冻结为leaf保证容量256、internal保证容量171、leaf/node上界

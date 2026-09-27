@@ -15,6 +15,7 @@ use cognivium_common::{Deadline, Digest, ResourceBudget};
 use cognivium_deletion_api::DeletionProofRegistry;
 use cognivium_graph_analytics_api::{GraphAnalyticsQuery, GraphAnalyticsResponse};
 use cognivium_index_ann::AnnIndexProvider;
+use cognivium_index_api::partitioning::VectorPartitionerRegistry;
 use cognivium_index_api::quantization::VectorQuantizerRegistry;
 use cognivium_index_api::segmented_quantization::SegmentedVectorQuantizerRegistry;
 use cognivium_index_api::{
@@ -67,6 +68,7 @@ use cognivium_storage_columnar::ColumnCodecRegistry;
 use cognivium_storage_local::{LocalStorage, LocalStorageConfig, StorageResources};
 use cognivium_types::{CommitSeq, Domain, Generation, IndexId, ProviderId, ResourceId, TenantId};
 use cognivium_vector_graph::DeterministicLayeredGraph;
+use cognivium_vector_partition_centroid::PortableCentroidPartitioner;
 use cognivium_vector_quantized::{PortableBf16, PortableFp16, PortableSq8};
 use cognivium_vector_rabitq::{
     PortableRaBitQ1, PortableRaBitQ4, PortableRaBitQ7, RaBitQKernelPolicy, SegmentedRaBitQ4,
@@ -1206,11 +1208,16 @@ impl Database {
                 RaBitQKernelPolicy::Auto,
             )))
             .map_err(index_error)?;
+        let partitioners = Arc::new(VectorPartitionerRegistry::default());
+        partitioners
+            .register(Arc::new(PortableCentroidPartitioner::new()))
+            .map_err(index_error)?;
         let paged_vector_resources = PagedVectorResources {
             page_codecs: page_codecs.clone(),
             query_memory: paged_vector_query_memory.clone(),
             metrics: PagedVectorMetrics::default(),
             segmented_quantizers,
+            partitioners,
         };
         let paged_vector_metrics = paged_vector_resources.metrics.clone();
         let paged_fulltext_resources = PagedFullTextResources {
