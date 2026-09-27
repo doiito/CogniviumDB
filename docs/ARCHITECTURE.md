@@ -188,3 +188,9 @@ WAL 恢复内存由独立 `WalRecoveryMemory` capability 管理，但其 child �
 FP32 page route保留最终距离、overlay合并和稳定排序所有权。配置未显式启用时不生成或读取这些
 文件，1.0/1.1继续兼容。详见
 [ADR-0296](adr/0296-segmented-vector-quantization-cold-scan.md)。
+
+FP32 routed rerank另有算法无关的有界extent planner。候选页先按物理offset排序；量化配置可用
+`rerank_max_gap_bytes`允许一个scan extent内跨越小间隙，以额外顺序字节换取更少positioned read。
+planner预付页+gap最坏I/O，reader拒绝重叠、乱序、超gap或超extent，指标分离target/gap bytes。
+默认0保持旧配置摘要及严格连续语义。ADR-0297的100k结果证明资源ID顺序下候选仍高度离散，
+因此语义局部性物理布局必须作为后续独立格式设计，不能藏进量化provider或放宽校验。

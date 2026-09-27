@@ -10,9 +10,14 @@
 
 ADR-0296 已形成分页向量1.2的持久候选路径：共享模型、码目录、码路由和码数据均独立校验，
 buffered/external构建生成同一物理合同，查询顺序扫描码extent后复用FP32 routed rerank。
-当前自动化只证明格式、资源失败关闭、精确最终评分及overlay语义，没有发布 HDD 延迟、吞吐、
-I/O缩减或领域Recall数字。后续性能报告必须把顺序码读取、候选oversampling、FP32重排、overlay
-和完整资源账本放在同一持久介质样本中，不能用本节内存内核数字替代。
+ADR-0297的[完整验证记录](SEGMENTED_VECTOR_QUANTIZATION_VERIFICATION.md)与
+[原始JSON](performance-reports/2026-09-27-paged-vector-quantization-100k-x86-64-persistent-ext4.json)
+新增100k×64、64 query质量集和三臂各30样本：4/7-bit合成Recall@25与NDCG@25均1.000，FP32
+authority bytes减少88.57%/88.60%，总source bytes减少63.47%/55.18%；代价是artifact增加
+24.80%/33.10%，每查询仍约196.7个离散extent，warm P95相对精确回退4.49×/7.31×。故当前
+配置明确不通过默认激活门禁。报告来自持久ext4但physical read为0且设备是共享Virtual Disk，
+不构成物理HDD或领域质量证据；下一步优先解决authority语义局部性，而不是用理论bit压缩或
+扩大gap冒充端到端收益。
 
 最新范围来源预算对照见[ADR-0051 验证记录](RANGE_SOURCE_VERIFICATION.md)：同完整历史下将重叠 Run 16→4，缺失点查实际读取 17→5；同时报告形成文件的额外维护/写入成本和历史点查回归。旧过滤/路由实验的结论保留各自提交及配置语境，不将新夹具冒充同一组历史基准。
 
