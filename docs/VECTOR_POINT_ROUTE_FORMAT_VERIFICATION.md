@@ -1,7 +1,7 @@
 # Vector Point Route格式基础验证
 
 日期：2026-09-28
-状态：Node codec/file header/staging writer/bounded batch reader/structural scrub complete；完整point-route未完成
+状态：Node codec/file header/staging writer/bounded batch reader/structural scrub/workspace外排内核 complete；完整point-route未完成
 
 ## 已实现
 
@@ -28,6 +28,9 @@
 - Provider-neutral `ArtifactSourceCursor`以O(1)状态把受治理positioned source适配为严格边界内的
   `Read+Seek`；PointRoute External run cursor复用通用run reader的plan摘要、record CRC、body BLAKE3与
   完整预验证，并继续逐条执行PointRoute wire/locator规范验证。
+- 独立PointRoute workspace外排内核按真实owned record字节及record数双限切块，以普通scratch产生初始
+  run，以seekable scratch和固定fan-in最小堆执行多轮归并；块内与跨run重复键都失败关闭。每个输出在
+  删除输入前完成Store摘要和通用run完整重开验证，并记录实际scratch字节/条目峰值与最终run大小。
 - `ArtifactByteSource`批量reader只常驻header，严格有序/唯一输入、候选预算预扣、逐node I/O/deadline
   扣账、批内物理node去重和逐层offset顺序调度；查询结果为all-or-error。
 - parent/child位置、level、CRC、精确fence与subtree count交叉验证，root count绑定header；locator在返回
@@ -62,7 +65,7 @@ byte分别翻转后的拒绝。10,000条fixture进一步证明多层树递归计
 损坏、重签校验和但parent fence错误、空/乱序batch、显式内存单调性和4路并发隔离。strict Clippy
 和ARM64纯Rust交叉检查通过。另以3,000条多层树证明structural scrub逐条有序visitor、精确I/O字节/
 调用、完整归约和内存合同，并覆盖I/O少1、过期零额外读取、有效校验和orphan root、错误节点区摘要、
-有效树但断裂leaf链与规范空树。整个crate为109项通过、2项介质测试按环境显式忽略；交叉检查不替代
+有效树但断裂leaf链与规范空树。整个crate为112项通过、2项介质测试按环境显式忽略；交叉检查不替代
 原生ARM64运行与双向工件互换。
 
 10,000条、16 KiB node的固定shape plan冻结为leaf保证容量256、internal保证容量171、leaf/node上界
@@ -85,10 +88,17 @@ seekable scratch另覆盖中途可重试错误、计划越界、panic、独立�
 与buffered oracle逐字节相同；run中部单bit损坏和不同plan摘要均在树写入前拒绝。source cursor独立覆盖
 Start/Current/End、EOF、空读、负位置及越过EOF且失败不移动位置。
 
+新的10,000条乱序E2E在持久`LocalArtifactStore`工作区把每run上限压到73条，实际生成137个初始run、
+完成5轮fan-in=3归并，归并时scratch实际峰值为138个条目；最终run逐条驱动正式tree writer，随后完成
+scratch structural scrub、强摘要verified copy、final重开与二次scrub，删除全部scratch后才发布Manifest，
+发布后点查结果与输入一致。独立负例覆盖跨初始run重复键、冻结source shape漂移、错误duplicate policy及
+规范空输入零run/零scratch。通用外排组件33项单元测试、2项故障矩阵、1项进程reconcile通过，1项物理
+介质性能测试显式忽略。
+
 ## 开放项
 
-本记录不能证明完整point-route。Store-owned seekable staging、typed emitter与真实Store组装路径已经
-验证，通用run reader桥接也已完成；但生产分页Provider的第二sort spill/merge/pass/scratch组合计划和
-最终workspace producer仍未实现；Error/panic/
-进程退出矩阵、FP32反向交叉证明与`FullArtifact`组合、External构建、发布恢复、format 1.3集成、reader随机
-property/fuzz及持久介质性能仍未实现。默认writer/query路径没有改变。
+本记录不能证明完整point-route。Store-owned seekable staging、typed emitter、通用run reader桥接与
+第二sort的spill/merge/pass/scratch内核已经验证；但生产分页Provider的正式组合计划与format 1.3
+workspace producer仍未接线。该组合层的计划少1、Error/panic/进程退出矩阵、FP32反向交叉证明与
+`FullArtifact`组合、External构建、发布恢复、reader随机property/fuzz及持久介质性能仍未实现。
+默认writer/query路径没有改变。

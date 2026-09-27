@@ -34,24 +34,7 @@ pub struct PointRouteExternalRunCursor {
 
 impl PointRouteExternalRunCursor {
     pub fn open(source: Arc<dyn ArtifactByteSource>, plan: SortPlan) -> Result<Self> {
-        let plan = plan.validate()?;
-        let maximum_key_bytes = maximum_sort_key_bytes()?;
-        let expected_value_bytes = plan
-            .shape
-            .records
-            .checked_mul(VALUE_BYTES as u64)
-            .ok_or_else(|| limit("point-route external run value bytes overflow"))?;
-        if plan.shape.records == 0
-            || plan.shape.maximum_value_bytes as usize != VALUE_BYTES
-            || plan.shape.value_bytes != expected_value_bytes
-            || plan.shape.maximum_key_bytes as usize > maximum_key_bytes
-            || plan.policy.duplicate_policy != DuplicatePolicy::Reject
-            || plan.policy.run_compression != RunCompression::Raw
-        {
-            return Err(corrupt(
-                "point-route external run plan has an incompatible wire shape",
-            ));
-        }
+        let plan = validate_point_route_sort_plan(plan, false)?;
         Ok(Self {
             reader: RunReader::open(ArtifactSourceCursor::new(source), plan)?,
             current: None,
@@ -220,12 +203,44 @@ pub fn decode_point_route_sort_record(
     Ok(record)
 }
 
-fn maximum_sort_key_bytes() -> Result<usize> {
+pub(super) fn maximum_sort_key_bytes() -> Result<usize> {
     KEY_MAGIC
         .len()
         .checked_add(crate::config::MAX_STRING_BYTES.saturating_mul(4))
         .and_then(|length| length.checked_add(2))
         .ok_or_else(|| limit("point-route sort key limit overflows"))
+}
+
+pub(super) fn validate_point_route_sort_plan(
+    plan: SortPlan,
+    allow_empty: bool,
+) -> Result<SortPlan> {
+    let plan = plan.validate()?;
+    if plan.policy.duplicate_policy != DuplicatePolicy::Reject
+        || plan.policy.run_compression != RunCompression::Raw
+    {
+        return Err(corrupt("point-route external run policy is incompatible"));
+    }
+    if plan.shape.records == 0 {
+        if allow_empty {
+            return Ok(plan);
+        }
+        return Err(corrupt("point-route external run plan is empty"));
+    }
+    let expected_value_bytes = plan
+        .shape
+        .records
+        .checked_mul(VALUE_BYTES as u64)
+        .ok_or_else(|| limit("point-route external run value bytes overflow"))?;
+    if plan.shape.maximum_value_bytes as usize != VALUE_BYTES
+        || plan.shape.value_bytes != expected_value_bytes
+        || plan.shape.maximum_key_bytes as usize > maximum_sort_key_bytes()?
+    {
+        return Err(corrupt(
+            "point-route external run plan has an incompatible wire shape",
+        ));
+    }
+    Ok(plan)
 }
 
 pub fn write_point_route_sorted_cursor<W: Read + Write + Seek>(

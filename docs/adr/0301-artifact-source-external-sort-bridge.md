@@ -1,6 +1,6 @@
 # ADR 0301：受治理Artifact Source与External Sort桥接
 
-- 状态：Accepted；只读cursor与PointRoute run cursor为首个交付项
+- 状态：Accepted；只读cursor、PointRoute run cursor及Store workspace外排内核已交付
 - 日期：2026-09-28
 - 关联：ADR-0115、ADR-0299、ADR-0300
 
@@ -35,16 +35,26 @@ PointRoute规范上限、重复策略为Reject；首个桥接版本只接受Raw 
 key、非规范PointRoute wire或locator越界均在进入最终树前失败关闭。空输入不制造虚假run，直接走规范
 空PointRoute文件。
 
-## 后续workspace组合
+## workspace组合
 
-后续spill/merge kernel复用通用`SortRecord`、`SortPlan`、`RunWriter`/`StreamingRunWriter`和`RunReader`，
-但文件生命周期必须走`ArtifactBuildWorkspace`：
+`point_route/sort.rs`已经交付独立的spill/merge kernel，复用通用`SortRecord`、`SortPlan`、
+`RunWriter`/`StreamingRunWriter`和`RunReader`，文件生命周期全部走`ArtifactBuildWorkspace`：
 
 1. 每个内存chunk按计划上限排序后写普通scratch并完整重开；
 2. merge reader通过`ArtifactSourceCursor`读取，输出通过seekable scratch回填run header；
 3. 每组输出完整验证成功后才删除输入，最大并存字节/条目覆盖input+output；
 4. 最终run由PointRoute cursor驱动正式planned tree writer；
-5. tree structural scrub、verified copy、final重开和FP32双向证明成功后才发布。
+5. 组合producer必须在tree structural scrub、verified copy、final重开和FP32双向证明成功后才发布。
+
+内核按每条record真实owned字节与record数双边界切块，初始run拒绝块内重复键；固定fan-in最小堆归并
+在不同run边界再次拒绝重复键。每个输出run先经Store强摘要封装，再由通用reader完整检查header、record
+CRC、body摘要、footer、顺序及冻结plan；验证成功后才删除该组输入。scratch tracker在每次写入前按
+`current + emitter.maximum_bytes`准入，并以实际文件字节维护峰值，覆盖归并时input与output同时存活。
+空source产生唯一的零run/零scratch收据。
+
+run打开已经完成一次顺序完整性扫描，因此中间层不再进行语义等价的第二遍扫描；初始run只接受typed
+canonical encoder的输出，归并只复制已经CRC保护的opaque record，最终run仍由PointRoute cursor对每条
+记录执行typed decode和规范重编码检查。这样删除了每个中间run的一次冗余顺序I/O，又不降低发布前证明。
 
 External Sort自己的路径workspace不得嵌套在索引Store staging内，也不得把它的容量收据冒充Store总容量。
 组合计划必须在读取authority前同时冻结sort run/pass/memory、PointRoute tree、copy窗口、final与最大并存
@@ -55,18 +65,20 @@ workspace边界。
 - `index-api/artifact_source.rs`：Provider-neutral只读cursor；
 - `external-sort`：opaque record、run codec、计划与归并算法；
 - `index-vector-paged/point_route/external.rs`：PointRoute wire和run cursor适配；
-- 后续独立`point_route/sort.rs`：Store workspace spill/merge编排，不扩张`engine.rs`或Provider主文件。
+- `index-vector-paged/point_route/sort.rs`：Store workspace spill/merge编排，不扩张`engine.rs`或Provider主文件。
 
 ## 门禁
 
 - cursor覆盖所有seek原点、EOF/空读、负数、越界、溢出、短源和底层错误；
 - 同一run经通用reader→PointRoute cursor生成的树必须与buffered oracle逐字节相同；
 - run header/body/footer、plan摘要和record任一bit损坏必须失败；
-- 多run、多pass、重复key、计划少1、Error/panic/进程退出与容量守恒在生产接线前全部覆盖；
+- 多run、多pass、重复key与容量守恒已覆盖；计划少1及该组合层的Error/panic/进程退出矩阵在生产接线前
+  必须补齐；
 - x86-64与ARM64必须交换同一run/tree golden；持久盘与物理HDD性能证据不得使用tmpfs代替。
 
 ## 结果
 
-PointRoute第二外排复用既有通用排序格式和算法，Store仍掌握所有物理资源。新增适配层只有O(1)常驻
-状态和单record reader工作集，避免全量内存与重复实现；代价是run打开会执行通用完整body验证，这一
-顺序读成本必须进入构建I/O收据，不能隐藏。
+PointRoute第二外排复用既有通用排序格式和算法，Store仍掌握所有物理资源。适配层只有O(1)常驻状态和
+单record reader工作集；sort kernel的内存由单chunk、fan-in reader及最小堆界定，不收集全量输入。
+run打开执行的通用完整body验证必须进入构建I/O收据，不能隐藏。当前剩余边界是把该内核接入正式分页
+format 1.3 producer，并完成FP32双向证明、组合故障矩阵与物理介质性能认证。

@@ -23,7 +23,7 @@ pub use admission::{ExternalSortAdmissionPlan, ExternalSortRuntimeAdmission};
 pub use faults::FaultPoint;
 #[cfg(any(test, feature = "fault-injection"))]
 pub use faults::{FaultAction, FaultController};
-pub use format::{RunReader, RunWriter, StreamingRunWriter};
+pub use format::{RunReader, RunWriter, StreamingRunWriter, raw_run_file_bytes};
 pub use namespace::{ScratchLimits, ScratchReconcileReport, ScratchRoot};
 pub use plan::{DuplicatePolicy, SortPlan, SortPolicy, SourceShape};
 pub use record::SortRecord;

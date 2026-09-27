@@ -14,6 +14,13 @@ pub(crate) const FOOTER_BYTES: usize = RUN_FOOTER_BYTES as usize;
 const HEADER_CRC_OFFSET: usize = HEADER_BYTES - 4;
 const FOOTER_CRC_OFFSET: usize = FOOTER_BYTES - 4;
 
+pub fn raw_run_file_bytes(body_bytes: u64) -> Result<u64> {
+    RUN_HEADER_BYTES
+        .checked_add(body_bytes)
+        .and_then(|bytes| bytes.checked_add(RUN_FOOTER_BYTES))
+        .ok_or_else(|| limit("raw run file byte count overflows"))
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct RunIntegrity {
     pub(crate) records: u64,
@@ -292,10 +299,8 @@ impl<R: Read + Seek> RunReader<R> {
         let mut header = [0_u8; HEADER_BYTES];
         inner.read_exact(&mut header).map_err(io_error)?;
         let (records, body_bytes, first, last) = decode_header(&header, plan, 0)?;
-        let expected_length = RUN_HEADER_BYTES
-            .checked_add(body_bytes)
-            .and_then(|bytes| bytes.checked_add(RUN_FOOTER_BYTES))
-            .ok_or_else(|| corrupt("run file length overflows"))?;
+        let expected_length =
+            raw_run_file_bytes(body_bytes).map_err(|_| corrupt("run file length overflows"))?;
         if length != expected_length {
             return Err(corrupt("run length disagrees with its header"));
         }

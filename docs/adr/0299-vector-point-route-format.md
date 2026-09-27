@@ -193,8 +193,7 @@ writer逐字节相同。10,000条fixture验证多叶/多层计数、child CRC、
 
 正式build plan也已接入writer：规范shape与node配置重新计算后必须逐字段相等，writer在push前限制
 数量/键长并在finish要求精确count，实际node/leaf/height/final bytes逐项不得超过冻结上界。固定
-10,000条shape的容量、字节和内存golden及超高树、少/多输入、伪造plan测试已覆盖低报边界；上层
-External run/pass/scratch合并计划仍未接入。
+10,000条shape的容量、字节和内存golden及超高树、少/多输入、伪造plan测试已覆盖低报边界。
 
 External sorted-record端口现已实现：order-preserving tuple key对tenant/Resource ID逐字节转义并以字段
 终止符分隔，固定48字节locator value绑定版本、保留零区与完整CRC；decode执行长度、UTF-8、typed ID、
@@ -203,7 +202,9 @@ fixture与buffered路径逐字节一致；cursor错误、逆序、非规范key�
 `PointRouteSeekableEmitter`进一步把该cursor、规范build plan和身份绑定成consume-once workspace端口，
 声明的最大值恰为final上界，成功后才暴露summary，重复消费失败关闭。通用Store接线见ADR-0300。
 ADR-0301又以O(1)只读cursor把受治理`ArtifactByteSource`接到通用External Sort run reader；PointRoute
-run cursor要求精确48字节value shape、Reject重复策略与Raw framing，并仍逐条执行本层规范decode。
+run cursor要求精确48字节value shape、Reject重复策略与Raw framing，并仍逐条执行本层规范decode；
+独立`point_route/sort.rs`现已把切块spill、固定fan-in多轮归并、跨run重复拒绝、完整run重开验证及
+input+output同时存活的scratch容量跟踪接入同一Store workspace。
 
 `ArtifactByteSource`批量reader现也已实现：open只读取并常驻256字节header；严格有序候选在任何node
 I/O前一次性扣除候选预算，并用架构稳定的保守公式公开output、双level frontier、累计visited与最坏
@@ -219,6 +220,6 @@ locator FP32局部边界和严格有序visitor。EOF必须唯一归约到header 
 摘要；公开报告类型明确命名为`Structural`，并提供最大fanout×height proof、node前缀展开和读取buffer
 的保守内存估算。空树不触发node I/O。
 
-这仍不是point-route功能完成。第二External sort的spill/merge/pass/scratch组合计划、双向
-scrub、format 1.3组合及故障/性能矩阵仍按本ADR保持开放。
+这仍不是point-route功能完成。第二External sort内核已实现；正式format 1.3 producer接线、FP32双向
+scrub、组合故障矩阵及物理介质性能认证仍按本ADR保持开放。
 验证边界见[Point Route格式基础验证](../VECTOR_POINT_ROUTE_FORMAT_VERIFICATION.md)。

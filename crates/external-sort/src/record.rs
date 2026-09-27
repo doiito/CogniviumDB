@@ -43,7 +43,10 @@ impl SortRecord {
             .ok_or_else(|| limit("sort record encoded size overflows"))
     }
 
-    pub(crate) fn owned_memory_bytes(&self) -> Result<usize> {
+    /// Architecture-stable ownership charge used by bounded spill adapters.
+    /// The record constructor removes caller spare capacity before this value
+    /// is observed.
+    pub fn owned_memory_bytes(&self) -> Result<usize> {
         self.key
             .capacity()
             .checked_add(self.value.capacity())

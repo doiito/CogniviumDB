@@ -6,6 +6,7 @@ mod format;
 mod plan;
 mod reader;
 mod scrub;
+mod sort;
 mod writer;
 
 use std::cmp::Ordering;
@@ -30,6 +31,10 @@ pub use format::{
 pub use plan::{PointRouteBuildPlan, PointRouteBuildShape, plan_point_route_build};
 pub use reader::{PointRouteIndex, PointRouteMetrics, PointRouteMetricsSnapshot};
 pub use scrub::PointRouteStructuralScrubReport;
+pub use sort::{
+    PointRouteRecordSource, PointRouteSortOutput, PointRouteSortReceipt, PointRouteSortedRun,
+    sort_point_route_records,
+};
 pub use writer::{PointRouteStreamOutput, PointRouteStreamWriter, build_point_route_file};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -116,5 +121,7 @@ pub(crate) fn limit(message: impl Into<String>) -> StableError {
 mod external_tests;
 #[cfg(test)]
 mod scrub_tests;
+#[cfg(test)]
+mod sort_tests;
 #[cfg(test)]
 mod tests;
