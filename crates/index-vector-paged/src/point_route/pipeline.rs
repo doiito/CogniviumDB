@@ -40,10 +40,14 @@ impl PointRoutePipelineShape {
     }
 
     pub fn observe(&mut self, record: &PointRouteRecord) -> Result<()> {
-        record.key.validate()?;
-        let tenant = u64::try_from(record.key.tenant.as_str().len())
+        self.observe_key(&record.key)
+    }
+
+    pub fn observe_key(&mut self, key: &super::PointRouteKey) -> Result<()> {
+        key.validate()?;
+        let tenant = u64::try_from(key.tenant.as_str().len())
             .map_err(|_| limit("point-route tenant length exceeds u64"))?;
-        let resource = u64::try_from(record.key.resource_id.as_str().len())
+        let resource = u64::try_from(key.resource_id.as_str().len())
             .map_err(|_| limit("point-route resource ID length exceeds u64"))?;
         let record_count = self
             .record_count

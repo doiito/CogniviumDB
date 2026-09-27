@@ -1,8 +1,12 @@
 //! Locality-ordered, partition-bounded vector representation pages.
 
 mod composite;
+mod composite_extract;
 mod composite_format;
+mod composite_pipeline;
 mod composite_reader;
+mod composite_route_source;
+mod composite_source;
 mod composite_writer;
 mod derivation;
 mod file;
@@ -23,10 +27,16 @@ pub use composite::{
     FP32_ROUTE_COMPOSITE_BLOCK_HEADER_BYTES, FP32_ROUTE_COMPOSITE_FOOTER_BYTES,
     FP32_ROUTE_COMPOSITE_HEADER_BYTES, Fp32RouteCompositePlan, plan_fp32_route_composite,
 };
+pub use composite_extract::Fp32RouteCompositeDataEmitter;
 pub use composite_format::{Fp32RouteCompositeBlockSummary, Fp32RouteCompositeSummary};
+pub use composite_pipeline::{
+    Fp32RouteFinalNames, Fp32RoutePipelinePlan, Fp32RoutePipelineReceipt, Fp32RouteScrubBudgets,
+    PARTITION_POINT_ROUTE_FILE_NAME, build_fp32_route_finals, plan_fp32_route_pipeline,
+};
 pub use composite_reader::{
     Fp32RouteCompositeVerificationReport, verify_fp32_route_composite_source,
 };
+pub use composite_route_source::Fp32RouteCompositeRouteCursor;
 pub use composite_writer::Fp32RouteCompositeEmitter;
 pub use derivation::{Fp32PointRouteObserver, PointRouteDerivationSink};
 pub use file::{

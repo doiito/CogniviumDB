@@ -1,8 +1,10 @@
 use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
-use cognivium_common::{Result, StableError};
+use cognivium_common::{Deadline, Digest, ResourceBudget, Result, StableError};
+use cognivium_external_sort::{DuplicatePolicy, SortPolicy};
 use cognivium_index_api::{
     ArtifactBuildWorkspace, ArtifactByteSource, ArtifactFileEmitter, ArtifactManifestSeed,
     ArtifactStore, ArtifactWorkspaceBuildOutput, ArtifactWorkspacePlan, ArtifactWorkspaceProducer,
@@ -868,6 +870,26 @@ fn point_route_spool_streams_reopens_and_detects_damage() {
     assert_eq!(report.checked_bytes, composite.composite_bytes);
     assert_eq!(report.checked_blocks, composite.block_count);
     assert_eq!(report.checked_records, composite.route_shape.record_count);
+    let composite_source: Arc<dyn ArtifactByteSource> =
+        Arc::new(BytesSource(composite_file.clone()));
+    let mut extractor =
+        Fp32RouteCompositeDataEmitter::new(composite_source.clone(), composite.clone()).unwrap();
+    let mut extracted_fp32 = Vec::new();
+    extractor.emit(&mut extracted_fp32).unwrap();
+    assert_eq!(extracted_fp32, fp32_file);
+    assert!(extractor.emit(&mut Vec::new()).is_err());
+    let mut route_cursor = Fp32RouteCompositeRouteCursor::open(
+        composite_source,
+        composite.clone(),
+        PageCodecRuntime::isolated_with_builtins(),
+    )
+    .unwrap();
+    let mut streamed_routes = Vec::new();
+    while let Some(route) = route_cursor.next_record().unwrap() {
+        streamed_routes.push(route);
+    }
+    assert_eq!(streamed_routes, sink.records);
+    assert!(route_cursor.next_record().unwrap().is_none());
     let first_block =
         (FP32_ROUTE_COMPOSITE_HEADER_BYTES + PARTITION_DATA_FILE_HEADER_BYTES as u64) as usize;
     let first_page = first_block + FP32_ROUTE_COMPOSITE_BLOCK_HEADER_BYTES as usize;
@@ -896,6 +918,32 @@ fn point_route_spool_streams_reopens_and_detects_damage() {
             .is_err()
         );
     }
+    let mut damaged_page = composite_file.clone();
+    damaged_page[first_page] ^= 1;
+    let mut damaged_extractor =
+        Fp32RouteCompositeDataEmitter::new(Arc::new(BytesSource(damaged_page)), composite.clone())
+            .unwrap();
+    assert!(damaged_extractor.emit(&mut Vec::new()).is_err());
+    let mut damaged_route = composite_file.clone();
+    damaged_route[first_route] ^= 1;
+    let mut damaged_cursor = Fp32RouteCompositeRouteCursor::open(
+        Arc::new(BytesSource(damaged_route)),
+        composite.clone(),
+        PageCodecRuntime::isolated_with_builtins(),
+    )
+    .unwrap();
+    let mut rejected = false;
+    loop {
+        match damaged_cursor.next_record() {
+            Ok(Some(_)) => {}
+            Ok(None) => break,
+            Err(_) => {
+                rejected = true;
+                break;
+            }
+        }
+    }
+    assert!(rejected);
     assert!(composite_emitter.emit(&mut Vec::new()).is_err());
     let header = encode_point_route_spool_header(identity, fp32_digest, summary).unwrap();
     assert_eq!(
@@ -976,7 +1024,9 @@ fn point_route_spool_streams_reopens_and_detects_damage() {
 
 #[test]
 fn empty_fp32_route_composite_is_canonical_and_verifiable() {
-    use crate::point_route::{PointRouteFileIdentity, PointRoutePipelineShape};
+    use crate::point_route::{
+        PointRouteFileIdentity, PointRoutePipelineShape, PointRouteRecordSource,
+    };
 
     let factory = VecRecordFactory::new(Vec::new());
     let runtime = PageCodecRuntime::isolated_with_builtins();
@@ -999,13 +1049,21 @@ fn empty_fp32_route_composite_is_canonical_and_verifiable() {
         Fp32RouteCompositeEmitter::new(&factory, plan.clone(), runtime.clone()).unwrap();
     let mut file = Vec::new();
     emitter.emit(&mut file).unwrap();
-    let report = verify_fp32_route_composite_source(&BytesSource(file), &plan, &runtime).unwrap();
+    let report =
+        verify_fp32_route_composite_source(&BytesSource(file.clone()), &plan, &runtime).unwrap();
     assert_eq!(report.checked_blocks, 0);
     assert_eq!(report.checked_records, 0);
     assert_eq!(
         report.summary.route.body_digest,
         *blake3::hash(&[]).as_bytes()
     );
+    let source: Arc<dyn ArtifactByteSource> = Arc::new(BytesSource(file));
+    let mut extractor = Fp32RouteCompositeDataEmitter::new(source.clone(), plan.clone()).unwrap();
+    let mut fp32 = Vec::new();
+    extractor.emit(&mut fp32).unwrap();
+    assert_eq!(fp32.len() as u64, plan.fp32.final_bytes);
+    let mut cursor = Fp32RouteCompositeRouteCursor::open(source, plan, runtime).unwrap();
+    assert!(cursor.next_record().unwrap().is_none());
 }
 
 #[test]
@@ -1198,4 +1256,183 @@ fn persistent_workspace_writes_reopens_and_atomically_publishes_data_file() {
         .into_receipt::<PartitionDataFinalReceipt>()
         .unwrap();
     assert_eq!(receipt.checked_bytes, receipt.file.bytes);
+}
+
+#[derive(Debug)]
+struct CompositePipelineProducer {
+    records: Vec<PartitionDataRecord>,
+    plan: Fp32RoutePipelinePlan,
+    runtime: PageCodecRuntime,
+}
+
+impl CompositePipelineProducer {
+    fn new() -> Self {
+        let records = fp32_file_records()
+            .into_iter()
+            .map(|mut record| {
+                record.key.resource_id = ResourceId::parse(format!(
+                    "partition-{}-{}",
+                    record.key.partition_ordinal,
+                    record.key.resource_id.as_str()
+                ))
+                .unwrap();
+                record
+            })
+            .collect::<Vec<_>>();
+        let factory = VecRecordFactory::new(records.clone());
+        let runtime = PageCodecRuntime::isolated_with_builtins();
+        let fp32 = plan_partition_data_build(
+            &factory,
+            fp32_file_config(PageCodecKey::lz4_fast()),
+            &runtime,
+        )
+        .unwrap();
+        let mut route_shape = crate::point_route::PointRoutePipelineShape::default();
+        for record in &records {
+            route_shape
+                .observe_key(&crate::point_route::PointRouteKey::new(
+                    record.key.tenant.clone(),
+                    record.key.resource_id.clone(),
+                ))
+                .unwrap();
+        }
+        let identity = crate::point_route::PointRouteFileIdentity {
+            fp32_data_file_bytes: fp32.final_bytes,
+            partition_model_digest: fp32.config.partition_model_digest,
+            locality_layout_digest: fp32.identity.locality_layout_digest,
+        };
+        let composite = plan_fp32_route_composite(fp32, route_shape, identity).unwrap();
+        let point_route = crate::point_route::plan_point_route_pipeline(
+            route_shape,
+            SortPolicy {
+                run_memory_bytes: 64 * 1024,
+                maximum_records_per_run: 17,
+                fan_in: 3,
+                duplicate_policy: DuplicatePolicy::Reject,
+                ..SortPolicy::default()
+            },
+            16 * 1024,
+        )
+        .unwrap();
+        let plan = plan_fp32_route_pipeline(composite, point_route).unwrap();
+        Self {
+            records,
+            plan,
+            runtime,
+        }
+    }
+}
+
+impl ArtifactWorkspaceProducer for CompositePipelineProducer {
+    fn plan(&self) -> ArtifactWorkspacePlan {
+        self.plan.workspace
+    }
+
+    fn produce(
+        self: Box<Self>,
+        workspace: &mut dyn ArtifactBuildWorkspace,
+    ) -> Result<ArtifactWorkspaceBuildOutput> {
+        let factory = VecRecordFactory::new(self.records);
+        let deadline = Deadline::after(Duration::from_secs(30));
+        let mut scratch_budget = ResourceBudget::new(1_000_000, 1 << 30, deadline);
+        let mut final_budget = ResourceBudget::new(1_000_000, 1 << 30, deadline);
+        let receipt = build_fp32_route_finals(
+            &factory,
+            workspace,
+            self.plan,
+            self.runtime,
+            Fp32RouteFinalNames {
+                fp32: PARTITION_FP32_DATA_FILE_NAME,
+                point_route: PARTITION_POINT_ROUTE_FILE_NAME,
+            },
+            Fp32RouteScrubBudgets {
+                scratch: &mut scratch_budget,
+                final_file: &mut final_budget,
+            },
+        )?;
+        let mut verification_hasher = blake3::Hasher::new();
+        verification_hasher.update(receipt.fp32_file.digest.value.as_bytes());
+        verification_hasher.update(receipt.point_route_file.digest.value.as_bytes());
+        let verification_digest =
+            Digest::from_blake3_bytes(*verification_hasher.finalize().as_bytes());
+        Ok(ArtifactWorkspaceBuildOutput::new(
+            ArtifactWorkspaceVerification {
+                checked_files: 2,
+                checked_entries: receipt.fp32_verification.checked_records,
+                checked_pages: receipt
+                    .fp32_verification
+                    .checked_pages
+                    .checked_add(receipt.point_route_final_scrub.node_count)
+                    .ok_or_else(|| StableError::new("TEST_COMPOSITE", "page count overflow"))?,
+                checked_bytes: receipt
+                    .fp32_file
+                    .bytes
+                    .checked_add(receipt.point_route_file.bytes)
+                    .ok_or_else(|| StableError::new("TEST_COMPOSITE", "byte count overflow"))?,
+                full_artifact: true,
+                verification_digest,
+            },
+            receipt,
+        ))
+    }
+}
+
+#[test]
+fn persistent_composite_pipeline_publishes_two_verified_finals_and_cleans_scratch() {
+    let producer = CompositePipelineProducer::new();
+    let plan = producer.plan.clone();
+    assert_eq!(plan.workspace.final_file_count, 2);
+    assert!(
+        plan.workspace.maximum_scratch_bytes
+            >= plan
+                .composite
+                .composite_bytes
+                .checked_add(plan.point_route.maximum_scratch_bytes)
+                .unwrap()
+    );
+    let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let store = LocalArtifactStore::open(root.path()).unwrap();
+    let published = store
+        .publish_workspace(
+            ArtifactManifestSeed {
+                format: FormatVersion { major: 1, minor: 3 },
+                key: cognivium_index_api::ArtifactKey {
+                    index_id: IndexId::parse("partition-composite-workspace").unwrap(),
+                    generation: Generation(1),
+                },
+                provider: ProviderId::parse("builtin.vector.paged").unwrap(),
+                descriptor_digest: Digest::blake3(b"composite-descriptor"),
+                config_digest: Digest::blake3(b"composite-config"),
+                watermark: IndexWatermark {
+                    base_seq: CommitSeq(10),
+                    delta_seq: CommitSeq(10),
+                    schema_generation: Generation(1),
+                    policy_generation: Generation(1),
+                },
+            },
+            Box::new(producer),
+        )
+        .unwrap();
+    assert_eq!(published.manifest.body.files.len(), 2);
+    assert_eq!(published.workspace.final_write_calls, 2);
+    assert_eq!(published.workspace.final_open_calls, 2);
+    assert!(published.workspace.scratch_write_calls > 2);
+    assert_eq!(
+        published.workspace.scratch_write_calls,
+        published.workspace.scratch_remove_calls
+    );
+    let receipt = published
+        .output
+        .into_receipt::<Fp32RoutePipelineReceipt>()
+        .unwrap();
+    assert_eq!(
+        receipt.fp32_verification.checked_records,
+        plan.composite.route_shape.record_count
+    );
+    assert_eq!(
+        receipt.point_route_final_scrub.entry_count,
+        plan.composite.route_shape.record_count
+    );
+    assert!(receipt.scratch_peak_bytes <= plan.workspace.maximum_scratch_bytes);
+    assert!(receipt.scratch_peak_entries <= plan.workspace.maximum_scratch_entries);
 }

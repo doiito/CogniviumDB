@@ -1,7 +1,7 @@
 # Point Route派生Spool验证记录
 
 日期：2026-09-28
-状态：独立wire/writer/cursor complete；复合seekable scratch未完成
+状态：复合wire/emitter/cursor与Store-owned双final流水线 complete；组合故障矩阵未完成
 
 ## 已交付
 
@@ -21,12 +21,19 @@
   和完整block-region摘要，实际总字节必须精确等于计划。
 - 全语义reader先验证header/footer和嵌入data header，再逐block复核ordinal/offset/count/CRC、生产page decoder、
   规范route frame以及每条locator对authority typed key/source commit的反向对应，最后核对四类摘要和精确EOF。
+- FP32 extraction emitter以consume-once顺序复制规范data header和已编码page，不解压、不重编码，并复核block链、
+  page CRC、FP32/page摘要与精确EOF；route cursor则每次只保留一个page及其frames，解码并完成逐locator语义证明，
+  消费到EOF后才核对FP32/page/route/block四类摘要并向External Sort报告完整结束。
+- 组合pipeline plan把复合scratch、FP32 final、Point Route sort/tree scratch与final copy的真实并存阶段取峰值，
+  冻结scratch bytes/entries、final bytes/files、workspace和内存。持久`LocalArtifactStore` E2E已完成复合scratch→
+  FP32 final语义重开→Reject-duplicate External Sort→tree scratch/final双scrub→全部scratch回收与原子Manifest发布。
 
 ## 自动化证据
 
 真实FP32最终页派生的93条point route经流式spool写入后由`ArtifactByteSource`完整重开，逐条typed record与
-locator相等；相同来源再生成多block复合scratch并完成全语义readback。覆盖唯一空spool/空复合scratch、错误
-FP32摘要、header全部bit翻转、复合header/data header/block/page/route/footer损坏及末字节损坏。
+locator相等；相同来源再生成多block复合scratch并完成全语义readback、无重编码FP32抽取和流式route读取。
+覆盖唯一空spool/空复合scratch、错误FP32摘要、header全部bit翻转、复合header/data header/block/page/route/footer
+损坏及末字节损坏。持久E2E用93条全局唯一route强制17条/run产生多轮外排并校验scratch写入/删除守恒。
 固定fixture header的跨架构BLAKE3为：
 
 ```text
@@ -41,6 +48,6 @@ b689c3ef1e841bc5b848f610eef17ffe460986837a480f4926e602f5303db3d2
 
 ## 未完成边界
 
-本记录已证明spool子格式、复合容量计划、顺序emitter和语义reader。下一步须实现精确workspace生命周期、FP32
-extraction final、route cursor到Point Route External Sort/tree的持久E2E及故障矩阵。完成directory、跨文件
-FullArtifact scrub、查询与双原生/物理HDD门禁前，format 1.3不可发布。
+本记录已证明spool子格式、复合容量计划、双cursor和完整Store-owned双final生命周期。下一步须补齐组合pipeline
+逐I/O边界错误/panic/进程退出矩阵，并把量化data、partition directory纳入同一generation plan。完成跨文件
+FullArtifact scrub、查询、百万级RSS与双原生/物理HDD门禁前，format 1.3不可发布。

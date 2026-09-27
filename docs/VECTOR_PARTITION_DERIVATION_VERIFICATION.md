@@ -1,7 +1,7 @@
 # 分区数据页派生观察验证记录
 
 日期：2026-09-28
-状态：最终页观察端口 complete；受治理派生scratch与format 1.3组合producer未完成
+状态：最终页观察与受治理FP32/route派生流水线 complete；完整format 1.3组合producer未完成
 
 ## 已交付
 
@@ -23,12 +23,12 @@
 多tenant、三partition、五个压缩页的测试逐页把观察到的offset/bytes/ordinal重新切片并调用生产decoder，完整
 summary与全部typed key逐项相等；最终观察计数和两个摘要与精确build plan一致。另覆盖中间页故障、finish
 故障、consume-once及空文件。FP32派生测试再按每条locator重开对应生产页，复核header CRC、页内record、typed
-key和source commit。paged-vector完整测试为175项通过、2项库内介质测试显式忽略，另有3项持久介质
+key和source commit。paged-vector完整测试为176项通过、2项库内介质测试显式忽略，另有3项持久介质
 性能测试需要显式持久测试根。
 
 ## 未完成边界
 
-观察端口本身不缓存派生记录，也不冒充跨文件完整性证明。下一步须实现Store-owned有界派生scratch，将FP32
-观察转成point-route输入、把FP32/量化partition半区间合并为directory记录，并把全部scratch/final生命周期
-纳入精确组合计划。完成反向locator/range scrub、查询、故障矩阵、原生双架构与物理HDD门禁前，format 1.3
+观察端口本身不缓存派生记录，也不冒充跨文件完整性证明。Store-owned复合scratch现已把FP32观察流式转成
+point-route External Sort/tree输入并发布两份独立验证final。下一步须把FP32/量化partition半区间合并为
+directory记录并纳入完整generation计划。完成range scrub、查询、故障矩阵、原生双架构与物理HDD门禁前，format 1.3
 保持不可发布。

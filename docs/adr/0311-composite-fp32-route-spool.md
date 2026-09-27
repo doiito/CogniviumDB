@@ -1,6 +1,6 @@
 # ADR 0311：FP32数据与Point Route复合派生Scratch
 
-- 状态：Accepted；spool wire、精确复合计划、顺序block emitter与全语义reader已实现，Store-owned组合生命周期继续推进
+- 状态：Accepted；顺序复合scratch、双cursor、External Sort/tree及Store-owned双final生命周期已实现，组合故障矩阵继续推进
 - 日期：2026-09-28
 - 关联：ADR-0299、ADR-0300、ADR-0301、ADR-0302、ADR-0308、ADR-0310
 
@@ -32,8 +32,9 @@ emitter只缓冲当前一个page及其route frames，完整block形成后一次�
 面和I/O记账保持在已有合同内。
 
 FP32 extraction cursor顺序遍历block，只复制规范data header及page bytes为final，同时复核block/page链与摘要，
-不解压page。route cursor第二次顺序遍历同一scratch，跳过page payload并解码frames，送入既有Point Route
-External Sort；两次均保持单调offset，不把记录集合物化到内存。
+不解压page。route语义cursor第二次顺序遍历同一scratch，在单页窗口内解码page与frames，逐locator反向匹配
+authority typed key/source commit后送入既有Point Route External Sort；两次均保持单调offset，不把全量记录集合
+物化到内存。这里选择构建期一次解压换取跨文件语义证明，禁止把仅校验frame的cursor误报为完整证明。
 
 ### Spool wire
 
@@ -62,8 +63,8 @@ CRC、摘要、extract、sort、scrub或remove失败均不得返回可发布结�
 
 ## 性能与取舍
 
-该方案只编码/压缩FP32页一次，并避免发布后解压重扫；代价是FP32 extraction与route读取各顺序遍历一次复合
-scratch。页及对应route frames在内存中各只有一个有界窗口，峰值由`maximum_page_bytes +
+该方案只编码/压缩FP32页一次，并避免发布后再次读取final；代价是FP32 extraction与route语义读取各顺序遍历
+一次复合scratch，后者解压每页一次完成locator证明。页及对应route frames在内存中各只有一个有界窗口，峰值由`maximum_page_bytes +
 maximum_records_per_page × maximum_route_record_bytes`进入计划。
 
 cursor跳过非目标区间时优先用单调定位读取，是否合并相邻block header与目标payload由物理HDD实测决定。不得以
