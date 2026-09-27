@@ -49,15 +49,24 @@ impl PairedPartitionRangeSource {
         self.verification
             .ok_or_else(|| super::corrupt("paired partition range source is not exhausted"))
     }
-}
 
-impl PartitionDirectoryRecordSource for PairedPartitionRangeSource {
-    fn next_record(&mut self) -> Result<Option<PartitionDirectoryRecord>> {
+    pub fn next_record_with(
+        &mut self,
+        fp32_visitor: &mut dyn FnMut(&crate::partition_data::PartitionDataRecord) -> Result<()>,
+    ) -> Result<Option<PartitionDirectoryRecord>> {
         if self.verification.is_some() {
             return Ok(None);
         }
-        let fp32 = self.fp32.next_range()?;
+        let fp32 = self.fp32.next_range_with(fp32_visitor)?;
         let quantized = self.quantized.next_range()?;
+        self.join_ranges(fp32, quantized)
+    }
+
+    fn join_ranges(
+        &mut self,
+        fp32: Option<crate::partition_data::PartitionDataPhysicalRange>,
+        quantized: Option<crate::partition_data::PartitionDataPhysicalRange>,
+    ) -> Result<Option<PartitionDirectoryRecord>> {
         match (fp32, quantized) {
             (Some(fp32), Some(quantized)) => {
                 if fp32.tenant != quantized.tenant
@@ -113,5 +122,13 @@ impl PartitionDirectoryRecordSource for PairedPartitionRangeSource {
                 "FP32 and quantized partition range streams have different lengths",
             )),
         }
+    }
+}
+
+impl PartitionDirectoryRecordSource for PairedPartitionRangeSource {
+    fn next_record(&mut self) -> Result<Option<PartitionDirectoryRecord>> {
+        let fp32 = self.fp32.next_range()?;
+        let quantized = self.quantized.next_range()?;
+        self.join_ranges(fp32, quantized)
     }
 }

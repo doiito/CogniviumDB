@@ -29,6 +29,7 @@ pub use reader::{
     PartitionDirectoryIndex, PartitionDirectoryMetrics, PartitionDirectoryMetricsSnapshot,
 };
 pub use scrub::PartitionDirectoryStructuralScrubReport;
+pub(crate) use scrub::structural_scrub_memory_upper_bound as partition_directory_scrub_memory_upper_bound;
 pub use writer::{
     PartitionDirectoryStreamOutput, PartitionDirectoryStreamWriter, build_partition_directory_file,
 };

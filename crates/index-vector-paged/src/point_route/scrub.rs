@@ -42,13 +42,20 @@ pub(super) fn structural_scrub_memory(
     maximum_node_bytes: usize,
     summary: PointRouteFileSummary,
 ) -> Result<IndexMemoryEstimate> {
+    structural_scrub_memory_for_height(maximum_node_bytes, summary.maximum_height)
+}
+
+fn structural_scrub_memory_for_height(
+    maximum_node_bytes: usize,
+    maximum_height: u16,
+) -> Result<IndexMemoryEstimate> {
     let node_bytes = u64::try_from(maximum_node_bytes)
         .map_err(|_| limit("point-route node bytes exceed u64"))?;
     let maximum_fanout = node_bytes
         .checked_div(32)
         .and_then(|value| value.checked_add(1))
         .ok_or_else(|| limit("point-route scrub fanout overflows"))?;
-    let proof_count = checked_mul(maximum_fanout, u64::from(summary.maximum_height.max(1)))?;
+    let proof_count = checked_mul(maximum_fanout, u64::from(maximum_height.max(1)))?;
     let proof_bytes = checked_mul(
         proof_count,
         (crate::config::MAX_STRING_BYTES as u64)
@@ -58,6 +65,13 @@ pub(super) fn structural_scrub_memory(
     )?;
     let node_work = checked_mul(node_bytes, 48)?;
     IndexMemoryEstimate::new(checked_add(proof_bytes, node_work)?, 0)
+}
+
+pub(crate) fn structural_scrub_memory_upper_bound(
+    maximum_node_bytes: usize,
+    maximum_height: u16,
+) -> Result<IndexMemoryEstimate> {
+    structural_scrub_memory_for_height(maximum_node_bytes, maximum_height)
 }
 
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]

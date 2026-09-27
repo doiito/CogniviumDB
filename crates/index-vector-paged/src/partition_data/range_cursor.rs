@@ -87,6 +87,13 @@ impl PartitionDataRangeCursor {
     }
 
     pub fn next_range(&mut self) -> Result<Option<PartitionDataPhysicalRange>> {
+        self.next_range_with(&mut |_| Ok(()))
+    }
+
+    pub fn next_range_with(
+        &mut self,
+        visitor: &mut dyn FnMut(&super::PartitionDataRecord) -> Result<()>,
+    ) -> Result<Option<PartitionDataPhysicalRange>> {
         if self.report.is_some() {
             return Ok(None);
         }
@@ -105,6 +112,9 @@ impl PartitionDataRangeCursor {
         let mut record_count = u64::from(first_page.summary.record_count);
         let mut page_count = 1_u32;
         let mut end = first_page.summary.next_page_offset;
+        for record in &first_page.records {
+            visitor(record)?;
+        }
 
         while let Some(page) = self.read_page()? {
             let first = page
@@ -114,6 +124,9 @@ impl PartitionDataRangeCursor {
             if first.key.tenant != tenant || first.key.partition_ordinal != partition_ordinal {
                 self.pending = Some(page);
                 break;
+            }
+            for record in &page.records {
+                visitor(record)?;
             }
             if page.summary.page_offset != end {
                 return Err(corrupt(

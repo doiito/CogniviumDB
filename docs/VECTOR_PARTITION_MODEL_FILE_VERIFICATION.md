@@ -39,5 +39,5 @@ ARM64纯Rust交叉编译、架构与正式文档门禁通过。
 ## 未完成边界
 
 该结果不表示format 1.3可发布。模型已与双data、Partition Directory和Point Route进入同一个组合容量/生命周期
-计划；下一步须把最终训练/profile/assignment及locality run接入上游，并从发布snapshot完成registry/config
-身份比较和五文件FullArtifact scrub。ADR-0303版本硬闸继续关闭。
+计划；发布snapshot的registry/config身份比较、assignment重算和五文件FullArtifact scrub已由ADR-0314完成。
+partition query与Engine生命周期尚未接入，ADR-0303版本硬闸继续关闭。

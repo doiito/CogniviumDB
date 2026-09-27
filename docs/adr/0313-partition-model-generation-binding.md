@@ -61,5 +61,5 @@ receipt冒充发布后证据。
 - 每个真实workspace调用的Error/panic/process-exit恢复矩阵全部通过；
 - 单文件保持3000行以内，模型、数据、目录、route及组合协调器继续保持独立模块。
 
-本ADR不解除format 1.3硬闸。发布后FullArtifact、partition probe/range query、quantization model final、Engine
-生命周期、百万级RSS、双原生互产互读和物理HDD门禁仍须关闭。
+ADR-0314随后关闭发布后FullArtifact证明。本ADR自身不解除format 1.3硬闸；partition probe/range query、
+quantization model final、Engine生命周期、百万级RSS、双原生互产互读和物理HDD门禁仍须关闭。

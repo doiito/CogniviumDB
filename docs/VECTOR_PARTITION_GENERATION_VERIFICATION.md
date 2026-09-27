@@ -1,7 +1,7 @@
 # 分区模型与双表示五文件Generation验证记录
 
 日期：2026-09-28
-状态：partition model、FP32/量化data、Point Route与Partition Directory同代际流水线 complete；跨文件FullArtifact与查询未完成
+状态：partition model、FP32/量化data、Point Route与Partition Directory同代际流水线及发布后FullArtifact complete；查询未完成
 
 ## 已交付
 
@@ -21,7 +21,7 @@
   cursor + directory writer内存峰值。模型artifact retained内存与每个后续阶段相加；实际scratch
   bytes/entries由pipeline receipt复核。
 - 正式receipt保留模型完整readback、两次data语义验证、两次directory scrub和五文件元数据。当前层明确只提供
-  `EmittedStructural`证据，不将构建期交叉验证冒充发布后`FullArtifact`。
+  `EmittedStructural`证据，不将构建期交叉验证冒充发布后`FullArtifact`；后者由ADR-0314从已发布snapshot独立完成。
 
 ## 自动化证据
 
@@ -32,19 +32,19 @@ data完整覆盖、scratch写删守恒及计划峰值。空输入生成五个规
 五文件digest按`model/FP32/quantized/point-route/directory`固定顺序拼接后的跨架构golden为：
 
 ```text
-0abe3a807b97d26d757353efcd5912876476abfb77cd3fb05212927af9b1725d
+c561ca6786871629a71e563a5bb334f8af3e95777f4fe131bdddb23ae096ee5c
 ```
 
 测试专用透明workspace装饰器从成功路径自动发现全部真实workspace调用，在每个调用前分别注入Error、panic和
 独立进程退出。每个边界均验证失败generation不可见、Store重开可协调私有staging，并以同generation完成健康
 重试。外层Store fsync/rename仍由共通发布内核故障矩阵覆盖。
 
-当前paged-vector库完整测试为190项通过、2项库内介质测试显式忽略；另有3项持久介质性能测试仅在提供持久
+当前paged-vector库完整测试为192项通过、2项库内介质测试显式忽略；另有3项持久介质性能测试仅在提供持久
 测试根时运行。strict Clippy、ARM64交叉编译及正式文档/架构门禁在提交前复核。
 
 ## 未完成边界
 
-下一步须从发布后的五文件实现directory↔双data range、首页CRC、Point Route↔FP32逐ID双向覆盖及registry/
-config模型身份的`FullArtifact` scrub。之后接入partition probe、量化range extent扫描、FP32局部
+ADR-0314已从发布后的五文件完成directory↔双data range、首页CRC、Point Route↔FP32逐ID双向覆盖及registry/
+config模型身份的`FullArtifact` scrub。下一步接入partition probe、量化range extent扫描、FP32局部
 精排、overlay及Engine生命周期。百万级RSS、原生x86-64/ARM64互产互读和独占物理HDD cold/warm/mixed门禁
 未关闭前，format 1.3仍不可发布。

@@ -3,26 +3,30 @@ use std::time::Duration;
 
 use cognivium_common::{Deadline, Digest, ResourceBudget, Result};
 use cognivium_external_sort::{DuplicatePolicy, SortPolicy};
-use cognivium_index_api::partitioning::LocalityKey;
+use cognivium_index_api::partitioning::{LocalityKey, VectorPartitioner};
 use cognivium_index_api::partitioning::{
     VectorPartitionModelShape, VectorPartitionerIdentity, VectorPartitioningSpec,
 };
+use cognivium_index_api::quantization::VectorQuantizationInput;
+use cognivium_index_api::segmented_quantization::ReplayableVectorSource;
 use cognivium_index_api::{
     ArtifactBuildWorkspace, ArtifactFile, ArtifactFileEmitter, ArtifactManifestSeed,
-    ArtifactRangeFile, ArtifactSeekableFileEmitter, ArtifactStore, ArtifactWorkspaceBuildOutput,
-    ArtifactWorkspacePlan, ArtifactWorkspaceProducer, ArtifactWorkspaceVerification, FormatVersion,
-    IndexWatermark, ScratchArtifact, ScratchId, VectorMetric,
+    ArtifactRangeFile, ArtifactRangeSnapshot, ArtifactSeekableFileEmitter, ArtifactStore,
+    ArtifactWorkspaceBuildOutput, ArtifactWorkspacePlan, ArtifactWorkspaceProducer,
+    ArtifactWorkspaceVerification, FormatVersion, IndexWatermark, ScratchArtifact, ScratchId,
+    VectorMetric,
 };
 use cognivium_index_artifact_local::LocalArtifactStore;
 use cognivium_page_codec::{PageCodecKey, PageCodecRuntime};
 use cognivium_types::{CommitSeq, Generation, IndexId, ProviderId, ResourceId, TenantId};
+use cognivium_vector_partition_centroid::PortableCentroidPartitioner;
 
 use crate::partition_data::{
     PARTITION_FP32_DATA_FILE_NAME, PARTITION_POINT_ROUTE_FILE_NAME,
-    PARTITION_QUANTIZED_DATA_FILE_NAME, PartitionDataBuildConfig, PartitionDataPageIdentity,
-    PartitionDataRecord, PartitionDataRecordFactory, PartitionDataRecordSource,
-    PartitionDataRepresentation, plan_fp32_route_composite, plan_fp32_route_pipeline,
-    plan_partition_data_build,
+    PARTITION_QUANTIZED_DATA_FILE_NAME, PartitionDataBuildConfig, PartitionDataKey,
+    PartitionDataPageIdentity, PartitionDataRecord, PartitionDataRecordFactory,
+    PartitionDataRecordSource, PartitionDataRepresentation, plan_fp32_route_composite,
+    plan_fp32_route_pipeline, plan_partition_data_build,
 };
 use crate::partition_model::{
     PARTITION_MODEL_FILE_NAME, PartitionModelFileEmitter, PartitionModelFilePlan,
@@ -105,34 +109,27 @@ struct TestModel {
 
 impl TestModel {
     fn new() -> Self {
-        let artifact = Arc::new(
-            (0..4_096_u32)
-                .map(|value| value.wrapping_mul(73).wrapping_add(19) as u8)
-                .collect::<Vec<_>>(),
-        );
         let spec = VectorPartitioningSpec {
             dimension: 256,
             metric: VectorMetric::L2,
             build_seed: 0x0102_0304_0506_0708,
             partition_count: 8,
-            max_training_vectors: 128,
+            max_training_vectors: 32,
             training_iterations: 4,
         };
+        let partitioner = PortableCentroidPartitioner::new();
+        let mut source = ModelTrainingSource(
+            (0..32)
+                .map(|row| test_vector(row, spec.dimension as usize))
+                .collect(),
+        );
+        let artifact = Arc::new(partitioner.train_model(&spec, &mut source).unwrap());
+        let shape = partitioner
+            .inspect_model(&spec, artifact.as_slice())
+            .unwrap();
         Self {
-            identity: VectorPartitionerIdentity {
-                provider_id: ProviderId::parse("test.partition.fixture").unwrap(),
-                format: FormatVersion { major: 1, minor: 0 },
-                implementation: "portable-test-fixture".to_owned(),
-            },
-            shape: VectorPartitionModelShape {
-                training_vector_count: 128,
-                sampled_vector_count: 128,
-                dimension: 256,
-                partition_count: 8,
-                locality_key_bytes: LocalityKey::BYTES as u8,
-                artifact_bytes: artifact.len() as u64,
-                model_digest: Digest::blake3(artifact.as_slice()),
-            },
+            identity: partitioner.identity().clone(),
+            shape,
             spec,
             artifact,
         }
@@ -151,6 +148,31 @@ impl TestModel {
     fn plan(&self) -> PartitionModelFilePlan {
         self.emitter().plan().unwrap()
     }
+}
+
+#[derive(Debug)]
+struct ModelTrainingSource(Vec<Vec<f32>>);
+
+impl ReplayableVectorSource for ModelTrainingSource {
+    fn shape(&self) -> VectorQuantizationInput {
+        VectorQuantizationInput {
+            vector_count: self.0.len() as u64,
+            vector_elements: self.0.iter().map(Vec::len).sum::<usize>() as u64,
+        }
+    }
+
+    fn visit(&mut self, visitor: &mut dyn FnMut(u64, &[f32]) -> Result<()>) -> Result<()> {
+        for (ordinal, vector) in self.0.iter().enumerate() {
+            visitor(ordinal as u64, vector)?;
+        }
+        Ok(())
+    }
+}
+
+fn test_vector(row: usize, dimension: usize) -> Vec<f32> {
+    (0..dimension)
+        .map(|column| ((row * 37 + column * 17 + 11) % 251) as f32 / 250.0)
+        .collect()
 }
 
 fn records() -> (Vec<PartitionDataRecord>, Vec<PartitionDataRecord>) {
@@ -191,6 +213,40 @@ fn records() -> (Vec<PartitionDataRecord>, Vec<PartitionDataRecord>) {
             });
         }
     }
+    (fp32, quantized)
+}
+
+fn assigned_records(model: &TestModel) -> (Vec<PartitionDataRecord>, Vec<PartitionDataRecord>) {
+    let partitioner = PortableCentroidPartitioner::new();
+    let opened = partitioner
+        .open_model(&model.spec, model.artifact.as_slice())
+        .unwrap();
+    let fp32_page = page_identity(PartitionDataRepresentation::Fp32Authority);
+    let mut budget = ResourceBudget::new(10_000, 0, Deadline::after(Duration::from_secs(30)));
+    let mut fp32 = Vec::new();
+    for ordinal in 0..96_usize {
+        let vector = test_vector(ordinal + 100, fp32_page.dimension as usize);
+        let assignment = opened.assign(&vector, &mut budget).unwrap();
+        let key = PartitionDataKey::new(
+            TenantId::parse(format!("tenant-{}", ordinal % 3)).unwrap(),
+            assignment.partition_ordinal,
+            assignment.locality_key,
+            ResourceId::parse(format!("resource-{ordinal:05}")).unwrap(),
+        );
+        fp32.push(
+            PartitionDataRecord::from_fp32(key, CommitSeq(ordinal as u64 + 1), &vector, fp32_page)
+                .unwrap(),
+        );
+    }
+    fp32.sort_by(|left, right| left.key.cmp(&right.key));
+    let quantized = fp32
+        .iter()
+        .map(|record| PartitionDataRecord {
+            key: record.key.clone(),
+            source_commit: record.source_commit,
+            representation: vec![(record.source_commit.0 % 251) as u8; 32],
+        })
+        .collect();
     (fp32, quantized)
 }
 
@@ -265,8 +321,15 @@ struct GenerationProducer {
 
 impl GenerationProducer {
     fn new(fp32: Vec<PartitionDataRecord>, quantized: Vec<PartitionDataRecord>) -> Self {
+        Self::with_model(TestModel::new(), fp32, quantized)
+    }
+
+    fn with_model(
+        model: TestModel,
+        fp32: Vec<PartitionDataRecord>,
+        quantized: Vec<PartitionDataRecord>,
+    ) -> Self {
         let runtime = PageCodecRuntime::isolated_with_builtins();
-        let model = TestModel::new();
         let plan = generation_plan(model.plan(), &fp32, &quantized, &runtime);
         Self {
             model,
@@ -386,6 +449,39 @@ fn seed(generation: u64) -> ArtifactManifestSeed {
     }
 }
 
+fn full_scrub(
+    snapshot: &ArtifactRangeSnapshot,
+    plan: &PartitionedFullScrubPlan,
+    runtime: &PageCodecRuntime,
+) -> PartitionedFullArtifactScrubReport {
+    let registry = cognivium_index_api::partitioning::VectorPartitionerRegistry::default();
+    registry
+        .register(Arc::new(PortableCentroidPartitioner::new()))
+        .unwrap();
+    let deadline = Deadline::after(Duration::from_secs(30));
+    let mut artifact_hash = ResourceBudget::new(0, u64::MAX, deadline);
+    let mut model_budget = ResourceBudget::new(0, u64::MAX, deadline);
+    let mut data_budget = ResourceBudget::new(0, u64::MAX, deadline);
+    let mut assignment_budget = ResourceBudget::new(100_000, 0, deadline);
+    let mut directory_budget = ResourceBudget::new(0, u64::MAX, deadline);
+    let mut point_route_budget = ResourceBudget::new(0, u64::MAX, deadline);
+    scrub_partitioned_full_artifact(
+        snapshot,
+        plan,
+        &registry,
+        runtime,
+        PartitionedFullScrubBudgets {
+            artifact_hash: &mut artifact_hash,
+            model: &mut model_budget,
+            data: &mut data_budget,
+            assignment: &mut assignment_budget,
+            directory: &mut directory_budget,
+            point_route: &mut point_route_budget,
+        },
+    )
+    .unwrap()
+}
+
 #[test]
 fn persistent_generation_publishes_five_verified_finals_and_cleans_scratch() {
     let (fp32, quantized) = records();
@@ -430,7 +526,7 @@ fn persistent_generation_publishes_five_verified_finals_and_cleans_scratch() {
     }
     assert_eq!(
         golden.finalize().to_hex().as_str(),
-        "0abe3a807b97d26d757353efcd5912876476abfb77cd3fb05212927af9b1725d"
+        "c561ca6786871629a71e563a5bb334f8af3e95777f4fe131bdddb23ae096ee5c"
     );
     assert_eq!(
         receipt.directory_final_scrub.fp32_covered_bytes,
@@ -442,6 +538,181 @@ fn persistent_generation_publishes_five_verified_finals_and_cleans_scratch() {
     );
     assert!(receipt.scratch_peak_bytes <= plan.workspace.maximum_scratch_bytes);
     assert!(receipt.scratch_peak_entries <= plan.workspace.maximum_scratch_entries);
+}
+
+#[test]
+fn published_five_file_snapshot_proves_full_artifact_semantics() {
+    let model = TestModel::new();
+    let (fp32, quantized) = assigned_records(&model);
+    let producer = GenerationProducer::with_model(model, fp32, quantized);
+    let generation = producer.plan.clone();
+    let manifest_seed = seed(11);
+    let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let store = LocalArtifactStore::open(root.path()).unwrap();
+    let published = store
+        .publish_workspace(manifest_seed.clone(), Box::new(producer))
+        .unwrap();
+    let snapshot = store
+        .open_range(&manifest_seed.key, &published.manifest.manifest_digest)
+        .unwrap();
+    let runtime = PageCodecRuntime::isolated_with_builtins();
+    let scrub_plan = PartitionedFullScrubPlan::new(
+        generation,
+        manifest_seed,
+        64 * 1024,
+        17,
+        16 * 1024 * 1024,
+        &runtime,
+    )
+    .unwrap();
+    scrub_plan.validate_with_runtime(&runtime).unwrap();
+    let report = full_scrub(&snapshot, &scrub_plan, &runtime);
+    assert!(report.full_artifact);
+    assert_eq!(report.artifact.checked_files, 5);
+    assert_eq!(report.checked_assignments, 96);
+    assert_eq!(report.route_data.checked_routes, 96);
+    assert_eq!(report.data.record_count, 96);
+    assert_eq!(report.directory.total_record_count, 96);
+    assert!(report.route_data.fp32_page_reads > 0);
+
+    let single_route_plan = PartitionedFullScrubPlan::new(
+        scrub_plan.generation.clone(),
+        scrub_plan.expected_manifest_seed.clone(),
+        scrub_plan.hash_buffer_bytes as usize,
+        1,
+        scrub_plan.maximum_model_resident_bytes,
+        &runtime,
+    )
+    .unwrap();
+    let single_route = full_scrub(&snapshot, &single_route_plan, &runtime);
+    assert_eq!(single_route.checked_assignments, report.checked_assignments);
+    assert_eq!(single_route.route_data.checked_routes, 96);
+    assert!(single_route.route_data.fp32_page_reads >= report.route_data.fp32_page_reads);
+
+    let wrong_seed_plan = PartitionedFullScrubPlan::new(
+        scrub_plan.generation.clone(),
+        seed(999),
+        scrub_plan.hash_buffer_bytes as usize,
+        scrub_plan.route_batch_records as usize,
+        scrub_plan.maximum_model_resident_bytes,
+        &runtime,
+    )
+    .unwrap();
+    let empty_registry = cognivium_index_api::partitioning::VectorPartitionerRegistry::default();
+    let deadline = Deadline::after(Duration::from_secs(30));
+    let mut no_io = ResourceBudget::new(0, 0, deadline);
+    let mut no_model = ResourceBudget::new(0, 0, deadline);
+    let mut no_data = ResourceBudget::new(0, 0, deadline);
+    let mut no_assignment = ResourceBudget::new(0, 0, deadline);
+    let mut no_directory = ResourceBudget::new(0, 0, deadline);
+    let mut no_route = ResourceBudget::new(0, 0, deadline);
+    assert_eq!(
+        scrub_partitioned_full_artifact(
+            &snapshot,
+            &wrong_seed_plan,
+            &empty_registry,
+            &runtime,
+            PartitionedFullScrubBudgets {
+                artifact_hash: &mut no_io,
+                model: &mut no_model,
+                data: &mut no_data,
+                assignment: &mut no_assignment,
+                directory: &mut no_directory,
+                point_route: &mut no_route,
+            },
+        )
+        .unwrap_err()
+        .code,
+        "PAGED_VECTOR_PARTITION_GENERATION_CORRUPT"
+    );
+
+    let registry = cognivium_index_api::partitioning::VectorPartitionerRegistry::default();
+    registry
+        .register(Arc::new(PortableCentroidPartitioner::new()))
+        .unwrap();
+    let mut artifact_hash = ResourceBudget::new(0, u64::MAX, deadline);
+    let mut model_budget = ResourceBudget::new(0, u64::MAX, deadline);
+    let mut data_budget = ResourceBudget::new(0, scrub_plan.data_read_bytes - 1, deadline);
+    let mut assignment_budget = ResourceBudget::new(100_000, 0, deadline);
+    let mut directory_budget = ResourceBudget::new(0, u64::MAX, deadline);
+    let mut point_route_budget = ResourceBudget::new(0, u64::MAX, deadline);
+    assert_eq!(
+        scrub_partitioned_full_artifact(
+            &snapshot,
+            &scrub_plan,
+            &registry,
+            &runtime,
+            PartitionedFullScrubBudgets {
+                artifact_hash: &mut artifact_hash,
+                model: &mut model_budget,
+                data: &mut data_budget,
+                assignment: &mut assignment_budget,
+                directory: &mut directory_budget,
+                point_route: &mut point_route_budget,
+            },
+        )
+        .unwrap_err()
+        .code,
+        "BUDGET_EXCEEDED"
+    );
+
+    let mut artifact_hash = ResourceBudget::new(0, u64::MAX, deadline);
+    let mut model_budget = ResourceBudget::new(0, u64::MAX, deadline);
+    let mut data_budget = ResourceBudget::new(0, u64::MAX, deadline);
+    let mut assignment_budget = ResourceBudget::new(96 * 8 - 1, 0, deadline);
+    let mut directory_budget = ResourceBudget::new(0, u64::MAX, deadline);
+    let mut point_route_budget = ResourceBudget::new(0, u64::MAX, deadline);
+    assert_eq!(
+        scrub_partitioned_full_artifact(
+            &snapshot,
+            &scrub_plan,
+            &registry,
+            &runtime,
+            PartitionedFullScrubBudgets {
+                artifact_hash: &mut artifact_hash,
+                model: &mut model_budget,
+                data: &mut data_budget,
+                assignment: &mut assignment_budget,
+                directory: &mut directory_budget,
+                point_route: &mut point_route_budget,
+            },
+        )
+        .unwrap_err()
+        .code,
+        "BUDGET_EXCEEDED"
+    );
+}
+
+#[test]
+fn empty_published_snapshot_is_a_complete_full_artifact() {
+    let producer = GenerationProducer::new(Vec::new(), Vec::new());
+    let generation = producer.plan.clone();
+    let manifest_seed = seed(12);
+    let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let store = LocalArtifactStore::open(root.path()).unwrap();
+    let published = store
+        .publish_workspace(manifest_seed.clone(), Box::new(producer))
+        .unwrap();
+    let snapshot = store
+        .open_range(&manifest_seed.key, &published.manifest.manifest_digest)
+        .unwrap();
+    let runtime = PageCodecRuntime::isolated_with_builtins();
+    let plan = PartitionedFullScrubPlan::new(
+        generation,
+        manifest_seed,
+        64 * 1024,
+        1,
+        16 * 1024 * 1024,
+        &runtime,
+    )
+    .unwrap();
+    let report = full_scrub(&snapshot, &plan, &runtime);
+    assert!(report.full_artifact);
+    assert_eq!(report.checked_assignments, 0);
+    assert_eq!(report.route_data, PointRouteDataScrubReport::default());
+    assert_eq!(report.data.record_count, 0);
+    assert_eq!(report.directory.entry_count, 0);
+    assert_eq!(report.point_route.entry_count, 0);
 }
 
 #[test]
