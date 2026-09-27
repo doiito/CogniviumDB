@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::memory::IndexMemoryEstimate;
 use crate::{
-    ArtifactByteSource, ArtifactFile, ArtifactFileEmitter, ArtifactManifest, IndexDelta,
-    IndexVerificationReport, IndexWatermark, ProviderId,
+    ArtifactByteSource, ArtifactFile, ArtifactFileEmitter, ArtifactManifest,
+    ArtifactSeekableFileEmitter, IndexDelta, IndexVerificationReport, IndexWatermark, ProviderId,
 };
 
 const MIN_FAN_IN: u16 = 2;
@@ -259,6 +259,18 @@ pub trait IndexDeltaSource {
 
 pub trait ArtifactBuildWorkspace {
     fn write_scratch(&mut self, emitter: &mut dyn ArtifactFileEmitter) -> Result<ScratchArtifact>;
+
+    /// Writes a private random-access scratch artifact. The default remains
+    /// fail-closed so stores must explicitly provide governed seekable I/O.
+    fn write_seekable_scratch(
+        &mut self,
+        _emitter: &mut dyn ArtifactSeekableFileEmitter,
+    ) -> Result<ScratchArtifact> {
+        Err(StableError::new(
+            "ARTIFACT_SEEKABLE_SCRATCH_UNSUPPORTED",
+            "artifact build workspace does not support seekable scratch",
+        ))
+    }
 
     fn open_scratch(&self, id: ScratchId) -> Result<ScratchArtifact>;
 

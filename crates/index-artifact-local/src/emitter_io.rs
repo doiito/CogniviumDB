@@ -1,4 +1,4 @@
-use std::io::{self, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 
 #[derive(Debug)]
 pub(crate) struct BoundedWriter<W> {
@@ -43,6 +43,80 @@ impl<W: Write> Write for BoundedWriter<W> {
 
     fn flush(&mut self) -> io::Result<()> {
         self.inner.flush()
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct BoundedSeekable<T> {
+    inner: T,
+    maximum: u64,
+    position: u64,
+    length: u64,
+}
+
+impl<T> BoundedSeekable<T> {
+    pub(crate) fn new(inner: T, maximum: u64) -> Self {
+        Self {
+            inner,
+            maximum,
+            position: 0,
+            length: 0,
+        }
+    }
+
+    pub(crate) fn finish(self) -> (T, u64) {
+        (self.inner, self.length)
+    }
+}
+
+impl<T: Read> Read for BoundedSeekable<T> {
+    fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
+        let read = self.inner.read(output)?;
+        self.position = self
+            .position
+            .checked_add(read as u64)
+            .ok_or_else(|| io::Error::other("artifact seekable position overflow"))?;
+        Ok(read)
+    }
+}
+
+impl<T: Write> Write for BoundedSeekable<T> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let end = self
+            .position
+            .checked_add(bytes.len() as u64)
+            .ok_or_else(|| io::Error::other("artifact seekable position overflow"))?;
+        if end > self.maximum {
+            return Err(io::Error::new(
+                io::ErrorKind::FileTooLarge,
+                "artifact seekable emitter exceeded its declared maximum",
+            ));
+        }
+        let written = self.inner.write(bytes)?;
+        self.position = self
+            .position
+            .checked_add(written as u64)
+            .ok_or_else(|| io::Error::other("artifact seekable position overflow"))?;
+        self.length = self.length.max(self.position);
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+impl<T: Seek> Seek for BoundedSeekable<T> {
+    fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+        let offset = self.inner.seek(position)?;
+        if offset > self.maximum || offset > self.length {
+            return Err(io::Error::new(
+                io::ErrorKind::FileTooLarge,
+                "artifact seekable emitter sought beyond its written high-water mark",
+            ));
+        }
+        self.position = offset;
+        Ok(offset)
     }
 }
 
@@ -106,5 +180,38 @@ mod tests {
         writer.write_all(b"abcdef").unwrap();
         assert_eq!(writer.written, 6);
         assert_eq!(writer.finish().0, b"abcdef");
+    }
+
+    #[test]
+    fn bounded_seekable_tracks_high_water_and_rejects_out_of_plan_ranges() {
+        let mut file = BoundedSeekable::new(io::Cursor::new(Vec::new()), 6);
+        file.write_all(b"abcdef").unwrap();
+        file.seek(SeekFrom::Start(1)).unwrap();
+        file.write_all(b"XY").unwrap();
+        file.seek(SeekFrom::Start(0)).unwrap();
+        let mut bytes = [0_u8; 6];
+        file.read_exact(&mut bytes).unwrap();
+        assert_eq!(&bytes, b"aXYdef");
+        assert_eq!(
+            file.write(b"x").unwrap_err().kind(),
+            io::ErrorKind::FileTooLarge
+        );
+        assert_eq!(
+            file.seek(SeekFrom::Start(7)).unwrap_err().kind(),
+            io::ErrorKind::FileTooLarge
+        );
+        let (cursor, length) = file.finish();
+        assert_eq!(length, 6);
+        assert_eq!(cursor.into_inner(), b"aXYdef");
+    }
+
+    #[test]
+    fn bounded_seekable_rejects_sparse_holes_below_the_plan_limit() {
+        let mut file = BoundedSeekable::new(io::Cursor::new(Vec::new()), 64);
+        file.write_all(b"abc").unwrap();
+        assert_eq!(
+            file.seek(SeekFrom::Start(4)).unwrap_err().kind(),
+            io::ErrorKind::FileTooLarge
+        );
     }
 }

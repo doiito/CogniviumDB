@@ -4,7 +4,7 @@ use cognivium_common::{Result, StableError};
 
 use crate::{
     ArtifactBuildWorkspace, ArtifactFile, ArtifactFileEmitter, ArtifactRangeFile,
-    ArtifactWorkspacePlan, ScratchArtifact, ScratchId,
+    ArtifactSeekableFileEmitter, ArtifactWorkspacePlan, ScratchArtifact, ScratchId,
 };
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -127,6 +127,59 @@ impl ArtifactBuildWorkspace for TrackedArtifactBuildWorkspace<'_> {
         Ok(artifact)
     }
 
+    fn write_seekable_scratch(
+        &mut self,
+        emitter: &mut dyn ArtifactSeekableFileEmitter,
+    ) -> Result<ScratchArtifact> {
+        let projected_bytes = add(
+            self.usage.scratch_current_bytes,
+            emitter.maximum_bytes(),
+            "seekable scratch admission byte count overflow",
+        )?;
+        let projected_entries = self
+            .usage
+            .scratch_current_entries
+            .checked_add(1)
+            .ok_or_else(|| limit("seekable scratch admission entry count overflow"))?;
+        if projected_bytes > self.plan.maximum_scratch_bytes
+            || projected_entries > self.plan.maximum_scratch_entries
+            || add(
+                projected_bytes,
+                self.usage.final_bytes,
+                "seekable scratch/final admission byte count overflow",
+            )? > self.plan.maximum_workspace_bytes
+        {
+            return Err(limit(
+                "seekable scratch emitter exceeds the frozen workspace plan",
+            ));
+        }
+        let artifact = self.inner.write_seekable_scratch(emitter)?;
+        if artifact.bytes > emitter.maximum_bytes() {
+            return Err(contract(
+                "workspace seekable scratch emitter exceeded its maximum",
+            ));
+        }
+        if self.scratch.insert(artifact.id, artifact.bytes).is_some() {
+            return Err(contract("workspace returned a duplicate scratch identity"));
+        }
+        self.usage.scratch_current_bytes = add(
+            self.usage.scratch_current_bytes,
+            artifact.bytes,
+            "seekable scratch byte accounting overflow",
+        )?;
+        self.usage.scratch_current_entries = projected_entries;
+        self.usage.scratch_peak_bytes = self
+            .usage
+            .scratch_peak_bytes
+            .max(self.usage.scratch_current_bytes);
+        self.usage.scratch_peak_entries = self
+            .usage
+            .scratch_peak_entries
+            .max(self.usage.scratch_current_entries);
+        self.validate_coexistence()?;
+        Ok(artifact)
+    }
+
     fn open_scratch(&self, id: ScratchId) -> Result<ScratchArtifact> {
         let expected = self
             .scratch
@@ -230,7 +283,7 @@ fn limit(message: impl Into<String>) -> StableError {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
-    use std::io::{self, Write};
+    use std::io::{self, SeekFrom, Write};
     use std::sync::Arc;
 
     use cognivium_common::Digest;
@@ -263,6 +316,23 @@ mod tests {
     #[derive(Debug)]
     struct Emitter(Vec<u8>, u64);
 
+    #[derive(Debug)]
+    struct SeekEmitter(u64);
+
+    impl crate::ArtifactSeekableFileEmitter for SeekEmitter {
+        fn maximum_bytes(&self) -> u64 {
+            self.0
+        }
+
+        fn emit(&mut self, output: &mut dyn crate::ArtifactReadWriteSeek) -> Result<()> {
+            output
+                .write_all(b"old")
+                .and_then(|()| output.seek(SeekFrom::Start(0)).map(|_| ()))
+                .and_then(|()| output.write_all(b"new"))
+                .map_err(|error| contract(error.to_string()))
+        }
+    }
+
     impl ArtifactFileEmitter for Emitter {
         fn maximum_bytes(&self) -> u64 {
             self.1
@@ -288,6 +358,12 @@ mod tests {
             emitter.emit(&mut bytes)?;
             Ok(bytes)
         }
+
+        fn emit_seekable(emitter: &mut dyn crate::ArtifactSeekableFileEmitter) -> Result<Vec<u8>> {
+            let mut output = io::Cursor::new(Vec::new());
+            emitter.emit(&mut output)?;
+            Ok(output.into_inner())
+        }
     }
 
     impl ArtifactBuildWorkspace for MemoryWorkspace {
@@ -296,6 +372,23 @@ mod tests {
             emitter: &mut dyn ArtifactFileEmitter,
         ) -> Result<ScratchArtifact> {
             let bytes = Self::emit(emitter)?;
+            self.next += 1;
+            let id = ScratchId::from_workspace(self.next);
+            let artifact = ScratchArtifact {
+                id,
+                bytes: bytes.len() as u64,
+                digest: Digest::blake3(&bytes),
+                source: Arc::new(Bytes(bytes.clone())),
+            };
+            self.scratch.insert(id, bytes);
+            Ok(artifact)
+        }
+
+        fn write_seekable_scratch(
+            &mut self,
+            emitter: &mut dyn crate::ArtifactSeekableFileEmitter,
+        ) -> Result<ScratchArtifact> {
+            let bytes = Self::emit_seekable(emitter)?;
             self.next += 1;
             let id = ScratchId::from_workspace(self.next);
             let artifact = ScratchArtifact {
@@ -372,7 +465,12 @@ mod tests {
         let mut inner = MemoryWorkspace::default();
         let mut tracked = TrackedArtifactBuildWorkspace::new(&mut inner, plan()).unwrap();
         let scratch = tracked.write_scratch(&mut Emitter(vec![1; 6], 6)).unwrap();
+        let seekable = tracked.write_seekable_scratch(&mut SeekEmitter(3)).unwrap();
         assert_eq!(tracked.open_scratch(scratch.id).unwrap().bytes, 6);
+        let reopened = tracked.open_scratch(seekable.id).unwrap();
+        let mut rewritten = [0_u8; 3];
+        reopened.source.read_exact_at(0, &mut rewritten).unwrap();
+        assert_eq!(&rewritten, b"new");
         tracked
             .write_final("one", &mut Emitter(vec![2; 7], 7))
             .unwrap();
@@ -383,10 +481,12 @@ mod tests {
                 .is_err()
         );
         tracked.remove_scratch(scratch.id).unwrap();
+        tracked.remove_scratch(seekable.id).unwrap();
         tracked
             .write_final("two", &mut Emitter(vec![3], 1))
             .unwrap();
-        assert_eq!(tracked.usage().scratch_peak_bytes, 6);
+        assert_eq!(tracked.usage().scratch_peak_bytes, 9);
+        assert_eq!(tracked.usage().scratch_peak_entries, 2);
         assert_eq!(tracked.usage().final_bytes, 8);
         assert!(!tracked.has_scratch());
     }

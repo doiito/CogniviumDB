@@ -9,9 +9,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use cognivium_common::{Result, StableError};
 use cognivium_index_api::{
     ArtifactBuildWorkspace, ArtifactByteSource, ArtifactFile, ArtifactFileEmitter,
-    ArtifactRangeFile, ArtifactSourceUsage, ExternalBuildProjection, ExternalBuildSourceShape,
-    ExternalIndexBuildOutput, ExternalIndexBuilder, IndexDelta, IndexDeltaSource, ScratchArtifact,
-    ScratchId,
+    ArtifactRangeFile, ArtifactSeekableFileEmitter, ArtifactSourceUsage, ExternalBuildProjection,
+    ExternalBuildSourceShape, ExternalIndexBuildOutput, ExternalIndexBuilder, IndexDelta,
+    IndexDeltaSource, ScratchArtifact, ScratchId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -235,6 +235,25 @@ impl ArtifactBuildWorkspace for FaultingWorkspace<'_> {
         }
         self.inner
             .write_scratch(emitter)
+            .map(|artifact| self.wrap_scratch(artifact))
+    }
+
+    fn write_seekable_scratch(
+        &mut self,
+        emitter: &mut dyn ArtifactSeekableFileEmitter,
+    ) -> Result<ScratchArtifact> {
+        if matches!(
+            self.controller.apply_control(FaultPhase::ScratchWrite)?,
+            Some(FaultEffect::PartialWrite)
+        ) {
+            return Err(StableError {
+                code: "INJECTED_INDEX_FAULT".into(),
+                message: "seekable scratch partial write".into(),
+                retryable: true,
+            });
+        }
+        self.inner
+            .write_seekable_scratch(emitter)
             .map(|artifact| self.wrap_scratch(artifact))
     }
 

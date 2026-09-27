@@ -12,7 +12,10 @@ pub mod sparse;
 mod tracked_workspace;
 mod workspace_publish;
 
-pub use artifact_build::{ArtifactBuildSink, ArtifactFileEmitter, ArtifactSetProducer};
+pub use artifact_build::{
+    ArtifactBuildSink, ArtifactFileEmitter, ArtifactReadWriteSeek, ArtifactSeekableFileEmitter,
+    ArtifactSetProducer,
+};
 pub use artifact_scrub::{ArtifactScrubReport, scrub_range_artifact};
 pub use artifact_source::{
     ArtifactByteSource, ArtifactOpenMode, ArtifactRangeFile, ArtifactRangeSnapshot,

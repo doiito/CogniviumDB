@@ -1,10 +1,11 @@
 use std::collections::BTreeMap;
-use std::io::Write;
+use std::io::{SeekFrom, Write};
 
 use cognivium_common::{Digest, Result, StableError};
 use cognivium_index_api::memory::{IndexMemoryEstimate, index_delta_memory_bytes};
 use cognivium_index_api::{
-    ArtifactBuildWorkspace, ArtifactFileEmitter, ArtifactKey, ArtifactManifestSeed, ArtifactStore,
+    ArtifactBuildWorkspace, ArtifactFileEmitter, ArtifactKey, ArtifactManifestSeed,
+    ArtifactReadWriteSeek, ArtifactSeekableFileEmitter, ArtifactStore,
     ArtifactWorkspaceBuildOutput, ArtifactWorkspacePlan, ArtifactWorkspaceProducer,
     ArtifactWorkspaceVerification, DeltaOperation, ExternalBuildPlan, ExternalBuildReceipt,
     ExternalBuildSourceShape, ExternalIndexBuildOutput, ExternalIndexBuilder, FormatVersion,
@@ -90,6 +91,35 @@ struct TestBuilder(BuilderMode);
 #[derive(Debug)]
 struct TestWorkspaceProducer;
 
+#[derive(Debug)]
+struct RewritingEmitter;
+
+impl ArtifactSeekableFileEmitter for RewritingEmitter {
+    fn maximum_bytes(&self) -> u64 {
+        8
+    }
+
+    fn emit(&mut self, output: &mut dyn ArtifactReadWriteSeek) -> Result<()> {
+        output
+            .write_all(b"bad")
+            .and_then(|()| output.seek(SeekFrom::Start(0)).map(|_| ()))
+            .and_then(|()| output.write_all(b"run"))
+            .and_then(|()| output.seek(SeekFrom::Start(0)).map(|_| ()))
+            .map_err(|error| StableError::new("TEST_SEEKABLE", error.to_string()))?;
+        let mut verified = [0_u8; 3];
+        output
+            .read_exact(&mut verified)
+            .map_err(|error| StableError::new("TEST_SEEKABLE", error.to_string()))?;
+        if verified != *b"run" {
+            return Err(StableError::new(
+                "TEST_SEEKABLE",
+                "seekable rewrite was not visible to readback",
+            ));
+        }
+        Ok(())
+    }
+}
+
 impl ArtifactWorkspaceProducer for TestWorkspaceProducer {
     fn plan(&self) -> ArtifactWorkspacePlan {
         ArtifactWorkspacePlan {
@@ -105,10 +135,7 @@ impl ArtifactWorkspaceProducer for TestWorkspaceProducer {
         self: Box<Self>,
         workspace: &mut dyn ArtifactBuildWorkspace,
     ) -> Result<ArtifactWorkspaceBuildOutput> {
-        let scratch = workspace.write_scratch(&mut BytesEmitter {
-            bytes: b"run".to_vec(),
-            maximum: 8,
-        })?;
+        let scratch = workspace.write_seekable_scratch(&mut RewritingEmitter)?;
         workspace.remove_scratch(scratch.id)?;
         workspace.write_final(
             "data.bin",

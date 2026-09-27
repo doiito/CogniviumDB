@@ -1,4 +1,5 @@
 use cognivium_common::{Result, StableError};
+use cognivium_index_api::ArtifactSeekableFileEmitter;
 use cognivium_types::{ResourceId, TenantId};
 
 use super::*;
@@ -143,6 +144,37 @@ fn sorted_cursor_is_byte_identical_to_buffered_writer_without_collecting_in_adap
     .unwrap();
     assert_eq!(actual.summary, expected_summary);
     assert_eq!(actual.output.into_inner(), expected);
+}
+
+#[test]
+fn seekable_emitter_is_bounded_reports_summary_and_is_consume_once() {
+    let records = (0..5_000)
+        .map(|index| wire_record("tenant", &format!("resource-{index:08}"), index))
+        .collect::<Vec<_>>();
+    let (expected, expected_summary) =
+        build_point_route_file(records.clone(), 16 * 1024, wire_identity()).unwrap();
+    let plan = plan_point_route_build(
+        PointRouteBuildShape::from_records(&records).unwrap(),
+        16 * 1024,
+    )
+    .unwrap();
+    let mut emitter =
+        PointRouteSeekableEmitter::new(cursor_for(&records), 16 * 1024, wire_identity(), plan)
+            .unwrap();
+    assert_eq!(emitter.maximum_bytes(), plan.final_bytes_upper_bound);
+    assert_eq!(emitter.summary(), None);
+
+    let mut output = std::io::Cursor::new(Vec::new());
+    emitter.emit(&mut output).unwrap();
+    assert_eq!(emitter.summary(), Some(expected_summary));
+    assert_eq!(output.into_inner(), expected);
+
+    let mut second_output = std::io::Cursor::new(Vec::new());
+    assert_eq!(
+        emitter.emit(&mut second_output).unwrap_err().code,
+        "PAGED_VECTOR_POINT_ROUTE_CORRUPT"
+    );
+    assert!(second_output.into_inner().is_empty());
 }
 
 #[test]

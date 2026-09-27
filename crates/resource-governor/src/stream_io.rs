@@ -94,6 +94,44 @@ impl<W: Write> Write for GovernedWriter<W> {
     }
 }
 
+impl<W: Read> Read for GovernedWriter<W> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if buffer.is_empty() {
+            return Ok(0);
+        }
+        let maximum = io_request_limit(&self.governor)?;
+        let length = buffer.len().min(maximum);
+        let permit = self
+            .governor
+            .acquire_default(IoRequest::read(
+                self.context.class,
+                self.context.workload,
+                length as u64,
+            ))
+            .map_err(stable_io_error)?;
+        let result = loop {
+            match self.inner.read(&mut buffer[..length]) {
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                result => break result,
+            }
+        };
+        match result {
+            Ok(read) => {
+                permit
+                    .finish(read as u64, IoOutcome::Success)
+                    .map_err(stable_io_error)?;
+                Ok(read)
+            }
+            Err(error) => {
+                permit
+                    .finish(0, IoOutcome::Failed)
+                    .map_err(stable_io_error)?;
+                Err(error)
+            }
+        }
+    }
+}
+
 impl<W: Seek> Seek for GovernedWriter<W> {
     fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
         let permit = self

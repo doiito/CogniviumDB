@@ -96,10 +96,10 @@ sort value为固定48字节little-endian locator envelope，绑定magic/version/
 `advance/current`借用，adapter每次只解码一个record并交给带正式plan的writer；乱序、重复、shape少/
 多、cursor错误或非规范wire全部失败，不收集完整输出。
 
-当前Store workspace只提供顺序`Write` emitter，而canonical writer需要私有`Read+Write+Seek` staging
-完成header/叶链回填和最终readback。不得用全量内存缓冲规避这一边界；集成层必须提供store-owned、
-受容量计划约束的seekable scratch，再以verified-range顺序复制为final并重开scrub。该workspace能力、
-故障清理与发布接线是独立交付项。
+canonical writer需要私有`Read+Write+Seek` staging完成header/叶链回填和最终readback。ADR-0300已提供
+store-owned、受容量与I/O治理、禁止稀疏洞的seekable scratch，且不允许以全量内存缓冲替代；point-route
+typed cursor现可直接包装为声明正式plan上界的consume-once emitter。组合构建仍须把已验证scratch以
+range source顺序复制为final并重开scrub；第二sort计划、最终发布接线和完整故障矩阵是后续交付项。
 
 ## 有界批量读取
 
@@ -199,8 +199,9 @@ External run/pass/scratch合并计划仍未接入。
 External sorted-record端口现已实现：order-preserving tuple key对tenant/Resource ID逐字节转义并以字段
 终止符分隔，固定48字节locator value绑定版本、保留零区与完整CRC；decode执行长度、UTF-8、typed ID、
 规范重编码和FP32局部边界验证。对象安全`advance/current` cursor逐项驱动正式planned writer，5,000条
-fixture与buffered路径逐字节一致；cursor错误、逆序、非规范key及value每一bit翻转全部失败关闭。它不
-代表store workspace已接入seekable staging，后者仍按本ADR保持开放。
+fixture与buffered路径逐字节一致；cursor错误、逆序、非规范key及value每一bit翻转全部失败关闭。
+`PointRouteSeekableEmitter`进一步把该cursor、规范build plan和身份绑定成consume-once workspace端口，
+声明的最大值恰为final上界，成功后才暴露summary，重复消费失败关闭。通用Store接线见ADR-0300。
 
 `ArtifactByteSource`批量reader现也已实现：open只读取并常驻256字节header；严格有序候选在任何node
 I/O前一次性扣除候选预算，并用架构稳定的保守公式公开output、双level frontier、累计visited与最坏
@@ -216,6 +217,6 @@ locator FP32局部边界和严格有序visitor。EOF必须唯一归约到header 
 摘要；公开报告类型明确命名为`Structural`，并提供最大fanout×height proof、node前缀展开和读取buffer
 的保守内存估算。空树不触发node I/O。
 
-这仍不是point-route功能完成。writer的正式内存/容量计划与External sort适配、双向scrub、format 1.3
-组合及故障/性能矩阵仍按本ADR保持开放。
+这仍不是point-route功能完成。第二External sort的run/pass/scratch组合计划、scratch到final组装、双向
+scrub、format 1.3组合及故障/性能矩阵仍按本ADR保持开放。
 验证边界见[Point Route格式基础验证](../VECTOR_POINT_ROUTE_FORMAT_VERIFICATION.md)。

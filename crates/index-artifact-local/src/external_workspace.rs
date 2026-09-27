@@ -1,10 +1,10 @@
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::emitter_io::BoundedWriter;
+use crate::emitter_io::{BoundedSeekable, BoundedWriter};
 use crate::file_source::GovernedArtifactSource;
 use crate::staging::OwnedStaging;
 use crate::{
@@ -17,10 +17,11 @@ use cognivium_index_api::memory::index_delta_memory_bytes;
 use cognivium_index_api::{
     ArtifactBuildWorkspace, ArtifactByteSource, ArtifactFile, ArtifactFileEmitter,
     ArtifactManifest, ArtifactManifestBody, ArtifactManifestSeed, ArtifactRangeFile,
-    ArtifactWorkspaceBuildOutput, ArtifactWorkspacePlan, ArtifactWorkspaceProducer,
-    ArtifactWorkspacePublishedArtifacts, ExternalBuildPlan, ExternalBuildSourceShape,
-    ExternalIndexBuildOutput, ExternalIndexBuilder, ExternalPublishedArtifacts,
-    ExternalWorkspaceUsage, IndexDelta, IndexDeltaSource, ScratchArtifact, ScratchId,
+    ArtifactSeekableFileEmitter, ArtifactWorkspaceBuildOutput, ArtifactWorkspacePlan,
+    ArtifactWorkspaceProducer, ArtifactWorkspacePublishedArtifacts, ExternalBuildPlan,
+    ExternalBuildSourceShape, ExternalIndexBuildOutput, ExternalIndexBuilder,
+    ExternalPublishedArtifacts, ExternalWorkspaceUsage, IndexDelta, IndexDeltaSource,
+    ScratchArtifact, ScratchId,
 };
 use cognivium_resource_governor::IoContext;
 use cognivium_resource_governor::stream_io::GovernedWriter;
@@ -75,6 +76,79 @@ impl<'a> LocalExternalWorkspace<'a> {
         }
     }
 
+    fn prepare_scratch(
+        &mut self,
+        maximum: u64,
+        extension: &str,
+    ) -> Result<(ScratchId, PathBuf, u32)> {
+        let admitted_bytes = self
+            .scratch_bytes
+            .checked_add(maximum)
+            .ok_or_else(|| error("ARTIFACT_LIMIT", "scratch byte admission overflow"))?;
+        let admitted_workspace_bytes = admitted_bytes
+            .checked_add(self.final_declared_bytes)
+            .ok_or_else(|| error("ARTIFACT_LIMIT", "workspace byte admission overflow"))?;
+        let admitted_entries = u32::try_from(self.scratch.len())
+            .ok()
+            .and_then(|count| count.checked_add(1))
+            .ok_or_else(|| error("ARTIFACT_LIMIT", "scratch entry admission overflow"))?;
+        if maximum == 0
+            || maximum > self.store.max_file_bytes
+            || admitted_bytes > self.plan.maximum_scratch_bytes
+            || admitted_workspace_bytes > self.plan.maximum_workspace_bytes
+            || admitted_entries > self.plan.maximum_scratch_entries
+        {
+            return Err(error(
+                "ARTIFACT_LIMIT",
+                "scratch emitter exceeds its frozen external build plan",
+            ));
+        }
+        self.next_scratch = self
+            .next_scratch
+            .checked_add(1)
+            .ok_or_else(|| error("ARTIFACT_LIMIT", "scratch identity exhausted"))?;
+        let id = ScratchId::from_workspace(self.next_scratch);
+        let path = self
+            .directory
+            .join(format!(".scratch-{:020}.{extension}", id.value()));
+        Ok((id, path, admitted_entries))
+    }
+
+    fn register_scratch(
+        &mut self,
+        id: ScratchId,
+        path: PathBuf,
+        metadata: ArtifactFile,
+        admitted_entries: u32,
+    ) -> Result<ScratchArtifact> {
+        self.scratch_bytes = self
+            .scratch_bytes
+            .checked_add(metadata.bytes)
+            .ok_or_else(|| error("ARTIFACT_LIMIT", "scratch byte count overflow"))?;
+        self.scratch_peak_bytes = self.scratch_peak_bytes.max(self.scratch_bytes);
+        self.workspace_peak_bytes = self.workspace_peak_bytes.max(
+            self.scratch_bytes
+                .checked_add(self.final_bytes)
+                .ok_or_else(|| error("ARTIFACT_LIMIT", "workspace byte count overflow"))?,
+        );
+        self.scratch_peak_entries = self.scratch_peak_entries.max(admitted_entries);
+        self.scratch.insert(
+            id,
+            ScratchEntry {
+                path,
+                metadata: metadata.clone(),
+            },
+        );
+        let source = self.open_scratch(id)?.source;
+        self.usage.record_scratch_write(metadata.bytes);
+        Ok(ScratchArtifact {
+            id,
+            bytes: metadata.bytes,
+            digest: metadata.digest,
+            source,
+        })
+    }
+
     fn emit(
         &self,
         path: &Path,
@@ -104,6 +178,56 @@ impl<'a> LocalExternalWorkspace<'a> {
             Ok(ArtifactFile {
                 bytes,
                 digest: Digest::from_blake3_bytes(digest),
+            })
+        })();
+        if result.is_err() {
+            let _ = crate::io::metadata(&self.store.device_io, self.context, || {
+                fs::remove_file(path)
+            });
+        }
+        result
+    }
+
+    fn emit_seekable(
+        &self,
+        path: &Path,
+        maximum: u64,
+        emitter: &mut dyn ArtifactSeekableFileEmitter,
+    ) -> Result<ArtifactFile> {
+        let result = (|| {
+            let file = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .open(path)
+                .map_err(io_error)?;
+            let governed = GovernedWriter::new(file, self.store.device_io.clone(), self.context);
+            let mut bounded = BoundedSeekable::new(governed, maximum);
+            emitter.emit(&mut bounded)?;
+            bounded.flush().map_err(io_error)?;
+            let bytes = bounded.seek(SeekFrom::End(0)).map_err(io_error)?;
+            bounded.seek(SeekFrom::Start(0)).map_err(io_error)?;
+            let mut remaining = bytes;
+            let mut buffer = vec![0_u8; 64 * 1024];
+            let mut hasher = blake3::Hasher::new();
+            while remaining != 0 {
+                let count = usize::try_from(remaining.min(buffer.len() as u64))
+                    .map_err(|_| error("ARTIFACT_LIMIT", "seekable readback exceeds usize"))?;
+                bounded.read_exact(&mut buffer[..count]).map_err(io_error)?;
+                hasher.update(&buffer[..count]);
+                remaining -= count as u64;
+            }
+            let (governed, tracked_bytes) = bounded.finish();
+            if tracked_bytes != bytes {
+                return Err(error(
+                    "ARTIFACT_EXTERNAL_BUILD_CONTRACT",
+                    "seekable scratch tracked length disagrees with its file",
+                ));
+            }
+            let _file: File = governed.into_inner();
+            Ok(ArtifactFile {
+                bytes,
+                digest: Digest::from_blake3_bytes(*hasher.finalize().as_bytes()),
             })
         })();
         if result.is_err() {
@@ -168,66 +292,25 @@ impl<'a> LocalExternalWorkspace<'a> {
 impl ArtifactBuildWorkspace for LocalExternalWorkspace<'_> {
     fn write_scratch(&mut self, emitter: &mut dyn ArtifactFileEmitter) -> Result<ScratchArtifact> {
         let maximum = emitter.maximum_bytes();
-        let admitted_bytes = self
-            .scratch_bytes
-            .checked_add(maximum)
-            .ok_or_else(|| error("ARTIFACT_LIMIT", "scratch byte admission overflow"))?;
-        let admitted_workspace_bytes = admitted_bytes
-            .checked_add(self.final_declared_bytes)
-            .ok_or_else(|| error("ARTIFACT_LIMIT", "workspace byte admission overflow"))?;
-        let admitted_entries = u32::try_from(self.scratch.len())
-            .ok()
-            .and_then(|count| count.checked_add(1))
-            .ok_or_else(|| error("ARTIFACT_LIMIT", "scratch entry admission overflow"))?;
-        if maximum == 0
-            || maximum > self.store.max_file_bytes
-            || admitted_bytes > self.plan.maximum_scratch_bytes
-            || admitted_workspace_bytes > self.plan.maximum_workspace_bytes
-            || admitted_entries > self.plan.maximum_scratch_entries
-        {
-            return Err(error(
-                "ARTIFACT_LIMIT",
-                "scratch emitter exceeds its frozen external build plan",
-            ));
-        }
-        self.next_scratch = self
-            .next_scratch
-            .checked_add(1)
-            .ok_or_else(|| error("ARTIFACT_LIMIT", "scratch identity exhausted"))?;
-        let id = ScratchId::from_workspace(self.next_scratch);
-        let path = self
-            .directory
-            .join(format!(".scratch-{:020}.run", id.value()));
+        let (id, path, admitted_entries) = self.prepare_scratch(maximum, "run")?;
         #[cfg(test)]
         self.store
             .maybe_fail(crate::PublishFailurePoint::ScratchWrite)?;
         let metadata = self.emit(&path, maximum, emitter, false)?;
-        self.scratch_bytes = self
-            .scratch_bytes
-            .checked_add(metadata.bytes)
-            .ok_or_else(|| error("ARTIFACT_LIMIT", "scratch byte count overflow"))?;
-        self.scratch_peak_bytes = self.scratch_peak_bytes.max(self.scratch_bytes);
-        self.workspace_peak_bytes = self.workspace_peak_bytes.max(
-            self.scratch_bytes
-                .checked_add(self.final_bytes)
-                .ok_or_else(|| error("ARTIFACT_LIMIT", "workspace byte count overflow"))?,
-        );
-        self.scratch_peak_entries = self.scratch_peak_entries.max(admitted_entries);
-        self.scratch.insert(
-            id,
-            ScratchEntry {
-                path,
-                metadata: metadata.clone(),
-            },
-        );
-        let source = self.open_scratch(id)?.source;
-        self.usage.record_scratch_write(metadata.bytes);
-        Ok(ScratchArtifact {
-            id,
-            bytes: metadata.bytes,
-            digest: metadata.digest,
-            source,
-        })
+        self.register_scratch(id, path, metadata, admitted_entries)
+    }
+
+    fn write_seekable_scratch(
+        &mut self,
+        emitter: &mut dyn ArtifactSeekableFileEmitter,
+    ) -> Result<ScratchArtifact> {
+        let maximum = emitter.maximum_bytes();
+        let (id, path, admitted_entries) = self.prepare_scratch(maximum, "seek")?;
+        #[cfg(test)]
+        self.store
+            .maybe_fail(crate::PublishFailurePoint::ScratchWrite)?;
+        let metadata = self.emit_seekable(&path, maximum, emitter)?;
+        self.register_scratch(id, path, metadata, admitted_entries)
     }
 
     fn open_scratch(&self, id: ScratchId) -> Result<ScratchArtifact> {

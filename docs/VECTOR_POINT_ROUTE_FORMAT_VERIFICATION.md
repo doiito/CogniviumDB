@@ -22,6 +22,9 @@
 - External sorted-record typed port使用保持tuple字节序的字段转义key与固定48字节强CRC locator value；
   decoder限制长度、验证typed ID/FP32边界并要求规范重编码。对象安全借用cursor逐项驱动planned writer，
   adapter不收集完整record流，也不依赖具体sort run实现。
+- 通用workspace现提供Store-owned、受容量与设备I/O治理的`Read+Write+Seek` scratch；只允许在已写高水位
+  内回填，完成后以64 KiB窗口完整读回计算BLAKE3，再按普通range source重开验证。point-route的
+  consume-once emitter声明正式plan final上界，成功后才返回summary，且不暴露路径。
 - `ArtifactByteSource`批量reader只常驻header，严格有序/唯一输入、候选预算预扣、逐node I/O/deadline
   扣账、批内物理node去重和逐层offset顺序调度；查询结果为all-or-error。
 - parent/child位置、level、CRC、精确fence与subtree count交叉验证，root count绑定header；locator在返回
@@ -56,7 +59,7 @@ byte分别翻转后的拒绝。10,000条fixture进一步证明多层树递归计
 损坏、重签校验和但parent fence错误、空/乱序batch、显式内存单调性和4路并发隔离。strict Clippy
 和ARM64纯Rust交叉检查通过。另以3,000条多层树证明structural scrub逐条有序visitor、精确I/O字节/
 调用、完整归约和内存合同，并覆盖I/O少1、过期零额外读取、有效校验和orphan root、错误节点区摘要、
-有效树但断裂leaf链与规范空树。整个crate为106项通过、2项介质测试按环境显式忽略；交叉检查不替代
+有效树但断裂leaf链与规范空树。整个crate为107项通过、2项介质测试按环境显式忽略；交叉检查不替代
 原生ARM64运行与双向工件互换。
 
 10,000条、16 KiB node的固定shape plan冻结为leaf保证容量256、internal保证容量171、leaf/node上界
@@ -66,9 +69,13 @@ byte分别翻转后的拒绝。10,000条fixture进一步证明多层树递归计
 5,000条sorted cursor与buffered helper逐字节相同；tuple前缀、跨tenant和UTF-8顺序与typed比较一致，
 48字节value的每一bit翻转均被拒绝，并覆盖非法escape/trailing、cursor中途错误与逆序输入。
 
+通用workspace/store回归为57项通过、3项持久介质测试显式忽略；另有API 31项与资源治理42项通过。
+seekable测试覆盖同文件读写回填、实际EOF/高水位一致、完整摘要重开、计划峰值，以及声明上限以内仍
+试图越过已写高水位制造稀疏洞的拒绝。strict Clippy、架构、正式文档与ARM64交叉检查均通过。
+
 ## 开放项
 
-本记录不能证明完整point-route。External typed cursor虽已实现，但store-owned seekable staging、第二sort
-run/pass/scratch组合计划与最终workspace接线仍未实现；Error/panic/
+本记录不能证明完整point-route。Store-owned seekable staging与typed emitter已经实现，但第二sort
+run/pass/scratch组合计划、scratch到final组装和最终workspace producer仍未实现；Error/panic/
 进程退出矩阵、FP32反向交叉证明与`FullArtifact`组合、External构建、发布恢复、format 1.3集成、reader随机
 property/fuzz及持久介质性能仍未实现。默认writer/query路径没有改变。

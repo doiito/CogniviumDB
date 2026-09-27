@@ -2,6 +2,7 @@ use std::fmt::Debug;
 use std::io::{Read, Seek, Write};
 
 use cognivium_common::{Result, StableError, checksum};
+use cognivium_index_api::{ArtifactReadWriteSeek, ArtifactSeekableFileEmitter};
 use cognivium_types::{ResourceId, TenantId};
 
 use super::{
@@ -19,6 +20,64 @@ const MINOR: u16 = 0;
 pub trait PointRouteSortedCursor: Debug {
     fn advance(&mut self) -> Result<bool>;
     fn current(&self) -> Result<(&[u8], &[u8])>;
+}
+
+#[derive(Debug)]
+pub struct PointRouteSeekableEmitter<C> {
+    cursor: C,
+    maximum_node_bytes: usize,
+    identity: PointRouteFileIdentity,
+    plan: PointRouteBuildPlan,
+    summary: Option<super::PointRouteFileSummary>,
+}
+
+impl<C: PointRouteSortedCursor> PointRouteSeekableEmitter<C> {
+    pub fn new(
+        cursor: C,
+        maximum_node_bytes: usize,
+        identity: PointRouteFileIdentity,
+        plan: PointRouteBuildPlan,
+    ) -> Result<Self> {
+        if plan != super::plan_point_route_build(plan.shape, maximum_node_bytes)? {
+            return Err(corrupt(
+                "point-route seekable emitter plan is not canonical",
+            ));
+        }
+        Ok(Self {
+            cursor,
+            maximum_node_bytes,
+            identity,
+            plan,
+            summary: None,
+        })
+    }
+
+    pub const fn summary(&self) -> Option<super::PointRouteFileSummary> {
+        self.summary
+    }
+}
+
+impl<C: PointRouteSortedCursor> ArtifactSeekableFileEmitter for PointRouteSeekableEmitter<C> {
+    fn maximum_bytes(&self) -> u64 {
+        self.plan.final_bytes_upper_bound
+    }
+
+    fn emit(&mut self, output: &mut dyn ArtifactReadWriteSeek) -> Result<()> {
+        if self.summary.is_some() {
+            return Err(corrupt(
+                "point-route seekable emitter cannot be consumed twice",
+            ));
+        }
+        let result = write_point_route_sorted_cursor(
+            output,
+            &mut self.cursor,
+            self.maximum_node_bytes,
+            self.identity,
+            self.plan,
+        )?;
+        self.summary = Some(result.summary);
+        Ok(())
+    }
 }
 
 pub fn encode_point_route_sort_record(
