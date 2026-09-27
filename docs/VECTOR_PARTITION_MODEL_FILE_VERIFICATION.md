@@ -1,7 +1,7 @@
 # 向量分区模型文件验证记录
 
 日期：2026-09-28
-状态：规范envelope/流式emitter/零复制inspect complete；format 1.3 producer接线未完成
+状态：规范envelope/流式emitter/零复制inspect/Store-owned final readback complete；format 1.3组合producer未完成
 
 ## 已交付
 
@@ -14,10 +14,13 @@
   声明精确字节数并执行consume-once语义。
 - `inspect_partition_model_file`在验证全部完整性层后重建typed identity/spec/shape，artifact以原文件slice借用，
   不产生第二份payload；同时计算完整规范文件BLAKE3，供partition-directory和point-route跨文件绑定。
+- 独立workspace计划精确声明零scratch、一个final文件及模型文件字节；final写出后立即通过range source重开，
+  以64 KiB固定窗口顺序重算artifact/body/完整文件三个BLAKE3，并比较provider identity原字节、规范header、
+  Artifact长度/摘要和emitter收据，不随模型大小分配第二份文件。
 
 ## 自动验证
 
-4项定向测试使用真实portable partition provider训练模型，验证envelope写出、零复制slice、provider模型重开
+5项定向测试使用真实portable partition provider训练模型，验证envelope写出、零复制slice、provider模型重开
 及assignment。L2与Cosine两个文件的每一个byte分别翻转后均失败关闭；另覆盖错误provider format、shape
 长度、artifact摘要和不支持metric，以及emitter二次消费。跨x86-64/ARM64固定fixture文件BLAKE3为：
 
@@ -25,11 +28,13 @@
 4fa65f35d32d965c8b4164bbd3a2f61d41d7c4860a0c6be069e60d545cf24db6
 ```
 
-整个paged-vector crate为151项通过、2项库内介质测试按环境显式忽略；strict Clippy、ARM64纯Rust交叉
-编译、架构与正式文档门禁通过。
+真实持久文件系统上的`LocalArtifactStore` E2E另验证精确容量预留、Store-owned final、写后range readback、
+完整验证收据、单文件Manifest原子安装及发布后range重开；I/O收据证明一个final write、一个final open和
+有界分块读取。整个paged-vector crate为152项通过、2项库内介质测试按环境显式忽略；strict Clippy、
+ARM64纯Rust交叉编译、架构与正式文档门禁通过。
 
 ## 未完成边界
 
-该结果不表示format 1.3可发布。下一步须把模型emitter纳入Store-owned workspace final写入和精确容量/
-生命周期计划，随后完成final重开、registry/config身份比较、locality run、双数据、partition-directory、
-point-route及跨文件full scrub的原子组合。ADR-0303版本硬闸继续关闭。
+该结果不表示format 1.3可发布。模型独立final阶段已完成；下一步须把它与最终merge-run训练/profile/
+assignment及locality run纳入同一个组合容量/生命周期计划，随后完成registry/config身份比较、双数据、
+partition-directory、point-route及跨文件full scrub的原子组合。ADR-0303版本硬闸继续关闭。

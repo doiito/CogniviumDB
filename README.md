@@ -59,7 +59,7 @@ repair发布准备实现完整候选namespace身份快照、语义验证器写�
 
 [ADR-0306](docs/adr/0306-replayable-partition-assignment-source.md)又将分区训练/profile/assignment固定为同一可重放authority的独立顺序遍历：增量shape accumulator严格验证typed ID、FP32与来源顺序，assignment source在首读前绑定模型spec/shape/identity并沿调用方预算逐条产生locality record。真实portable centroid训练→打开→assignment→locality多轮外排已验证；模型final接线及format 1.3组合producer仍保持硬闸关闭。
 
-[ADR-0307](docs/adr/0307-partition-model-file-envelope.md)进一步交付provider-neutral分区模型文件：固定little-endian header绑定provider identity、完整训练spec/shape与私有artifact摘要，body BLAKE3、header CRC和全零reserved覆盖整个文件；consume-once emitter不复制payload，inspect在完整性验证后借用artifact slice。完整规范文件摘要成为partition-directory与point-route的跨文件模型身份。验证见[分区模型文件验证](docs/VECTOR_PARTITION_MODEL_FILE_VERIFICATION.md)。
+[ADR-0307](docs/adr/0307-partition-model-file-envelope.md)进一步交付provider-neutral分区模型文件：固定little-endian header绑定provider identity、完整训练spec/shape与私有artifact摘要，body BLAKE3、header CRC和全零reserved覆盖整个文件；consume-once emitter不复制payload，inspect在完整性验证后借用artifact slice。Store-owned final阶段使用精确零scratch workspace计划，写后以64 KiB有界窗口重算artifact/body/完整文件摘要并交叉验证元数据；真实持久workspace已完成原子Manifest发布与range重开。完整规范文件摘要成为partition-directory与point-route的跨文件模型身份。验证见[分区模型文件验证](docs/VECTOR_PARTITION_MODEL_FILE_VERIFICATION.md)。
 
 [ADR-0290](docs/adr/0290-portable-fp16-bf16-sq8-quantizers.md)补齐可注册 FP16、BF16 与 generation-segment SQ8 provider，并以独立量化图 ID 接入 ANN。三种 portable artifact 均绑定 metric/shape/seed、分段 CRC 和完整 payload 摘要，支持 L2/L2-square/Cosine/Inner Product；近似分数只生成候选，最终结果仍由 FP32 authority 精排。4,096×128 合成 production profile 的完整 artifact/raw 分别约为 0.5001/0.5001/0.2505，但 portable 扫描 CPU 均未优于 exact，故保持显式 opt-in；详见[可移植标量量化验证](docs/SCALAR_QUANTIZATION_VERIFICATION.md)。
 

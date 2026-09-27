@@ -7,16 +7,21 @@ use cognivium_common::{Digest, Result, StableError, checksum};
 use cognivium_index_api::partitioning::{
     LocalityKey, VectorPartitionModelShape, VectorPartitionerIdentity, VectorPartitioningSpec,
 };
-use cognivium_index_api::{ArtifactFileEmitter, FormatVersion, VectorMetric};
+use cognivium_index_api::{
+    ArtifactBuildWorkspace, ArtifactByteSource, ArtifactFile, ArtifactFileEmitter,
+    ArtifactWorkspacePlan, FormatVersion, VectorMetric,
+};
 use cognivium_types::ProviderId;
 
 const MAGIC: &[u8; 8] = b"CGVPMOD1";
 const MAJOR: u16 = 1;
 const MINOR: u16 = 0;
 pub const PARTITION_MODEL_FILE_HEADER_BYTES: usize = 256;
+pub const PARTITION_MODEL_FILE_NAME: &str = "vector.partition-model.bin";
 const HEADER_CRC_OFFSET: usize = 248;
 const MAX_PROVIDER_ID_BYTES: usize = 4_096;
 const MAX_IMPLEMENTATION_BYTES: usize = 256;
+const VERIFY_BUFFER_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PartitionModelFileSummary {
@@ -40,6 +45,8 @@ pub struct PartitionModelFileView<'a> {
 #[derive(Debug)]
 pub struct PartitionModelFileEmitter {
     identity: VectorPartitionerIdentity,
+    spec: VectorPartitioningSpec,
+    shape: VectorPartitionModelShape,
     artifact: Arc<Vec<u8>>,
     header: [u8; PARTITION_MODEL_FILE_HEADER_BYTES],
     summary: PartitionModelFileSummary,
@@ -56,6 +63,8 @@ impl PartitionModelFileEmitter {
         let encoded = encode_header(&identity, &spec, &shape, artifact.as_slice())?;
         Ok(Self {
             identity,
+            spec,
+            shape,
             artifact,
             header: encoded.header,
             summary: encoded.summary,
@@ -65,6 +74,18 @@ impl PartitionModelFileEmitter {
 
     pub fn summary(&self) -> &PartitionModelFileSummary {
         &self.summary
+    }
+
+    pub fn identity(&self) -> &VectorPartitionerIdentity {
+        &self.identity
+    }
+
+    pub fn spec(&self) -> &VectorPartitioningSpec {
+        &self.spec
+    }
+
+    pub fn shape(&self) -> &VectorPartitionModelShape {
+        &self.shape
     }
 }
 
@@ -91,6 +112,153 @@ impl ArtifactFileEmitter for PartitionModelFileEmitter {
             .write_all(self.artifact.as_slice())
             .map_err(stream_io)
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PartitionModelFinalReceipt {
+    pub file: ArtifactFile,
+    pub summary: PartitionModelFileSummary,
+    pub checked_bytes: u64,
+}
+
+pub fn partition_model_workspace_plan(
+    summary: &PartitionModelFileSummary,
+) -> Result<ArtifactWorkspacePlan> {
+    if summary.file_bytes == 0 {
+        return Err(contract("partition model workspace file is empty"));
+    }
+    ArtifactWorkspacePlan {
+        maximum_scratch_bytes: 0,
+        maximum_workspace_bytes: summary.file_bytes,
+        maximum_scratch_entries: 0,
+        maximum_final_bytes: summary.file_bytes,
+        final_file_count: 1,
+    }
+    .validate()
+}
+
+pub fn write_partition_model_final(
+    workspace: &mut dyn ArtifactBuildWorkspace,
+    name: &str,
+    emitter: &mut PartitionModelFileEmitter,
+) -> Result<PartitionModelFinalReceipt> {
+    if name.is_empty() || name.len() > 255 || name.contains('/') || name.contains('\\') {
+        return Err(contract("partition model final file name is invalid"));
+    }
+    partition_model_workspace_plan(emitter.summary())?;
+    let file = workspace.write_final(name, emitter)?;
+    let expected_file = ArtifactFile {
+        bytes: emitter.summary.file_bytes,
+        digest: Digest::from_blake3_bytes(emitter.summary.file_digest),
+    };
+    if file != expected_file {
+        return Err(corrupt(
+            "partition model final metadata disagrees with its canonical bytes",
+        ));
+    }
+    let reopened = workspace.open_final(name)?;
+    if reopened.metadata != file || reopened.source.len() != file.bytes {
+        return Err(corrupt(
+            "partition model reopened final metadata changed after write",
+        ));
+    }
+    let summary = verify_partition_model_source(
+        reopened.source.as_ref(),
+        &emitter.identity,
+        &emitter.spec,
+        &emitter.shape,
+        &emitter.summary,
+    )?;
+    Ok(PartitionModelFinalReceipt {
+        file,
+        summary,
+        checked_bytes: expected_file.bytes,
+    })
+}
+
+pub fn verify_partition_model_source(
+    source: &dyn ArtifactByteSource,
+    identity: &VectorPartitionerIdentity,
+    spec: &VectorPartitioningSpec,
+    shape: &VectorPartitionModelShape,
+    expected: &PartitionModelFileSummary,
+) -> Result<PartitionModelFileSummary> {
+    validate_expected_summary(identity, spec, shape, expected)?;
+    if source.len() != expected.file_bytes {
+        return Err(corrupt("partition model source length changed"));
+    }
+    let mut header = [0_u8; PARTITION_MODEL_FILE_HEADER_BYTES];
+    source.read_exact_at(0, &mut header).map_err(source_io)?;
+    let expected_header = build_header(
+        identity,
+        spec,
+        shape,
+        expected.file_bytes,
+        expected.artifact_digest,
+        expected.body_digest,
+    )?;
+    if header != expected_header {
+        return Err(corrupt(
+            "partition model source header disagrees with its frozen declaration",
+        ));
+    }
+    let identity_bytes = identity
+        .provider_id
+        .as_str()
+        .len()
+        .checked_add(identity.implementation.len())
+        .ok_or_else(|| limit("partition model identity bytes overflow"))?;
+    let mut declared_identity = Vec::new();
+    declared_identity
+        .try_reserve_exact(identity_bytes)
+        .map_err(|_| limit("partition model identity allocation failed"))?;
+    declared_identity.extend_from_slice(identity.provider_id.as_str().as_bytes());
+    declared_identity.extend_from_slice(identity.implementation.as_bytes());
+    let mut read_identity = vec![0_u8; identity_bytes];
+    source
+        .read_exact_at(PARTITION_MODEL_FILE_HEADER_BYTES as u64, &mut read_identity)
+        .map_err(source_io)?;
+    if read_identity != declared_identity {
+        return Err(corrupt(
+            "partition model source provider identity bytes changed",
+        ));
+    }
+    let mut body_hasher = blake3::Hasher::new();
+    body_hasher.update(&read_identity);
+    let mut file_hasher = blake3::Hasher::new();
+    file_hasher.update(&header);
+    file_hasher.update(&read_identity);
+    let mut artifact_hasher = blake3::Hasher::new();
+    let mut offset = expected.artifact_offset;
+    let mut buffer = vec![0_u8; VERIFY_BUFFER_BYTES];
+    while offset < expected.file_bytes {
+        let count = usize::try_from(
+            expected
+                .file_bytes
+                .checked_sub(offset)
+                .ok_or_else(|| corrupt("partition model verify offset exceeds EOF"))?
+                .min(VERIFY_BUFFER_BYTES as u64),
+        )
+        .map_err(|_| limit("partition model verify read exceeds address space"))?;
+        source
+            .read_exact_at(offset, &mut buffer[..count])
+            .map_err(source_io)?;
+        artifact_hasher.update(&buffer[..count]);
+        body_hasher.update(&buffer[..count]);
+        file_hasher.update(&buffer[..count]);
+        offset = offset
+            .checked_add(count as u64)
+            .ok_or_else(|| limit("partition model verify offset overflows"))?;
+    }
+    if *artifact_hasher.finalize().as_bytes() != expected.artifact_digest
+        || *body_hasher.finalize().as_bytes() != expected.body_digest
+        || *file_hasher.finalize().as_bytes() != expected.file_digest
+    {
+        return Err(corrupt(
+            "partition model source digest changed after publication",
+        ));
+    }
+    Ok(expected.clone())
 }
 
 pub fn inspect_partition_model_file(bytes: &[u8]) -> Result<PartitionModelFileView<'_>> {
@@ -263,38 +431,14 @@ fn encode_header(
     body_hasher.update(implementation);
     body_hasher.update(artifact);
     let body_digest = *body_hasher.finalize().as_bytes();
-    let mut header = [0_u8; PARTITION_MODEL_FILE_HEADER_BYTES];
-    header[..8].copy_from_slice(MAGIC);
-    put_u16(&mut header, 8, MAJOR);
-    put_u16(&mut header, 10, MINOR);
-    put_u32(&mut header, 12, PARTITION_MODEL_FILE_HEADER_BYTES as u32);
-    put_u64(&mut header, 16, file_bytes);
-    put_u32(
-        &mut header,
-        24,
-        u32::try_from(provider.len()).map_err(|_| limit("provider ID exceeds u32"))?,
-    );
-    put_u32(
-        &mut header,
-        28,
-        u32::try_from(implementation.len()).map_err(|_| limit("implementation exceeds u32"))?,
-    );
-    put_u16(&mut header, 32, identity.format.major);
-    put_u16(&mut header, 34, identity.format.minor);
-    put_u32(&mut header, 36, spec.dimension);
-    header[40] = encode_metric(spec.metric)?;
-    header[41] = LocalityKey::BYTES as u8;
-    put_u16(&mut header, 42, spec.training_iterations);
-    put_u32(&mut header, 44, spec.partition_count);
-    put_u64(&mut header, 48, spec.build_seed);
-    put_u64(&mut header, 56, spec.max_training_vectors);
-    put_u64(&mut header, 64, shape.training_vector_count);
-    put_u64(&mut header, 72, shape.sampled_vector_count);
-    put_u64(&mut header, 80, shape.artifact_bytes);
-    header[88..120].copy_from_slice(&artifact_digest);
-    header[120..152].copy_from_slice(&body_digest);
-    let crc = header_crc(&header);
-    put_u32(&mut header, HEADER_CRC_OFFSET, crc);
+    let header = build_header(
+        identity,
+        &spec,
+        &shape,
+        file_bytes,
+        artifact_digest,
+        body_digest,
+    )?;
     let mut file_hasher = blake3::Hasher::new();
     file_hasher.update(&header);
     file_hasher.update(provider);
@@ -313,6 +457,98 @@ fn encode_header(
             file_digest: *file_hasher.finalize().as_bytes(),
         },
     })
+}
+
+fn validate_expected_summary(
+    identity: &VectorPartitionerIdentity,
+    spec: &VectorPartitioningSpec,
+    shape: &VectorPartitionModelShape,
+    summary: &PartitionModelFileSummary,
+) -> Result<()> {
+    identity.validate()?;
+    let spec = spec.clone().validate()?;
+    let shape = shape.clone().validate(&spec)?;
+    let identity_bytes = identity
+        .provider_id
+        .as_str()
+        .len()
+        .checked_add(identity.implementation.len())
+        .ok_or_else(|| limit("partition model identity bytes overflow"))?;
+    let artifact_offset = PARTITION_MODEL_FILE_HEADER_BYTES
+        .checked_add(identity_bytes)
+        .and_then(|value| u64::try_from(value).ok())
+        .ok_or_else(|| limit("partition model artifact offset overflows"))?;
+    let file_bytes = artifact_offset
+        .checked_add(shape.artifact_bytes)
+        .ok_or_else(|| limit("partition model file bytes overflow"))?;
+    if identity.provider_id.as_str().len() > MAX_PROVIDER_ID_BYTES
+        || identity.implementation.len() > MAX_IMPLEMENTATION_BYTES
+        || summary.artifact_offset != artifact_offset
+        || summary.artifact_bytes != shape.artifact_bytes
+        || summary.file_bytes != file_bytes
+        || shape.model_digest != Digest::from_blake3_bytes(summary.artifact_digest)
+    {
+        return Err(contract(
+            "partition model verification summary is inconsistent",
+        ));
+    }
+    Ok(())
+}
+
+fn build_header(
+    identity: &VectorPartitionerIdentity,
+    spec: &VectorPartitioningSpec,
+    shape: &VectorPartitionModelShape,
+    file_bytes: u64,
+    artifact_digest: [u8; 32],
+    body_digest: [u8; 32],
+) -> Result<[u8; PARTITION_MODEL_FILE_HEADER_BYTES]> {
+    identity.validate()?;
+    let spec = spec.clone().validate()?;
+    let shape = shape.clone().validate(&spec)?;
+    let provider_bytes = identity.provider_id.as_str().len();
+    let implementation_bytes = identity.implementation.len();
+    if provider_bytes == 0
+        || provider_bytes > MAX_PROVIDER_ID_BYTES
+        || implementation_bytes == 0
+        || implementation_bytes > MAX_IMPLEMENTATION_BYTES
+        || shape.model_digest != Digest::from_blake3_bytes(artifact_digest)
+    {
+        return Err(contract("partition model header declaration is invalid"));
+    }
+    let mut header = [0_u8; PARTITION_MODEL_FILE_HEADER_BYTES];
+    header[..8].copy_from_slice(MAGIC);
+    put_u16(&mut header, 8, MAJOR);
+    put_u16(&mut header, 10, MINOR);
+    put_u32(&mut header, 12, PARTITION_MODEL_FILE_HEADER_BYTES as u32);
+    put_u64(&mut header, 16, file_bytes);
+    put_u32(
+        &mut header,
+        24,
+        u32::try_from(provider_bytes).map_err(|_| limit("provider ID exceeds u32"))?,
+    );
+    put_u32(
+        &mut header,
+        28,
+        u32::try_from(implementation_bytes).map_err(|_| limit("implementation exceeds u32"))?,
+    );
+    put_u16(&mut header, 32, identity.format.major);
+    put_u16(&mut header, 34, identity.format.minor);
+    put_u32(&mut header, 36, spec.dimension);
+    header[40] = encode_metric(spec.metric)?;
+    header[41] = LocalityKey::BYTES as u8;
+    put_u16(&mut header, 42, spec.training_iterations);
+    put_u32(&mut header, 44, spec.partition_count);
+    put_u64(&mut header, 48, spec.build_seed);
+    put_u64(&mut header, 56, spec.max_training_vectors);
+    put_u64(&mut header, 64, shape.training_vector_count);
+    put_u64(&mut header, 72, shape.sampled_vector_count);
+    put_u64(&mut header, 80, shape.artifact_bytes);
+    header[88..120].copy_from_slice(&artifact_digest);
+    header[120..152].copy_from_slice(&body_digest);
+    let crc = header_crc(&header);
+    put_u32(&mut header, HEADER_CRC_OFFSET, crc);
+    Ok(header)
 }
 
 fn encode_metric(metric: VectorMetric) -> Result<u8> {
@@ -373,6 +609,10 @@ fn put_u64(bytes: &mut [u8], offset: usize, value: u64) {
 
 fn stream_io(error: std::io::Error) -> StableError {
     StableError::new("ARTIFACT_STREAM_IO", error.to_string())
+}
+
+fn source_io(error: std::io::Error) -> StableError {
+    StableError::new("ARTIFACT_SOURCE_IO", error.to_string())
 }
 
 fn contract(message: impl Into<String>) -> StableError {

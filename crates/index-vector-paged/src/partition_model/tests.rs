@@ -1,12 +1,17 @@
 use std::sync::Arc;
 
 use cognivium_common::{Deadline, ResourceBudget, Result};
-use cognivium_index_api::ArtifactFileEmitter;
 use cognivium_index_api::partitioning::{VectorPartitioner, VectorPartitioningSpec};
 use cognivium_index_api::quantization::VectorQuantizationInput;
 use cognivium_index_api::segmented_quantization::ReplayableVectorSource;
+use cognivium_index_api::{
+    ArtifactBuildWorkspace, ArtifactFileEmitter, ArtifactManifestSeed, ArtifactStore,
+    ArtifactWorkspaceBuildOutput, ArtifactWorkspacePlan, ArtifactWorkspaceProducer,
+    ArtifactWorkspaceVerification, IndexWatermark,
+};
 use cognivium_index_api::{FormatVersion, VectorMetric};
-use cognivium_types::ProviderId;
+use cognivium_index_artifact_local::LocalArtifactStore;
+use cognivium_types::{CommitSeq, Generation, IndexId, ProviderId};
 use cognivium_vector_partition_centroid::PortableCentroidPartitioner;
 
 use super::*;
@@ -178,4 +183,114 @@ fn cross_architecture_file_digest_is_frozen() {
         blake3::hash(&bytes).to_hex().as_str(),
         "4fa65f35d32d965c8b4164bbd3a2f61d41d7c4860a0c6be069e60d545cf24db6"
     );
+}
+
+#[derive(Debug, Clone)]
+struct PublishedModelReceipt {
+    final_receipt: PartitionModelFinalReceipt,
+}
+
+#[derive(Debug)]
+struct ModelProducer {
+    identity: VectorPartitionerIdentity,
+    spec: VectorPartitioningSpec,
+    shape: VectorPartitionModelShape,
+    artifact: Arc<Vec<u8>>,
+    plan: ArtifactWorkspacePlan,
+}
+
+impl ModelProducer {
+    fn new() -> Self {
+        let (partitioner, spec, shape, artifact) = fixture(VectorMetric::L2);
+        let emitter = PartitionModelFileEmitter::new(
+            partitioner.identity().clone(),
+            spec.clone(),
+            shape.clone(),
+            artifact.clone(),
+        )
+        .unwrap();
+        Self {
+            identity: partitioner.identity().clone(),
+            spec,
+            shape,
+            artifact,
+            plan: partition_model_workspace_plan(emitter.summary()).unwrap(),
+        }
+    }
+}
+
+impl ArtifactWorkspaceProducer for ModelProducer {
+    fn plan(&self) -> ArtifactWorkspacePlan {
+        self.plan
+    }
+
+    fn produce(
+        self: Box<Self>,
+        workspace: &mut dyn ArtifactBuildWorkspace,
+    ) -> Result<ArtifactWorkspaceBuildOutput> {
+        let mut emitter =
+            PartitionModelFileEmitter::new(self.identity, self.spec, self.shape, self.artifact)?;
+        let final_receipt =
+            write_partition_model_final(workspace, PARTITION_MODEL_FILE_NAME, &mut emitter)?;
+        Ok(ArtifactWorkspaceBuildOutput::new(
+            ArtifactWorkspaceVerification {
+                checked_files: 1,
+                checked_entries: 1,
+                checked_pages: 0,
+                checked_bytes: final_receipt.checked_bytes,
+                full_artifact: true,
+                verification_digest: final_receipt.file.digest.clone(),
+            },
+            PublishedModelReceipt { final_receipt },
+        ))
+    }
+}
+
+#[test]
+fn persistent_workspace_writes_reopens_verifies_and_atomically_publishes_model() {
+    let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let store = LocalArtifactStore::open(root.path()).unwrap();
+    let key = cognivium_index_api::ArtifactKey {
+        index_id: IndexId::parse("partition-model-workspace").unwrap(),
+        generation: Generation(1),
+    };
+    let published = store
+        .publish_workspace(
+            ArtifactManifestSeed {
+                format: FormatVersion { major: 1, minor: 3 },
+                key: key.clone(),
+                provider: ProviderId::parse("builtin.vector.paged").unwrap(),
+                descriptor_digest: cognivium_common::Digest::blake3(b"descriptor"),
+                config_digest: cognivium_common::Digest::blake3(b"config"),
+                watermark: IndexWatermark {
+                    base_seq: CommitSeq(3),
+                    delta_seq: CommitSeq(3),
+                    schema_generation: Generation(1),
+                    policy_generation: Generation(1),
+                },
+            },
+            Box::new(ModelProducer::new()),
+        )
+        .unwrap();
+    assert_eq!(published.manifest.body.files.len(), 1);
+    assert_eq!(published.workspace.final_write_calls, 1);
+    assert_eq!(published.workspace.final_open_calls, 1);
+    assert!(published.workspace.final_read_calls >= 3);
+    let receipt = published
+        .output
+        .into_receipt::<PublishedModelReceipt>()
+        .unwrap();
+    assert_eq!(
+        receipt.final_receipt.checked_bytes,
+        receipt.final_receipt.file.bytes
+    );
+    assert_eq!(
+        receipt.final_receipt.file.digest,
+        cognivium_common::Digest::from_blake3_bytes(receipt.final_receipt.summary.file_digest)
+    );
+    let snapshot = store
+        .open_range(&key, &published.manifest.manifest_digest)
+        .unwrap();
+    let file = snapshot.files.get(PARTITION_MODEL_FILE_NAME).unwrap();
+    assert_eq!(file.metadata, receipt.final_receipt.file);
 }
