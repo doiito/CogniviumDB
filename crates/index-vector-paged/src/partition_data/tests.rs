@@ -1,7 +1,7 @@
 use std::io;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use cognivium_common::Result;
+use cognivium_common::{Result, StableError};
 use cognivium_index_api::{
     ArtifactBuildWorkspace, ArtifactByteSource, ArtifactFileEmitter, ArtifactManifestSeed,
     ArtifactStore, ArtifactWorkspaceBuildOutput, ArtifactWorkspacePlan, ArtifactWorkspaceProducer,
@@ -167,6 +167,42 @@ impl ArtifactByteSource for BytesSource {
             .get(start..end)
             .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "range"))?;
         output.copy_from_slice(source);
+        Ok(())
+    }
+}
+
+#[derive(Debug, Default)]
+struct RecordingObserver {
+    pages: Vec<(PartitionDataPageSummary, Vec<PartitionDataKey>)>,
+    finished: Option<PartitionDataObservationSummary>,
+    fail_page: Option<usize>,
+    fail_finish: bool,
+}
+
+impl PartitionDataPageObserver for RecordingObserver {
+    fn observe_page(&mut self, observation: PartitionDataPageObservation<'_>) -> Result<()> {
+        let observation = observation.validate()?;
+        if self.fail_page == Some(self.pages.len()) {
+            return Err(StableError::new("TEST_OBSERVER", "injected page failure"));
+        }
+        self.pages.push((
+            observation.summary,
+            observation
+                .records
+                .iter()
+                .map(|record| record.key.clone())
+                .collect(),
+        ));
+        Ok(())
+    }
+
+    fn finish(&mut self, summary: PartitionDataObservationSummary) -> Result<()> {
+        if self.fail_finish {
+            return Err(StableError::new("TEST_OBSERVER", "injected finish failure"));
+        }
+        if self.finished.replace(summary).is_some() {
+            return Err(StableError::new("TEST_OBSERVER", "duplicate finish"));
+        }
         Ok(())
     }
 }
@@ -534,6 +570,125 @@ fn exact_file_plan_emits_and_semantically_reopens_multiple_partitions() {
     assert_eq!(report.checked_records, 93);
     assert_eq!(report.file_digest, *blake3::hash(&file).as_bytes());
     assert!(emitter.emit(&mut Vec::new()).is_err());
+}
+
+#[test]
+fn final_page_observer_matches_the_verified_file_layout() {
+    let records = file_records();
+    let factory = VecRecordFactory::new(records.clone());
+    let runtime = PageCodecRuntime::isolated_with_builtins();
+    let plan =
+        plan_partition_data_build(&factory, file_config(PageCodecKey::zstd_level1()), &runtime)
+            .unwrap();
+    let mut observer = RecordingObserver::default();
+    let mut emitter = PartitionDataFileEmitter::new_observed(
+        &factory,
+        plan.clone(),
+        runtime.clone(),
+        &mut observer,
+    )
+    .unwrap();
+    let mut file = Vec::new();
+    emitter.emit(&mut file).unwrap();
+    drop(emitter);
+
+    assert_eq!(observer.pages.len() as u64, plan.shape.page_count);
+    assert_eq!(
+        observer
+            .pages
+            .iter()
+            .flat_map(|(_, keys)| keys)
+            .cloned()
+            .collect::<Vec<_>>(),
+        records
+            .iter()
+            .map(|record| record.key.clone())
+            .collect::<Vec<_>>()
+    );
+    let finished = observer.finished.unwrap();
+    assert_eq!(finished.record_count, plan.shape.record_count);
+    assert_eq!(finished.page_count, plan.shape.page_count);
+    assert_eq!(finished.tenant_count, plan.shape.tenant_count);
+    assert_eq!(
+        finished.nonempty_partition_count,
+        plan.shape.nonempty_partition_count
+    );
+    assert_eq!(finished.page_region_bytes, plan.shape.page_region_bytes);
+    assert_eq!(
+        finished.locality_layout_digest,
+        plan.identity.locality_layout_digest
+    );
+    assert_eq!(finished.pages_digest, plan.summary.pages_digest);
+    let mut decoders = PageCodecDecoderPool::with_runtime(runtime.clone());
+    for (summary, keys) in &observer.pages {
+        let start = summary.page_offset as usize;
+        let end = start + summary.page_bytes as usize;
+        let decoded = decode_partition_data_page(
+            &file[start..end],
+            plan.config.page,
+            PartitionDataPagePosition {
+                page_offset: summary.page_offset,
+                first_record_ordinal: summary.first_record_ordinal,
+            },
+            &mut decoders,
+        )
+        .unwrap();
+        assert_eq!(decoded.summary, *summary);
+        assert_eq!(
+            decoded
+                .records
+                .iter()
+                .map(|record| record.key.clone())
+                .collect::<Vec<_>>(),
+            *keys
+        );
+    }
+    verify_partition_data_source(&BytesSource(file), &plan, &runtime).unwrap();
+}
+
+#[test]
+fn page_observer_failure_prevents_a_completed_emission() {
+    let factory = VecRecordFactory::new(file_records());
+    let runtime = PageCodecRuntime::isolated_with_builtins();
+    let plan =
+        plan_partition_data_build(&factory, file_config(PageCodecKey::zstd_level1()), &runtime)
+            .unwrap();
+    for mut observer in [
+        RecordingObserver {
+            fail_page: Some(1),
+            ..RecordingObserver::default()
+        },
+        RecordingObserver {
+            fail_finish: true,
+            ..RecordingObserver::default()
+        },
+    ] {
+        let mut emitter = PartitionDataFileEmitter::new_observed(
+            &factory,
+            plan.clone(),
+            runtime.clone(),
+            &mut observer,
+        )
+        .unwrap();
+        assert!(emitter.emit(&mut Vec::new()).is_err());
+        assert!(emitter.emitted_digest().is_none());
+        assert!(emitter.emit(&mut Vec::new()).is_err());
+    }
+}
+
+#[test]
+fn empty_file_observer_finishes_without_a_page() {
+    let factory = VecRecordFactory::new(Vec::new());
+    let runtime = PageCodecRuntime::isolated_with_builtins();
+    let plan =
+        plan_partition_data_build(&factory, file_config(PageCodecKey::raw()), &runtime).unwrap();
+    let mut observer = RecordingObserver::default();
+    let mut emitter =
+        PartitionDataFileEmitter::new_observed(&factory, plan, runtime, &mut observer).unwrap();
+    emitter.emit(&mut Vec::new()).unwrap();
+    drop(emitter);
+    assert!(observer.pages.is_empty());
+    assert_eq!(observer.finished.unwrap().record_count, 0);
 }
 
 #[test]

@@ -6,8 +6,9 @@ use cognivium_page_codec::{PageCodecEncoderPool, PageCodecRuntime};
 
 use super::stream::stream_partition_data_pages;
 use super::{
-    PartitionDataBuildPlan, PartitionDataRecordFactory, corrupt, encode_partition_data_file_header,
-    partition_data_workspace_plan, verify_partition_data_source,
+    PartitionDataBuildPlan, PartitionDataObservationSummary, PartitionDataPageObservation,
+    PartitionDataPageObserver, PartitionDataRecordFactory, corrupt,
+    encode_partition_data_file_header, partition_data_workspace_plan, verify_partition_data_source,
 };
 
 pub const PARTITION_FP32_DATA_FILE_NAME: &str = "vector.partition-fp32.bin";
@@ -18,6 +19,7 @@ pub struct PartitionDataFileEmitter<'a> {
     factory: &'a dyn PartitionDataRecordFactory,
     plan: PartitionDataBuildPlan,
     codecs: PageCodecRuntime,
+    observer: Option<&'a mut dyn PartitionDataPageObserver>,
     consumed: bool,
     emitted_digest: Option<[u8; 32]>,
 }
@@ -38,9 +40,21 @@ impl<'a> PartitionDataFileEmitter<'a> {
             factory,
             plan,
             codecs,
+            observer: None,
             consumed: false,
             emitted_digest: None,
         })
+    }
+
+    pub fn new_observed(
+        factory: &'a dyn PartitionDataRecordFactory,
+        plan: PartitionDataBuildPlan,
+        codecs: PageCodecRuntime,
+        observer: &'a mut dyn PartitionDataPageObserver,
+    ) -> Result<Self> {
+        let mut emitter = Self::new(factory, plan, codecs)?;
+        emitter.observer = Some(observer);
+        Ok(emitter)
     }
 
     pub fn plan(&self) -> &PartitionDataBuildPlan {
@@ -75,9 +89,19 @@ impl ArtifactFileEmitter for PartitionDataFileEmitter<'_> {
             source.as_mut(),
             self.plan.config,
             &mut encoders,
-            &mut |_, page, _| {
+            &mut |records, page, summary| {
                 output.write_all(page).map_err(stream_io)?;
                 file_hasher.update(page);
+                if let Some(observer) = self.observer.as_deref_mut() {
+                    observer.observe_page(
+                        PartitionDataPageObservation {
+                            identity: self.plan.config.page,
+                            records,
+                            summary,
+                        }
+                        .validate()?,
+                    )?;
+                }
                 Ok(())
             },
         )?;
@@ -97,6 +121,17 @@ impl ArtifactFileEmitter for PartitionDataFileEmitter<'_> {
             return Err(corrupt(
                 "partition data replay disagrees with its frozen build plan",
             ));
+        }
+        if let Some(observer) = self.observer.as_deref_mut() {
+            observer.finish(PartitionDataObservationSummary {
+                record_count: stream.record_count,
+                page_count: stream.page_count,
+                tenant_count: stream.tenant_count,
+                nonempty_partition_count: stream.nonempty_partition_count,
+                page_region_bytes: stream.page_region_bytes,
+                locality_layout_digest: stream.locality_layout_digest,
+                pages_digest: stream.pages_digest,
+            })?;
         }
         self.emitted_digest = Some(*file_hasher.finalize().as_bytes());
         Ok(())

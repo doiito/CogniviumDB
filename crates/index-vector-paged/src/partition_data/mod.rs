@@ -1,6 +1,7 @@
 //! Locality-ordered, partition-bounded vector representation pages.
 
 mod file;
+mod observation;
 mod page;
 mod plan;
 mod reader;
@@ -15,6 +16,9 @@ use cognivium_types::{CommitSeq, ResourceId, TenantId};
 pub use file::{
     PARTITION_DATA_FILE_HEADER_BYTES, PartitionDataFileIdentity, PartitionDataFileSummary,
     encode_partition_data_file_header, inspect_partition_data_file_header,
+};
+pub use observation::{
+    PartitionDataObservationSummary, PartitionDataPageObservation, PartitionDataPageObserver,
 };
 pub use page::{
     PARTITION_DATA_PAGE_FIXED_HEADER_BYTES, PartitionDataDecodedPage, PartitionDataPagePosition,

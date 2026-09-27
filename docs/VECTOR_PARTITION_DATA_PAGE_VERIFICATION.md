@@ -31,6 +31,8 @@
   model，不嵌套provider page。两种source均支持唯一空输入，计划冻结并复核source的零retained编码瞬时内存。
 - 真实64维locality run经排序后分别规划FP32和RaBitQ候选文件，证明两边locality layout摘要以及record、tenant、
   非空partition计数一致；量化文件完成发射和全文件语义readback。
+- 可选页observer在最终writer编码时零复制借用本页records，并接收真实offset、长度、header CRC及页内ordinal；
+  所有页通过冻结plan复核后只调用一次finish。页级或finish错误使emission保持未完成，空文件只finish不观察页。
 
 ## 自动验证
 
@@ -45,7 +47,7 @@ checksum；另覆盖空文件、93-record/3-partition多页精确计划、二次
 5c4dfdc7f6430043fe7e1902930f36935479d910ba171ac956d99b6a1133b0b0
 ```
 
-当前paged-vector库完整测试为169项通过、2项库内介质测试显式忽略；另有3项持久介质性能测试仅在提供
+当前paged-vector库完整测试为172项通过、2项库内介质测试显式忽略；另有3项持久介质性能测试仅在提供
 持久测试根时运行。strict Clippy通过。双架构交叉编译与正式文档/架构门禁在提交前复核。
 
 ## 未完成边界

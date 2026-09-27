@@ -1,0 +1,30 @@
+# 分区数据页派生观察验证记录
+
+日期：2026-09-28
+状态：最终页观察端口 complete；受治理派生scratch与format 1.3组合producer未完成
+
+## 已交付
+
+- `PartitionDataPageObservation`在最终data writer内部构造，只在同步回调期间借用页records；调用方不能修改或
+  保存借用，也不获得算法私有量化结构。
+- 每次观察复核page identity、非空record、单tenant/partition、严格tuple顺序、record count、page/header长度、
+  offset到next-offset关系及partition范围。summary中的header CRC来自最终编码页。
+- `PartitionDataObservationSummary`在全部页面与冻结plan逐项一致后交给一次性`finish`，包含record/page/tenant/
+  partition计数、page-region bytes、locality layout摘要及page-region摘要。
+- 旧构造函数维持无observer兼容；组合路径显式选择observed emitter。页面写入错误不产生观察，observer页级或
+  finish错误使emitter无完成摘要且不能重用。输出仍是workspace私有文件，不会发布半成品。
+- 空文件不伪造页面，仍以零计数和规范空摘要完成一次finish。
+
+## 自动化证据
+
+多tenant、三partition、五个压缩页的测试逐页把观察到的offset/bytes/ordinal重新切片并调用生产decoder，完整
+summary与全部typed key逐项相等；最终观察计数和两个摘要与精确build plan一致。另覆盖中间页故障、finish
+故障、consume-once及空文件。paged-vector完整测试为172项通过、2项库内介质测试显式忽略，另有3项持久介质
+性能测试需要显式持久测试根。
+
+## 未完成边界
+
+观察端口本身不缓存派生记录，也不冒充跨文件完整性证明。下一步须实现Store-owned有界派生scratch，将FP32
+观察转成point-route输入、把FP32/量化partition半区间合并为directory记录，并把全部scratch/final生命周期
+纳入精确组合计划。完成反向locator/range scrub、查询、故障矩阵、原生双架构与物理HDD门禁前，format 1.3
+保持不可发布。
