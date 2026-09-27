@@ -75,22 +75,12 @@ impl PartitionDataPageObserver for Fp32PointRouteObserver<'_> {
             ));
         }
         for (ordinal, record) in observation.records.iter().enumerate() {
-            let locator = PointLocator {
-                partition_ordinal: record.key.partition_ordinal,
-                fp32_page_offset: observation.summary.page_offset,
-                fp32_page_bytes: observation.summary.page_bytes,
-                record_ordinal: u32::try_from(ordinal)
-                    .map_err(|_| corrupt("point-route page ordinal exceeds u32"))?,
-                page_header_crc32: observation.summary.header_crc32,
-            }
-            .validate(
-                PARTITION_DATA_FILE_HEADER_BYTES as u64,
+            let derived = derive_point_route_record(
+                record,
+                observation.summary,
+                ordinal,
                 self.plan.final_bytes,
             )?;
-            let derived = PointRouteRecord {
-                key: PointRouteKey::new(record.key.tenant.clone(), record.key.resource_id.clone()),
-                locator,
-            };
             self.shape.observe(&derived)?;
             self.sink.push(derived)?;
         }
@@ -119,4 +109,25 @@ impl PartitionDataPageObserver for Fp32PointRouteObserver<'_> {
         }
         self.sink.finish(self.shape)
     }
+}
+
+pub(super) fn derive_point_route_record(
+    record: &super::PartitionDataRecord,
+    page: super::PartitionDataPageSummary,
+    ordinal: usize,
+    fp32_file_bytes: u64,
+) -> Result<PointRouteRecord> {
+    let locator = PointLocator {
+        partition_ordinal: record.key.partition_ordinal,
+        fp32_page_offset: page.page_offset,
+        fp32_page_bytes: page.page_bytes,
+        record_ordinal: u32::try_from(ordinal)
+            .map_err(|_| corrupt("point-route page ordinal exceeds u32"))?,
+        page_header_crc32: page.header_crc32,
+    }
+    .validate(PARTITION_DATA_FILE_HEADER_BYTES as u64, fp32_file_bytes)?;
+    Ok(PointRouteRecord {
+        key: PointRouteKey::new(record.key.tenant.clone(), record.key.resource_id.clone()),
+        locator,
+    })
 }

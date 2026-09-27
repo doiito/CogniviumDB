@@ -390,6 +390,78 @@ impl PointRouteRecordSource for PointRouteSpoolCursor {
     }
 }
 
+pub(super) fn decode_point_route_frames(
+    mut bytes: &[u8],
+    identity: PointRouteFileIdentity,
+    expected_count: u32,
+    maximum_key_bytes: u32,
+    maximum_frame_bytes: u32,
+) -> Result<Vec<PointRouteRecord>> {
+    let capacity = usize::try_from(expected_count)
+        .map_err(|_| corrupt("point-route frame count exceeds usize"))?;
+    let mut records = Vec::new();
+    records
+        .try_reserve_exact(capacity)
+        .map_err(|_| limit("point-route frame result allocation failed"))?;
+    while !bytes.is_empty() {
+        let header = bytes
+            .get(..FRAME_HEADER_BYTES)
+            .ok_or_else(|| corrupt("point-route spool frame header is truncated"))?;
+        let frame_bytes = u32_at(header, 8)?;
+        let frame_len = frame_bytes as usize;
+        let frame = bytes
+            .get(..frame_len)
+            .ok_or_else(|| corrupt("point-route spool frame is truncated"))?;
+        let key_bytes = u32_at(header, 12)?;
+        let value_bytes = u32_at(header, 16)?;
+        let mut protected = [0_u8; FRAME_HEADER_BYTES];
+        protected.copy_from_slice(header);
+        let stored_crc = u32_at(&protected, FRAME_CRC_OFFSET)?;
+        put_u32(&mut protected, FRAME_CRC_OFFSET, 0);
+        if header[..8] != FRAME_MAGIC[..]
+            || stored_crc != checksum::hash(&protected)
+            || frame_bytes
+                != (FRAME_HEADER_BYTES as u32)
+                    .checked_add(key_bytes)
+                    .and_then(|value| value.checked_add(value_bytes))
+                    .ok_or_else(|| corrupt("point-route spool frame length overflows"))?
+            || key_bytes == 0
+            || key_bytes > maximum_key_bytes
+            || key_bytes as usize > maximum_sort_key_bytes()?
+            || value_bytes != POINT_ROUTE_SORT_VALUE_BYTES as u32
+            || frame_bytes > maximum_frame_bytes
+        {
+            return Err(corrupt("point-route spool frame header is invalid"));
+        }
+        let key_start = FRAME_HEADER_BYTES;
+        let value_start = key_start
+            .checked_add(key_bytes as usize)
+            .ok_or_else(|| corrupt("point-route spool key range overflows"))?;
+        let key = &frame[key_start..value_start];
+        let value = &frame[value_start..];
+        if checksum::hash(key) != u32_at(header, 20)?
+            || checksum::hash(value) != u32_at(header, 24)?
+        {
+            return Err(corrupt(
+                "point-route spool frame payload checksum is invalid",
+            ));
+        }
+        records.push(decode_point_route_sort_record(key, value, identity)?);
+        if records.len() > capacity {
+            return Err(corrupt(
+                "point-route spool emitted more frames than declared",
+            ));
+        }
+        bytes = &bytes[frame_len..];
+    }
+    if records.len() != capacity {
+        return Err(corrupt(
+            "point-route spool frame count disagrees with its block",
+        ));
+    }
+    Ok(records)
+}
+
 fn identity_digest(identity: PointRouteFileIdentity, fp32_file_digest: [u8; 32]) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new();
     hasher.update(IDENTITY_DOMAIN);

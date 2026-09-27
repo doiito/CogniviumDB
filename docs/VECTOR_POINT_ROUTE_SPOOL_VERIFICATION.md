@@ -16,19 +16,31 @@
 - frame encoder已与输出介质解耦，独立spool和后续页级交错复合scratch共享同一CRC/摘要实现。精确复合计划从
   FP32 data plan、Point Route shape和身份计算route body、block、总scratch bytes以及一页route buffer峰值，
   并复核record、最大ID、模型摘要、layout摘要和FP32文件长度；篡改计划失败关闭。
+- 顺序复合emitter写出固定header、规范FP32 data header、逐页`block header + page + route frames`及固定footer；
+  每页只保留一个受计划约束的route buffer，FP32页只编码/压缩一次。footer绑定FP32文件、page-region、route body
+  和完整block-region摘要，实际总字节必须精确等于计划。
+- 全语义reader先验证header/footer和嵌入data header，再逐block复核ordinal/offset/count/CRC、生产page decoder、
+  规范route frame以及每条locator对authority typed key/source commit的反向对应，最后核对四类摘要和精确EOF。
 
 ## 自动化证据
 
 真实FP32最终页派生的93条point route经流式spool写入后由`ArtifactByteSource`完整重开，逐条typed record与
-locator相等；覆盖唯一空spool、错误FP32摘要、header全部bit翻转、frame header/key/value损坏及末字节损坏。
+locator相等；相同来源再生成多block复合scratch并完成全语义readback。覆盖唯一空spool/空复合scratch、错误
+FP32摘要、header全部bit翻转、复合header/data header/block/page/route/footer损坏及末字节损坏。
 固定fixture header的跨架构BLAKE3为：
 
 ```text
 39eb5b75b644077ae3d79b42c76166f6ba0043dcd0c406dad5b00d8bb7e076a1
 ```
 
+同一真实多block fixture的复合header跨架构BLAKE3为：
+
+```text
+b689c3ef1e841bc5b848f610eef17ffe460986837a480f4926e602f5303db3d2
+```
+
 ## 未完成边界
 
-本记录已证明spool子格式和复合容量计划。下一步须实现ADR-0311顺序复合emitter、精确workspace生命周期、FP32
-extraction语义验证、spool到Point Route External Sort/tree的持久E2E及故障矩阵。完成directory、跨文件
+本记录已证明spool子格式、复合容量计划、顺序emitter和语义reader。下一步须实现精确workspace生命周期、FP32
+extraction final、route cursor到Point Route External Sort/tree的持久E2E及故障矩阵。完成directory、跨文件
 FullArtifact scrub、查询与双原生/物理HDD门禁前，format 1.3不可发布。

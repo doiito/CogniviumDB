@@ -802,9 +802,13 @@ fn point_route_spool_streams_reopens_and_detects_damage() {
     let mut fp32_file = Vec::new();
     {
         let mut observer = Fp32PointRouteObserver::new(&mut sink, plan.clone()).unwrap();
-        let mut emitter =
-            PartitionDataFileEmitter::new_observed(&factory, plan.clone(), runtime, &mut observer)
-                .unwrap();
+        let mut emitter = PartitionDataFileEmitter::new_observed(
+            &factory,
+            plan.clone(),
+            runtime.clone(),
+            &mut observer,
+        )
+        .unwrap();
         emitter.emit(&mut fp32_file).unwrap();
     }
     let identity = PointRouteFileIdentity {
@@ -840,6 +844,59 @@ fn point_route_spool_streams_reopens_and_detects_damage() {
     };
     assert_eq!(summary.record_count, sink.records.len() as u64);
     assert_eq!(summary.body_bytes, body.len() as u64);
+    let mut composite_emitter =
+        Fp32RouteCompositeEmitter::new(&factory, composite.clone(), runtime).unwrap();
+    let mut composite_file = Vec::new();
+    composite_emitter.emit(&mut composite_file).unwrap();
+    assert_eq!(composite_file.len() as u64, composite.composite_bytes);
+    assert_eq!(
+        blake3::hash(&composite_file[..FP32_ROUTE_COMPOSITE_HEADER_BYTES as usize])
+            .to_hex()
+            .as_str(),
+        "b689c3ef1e841bc5b848f610eef17ffe460986837a480f4926e602f5303db3d2"
+    );
+    let composite_summary = composite_emitter.summary().unwrap();
+    assert_eq!(composite_summary.fp32_file_digest, fp32_digest);
+    assert_eq!(composite_summary.route, summary);
+    assert_eq!(composite_summary.block_count, plan.shape.page_count);
+    let report = verify_fp32_route_composite_source(
+        &BytesSource(composite_file.clone()),
+        &composite,
+        &PageCodecRuntime::isolated_with_builtins(),
+    )
+    .unwrap();
+    assert_eq!(report.checked_bytes, composite.composite_bytes);
+    assert_eq!(report.checked_blocks, composite.block_count);
+    assert_eq!(report.checked_records, composite.route_shape.record_count);
+    let first_block =
+        (FP32_ROUTE_COMPOSITE_HEADER_BYTES + PARTITION_DATA_FILE_HEADER_BYTES as u64) as usize;
+    let first_page = first_block + FP32_ROUTE_COMPOSITE_BLOCK_HEADER_BYTES as usize;
+    let first_page_bytes = u32::from_le_bytes(
+        composite_file[first_block + 12..first_block + 16]
+            .try_into()
+            .unwrap(),
+    ) as usize;
+    let first_route = first_page + first_page_bytes;
+    for offset in [
+        0,
+        FP32_ROUTE_COMPOSITE_HEADER_BYTES as usize,
+        first_block,
+        first_page,
+        first_route,
+        composite_file.len() - 1,
+    ] {
+        let mut damaged = composite_file.clone();
+        damaged[offset] ^= 1;
+        assert!(
+            verify_fp32_route_composite_source(
+                &BytesSource(damaged),
+                &composite,
+                &PageCodecRuntime::isolated_with_builtins(),
+            )
+            .is_err()
+        );
+    }
+    assert!(composite_emitter.emit(&mut Vec::new()).is_err());
     let header = encode_point_route_spool_header(identity, fp32_digest, summary).unwrap();
     assert_eq!(
         blake3::hash(&header).to_hex().as_str(),
@@ -915,6 +972,40 @@ fn point_route_spool_streams_reopens_and_detects_damage() {
     )
     .unwrap();
     assert!(empty_cursor.next_record().unwrap().is_none());
+}
+
+#[test]
+fn empty_fp32_route_composite_is_canonical_and_verifiable() {
+    use crate::point_route::{PointRouteFileIdentity, PointRoutePipelineShape};
+
+    let factory = VecRecordFactory::new(Vec::new());
+    let runtime = PageCodecRuntime::isolated_with_builtins();
+    let fp32 = plan_partition_data_build(&factory, fp32_file_config(PageCodecKey::raw()), &runtime)
+        .unwrap();
+    let identity = PointRouteFileIdentity {
+        fp32_data_file_bytes: fp32.final_bytes,
+        partition_model_digest: fp32.config.partition_model_digest,
+        locality_layout_digest: fp32.identity.locality_layout_digest,
+    };
+    let plan =
+        plan_fp32_route_composite(fp32, PointRoutePipelineShape::default(), identity).unwrap();
+    assert_eq!(
+        plan.composite_bytes,
+        FP32_ROUTE_COMPOSITE_HEADER_BYTES
+            + PARTITION_DATA_FILE_HEADER_BYTES as u64
+            + FP32_ROUTE_COMPOSITE_FOOTER_BYTES
+    );
+    let mut emitter =
+        Fp32RouteCompositeEmitter::new(&factory, plan.clone(), runtime.clone()).unwrap();
+    let mut file = Vec::new();
+    emitter.emit(&mut file).unwrap();
+    let report = verify_fp32_route_composite_source(&BytesSource(file), &plan, &runtime).unwrap();
+    assert_eq!(report.checked_blocks, 0);
+    assert_eq!(report.checked_records, 0);
+    assert_eq!(
+        report.summary.route.body_digest,
+        *blake3::hash(&[]).as_bytes()
+    );
 }
 
 #[test]
