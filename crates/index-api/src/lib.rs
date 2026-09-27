@@ -6,6 +6,7 @@ mod artifact_source;
 mod external_build;
 pub mod memory;
 pub mod quantization;
+pub mod segmented_quantization;
 pub mod sparse;
 mod tracked_workspace;
 mod workspace_publish;

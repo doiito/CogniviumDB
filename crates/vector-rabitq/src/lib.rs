@@ -14,9 +14,12 @@ mod extended_format;
 mod extended_math;
 mod format;
 mod math;
+mod segmented;
+mod segmented_format;
 mod transform;
 
 pub use extended::{PortableRaBitQ4, PortableRaBitQ7, RaBitQKernelPolicy};
+pub use segmented::{SegmentedRaBitQ4, SegmentedRaBitQ7};
 
 use cognivium_common::{ResourceBudget, Result, StableError};
 use cognivium_index_api::FormatVersion;

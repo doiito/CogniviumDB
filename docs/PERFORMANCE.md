@@ -8,6 +8,11 @@
 
 两份报告均写入持久`/dev-data`而非tmpfs，但计时路径本身是内存CPU profile，不包含物理设备读取。它们不关闭领域金标、百万规模、物理HDD/NVMe cold/warm、并发重建、原生ARM64 NEON或AVX-512门禁，也不授权直接近似top-k或默认算法切换。
 
+ADR-0296 当前只交付共享模型/分段码页 foundation，并冻结 4/7-bit model/page artifact 与
+portable/Auto bit-exact 合同；尚未形成分页向量1.2的持久查询路径，因此没有发布 HDD 延迟、
+吞吐、I/O缩减或端到端 Recall 数字。后续性能报告必须把顺序码读取、候选 oversampling、
+FP32 routed rerank、overlay和完整资源账本放在同一持久介质样本中，不能用本节内存内核数字替代。
+
 最新范围来源预算对照见[ADR-0051 验证记录](RANGE_SOURCE_VERIFICATION.md)：同完整历史下将重叠 Run 16→4，缺失点查实际读取 17→5；同时报告形成文件的额外维护/写入成本和历史点查回归。旧过滤/路由实验的结论保留各自提交及配置语境，不将新夹具冒充同一组历史基准。
 
 ## 索引故障后的 Typed Authority 与小 Pack 合并（ADR-0181～0183）

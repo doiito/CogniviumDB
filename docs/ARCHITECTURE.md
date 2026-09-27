@@ -179,3 +179,9 @@ WAL 恢复内存由独立 `WalRecoveryMemory` capability 管理，但其 child �
 ## 扩展边界
 
 `Wal`、主存储和派生检索结构不共享事务所有权。StorageEngine 通过 prepare/publish 边界扩展；全文、向量和其他索引通过 IndexProvider/IndexRegistry 注册，只能通过 generation/watermark 激活。权威租户、状态、时态和证据过滤仍留在 Engine。任何新索引都必须有精确结果差分、故障恢复和 stale-index 回退测试。
+
+向量量化同时提供整体 artifact 与共享模型分段 SPI。分段训练只依赖可重放顺序 source；模型
+拥有中心/旋转/码本，码页只保存模型摘要绑定的记录，prepared query 以类型安全的进程内状态
+完成一次预处理后跨页复用。分页存储只能通过 registry/trait 打开模型和页，不得解析具体算法
+布局；近似码只产生候选，FP32 authority 保留最终距离和稳定排序所有权。详见
+[ADR-0296](adr/0296-segmented-vector-quantization-cold-scan.md)。
