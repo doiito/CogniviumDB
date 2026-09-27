@@ -11,6 +11,7 @@ use cognivium_index_api::{
 };
 use cognivium_page_codec::PageCodecRuntime;
 use cognivium_types::{CommitSeq, ResourceId, TenantId};
+use cognivium_vector_rabitq::SegmentedRaBitQ4;
 
 use super::branches::{BranchEmitter, BranchReader};
 use super::chunk::spill_chunks;
@@ -21,12 +22,13 @@ use super::merge::merge_runs;
 use super::producer::{PagedExternalBuilder, plan_for};
 use super::run::{RunReader, RunSpec, maximum_record_bytes};
 use super::workspace::TrackedWorkspace;
-use crate::config::PagedVectorCompression;
+use crate::config::{PagedVectorCandidateQuantization, PagedVectorCompression};
 use crate::format::{build_page_routes, write_data, write_directory, write_routed_directory};
 use crate::model::{DocumentKey, VectorRecord};
 use crate::{
     ArtifactMetadata, DATA_FILE, DIRECTORY_FILE, META_FILE, PAGE_ROUTE_FILE, PagedVectorConfig,
-    PagedVectorResources,
+    PagedVectorResources, QUANT_DATA_FILE, QUANT_DIRECTORY_FILE, QUANT_MODEL_FILE,
+    QUANT_ROUTE_FILE,
 };
 
 #[derive(Debug)]
@@ -718,4 +720,95 @@ fn complete_external_builder_rejects_tampered_plan_before_io_or_source_consumpti
     assert_eq!(source.records.len(), 1);
     assert!(workspace.scratch.is_empty());
     assert!(workspace.finals.is_empty());
+}
+
+#[test]
+fn quantized_external_builder_emits_all_eight_frozen_artifacts() {
+    let mut config = config();
+    config.dimension = 64;
+    config.data_page_bytes = 16 * 1024;
+    config.directory_leaf_bytes = 16 * 1024;
+    config.candidate_quantization = Some(PagedVectorCandidateQuantization {
+        exact_scan_threshold: 1,
+        ..PagedVectorCandidateQuantization::default()
+    });
+    let records = (0..96)
+        .map(|row| {
+            let mut record = delta(
+                1,
+                &format!("resource-{row:05}"),
+                DeltaOperation::Upsert,
+                false,
+            );
+            record.vector = Some(
+                (0..64)
+                    .map(|column| ((row * 17 + column * 31) % 101) as f32 / 101.0)
+                    .collect(),
+            );
+            record
+        })
+        .collect::<Vec<_>>();
+    let canonical = serde_json::to_vec(&config).unwrap();
+    let mut source = source(records);
+    let format = FormatVersion { major: 1, minor: 2 };
+    let frozen_plan = plan_for(&config, &canonical, source.shape(), format).unwrap();
+    assert_eq!(frozen_plan.final_file_count, 8);
+    let resources = PagedVectorResources::isolated(32 * 1024 * 1024);
+    resources
+        .segmented_quantizers
+        .register(Arc::new(SegmentedRaBitQ4::new()))
+        .unwrap();
+    let builder = PagedExternalBuilder::new(config, resources, format, frozen_plan, &canonical);
+    let mut workspace = MemoryWorkspace::default();
+    let output = Box::new(builder)
+        .build(&mut source, &mut workspace)
+        .unwrap();
+    assert!(workspace.scratch.is_empty());
+    assert_eq!(workspace.finals.len(), 8);
+    assert_eq!(output.receipt.final_file_count, 8);
+    for name in [
+        DATA_FILE,
+        DIRECTORY_FILE,
+        PAGE_ROUTE_FILE,
+        QUANT_MODEL_FILE,
+        QUANT_DIRECTORY_FILE,
+        QUANT_ROUTE_FILE,
+        QUANT_DATA_FILE,
+        META_FILE,
+    ] {
+        assert!(workspace.finals.contains_key(name), "missing {name}");
+    }
+    let metadata: ArtifactMetadata = serde_json::from_slice(&workspace.finals[META_FILE]).unwrap();
+    let quantized = metadata.candidate_quantization.unwrap();
+    assert_eq!(quantized.page_count, metadata.page_count);
+    assert_eq!(quantized.route.entries, metadata.page_count);
+}
+
+#[test]
+fn quantized_external_empty_path_emits_canonical_eight_files() {
+    let mut config = config();
+    config.dimension = 64;
+    config.candidate_quantization = Some(PagedVectorCandidateQuantization::default());
+    let canonical = serde_json::to_vec(&config).unwrap();
+    let mut source = source(Vec::new());
+    let format = FormatVersion { major: 1, minor: 2 };
+    let frozen_plan = plan_for(&config, &canonical, source.shape(), format).unwrap();
+    let resources = PagedVectorResources::isolated(8 * 1024 * 1024);
+    resources
+        .segmented_quantizers
+        .register(Arc::new(SegmentedRaBitQ4::new()))
+        .unwrap();
+    let builder = PagedExternalBuilder::new(config, resources, format, frozen_plan, &canonical);
+    let mut workspace = MemoryWorkspace::default();
+    let output = Box::new(builder)
+        .build(&mut source, &mut workspace)
+        .unwrap();
+    assert!(workspace.scratch.is_empty());
+    assert_eq!(workspace.finals.len(), 8);
+    assert_eq!(output.receipt.final_file_count, 8);
+    assert_eq!(workspace.finals[PAGE_ROUTE_FILE].len(), 128);
+    assert_eq!(workspace.finals[QUANT_ROUTE_FILE].len(), 128);
+    let metadata: ArtifactMetadata = serde_json::from_slice(&workspace.finals[META_FILE]).unwrap();
+    assert_eq!(metadata.vector_count, 0);
+    assert_eq!(metadata.candidate_quantization.unwrap().page_count, 0);
 }

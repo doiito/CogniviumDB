@@ -1,16 +1,18 @@
 use std::collections::BTreeMap;
 use std::io::Write;
+use std::sync::Arc;
 
 use cognivium_common::{Digest, Result, StableError};
 use cognivium_index_api::{
-    ArtifactBuildWorkspace, ArtifactFileEmitter, ExternalBuildPlan, ExternalBuildReceipt,
-    ExternalBuildSourceShape, ExternalIndexBuildOutput, ExternalIndexBuilder, FormatVersion,
-    IndexDeltaSource, IndexVerificationReport, IndexWatermark,
+    ArtifactBuildWorkspace, ArtifactByteSource, ArtifactFileEmitter, ExternalBuildPlan,
+    ExternalBuildReceipt, ExternalBuildSourceShape, ExternalIndexBuildOutput, ExternalIndexBuilder,
+    FormatVersion, IndexDeltaSource, IndexVerificationReport, IndexWatermark,
 };
 use cognivium_types::Generation;
 
 use super::branches::BranchEmitter;
 use super::chunk::spill_chunks;
+use super::final_data::FinalRunCursor;
 use super::final_data::VerifiedFinalDataEmitter;
 use super::final_directory::{
     DirectFinalDirectoryEmitter, HierarchicalFinalDirectoryEmitter, requires_hierarchical,
@@ -21,16 +23,21 @@ use super::merge::{MergeResult, merge_runs};
 use super::plan::{ExternalPlanPolicy, build_plan_versioned};
 use super::run::{RunSpec, maximum_record_bytes};
 use super::workspace::TrackedWorkspace;
+use crate::build::quantized::{
+    MapCursorFactory, OrderedCursorFactory, QuantizedBuildContext, QuantizedDataEmitter,
+    QuantizedRouteEmitter, train_model,
+};
 use crate::config::MAX_METADATA_BYTES;
 use crate::format::{
-    DataBuildSummary, DataStreamSummary, PageRouteSummary, encode_page_route_header,
-    maximum_data_bytes, maximum_directory_bytes, maximum_routed_directory_bytes, write_data,
-    write_directory, write_routed_directory,
+    DataBuildSummary, DataPlan, DataStreamSummary, OrderedRecordCursor, PageRouteSummary,
+    encode_page_route_header, maximum_data_bytes, maximum_directory_bytes,
+    maximum_routed_directory_bytes, write_data, write_directory, write_routed_directory,
 };
 use crate::model::{DocumentKey, VectorRecord};
 use crate::{
-    ArtifactMetadata, DATA_FILE, DIRECTORY_FILE, META_FILE, PAGE_ROUTE_FILE, PageRouteMetadata,
-    PagedVectorConfig, PagedVectorResources,
+    ArtifactMetadata, CandidateQuantizationMetadata, DATA_FILE, DIRECTORY_FILE, META_FILE,
+    PAGE_ROUTE_FILE, PageRouteMetadata, PagedVectorConfig, PagedVectorResources, QUANT_DATA_FILE,
+    QUANT_DIRECTORY_FILE, QUANT_MODEL_FILE, QUANT_ROUTE_FILE,
 };
 
 const RUN_CHAIN_DOMAIN: &[u8] = b"cognivium.vector.external-build.v1";
@@ -74,7 +81,7 @@ pub(crate) fn plan_for(
         source,
         spec,
         ExternalPlanPolicy::default(),
-        format.minor == 1,
+        format.minor >= 1,
     )
 }
 
@@ -92,7 +99,7 @@ impl ExternalIndexBuilder for PagedExternalBuilder {
             source_shape,
             spec,
             ExternalPlanPolicy::default(),
-            self.format.minor == 1,
+            self.format.minor >= 1,
         )?;
         if plan != expected_plan {
             return Err(contract(
@@ -169,7 +176,7 @@ impl PagedExternalBuilder {
             merged.data_plan,
             &self.config,
             &self.resources.page_codecs,
-            self.format.minor == 1,
+            self.format.minor >= 1,
         )?;
         let layout_artifact = workspace.write_scratch(&mut layout_emitter)?;
         let layout = layout_emitter
@@ -178,6 +185,50 @@ impl PagedExternalBuilder {
         if layout_artifact.bytes != layout.file_bytes {
             return Err(corrupt("layout bytes disagree with workspace receipt"));
         }
+
+        let quantized = if let Some(candidate) = &self.config.candidate_quantization {
+            let quantizer = self
+                .resources
+                .segmented_quantizers
+                .quantizer(&candidate.provider()?)?;
+            let factory = Arc::new(FinalRunCursorFactory {
+                source: workspace.open_scratch(merged.run.artifact.id)?.source,
+                spec,
+            });
+            let model = train_model(
+                factory.as_ref(),
+                quantizer.as_ref(),
+                candidate.spec(&self.config),
+                merged.data_plan,
+            )?;
+            let context = QuantizedBuildContext::new(
+                factory,
+                quantizer,
+                model,
+                candidate.spec(&self.config),
+                merged.data_plan,
+                &self.config,
+            )?;
+            let quantized_layout = context.plan_layout()?;
+            let exact_route = layout
+                .route
+                .ok_or_else(|| corrupt("quantized external build has no exact route"))?;
+            if quantized_layout.data.page_count != layout.data.summary.page_count
+                || quantized_layout.data.record_count != merged.data_plan.record_count
+                || quantized_layout.route.summary.node_count != exact_route.summary.node_count
+                || quantized_layout.route.summary.leaf_count != exact_route.summary.leaf_count
+                || quantized_layout.route.summary.entry_count != exact_route.summary.entry_count
+                || quantized_layout.route.summary.maximum_height
+                    != exact_route.summary.maximum_height
+            {
+                return Err(corrupt(
+                    "quantized and exact external route topologies disagree",
+                ));
+            }
+            Some((context, quantized_layout))
+        } else {
+            None
+        };
 
         let branch = if requires_hierarchical(layout)? {
             let layout_source = workspace.open_scratch(layout_artifact.id)?.source;
@@ -265,12 +316,79 @@ impl PagedExternalBuilder {
                 file
             }
         };
+        let candidate_quantization = if let Some((context, quantized_layout)) = quantized {
+            let model_shape = context.model_shape()?;
+            let mut model = BytesEmitter {
+                bytes: context.model_artifact().as_ref().clone(),
+            };
+            let model_file = workspace.write_final(QUANT_MODEL_FILE, &mut model)?;
+            let mut route = QuantizedRouteEmitter::new(context.clone(), quantized_layout.clone());
+            let route_file = workspace.write_final(QUANT_ROUTE_FILE, &mut route)?;
+            let route_summary = route
+                .summary()
+                .ok_or_else(|| corrupt("quantized external route returned no summary"))?;
+            let mut data = QuantizedDataEmitter::new(context.clone(), quantized_layout)?;
+            let data_file = workspace.write_final(QUANT_DATA_FILE, &mut data)?;
+            let data_summary = data
+                .summary()
+                .ok_or_else(|| corrupt("quantized external data returned no summary"))?;
+            let quant_directory_file = match &branch {
+                Some((branch_artifact, branches)) => {
+                    let layout_source = workspace.open_scratch(layout_artifact.id)?.source;
+                    let branch_source = workspace.open_scratch(branch_artifact.id)?.source;
+                    let mut directory = HierarchicalFinalDirectoryEmitter::new(
+                        layout_source,
+                        branch_source,
+                        spec,
+                        merged.data_plan,
+                        &self.config,
+                        layout,
+                        *branches,
+                    )?;
+                    let file = workspace.write_final(QUANT_DIRECTORY_FILE, &mut directory)?;
+                    verify_directory(file.bytes, directory.summary())?;
+                    file
+                }
+                None => {
+                    let layout_source = workspace.open_scratch(layout_artifact.id)?.source;
+                    let mut directory = DirectFinalDirectoryEmitter::new(
+                        layout_source,
+                        spec,
+                        merged.data_plan,
+                        &self.config,
+                        layout,
+                    )?;
+                    let file = workspace.write_final(QUANT_DIRECTORY_FILE, &mut directory)?;
+                    verify_directory(file.bytes, directory.summary())?;
+                    file
+                }
+            };
+            Some(CandidateQuantizationMetadata {
+                provider_id: context.quantizer_identity().provider_id.as_str().to_owned(),
+                provider_format: context.quantizer_format(),
+                model_digest: model_shape.model_digest,
+                model_bytes: model_file.bytes,
+                directory_bytes: quant_directory_file.bytes,
+                route: PageRouteMetadata {
+                    bytes: route_file.bytes,
+                    nodes: route_summary.summary.node_count,
+                    leaves: route_summary.summary.leaf_count,
+                    entries: route_summary.summary.entry_count,
+                    maximum_height: route_summary.summary.maximum_height,
+                },
+                data_bytes: data_file.bytes,
+                page_count: data_summary.page_count,
+            })
+        } else {
+            None
+        };
         self.write_metadata(
             workspace,
             merged.data_plan.record_count,
             data_summary,
             directory_file.bytes,
             route_summary,
+            candidate_quantization,
         )?;
 
         if let Some((artifact, _)) = branch {
@@ -312,7 +430,7 @@ impl PagedExternalBuilder {
         if data_file.bytes != summary.file_bytes {
             return Err(corrupt("empty data bytes disagree with workspace receipt"));
         }
-        let routed = self.format.minor == 1;
+        let routed = self.format.minor >= 1;
         let mut directory = EmptyDirectoryEmitter {
             locations: &summary.locations,
             config: &self.config,
@@ -356,7 +474,77 @@ impl PagedExternalBuilder {
             compressed_pages: summary.compressed_pages,
             file_bytes: summary.file_bytes,
         };
-        self.write_metadata(workspace, 0, stream, directory_file.bytes, route_summary)?;
+        let candidate_quantization = if let Some(candidate) = &self.config.candidate_quantization {
+            let records = Arc::new(records);
+            let factory = Arc::new(MapCursorFactory::new(records));
+            let quantizer = self
+                .resources
+                .segmented_quantizers
+                .quantizer(&candidate.provider()?)?;
+            let spec_quant = candidate.spec(&self.config);
+            let plan = DataPlan::default();
+            let model = train_model(factory.as_ref(), quantizer.as_ref(), spec_quant, plan)?;
+            let context = QuantizedBuildContext::new(
+                factory,
+                quantizer,
+                model,
+                spec_quant,
+                plan,
+                &self.config,
+            )?;
+            let layout = context.plan_layout()?;
+            let model_shape = context.model_shape()?;
+            let mut model = BytesEmitter {
+                bytes: context.model_artifact().as_ref().clone(),
+            };
+            let model_file = workspace.write_final(QUANT_MODEL_FILE, &mut model)?;
+            let mut quant_route = QuantizedRouteEmitter::new(context.clone(), layout.clone());
+            let quant_route_file = workspace.write_final(QUANT_ROUTE_FILE, &mut quant_route)?;
+            let quant_route_summary = quant_route
+                .summary()
+                .ok_or_else(|| corrupt("empty quantized route returned no summary"))?;
+            let mut quant_data = QuantizedDataEmitter::new(context.clone(), layout)?;
+            let quant_data_file = workspace.write_final(QUANT_DATA_FILE, &mut quant_data)?;
+            let quant_data_summary = quant_data
+                .summary()
+                .ok_or_else(|| corrupt("empty quantized data returned no summary"))?;
+            let empty_locations = Vec::new();
+            let mut quant_directory = EmptyDirectoryEmitter {
+                locations: &empty_locations,
+                config: &self.config,
+                maximum_bytes: maximum_routed_directory_bytes(&empty_locations, &self.config)?,
+                routed: true,
+                emitted_bytes: None,
+            };
+            let quant_directory_file =
+                workspace.write_final(QUANT_DIRECTORY_FILE, &mut quant_directory)?;
+            Some(CandidateQuantizationMetadata {
+                provider_id: context.quantizer_identity().provider_id.as_str().to_owned(),
+                provider_format: context.quantizer_format(),
+                model_digest: model_shape.model_digest,
+                model_bytes: model_file.bytes,
+                directory_bytes: quant_directory_file.bytes,
+                route: PageRouteMetadata {
+                    bytes: quant_route_file.bytes,
+                    nodes: quant_route_summary.summary.node_count,
+                    leaves: quant_route_summary.summary.leaf_count,
+                    entries: quant_route_summary.summary.entry_count,
+                    maximum_height: quant_route_summary.summary.maximum_height,
+                },
+                data_bytes: quant_data_file.bytes,
+                page_count: quant_data_summary.page_count,
+            })
+        } else {
+            None
+        };
+        self.write_metadata(
+            workspace,
+            0,
+            stream,
+            directory_file.bytes,
+            route_summary,
+            candidate_quantization,
+        )?;
         Ok(BuildOutcome {
             records: 0,
             merge_passes: 0,
@@ -371,6 +559,7 @@ impl PagedExternalBuilder {
         data: DataStreamSummary,
         directory_bytes: u64,
         route: Option<super::final_data::FinalRouteLayout>,
+        candidate_quantization: Option<CandidateQuantizationMetadata>,
     ) -> Result<()> {
         let metadata = ArtifactMetadata {
             format: self.format,
@@ -389,6 +578,7 @@ impl PagedExternalBuilder {
                 entries: route.summary.entry_count,
                 maximum_height: route.summary.maximum_height,
             }),
+            candidate_quantization,
         };
         let bytes = serde_json::to_vec(&metadata)
             .map_err(|error| StableError::new("INDEX_FORMAT", error.to_string()))?;
@@ -470,13 +660,28 @@ struct BytesEmitter {
 
 impl ArtifactFileEmitter for BytesEmitter {
     fn maximum_bytes(&self) -> u64 {
-        MAX_METADATA_BYTES as u64
+        self.bytes.len() as u64
     }
 
     fn emit(&mut self, output: &mut dyn Write) -> Result<()> {
         output
             .write_all(&self.bytes)
             .map_err(|error| StableError::new("ARTIFACT_STREAM_IO", error.to_string()))
+    }
+}
+
+#[derive(Debug)]
+struct FinalRunCursorFactory {
+    source: Arc<dyn ArtifactByteSource>,
+    spec: RunSpec,
+}
+
+impl OrderedCursorFactory for FinalRunCursorFactory {
+    fn open(&self) -> Result<Box<dyn OrderedRecordCursor + '_>> {
+        Ok(Box::new(FinalRunCursor::open(
+            self.source.clone(),
+            self.spec,
+        )?))
     }
 }
 

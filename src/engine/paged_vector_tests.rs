@@ -182,7 +182,7 @@ fn paged_vector_generation_activates_queries_and_reopens_from_range_artifact() {
     );
     assert_eq!(
         generation.descriptor.format,
-        FormatVersion { major: 1, minor: 1 }
+        FormatVersion { major: 1, minor: 2 }
     );
     assert!(
         generation

@@ -681,6 +681,7 @@ dependencies = [
  "cognivium-resource-governor",
  "cognivium-testkit",
  "cognivium-types",
+ "cognivium-vector-rabitq",
  "serde",
  "serde_json",
  "tempfile",

@@ -2,7 +2,10 @@ use cognivium_common::{ResourceBudget, Result};
 use cognivium_index_api::{Index, IndexIntegrityDepth, IndexScrubReport, scrub_range_artifact};
 use cognivium_types::TenantId;
 
-use crate::format::{DATA_HEADER_BYTES, PAGE_ROUTE_HEADER_BYTES, PageFence, TenantScanContext};
+use crate::format::{
+    DATA_HEADER_BYTES, PAGE_ROUTE_HEADER_BYTES, PageFence, QUANTIZED_DATA_HEADER_BYTES,
+    TenantScanContext,
+};
 use crate::{BaseStorage, PagedVectorIndex, corrupt, memory};
 
 const HASH_BUFFER_BYTES: usize = 256 * 1024;
@@ -17,6 +20,7 @@ pub(crate) fn scrub(
         directory,
         data,
         routes,
+        quantized,
         artifact,
     } = &index.base
     else {
@@ -149,6 +153,114 @@ pub(crate) fn scrub(
         {
             return Err(corrupt("vector scrub totals do not match the route header"));
         }
+    }
+    if let Some(quantized) = quantized {
+        let mut probe = vec![0.0_f32; index.config.dimension as usize];
+        if let Some(first) = probe.first_mut() {
+            *first = 1.0;
+        }
+        let prepared = quantized.model.prepare_query(&probe, budget)?;
+        let mut quantized_data_offset = QUANTIZED_DATA_HEADER_BYTES as u64;
+        let mut quantized_route_offset = PAGE_ROUTE_HEADER_BYTES as u64;
+        let mut quantized_records = 0_u64;
+        let mut quantized_pages = 0_u64;
+        let mut quantized_nodes = 0_u64;
+        let mut quantized_leaves = 0_u64;
+        let mut quantized_tenants = 0_u64;
+        let directory_summary = quantized.directory.visit_tenants(
+            budget,
+            &index.resources.metrics,
+            |_digest, tenant_name, location, budget| {
+                let tenant = TenantId::parse(tenant_name.to_owned())
+                    .map_err(|_| corrupt("quantized directory tenant ID is invalid"))?;
+                let route = location
+                    .route
+                    .ok_or_else(|| corrupt("quantized tenant has no route location"))?;
+                if route.route_start != quantized_route_offset {
+                    return Err(corrupt("quantized route ranges are not contiguous"));
+                }
+                let mut tenant_records = 0_u64;
+                let route_summary = quantized.routes.scrub_tenant(
+                    tenant_name,
+                    route,
+                    budget,
+                    &index.resources.metrics,
+                    |fence, budget| {
+                        if fence.data_offset != quantized_data_offset {
+                            return Err(corrupt("quantized data pages are not contiguous"));
+                        }
+                        tenant_records = checked_add(
+                            tenant_records,
+                            quantized.data.read_extent(
+                                &tenant,
+                                std::slice::from_ref(fence),
+                                quantized.model.as_ref(),
+                                &prepared,
+                                budget,
+                                |_resource, _score| Ok(()),
+                            )?,
+                            "quantized tenant records",
+                        )?;
+                        quantized_data_offset = fence
+                            .data_offset
+                            .checked_add(u64::from(fence.data_bytes))
+                            .ok_or_else(|| corrupt("quantized data offset overflows"))?;
+                        checked_bytes = checked_add(
+                            checked_bytes,
+                            u64::from(fence.data_bytes),
+                            "checked bytes",
+                        )?;
+                        Ok(())
+                    },
+                )?;
+                if tenant_records != location.record_count
+                    || route_summary.page_count != u64::from(location.page_count)
+                {
+                    return Err(corrupt(
+                        "quantized route does not cover its directory counts",
+                    ));
+                }
+                quantized_route_offset = route.route_end;
+                quantized_records =
+                    checked_add(quantized_records, tenant_records, "quantized records")?;
+                quantized_pages =
+                    checked_add(quantized_pages, route_summary.page_count, "quantized pages")?;
+                quantized_nodes = checked_add(
+                    quantized_nodes,
+                    route_summary.node_count,
+                    "quantized route nodes",
+                )?;
+                quantized_leaves = checked_add(
+                    quantized_leaves,
+                    route_summary.leaf_count,
+                    "quantized route leaves",
+                )?;
+                quantized_tenants = checked_add(quantized_tenants, 1, "quantized tenants")?;
+                checked_bytes =
+                    checked_add(checked_bytes, route_summary.checked_bytes, "checked bytes")?;
+                Ok(())
+            },
+        )?;
+        checked_bytes = checked_add(
+            checked_bytes,
+            directory_summary.checked_bytes,
+            "checked bytes",
+        )?;
+        let route_summary = quantized.routes.summary();
+        if quantized_records != index.base_count
+            || quantized_pages != quantized.data.page_count()
+            || quantized_data_offset != quantized.data.file_bytes()
+            || quantized_route_offset != route_summary.file_bytes
+            || quantized_nodes != route_summary.node_count
+            || quantized_leaves != route_summary.leaf_count
+            || quantized_tenants != route_summary.tenant_count
+            || directory_summary.tenant_count != quantized.directory.tenant_count
+        {
+            return Err(corrupt(
+                "quantized scrub totals disagree with artifact headers",
+            ));
+        }
+        checked_pages = checked_add(checked_pages, quantized_pages, "checked pages")?;
     }
 
     Ok(IndexScrubReport {

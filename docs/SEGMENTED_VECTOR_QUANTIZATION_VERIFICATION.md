@@ -1,8 +1,9 @@
-# 分段向量量化 Foundation 验证
+# 分段向量量化与分页冷扫描验证
 
 日期：2026-09-27。范围：ADR-0296 的 provider-neutral SPI、共享模型 Extended RaBitQ
-4/7-bit provider、portable model/page artifact 与查询内核复用。分页向量 1.2 的物理文件和
-生产查询规划不在本阶段完成范围内，因此本记录不宣称 HDD 冷层已经启用。
+4/7-bit provider、portable model/page artifact，以及分页向量format 1.2的构建、range-open、
+候选扫描和FP32精确重排。该能力已形成显式opt-in的完整软件路径；尚无领域质量与物理HDD
+证据，因此本记录不宣称HDD加速或生产默认激活。
 
 ## 已验证合同
 
@@ -20,13 +21,29 @@
 - train、model open、page build 与 page open 分别公开 peak/retained 内存合同；测试逐一证明
   实际 artifact/常驻容量不超过声明。
 - registry 非替换注册，缺失 provider 与重复 provider 使用稳定错误失败关闭。
+- format 1.2在原有meta/directory/page-route/FP32-data之外增加model、code-directory、
+  code-route与code-data。配置字段为`None`时不序列化，旧配置JSON摘要和1.0/1.1 reader不变。
+- buffered producer和External最终run都从同一可重放有序cursor训练模型，并以FP32页的记录
+  分组编码码页；External workspace在读取source前冻结八文件、final bytes和内存上界。
+- code route遍历一次只常驻一个有界node，物理连续码页合并为受限extent；每条估计消耗
+  candidate budget，每次range read消耗I/O budget，deadline、算术溢出和内存准入失败关闭。
+- 候选容量由`limit × rerank_factor`、`max_rerank_candidates`和overlay规模共同约束。候选随后
+  进入既有FP32 page route重排，最终分数逐项来自authority向量；overlay插入、更新和删除不会
+  被近似base遮蔽。小租户由`exact_scan_threshold`保留原精确扫描路径。
+- model digest、页CRC、route fence、目录计数、artifact manifest和metadata shape在打开/扫描时
+  交叉绑定；旧文件、缺文件、错provider/format/model和截断均拒绝，不静默退回低完整性模式。
+- 管理`FullArtifact`除manifest全文件摘要外，还逐租户遍历码目录/码路由、打开每个provider页、
+  执行受预算估计并核对route/data连续性和全局计数；查询指标独立记录量化查询、码记录、码页、
+  extent与物理码字节，不与FP32 data指标混淆。
 
 ## 自动化证据
 
-`cargo test -p cognivium-index-api -p cognivium-vector-rabitq --all-features` 当前执行
-29 项 API 测试和 24 项量化测试。新增覆盖包括 L2/Cosine、65→128 padding、空/多页、一次
+`cargo test -p cognivium-index-api -p cognivium-vector-rabitq --all-features`覆盖SPI/provider；
+`cargo test -p cognivium-index-vector-paged --all-features`当前通过77项单元测试（另有4项
+需显式持久介质环境的性能测试被忽略）。新增覆盖包括L2/Cosine、65→128 padding、空/多页、一次
 prepared query 跨页使用、预算少一、越界 ordinal、CRC/digest 每类损坏、错 seed、错 model、
-portable/Auto 对拍和内存合同。
+portable/Auto 对拍和内存合同，以及format 1.2八文件发布/重开/查询、External八文件计划、
+精确FP32结果和overlay更新/删除/插入。
 
 冻结的跨架构 artifact BLAKE3 如下；任何格式变化必须升级 provider format并保留旧 reader：
 
@@ -37,11 +54,8 @@ portable/Auto 对拍和内存合同。
 
 ## 尚未关闭
 
-- 分页向量 1.2 的 model/code-directory/code-route/code-data 流式构建、range open、顺序租户
-  扫描和现有 FP32 routed rerank 集成。
-- External final run 的可重放训练/分页编码、workspace/final 文件数与容量计划，以及失败不发布。
 - 领域金标 Recall@K/oversampling 激活阈值、百万级峰值 RSS、物理 HDD cold/warm/mixed I/O
   放大和前台/重建干扰。
 - 原生 ARM64 model/page golden、NEON bit-exact、完整 E2E 与性能；cross compile 只能证明依赖图。
 
-在这些门禁完成前，新 provider 是可复用 foundation，不作为分页冷层默认或用户可配置生产路径。
+在这些门禁完成前，路径保持显式配置，不作为分页冷层默认；未提交物理介质报告前不得标注性能收益。

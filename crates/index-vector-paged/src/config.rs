@@ -1,6 +1,8 @@
 use cognivium_common::{Digest, Result, StableError};
+use cognivium_index_api::quantization::VectorQuantizationSpec;
 use cognivium_index_api::{VectorMetric, VectorMetricSpec, VectorNormalization};
 use cognivium_page_codec::PageCodecKey;
+use cognivium_types::ProviderId;
 use serde::{Deserialize, Serialize};
 
 pub(crate) const MIN_PAGE_BYTES: usize = 16 * 1024;
@@ -20,6 +22,45 @@ pub enum PagedVectorCompression {
     #[default]
     AdaptiveLz4Fast,
     AdaptiveZstdLevel1,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct PagedVectorCandidateQuantization {
+    pub provider_id: String,
+    pub build_seed: u64,
+    pub rerank_factor: u16,
+    pub exact_scan_threshold: u64,
+}
+
+impl Default for PagedVectorCandidateQuantization {
+    fn default() -> Self {
+        Self {
+            provider_id: "builtin.vector.segmented-rabitq4".into(),
+            build_seed: 7,
+            rerank_factor: 8,
+            exact_scan_threshold: 4_096,
+        }
+    }
+}
+
+impl PagedVectorCandidateQuantization {
+    pub(crate) fn provider(&self) -> Result<ProviderId> {
+        ProviderId::parse(self.provider_id.clone()).map_err(|_| {
+            StableError::new(
+                "INVALID_INDEX_CONFIG",
+                "candidate quantization provider_id is invalid",
+            )
+        })
+    }
+
+    pub(crate) fn spec(&self, config: &PagedVectorConfig) -> VectorQuantizationSpec {
+        VectorQuantizationSpec {
+            dimension: config.dimension,
+            metric: config.metric,
+            build_seed: self.build_seed,
+        }
+    }
 }
 
 impl PagedVectorCompression {
@@ -57,6 +98,8 @@ pub struct PagedVectorConfig {
     pub max_overlay_documents: u64,
     pub max_query_k: u32,
     pub max_rerank_candidates: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidate_quantization: Option<PagedVectorCandidateQuantization>,
 }
 
 impl Default for PagedVectorConfig {
@@ -76,6 +119,7 @@ impl Default for PagedVectorConfig {
             max_overlay_documents: 100_000,
             max_query_k: 10_000,
             max_rerank_candidates: 100_000,
+            candidate_quantization: None,
         }
     }
 }
@@ -109,6 +153,19 @@ pub(crate) fn validate_config(config: &PagedVectorConfig) -> Result<()> {
         || config.max_overlay_documents == 0
         || config.max_query_k == 0
         || config.max_rerank_candidates == 0
+        || config
+            .candidate_quantization
+            .as_ref()
+            .is_some_and(|candidate| {
+                candidate.rerank_factor == 0
+                    || candidate.rerank_factor > 64
+                    || candidate.exact_scan_threshold == 0
+                    || candidate.exact_scan_threshold > config.max_documents
+                    || u64::from(config.max_query_k)
+                        .checked_mul(u64::from(candidate.rerank_factor))
+                        .is_none_or(|value| value > u64::from(config.max_rerank_candidates))
+                    || candidate.provider().is_err()
+            })
     {
         return Err(StableError::new(
             "INVALID_INDEX_CONFIG",

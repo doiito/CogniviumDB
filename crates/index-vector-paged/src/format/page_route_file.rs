@@ -148,6 +148,123 @@ impl PageRouteIndex {
         )
     }
 
+    /// Visits every leaf fence in physical resource order while retaining at
+    /// most one decoded route node. The route height is format-bounded.
+    pub(crate) fn visit_tenant_fences(
+        &self,
+        tenant: &TenantId,
+        location: RouteLocation,
+        budget: &mut ResourceBudget,
+        metrics: &PagedVectorMetrics,
+        mut visitor: impl FnMut(&PageFence, &mut ResourceBudget) -> Result<()>,
+    ) -> Result<()> {
+        validate_route_location(location, self.source.len())?;
+        let root = NodeLocator {
+            offset: location.root_offset,
+            bytes: location.root_bytes,
+            level: location.height - 1,
+            crc32: None,
+        };
+        let mut state = RouteVisitState::default();
+        let entries = self.visit_node(
+            tenant_digest(tenant.as_str()),
+            location,
+            root,
+            budget,
+            metrics,
+            &mut state,
+            &mut visitor,
+        )?;
+        if entries != u64::from(location.entry_count)
+            || state.leaves != u64::from(location.leaf_count)
+        {
+            return Err(corrupt(
+                "route traversal counts disagree with the tenant locator",
+            ));
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn visit_node(
+        &self,
+        tenant_digest: [u8; 32],
+        route: RouteLocation,
+        locator: NodeLocator,
+        budget: &mut ResourceBudget,
+        metrics: &PagedVectorMetrics,
+        state: &mut RouteVisitState,
+        visitor: &mut dyn FnMut(&PageFence, &mut ResourceBudget) -> Result<()>,
+    ) -> Result<u64> {
+        let node = self.load_node(tenant_digest, route, locator, budget, metrics)?;
+        match node.kind {
+            RouteNodeKind::Leaf => {
+                state.leaves = state
+                    .leaves
+                    .checked_add(1)
+                    .ok_or_else(|| corrupt("route leaf count overflows"))?;
+                let mut count = 0_u64;
+                for entry in &node.entries {
+                    let RouteNodeEntry::Leaf(fence) = entry else {
+                        return Err(corrupt("route leaf contains an internal child"));
+                    };
+                    if state
+                        .previous_resource
+                        .as_deref()
+                        .is_some_and(|previous| previous >= fence.first_resource.as_str())
+                        || state
+                            .previous_data_end
+                            .is_some_and(|end| end != fence.data_offset)
+                    {
+                        return Err(corrupt("route leaf traversal is not globally contiguous"));
+                    }
+                    visitor(fence, budget)?;
+                    state.previous_resource = Some(fence.last_resource.clone());
+                    state.previous_data_end =
+                        fence.data_offset.checked_add(u64::from(fence.data_bytes));
+                    if state.previous_data_end.is_none() {
+                        return Err(corrupt("route leaf data range overflows"));
+                    }
+                    count = count
+                        .checked_add(1)
+                        .ok_or_else(|| corrupt("route entry count overflows"))?;
+                }
+                Ok(count)
+            }
+            RouteNodeKind::Internal => {
+                let mut count = 0_u64;
+                for entry in &node.entries {
+                    let RouteNodeEntry::Internal(child) = entry else {
+                        return Err(corrupt("route internal node contains a leaf fence"));
+                    };
+                    let child_count = self.visit_node(
+                        tenant_digest,
+                        route,
+                        NodeLocator {
+                            offset: child.child_offset,
+                            bytes: child.child_bytes,
+                            level: child.child_level,
+                            crc32: Some(child.child_crc32),
+                        },
+                        budget,
+                        metrics,
+                        state,
+                        visitor,
+                    )?;
+                    if child_count != u64::from(child.entry_count) {
+                        return Err(corrupt(
+                            "route child traversal count disagrees with its parent",
+                        ));
+                    }
+                    count = count
+                        .checked_add(child_count)
+                        .ok_or_else(|| corrupt("route entry count overflows"))?;
+                }
+                Ok(count)
+            }
+        }
+    }
+
     fn load_node(
         &self,
         tenant_digest: [u8; 32],
@@ -179,6 +296,13 @@ impl PageRouteIndex {
         metrics.record_route_node_verified();
         Ok(node)
     }
+}
+
+#[derive(Default)]
+struct RouteVisitState {
+    leaves: u64,
+    previous_resource: Option<String>,
+    previous_data_end: Option<u64>,
 }
 
 fn internal_child_ranges(

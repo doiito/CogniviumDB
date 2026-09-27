@@ -1,6 +1,6 @@
 # ADR 0296：共享模型的分段向量量化与 HDD 冷层候选扫描
 
-- 状态：Accepted；先实现 provider-neutral SPI 与 Extended RaBitQ 适配，再接入分页冷层 1.2
+- 状态：Accepted；SPI、Extended RaBitQ 适配和分页冷层 1.2 已实现，生产默认激活仍受质量与物理介质门禁约束
 - 日期：2026-09-27
 - 关联：ADR-0278、ADR-0294、ADR-0295、分页向量 1.1、HDD 存储最终设计
 

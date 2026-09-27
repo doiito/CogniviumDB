@@ -7,14 +7,16 @@ mod page_route;
 mod page_route_file;
 mod page_route_scrub;
 mod page_route_stream;
+mod quantized_data;
 
 pub(crate) use bytes::read_source_vec;
 pub(crate) use data::{
     DATA_HEADER_BYTES, DataBuildSummary, DataIndex, DataPlan, DataPlanAccumulator,
-    DataStreamSummary, MAX_PAGE_HEADER_BYTES, PageFence, TenantScanContext, maximum_data_bytes,
-    plan_page_fences, validate_vector, write_data, write_data_cursor, write_data_cursor_observed,
+    DataStreamSummary, MAX_PAGE_HEADER_BYTES, PageFence, TenantScanContext, encoded_record_bytes,
+    maximum_data_bytes, plan_page_fences, validate_vector, write_data, write_data_cursor,
+    write_data_cursor_observed,
 };
-pub(crate) use data_stream::OrderedRecordCursor;
+pub(crate) use data_stream::{MapRecordCursor, OrderedRecordCursor};
 pub(crate) use directory::{
     DirectoryIndex, EncodedDirectoryBranch, EncodedDirectoryLeaf, inspect_root_memory,
     maximum_directory_bytes, maximum_directory_shape, maximum_routed_directory_bytes,
@@ -31,6 +33,10 @@ pub(crate) use page_route_file::{
 };
 pub(crate) use page_route_stream::{
     RouteStreamWriter, route_location_digest, update_route_location_digest,
+};
+pub(crate) use quantized_data::{
+    QUANTIZED_DATA_HEADER_BYTES, QuantizedDataIndex, QuantizedDataSummary,
+    maximum_quantized_data_bytes, write_quantized_data_cursor,
 };
 
 #[cfg(test)]

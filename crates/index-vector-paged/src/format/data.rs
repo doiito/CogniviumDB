@@ -864,7 +864,7 @@ impl<'a> SequentialRangeReader<'a> {
     }
 }
 
-fn encoded_record_bytes(config: &PagedVectorConfig, key: &DocumentKey) -> Result<usize> {
+pub(crate) fn encoded_record_bytes(config: &PagedVectorConfig, key: &DocumentKey) -> Result<usize> {
     if key.id.is_empty() || key.id.len() > MAX_STRING_BYTES {
         return Err(limit("resource ID exceeds vector format limit"));
     }
@@ -1744,6 +1744,7 @@ mod tests {
             max_overlay_documents: 10,
             max_query_k: 10,
             max_rerank_candidates: 100,
+            candidate_quantization: None,
         }
     }
 

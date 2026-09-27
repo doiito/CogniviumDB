@@ -7,16 +7,21 @@ use cognivium_index_api::{
     ArtifactBuildSink, ArtifactFileEmitter, ArtifactSetProducer, FormatVersion,
 };
 
+use crate::build::quantized::{
+    MapCursorFactory, QuantizedBuildContext, QuantizedDataEmitter, QuantizedRouteEmitter,
+    train_model,
+};
 use crate::config::MAX_METADATA_BYTES;
 use crate::format::{
-    DataBuildSummary, build_page_routes, maximum_data_bytes, maximum_directory_bytes,
-    maximum_directory_shape, maximum_routed_directory_bytes, plan_page_fences, write_data,
-    write_directory, write_routed_directory,
+    DataBuildSummary, DataPlanAccumulator, build_page_routes, maximum_data_bytes,
+    maximum_directory_bytes, maximum_directory_shape, maximum_routed_directory_bytes,
+    plan_page_fences, write_data, write_directory, write_routed_directory,
 };
 use crate::model::{DocumentKey, VectorRecord};
 use crate::{
-    ArtifactMetadata, DATA_FILE, DIRECTORY_FILE, META_FILE, PAGE_ROUTE_FILE, PageRouteMetadata,
-    PagedVectorConfig, PagedVectorResources,
+    ArtifactMetadata, CandidateQuantizationMetadata, DATA_FILE, DIRECTORY_FILE, META_FILE,
+    PAGE_ROUTE_FILE, PageRouteMetadata, PagedVectorConfig, PagedVectorResources, QUANT_DATA_FILE,
+    QUANT_DIRECTORY_FILE, QUANT_MODEL_FILE, QUANT_ROUTE_FILE,
 };
 
 #[derive(Debug)]
@@ -26,6 +31,7 @@ pub(crate) struct PagedArtifactProducer {
     resources: PagedVectorResources,
     format: FormatVersion,
     maximum_total_bytes: u64,
+    quantized: Option<QuantizedBuildContext>,
 }
 
 impl PagedArtifactProducer {
@@ -36,7 +42,7 @@ impl PagedArtifactProducer {
         format: FormatVersion,
     ) -> Result<Self> {
         let data = maximum_data_bytes(&records, &config)?;
-        let routed = format.minor == 1;
+        let routed = format.minor >= 1;
         let directory = maximum_directory_for_records(&records, &config, routed)?;
         let route = if routed {
             let fences = plan_page_fences(&records, &config)?;
@@ -46,9 +52,43 @@ impl PagedArtifactProducer {
         } else {
             0
         };
+        let quantized = if let Some(candidate) = &config.candidate_quantization {
+            if format.minor != 2 {
+                return Err(limit(
+                    "candidate quantization requires paged vector format 1.2",
+                ));
+            }
+            let mut planner = DataPlanAccumulator::new(&config);
+            for key in records.keys() {
+                planner.push(key)?;
+            }
+            let plan = planner.finish()?;
+            let quantizer = resources
+                .segmented_quantizers
+                .quantizer(&candidate.provider()?)?;
+            let spec = candidate.spec(&config);
+            let factory = Arc::new(MapCursorFactory::new(records.clone()));
+            let model = train_model(factory.as_ref(), quantizer.as_ref(), spec, plan)?;
+            Some(QuantizedBuildContext::new(
+                factory, quantizer, model, spec, plan, &config,
+            )?)
+        } else {
+            None
+        };
+        let quantized_bytes = if let Some(context) = &quantized {
+            context
+                .maximum_data_bytes()?
+                .checked_add(context.model_artifact().len() as u64)
+                .and_then(|value| value.checked_add(directory))
+                .and_then(|value| value.checked_add(route))
+                .ok_or_else(|| limit("quantized artifact maximum bytes overflow"))?
+        } else {
+            0
+        };
         let maximum_total_bytes = data
             .checked_add(directory)
             .and_then(|bytes| bytes.checked_add(route))
+            .and_then(|bytes| bytes.checked_add(quantized_bytes))
             .and_then(|bytes| bytes.checked_add(MAX_METADATA_BYTES as u64))
             .ok_or_else(|| limit("paged vector artifact maximum bytes overflow"))?;
         Ok(Self {
@@ -57,6 +97,7 @@ impl PagedArtifactProducer {
             resources,
             format,
             maximum_total_bytes,
+            quantized,
         })
     }
 
@@ -67,7 +108,8 @@ impl PagedArtifactProducer {
 
 impl ArtifactSetProducer for PagedArtifactProducer {
     fn file_count(&self) -> usize {
-        if self.format.minor == 1 { 4 } else { 3 }
+        let base = if self.format.minor >= 1 { 4 } else { 3 };
+        base + usize::from(self.quantized.is_some()) * 4
     }
 
     fn maximum_total_bytes(&self) -> u64 {
@@ -94,7 +136,7 @@ impl ArtifactSetProducer for PagedArtifactProducer {
             ));
         }
 
-        let (locations, page_route) = if self.format.minor == 1 {
+        let (locations, page_route) = if self.format.minor >= 1 {
             let route = build_page_routes(&summary.page_fences, self.config.directory_leaf_bytes)?;
             let locations = bind_route_locations(&summary.locations, &route.locations)?;
             let route_metadata = PageRouteMetadata {
@@ -134,6 +176,82 @@ impl ArtifactSetProducer for PagedArtifactProducer {
             ));
         }
 
+        let candidate_quantization = if let Some(context) = self.quantized {
+            let expected_route = page_route
+                .as_ref()
+                .ok_or_else(|| corrupt("quantized build has no exact page route"))?;
+            let layout = context.plan_layout()?;
+            if layout.route.summary.file_bytes != expected_route.bytes
+                || layout.route.summary.node_count != expected_route.nodes
+                || layout.route.summary.leaf_count != expected_route.leaves
+                || layout.route.summary.entry_count != expected_route.entries
+                || layout.route.summary.maximum_height != expected_route.maximum_height
+                || layout.data.page_count != summary.page_count
+                || layout.data.record_count != self.records.len() as u64
+            {
+                return Err(corrupt(
+                    "quantized and exact page-route topologies disagree",
+                ));
+            }
+            let model_shape = context.model_shape()?;
+            let model_bytes = context.model_artifact();
+            let mut model = RouteBytesEmitter {
+                bytes: model_bytes.as_ref().clone(),
+            };
+            let model_file = sink.write_file(QUANT_MODEL_FILE, &mut model)?;
+
+            let mut route = QuantizedRouteEmitter::new(context.clone(), layout.clone());
+            let route_file = sink.write_file(QUANT_ROUTE_FILE, &mut route)?;
+            let route_summary = route
+                .summary()
+                .ok_or_else(|| corrupt("quantized route emitter returned no summary"))?;
+            if route_file.bytes != route_summary.summary.file_bytes {
+                return Err(corrupt("quantized route byte count disagrees"));
+            }
+
+            let mut data = QuantizedDataEmitter::new(context.clone(), layout)?;
+            let data_file = sink.write_file(QUANT_DATA_FILE, &mut data)?;
+            let data_summary = data
+                .summary()
+                .ok_or_else(|| corrupt("quantized data emitter returned no summary"))?;
+            if data_file.bytes != data_summary.file_bytes {
+                return Err(corrupt("quantized data byte count disagrees"));
+            }
+
+            let mut quant_directory_bytes = None;
+            let mut quant_directory = DirectoryEmitter {
+                locations: &locations,
+                config: &self.config,
+                record_count: self.records.len() as u64,
+                maximum_bytes: maximum_routed_directory_bytes(&locations, &self.config)?,
+                emitted_bytes: &mut quant_directory_bytes,
+                routed: true,
+            };
+            let quant_directory_file =
+                sink.write_file(QUANT_DIRECTORY_FILE, &mut quant_directory)?;
+            if quant_directory_bytes != Some(quant_directory_file.bytes) {
+                return Err(corrupt("quantized directory byte count disagrees"));
+            }
+            Some(CandidateQuantizationMetadata {
+                provider_id: context.quantizer_identity().provider_id.as_str().to_owned(),
+                provider_format: context.quantizer_format(),
+                model_digest: model_shape.model_digest,
+                model_bytes: model_file.bytes,
+                directory_bytes: quant_directory_file.bytes,
+                route: PageRouteMetadata {
+                    bytes: route_summary.summary.file_bytes,
+                    nodes: route_summary.summary.node_count,
+                    leaves: route_summary.summary.leaf_count,
+                    entries: route_summary.summary.entry_count,
+                    maximum_height: route_summary.summary.maximum_height,
+                },
+                data_bytes: data_file.bytes,
+                page_count: data_summary.page_count,
+            })
+        } else {
+            None
+        };
+
         let metadata = ArtifactMetadata {
             format: self.format,
             config: self.config,
@@ -145,6 +263,7 @@ impl ArtifactSetProducer for PagedArtifactProducer {
             raw_pages: summary.raw_pages,
             compressed_pages: summary.compressed_pages,
             page_route,
+            candidate_quantization,
         };
         let bytes = serde_json::to_vec(&metadata)
             .map_err(|value| StableError::new("INDEX_FORMAT", value.to_string()))?;

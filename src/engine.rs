@@ -16,6 +16,7 @@ use cognivium_deletion_api::DeletionProofRegistry;
 use cognivium_graph_analytics_api::{GraphAnalyticsQuery, GraphAnalyticsResponse};
 use cognivium_index_ann::AnnIndexProvider;
 use cognivium_index_api::quantization::VectorQuantizerRegistry;
+use cognivium_index_api::segmented_quantization::SegmentedVectorQuantizerRegistry;
 use cognivium_index_api::{
     AnalyzerRegistry, ArtifactKey, ArtifactManifest, ArtifactManifestSeed, ArtifactOpenMode,
     ArtifactStore, DeltaOperation, FormatVersion, FullTextMode, GraphEdgeDelta, Index, IndexDelta,
@@ -68,7 +69,8 @@ use cognivium_types::{CommitSeq, Domain, Generation, IndexId, ProviderId, Resour
 use cognivium_vector_graph::DeterministicLayeredGraph;
 use cognivium_vector_quantized::{PortableBf16, PortableFp16, PortableSq8};
 use cognivium_vector_rabitq::{
-    PortableRaBitQ1, PortableRaBitQ4, PortableRaBitQ7, RaBitQKernelPolicy,
+    PortableRaBitQ1, PortableRaBitQ4, PortableRaBitQ7, RaBitQKernelPolicy, SegmentedRaBitQ4,
+    SegmentedRaBitQ7,
 };
 use cognivium_vector_rabitq_graph::QuantizedLayeredGraph;
 
@@ -1193,10 +1195,22 @@ impl Database {
         let artifact_recovery =
             reconcile_reclaimed_artifacts(&state, &artifact_store, None, index_startup_mode)
                 .map_err(index_error)?;
+        let segmented_quantizers = Arc::new(SegmentedVectorQuantizerRegistry::default());
+        segmented_quantizers
+            .register(Arc::new(SegmentedRaBitQ4::with_kernel_policy(
+                RaBitQKernelPolicy::Auto,
+            )))
+            .map_err(index_error)?;
+        segmented_quantizers
+            .register(Arc::new(SegmentedRaBitQ7::with_kernel_policy(
+                RaBitQKernelPolicy::Auto,
+            )))
+            .map_err(index_error)?;
         let paged_vector_resources = PagedVectorResources {
             page_codecs: page_codecs.clone(),
             query_memory: paged_vector_query_memory.clone(),
             metrics: PagedVectorMetrics::default(),
+            segmented_quantizers,
         };
         let paged_vector_metrics = paged_vector_resources.metrics.clone();
         let paged_fulltext_resources = PagedFullTextResources {

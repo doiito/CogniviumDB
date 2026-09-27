@@ -266,12 +266,13 @@ fn run_case(
         max_overlay_documents: 100_000,
         max_query_k: 1_000,
         max_rerank_candidates: 100_000,
+        candidate_quantization: None,
     };
     let normalized = provider
         .normalize_config(&serde_json::to_vec(&config).unwrap())
         .unwrap();
     let format = provider.preferred_format();
-    assert_eq!((format.major, format.minor), (1, 1));
+    assert_eq!((format.major, format.minor), (1, 2));
     let capabilities = provider.capabilities_for_format(format).unwrap();
     assert!(
         capabilities

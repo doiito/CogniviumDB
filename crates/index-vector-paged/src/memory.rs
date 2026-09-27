@@ -242,6 +242,34 @@ pub(crate) fn rerank_query_scratch_bytes(
         .ok_or_else(|| contract("paged vector rerank query memory overflow"))
 }
 
+pub(crate) fn quantized_query_scratch_bytes(
+    config: &PagedVectorConfig,
+    candidates: usize,
+) -> Result<usize> {
+    let prepared_query = usize::try_from(config.dimension)
+        .ok()
+        .and_then(|dimension| dimension.checked_mul(std::mem::size_of::<f32>() * 3))
+        .ok_or_else(|| contract("quantized prepared-query memory overflow"))?;
+    let code_extent = config
+        .scan_extent_bytes()
+        .checked_add(config.data_page_bytes)
+        .and_then(|bytes| bytes.checked_add(MAX_PAGE_HEADER_BYTES))
+        .ok_or_else(|| contract("quantized code extent memory overflow"))?;
+    let route_nodes = config
+        .directory_leaf_bytes
+        .checked_mul(2)
+        .ok_or_else(|| contract("quantized route memory overflow"))?;
+    let candidate_work = candidates
+        .checked_mul(MAX_STRING_BYTES + 192)
+        .ok_or_else(|| contract("quantized candidate memory overflow"))?;
+    prepared_query
+        .checked_add(code_extent)
+        .and_then(|bytes| bytes.checked_add(route_nodes))
+        .and_then(|bytes| bytes.checked_add(candidate_work))
+        .and_then(|bytes| bytes.checked_add(64 * 1024))
+        .ok_or_else(|| contract("quantized query memory overflow"))
+}
+
 pub(crate) fn scrub_scratch_bytes(config: &PagedVectorConfig) -> Result<usize> {
     // One directory branch/leaf, one encoded+decoded route frontier per tree
     // level, one coalesced data extent, codec page scratch, and the streaming

@@ -183,5 +183,8 @@ WAL 恢复内存由独立 `WalRecoveryMemory` capability 管理，但其 child �
 向量量化同时提供整体 artifact 与共享模型分段 SPI。分段训练只依赖可重放顺序 source；模型
 拥有中心/旋转/码本，码页只保存模型摘要绑定的记录，prepared query 以类型安全的进程内状态
 完成一次预处理后跨页复用。分页存储只能通过 registry/trait 打开模型和页，不得解析具体算法
-布局；近似码只产生候选，FP32 authority 保留最终距离和稳定排序所有权。详见
+布局；format 1.2 把model/code-directory/code-route/code-data作为四个可选artifact，外排最终run
+可重放训练并按精确页边界编码。租户码页按物理offset合并顺序extent，近似码只产生候选，现有
+FP32 page route保留最终距离、overlay合并和稳定排序所有权。配置未显式启用时不生成或读取这些
+文件，1.0/1.1继续兼容。详见
 [ADR-0296](adr/0296-segmented-vector-quantization-cold-scan.md)。

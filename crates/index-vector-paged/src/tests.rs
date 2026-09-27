@@ -15,6 +15,7 @@ use cognivium_index_api::{
 use cognivium_index_artifact_local::LocalArtifactStore;
 use cognivium_index_runtime::IndexMemoryRuntime;
 use cognivium_types::{CommitSeq, Domain, Generation, IndexId, ProviderId, ResourceId, TenantId};
+use cognivium_vector_rabitq::SegmentedRaBitQ4;
 use tempfile::TempDir;
 
 use super::*;
@@ -23,9 +24,14 @@ use crate::format::DATA_HEADER_BYTES;
 const DIMENSION: usize = 16;
 
 fn provider(query_memory_bytes: usize) -> PagedVectorIndexProvider {
+    let resources = PagedVectorResources::isolated(query_memory_bytes);
+    resources
+        .segmented_quantizers
+        .register(Arc::new(SegmentedRaBitQ4::new()))
+        .unwrap();
     PagedVectorIndexProvider::new(
         ProviderId::parse("builtin.vector.paged-exact").unwrap(),
-        PagedVectorResources::isolated(query_memory_bytes),
+        resources,
     )
 }
 
@@ -45,6 +51,7 @@ fn config(compression: PagedVectorCompression) -> PagedVectorConfig {
         max_overlay_documents: 1_000,
         max_query_k: 100,
         max_rerank_candidates: 10_000,
+        candidate_quantization: None,
     }
 }
 
@@ -86,7 +93,11 @@ fn descriptor_with_minor(
 }
 
 fn vector(seed: usize) -> Vec<f32> {
-    (0..DIMENSION)
+    vector_dim(seed, DIMENSION)
+}
+
+fn vector_dim(seed: usize, dimension: usize) -> Vec<f32> {
+    (0..dimension)
         .map(|column| {
             let value = ((seed.wrapping_mul(17) + column.wrapping_mul(31)) % 97) as f32;
             (value + 1.0) / 97.0
@@ -420,6 +431,110 @@ fn format_one_candidate_route_artifact_reopens_without_changing_exact_scan() {
 }
 
 #[test]
+fn format_two_quantized_candidates_are_persisted_and_exactly_reranked() {
+    let deltas = (0..128)
+        .map(|row| {
+            upsert(
+                row as u64 + 1,
+                "tenant-alpha",
+                &format!("vector-{row:05}"),
+                vector_dim(row, 64),
+            )
+        })
+        .collect::<Vec<_>>();
+    let needle = vector_dim(37, 64);
+    let mut configuration = config(PagedVectorCompression::AdaptiveLz4Fast);
+    configuration.dimension = 64;
+    configuration.candidate_quantization = Some(PagedVectorCandidateQuantization {
+        rerank_factor: 32,
+        exact_scan_threshold: 1,
+        ..PagedVectorCandidateQuantization::default()
+    });
+    let opened = publish_and_open_minor(configuration, &deltas, 64 * 1024 * 1024, 2);
+    assert_eq!(opened.manifest.body.files.len(), 8);
+    for name in [
+        QUANT_MODEL_FILE,
+        QUANT_DIRECTORY_FILE,
+        QUANT_ROUTE_FILE,
+        QUANT_DATA_FILE,
+    ] {
+        assert!(opened.manifest.body.files.contains_key(name));
+    }
+    let snapshot = opened.index.watermark().delta_seq;
+    let mut one_short = ResourceBudget::new(
+        255,
+        1024 * 1024 * 1024,
+        Deadline::after(Duration::from_secs(10)),
+    );
+    let error = opened
+        .index
+        .search(
+            &query("tenant-alpha", needle.clone(), 25, snapshot),
+            &mut one_short,
+        )
+        .unwrap_err();
+    assert_eq!(error.code, "BUDGET_EXCEEDED");
+    assert_eq!(opened.provider.metrics_snapshot().quantized_queries, 0);
+    let actual = opened
+        .index
+        .search(
+            &query("tenant-alpha", needle.clone(), 25, snapshot),
+            &mut budget(),
+        )
+        .unwrap();
+    assert_eq!(
+        observed(&actual),
+        expected(&deltas, "tenant-alpha", &needle, 25)
+    );
+    let metrics = opened.provider.metrics_snapshot();
+    assert_eq!(metrics.quantized_queries, 1);
+    assert_eq!(metrics.quantized_code_records, 128);
+    assert!(metrics.quantized_code_pages > 0);
+    assert!(metrics.quantized_code_extents > 0);
+    assert!(metrics.quantized_code_bytes > 0);
+    let inserted = vector_dim(9_999, 64);
+    opened
+        .index
+        .apply(&[
+            IndexDelta {
+                prior_vector_presence: Some(true),
+                ..upsert(129, "tenant-alpha", "vector-00037", vector_dim(8_888, 64))
+            },
+            delete(130, "tenant-alpha", "vector-00038"),
+            upsert(131, "tenant-alpha", "vector-inserted", inserted.clone()),
+        ])
+        .unwrap();
+    let updated = opened
+        .index
+        .search(
+            &query(
+                "tenant-alpha",
+                inserted,
+                25,
+                opened.index.watermark().delta_seq,
+            ),
+            &mut budget(),
+        )
+        .unwrap();
+    assert!(
+        updated
+            .ids
+            .contains(&ResourceId::parse("vector-inserted").unwrap())
+    );
+    assert!(
+        !updated
+            .ids
+            .contains(&ResourceId::parse("vector-00038").unwrap())
+    );
+    let report = opened.index.scrub(&mut budget()).unwrap();
+    assert_eq!(report.depth, IndexIntegrityDepth::FullArtifact);
+    assert_eq!(report.checked_files, 8);
+    assert_eq!(report.checked_entries, 128);
+    assert!(report.checked_pages >= 2);
+    opened.index.verify().unwrap();
+}
+
+#[test]
 fn deep_scrub_covers_legacy_and_routed_artifacts_for_every_codec() {
     let deltas = fixture();
     for (minor, compression) in [
@@ -516,6 +631,66 @@ fn deep_scrub_detects_cold_data_damage_after_open() {
     let error = opened.index.scrub(&mut budget()).unwrap_err();
     assert_eq!(error.code, "PAGED_VECTOR_CORRUPT");
     assert!(error.message.contains("digest"));
+    assert_eq!(opened.provider.query_memory_snapshot().memory.used, 0);
+}
+
+#[test]
+fn quantized_page_damage_fails_closed_after_verified_open() {
+    let deltas = (0..96)
+        .map(|row| {
+            upsert(
+                row as u64 + 1,
+                "tenant-alpha",
+                &format!("vector-{row:05}"),
+                vector_dim(row, 64),
+            )
+        })
+        .collect::<Vec<_>>();
+    let mut configuration = config(PagedVectorCompression::Raw);
+    configuration.dimension = 64;
+    configuration.candidate_quantization = Some(PagedVectorCandidateQuantization {
+        rerank_factor: 16,
+        exact_scan_threshold: 1,
+        ..PagedVectorCandidateQuantization::default()
+    });
+    let opened = publish_and_open_minor(configuration, &deltas, 32 * 1024 * 1024, 2);
+    let view = opened
+        .store
+        .export_view(
+            &opened.manifest.body.seed.key,
+            &opened.manifest.manifest_digest,
+        )
+        .unwrap();
+    let data_path = view
+        .files
+        .values()
+        .map(|(path, _)| path)
+        .find(|path| path.file_name().is_some_and(|name| name == QUANT_DATA_FILE))
+        .unwrap();
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(data_path)
+        .unwrap();
+    let offset = format::QUANTIZED_DATA_HEADER_BYTES as u64 + 20;
+    let mut byte = [0_u8; 1];
+    file.read_exact_at(&mut byte, offset).unwrap();
+    byte[0] ^= 0x80;
+    assert_eq!(file.write_at(&byte, offset).unwrap(), 1);
+    file.sync_data().unwrap();
+    let error = opened
+        .index
+        .search(
+            &query(
+                "tenant-alpha",
+                vector_dim(7, 64),
+                10,
+                opened.index.watermark().delta_seq,
+            ),
+            &mut budget(),
+        )
+        .unwrap_err();
+    assert_eq!(error.code, "PAGED_VECTOR_CORRUPT");
     assert_eq!(opened.provider.query_memory_snapshot().memory.used, 0);
 }
 
@@ -1133,7 +1308,7 @@ fn capability_contract_is_exact_and_range_open_only() {
     );
     assert_eq!(
         provider.preferred_format(),
-        FormatVersion { major: 1, minor: 1 }
+        FormatVersion { major: 1, minor: 2 }
     );
     assert_eq!(
         provider

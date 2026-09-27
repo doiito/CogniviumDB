@@ -7,6 +7,7 @@ mod format;
 mod memory;
 mod metrics;
 mod model;
+mod quantized_search;
 mod query_memory;
 mod rerank;
 mod scrub;
@@ -18,6 +19,9 @@ use std::sync::{Arc, RwLock};
 
 use cognivium_common::{Digest, ResourceBudget, Result, SharedMemoryBudget, StableError};
 use cognivium_index_api::memory::IndexMemoryEstimate;
+use cognivium_index_api::segmented_quantization::{
+    SegmentedVectorQuantizationModel, SegmentedVectorQuantizerRegistry,
+};
 use cognivium_index_api::{
     ArtifactOpenMode, ArtifactRangeSnapshot, ArtifactSetProducer, CapabilitySet,
     ConsistencyCapability, DeltaOperation, ExternalBuildPlan, ExternalBuildSourceShape,
@@ -32,12 +36,14 @@ use cognivium_types::{
 };
 use serde::{Deserialize, Serialize};
 
-pub use config::{PagedVectorCompression, PagedVectorConfig};
+pub use config::{PagedVectorCandidateQuantization, PagedVectorCompression, PagedVectorConfig};
 pub use metrics::{PagedVectorMetrics, PagedVectorMetricsSnapshot};
 pub use query_memory::{PagedVectorQueryMemory, PagedVectorQueryMemorySnapshot};
 
 use crate::build::PagedArtifactProducer;
-use crate::format::{DataIndex, DirectoryIndex, PageRouteIndex, TenantScanContext};
+use crate::format::{
+    DataIndex, DirectoryIndex, PageRouteIndex, QuantizedDataIndex, TenantScanContext,
+};
 use crate::model::{DocumentKey, OverlayData, VectorRecord};
 use crate::topk::StableTopK;
 
@@ -45,12 +51,18 @@ pub(crate) const META_FILE: &str = "vector.meta.json";
 pub(crate) const DIRECTORY_FILE: &str = "vector.directory.bin";
 pub(crate) const PAGE_ROUTE_FILE: &str = "vector.page-route.bin";
 pub(crate) const DATA_FILE: &str = "vector.data.bin";
+pub(crate) const QUANT_MODEL_FILE: &str = "vector.quant-model.bin";
+pub(crate) const QUANT_DIRECTORY_FILE: &str = "vector.quant-directory.bin";
+pub(crate) const QUANT_ROUTE_FILE: &str = "vector.quant-route.bin";
+pub(crate) const QUANT_DATA_FILE: &str = "vector.quant-data.bin";
+const MAX_QUANT_MODEL_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct PagedVectorResources {
     pub page_codecs: PageCodecRuntime,
     pub query_memory: PagedVectorQueryMemory,
     pub metrics: PagedVectorMetrics,
+    pub segmented_quantizers: Arc<SegmentedVectorQuantizerRegistry>,
 }
 
 impl PagedVectorResources {
@@ -59,6 +71,7 @@ impl PagedVectorResources {
             page_codecs,
             query_memory: PagedVectorQueryMemory::new(query_memory),
             metrics: PagedVectorMetrics::default(),
+            segmented_quantizers: Arc::new(SegmentedVectorQuantizerRegistry::default()),
         }
     }
 
@@ -67,6 +80,7 @@ impl PagedVectorResources {
             page_codecs: PageCodecRuntime::isolated_with_builtins(),
             query_memory: PagedVectorQueryMemory::isolated(query_memory_bytes),
             metrics: PagedVectorMetrics::default(),
+            segmented_quantizers: Arc::new(SegmentedVectorQuantizerRegistry::default()),
         }
     }
 }
@@ -85,6 +99,8 @@ struct ArtifactMetadata {
     compressed_pages: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     page_route: Option<PageRouteMetadata>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    candidate_quantization: Option<CandidateQuantizationMetadata>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -97,6 +113,19 @@ struct PageRouteMetadata {
     maximum_height: u16,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct CandidateQuantizationMetadata {
+    provider_id: String,
+    provider_format: FormatVersion,
+    model_digest: Digest,
+    model_bytes: u64,
+    directory_bytes: u64,
+    route: PageRouteMetadata,
+    data_bytes: u64,
+    page_count: u64,
+}
+
 #[derive(Debug)]
 enum BaseStorage {
     Memory(Arc<BTreeMap<DocumentKey, VectorRecord>>),
@@ -104,8 +133,17 @@ enum BaseStorage {
         directory: DirectoryIndex,
         data: DataIndex,
         routes: Option<Box<PageRouteIndex>>,
+        quantized: Option<Box<QuantizedBase>>,
         artifact: Box<ArtifactRangeSnapshot>,
     },
+}
+
+#[derive(Debug)]
+struct QuantizedBase {
+    directory: DirectoryIndex,
+    routes: PageRouteIndex,
+    data: QuantizedDataIndex,
+    model: Box<dyn SegmentedVectorQuantizationModel>,
 }
 
 #[derive(Debug)]
@@ -150,6 +188,11 @@ impl PagedVectorIndex {
                 "INVALID_VECTOR_QUERY",
                 "vector query limit is outside the configured range",
             ));
+        }
+        if let Some(result) =
+            quantized_search::search(self, tenant, query, limit, snapshot, budget)?
+        {
+            return Ok(result);
         }
         let _query_memory = self
             .resources
@@ -320,16 +363,24 @@ impl Index for PagedVectorIndex {
                 directory,
                 data,
                 routes,
+                quantized,
                 ..
             } => {
                 if directory.record_count != self.base_count
                     || data.record_count() != self.base_count
                     || data.page_count() > self.config.max_pages
-                    || (self.descriptor.format.minor == 1) != routes.is_some()
+                    || (self.descriptor.format.minor >= 1) != routes.is_some()
                     || routes.as_ref().is_some_and(|routes| {
                         let summary = routes.summary();
                         summary.entry_count != data.page_count()
                             || summary.tenant_count != directory.tenant_count
+                    })
+                    || quantized.as_ref().is_some_and(|quantized| {
+                        quantized.directory.record_count != self.base_count
+                            || quantized.data.record_count() != self.base_count
+                            || quantized.data.page_count() != data.page_count()
+                            || quantized.routes.summary().entry_count != data.page_count()
+                            || quantized.routes.summary().tenant_count != directory.tenant_count
                     })
                 {
                     return Err(corrupt("paged base shape is inconsistent"));
@@ -601,7 +652,7 @@ impl PagedVectorIndexProvider {
                 "descriptor provider does not match paged vector provider",
             ));
         }
-        if descriptor.format.major != 1 || descriptor.format.minor > 1 {
+        if descriptor.format.major != 1 || descriptor.format.minor > 2 {
             return Err(StableError::new(
                 "UNSUPPORTED_INDEX_FORMAT",
                 "paged vector index format major is unsupported",
@@ -614,6 +665,12 @@ impl PagedVectorIndexProvider {
             ));
         }
         let (config, _, digest) = config::parse_config(normalized_config)?;
+        if config.candidate_quantization.is_some() && descriptor.format.minor != 2 {
+            return Err(StableError::new(
+                "UNSUPPORTED_INDEX_FORMAT",
+                "candidate quantization requires paged vector format 1.2",
+            ));
+        }
         if digest != descriptor.config_digest {
             return Err(StableError::new(
                 "CONFIG_DIGEST_MISMATCH",
@@ -639,14 +696,14 @@ impl IndexProvider for PagedVectorIndexProvider {
     }
 
     fn preferred_format(&self) -> FormatVersion {
-        FormatVersion { major: 1, minor: 1 }
+        FormatVersion { major: 1, minor: 2 }
     }
 
     fn capabilities_for_format(&self, format: FormatVersion) -> Result<CapabilitySet> {
         let mut capabilities = self.capabilities();
         match (format.major, format.minor) {
             (1, 0) => Ok(capabilities),
-            (1, 1) => {
+            (1, 1) | (1, 2) => {
                 capabilities.queries.insert(QueryCapability::VectorRerank);
                 Ok(capabilities)
             }
@@ -678,7 +735,7 @@ impl IndexProvider for PagedVectorIndexProvider {
         memory::build(
             &self.validated(descriptor, normalized_config)?,
             deltas,
-            descriptor.format.minor == 1,
+            descriptor.format.minor >= 1,
         )
     }
 
@@ -738,7 +795,39 @@ impl IndexProvider for PagedVectorIndexProvider {
             .files
             .get(DIRECTORY_FILE)
             .ok_or_else(|| corrupt("paged vector directory file is missing"))?;
-        let root_memory = format::inspect_root_memory(directory.source.as_ref(), &config)?;
+        let mut root_memory = format::inspect_root_memory(directory.source.as_ref(), &config)?;
+        if let Some(candidate) = &config.candidate_quantization {
+            let quant_directory = artifact
+                .files
+                .get(QUANT_DIRECTORY_FILE)
+                .ok_or_else(|| corrupt("quantized directory file is missing"))?;
+            let quant_root = format::inspect_root_memory(quant_directory.source.as_ref(), &config)?;
+            let model_file = artifact
+                .files
+                .get(QUANT_MODEL_FILE)
+                .ok_or_else(|| corrupt("quantized model file is missing"))?;
+            if model_file.metadata.bytes == 0 || model_file.metadata.bytes > MAX_QUANT_MODEL_BYTES {
+                return Err(corrupt("quantized model size is invalid"));
+            }
+            let model_bytes = format::read_source_vec(
+                model_file.source.as_ref(),
+                0,
+                usize::try_from(model_file.metadata.bytes)
+                    .map_err(|_| corrupt("quantized model exceeds address space"))?,
+            )?;
+            let quantizer = self
+                .resources
+                .segmented_quantizers
+                .quantizer(&candidate.provider()?)?;
+            let model_memory =
+                quantizer.open_model_memory(candidate.spec(&config), &model_bytes)?;
+            root_memory = root_memory
+                .checked_add(quant_root)
+                .and_then(|value| value.checked_add(model_memory.peak_bytes))
+                .and_then(|value| value.checked_add(model_file.metadata.bytes))
+                .and_then(|value| value.checked_add(1024))
+                .ok_or_else(|| corrupt("quantized open memory overflows"))?;
+        }
         memory::open_range(&config, artifact, root_memory)
     }
 
@@ -755,8 +844,19 @@ impl IndexProvider for PagedVectorIndexProvider {
             DIRECTORY_FILE.to_owned(),
             DATA_FILE.to_owned(),
         ]);
-        if descriptor.format.minor == 1 {
+        if descriptor.format.minor >= 1 {
             expected.insert(PAGE_ROUTE_FILE.to_owned());
+        }
+        if config.candidate_quantization.is_some() {
+            if descriptor.format.minor != 2 {
+                return Err(corrupt("candidate quantization requires format 1.2"));
+            }
+            expected.extend([
+                QUANT_MODEL_FILE.to_owned(),
+                QUANT_DIRECTORY_FILE.to_owned(),
+                QUANT_ROUTE_FILE.to_owned(),
+                QUANT_DATA_FILE.to_owned(),
+            ]);
         }
         if artifact.files.keys().cloned().collect::<BTreeSet<_>>() != expected {
             return Err(corrupt("paged vector artifact file set is invalid"));
@@ -776,7 +876,7 @@ impl IndexProvider for PagedVectorIndexProvider {
         let data_file = &artifact.files[DATA_FILE];
         let directory = DirectoryIndex::open(directory_file.source.clone(), &config)?;
         let data = DataIndex::open(data_file.source.clone(), &config)?;
-        let routes = if descriptor.format.minor == 1 {
+        let routes = if descriptor.format.minor >= 1 {
             let route_metadata = metadata
                 .page_route
                 .as_ref()
@@ -806,6 +906,7 @@ impl IndexProvider for PagedVectorIndexProvider {
             }
             None
         };
+        let quantized = open_quantized_base(&config, &metadata, &artifact, &self.resources)?;
         if metadata.format != descriptor.format
             || metadata.config != config
             || metadata.vector_count != directory.record_count
@@ -820,8 +921,19 @@ impl IndexProvider for PagedVectorIndexProvider {
         }
         let base_watermark = artifact.manifest.body.seed.watermark;
         let root_memory = directory.root_memory_bytes();
+        let quantized_memory = if let Some(quantized) = &quantized {
+            quantized
+                .model
+                .resident_memory_bytes()?
+                .checked_add(quantized.directory.root_memory_bytes())
+                .and_then(|value| value.checked_add(1024))
+                .ok_or_else(|| corrupt("quantized base memory overflows"))?
+        } else {
+            0
+        };
         let base_structure_memory = root_memory
             .checked_add(if routes.is_some() { 512 } else { 0 })
+            .and_then(|value| value.checked_add(quantized_memory))
             .ok_or_else(|| corrupt("paged vector base memory overflow"))?;
         let base_resident = memory::paged_base_bytes(base_structure_memory)?;
         let overlay = Arc::new(OverlayData {
@@ -840,6 +952,7 @@ impl IndexProvider for PagedVectorIndexProvider {
                 directory,
                 data,
                 routes,
+                quantized,
                 artifact: Box::new(artifact),
             },
             base_count: metadata.vector_count,
@@ -853,6 +966,89 @@ impl IndexProvider for PagedVectorIndexProvider {
         index.verify()?;
         Ok(Box::new(index))
     }
+}
+
+fn open_quantized_base(
+    config: &PagedVectorConfig,
+    metadata: &ArtifactMetadata,
+    artifact: &ArtifactRangeSnapshot,
+    resources: &PagedVectorResources,
+) -> Result<Option<Box<QuantizedBase>>> {
+    let Some(candidate) = &config.candidate_quantization else {
+        if metadata.candidate_quantization.is_some() {
+            return Err(corrupt("unexpected candidate quantization metadata"));
+        }
+        return Ok(None);
+    };
+    let quantized_metadata = metadata
+        .candidate_quantization
+        .as_ref()
+        .ok_or_else(|| corrupt("candidate quantization metadata is missing"))?;
+    let provider = candidate.provider()?;
+    if quantized_metadata.provider_id != provider.as_str() {
+        return Err(corrupt(
+            "candidate quantization provider metadata disagrees",
+        ));
+    }
+    let quantizer = resources.segmented_quantizers.quantizer(&provider)?;
+    if quantizer.identity().format != quantized_metadata.provider_format {
+        return Err(corrupt("candidate quantization provider format disagrees"));
+    }
+    let model_file = artifact
+        .files
+        .get(QUANT_MODEL_FILE)
+        .ok_or_else(|| corrupt("candidate quantization model is missing"))?;
+    if model_file.metadata.bytes == 0 || model_file.metadata.bytes > MAX_QUANT_MODEL_BYTES {
+        return Err(corrupt("candidate quantization model size is invalid"));
+    }
+    let model_bytes = format::read_source_vec(
+        model_file.source.as_ref(),
+        0,
+        usize::try_from(model_file.metadata.bytes)
+            .map_err(|_| corrupt("candidate quantization model exceeds address space"))?,
+    )?;
+    let spec = candidate.spec(config);
+    let model_shape = quantizer.inspect_model(spec, &model_bytes)?;
+    if model_file.metadata.bytes != quantized_metadata.model_bytes
+        || model_shape.model_digest != quantized_metadata.model_digest
+        || model_shape.artifact_bytes != model_file.metadata.bytes
+    {
+        return Err(corrupt("candidate quantization model metadata disagrees"));
+    }
+    let model = quantizer.open_model(spec, &model_bytes)?;
+    model.verify()?;
+    let directory_file = &artifact.files[QUANT_DIRECTORY_FILE];
+    let route_file = &artifact.files[QUANT_ROUTE_FILE];
+    let data_file = &artifact.files[QUANT_DATA_FILE];
+    let directory = DirectoryIndex::open(directory_file.source.clone(), config)?;
+    let routes = PageRouteIndex::open(route_file.source.clone(), config.directory_leaf_bytes)?;
+    let data =
+        QuantizedDataIndex::open(data_file.source.clone(), config, &model_shape.model_digest)?;
+    let route = routes.summary();
+    let expected_route = &quantized_metadata.route;
+    if quantized_metadata.directory_bytes != directory_file.metadata.bytes
+        || quantized_metadata.data_bytes != data_file.metadata.bytes
+        || quantized_metadata.data_bytes != data.file_bytes()
+        || quantized_metadata.page_count != data.page_count()
+        || expected_route.bytes != route_file.metadata.bytes
+        || expected_route.bytes != route.file_bytes
+        || expected_route.nodes != route.node_count
+        || expected_route.leaves != route.leaf_count
+        || expected_route.entries != route.entry_count
+        || expected_route.maximum_height != route.maximum_height
+        || directory.record_count != metadata.vector_count
+        || directory.tenant_count != metadata.tenant_count
+        || data.record_count() != metadata.vector_count
+        || data.page_count() != metadata.page_count
+    {
+        return Err(corrupt("candidate quantization artifact shapes disagree"));
+    }
+    Ok(Some(Box::new(QuantizedBase {
+        directory,
+        routes,
+        data,
+        model,
+    })))
 }
 
 fn validate_artifact_binding(

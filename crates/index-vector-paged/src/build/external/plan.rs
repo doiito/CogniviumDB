@@ -136,6 +136,15 @@ pub(crate) fn build_plan_versioned(
         .checked_mul(2)
         .and_then(|bytes| bytes.checked_add(page_bytes))
         .ok_or_else(|| limit("external chunk memory bound overflow"))?;
+    let quantized_memory = if config.candidate_quantization.is_some() {
+        let padded = u64::from(config.dimension).div_ceil(64) * 64;
+        padded
+            .checked_mul(16)
+            .and_then(|bytes| bytes.checked_add(page_bytes.checked_mul(3)?))
+            .ok_or_else(|| limit("external quantized memory bound overflow"))?
+    } else {
+        0
+    };
     let final_memory = (MAX_ROOT_BYTES as u64)
         .checked_add(
             page_bytes
@@ -151,6 +160,7 @@ pub(crate) fn build_plan_versioned(
                 0
             })
         })
+        .and_then(|bytes| bytes.checked_add(quantized_memory))
         .ok_or_else(|| limit("external final memory bound overflow"))?;
     let memory = IndexMemoryEstimate::new(chunk_memory.max(merge_memory).max(final_memory), 0)?;
     let plan = ExternalBuildPlan {
@@ -160,7 +170,13 @@ pub(crate) fn build_plan_versioned(
         maximum_workspace_bytes,
         maximum_scratch_entries,
         maximum_final_bytes,
-        final_file_count: if routed { 4 } else { 3 },
+        final_file_count: if config.candidate_quantization.is_some() {
+            8
+        } else if routed {
+            4
+        } else {
+            3
+        },
         fan_in: policy.fan_in,
         maximum_runs,
         maximum_merge_passes,
@@ -201,6 +217,26 @@ fn final_bounds(config: &PagedVectorConfig, records: u64, routed: bool) -> Resul
     let total = data
         .checked_add(directory)
         .and_then(|bytes| bytes.checked_add(route))
+        .and_then(|bytes| {
+            if config.candidate_quantization.is_some() {
+                let padded = u64::from(config.dimension).div_ceil(64) * 64;
+                let model = 144_u64
+                    .checked_add(padded.checked_mul(4)?)?
+                    .checked_add(padded / 2)?;
+                let code_record = (MAX_STRING_BYTES as u64 + 2)
+                    .checked_add(padded.checked_mul(7)?.div_ceil(8))?
+                    .checked_add(12)?
+                    .checked_add(FINAL_PAGE_HEADER_BYTES)?;
+                let code_data = records.checked_mul(code_record)?.checked_add(160)?;
+                bytes
+                    .checked_add(model)?
+                    .checked_add(code_data)?
+                    .checked_add(directory)?
+                    .checked_add(route)
+            } else {
+                Some(bytes)
+            }
+        })
         .and_then(|bytes| bytes.checked_add(MAX_METADATA_BYTES as u64))
         .ok_or_else(|| limit("external final artifact byte bound overflow"))?;
     Ok((data, directory, total))

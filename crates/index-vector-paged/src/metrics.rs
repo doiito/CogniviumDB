@@ -27,6 +27,11 @@ struct PagedVectorMetricsInner {
     rerank_matched_candidates: AtomicU64,
     rerank_distinct_pages: AtomicU64,
     rerank_data_extents: AtomicU64,
+    quantized_queries: AtomicU64,
+    quantized_code_records: AtomicU64,
+    quantized_code_pages: AtomicU64,
+    quantized_code_extents: AtomicU64,
+    quantized_code_bytes: AtomicU64,
     budget_aborts: AtomicU64,
     deadline_aborts: AtomicU64,
 }
@@ -62,6 +67,11 @@ pub struct PagedVectorMetricsSnapshot {
     pub rerank_matched_candidates: u64,
     pub rerank_distinct_pages: u64,
     pub rerank_data_extents: u64,
+    pub quantized_queries: u64,
+    pub quantized_code_records: u64,
+    pub quantized_code_pages: u64,
+    pub quantized_code_extents: u64,
+    pub quantized_code_bytes: u64,
     pub budget_aborts: u64,
     pub deadline_aborts: u64,
 }
@@ -92,6 +102,11 @@ impl PagedVectorMetrics {
             rerank_matched_candidates: load(&self.inner.rerank_matched_candidates),
             rerank_distinct_pages: load(&self.inner.rerank_distinct_pages),
             rerank_data_extents: load(&self.inner.rerank_data_extents),
+            quantized_queries: load(&self.inner.quantized_queries),
+            quantized_code_records: load(&self.inner.quantized_code_records),
+            quantized_code_pages: load(&self.inner.quantized_code_pages),
+            quantized_code_extents: load(&self.inner.quantized_code_extents),
+            quantized_code_bytes: load(&self.inner.quantized_code_bytes),
             budget_aborts: load(&self.inner.budget_aborts),
             deadline_aborts: load(&self.inner.deadline_aborts),
         }
@@ -170,6 +185,20 @@ impl PagedVectorMetrics {
         );
         increment(&self.inner.rerank_distinct_pages, distinct_pages as u64);
         increment(&self.inner.rerank_data_extents, data_extents as u64);
+    }
+
+    pub(crate) fn record_quantized_scan(
+        &self,
+        records: u64,
+        pages: usize,
+        extents: usize,
+        bytes: u64,
+    ) {
+        increment(&self.inner.quantized_queries, 1);
+        increment(&self.inner.quantized_code_records, records);
+        increment(&self.inner.quantized_code_pages, pages as u64);
+        increment(&self.inner.quantized_code_extents, extents as u64);
+        increment(&self.inner.quantized_code_bytes, bytes);
     }
 
     pub(crate) fn record_error(&self, code: &str) {
