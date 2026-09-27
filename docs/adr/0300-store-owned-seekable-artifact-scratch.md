@@ -28,6 +28,11 @@ emitter成功后，Store flush并从EOF取得真实长度，再从offset 0以固
 受治理`ArtifactByteSource`；seekable scratch仍不是final，也不获得绕过final顺序写、耐久sync、语义
 scrub、Manifest绑定或原子安装的权限。
 
+scratch转final使用共通`VerifiedArtifactCopyEmitter`：构造时绑定`ArtifactFile`声明与source长度，发射时
+以固定64 KiB窗口按offset递增读取、同步计算BLAKE3并顺序写入，完整摘要不符即失败且不能重复消费。
+这只证明字节身份，不能替代Provider的结构或语义scrub；调用方必须先完成所需语义证明，并在final
+重开后再次验证。copy窗口是固定构建scratch，必须计入上层构建内存边界。
+
 任何emitter错误、越界、读回错误或合同不一致都会删除当前文件；Error/unwind/进程退出的其余残留由
 既有OwnedStaging恢复协议回收。普通scratch与seekable scratch共用ID、峰值、文件数、打开/删除及I/O
 收据记账，避免形成第二套生命周期。
@@ -49,6 +54,7 @@ scratch完成后通过range source执行格式级结构验证，再顺序生成f
 
 - 普通与seekable scratch必须共享计划准入、峰值和清理语义；
 - 覆盖回填可见性、最终readback、最大值、禁止稀疏洞、重复消费及不支持实现；
+- 覆盖scratch到final的长度/摘要绑定、分块顺序读取、源错误、摘要漂移与重复消费；
 - 覆盖Error、panic、进程退出、ENOSPC/短写/短读、摘要损坏和旧generation保持可读；
 - strict Clippy、safe Rust、单文件3,000行、x86-64与ARM64编译/原生消费均为硬门禁；
 - 性能证据必须来自持久工作盘，tmpfs结果不得用作HDD结论。

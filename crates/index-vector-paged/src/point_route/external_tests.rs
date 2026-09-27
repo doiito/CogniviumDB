@@ -1,6 +1,13 @@
-use cognivium_common::{Result, StableError};
-use cognivium_index_api::ArtifactSeekableFileEmitter;
-use cognivium_types::{ResourceId, TenantId};
+use std::time::Duration;
+
+use cognivium_common::{Deadline, Digest, ResourceBudget, Result, StableError};
+use cognivium_index_api::{
+    ArtifactBuildWorkspace, ArtifactFile, ArtifactSeekableFileEmitter, ArtifactStore,
+    ArtifactWorkspaceBuildOutput, ArtifactWorkspacePlan, ArtifactWorkspaceProducer,
+    ArtifactWorkspaceVerification, FormatVersion, IndexWatermark, VerifiedArtifactCopyEmitter,
+};
+use cognivium_index_artifact_local::LocalArtifactStore;
+use cognivium_types::{CommitSeq, Generation, IndexId, ProviderId, ResourceId, TenantId};
 
 use super::*;
 
@@ -9,6 +16,104 @@ struct WireCursor {
     records: Vec<(Vec<u8>, Vec<u8>)>,
     position: Option<usize>,
     fail_at: Option<usize>,
+}
+
+#[derive(Debug)]
+struct PointRouteWorkspaceProducer {
+    records: Vec<PointRouteRecord>,
+    maximum_node_bytes: usize,
+    identity: PointRouteFileIdentity,
+    plan: PointRouteBuildPlan,
+}
+
+impl ArtifactWorkspaceProducer for PointRouteWorkspaceProducer {
+    fn plan(&self) -> ArtifactWorkspacePlan {
+        ArtifactWorkspacePlan {
+            maximum_scratch_bytes: self.plan.final_bytes_upper_bound,
+            maximum_workspace_bytes: self.plan.final_bytes_upper_bound * 2,
+            maximum_scratch_entries: 1,
+            maximum_final_bytes: self.plan.final_bytes_upper_bound,
+            final_file_count: 1,
+        }
+    }
+
+    fn produce(
+        self: Box<Self>,
+        workspace: &mut dyn ArtifactBuildWorkspace,
+    ) -> Result<ArtifactWorkspaceBuildOutput> {
+        let mut point_emitter = PointRouteSeekableEmitter::new(
+            cursor_for(&self.records),
+            self.maximum_node_bytes,
+            self.identity,
+            self.plan,
+        )?;
+        let scratch = workspace.write_seekable_scratch(&mut point_emitter)?;
+        let summary = point_emitter
+            .summary()
+            .ok_or_else(|| StableError::new("TEST_POINT_ROUTE", "missing scratch summary"))?;
+        if scratch.bytes != summary.file_bytes {
+            return Err(StableError::new(
+                "TEST_POINT_ROUTE",
+                "scratch bytes disagree with point-route summary",
+            ));
+        }
+        let scratch_index = PointRouteIndex::open(
+            scratch.source.clone(),
+            self.maximum_node_bytes,
+            self.identity,
+            PointRouteMetrics::default(),
+        )?;
+        let mut scratch_budget = scrub_budget(summary.file_bytes, self.records.len());
+        let scratch_report = scratch_index.scrub_structural(&mut scratch_budget, |_, _| Ok(()))?;
+
+        let expected = ArtifactFile {
+            bytes: scratch.bytes,
+            digest: scratch.digest.clone(),
+        };
+        let mut copy = VerifiedArtifactCopyEmitter::new(scratch.source.clone(), expected.clone())?;
+        let final_file = workspace.write_final("point-route.bin", &mut copy)?;
+        if final_file != expected {
+            return Err(StableError::new(
+                "TEST_POINT_ROUTE",
+                "final point-route bytes changed during verified copy",
+            ));
+        }
+        let reopened = workspace.open_final("point-route.bin")?;
+        let final_index = PointRouteIndex::open(
+            reopened.source,
+            self.maximum_node_bytes,
+            self.identity,
+            PointRouteMetrics::default(),
+        )?;
+        let mut final_budget = scrub_budget(summary.file_bytes, self.records.len());
+        let final_report = final_index.scrub_structural(&mut final_budget, |_, _| Ok(()))?;
+        if final_report != scratch_report {
+            return Err(StableError::new(
+                "TEST_POINT_ROUTE",
+                "final point-route scrub differs from scratch scrub",
+            ));
+        }
+        workspace.remove_scratch(scratch.id)?;
+        Ok(ArtifactWorkspaceBuildOutput::new(
+            ArtifactWorkspaceVerification {
+                checked_files: 1,
+                checked_entries: final_report.entry_count,
+                checked_pages: final_report.node_count,
+                checked_bytes: final_report.checked_bytes,
+                full_artifact: false,
+                verification_digest: final_file.digest,
+            },
+            final_report,
+        ))
+    }
+}
+
+fn scrub_budget(file_bytes: u64, records: usize) -> ResourceBudget {
+    ResourceBudget::new(
+        records,
+        file_bytes.saturating_mul(2),
+        Deadline::after(Duration::from_secs(10)),
+    )
 }
 
 impl PointRouteSortedCursor for WireCursor {
@@ -175,6 +280,25 @@ fn seekable_emitter_is_bounded_reports_summary_and_is_consume_once() {
         "PAGED_VECTOR_POINT_ROUTE_CORRUPT"
     );
     assert!(second_output.into_inner().is_empty());
+
+    let mut failing_cursor = cursor_for(&records);
+    failing_cursor.fail_at = Some(0);
+    let mut failed =
+        PointRouteSeekableEmitter::new(failing_cursor, 16 * 1024, wire_identity(), plan).unwrap();
+    assert_eq!(
+        failed
+            .emit(&mut std::io::Cursor::new(Vec::new()))
+            .unwrap_err()
+            .code,
+        "TEST_CURSOR_FAILURE"
+    );
+    assert_eq!(
+        failed
+            .emit(&mut std::io::Cursor::new(Vec::new()))
+            .unwrap_err()
+            .code,
+        "PAGED_VECTOR_POINT_ROUTE_CORRUPT"
+    );
 }
 
 #[test]
@@ -216,4 +340,75 @@ fn cursor_failure_and_wire_order_violation_fail_closed() {
         .code,
         "PAGED_VECTOR_POINT_ROUTE_CORRUPT"
     );
+}
+
+#[test]
+fn local_workspace_publishes_scrubs_and_reopens_point_route_without_buffering_it() {
+    let records = (0..5_000)
+        .map(|index| wire_record("tenant", &format!("resource-{index:08}"), index))
+        .collect::<Vec<_>>();
+    let maximum_node_bytes = 16 * 1024;
+    let plan = plan_point_route_build(
+        PointRouteBuildShape::from_records(&records).unwrap(),
+        maximum_node_bytes,
+    )
+    .unwrap();
+    let producer = PointRouteWorkspaceProducer {
+        records: records.clone(),
+        maximum_node_bytes,
+        identity: wire_identity(),
+        plan,
+    };
+    let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let store = LocalArtifactStore::open(root.path()).unwrap();
+    let key = cognivium_index_api::ArtifactKey {
+        index_id: IndexId::parse("point-route-workspace").unwrap(),
+        generation: Generation(1),
+    };
+    let published = store
+        .publish_workspace(
+            cognivium_index_api::ArtifactManifestSeed {
+                format: FormatVersion { major: 1, minor: 3 },
+                key: key.clone(),
+                provider: ProviderId::parse("builtin.vector.point-route-test").unwrap(),
+                descriptor_digest: Digest::blake3(b"point-route-descriptor"),
+                config_digest: Digest::blake3(b"point-route-config"),
+                watermark: IndexWatermark {
+                    base_seq: CommitSeq(5_000),
+                    delta_seq: CommitSeq(5_000),
+                    schema_generation: Generation(1),
+                    policy_generation: Generation(1),
+                },
+            },
+            Box::new(producer),
+        )
+        .unwrap();
+    assert_eq!(published.manifest.body.files.len(), 1);
+    assert_eq!(published.workspace.scratch_peak_entries, 1);
+    assert_eq!(published.workspace.scratch_write_calls, 1);
+    assert_eq!(published.workspace.scratch_remove_calls, 1);
+    assert_eq!(published.workspace.final_write_calls, 1);
+    assert_eq!(published.output.verification.checked_entries, 5_000);
+    assert!(!published.output.verification.full_artifact);
+
+    let snapshot = store
+        .open_range(&key, &published.manifest.manifest_digest)
+        .unwrap();
+    let file = snapshot.files.get("point-route.bin").unwrap();
+    let index = PointRouteIndex::open(
+        file.source.clone(),
+        maximum_node_bytes,
+        wire_identity(),
+        PointRouteMetrics::default(),
+    )
+    .unwrap();
+    let keys = [records[17].key.clone(), records[4_999].key.clone()];
+    let mut query_budget = ResourceBudget::new(
+        keys.len(),
+        file.metadata.bytes,
+        Deadline::after(Duration::from_secs(10)),
+    );
+    let located = index.locate(&keys, &mut query_budget).unwrap();
+    assert_eq!(located[0], Some(records[17].locator));
+    assert_eq!(located[1], Some(records[4_999].locator));
 }

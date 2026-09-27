@@ -14,7 +14,7 @@ mod workspace_publish;
 
 pub use artifact_build::{
     ArtifactBuildSink, ArtifactFileEmitter, ArtifactReadWriteSeek, ArtifactSeekableFileEmitter,
-    ArtifactSetProducer,
+    ArtifactSetProducer, VerifiedArtifactCopyEmitter,
 };
 pub use artifact_scrub::{ArtifactScrubReport, scrub_range_artifact};
 pub use artifact_source::{

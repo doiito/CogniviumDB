@@ -29,6 +29,7 @@ pub struct PointRouteSeekableEmitter<C> {
     identity: PointRouteFileIdentity,
     plan: PointRouteBuildPlan,
     summary: Option<super::PointRouteFileSummary>,
+    consumed: bool,
 }
 
 impl<C: PointRouteSortedCursor> PointRouteSeekableEmitter<C> {
@@ -49,6 +50,7 @@ impl<C: PointRouteSortedCursor> PointRouteSeekableEmitter<C> {
             identity,
             plan,
             summary: None,
+            consumed: false,
         })
     }
 
@@ -63,11 +65,12 @@ impl<C: PointRouteSortedCursor> ArtifactSeekableFileEmitter for PointRouteSeekab
     }
 
     fn emit(&mut self, output: &mut dyn ArtifactReadWriteSeek) -> Result<()> {
-        if self.summary.is_some() {
+        if self.consumed {
             return Err(corrupt(
                 "point-route seekable emitter cannot be consumed twice",
             ));
         }
+        self.consumed = true;
         let result = write_point_route_sorted_cursor(
             output,
             &mut self.cursor,
