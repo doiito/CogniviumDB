@@ -207,6 +207,26 @@ impl PartitionDataPageObserver for RecordingObserver {
     }
 }
 
+#[derive(Debug, Default)]
+struct RecordingPointRouteSink {
+    records: Vec<crate::point_route::PointRouteRecord>,
+    finished: Option<crate::point_route::PointRoutePipelineShape>,
+}
+
+impl PointRouteDerivationSink for RecordingPointRouteSink {
+    fn push(&mut self, record: crate::point_route::PointRouteRecord) -> Result<()> {
+        self.records.push(record);
+        Ok(())
+    }
+
+    fn finish(&mut self, shape: crate::point_route::PointRoutePipelineShape) -> Result<()> {
+        if self.finished.replace(shape).is_some() {
+            return Err(StableError::new("TEST_SINK", "duplicate finish"));
+        }
+        Ok(())
+    }
+}
+
 fn file_records() -> Vec<PartitionDataRecord> {
     let identity = quantized_identity(512);
     let mut records = Vec::new();
@@ -237,6 +257,37 @@ fn file_records() -> Vec<PartitionDataRecord> {
 fn file_config(codec: PageCodecKey) -> PartitionDataBuildConfig {
     PartitionDataBuildConfig {
         page: quantized_identity(512),
+        target_decoded_payload_bytes: 16 * 1024,
+        requested_codec: codec,
+        partition_model_digest: [0x31; 32],
+        representation_model_digest: [0x72; 32],
+    }
+}
+
+fn fp32_file_records() -> Vec<PartitionDataRecord> {
+    file_records()
+        .into_iter()
+        .enumerate()
+        .map(|(ordinal, record)| {
+            PartitionDataRecord::from_fp32(
+                record.key,
+                record.source_commit,
+                &[
+                    ordinal as f32,
+                    ordinal as f32 + 0.25,
+                    -(ordinal as f32),
+                    1.0,
+                ],
+                fp32_identity(),
+            )
+            .unwrap()
+        })
+        .collect()
+}
+
+fn fp32_file_config(codec: PageCodecKey) -> PartitionDataBuildConfig {
+    PartitionDataBuildConfig {
+        page: fp32_identity(),
         target_decoded_payload_bytes: 16 * 1024,
         requested_codec: codec,
         partition_model_digest: [0x31; 32],
@@ -673,6 +724,63 @@ fn page_observer_failure_prevents_a_completed_emission() {
         assert!(emitter.emit(&mut Vec::new()).is_err());
         assert!(emitter.emitted_digest().is_none());
         assert!(emitter.emit(&mut Vec::new()).is_err());
+    }
+}
+
+#[test]
+fn fp32_observer_derives_exact_point_locators_without_retaining_vectors() {
+    let records = fp32_file_records();
+    let factory = VecRecordFactory::new(records.clone());
+    let runtime = PageCodecRuntime::isolated_with_builtins();
+    let plan = plan_partition_data_build(
+        &factory,
+        fp32_file_config(PageCodecKey::lz4_fast()),
+        &runtime,
+    )
+    .unwrap();
+    let mut sink = RecordingPointRouteSink::default();
+    let mut file = Vec::new();
+    {
+        let mut observer = Fp32PointRouteObserver::new(&mut sink, plan.clone()).unwrap();
+        let mut emitter = PartitionDataFileEmitter::new_observed(
+            &factory,
+            plan.clone(),
+            runtime.clone(),
+            &mut observer,
+        )
+        .unwrap();
+        emitter.emit(&mut file).unwrap();
+    }
+
+    let shape = sink.finished.unwrap();
+    assert_eq!(shape.record_count, records.len() as u64);
+    assert_eq!(sink.records.len(), records.len());
+    let mut decoders = PageCodecDecoderPool::with_runtime(runtime);
+    for (derived, expected) in sink.records.iter().zip(&records) {
+        assert_eq!(derived.key.tenant, expected.key.tenant);
+        assert_eq!(derived.key.resource_id, expected.key.resource_id);
+        assert_eq!(
+            derived.locator.partition_ordinal,
+            expected.key.partition_ordinal
+        );
+        let start = derived.locator.fp32_page_offset as usize;
+        let end = start + derived.locator.fp32_page_bytes as usize;
+        let first_record_ordinal =
+            u64::from_le_bytes(file[start + 56..start + 64].try_into().unwrap());
+        let page = decode_partition_data_page(
+            &file[start..end],
+            plan.config.page,
+            PartitionDataPagePosition {
+                page_offset: derived.locator.fp32_page_offset,
+                first_record_ordinal,
+            },
+            &mut decoders,
+        )
+        .unwrap();
+        assert_eq!(page.summary.header_crc32, derived.locator.page_header_crc32);
+        let routed = &page.records[derived.locator.record_ordinal as usize];
+        assert_eq!(routed.key, expected.key);
+        assert_eq!(routed.source_commit, expected.source_commit);
     }
 }
 

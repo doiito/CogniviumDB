@@ -14,12 +14,16 @@
 - 旧构造函数维持无observer兼容；组合路径显式选择observed emitter。页面写入错误不产生观察，observer页级或
   finish错误使emitter无完成摘要且不能重用。输出仍是workspace私有文件，不会发布半成品。
 - 空文件不伪造页面，仍以零计数和规范空摘要完成一次finish。
+- `Fp32PointRouteObserver`以常量自身状态把每条观察转换为push-based `PointRouteRecord`：locator精确绑定partition、
+  最终page offset/bytes、页内ordinal和page-header CRC。sink是可替换端口，输入仍为locality顺序，不能假定已按
+  Resource ID排序；生产实现须接入既有External Sort。
 
 ## 自动化证据
 
 多tenant、三partition、五个压缩页的测试逐页把观察到的offset/bytes/ordinal重新切片并调用生产decoder，完整
 summary与全部typed key逐项相等；最终观察计数和两个摘要与精确build plan一致。另覆盖中间页故障、finish
-故障、consume-once及空文件。paged-vector完整测试为172项通过、2项库内介质测试显式忽略，另有3项持久介质
+故障、consume-once及空文件。FP32派生测试再按每条locator重开对应生产页，复核header CRC、页内record、typed
+key和source commit。paged-vector完整测试为173项通过、2项库内介质测试显式忽略，另有3项持久介质
 性能测试需要显式持久测试根。
 
 ## 未完成边界
