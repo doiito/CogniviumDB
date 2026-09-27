@@ -465,6 +465,14 @@ impl PartitionLocalitySortedRun {
         &self.artifact
     }
 
+    pub const fn shape(&self) -> PartitionLocalityShape {
+        self.shape
+    }
+
+    pub const fn identity(&self) -> PartitionLocalityIdentity {
+        self.identity
+    }
+
     pub fn cursor(&self) -> Result<PartitionLocalityExternalRunCursor> {
         PartitionLocalityExternalRunCursor::open(
             self.artifact.source.clone(),

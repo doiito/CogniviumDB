@@ -355,6 +355,195 @@ fn verified_external_run_cursor_round_trips_sorted_typed_records() {
 }
 
 #[test]
+fn verified_locality_run_is_a_replayable_fp32_partition_data_source() {
+    use crate::partition_data::{
+        PartitionDataBuildConfig, PartitionDataFileEmitter, PartitionDataPageIdentity,
+        PartitionDataRecordFactory, PartitionDataRepresentation, PartitionLocalityFp32DataFactory,
+        PartitionLocalityQuantizedDataFactory, plan_partition_data_build,
+        verify_partition_data_source,
+    };
+    use cognivium_index_api::quantization::{VectorQuantizationInput, VectorQuantizationSpec};
+    use cognivium_index_api::segmented_quantization::{
+        ReplayableVectorSource, SegmentedVectorQuantizer,
+    };
+    use cognivium_page_codec::{PageCodecKey, PageCodecRuntime};
+    use cognivium_vector_rabitq::SegmentedRaBitQ4;
+
+    let mut records = vec![
+        record("b", 1, [2; 16], "2", 4.0),
+        record("a", 2, [1; 16], "1", 3.0),
+        record("a", 1, [9; 16], "9", 2.0),
+    ];
+    let data_identity = PartitionLocalityIdentity {
+        dimension: 64,
+        partition_count: identity().partition_count,
+    };
+    for record in &mut records {
+        let seed = record.vector[0];
+        record.vector = (0..data_identity.dimension)
+            .map(|index| seed + index as f32 * 0.03125)
+            .collect();
+    }
+    let expected = {
+        records.sort_by(|left, right| left.key.cmp(&right.key));
+        records.clone()
+    };
+    records.reverse();
+    let shape = PartitionLocalityShape::from_records(&records, data_identity).unwrap();
+    let sort_plan = plan(shape);
+    let mut source = VecRecordSource(records.into_iter());
+    let mut workspace = MemoryWorkspace::default();
+    let output = sort_partition_locality_records(
+        &mut source,
+        &mut workspace,
+        sort_plan,
+        shape,
+        data_identity,
+    )
+    .unwrap();
+    let run = output.run.as_ref().unwrap();
+    let page = PartitionDataPageIdentity {
+        representation: PartitionDataRepresentation::Fp32Authority,
+        dimension: data_identity.dimension,
+        representation_bytes: data_identity.dimension * 4,
+        partition_count: data_identity.partition_count,
+        maximum_decoded_payload_bytes: 64 * 1024,
+        maximum_page_bytes: 80 * 1024,
+        maximum_expansion_ratio: 512,
+    };
+    let factory = PartitionLocalityFp32DataFactory::new(Some(run), page).unwrap();
+    assert_eq!(factory.record_count(), expected.len() as u64);
+    for _ in 0..2 {
+        let mut replay = factory.open().unwrap();
+        for expected in &expected {
+            let actual = replay.next_record().unwrap().unwrap();
+            assert_eq!(actual.key.tenant, expected.key.tenant);
+            assert_eq!(actual.key.partition_ordinal, expected.key.partition_ordinal);
+            assert_eq!(actual.key.locality_key, expected.key.locality_key);
+            assert_eq!(actual.key.resource_id, expected.key.resource_id);
+            assert_eq!(actual.source_commit, expected.source_commit);
+            assert_eq!(
+                actual
+                    .fp32_vector(page)
+                    .unwrap()
+                    .into_iter()
+                    .map(f32::to_bits)
+                    .collect::<Vec<_>>(),
+                expected
+                    .vector
+                    .iter()
+                    .copied()
+                    .map(f32::to_bits)
+                    .collect::<Vec<_>>()
+            );
+        }
+        assert!(replay.next_record().unwrap().is_none());
+        assert!(replay.next_record().unwrap().is_none());
+    }
+    let runtime = PageCodecRuntime::isolated_with_builtins();
+    let data_plan = plan_partition_data_build(
+        &factory,
+        PartitionDataBuildConfig {
+            page,
+            target_decoded_payload_bytes: 16 * 1024,
+            requested_codec: PageCodecKey::raw(),
+            partition_model_digest: [0x41; 32],
+            representation_model_digest: [0x82; 32],
+        },
+        &runtime,
+    )
+    .unwrap();
+    assert_eq!(data_plan.shape.record_count, expected.len() as u64);
+    assert_eq!(data_plan.shape.nonempty_partition_count, 3);
+
+    #[derive(Debug)]
+    struct TrainingVectors(Vec<Vec<f32>>);
+
+    impl ReplayableVectorSource for TrainingVectors {
+        fn shape(&self) -> VectorQuantizationInput {
+            VectorQuantizationInput {
+                vector_count: self.0.len() as u64,
+                vector_elements: self.0.len() as u64
+                    * self.0.first().map_or(0, |vector| vector.len()) as u64,
+            }
+        }
+
+        fn visit(&mut self, visitor: &mut dyn FnMut(u64, &[f32]) -> Result<()>) -> Result<()> {
+            for (ordinal, vector) in self.0.iter().enumerate() {
+                visitor(ordinal as u64, vector)?;
+            }
+            Ok(())
+        }
+    }
+
+    let quantizer = SegmentedRaBitQ4::new();
+    let quant_spec = VectorQuantizationSpec {
+        dimension: data_identity.dimension,
+        metric: VectorMetric::L2,
+        build_seed: 19,
+    };
+    let mut training = TrainingVectors(
+        expected
+            .iter()
+            .map(|record| record.vector.clone())
+            .collect(),
+    );
+    let model_artifact = quantizer.train_model(quant_spec, &mut training).unwrap();
+    let model = quantizer.open_model(quant_spec, &model_artifact).unwrap();
+    let codes = model.fixed_width_codes().unwrap();
+    let code_shape = codes.code_shape().unwrap().validate(quant_spec).unwrap();
+    let quant_page = PartitionDataPageIdentity {
+        representation: PartitionDataRepresentation::QuantizedCandidate,
+        dimension: data_identity.dimension,
+        representation_bytes: code_shape.code_bytes_per_vector,
+        partition_count: data_identity.partition_count,
+        maximum_decoded_payload_bytes: 64 * 1024,
+        maximum_page_bytes: 80 * 1024,
+        maximum_expansion_ratio: 512,
+    };
+    let quant_factory =
+        PartitionLocalityQuantizedDataFactory::new(Some(run), codes, quant_page).unwrap();
+    assert_eq!(quant_factory.record_count(), expected.len() as u64);
+    let quant_plan = plan_partition_data_build(
+        &quant_factory,
+        PartitionDataBuildConfig {
+            page: quant_page,
+            target_decoded_payload_bytes: 16 * 1024,
+            requested_codec: PageCodecKey::raw(),
+            partition_model_digest: [0x41; 32],
+            representation_model_digest: quant_factory.representation_model_digest(),
+        },
+        &runtime,
+    )
+    .unwrap();
+    assert_eq!(
+        quant_plan.identity.locality_layout_digest,
+        data_plan.identity.locality_layout_digest
+    );
+    assert_eq!(quant_plan.shape.record_count, data_plan.shape.record_count);
+    assert_eq!(quant_plan.shape.tenant_count, data_plan.shape.tenant_count);
+    assert_eq!(
+        quant_plan.shape.nonempty_partition_count,
+        data_plan.shape.nonempty_partition_count
+    );
+    assert!(quant_plan.source_memory.peak_bytes > 0);
+    let mut emitter =
+        PartitionDataFileEmitter::new(&quant_factory, quant_plan.clone(), runtime.clone()).unwrap();
+    let mut quant_file = Vec::new();
+    emitter.emit(&mut quant_file).unwrap();
+    let report =
+        verify_partition_data_source(&MemorySource(quant_file), &quant_plan, &runtime).unwrap();
+    assert_eq!(report.checked_records, expected.len() as u64);
+
+    let empty = PartitionLocalityFp32DataFactory::new(None, page).unwrap();
+    assert_eq!(empty.record_count(), 0);
+    assert!(empty.open().unwrap().next_record().unwrap().is_none());
+    let empty_quant = PartitionLocalityQuantizedDataFactory::new(None, codes, quant_page).unwrap();
+    assert_eq!(empty_quant.record_count(), 0);
+    assert!(empty_quant.open().unwrap().next_record().unwrap().is_none());
+}
+
+#[test]
 fn shared_kernel_sorts_multi_run_multi_pass_locality_records() {
     let canonical = (0..1_000_u32)
         .map(|index| {

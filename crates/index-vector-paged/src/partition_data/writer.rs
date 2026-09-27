@@ -29,6 +29,11 @@ impl<'a> PartitionDataFileEmitter<'a> {
         codecs: PageCodecRuntime,
     ) -> Result<Self> {
         plan.validate_with_runtime(&codecs)?;
+        if factory.transient_memory()? != plan.source_memory {
+            return Err(super::contract(
+                "partition data source memory disagrees with its frozen plan",
+            ));
+        }
         Ok(Self {
             factory,
             plan,

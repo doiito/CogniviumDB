@@ -1,7 +1,7 @@
 # 分区局部向量数据页与文件验证记录
 
 日期：2026-09-28
-状态：record/page/file wire、精确计划、writer与顺序语义readback complete；format 1.3组合producer未完成
+状态：record/page/file wire、精确计划、writer、顺序语义readback及locality双表示source complete；format 1.3组合producer未完成
 
 ## 已交付
 
@@ -27,6 +27,10 @@
 - final写出后通过`ArtifactByteSource`按物理offset重开，逐页复核offset/ordinal链、全部CRC、全局tuple顺序、
   tenant/partition连续性、layout/page/file摘要和精确EOF。readback只保留一页及上一typed key；codec session
   内存由共享runtime预算独立承担。
+- verified locality External Sort run现在直接提供可重放FP32 source；固定宽量化source从同一run逐条调用已打开
+  model，不嵌套provider page。两种source均支持唯一空输入，计划冻结并复核source的零retained编码瞬时内存。
+- 真实64维locality run经排序后分别规划FP32和RaBitQ候选文件，证明两边locality layout摘要以及record、tenant、
+  非空partition计数一致；量化文件完成发射和全文件语义readback。
 
 ## 自动验证
 
@@ -41,12 +45,12 @@ checksum；另覆盖空文件、93-record/3-partition多页精确计划、二次
 5c4dfdc7f6430043fe7e1902930f36935479d910ba171ac956d99b6a1133b0b0
 ```
 
-当前paged-vector库完整测试为168项通过、2项库内介质测试显式忽略；另有3项持久介质性能测试仅在提供
+当前paged-vector库完整测试为169项通过、2项库内介质测试显式忽略；另有3项持久介质性能测试仅在提供
 持久测试根时运行。strict Clippy通过。双架构交叉编译与正式文档/架构门禁在提交前复核。
 
 ## 未完成边界
 
-该结果证明独立数据文件可以被精确构建和完整校验，不表示format 1.3已经组合或可查询。下一阶段仍须实现
-locality sorted-run到FP32 source的适配、量化表示provider端口，以及从page observation单遍派生
-partition-directory和point-route。两个数据文件的record/layout一致性、FP32 locator反向证明、
+该结果证明两个representation都可从真实locality run精确规划和完整校验，不表示format 1.3已经组合或可查询。
+下一阶段仍须从page observation单遍派生partition-directory和point-route，并冻结双final组合生命周期。
+两个数据文件的逐记录交叉证明、FP32 locator反向证明、
 查询extent扫描、故障注入和持久HDD性能门禁完成前，版本硬闸继续拒绝1.3发布。

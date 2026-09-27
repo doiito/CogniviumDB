@@ -4,6 +4,7 @@ mod file;
 mod page;
 mod plan;
 mod reader;
+mod source;
 mod stream;
 mod writer;
 
@@ -25,6 +26,7 @@ pub use plan::{
     plan_partition_data_build,
 };
 pub use reader::{PartitionDataVerificationReport, verify_partition_data_source};
+pub use source::{PartitionLocalityFp32DataFactory, PartitionLocalityQuantizedDataFactory};
 pub use writer::{
     PARTITION_FP32_DATA_FILE_NAME, PARTITION_QUANTIZED_DATA_FILE_NAME, PartitionDataFileEmitter,
     PartitionDataFinalReceipt, write_partition_data_final,

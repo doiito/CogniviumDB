@@ -1,6 +1,6 @@
 # ADR 0308：分区局部向量双表示数据页
 
-- 状态：Accepted；page/file wire、精确计划、流式writer与顺序语义readback已实现，组合producer继续推进
+- 状态：Accepted；page/file wire、精确计划、流式writer、顺序语义readback及locality双表示source已实现，组合producer继续推进
 - 日期：2026-09-28
 - 关联：ADR-0298、ADR-0303、ADR-0304、ADR-0305、ADR-0307
 
@@ -82,7 +82,7 @@ count/range/首页CRC双向证明后才能标记`FullArtifact`。
 
 ## 激活与未完成边界
 
-本ADR不宣称当前已具备format 1.3。通用wire、精确plan、双表示文件writer与顺序reader已经完成；后续顺序为：
-locality-run FP32 adapter、量化表示端口、
-双writer组合、directory/point-route单遍派生、跨文件scrub、查询extent扫描、故障矩阵和持久HDD性能门禁。
+本ADR不宣称当前已具备format 1.3。通用wire、精确plan、双表示文件writer、顺序reader、locality-run FP32
+adapter以及ADR-0309固定宽量化表示端口已经完成；后续顺序为：双writer组合、directory/point-route单遍派生、
+跨文件scrub、查询extent扫描、故障矩阵和持久HDD性能门禁。
 在这些项目全部完成前，ADR-0303版本硬闸继续拒绝1.3发布。

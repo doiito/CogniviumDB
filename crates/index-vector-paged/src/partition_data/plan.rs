@@ -22,6 +22,12 @@ pub trait PartitionDataRecordSource: Debug {
 
 pub trait PartitionDataRecordFactory: Debug + Send + Sync {
     fn open(&self) -> Result<Box<dyn PartitionDataRecordSource + '_>>;
+
+    /// Transient memory used while producing one record. Shared model memory
+    /// is owned and charged by the composition root, not by this factory.
+    fn transient_memory(&self) -> Result<IndexMemoryEstimate> {
+        IndexMemoryEstimate::new(0, 0)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,12 +73,14 @@ pub struct PartitionDataBuildPlan {
     pub shape: PartitionDataBuildShape,
     pub summary: PartitionDataFileSummary,
     pub final_bytes: u64,
+    pub source_memory: IndexMemoryEstimate,
     pub memory: IndexMemoryEstimate,
 }
 
 impl PartitionDataBuildPlan {
     pub fn validate_with_runtime(&self, codecs: &PageCodecRuntime) -> Result<()> {
         self.config.validate_with_runtime(codecs)?;
+        self.source_memory.validate()?;
         self.identity.validate()?;
         encode_partition_data_file_header(self.identity, self.summary)?;
         if self.identity.page != self.config.page
@@ -98,7 +106,8 @@ impl PartitionDataBuildPlan {
                     || self.shape.maximum_tenant_bytes == 0
                     || self.shape.maximum_resource_id_bytes == 0
                     || self.shape.decoded_payload_bytes == 0))
-            || self.memory != memory_for(self.config, self.shape)?
+            || self.source_memory.retained_bytes != 0
+            || self.memory != memory_for(self.config, self.shape, self.source_memory)?
         {
             return Err(limit("partition data build plan is not canonical"));
         }
@@ -112,6 +121,12 @@ pub fn plan_partition_data_build(
     codecs: &PageCodecRuntime,
 ) -> Result<PartitionDataBuildPlan> {
     let config = config.validate_with_runtime(codecs)?;
+    let source_memory = factory.transient_memory()?.validate()?;
+    if source_memory.retained_bytes != 0 {
+        return Err(limit(
+            "partition data record factory retains per-record memory",
+        ));
+    }
     let mut source = factory.open()?;
     let mut encoders = PageCodecEncoderPool::with_runtime(codecs.clone());
     let stream = stream_partition_data_pages(
@@ -153,13 +168,14 @@ pub fn plan_partition_data_build(
         maximum_tenant_bytes: stream.maximum_tenant_bytes,
         maximum_resource_id_bytes: stream.maximum_resource_id_bytes,
     };
-    let memory = memory_for(config, shape)?;
+    let memory = memory_for(config, shape, source_memory)?;
     let plan = PartitionDataBuildPlan {
         config,
         identity,
         shape,
         summary,
         final_bytes,
+        source_memory,
         memory,
     };
     plan.validate_with_runtime(codecs)?;
@@ -184,6 +200,7 @@ pub fn partition_data_workspace_plan(
 fn memory_for(
     config: PartitionDataBuildConfig,
     shape: PartitionDataBuildShape,
+    source_memory: IndexMemoryEstimate,
 ) -> Result<IndexMemoryEstimate> {
     let record_owner_bytes = checked_add(
         RECORD_OWNER_OVERHEAD_BYTES,
@@ -205,7 +222,10 @@ fn memory_for(
     )?;
     IndexMemoryEstimate::new(
         checked_add(
-            checked_add(buffered_records, encoder_transient)?,
+            checked_add(
+                checked_add(buffered_records, encoder_transient)?,
+                source_memory.peak_bytes,
+            )?,
             WRITER_FIXED_OVERHEAD_BYTES,
         )?,
         0,

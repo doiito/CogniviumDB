@@ -51,7 +51,7 @@ impl SegmentedQuantizationModelShape {
                 .model_digest
                 .value
                 .bytes()
-                .all(|byte| byte.is_ascii_hexdigit())
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
         {
             return Err(contract("segmented quantization model shape is invalid"));
         }
@@ -68,6 +68,37 @@ pub struct QuantizedVectorPageShape {
     pub code_bytes_per_vector: u32,
     pub artifact_bytes: u64,
     pub model_digest: Digest,
+}
+
+/// Provider-neutral description of one fixed-width code record. The record
+/// includes every per-vector factor required by `estimate_code`; storage must
+/// treat it as opaque bytes.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct FixedWidthVectorCodeShape {
+    pub dimension: u32,
+    pub padded_dimension: u32,
+    pub code_bytes_per_vector: u32,
+    pub model_digest: Digest,
+}
+
+impl FixedWidthVectorCodeShape {
+    pub fn validate(self, spec: VectorQuantizationSpec) -> Result<Self> {
+        if self.dimension != spec.dimension
+            || self.padded_dimension < self.dimension
+            || self.code_bytes_per_vector == 0
+            || self.model_digest.algorithm != "blake3"
+            || self.model_digest.value.len() != 64
+            || !self
+                .model_digest
+                .value
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        {
+            return Err(contract("fixed-width vector code shape is invalid"));
+        }
+        Ok(self)
+    }
 }
 
 impl QuantizedVectorPageShape {
@@ -157,6 +188,22 @@ pub trait SegmentedQuantizedVectorPage: Send + Sync + std::fmt::Debug {
     fn resident_memory_bytes(&self) -> Result<u64>;
 }
 
+/// Optional direct record port for storage formats that already provide their
+/// own page envelope and integrity checks.
+pub trait FixedWidthVectorCodeModel: Send + Sync + std::fmt::Debug {
+    fn identity(&self) -> &VectorQuantizerIdentity;
+    fn spec(&self) -> VectorQuantizationSpec;
+    fn code_shape(&self) -> Result<FixedWidthVectorCodeShape>;
+    fn encode_memory(&self) -> Result<IndexMemoryEstimate>;
+    fn encode_code(&self, vector: &[f32], output: &mut [u8]) -> Result<()>;
+    fn estimate_code(
+        &self,
+        query: &PreparedSegmentedQuantizedQuery,
+        code: &[u8],
+        budget: &mut ResourceBudget,
+    ) -> Result<QuantizedDistanceEstimate>;
+}
+
 pub trait SegmentedVectorQuantizationModel: Send + Sync + std::fmt::Debug {
     fn identity(&self) -> &VectorQuantizerIdentity;
     fn spec(&self) -> VectorQuantizationSpec;
@@ -171,6 +218,9 @@ pub trait SegmentedVectorQuantizationModel: Send + Sync + std::fmt::Debug {
     fn inspect_page(&self, artifact: &[u8]) -> Result<QuantizedVectorPageShape>;
     fn open_page_memory(&self, artifact: &[u8]) -> Result<IndexMemoryEstimate>;
     fn open_page(&self, artifact: &[u8]) -> Result<Box<dyn SegmentedQuantizedVectorPage>>;
+    fn fixed_width_codes(&self) -> Option<&dyn FixedWidthVectorCodeModel> {
+        None
+    }
     fn verify(&self) -> Result<()>;
     fn resident_memory_bytes(&self) -> Result<u64>;
 }
@@ -395,5 +445,48 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn fixed_width_code_shape_requires_canonical_identity_and_width() {
+        let spec = VectorQuantizationSpec {
+            dimension: 64,
+            metric: VectorMetric::L2,
+            build_seed: 7,
+        };
+        let valid = FixedWidthVectorCodeShape {
+            dimension: 64,
+            padded_dimension: 64,
+            code_bytes_per_vector: 44,
+            model_digest: Digest::blake3(b"model"),
+        };
+        assert_eq!(valid.clone().validate(spec).unwrap(), valid);
+
+        for invalid in [
+            FixedWidthVectorCodeShape {
+                code_bytes_per_vector: 0,
+                ..valid.clone()
+            },
+            FixedWidthVectorCodeShape {
+                dimension: 63,
+                ..valid.clone()
+            },
+            FixedWidthVectorCodeShape {
+                model_digest: Digest {
+                    algorithm: "blake3".into(),
+                    value: "A".repeat(64),
+                },
+                ..valid.clone()
+            },
+            FixedWidthVectorCodeShape {
+                model_digest: Digest {
+                    algorithm: "sha256".into(),
+                    value: "a".repeat(64),
+                },
+                ..valid
+            },
+        ] {
+            assert!(invalid.validate(spec).is_err());
+        }
     }
 }

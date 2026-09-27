@@ -6,9 +6,9 @@ use cognivium_index_api::quantization::{
     VectorQuantizerCapabilities, VectorQuantizerIdentity,
 };
 use cognivium_index_api::segmented_quantization::{
-    PreparedSegmentedQuantizedQuery, QuantizedVectorPageShape, ReplayableVectorSource,
-    SegmentedQuantizationModelShape, SegmentedQuantizedVectorPage,
-    SegmentedVectorQuantizationModel, SegmentedVectorQuantizer,
+    FixedWidthVectorCodeModel, FixedWidthVectorCodeShape, PreparedSegmentedQuantizedQuery,
+    QuantizedVectorPageShape, ReplayableVectorSource, SegmentedQuantizationModelShape,
+    SegmentedQuantizedVectorPage, SegmentedVectorQuantizationModel, SegmentedVectorQuantizer,
 };
 use cognivium_types::ProviderId;
 use cognivium_vector_rabitq_kernel::QueryKernel;
@@ -420,6 +420,10 @@ impl SegmentedVectorQuantizationModel for SegmentedRaBitQModel {
         Ok(Box::new(page))
     }
 
+    fn fixed_width_codes(&self) -> Option<&dyn FixedWidthVectorCodeModel> {
+        Some(self)
+    }
+
     fn verify(&self) -> Result<()> {
         self.identity.validate()?;
         let layout = segmented_format::inspect_model(self.spec, self.layout.bits, &self.artifact)?;
@@ -440,6 +444,104 @@ impl SegmentedVectorQuantizationModel for SegmentedRaBitQModel {
             .and_then(|value| value.checked_add((self.centroid.capacity() as u64).checked_mul(4)?))
             .and_then(|value| value.checked_add(self.flips.capacity() as u64))
             .ok_or_else(memory_limit)
+    }
+}
+
+impl FixedWidthVectorCodeModel for SegmentedRaBitQModel {
+    fn identity(&self) -> &VectorQuantizerIdentity {
+        &self.identity
+    }
+
+    fn spec(&self) -> VectorQuantizationSpec {
+        self.spec
+    }
+
+    fn code_shape(&self) -> Result<FixedWidthVectorCodeShape> {
+        let padded = self.layout.shape.padded_dimension as usize;
+        let code_bytes = bitplanes::encoded_bytes(padded, self.layout.bits)?;
+        Ok(FixedWidthVectorCodeShape {
+            dimension: self.spec.dimension,
+            padded_dimension: self.layout.shape.padded_dimension,
+            code_bytes_per_vector: u32::try_from(code_bytes + FACTOR_BYTES)
+                .map_err(|_| memory_limit())?,
+            model_digest: self.layout.shape.model_digest.clone(),
+        })
+    }
+
+    fn encode_memory(&self) -> Result<IndexMemoryEstimate> {
+        let padded = u64::from(self.layout.shape.padded_dimension);
+        let code_bytes = u64::from(self.code_shape()?.code_bytes_per_vector);
+        IndexMemoryEstimate::new(
+            padded
+                .checked_mul(64)
+                .and_then(|value| value.checked_add(code_bytes))
+                .ok_or_else(memory_limit)?,
+            0,
+        )
+    }
+
+    fn encode_code(&self, vector: &[f32], output: &mut [u8]) -> Result<()> {
+        let shape = self.code_shape()?.validate(self.spec)?;
+        if output.len() != shape.code_bytes_per_vector as usize {
+            return Err(contract(
+                "fixed-width RaBitQ output has the wrong byte length",
+            ));
+        }
+        validate_vector(self.spec.dimension as usize, vector)?;
+        let normalized = math::normalize_if_cosine(self.spec.metric, vector)?;
+        let rotated = transform::rotate(
+            &normalized,
+            self.layout.shape.padded_dimension as usize,
+            &self.flips,
+        )?;
+        let code_bytes = output.len() - FACTOR_BYTES;
+        let (code, encoded_factors) = output.split_at_mut(code_bytes);
+        let factors = extended_math::encode(
+            self.spec.metric,
+            &rotated,
+            &self.centroid,
+            self.layout.bits,
+            code,
+        )?;
+        encoded_factors[..4].copy_from_slice(&factors.add.to_bits().to_le_bytes());
+        encoded_factors[4..8].copy_from_slice(&factors.rescale.to_bits().to_le_bytes());
+        encoded_factors[8..12].copy_from_slice(&factors.error.to_bits().to_le_bytes());
+        Ok(())
+    }
+
+    fn estimate_code(
+        &self,
+        query: &PreparedSegmentedQuantizedQuery,
+        record: &[u8],
+        budget: &mut ResourceBudget,
+    ) -> Result<QuantizedDistanceEstimate> {
+        validate_prepared(
+            &self.identity,
+            self.spec,
+            &self.layout.shape.model_digest,
+            query,
+        )?;
+        let state = query
+            .state::<PreparedQueryState>()
+            .ok_or_else(|| contract("prepared segmented query state has the wrong type"))?;
+        budget.consume_candidates(1)?;
+        let code_bytes = self.code_shape()?.code_bytes_per_vector as usize - FACTOR_BYTES;
+        let (code, factors) = segmented_format::fixed_width_record(record, code_bytes)?;
+        let (estimate, uncertainty) = extended_math::estimate(
+            &state.rotated,
+            code,
+            self.layout.bits,
+            self.kernel,
+            factors,
+            state.query_add,
+            state.query_error,
+        )?;
+        QuantizedDistanceEstimate {
+            estimate,
+            estimated_absolute_error: Some(uncertainty),
+            proven_lower_bound: None,
+        }
+        .validate()
     }
 }
 
@@ -680,6 +782,81 @@ mod tests {
     }
 
     #[test]
+    fn fixed_width_code_port_is_byte_identical_to_page_records() {
+        let values = vectors();
+        for quantizer in quantizers() {
+            let spec = spec(VectorMetric::Cosine, 7);
+            let mut source = Vectors {
+                values: values.clone(),
+                count_adjustment: 0,
+            };
+            let model_artifact = quantizer.train_model(spec, &mut source).unwrap();
+            let model = quantizer.open_model(spec, &model_artifact).unwrap();
+            let codes = model.fixed_width_codes().unwrap();
+            let shape = codes.code_shape().unwrap().validate(spec).unwrap();
+            assert_eq!(codes.identity(), model.identity());
+            assert_eq!(codes.spec(), spec);
+            assert_eq!(shape.model_digest, model.shape().model_digest);
+            let memory = codes.encode_memory().unwrap();
+            assert_eq!(memory.retained_bytes, 0);
+            assert!(memory.peak_bytes >= u64::from(shape.code_bytes_per_vector));
+
+            let page_artifact = model.encode_page(&values).unwrap();
+            let layout = segmented_format::inspect_page(
+                spec,
+                match shape.code_bytes_per_vector {
+                    76 => 4,
+                    124 => 7,
+                    value => panic!("unexpected fixed code width {value}"),
+                },
+                &shape.model_digest,
+                &page_artifact,
+            )
+            .unwrap();
+            let query = model.prepare_query(&values[4], &mut budget(0)).unwrap();
+            let page = model.open_page(&page_artifact).unwrap();
+            let mut digest = blake3::Hasher::new();
+            for (ordinal, vector) in values.iter().enumerate() {
+                let mut code = vec![0_u8; shape.code_bytes_per_vector as usize];
+                codes.encode_code(vector, &mut code).unwrap();
+                let start = layout.records.start + ordinal * layout.record_bytes;
+                assert_eq!(code, page_artifact[start..start + layout.record_bytes],);
+                digest.update(&code);
+                assert_eq!(
+                    codes.estimate_code(&query, &code, &mut budget(1)).unwrap(),
+                    page.estimate(&query, ordinal as u64, &mut budget(1))
+                        .unwrap()
+                );
+            }
+            let expected = if shape.code_bytes_per_vector == 76 {
+                "d6c36753ffa23617a28e86f080a7732042cca3c272325a4e19dc07fa6e63a979"
+            } else {
+                "aebf14d9dcaa3b2f927936c52baf256d63e7c6a32dc278391eff6d3b1851fb8f"
+            };
+            assert_eq!(digest.finalize().to_hex().as_str(), expected);
+            assert!(
+                codes
+                    .encode_code(
+                        &values[0],
+                        &mut vec![0; shape.code_bytes_per_vector as usize - 1]
+                    )
+                    .is_err()
+            );
+            assert_eq!(
+                codes
+                    .estimate_code(
+                        &query,
+                        &vec![0; shape.code_bytes_per_vector as usize],
+                        &mut budget(0),
+                    )
+                    .unwrap_err()
+                    .code,
+                "BUDGET_EXCEEDED"
+            );
+        }
+    }
+
+    #[test]
     fn source_model_query_corruption_and_budget_fail_closed() {
         let quantizer = SegmentedRaBitQ4::new();
         let values = vectors();
@@ -737,6 +914,17 @@ mod tests {
             .open_model(spec(VectorMetric::L2, 8), &other_artifact)
             .unwrap();
         assert!(other_model.open_page(&page_artifact).is_err());
+        let codes = model.fixed_width_codes().unwrap();
+        let mut code = vec![0_u8; codes.code_shape().unwrap().code_bytes_per_vector as usize];
+        codes.encode_code(&values[0], &mut code).unwrap();
+        let other_query = other_model
+            .prepare_query(&values[0], &mut budget(0))
+            .unwrap();
+        assert!(
+            codes
+                .estimate_code(&other_query, &code, &mut budget(1))
+                .is_err()
+        );
         let other_page_artifact = other_model.encode_page(&values[..3]).unwrap();
         let other_page = other_model.open_page(&other_page_artifact).unwrap();
         assert!(other_page.estimate(&query, 0, &mut budget(1)).is_err());

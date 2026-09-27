@@ -310,6 +310,19 @@ pub(crate) fn page_record<'a>(
     Ok((&record[..code_bytes], factors(record, code_bytes)?))
 }
 
+pub(crate) fn fixed_width_record(record: &[u8], code_bytes: usize) -> Result<(&[u8], Factors)> {
+    if record.len() != code_bytes.checked_add(FACTOR_BYTES).ok_or_else(limit)? {
+        return Err(corrupt("fixed-width segmented record length is invalid"));
+    }
+    let values = factors(record, code_bytes)?;
+    if values.error < 0.0 {
+        return Err(corrupt(
+            "fixed-width segmented record has a negative error factor",
+        ));
+    }
+    Ok((&record[..code_bytes], values))
+}
+
 fn validate_identity(spec: VectorQuantizationSpec, bits: u8, bytes: &[u8]) -> Result<()> {
     if parse_metric(bytes[16])? != spec.metric
         || bytes[17] != u8::from(spec.metric == VectorMetric::Cosine)
