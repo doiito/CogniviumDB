@@ -75,8 +75,9 @@ KiB，没有实质解决离散读取。warm P50/P95/P99从精确25.896/30.729/45
 
 路径位于持久ext4而非tmpfs，但leaf是共享`Virtual Disk`、cache未受控、计时区间physical read为0；
 报告状态为`persistent-smoke`，物理HDD认证因介质、cache、独占性、物理读取和延迟门禁被拒绝。
-查询内存峰值为精确0.622 MB、量化3.166 MB并全部释放。下一步需语义局部性物理布局/point
-locator或更少精排候选的质量曲线，不能靠继续放大gap掩盖随机寻道。
+查询内存峰值为精确0.622 MB、量化3.166 MB并全部释放。下一步的语义局部性物理布局、coarse
+partition和point locator已在[ADR-0298](adr/0298-partitioned-locality-vector-cold-layout.md)冻结设计；
+尚未实现，不能靠继续放大gap掩盖随机寻道。
 
 ## 尚未关闭
 
