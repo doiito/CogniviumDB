@@ -117,15 +117,13 @@ impl ArtifactBuildWorkspace for MemoryWorkspace {
 
 #[derive(Debug, Clone, Copy)]
 struct SortPublishReceipt {
-    sort: PointRouteSortReceipt,
-    tree: PointRouteFileSummary,
+    pipeline: PointRoutePipelineReceipt,
 }
 
 #[derive(Debug)]
 struct SortWorkspaceProducer {
     source: Vec<PointRouteRecord>,
-    sort_plan: SortPlan,
-    tree_plan: PointRouteBuildPlan,
+    pipeline_plan: PointRoutePipelinePlan,
     workspace_plan: ArtifactWorkspacePlan,
     identity: PointRouteFileIdentity,
 }
@@ -140,35 +138,24 @@ impl ArtifactWorkspaceProducer for SortWorkspaceProducer {
         workspace: &mut dyn ArtifactBuildWorkspace,
     ) -> Result<ArtifactWorkspaceBuildOutput> {
         let mut source = VecPointSource(self.source.into_iter());
-        let sorted =
-            sort_point_route_records(&mut source, workspace, self.sort_plan, self.identity)?;
-        let sort_receipt = sorted.receipt;
-        let sorted_run = sorted
-            .run
-            .ok_or_else(|| StableError::new("TEST_POINT_SORT", "missing final sort run"))?;
-        let sorted_id = sorted_run.scratch_id();
-        let cursor = sorted_run.cursor()?;
-        let mut tree_emitter =
-            PointRouteSeekableEmitter::new(cursor, 16 * 1024, self.identity, self.tree_plan)?;
-        let tree_scratch = workspace.write_seekable_scratch(&mut tree_emitter)?;
-        let tree_summary = tree_emitter
-            .summary()
-            .ok_or_else(|| StableError::new("TEST_POINT_SORT", "missing tree summary"))?;
-        let tree_id = tree_scratch.id;
+        let mut scratch_budget = scrub_budget(
+            self.pipeline_plan.tree.final_bytes_upper_bound,
+            self.pipeline_plan.shape.record_count,
+        );
+        let built = build_point_route_scratch(
+            &mut source,
+            workspace,
+            self.pipeline_plan,
+            self.identity,
+            &mut scratch_budget,
+        )?;
+        let receipt = built.receipt;
+        let tree_scratch = built.artifact();
+        let tree_id = built.scratch_id();
         let tree_expected = ArtifactFile {
             bytes: tree_scratch.bytes,
             digest: tree_scratch.digest.clone(),
         };
-
-        let scratch_index = PointRouteIndex::open(
-            tree_scratch.source.clone(),
-            16 * 1024,
-            self.identity,
-            PointRouteMetrics::default(),
-        )?;
-        let mut scratch_budget = scrub_budget(tree_summary.file_bytes, tree_summary.entry_count);
-        let scratch_report = scratch_index.scrub_structural(&mut scratch_budget, |_, _| Ok(()))?;
-        drop(scratch_index);
 
         let mut copy =
             VerifiedArtifactCopyEmitter::new(tree_scratch.source.clone(), tree_expected.clone())?;
@@ -187,20 +174,17 @@ impl ArtifactWorkspaceProducer for SortWorkspaceProducer {
             self.identity,
             PointRouteMetrics::default(),
         )?;
-        let mut final_budget = scrub_budget(tree_summary.file_bytes, tree_summary.entry_count);
+        let mut final_budget = scrub_budget(receipt.tree.file_bytes, receipt.tree.entry_count);
         let final_report = final_index.scrub_structural(&mut final_budget, |_, _| Ok(()))?;
-        if final_report != scratch_report {
+        if final_report != receipt.structural_scrub {
             return Err(StableError::new(
                 "TEST_POINT_SORT",
                 "scratch and final tree scrubs disagree",
             ));
         }
 
-        drop(tree_emitter);
-        drop(tree_scratch);
+        drop(built);
         workspace.remove_scratch(tree_id)?;
-        drop(sorted_run);
-        workspace.remove_scratch(sorted_id)?;
         Ok(ArtifactWorkspaceBuildOutput::new(
             ArtifactWorkspaceVerification {
                 checked_files: 1,
@@ -210,10 +194,7 @@ impl ArtifactWorkspaceProducer for SortWorkspaceProducer {
                 full_artifact: false,
                 verification_digest: final_file.digest,
             },
-            SortPublishReceipt {
-                sort: sort_receipt,
-                tree: tree_summary,
-            },
+            SortPublishReceipt { pipeline: receipt },
         ))
     }
 }
@@ -271,15 +252,19 @@ fn sort_plan_with(
                 .max()
                 .unwrap_or(0),
         },
-        SortPolicy {
-            run_memory_bytes: 64 * 1024,
-            maximum_records_per_run,
-            fan_in: 3,
-            duplicate_policy,
-            ..SortPolicy::default()
-        },
+        sort_policy(maximum_records_per_run, duplicate_policy),
     )
     .unwrap()
+}
+
+fn sort_policy(maximum_records_per_run: u32, duplicate_policy: DuplicatePolicy) -> SortPolicy {
+    SortPolicy {
+        run_memory_bytes: 64 * 1024,
+        maximum_records_per_run,
+        fan_in: 3,
+        duplicate_policy,
+        ..SortPolicy::default()
+    }
 }
 
 #[test]
@@ -338,21 +323,99 @@ fn empty_sort_has_no_run_no_scratch_and_one_canonical_receipt() {
     assert!(workspace.scratch.is_empty());
 }
 
-fn workspace_plan(sort: SortPlan, tree: PointRouteBuildPlan) -> ArtifactWorkspacePlan {
-    let maximum_scratch_bytes = sort
-        .maximum_scratch_bytes
-        .checked_add(tree.final_bytes_upper_bound)
-        .unwrap();
-    let maximum_final_bytes = tree.final_bytes_upper_bound;
-    ArtifactWorkspacePlan {
-        maximum_scratch_bytes,
-        maximum_workspace_bytes: maximum_scratch_bytes
-            .checked_add(maximum_final_bytes)
-            .unwrap(),
-        maximum_scratch_entries: sort.maximum_live_files.checked_add(1).unwrap(),
-        maximum_final_bytes,
-        final_file_count: 1,
-    }
+#[test]
+fn pipeline_shape_derives_exact_sort_tree_and_lifetime_plans() {
+    assert!(
+        PointRoutePipelineShape {
+            tenant_bytes: 1,
+            ..PointRoutePipelineShape::default()
+        }
+        .validate()
+        .is_err()
+    );
+    assert!(
+        PointRoutePipelineShape {
+            record_count: u64::MAX,
+            tenant_bytes: u64::MAX,
+            resource_id_bytes: u64::MAX,
+            maximum_tenant_bytes: 1,
+            maximum_resource_id_bytes: 1,
+            maximum_tuple_bytes: 2,
+        }
+        .validate()
+        .is_err()
+    );
+    let mut records = (0..257).map(record).collect::<Vec<_>>();
+    records.push(PointRouteRecord {
+        key: PointRouteKey::new(
+            TenantId::parse(format!("tenant-{}", "t".repeat(200))).unwrap(),
+            ResourceId::parse("resource-short").unwrap(),
+        ),
+        locator: record(300).locator,
+    });
+    records.push(PointRouteRecord {
+        key: PointRouteKey::new(
+            TenantId::parse("tenant-short").unwrap(),
+            ResourceId::parse(format!("resource-{}", "r".repeat(200))).unwrap(),
+        ),
+        locator: record(301).locator,
+    });
+    let shape = PointRoutePipelineShape::from_records(&records).unwrap();
+    let plan =
+        plan_point_route_pipeline(shape, sort_policy(73, DuplicatePolicy::Reject), 16 * 1024)
+            .unwrap();
+    assert_eq!(plan.sort.shape, sort_plan(&records).shape);
+    assert_eq!(plan.tree.shape, shape.tree_shape());
+    assert!(
+        plan.maximum_scratch_bytes
+            >= plan
+                .sort
+                .maximum_final_bytes
+                .checked_add(plan.tree.final_bytes_upper_bound)
+                .unwrap()
+    );
+    assert!(plan.maximum_scratch_entries >= 2);
+    assert_eq!(plan.validate().unwrap(), plan);
+    assert_eq!(plan.workspace_plan().unwrap().final_file_count, 1);
+
+    let mut forged = plan;
+    forged.maximum_scratch_bytes += 1;
+    let mut source = VecPointSource(vec![record(0)].into_iter());
+    let mut workspace = MemoryWorkspace::default();
+    let mut budget = scrub_budget(plan.tree.final_bytes_upper_bound, 1);
+    assert_eq!(
+        build_point_route_scratch(&mut source, &mut workspace, forged, identity(), &mut budget,)
+            .unwrap_err()
+            .code,
+        "PAGED_VECTOR_POINT_ROUTE_PIPELINE_CONTRACT"
+    );
+    assert_eq!(source.0.len(), 1);
+    assert!(workspace.scratch.is_empty());
+}
+
+#[test]
+fn empty_pipeline_builds_one_scrubbed_tree_scratch_without_a_sort_run() {
+    let plan = plan_point_route_pipeline(
+        PointRoutePipelineShape::default(),
+        sort_policy(73, DuplicatePolicy::Reject),
+        16 * 1024,
+    )
+    .unwrap();
+    let mut source = VecPointSource(Vec::new().into_iter());
+    let mut workspace = MemoryWorkspace::default();
+    let mut budget = scrub_budget(plan.tree.final_bytes_upper_bound, 0);
+    let built =
+        build_point_route_scratch(&mut source, &mut workspace, plan, identity(), &mut budget)
+            .unwrap();
+    assert_eq!(built.artifact().bytes, POINT_ROUTE_FILE_HEADER_BYTES as u64);
+    assert_eq!(built.receipt.sort, PointRouteSortReceipt::default());
+    assert_eq!(built.receipt.tree.entry_count, 0);
+    assert_eq!(built.receipt.structural_scrub.checked_bytes, 256);
+    assert_eq!(built.receipt.scratch_peak_entries, 1);
+    let id = built.scratch_id();
+    drop(built);
+    workspace.remove_scratch(id).unwrap();
+    assert!(workspace.scratch.is_empty());
 }
 
 fn scrub_budget(bytes: u64, records: u64) -> ResourceBudget {
@@ -370,14 +433,14 @@ fn multi_run_multi_pass_sort_builds_and_publishes_canonical_point_route() {
     let source = (0..10_000)
         .map(|position| record((position * 9_973) % 10_000))
         .collect::<Vec<_>>();
-    let sort_plan = sort_plan(&ordered);
-    let tree_plan = plan_point_route_build(
-        PointRouteBuildShape::from_records(&ordered).unwrap(),
+    let pipeline_plan = plan_point_route_pipeline(
+        PointRoutePipelineShape::from_records(&ordered).unwrap(),
+        sort_policy(73, DuplicatePolicy::Reject),
         16 * 1024,
     )
     .unwrap();
-    assert!(sort_plan.initial_runs > 1);
-    assert!(sort_plan.merge_passes > 1);
+    assert!(pipeline_plan.sort.initial_runs > 1);
+    assert!(pipeline_plan.sort.merge_passes > 1);
 
     let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
     let store = LocalArtifactStore::open(root.path()).unwrap();
@@ -402,9 +465,8 @@ fn multi_run_multi_pass_sort_builds_and_publishes_canonical_point_route() {
             },
             Box::new(SortWorkspaceProducer {
                 source,
-                sort_plan,
-                tree_plan,
-                workspace_plan: workspace_plan(sort_plan, tree_plan),
+                pipeline_plan,
+                workspace_plan: pipeline_plan.workspace_plan().unwrap(),
                 identity: identity(),
             }),
         )
@@ -414,16 +476,16 @@ fn multi_run_multi_pass_sort_builds_and_publishes_canonical_point_route() {
         .output
         .into_receipt::<SortPublishReceipt>()
         .unwrap();
-    assert_eq!(receipt.sort.initial_runs, 137);
-    assert_eq!(receipt.sort.merge_passes, 5);
-    assert_eq!(receipt.sort.scratch_peak_entries, 138);
-    assert_eq!(receipt.sort.source_records, 10_000);
-    assert_eq!(receipt.tree.entry_count, 10_000);
+    assert_eq!(receipt.pipeline.sort.initial_runs, 137);
+    assert_eq!(receipt.pipeline.sort.merge_passes, 5);
+    assert_eq!(receipt.pipeline.sort.scratch_peak_entries, 138);
+    assert_eq!(receipt.pipeline.sort.source_records, 10_000);
+    assert_eq!(receipt.pipeline.tree.entry_count, 10_000);
     assert_eq!(verification.checked_entries, 10_000);
     assert!(!verification.full_artifact);
     assert_eq!(
         published.workspace.scratch_peak_entries,
-        receipt.sort.scratch_peak_entries
+        receipt.pipeline.scratch_peak_entries
     );
 
     let snapshot = store

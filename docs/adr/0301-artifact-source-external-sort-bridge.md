@@ -2,7 +2,7 @@
 
 - 状态：Accepted；只读cursor、PointRoute run cursor及Store workspace外排内核已交付
 - 日期：2026-09-28
-- 关联：ADR-0115、ADR-0299、ADR-0300
+- 关联：ADR-0115、ADR-0299、ADR-0300、ADR-0302
 
 ## 问题
 
@@ -59,6 +59,9 @@ canonical encoder的输出，归并只复制已经CRC保护的opaque record，�
 External Sort自己的路径workspace不得嵌套在索引Store staging内，也不得把它的容量收据冒充Store总容量。
 组合计划必须在读取authority前同时冻结sort run/pass/memory、PointRoute tree、copy窗口、final与最大并存
 workspace边界。
+
+上述组合计划和sort→tree→structural scrub成功路径已由ADR-0302收口为独立生产内核；完整format 1.3
+调用者仍须在同一更大计划内加入partition-local data、partition directory、双向证明及全部final文件。
 
 ## 模块边界
 

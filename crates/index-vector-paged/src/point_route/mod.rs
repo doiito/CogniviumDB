@@ -3,6 +3,7 @@
 mod external;
 mod file;
 mod format;
+mod pipeline;
 mod plan;
 mod reader;
 mod scrub;
@@ -27,6 +28,10 @@ pub use format::{
     EncodedPointRouteNode, PointRouteChild, PointRouteNode, PointRouteNodeEntry,
     PointRouteNodeKind, decode_point_route_node, encode_point_route_internal,
     encode_point_route_leaf,
+};
+pub use pipeline::{
+    PointRouteBuiltScratch, PointRoutePipelinePlan, PointRoutePipelineReceipt,
+    PointRoutePipelineShape, build_point_route_scratch, plan_point_route_pipeline,
 };
 pub use plan::{PointRouteBuildPlan, PointRouteBuildShape, plan_point_route_build};
 pub use reader::{PointRouteIndex, PointRouteMetrics, PointRouteMetricsSnapshot};

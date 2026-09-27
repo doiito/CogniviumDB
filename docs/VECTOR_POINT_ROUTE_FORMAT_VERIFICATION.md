@@ -1,7 +1,7 @@
 # Vector Point Route格式基础验证
 
 日期：2026-09-28
-状态：Node codec/file header/staging writer/bounded batch reader/structural scrub/workspace外排内核 complete；完整point-route未完成
+状态：Node codec/file header/staging writer/bounded batch reader/structural scrub/生产pipeline内核 complete；完整point-route未完成
 
 ## 已实现
 
@@ -31,6 +31,10 @@
 - 独立PointRoute workspace外排内核按真实owned record字节及record数双限切块，以普通scratch产生初始
   run，以seekable scratch和固定fan-in最小堆执行多轮归并；块内与跨run重复键都失败关闭。每个输出在
   删除输入前完成Store摘要和通用run完整重开验证，并记录实际scratch字节/条目峰值与最终run大小。
+- 生产pipeline shape以常量空间精确累计key总量、字段独立最大值和同record tuple最大值；组合plan分别
+  覆盖sort peak、最终run+tree scratch及tree scratch+final。独立构建内核统一处理空/非空输入，在返回
+  唯一tree scratch前完成强摘要重开、structural scrub和sort scratch回收；篡改plan在首条source和首个
+  workspace I/O前拒绝。
 - `ArtifactByteSource`批量reader只常驻header，严格有序/唯一输入、候选预算预扣、逐node I/O/deadline
   扣账、批内物理node去重和逐层offset顺序调度；查询结果为all-or-error。
 - parent/child位置、level、CRC、精确fence与subtree count交叉验证，root count绑定header；locator在返回
@@ -65,7 +69,7 @@ byte分别翻转后的拒绝。10,000条fixture进一步证明多层树递归计
 损坏、重签校验和但parent fence错误、空/乱序batch、显式内存单调性和4路并发隔离。strict Clippy
 和ARM64纯Rust交叉检查通过。另以3,000条多层树证明structural scrub逐条有序visitor、精确I/O字节/
 调用、完整归约和内存合同，并覆盖I/O少1、过期零额外读取、有效校验和orphan root、错误节点区摘要、
-有效树但断裂leaf链与规范空树。整个crate为112项通过、2项介质测试按环境显式忽略；交叉检查不替代
+有效树但断裂leaf链与规范空树。整个crate为114项通过、2项介质测试按环境显式忽略；交叉检查不替代
 原生ARM64运行与双向工件互换。
 
 10,000条、16 KiB node的固定shape plan冻结为leaf保证容量256、internal保证容量171、leaf/node上界
@@ -95,10 +99,14 @@ scratch structural scrub、强摘要verified copy、final重开与二次scrub，
 规范空输入零run/零scratch。通用外排组件33项单元测试、2项故障矩阵、1项进程reconcile通过，1项物理
 介质性能测试显式忽略。
 
+pipeline新增对抗fixture把最长tenant与最长Resource ID置于不同record，证明sort maximum使用同record
+tuple最大值而非错误相加两个独立最大值；同时覆盖规范plan重建、scratch/final生命周期上界、plan篡改
+零source/零I/O拒绝，以及空source生成单一256字节已scrub tree scratch且没有sort run。
+
 ## 开放项
 
-本记录不能证明完整point-route。Store-owned seekable staging、typed emitter、通用run reader桥接与
-第二sort的spill/merge/pass/scratch内核已经验证；但生产分页Provider的正式组合计划与format 1.3
-workspace producer仍未接线。该组合层的计划少1、Error/panic/进程退出矩阵、FP32反向交叉证明与
+本记录不能证明完整point-route。Store-owned seekable staging、typed emitter、通用run reader桥接、
+第二sort及独立PointRoute生产pipeline plan/build kernel已经验证；但分页Provider的完整format 1.3
+workspace producer仍未接线。该完整组合层的Error/panic/进程退出矩阵、FP32反向交叉证明与
 `FullArtifact`组合、External构建、发布恢复、reader随机property/fuzz及持久介质性能仍未实现。
 默认writer/query路径没有改变。

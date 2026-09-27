@@ -3,15 +3,17 @@ use std::io::{Read, Seek, Write};
 use std::sync::Arc;
 
 use cognivium_common::{Result, StableError, checksum};
-use cognivium_external_sort::{DuplicatePolicy, RunCompression, RunReader, SortPlan, SortRecord};
+use cognivium_external_sort::{
+    DuplicatePolicy, RunCompression, RunReader, SortPlan, SortRecord, SourceShape,
+};
 use cognivium_index_api::{
     ArtifactByteSource, ArtifactReadWriteSeek, ArtifactSeekableFileEmitter, ArtifactSourceCursor,
 };
 use cognivium_types::{ResourceId, TenantId};
 
 use super::{
-    PointLocator, PointRouteBuildPlan, PointRouteFileIdentity, PointRouteRecord,
-    PointRouteStreamOutput, PointRouteStreamWriter, corrupt, limit,
+    PointLocator, PointRouteBuildPlan, PointRouteFileIdentity, PointRoutePipelineShape,
+    PointRouteRecord, PointRouteStreamOutput, PointRouteStreamWriter, corrupt, limit,
 };
 
 const KEY_MAGIC: &[u8; 8] = b"CGVPSK01";
@@ -21,9 +23,63 @@ const VALUE_CRC_OFFSET: usize = 40;
 const MAJOR: u16 = 1;
 const MINOR: u16 = 0;
 
+pub(super) fn point_route_sort_source_shape(shape: PointRoutePipelineShape) -> Result<SourceShape> {
+    shape.validate()?;
+    let fixed_key_bytes = u64::try_from(KEY_MAGIC.len() + 2)
+        .map_err(|_| limit("point-route sort key envelope exceeds u64"))?;
+    let key_bytes = shape
+        .record_count
+        .checked_mul(fixed_key_bytes)
+        .and_then(|bytes| {
+            shape
+                .tenant_bytes
+                .checked_add(shape.resource_id_bytes)
+                .and_then(|components| components.checked_mul(2))
+                .and_then(|components| bytes.checked_add(components))
+        })
+        .ok_or_else(|| limit("point-route sort key bytes overflow"))?;
+    let maximum_key_bytes = if shape.record_count == 0 {
+        0
+    } else {
+        u64::from(shape.maximum_tuple_bytes)
+            .checked_mul(2)
+            .and_then(|bytes| bytes.checked_add(fixed_key_bytes))
+            .and_then(|bytes| u32::try_from(bytes).ok())
+            .ok_or_else(|| limit("point-route maximum sort key bytes overflow"))?
+    };
+    SourceShape {
+        records: shape.record_count,
+        key_bytes,
+        value_bytes: shape
+            .record_count
+            .checked_mul(VALUE_BYTES as u64)
+            .ok_or_else(|| limit("point-route sort value bytes overflow"))?,
+        maximum_key_bytes,
+        maximum_value_bytes: if shape.record_count == 0 {
+            0
+        } else {
+            VALUE_BYTES as u32
+        },
+    }
+    .validate()
+}
+
 pub trait PointRouteSortedCursor: Debug {
     fn advance(&mut self) -> Result<bool>;
     fn current(&self) -> Result<(&[u8], &[u8])>;
+}
+
+impl<T> PointRouteSortedCursor for Box<T>
+where
+    T: PointRouteSortedCursor + ?Sized,
+{
+    fn advance(&mut self) -> Result<bool> {
+        self.as_mut().advance()
+    }
+
+    fn current(&self) -> Result<(&[u8], &[u8])> {
+        self.as_ref().current()
+    }
 }
 
 #[derive(Debug)]

@@ -205,6 +205,10 @@ ADR-0301又以O(1)只读cursor把受治理`ArtifactByteSource`接到通用Extern
 run cursor要求精确48字节value shape、Reject重复策略与Raw framing，并仍逐条执行本层规范decode；
 独立`point_route/sort.rs`现已把切块spill、固定fan-in多轮归并、跨run重复拒绝、完整run重开验证及
 input+output同时存活的scratch容量跟踪接入同一Store workspace。
+ADR-0302进一步交付常量空间精确pipeline shape、组合plan及独立生产构建内核；同一record的tuple最大值
+与tree所需的两个独立字段最大值分别统计，sort、最终run+tree scratch及tree scratch+final三个生命周期
+分别计算上界。内核成功返回前完成tree强摘要重开、structural scrub和最终sort run删除，空输入走唯一
+空树且不制造run。
 
 `ArtifactByteSource`批量reader现也已实现：open只读取并常驻256字节header；严格有序候选在任何node
 I/O前一次性扣除候选预算，并用架构稳定的保守公式公开output、双level frontier、累计visited与最坏
@@ -220,6 +224,7 @@ locator FP32局部边界和严格有序visitor。EOF必须唯一归约到header 
 摘要；公开报告类型明确命名为`Structural`，并提供最大fanout×height proof、node前缀展开和读取buffer
 的保守内存估算。空树不触发node I/O。
 
-这仍不是point-route功能完成。第二External sort内核已实现；正式format 1.3 producer接线、FP32双向
+这仍不是point-route功能完成。第二External sort及独立PointRoute生产构建内核已实现；正式format 1.3
+组合producer接线、FP32双向
 scrub、组合故障矩阵及物理介质性能认证仍按本ADR保持开放。
 验证边界见[Point Route格式基础验证](../VECTOR_POINT_ROUTE_FORMAT_VERIFICATION.md)。
