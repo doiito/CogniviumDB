@@ -2,7 +2,7 @@
 
 - 状态：Accepted；第1步SPI与portable centroid foundation已实现，format 1.3尚未实现
 - 日期：2026-09-27
-- 关联：ADR-0129、ADR-0296、ADR-0297
+- 关联：ADR-0129、ADR-0296、ADR-0297、ADR-0299
 
 ## 问题与实测依据
 
@@ -147,4 +147,5 @@ header/payload CRC和外部可绑定的完整BLAKE3摘要。assign/probe扫描�
 
 这不表示format 1.3已经交付。point-route、partition directory、locality/locator双External sort、
 分区码扫描、FP32局部精排、overlay、完整scrub、Engine生命周期、性能和原生双架构互换仍按上述
-第2～5步保持开放；默认writer和查询路径不变。
+第2～5步保持开放；point-route细节合同由[ADR-0299](0299-vector-point-route-format.md)冻结，默认
+writer和查询路径不变。

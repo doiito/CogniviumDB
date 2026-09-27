@@ -1,0 +1,140 @@
+# ADR 0299：向量精确Point Route格式与有界批量定位
+
+- 状态：Accepted；实现前细节设计冻结
+- 日期：2026-09-27
+- 关联：ADR-0129、ADR-0130、ADR-0298
+
+## 问题
+
+现有分页向量page-route利用FP32页内Resource ID连续且全文件按ID排序的性质，以页首末ID范围定位
+候选。format 1.3将FP32记录改为`(tenant, partition, locality, resource_id)`物理顺序；同一页的ID
+不再构成可用于二分的连续区间。继续使用页fence会漏掉候选，把全部页范围加载到内存会破坏HDD
+和超内存目标，仅为显式rerank另存一份按ID排序的FP32数据又会接近复制authority。
+
+因此format 1.3需要独立的精确point-route：按ID排序的树只保存固定宽度locator，FP32向量仍只在
+局部性数据文件中保存一次。
+
+## 模块边界
+
+point-route作为`index-vector-paged::point_route`内的独立子系统，按`format`、`writer`、`reader`、
+`scrub`和`tests`拆分；不得加入Engine或已有`lib.rs`大文件。它复用`ArtifactByteSource`、
+`ResourceBudget`、共通CRC/BLAKE3、受治理range read和External sorted-output port，但不依赖具体
+partition或quantization算法。分页provider只使用类型化`PointLocator`，不解析树节点。
+
+page-route继续服务1.1/1.2；point-route只服务1.3，二者使用不同magic、错误边界和文件身份，不做
+启发式格式探测。缺失、版本不匹配或损坏均失败关闭，不回退成page-route或全文件搜索。
+
+## 规范键与值
+
+唯一键为规范UTF-8 `(tenant, resource_id)`，比较顺序是tenant原始字节、随后Resource ID原始字节；
+摘要只用于完整性，绝不代替原值比较，因而不存在摘要碰撞改变查找语义。构建输入必须严格递增，
+重复键在写任何可见final artifact前拒绝。
+
+叶值固定为：
+
+```text
+partition_ordinal: u32
+fp32_page_offset: u64
+fp32_page_bytes: u32
+record_ordinal: u32
+page_header_crc32: u32
+```
+
+`record_ordinal`是页内记录序号，不是未经证明的字节offset。reader拿到locator后仍须读取并校验完整
+FP32页的header/payload CRC、tenant、partition、ordinal和精确Resource ID，才可返回向量；locator
+不能成为第二份authority。offset+bytes必须checked、不落入data header、不得越过Manifest绑定的
+FP32文件长度。partition范围由partition directory在组合scrub和查询时再次交叉验证。
+
+## 文件与节点格式
+
+文件使用规范little-endian、无宿主padding。固定256字节header至少绑定：
+
+- magic、major/minor、header bytes和配置的最大node bytes；
+- entry/node/leaf数量、最大height、root offset/bytes/CRC；
+- FP32 data文件长度、partition model digest与locality layout digest；
+- 所有节点区的BLAKE3、header CRC和保留零区域。
+
+空索引只有header，entry/node/leaf/height/root全部为零且具有唯一字节表示。非空节点按后序写入，
+root最后出现；child offset必须小于parent，所有节点区从header末尾到EOF无gap、无重叠。
+
+node固定头绑定kind、level、entry/restart数量、完整长度、首末完整复合键摘要、payload CRC、node
+header CRC和叶链offset。条目对tenant与ID分别做前缀压缩，每16项一个restart；restart表严格递增、
+首项为零并完全落在entry payload内。叶条目保存精确键和上述固定值；内部条目保存child首末精确键、
+offset/bytes/level/entry count和完整child CRC。内部范围严格递增且不重叠，parent fence精确等于首末
+child fence。每个node 16 KiB～4 MiB可配，树高硬上限8；无法容纳单条最大记录时在构建计划阶段
+拒绝。
+
+Manifest仍保存完整文件长度和BLAKE3；header内节点区摘要用于独立格式检查，二者形成不同绑定域。
+CRC用于局部损坏快速定位，BLAKE3用于完整身份，不能以其中任一层替代另一层。
+
+## 有界流式构建
+
+writer只接受按规范键排序的游标，可直接消费第二个External sort的final run。它最多持有每层一个
+未完成node、一个编码node、前一个键和摘要状态；不收集全量locator。叶溢出时先封存前缀，再把
+最后一项移入新叶；内部层使用相同规则逐层折叠。所有容量计算在读取source前用checked arithmetic
+冻结：最大entry bytes、node数/height、final bytes、writer peak、External run/pass/scratch及最终
+readback工作量。
+
+header在私有staging内最后回填；完整sync、reopen、header/节点摘要、全量semantic scrub和Manifest
+绑定均成功后才参与generation原子发布。Error、panic、进程退出、ENOSPC或计划低报不产生可见1.3
+generation，旧generation保持可读。
+
+## 有界批量读取
+
+公开内部API接收严格递增且唯一的`PointRouteKey`切片并返回等长`Vec<Option<PointLocator>>`，由调用方
+保持原候选顺序映射。开始树I/O前一次性消费输入候选预算并按`candidate_count × max_height`冻结
+任务/visited/output内存；少1必须在首个source read前失败。空输入不读取文件。
+
+reader只常驻已校验header/root locator。一次batch从root开始，将连续候选范围分派到child；同一
+node只读一次，task按child物理offset正序执行，避免候选逐项重复树遍历。每个node在read前消费其
+完整I/O预算并检查deadline，之后验证parent CRC、node双CRC、tenant/ID、level、fence和child位置。
+所有结果只在整批成功后返回，后段损坏或预算失败不会暴露部分locator。缺失键产生`None`，不会触发
+FP32扫描。
+
+随后caller按`(page_offset, record_ordinal)`排序、去重page读取并恢复请求顺序；同页只读一次。任何
+候选locator或FP32页错误使整个rerank分支失败，不静默丢候选。
+
+## Scrub与恢复证明
+
+`FullArtifact`按两个方向证明：
+
+1. 顺序扫描point-route节点区，验证无gap后序布局、CRC/摘要、全局键严格递增、leaf chain、每个
+   child恰好被一个parent引用、root归约、header计数与所有locator局部边界；
+2. 顺序扫描按locality排序的FP32 data，为每条记录重算`(tenant,id)→locator`并与point-route有序
+   visitor做merge equality；同时验证partition directory范围与assignment重算。
+
+只验证第1项不得声明`FullArtifact`。普通open只验证header、外部Manifest身份和根形状；触及node
+逐次验证。备份发布、跨架构消费和管理verify必须执行完整双向证明。
+
+## 指标和失败语义
+
+独立记录root/node读取次数与字节、唯一node数、候选/命中/缺失数、共享node与共享FP32页次数、
+CRC/摘要失败、candidate/I/O/deadline拒绝、树高和每级任务数。logical/source/backend/leaf-device
+字节继续分离，缓存命中不得声称为物理HDD读取。
+
+稳定错误至少区分`INCOMPATIBLE_FORMAT`、`PAGED_VECTOR_POINT_ROUTE_CORRUPT`、
+`PAGED_VECTOR_POINT_ROUTE_LIMIT`、`BUDGET_EXCEEDED`、deadline与`ARTIFACT_RANGE_IO`。任何损坏
+不进入自动exact fallback；只有planner在route I/O前基于完整成本估算作出的显式exact选择才合法。
+
+## 测试与硬门禁
+
+实现必须先通过：
+
+- buffered/streaming/External三条构建路径逐字节相同，空/单条/多层/最大键golden；
+- 重复、乱序、超长、所有checked overflow、node少1字节、height+1和计划少1均在正确边界拒绝；
+- 每个header/node/entry/restart/child/locator字段的损坏矩阵，以及重签CRC后语义损坏；
+- 批量查找与内存`BTreeMap`随机oracle等价，候选预算少1在零I/O失败，I/O少1不返回部分结果；
+- 同node/同page去重、缺失键、跨tenant、错model/layout/data长度和并发reader隔离；
+- 构建/发布全Error、panic、进程退出、重开、备份恢复与完整双向scrub；
+- safe Rust格式fuzz、Miri关键codec、ASan/LSan进程矩阵、原生x86-64/ARM64 golden互换。
+
+性能激活还需在持久工作盘先做软件门禁，再在独占物理HDD执行不少于30个平衡样本，覆盖cold/warm、
+随机/同页/同partition候选、1/25/200/1000 batch、前台查询与重建干扰。目标相对逐候选route是node
+calls至少降低80%，相对1.2离散FP32 rerank是FP32 extent至少降低80%，P95/P99不得回退。未通过时
+format 1.3保持不可激活；该设计不授权`io_uring`、Direct I/O或新增SIMD。
+
+## 结果
+
+point-route保留按ID精确定位能力，同时允许FP32 authority按语义局部性只存一份。代价是新增一棵
+强校验树、第二次External sort和双向scrub。该ADR冻结实现合同，不表示代码、format 1.3或生产性能
+已经完成。
