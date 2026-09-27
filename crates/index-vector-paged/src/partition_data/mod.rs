@@ -1,0 +1,186 @@
+//! Locality-ordered, partition-bounded vector representation pages.
+
+mod page;
+
+use cognivium_common::{Result, StableError};
+use cognivium_index_api::partitioning::LocalityKey;
+use cognivium_types::{CommitSeq, ResourceId, TenantId};
+
+pub use page::{
+    PARTITION_DATA_PAGE_FIXED_HEADER_BYTES, PartitionDataDecodedPage, PartitionDataPagePosition,
+    PartitionDataPageSummary, decode_partition_data_page, encode_partition_data_page,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum PartitionDataRepresentation {
+    Fp32Authority = 1,
+    QuantizedCandidate = 2,
+}
+
+impl PartitionDataRepresentation {
+    fn decode(value: u8) -> Result<Self> {
+        match value {
+            1 => Ok(Self::Fp32Authority),
+            2 => Ok(Self::QuantizedCandidate),
+            _ => Err(corrupt("partition data representation code is invalid")),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PartitionDataPageIdentity {
+    pub representation: PartitionDataRepresentation,
+    pub dimension: u32,
+    pub representation_bytes: u32,
+    pub partition_count: u32,
+    pub maximum_decoded_payload_bytes: u32,
+    pub maximum_page_bytes: u32,
+    /// Hard decoded/encoded ratio admitted by the decoder. The decoded byte
+    /// ceiling remains authoritative even when this ratio permits more.
+    pub maximum_expansion_ratio: u32,
+}
+
+impl PartitionDataPageIdentity {
+    pub fn validate(self) -> Result<Self> {
+        let expected_fp32 = self.dimension.checked_mul(4);
+        if self.dimension == 0
+            || self.dimension > 65_536
+            || self.representation_bytes == 0
+            || self.representation_bytes > 4 * 1024 * 1024
+            || self.partition_count == 0
+            || self.partition_count > 1_048_576
+            || !(16 * 1024..=4 * 1024 * 1024).contains(&self.maximum_decoded_payload_bytes)
+            || !(16 * 1024..=4 * 1024 * 1024).contains(&self.maximum_page_bytes)
+            || self.maximum_decoded_payload_bytes > self.maximum_page_bytes
+            || self.maximum_expansion_ratio == 0
+            || self.maximum_expansion_ratio > 4_096
+            || (self.representation == PartitionDataRepresentation::Fp32Authority
+                && expected_fp32 != Some(self.representation_bytes))
+        {
+            return Err(limit("partition data page identity is invalid"));
+        }
+        Ok(self)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct PartitionDataKey {
+    pub tenant: TenantId,
+    pub partition_ordinal: u32,
+    pub locality_key: LocalityKey,
+    pub resource_id: ResourceId,
+}
+
+impl PartitionDataKey {
+    pub fn new(
+        tenant: TenantId,
+        partition_ordinal: u32,
+        locality_key: LocalityKey,
+        resource_id: ResourceId,
+    ) -> Self {
+        Self {
+            tenant,
+            partition_ordinal,
+            locality_key,
+            resource_id,
+        }
+    }
+
+    fn validate(&self, identity: PartitionDataPageIdentity) -> Result<()> {
+        if self.partition_ordinal >= identity.partition_count
+            || self.tenant.as_str().len() > crate::config::MAX_STRING_BYTES
+            || self.resource_id.as_str().len() > crate::config::MAX_STRING_BYTES
+        {
+            return Err(corrupt("partition data key is invalid"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PartitionDataRecord {
+    pub key: PartitionDataKey,
+    pub source_commit: CommitSeq,
+    pub representation: Vec<u8>,
+}
+
+impl PartitionDataRecord {
+    pub fn from_fp32(
+        key: PartitionDataKey,
+        source_commit: CommitSeq,
+        vector: &[f32],
+        identity: PartitionDataPageIdentity,
+    ) -> Result<Self> {
+        if identity.validate()?.representation != PartitionDataRepresentation::Fp32Authority
+            || vector.len() != identity.dimension as usize
+            || vector.iter().any(|value| !value.is_finite())
+        {
+            return Err(corrupt("partition FP32 record is invalid"));
+        }
+        let mut representation = Vec::new();
+        representation
+            .try_reserve_exact(identity.representation_bytes as usize)
+            .map_err(|_| limit("partition FP32 representation allocation failed"))?;
+        for value in vector {
+            representation.extend_from_slice(&value.to_bits().to_le_bytes());
+        }
+        Ok(Self {
+            key,
+            source_commit,
+            representation,
+        })
+    }
+
+    pub fn fp32_vector(&self, identity: PartitionDataPageIdentity) -> Result<Vec<f32>> {
+        self.validate(identity)?;
+        if identity.representation != PartitionDataRepresentation::Fp32Authority {
+            return Err(contract("partition data record is not FP32 authority"));
+        }
+        let mut vector = Vec::new();
+        vector
+            .try_reserve_exact(identity.dimension as usize)
+            .map_err(|_| limit("partition FP32 vector allocation failed"))?;
+        for bytes in self.representation.as_chunks::<4>().0 {
+            let value = f32::from_bits(u32::from_le_bytes(*bytes));
+            if !value.is_finite() {
+                return Err(corrupt("partition FP32 component is not finite"));
+            }
+            vector.push(value);
+        }
+        Ok(vector)
+    }
+
+    fn validate(&self, identity: PartitionDataPageIdentity) -> Result<()> {
+        self.key.validate(identity)?;
+        if self.representation.len() != identity.representation_bytes as usize {
+            return Err(corrupt("partition data representation width is invalid"));
+        }
+        if identity.representation == PartitionDataRepresentation::Fp32Authority
+            && self
+                .representation
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|bytes| !f32::from_bits(u32::from_le_bytes(*bytes)).is_finite())
+        {
+            return Err(corrupt("partition FP32 representation is not finite"));
+        }
+        Ok(())
+    }
+}
+
+fn contract(message: impl Into<String>) -> StableError {
+    StableError::new("PAGED_VECTOR_PARTITION_DATA_CONTRACT", message)
+}
+
+fn corrupt(message: impl Into<String>) -> StableError {
+    StableError::new("PAGED_VECTOR_PARTITION_DATA_CORRUPT", message)
+}
+
+fn limit(message: impl Into<String>) -> StableError {
+    StableError::new("PAGED_VECTOR_PARTITION_DATA_LIMIT", message)
+}
+
+#[cfg(test)]
+mod tests;
