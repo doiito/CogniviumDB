@@ -3,6 +3,8 @@
 mod file;
 mod format;
 mod plan;
+mod reader;
+mod scrub;
 mod writer;
 
 use std::cmp::Ordering;
@@ -23,6 +25,10 @@ pub use format::{
 pub use plan::{
     PartitionDirectoryBuildPlan, PartitionDirectoryBuildShape, plan_partition_directory_build,
 };
+pub use reader::{
+    PartitionDirectoryIndex, PartitionDirectoryMetrics, PartitionDirectoryMetricsSnapshot,
+};
+pub use scrub::PartitionDirectoryStructuralScrubReport;
 pub use writer::{
     PartitionDirectoryStreamOutput, PartitionDirectoryStreamWriter, build_partition_directory_file,
 };

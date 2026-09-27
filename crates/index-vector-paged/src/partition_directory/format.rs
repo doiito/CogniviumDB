@@ -258,6 +258,34 @@ pub fn decode_partition_directory_node(
     })
 }
 
+pub(super) fn inspect_partition_directory_node_bytes(
+    prefix: &[u8],
+    maximum_node_bytes: usize,
+) -> Result<usize> {
+    validate_node_limit(maximum_node_bytes)?;
+    if prefix.len() != FIXED_HEADER_BYTES || prefix[..8] != MAGIC[..] {
+        return Err(corrupt("partition-directory node sizing prefix is invalid"));
+    }
+    let major = u16::from_le_bytes(prefix[8..10].try_into().unwrap());
+    let minor = u16::from_le_bytes(prefix[10..12].try_into().unwrap());
+    if major != MAJOR || minor != MINOR {
+        return Err(StableError::new(
+            "INCOMPATIBLE_FORMAT",
+            "partition-directory node version is unsupported",
+        ));
+    }
+    let header_bytes = u32::from_le_bytes(prefix[12..16].try_into().unwrap()) as usize;
+    let node_bytes = u32::from_le_bytes(prefix[36..40].try_into().unwrap()) as usize;
+    if !(FIXED_HEADER_BYTES..=maximum_node_bytes).contains(&header_bytes)
+        || !(header_bytes..=maximum_node_bytes).contains(&node_bytes)
+    {
+        return Err(corrupt(
+            "partition-directory node sizing fields are invalid",
+        ));
+    }
+    Ok(node_bytes)
+}
+
 enum EntryRef<'a> {
     Leaf(&'a PartitionDirectoryRecord),
     Internal(&'a PartitionDirectoryChild),

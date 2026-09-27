@@ -1,6 +1,6 @@
 # ADR 0304：分区目录的有界可寻址格式
 
-- 状态：Accepted；格式、正式计划与流式树已实现，reader和组合scrub未实现
+- 状态：Accepted；独立格式、计划、流式树、reader与structural scrub已实现，1.3组合尚未实现
 - 日期：2026-09-28
 - 关联：ADR-0298、ADR-0299、ADR-0302、ADR-0303
 
@@ -76,6 +76,8 @@ ENOSPC、短读或panic均不得产生可见generation。
 
 key/range/node/header codec与跨架构golden已经冻结。正式shape先行计划保守计算fanout、树高、node/
 final/readback和peak memory上界；canonical流式writer已实现后序树、leaf chain回填、双文件连续覆盖、
-逐层有界内存、最终nodes区readback摘要及buffered/streamed逐字节一致。range reader、structural scrub、
-locality producer和format 1.3组合发布仍须逐项完成；在它们全部交付前，ADR-0303的1.3版本硬闸保持
-关闭，不能用本基础格式宣称分区冷层可用。
+逐层有界内存、最终nodes区readback摘要及buffered/streamed逐字节一致。batch reader预付候选和内存，
+共享node只读一次且同层按物理offset调度；structural scrub以顺序I/O验证后序归约、leaf chain、全局键、
+双文件覆盖、计数和nodes摘要，二者均为all-or-error。locality producer、FP32/量化页交叉验证及format
+1.3组合发布仍须完成；在它们全部交付前，ADR-0303的1.3版本硬闸保持关闭，不能用本独立子系统宣称
+分区冷层可用。

@@ -20,7 +20,8 @@
 - 当前Provider版本硬闸保持1.0～1.2；带分区配置的旧descriptor与1.3 descriptor均拒绝，完整文件集未
   交付前不能生成可发布的伪1.3 Manifest。
 - ADR-0304分区目录：数值ordinal复合键、双文件范围、前缀/restart叶与内部节点、256字节身份header、
-  局部CRC/完整摘要与规范空文件，以及shape先行正式计划和有界流式writer；reader与组合scrub未实现。
+  局部CRC/完整摘要与规范空文件，以及shape先行正式计划、有界流式writer、批量reader与structural
+  scrub；1.3跨文件组合scrub未实现。
 
 分区SPI独立于量化SPI，存储provider无需理解算法私有模型。查询`nprobe`不合法、prepared query
 来自另一模型、维度或数值非法、候选预算不足及工件任一受保护字节损坏均返回稳定错误；不会静默
@@ -52,11 +53,13 @@ provider/spec映射、缺失量化、错误metric/provider、partition/nprobe/te
 注入可发现，以及partition配置与旧format和未交付1.3的前置拒绝。数据库主库编译证明Engine内置注册
 路径依赖完整；这不是完整Engine format 1.3 E2E。
 
-分区目录的12项测试覆盖数值ordinal排序、双文件/partition边界、leaf/internal round-trip、subtree
+分区目录的18项测试覆盖数值ordinal排序、双文件/partition边界、leaf/internal round-trip、subtree
 计数、逐字节node/header损坏、身份错配、规范空文件及node/header跨架构BLAKE3 golden；另以10,000
 条、40租户多层树证明正式计划上界、后序root、leaf chain、双文件无gap覆盖、nodes摘要、逐字节buffered/
-streaming一致，并覆盖gap、乱序、计划篡改和EOF少覆盖。strict Clippy、ARM64纯Rust交叉编译、架构与
-正式文档门禁通过；这些测试仍不替代后续reader、scrub和真实range I/O测试。
+streaming一致；批量reader证明候选/I/O预检、共享node、物理offset顺序、完整结果和损坏失败；顺序
+structural scrub证明后序root归约、全局leaf顺序、双文件完整覆盖、计数/摘要与visitor，并覆盖gap、
+乱序、计划篡改、EOF少覆盖、预算少1及重签header后的错误nodes摘要。strict Clippy、ARM64纯Rust
+交叉编译、架构与正式文档门禁通过；这些测试仍不替代1.3跨文件组合scrub和真实介质I/O测试。
 
 固定L2 fixture的模型BLAKE3为：
 
@@ -67,7 +70,7 @@ streaming一致，并覆盖gap、乱序、计划篡改和EOF少覆盖。strict C
 ## 尚未关闭的门禁
 
 该结果不代表分区冷层已可用。point-route格式、第二External sort及独立生产pipeline内核已经实现；
-partition-directory已交付wire codec与流式树，format 1.3仍缺目录reader/scrub、locality External sort、同分区连续FP32/量化码发射、按分区查询、
+partition-directory独立子系统已交付wire、流式树、reader与structural scrub，format 1.3仍缺跨文件组合scrub、locality External sort、同分区连续FP32/量化码发射、按分区查询、
 显式rerank、overlay、全量双向scrub、
 Store/Runtime/Engine生命周期、随机格式fuzz、百万级RSS和故障矩阵仍待实现。随后还必须完成领域
 Recall/NDCG、最终FP32 score逐bit、原生x86-64/ARM64工件互换，以及独占物理HDD cold/warm/mixed
