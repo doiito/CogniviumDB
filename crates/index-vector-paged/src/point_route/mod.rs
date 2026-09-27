@@ -15,7 +15,9 @@ use std::cmp::Ordering;
 use cognivium_common::{Result, StableError};
 use cognivium_types::{ResourceId, TenantId};
 
-pub(crate) use external::{POINT_ROUTE_SORT_VALUE_BYTES, maximum_sort_key_bytes};
+pub(crate) use external::{
+    POINT_ROUTE_SORT_VALUE_BYTES, maximum_sort_key_bytes, point_route_sort_source_shape,
+};
 pub use external::{
     PointRouteExternalRunCursor, PointRouteSeekableEmitter, PointRouteSortedCursor,
     decode_point_route_sort_record, encode_point_route_sort_record,

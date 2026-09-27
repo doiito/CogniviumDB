@@ -23,7 +23,7 @@ const VALUE_CRC_OFFSET: usize = 40;
 const MAJOR: u16 = 1;
 const MINOR: u16 = 0;
 
-pub(super) fn point_route_sort_source_shape(shape: PointRoutePipelineShape) -> Result<SourceShape> {
+pub(crate) fn point_route_sort_source_shape(shape: PointRoutePipelineShape) -> Result<SourceShape> {
     shape.validate()?;
     let fixed_key_bytes = u64::try_from(KEY_MAGIC.len() + 2)
         .map_err(|_| limit("point-route sort key envelope exceeds u64"))?;

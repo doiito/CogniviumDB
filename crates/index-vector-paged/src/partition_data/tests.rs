@@ -812,6 +812,23 @@ fn point_route_spool_streams_reopens_and_detects_damage() {
         partition_model_digest: plan.config.partition_model_digest,
         locality_layout_digest: plan.identity.locality_layout_digest,
     };
+    let route_shape = sink.finished.unwrap();
+    let composite = plan_fp32_route_composite(plan.clone(), route_shape, identity).unwrap();
+    composite.validate().unwrap();
+    assert_eq!(composite.block_count, plan.shape.page_count);
+    assert_eq!(
+        composite.composite_bytes,
+        FP32_ROUTE_COMPOSITE_HEADER_BYTES
+            + PARTITION_DATA_FILE_HEADER_BYTES as u64
+            + composite.block_count * FP32_ROUTE_COMPOSITE_BLOCK_HEADER_BYTES
+            + plan.shape.page_region_bytes
+            + composite.route_body_bytes
+            + FP32_ROUTE_COMPOSITE_FOOTER_BYTES
+    );
+    assert!(composite.memory.peak_bytes > plan.memory.peak_bytes);
+    let mut forged = composite.clone();
+    forged.route_body_bytes += 1;
+    assert!(forged.validate().is_err());
     let fp32_digest = *blake3::hash(&fp32_file).as_bytes();
     let mut body = Vec::new();
     let summary = {

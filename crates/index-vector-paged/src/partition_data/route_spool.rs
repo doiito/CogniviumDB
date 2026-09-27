@@ -9,7 +9,7 @@ use crate::point_route::{
     decode_point_route_sort_record, encode_point_route_sort_record, maximum_sort_key_bytes,
 };
 
-use super::{contract, corrupt, limit};
+use super::{corrupt, limit};
 
 const MAGIC: &[u8; 8] = b"CGVPRS01";
 const FRAME_MAGIC: &[u8; 8] = b"CGVPRF01";
@@ -142,27 +142,14 @@ pub fn inspect_point_route_spool_header(
 
 pub struct PointRouteSpoolBodyWriter<'a> {
     output: &'a mut dyn Write,
-    identity: PointRouteFileIdentity,
-    record_count: u64,
-    body_bytes: u64,
-    maximum_key_bytes: u32,
-    maximum_value_bytes: u32,
-    maximum_frame_bytes: u32,
-    hasher: blake3::Hasher,
-    finished: bool,
+    encoder: PointRouteFrameEncoder,
 }
 
 impl std::fmt::Debug for PointRouteSpoolBodyWriter<'_> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("PointRouteSpoolBodyWriter")
-            .field("identity", &self.identity)
-            .field("record_count", &self.record_count)
-            .field("body_bytes", &self.body_bytes)
-            .field("maximum_key_bytes", &self.maximum_key_bytes)
-            .field("maximum_value_bytes", &self.maximum_value_bytes)
-            .field("maximum_frame_bytes", &self.maximum_frame_bytes)
-            .field("finished", &self.finished)
+            .field("encoder", &self.encoder)
             .finish_non_exhaustive()
     }
 }
@@ -171,6 +158,33 @@ impl<'a> PointRouteSpoolBodyWriter<'a> {
     pub fn new(output: &'a mut dyn Write, identity: PointRouteFileIdentity) -> Self {
         Self {
             output,
+            encoder: PointRouteFrameEncoder::new(identity),
+        }
+    }
+
+    pub fn push(&mut self, record: &PointRouteRecord) -> Result<()> {
+        self.encoder.push(self.output, record)
+    }
+
+    pub fn finish(self) -> Result<PointRouteSpoolSummary> {
+        self.encoder.finish()
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct PointRouteFrameEncoder {
+    identity: PointRouteFileIdentity,
+    record_count: u64,
+    body_bytes: u64,
+    maximum_key_bytes: u32,
+    maximum_value_bytes: u32,
+    maximum_frame_bytes: u32,
+    hasher: blake3::Hasher,
+}
+
+impl PointRouteFrameEncoder {
+    pub(super) fn new(identity: PointRouteFileIdentity) -> Self {
+        Self {
             identity,
             record_count: 0,
             body_bytes: 0,
@@ -178,14 +192,10 @@ impl<'a> PointRouteSpoolBodyWriter<'a> {
             maximum_value_bytes: 0,
             maximum_frame_bytes: 0,
             hasher: blake3::Hasher::new(),
-            finished: false,
         }
     }
 
-    pub fn push(&mut self, record: &PointRouteRecord) -> Result<()> {
-        if self.finished {
-            return Err(contract("point-route spool writer was already finished"));
-        }
+    pub(super) fn push(&mut self, output: &mut dyn Write, record: &PointRouteRecord) -> Result<()> {
         let (key, value) = encode_point_route_sort_record(record, self.identity)?;
         let key_bytes = u32::try_from(key.len())
             .map_err(|_| limit("point-route spool key bytes exceed u32"))?;
@@ -204,9 +214,9 @@ impl<'a> PointRouteSpoolBodyWriter<'a> {
         put_u32(&mut frame_header, 24, checksum::hash(&value));
         let frame_crc = checksum::hash(&frame_header);
         put_u32(&mut frame_header, FRAME_CRC_OFFSET, frame_crc);
-        self.output.write_all(&frame_header).map_err(stream_io)?;
-        self.output.write_all(&key).map_err(stream_io)?;
-        self.output.write_all(&value).map_err(stream_io)?;
+        output.write_all(&frame_header).map_err(stream_io)?;
+        output.write_all(&key).map_err(stream_io)?;
+        output.write_all(&value).map_err(stream_io)?;
         self.hasher.update(&frame_header);
         self.hasher.update(&key);
         self.hasher.update(&value);
@@ -224,8 +234,7 @@ impl<'a> PointRouteSpoolBodyWriter<'a> {
         Ok(())
     }
 
-    pub fn finish(mut self) -> Result<PointRouteSpoolSummary> {
-        self.finished = true;
+    pub(super) fn summary(&self) -> Result<PointRouteSpoolSummary> {
         PointRouteSpoolSummary {
             record_count: self.record_count,
             body_bytes: self.body_bytes,
@@ -238,6 +247,10 @@ impl<'a> PointRouteSpoolBodyWriter<'a> {
             body_digest: *self.hasher.finalize().as_bytes(),
         }
         .validate()
+    }
+
+    pub(super) fn finish(self) -> Result<PointRouteSpoolSummary> {
+        self.summary()
     }
 }
 

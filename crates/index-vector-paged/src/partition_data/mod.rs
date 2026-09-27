@@ -1,5 +1,6 @@
 //! Locality-ordered, partition-bounded vector representation pages.
 
+mod composite;
 mod derivation;
 mod file;
 mod observation;
@@ -15,6 +16,10 @@ use cognivium_common::{Result, StableError};
 use cognivium_index_api::partitioning::LocalityKey;
 use cognivium_types::{CommitSeq, ResourceId, TenantId};
 
+pub use composite::{
+    FP32_ROUTE_COMPOSITE_BLOCK_HEADER_BYTES, FP32_ROUTE_COMPOSITE_FOOTER_BYTES,
+    FP32_ROUTE_COMPOSITE_HEADER_BYTES, Fp32RouteCompositePlan, plan_fp32_route_composite,
+};
 pub use derivation::{Fp32PointRouteObserver, PointRouteDerivationSink};
 pub use file::{
     PARTITION_DATA_FILE_HEADER_BYTES, PartitionDataFileIdentity, PartitionDataFileSummary,

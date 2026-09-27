@@ -13,6 +13,9 @@
 - cursor从任意受治理source子范围顺序读取，先验证header和调用方身份，再逐frame限制分配、验证CRC、规范
   decode/re-encode，最后核对record count、body bytes、body摘要和精确EOF。结束后重复读取稳定返回`None`。
 - 非空value宽度固定为既有48字节wire，key和frame受全局字符串上限约束，伪造大长度不能诱导越界分配。
+- frame encoder已与输出介质解耦，独立spool和后续页级交错复合scratch共享同一CRC/摘要实现。精确复合计划从
+  FP32 data plan、Point Route shape和身份计算route body、block、总scratch bytes以及一页route buffer峰值，
+  并复核record、最大ID、模型摘要、layout摘要和FP32文件长度；篡改计划失败关闭。
 
 ## 自动化证据
 
@@ -26,6 +29,6 @@ locator相等；覆盖唯一空spool、错误FP32摘要、header全部bit翻转�
 
 ## 未完成边界
 
-本记录只证明spool子格式。下一步须实现ADR-0311复合seekable emitter、精确workspace生命周期、FP32 subrange
-语义验证与verified copy、spool到Point Route External Sort/tree的持久E2E及故障矩阵。完成directory、跨文件
+本记录已证明spool子格式和复合容量计划。下一步须实现ADR-0311顺序复合emitter、精确workspace生命周期、FP32
+extraction语义验证、spool到Point Route External Sort/tree的持久E2E及故障矩阵。完成directory、跨文件
 FullArtifact scrub、查询与双原生/物理HDD门禁前，format 1.3不可发布。
