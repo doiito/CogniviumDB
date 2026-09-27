@@ -1067,6 +1067,7 @@ dependencies = [
  "cognivium-common",
  "cognivium-index-api",
  "cognivium-types",
+ "cognivium-vector-rabitq-kernel",
  "serde",
  "serde_json",
 ]
@@ -1082,6 +1083,10 @@ dependencies = [
  "cognivium-vector-rabitq",
  "serde_json",
 ]
+
+[[package]]
+name = "cognivium-vector-rabitq-kernel"
+version = "0.1.0"
 
 [[package]]
 name = "cognivium-wal"
@@ -1155,6 +1160,7 @@ dependencies = [
  "cognivium-vector-quantized",
  "cognivium-vector-rabitq",
  "cognivium-vector-rabitq-graph",
+ "cognivium-vector-rabitq-kernel",
  "cognivium-wal",
  "futures-core",
  "rustix",

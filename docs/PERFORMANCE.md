@@ -4,7 +4,9 @@
 
 [验证记录](EXTENDED_RABITQ_VERIFICATION.md)与[原始 JSON](performance-reports/rabitq-extended-x86_64.json)保存 x86-64 release、256×128 Cosine 合成语料、8 query、30轮的1/4/7-bit对照。4/7-bit的artifact/raw为0.1539/0.2477，Recall@10为0.975/1.000，平均绝对距离误差为0.005725/0.000644；1-bit分别为0.0601、0.925和0.044935。质量/空间折中得到实证，但portable 4/7-bit全扫描P50为1,098.9/801.1 µs，明显慢于exact FP32的134.6 µs，因此保持显式opt-in并把查询位平面点积列为SIMD首要候选。
 
-报告写入持久`/dev-data`而非tmpfs，但计时路径本身是内存CPU profile，不包含物理设备读取。它不关闭领域金标、百万规模、物理HDD/NVMe cold/warm、并发重建、原生ARM64或AVX2/AVX-512/NEON门禁，也不授权直接近似top-k或默认算法切换。
+[查询内核验证](RABITQ_QUERY_KERNEL_VERIFICATION.md)与[成对原始JSON](performance-reports/rabitq-query-kernels-x86_64.json)进一步以production profile的100对样本在同一artifact/query上交替比较portable与Auto。x86-64 Auto选择AVX2：4-bit P50/P95由431.9/531.3降至98.4/184.9 µs，加速4.39×/2.87×；7-bit由772.6/1,407.0降至127.2/322.6 µs，加速6.07×/4.36×。逐轮结果checksum、Recall、误差与artifact摘要相同，且两分位加速均成立，因此生产Engine启用Auto；ANN算法仍保持显式opt-in。
+
+两份报告均写入持久`/dev-data`而非tmpfs，但计时路径本身是内存CPU profile，不包含物理设备读取。它们不关闭领域金标、百万规模、物理HDD/NVMe cold/warm、并发重建、原生ARM64 NEON或AVX-512门禁，也不授权直接近似top-k或默认算法切换。
 
 最新范围来源预算对照见[ADR-0051 验证记录](RANGE_SOURCE_VERIFICATION.md)：同完整历史下将重叠 Run 16→4，缺失点查实际读取 17→5；同时报告形成文件的额外维护/写入成本和历史点查回归。旧过滤/路由实验的结论保留各自提交及配置语境，不将新夹具冒充同一组历史基准。
 

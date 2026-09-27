@@ -7,6 +7,7 @@ use cognivium_index_api::quantization::{
     VectorQuantizerIdentity,
 };
 use cognivium_types::ProviderId;
+use cognivium_vector_rabitq_kernel::QueryKernel;
 
 use crate::math::FACTOR_BYTES;
 use crate::{bitplanes, extended_format, extended_math, math, transform};
@@ -15,10 +16,16 @@ use crate::{bitplanes, extended_format, extended_math, math, transform};
 struct ExtendedRaBitQ {
     bits: u8,
     identity: VectorQuantizerIdentity,
+    kernel_policy: RaBitQKernelPolicy,
 }
 
 impl ExtendedRaBitQ {
-    fn new(bits: u8, provider: &str, implementation: &str) -> Self {
+    fn new(
+        bits: u8,
+        provider: &str,
+        implementation: &str,
+        kernel_policy: RaBitQKernelPolicy,
+    ) -> Self {
         Self {
             bits,
             identity: VectorQuantizerIdentity {
@@ -26,6 +33,7 @@ impl ExtendedRaBitQ {
                 format: FormatVersion { major: 1, minor: 0 },
                 implementation: implementation.into(),
             },
+            kernel_policy,
         }
     }
 
@@ -184,9 +192,32 @@ impl ExtendedRaBitQ {
             layout,
             centroid,
             flips,
+            kernel: self.kernel_policy.selected_kernel(),
         };
         set.verify()?;
         Ok(Box::new(set))
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum RaBitQKernelPolicy {
+    #[default]
+    Portable,
+    Auto,
+}
+
+impl RaBitQKernelPolicy {
+    #[must_use]
+    pub fn selected_kernel(self) -> QueryKernel {
+        match self {
+            Self::Portable => QueryKernel::portable(),
+            Self::Auto => cognivium_vector_rabitq_kernel::auto_kernel(),
+        }
+    }
+
+    #[must_use]
+    pub fn selected_kernel_name(self) -> &'static str {
+        self.selected_kernel().as_str()
     }
 }
 
@@ -203,7 +234,16 @@ macro_rules! fixed_quantizer {
 
         impl $name {
             pub fn new() -> Self {
-                Self(ExtendedRaBitQ::new($bits, $provider, $implementation))
+                Self::with_kernel_policy(RaBitQKernelPolicy::Portable)
+            }
+
+            pub fn with_kernel_policy(kernel_policy: RaBitQKernelPolicy) -> Self {
+                Self(ExtendedRaBitQ::new(
+                    $bits,
+                    $provider,
+                    $implementation,
+                    kernel_policy,
+                ))
             }
         }
 
@@ -273,6 +313,7 @@ struct ExtendedRaBitQSet {
     layout: extended_format::Layout,
     centroid: Vec<f32>,
     flips: Vec<u8>,
+    kernel: QueryKernel,
 }
 
 impl QuantizedVectorSet for ExtendedRaBitQSet {
@@ -326,6 +367,7 @@ impl QuantizedVectorSet for ExtendedRaBitQSet {
             &values,
             code,
             self.layout.bits,
+            self.kernel,
             factors,
             query_add,
             query_error,
@@ -532,6 +574,53 @@ mod tests {
         let spec = spec(VectorMetric::L2, 65);
         let artifact = four.build(spec, &vectors).unwrap();
         assert!(seven.open(spec, &artifact).is_err());
+    }
+
+    #[test]
+    fn automatic_kernel_is_bit_exact_through_the_quantizer_contract() {
+        let vectors = (0..17)
+            .map(|row| {
+                (0..129)
+                    .map(|column| {
+                        (((row + 3) * (column + 11)) as f32 * 0.017).sin()
+                            + (column as f32 * 0.003).cos()
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>();
+        let spec = spec(VectorMetric::Cosine, 129);
+        for (portable, automatic) in [
+            (
+                Box::new(PortableRaBitQ4::new()) as Box<dyn VectorQuantizer>,
+                Box::new(PortableRaBitQ4::with_kernel_policy(
+                    RaBitQKernelPolicy::Auto,
+                )) as Box<dyn VectorQuantizer>,
+            ),
+            (
+                Box::new(PortableRaBitQ7::new()) as Box<dyn VectorQuantizer>,
+                Box::new(PortableRaBitQ7::with_kernel_policy(
+                    RaBitQKernelPolicy::Auto,
+                )) as Box<dyn VectorQuantizer>,
+            ),
+        ] {
+            let artifact = portable.build(spec, &vectors).unwrap();
+            let portable_set = portable.open(spec, &artifact).unwrap();
+            let automatic_set = automatic.open(spec, &artifact).unwrap();
+            for query_vector in [&vectors[0], &vectors[8], &vectors[16]] {
+                let query = portable_set
+                    .prepare_query(query_vector, &mut budget(0))
+                    .unwrap();
+                for vector_index in 0..vectors.len() as u64 {
+                    let portable_estimate = portable_set
+                        .estimate(&query, vector_index, &mut budget(1))
+                        .unwrap();
+                    let automatic_estimate = automatic_set
+                        .estimate(&query, vector_index, &mut budget(1))
+                        .unwrap();
+                    assert_eq!(automatic_estimate, portable_estimate);
+                }
+            }
+        }
     }
 
     #[test]

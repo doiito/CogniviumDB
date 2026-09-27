@@ -53,9 +53,9 @@ header、质心、变换符号和记录 section 分别校验 CRC，完整 payloa
 
 ## SIMD 与性能决策
 
-本阶段先冻结 scalar oracle 和 artifact，再以持久块设备上的 profile 决定加速内核。事件扫描是构建期分支密集路径；查询期位平面点积才是优先 SIMD 候选。SIMD 后端必须放在独立 kernel adapter 中，以运行时 feature detection 分派，并与 scalar 做随机、边界和恶意输入差分。
+本阶段先冻结 scalar oracle 和 artifact，再以持久块设备上的 profile 决定加速内核。事件扫描是构建期分支密集路径；查询期位平面点积是优先 SIMD 候选。后续[ADR-0295](0295-extended-rabitq-query-kernels.md)已按该边界交付独立kernel adapter、运行时feature detection和portable差分，不改变本ADR格式。
 
-x86-64 与 ARM64 的 portable build/test 是硬门禁；AVX2/AVX-512 与 NEON 分别需要对应真机证据。没有双原生证据前，portable scalar 保持默认且文档不得宣称 SIMD 已交付。性能报告必须使用 `/dev-data` 或明确识别的持久设备，不使用 `/tmp`/tmpfs 形成 HDD 结论。
+x86-64 与 ARM64 的 portable build/test 是硬门禁；AVX2/AVX-512 与 NEON 分别需要对应真机证据。当前AVX2已有本机成对证据并由Engine Auto启用，NEON仅完成交叉编译，原生ARM64门禁仍开放。性能报告必须使用 `/dev-data` 或明确识别的持久设备，不使用 `/tmp`/tmpfs 形成 HDD 结论。
 
 ## 验证门禁
 
@@ -68,7 +68,7 @@ x86-64 与 ARM64 的 portable build/test 是硬门禁；AVX2/AVX-512 与 NEON �
 
 ## 明确不在本切片冒充完成的项目
 
-- SIMD 内核及其 x86-64/ARM64 真机加速收益；
+- 原生ARM64 NEON与尚未实现的AVX-512真机加速收益；
 - 物理 HDD/NVMe cold/warm/QD 基准和分页冷层按位平面读取；
 - 真实领域金标集及默认算法切换；
 - 用概率误差直接输出 top-k 或安全剪枝。

@@ -16,7 +16,7 @@ mod format;
 mod math;
 mod transform;
 
-pub use extended::{PortableRaBitQ4, PortableRaBitQ7};
+pub use extended::{PortableRaBitQ4, PortableRaBitQ7, RaBitQKernelPolicy};
 
 use cognivium_common::{ResourceBudget, Result, StableError};
 use cognivium_index_api::FormatVersion;

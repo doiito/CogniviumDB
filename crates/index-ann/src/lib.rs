@@ -927,7 +927,9 @@ mod tests {
     use cognivium_types::{Domain, IndexId};
     use cognivium_vector_graph::DeterministicLayeredGraph;
     use cognivium_vector_quantized::{PortableBf16, PortableFp16, PortableSq8};
-    use cognivium_vector_rabitq::{PortableRaBitQ1, PortableRaBitQ4, PortableRaBitQ7};
+    use cognivium_vector_rabitq::{
+        PortableRaBitQ1, PortableRaBitQ4, PortableRaBitQ7, RaBitQKernelPolicy,
+    };
     use cognivium_vector_rabitq_graph::QuantizedLayeredGraph;
 
     use super::*;
@@ -948,12 +950,15 @@ mod tests {
         for (algorithm_id, quantizer) in [
             (
                 "builtin.vector.graph-rabitq4",
-                Arc::new(PortableRaBitQ4::new())
-                    as Arc<dyn cognivium_index_api::quantization::VectorQuantizer>,
+                Arc::new(PortableRaBitQ4::with_kernel_policy(
+                    RaBitQKernelPolicy::Auto,
+                )) as Arc<dyn cognivium_index_api::quantization::VectorQuantizer>,
             ),
             (
                 "builtin.vector.graph-rabitq7",
-                Arc::new(PortableRaBitQ7::new()),
+                Arc::new(PortableRaBitQ7::with_kernel_policy(
+                    RaBitQKernelPolicy::Auto,
+                )),
             ),
         ] {
             algorithms

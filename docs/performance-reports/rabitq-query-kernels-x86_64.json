@@ -1,0 +1,158 @@
+{
+  "schema": "cognivium.rabitq-query-kernel.performance.v2",
+  "architecture": "x86_64",
+  "profile": "production",
+  "documents": 256,
+  "dimension": 128,
+  "rounds": 100,
+  "raw_fp32_payload_bytes": 131072,
+  "exact_scan": {
+    "p50_micros": 81.19999999999999,
+    "p95_micros": 87.2,
+    "p99_micros": 104.0
+  },
+  "cases": [
+    {
+      "quantizer": "builtin.vector.rabitq1",
+      "query_kernel": "portable",
+      "artifact_bytes": 7880,
+      "artifact_to_raw_ratio": 0.06011962890625,
+      "resident_bytes": 8456,
+      "build": {
+        "p50_micros": 1384.6,
+        "p95_micros": 2676.7000000000003,
+        "p99_micros": 4316.6
+      },
+      "full_scan": {
+        "p50_micros": 61.60000000000001,
+        "p95_micros": 69.8,
+        "p99_micros": 76.19999999999999
+      },
+      "mean_recall_at_10": 0.925,
+      "mean_absolute_distance_error": 0.04493498188859473,
+      "artifact_blake3": "26b1f8c145d50a59348c475367d532623a38be484cd433a9a7649ee111646f29"
+    },
+    {
+      "quantizer": "builtin.vector.rabitq4",
+      "query_kernel": "portable",
+      "artifact_bytes": 20176,
+      "artifact_to_raw_ratio": 0.1539306640625,
+      "resident_bytes": 20752,
+      "build": {
+        "p50_micros": 3944.9999999999995,
+        "p95_micros": 10451.4,
+        "p99_micros": 10767.0
+      },
+      "full_scan": {
+        "p50_micros": 430.5,
+        "p95_micros": 461.6,
+        "p99_micros": 527.5
+      },
+      "mean_recall_at_10": 0.975,
+      "mean_absolute_distance_error": 0.0057250682924751585,
+      "artifact_blake3": "8d4ff8b3416c92d9f720d8e916460ef34583beb0cf58e1d4552c7016753fb053"
+    },
+    {
+      "quantizer": "builtin.vector.rabitq4",
+      "query_kernel": "x86_avx2",
+      "artifact_bytes": 20176,
+      "artifact_to_raw_ratio": 0.1539306640625,
+      "resident_bytes": 20752,
+      "build": {
+        "p50_micros": 3941.4999999999995,
+        "p95_micros": 4252.7,
+        "p99_micros": 8672.6
+      },
+      "full_scan": {
+        "p50_micros": 97.6,
+        "p95_micros": 103.6,
+        "p99_micros": 113.9
+      },
+      "mean_recall_at_10": 0.975,
+      "mean_absolute_distance_error": 0.0057250682924751585,
+      "artifact_blake3": "8d4ff8b3416c92d9f720d8e916460ef34583beb0cf58e1d4552c7016753fb053"
+    },
+    {
+      "quantizer": "builtin.vector.rabitq7",
+      "query_kernel": "portable",
+      "artifact_bytes": 32464,
+      "artifact_to_raw_ratio": 0.2476806640625,
+      "resident_bytes": 33040,
+      "build": {
+        "p50_micros": 7150.5,
+        "p95_micros": 14590.401,
+        "p99_micros": 17503.100000000002
+      },
+      "full_scan": {
+        "p50_micros": 768.0,
+        "p95_micros": 890.3,
+        "p99_micros": 932.5
+      },
+      "mean_recall_at_10": 1.0,
+      "mean_absolute_distance_error": 0.0006436593977732046,
+      "artifact_blake3": "02fe0e839d01e009df1113bd33dd0f3d1510bd03bc36097a3a7fc516ac5f0f7c"
+    },
+    {
+      "quantizer": "builtin.vector.rabitq7",
+      "query_kernel": "x86_avx2",
+      "artifact_bytes": 32464,
+      "artifact_to_raw_ratio": 0.2476806640625,
+      "resident_bytes": 33040,
+      "build": {
+        "p50_micros": 7143.799999999999,
+        "p95_micros": 8360.1,
+        "p99_micros": 9479.3
+      },
+      "full_scan": {
+        "p50_micros": 126.10000000000001,
+        "p95_micros": 136.3,
+        "p99_micros": 194.4
+      },
+      "mean_recall_at_10": 1.0,
+      "mean_absolute_distance_error": 0.0006436593977732046,
+      "artifact_blake3": "02fe0e839d01e009df1113bd33dd0f3d1510bd03bc36097a3a7fc516ac5f0f7c"
+    }
+  ],
+  "kernel_comparisons": [
+    {
+      "bits": 4,
+      "automatic_kernel": "x86_avx2",
+      "portable_scan": {
+        "p50_micros": 431.9,
+        "p95_micros": 531.3,
+        "p99_micros": 538.5
+      },
+      "automatic_scan": {
+        "p50_micros": 98.4,
+        "p95_micros": 184.9,
+        "p99_micros": 228.1
+      },
+      "p50_speedup": 4.389227642276422,
+      "p95_speedup": 2.873445105462412,
+      "result_checksum_bits": "406a52b9d50e073c"
+    },
+    {
+      "bits": 7,
+      "automatic_kernel": "x86_avx2",
+      "portable_scan": {
+        "p50_micros": 772.6,
+        "p95_micros": 1407.0,
+        "p99_micros": 2061.2999999999997
+      },
+      "automatic_scan": {
+        "p50_micros": 127.2,
+        "p95_micros": 322.59999999999997,
+        "p99_micros": 416.7
+      },
+      "p50_speedup": 6.073899371069182,
+      "p95_speedup": 4.3614383137011785,
+      "result_checksum_bits": "406a3dbb465091da"
+    }
+  ],
+  "limitations": [
+    "synthetic deterministic vectors are not a domain quality corpus",
+    "in-memory CPU profile does not certify physical HDD or cold-cache behavior",
+    "one native architecture does not close the x86-64 and ARM64 release gate",
+    "the selected auto backend does not certify unavailable instruction sets"
+  ]
+}

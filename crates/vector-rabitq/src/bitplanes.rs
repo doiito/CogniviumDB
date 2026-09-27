@@ -1,4 +1,5 @@
 use cognivium_common::{Result, StableError};
+use cognivium_vector_rabitq_kernel::QueryKernel;
 
 pub(crate) fn encoded_bytes(dimension: usize, bits: u8) -> Result<usize> {
     validate_bits(bits)?;
@@ -33,27 +34,20 @@ pub(crate) fn pack(codes: &[u8], bits: u8, output: &mut [u8]) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn centered_dot(query: &[f32], planes: &[u8], bits: u8) -> Result<f64> {
-    let plane_bytes = query.len().div_ceil(8);
+pub(crate) fn centered_dot(
+    query: &[f32],
+    planes: &[u8],
+    bits: u8,
+    kernel: QueryKernel,
+) -> Result<f64> {
     if planes.len() != encoded_bytes(query.len(), bits)?
         || query.iter().any(|value| !value.is_finite())
     {
         return Err(invalid("bit-plane dot product inputs are invalid"));
     }
-    let center = -((1_u16 << bits) as f64 - 1.0) * 0.5;
-    let mut dot = center * query.iter().map(|value| f64::from(*value)).sum::<f64>();
-    for plane_index in 0..bits {
-        let plane = &planes
-            [usize::from(plane_index) * plane_bytes..usize::from(plane_index + 1) * plane_bytes];
-        let mut selected = 0.0_f64;
-        for (index, value) in query.iter().enumerate() {
-            if plane[index / 8] & (1 << (index % 8)) != 0 {
-                selected += f64::from(*value);
-            }
-        }
-        dot += selected * f64::from(1_u32 << plane_index);
-    }
-    Ok(dot)
+    kernel
+        .centered_dot(query, planes, bits)
+        .map_err(|error| StableError::new(error.code, error.message))
 }
 
 fn validate_bits(bits: u8) -> Result<()> {
@@ -87,6 +81,9 @@ mod tests {
         assert_eq!(packed, [0xaa, 0xcc, 0xc0, 0xf0]);
         let query = [1.0_f32; 8];
         let expected = codes.iter().map(|code| f64::from(*code) - 7.5).sum::<f64>();
-        assert_eq!(centered_dot(&query, &packed, 4).unwrap(), expected);
+        assert_eq!(
+            centered_dot(&query, &packed, 4, QueryKernel::portable()).unwrap(),
+            expected
+        );
     }
 }

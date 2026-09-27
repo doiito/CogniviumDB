@@ -3,6 +3,7 @@ use std::collections::BinaryHeap;
 
 use cognivium_common::{Result, StableError};
 use cognivium_index_api::VectorMetric;
+use cognivium_vector_rabitq_kernel::QueryKernel;
 
 use crate::bitplanes;
 use crate::math::Factors;
@@ -115,6 +116,7 @@ pub(crate) fn estimate(
     query: &[f32],
     planes: &[u8],
     bits: u8,
+    kernel: QueryKernel,
     factors: Factors,
     query_add: f32,
     query_error: f32,
@@ -133,7 +135,7 @@ pub(crate) fn estimate(
     {
         return Err(invalid("extended estimate factors are invalid"));
     }
-    let inner = bitplanes::centered_dot(query, planes, bits)?;
+    let inner = bitplanes::centered_dot(query, planes, bits, kernel)?;
     let estimate =
         f64::from(factors.add) + f64::from(query_add) + f64::from(factors.rescale) * inner;
     let uncertainty = f64::from(factors.error) * f64::from(query_error);
@@ -342,9 +344,17 @@ mod tests {
         for bits in [4, 7] {
             let mut planes = vec![0; bitplanes::encoded_bytes(64, bits).unwrap()];
             let factors = encode(VectorMetric::L2, &vector, &centroid, bits, &mut planes).unwrap();
-            let estimate = estimate(&query, &planes, bits, factors, query_add, query_error)
-                .unwrap()
-                .0;
+            let estimate = estimate(
+                &query,
+                &planes,
+                bits,
+                QueryKernel::portable(),
+                factors,
+                query_add,
+                query_error,
+            )
+            .unwrap()
+            .0;
             errors.push((f64::from(estimate) - exact).abs());
         }
         assert!(

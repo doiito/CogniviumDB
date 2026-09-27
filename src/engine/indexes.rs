@@ -1229,8 +1229,12 @@ pub(super) fn build_indexes(
     for quantizer in [
         Arc::new(PortableRaBitQ1::new())
             as Arc<dyn cognivium_index_api::quantization::VectorQuantizer>,
-        Arc::new(PortableRaBitQ4::new()),
-        Arc::new(PortableRaBitQ7::new()),
+        Arc::new(PortableRaBitQ4::with_kernel_policy(
+            RaBitQKernelPolicy::Auto,
+        )),
+        Arc::new(PortableRaBitQ7::with_kernel_policy(
+            RaBitQKernelPolicy::Auto,
+        )),
     ] {
         vector_quantizers.register(quantizer).map_err(index_error)?;
     }

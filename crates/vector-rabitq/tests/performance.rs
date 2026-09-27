@@ -7,7 +7,9 @@ use std::time::{Duration, Instant};
 use cognivium_common::{Deadline, ResourceBudget};
 use cognivium_index_api::quantization::{VectorQuantizationSpec, VectorQuantizer};
 use cognivium_index_api::{VectorMetric, VectorMetricSpec, exact_vector_distance};
-use cognivium_vector_rabitq::{PortableRaBitQ1, PortableRaBitQ4, PortableRaBitQ7};
+use cognivium_vector_rabitq::{
+    PortableRaBitQ1, PortableRaBitQ4, PortableRaBitQ7, RaBitQKernelPolicy,
+};
 use serde::Serialize;
 
 #[derive(Debug, Serialize)]
@@ -21,12 +23,14 @@ struct Report {
     raw_fp32_payload_bytes: u64,
     exact_scan: Timing,
     cases: Vec<Case>,
+    kernel_comparisons: Vec<KernelComparison>,
     limitations: Vec<&'static str>,
 }
 
 #[derive(Debug, Serialize)]
 struct Case {
     quantizer: String,
+    query_kernel: &'static str,
     artifact_bytes: u64,
     artifact_to_raw_ratio: f64,
     resident_bytes: u64,
@@ -42,6 +46,17 @@ struct Timing {
     p50_micros: f64,
     p95_micros: f64,
     p99_micros: f64,
+}
+
+#[derive(Debug, Serialize)]
+struct KernelComparison {
+    bits: u8,
+    automatic_kernel: &'static str,
+    portable_scan: Timing,
+    automatic_scan: Timing,
+    p50_speedup: f64,
+    p95_speedup: f64,
+    result_checksum_bits: String,
 }
 
 #[test]
@@ -100,10 +115,35 @@ fn persistent_extended_rabitq_profile() {
     });
 
     let mut cases = Vec::new();
-    for quantizer in [
-        Box::new(PortableRaBitQ1::new()) as Box<dyn VectorQuantizer>,
-        Box::new(PortableRaBitQ4::new()),
-        Box::new(PortableRaBitQ7::new()),
+    for (query_kernel, quantizer) in [
+        (
+            "portable",
+            Box::new(PortableRaBitQ1::new()) as Box<dyn VectorQuantizer>,
+        ),
+        (
+            "portable",
+            Box::new(PortableRaBitQ4::with_kernel_policy(
+                RaBitQKernelPolicy::Portable,
+            )) as Box<dyn VectorQuantizer>,
+        ),
+        (
+            RaBitQKernelPolicy::Auto.selected_kernel_name(),
+            Box::new(PortableRaBitQ4::with_kernel_policy(
+                RaBitQKernelPolicy::Auto,
+            )),
+        ),
+        (
+            "portable",
+            Box::new(PortableRaBitQ7::with_kernel_policy(
+                RaBitQKernelPolicy::Portable,
+            )),
+        ),
+        (
+            RaBitQKernelPolicy::Auto.selected_kernel_name(),
+            Box::new(PortableRaBitQ7::with_kernel_policy(
+                RaBitQKernelPolicy::Auto,
+            )),
+        ),
     ] {
         let build = measure(rounds, || {
             std::hint::black_box(quantizer.build(spec, &vectors).unwrap());
@@ -134,6 +174,7 @@ fn persistent_extended_rabitq_profile() {
         let raw = (documents as u64) * (dimension as u64) * 4;
         cases.push(Case {
             quantizer: quantizer.identity().provider_id.as_str().to_owned(),
+            query_kernel,
             artifact_bytes: artifact.len() as u64,
             artifact_to_raw_ratio: artifact.len() as f64 / raw as f64,
             resident_bytes: set.resident_memory_bytes().unwrap(),
@@ -144,8 +185,9 @@ fn persistent_extended_rabitq_profile() {
             artifact_blake3: blake3::hash(&artifact).to_hex().to_string(),
         });
     }
+    let kernel_comparisons = kernel_comparisons(spec, &vectors, &queries[0], rounds);
     let report = Report {
-        schema: "cognivium.rabitq-extended.performance.v1",
+        schema: "cognivium.rabitq-query-kernel.performance.v2",
         architecture: env::consts::ARCH,
         profile: "production",
         documents,
@@ -154,11 +196,12 @@ fn persistent_extended_rabitq_profile() {
         raw_fp32_payload_bytes: (documents as u64) * (dimension as u64) * 4,
         exact_scan,
         cases,
+        kernel_comparisons,
         limitations: vec![
             "synthetic deterministic vectors are not a domain quality corpus",
             "in-memory CPU profile does not certify physical HDD or cold-cache behavior",
             "one native architecture does not close the x86-64 and ARM64 release gate",
-            "portable scalar results do not claim SIMD acceleration",
+            "the selected auto backend does not certify unavailable instruction sets",
         ],
     };
     let bytes = serde_json::to_vec_pretty(&report).unwrap();
@@ -166,6 +209,130 @@ fn persistent_extended_rabitq_profile() {
         fs::create_dir_all(parent).unwrap();
     }
     fs::write(report_path, bytes).unwrap();
+}
+
+fn kernel_comparisons(
+    spec: VectorQuantizationSpec,
+    vectors: &[Vec<f32>],
+    query: &[f32],
+    rounds: usize,
+) -> Vec<KernelComparison> {
+    let mut comparisons = Vec::new();
+    for bits in [4, 7] {
+        let (portable, automatic): (Box<dyn VectorQuantizer>, Box<dyn VectorQuantizer>) = match bits
+        {
+            4 => (
+                Box::new(PortableRaBitQ4::with_kernel_policy(
+                    RaBitQKernelPolicy::Portable,
+                )),
+                Box::new(PortableRaBitQ4::with_kernel_policy(
+                    RaBitQKernelPolicy::Auto,
+                )),
+            ),
+            7 => (
+                Box::new(PortableRaBitQ7::with_kernel_policy(
+                    RaBitQKernelPolicy::Portable,
+                )),
+                Box::new(PortableRaBitQ7::with_kernel_policy(
+                    RaBitQKernelPolicy::Auto,
+                )),
+            ),
+            _ => unreachable!("fixed comparison bit width"),
+        };
+        let artifact = portable.build(spec, vectors).unwrap();
+        let portable = portable.open(spec, &artifact).unwrap();
+        let automatic = automatic.open(spec, &artifact).unwrap();
+        let portable_query = portable
+            .prepare_query(
+                query,
+                &mut ResourceBudget::new(
+                    vectors.len(),
+                    0,
+                    Deadline::after(Duration::from_secs(60)),
+                ),
+            )
+            .unwrap();
+        let automatic_query = automatic
+            .prepare_query(
+                query,
+                &mut ResourceBudget::new(
+                    vectors.len(),
+                    0,
+                    Deadline::after(Duration::from_secs(60)),
+                ),
+            )
+            .unwrap();
+        let (portable_scan, automatic_scan, checksum) = measure_pair(
+            rounds,
+            || scan_checksum(portable.as_ref(), &portable_query, vectors.len()),
+            || scan_checksum(automatic.as_ref(), &automatic_query, vectors.len()),
+        );
+        comparisons.push(KernelComparison {
+            bits,
+            automatic_kernel: RaBitQKernelPolicy::Auto.selected_kernel_name(),
+            p50_speedup: portable_scan.p50_micros / automatic_scan.p50_micros,
+            p95_speedup: portable_scan.p95_micros / automatic_scan.p95_micros,
+            portable_scan,
+            automatic_scan,
+            result_checksum_bits: format!("{checksum:016x}"),
+        });
+    }
+    comparisons
+}
+
+fn scan_checksum(
+    set: &dyn cognivium_index_api::quantization::QuantizedVectorSet,
+    query: &cognivium_index_api::quantization::PreparedQuantizedQuery,
+    documents: usize,
+) -> u64 {
+    let mut budget = ResourceBudget::new(documents, 0, Deadline::after(Duration::from_secs(60)));
+    let checksum = (0..documents)
+        .map(|index| {
+            f64::from(
+                set.estimate(query, index as u64, &mut budget)
+                    .unwrap()
+                    .estimate,
+            )
+        })
+        .sum::<f64>();
+    std::hint::black_box(checksum.to_bits())
+}
+
+fn measure_pair(
+    rounds: usize,
+    mut portable: impl FnMut() -> u64,
+    mut automatic: impl FnMut() -> u64,
+) -> (Timing, Timing, u64) {
+    assert_eq!(portable(), automatic());
+    let mut portable_samples = Vec::with_capacity(rounds);
+    let mut automatic_samples = Vec::with_capacity(rounds);
+    let mut expected = None;
+    for round in 0..rounds {
+        let mut run = |operation: &mut dyn FnMut() -> u64, samples: &mut Vec<f64>| {
+            let start = Instant::now();
+            let checksum = operation();
+            samples.push(start.elapsed().as_secs_f64() * 1_000_000.0);
+            if let Some(expected) = expected {
+                assert_eq!(checksum, expected, "paired kernel result changed");
+            } else {
+                expected = Some(checksum);
+            }
+        };
+        if round.is_multiple_of(2) {
+            run(&mut portable, &mut portable_samples);
+            run(&mut automatic, &mut automatic_samples);
+        } else {
+            run(&mut automatic, &mut automatic_samples);
+            run(&mut portable, &mut portable_samples);
+        }
+    }
+    portable_samples.sort_by(f64::total_cmp);
+    automatic_samples.sort_by(f64::total_cmp);
+    (
+        timing(&portable_samples),
+        timing(&automatic_samples),
+        expected.expect("positive rounds have a checksum"),
+    )
 }
 
 fn quality(
@@ -231,10 +398,14 @@ fn measure(rounds: usize, mut operation: impl FnMut()) -> Timing {
         samples.push(start.elapsed().as_secs_f64() * 1_000_000.0);
     }
     samples.sort_by(f64::total_cmp);
+    timing(&samples)
+}
+
+fn timing(samples: &[f64]) -> Timing {
     Timing {
-        p50_micros: percentile(&samples, 0.50),
-        p95_micros: percentile(&samples, 0.95),
-        p99_micros: percentile(&samples, 0.99),
+        p50_micros: percentile(samples, 0.50),
+        p95_micros: percentile(samples, 0.95),
+        p99_micros: percentile(samples, 0.99),
     }
 }
 

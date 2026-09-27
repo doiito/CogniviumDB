@@ -29,6 +29,7 @@ gate_reject_matches 'architecture violation: a foundation crate depends on a con
   crates/index-artifact-local/Cargo.toml \
   crates/index-bm25/Cargo.toml \
   crates/vector-graph/Cargo.toml \
+  crates/vector-rabitq-kernel/Cargo.toml \
   crates/vector-rabitq/Cargo.toml \
   crates/vector-rabitq-graph/Cargo.toml \
   crates/index-ann/Cargo.toml \
@@ -91,6 +92,21 @@ gate_reject_matches 'architecture violation: unsafe block in a safe foundation c
   crates/wal \
   crates/backup-local \
   crates/recovery-pack-local
+
+gate_reject_matches 'architecture violation: unsafe escaped RaBitQ architecture adapters' \
+  -n 'unsafe[[:space:]]*\{|unsafe[[:space:]]+fn|unsafe[[:space:]]+extern|unsafe[[:space:]]+impl|unsafe[[:space:]]+trait' \
+  crates/vector-rabitq-kernel/src/lib.rs \
+  crates/vector-rabitq-kernel/src/portable.rs
+
+rabitq_kernel_unsafe_files="$(rg -l \
+  'unsafe[[:space:]]*\{|unsafe[[:space:]]+fn|unsafe[[:space:]]+extern|unsafe[[:space:]]+impl|unsafe[[:space:]]+trait' \
+  crates/vector-rabitq-kernel/src | sort || true)"
+expected_rabitq_kernel_unsafe_files=$'crates/vector-rabitq-kernel/src/arm.rs\ncrates/vector-rabitq-kernel/src/x86.rs'
+if [[ "${rabitq_kernel_unsafe_files}" != "${expected_rabitq_kernel_unsafe_files}" ]]; then
+  echo 'architecture violation: RaBitQ unsafe must remain isolated to the audited ARM and x86 adapters' >&2
+  echo "${rabitq_kernel_unsafe_files}" >&2
+  exit 1
+fi
 
 gate_reject_matches 'architecture violation: C ABI unsafe escaped the audited adapter module' \
   -n 'unsafe[[:space:]]*\{|unsafe[[:space:]]+fn|unsafe[[:space:]]+extern' \
