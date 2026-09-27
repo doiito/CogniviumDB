@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod artifact_sort;
 mod build;
 mod config;
 mod distance;

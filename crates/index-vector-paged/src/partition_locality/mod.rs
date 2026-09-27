@@ -1,13 +1,22 @@
 //! Canonical External Sort wire for partition-locality ordered vector authority.
 
+use std::fmt::Debug;
 use std::sync::Arc;
 
 use cognivium_common::{Result, StableError, checksum};
-use cognivium_external_sort::{DuplicatePolicy, RunCompression, RunReader, SortPlan, SourceShape};
+use cognivium_external_sort::{
+    DuplicatePolicy, RunCompression, RunReader, SortPlan, SortRecord, SourceShape,
+};
 use cognivium_index_api::partitioning::{LocalityKey, VectorPartitionAssignment};
-use cognivium_index_api::{ArtifactByteSource, ArtifactSourceCursor};
+use cognivium_index_api::{
+    ArtifactBuildWorkspace, ArtifactByteSource, ArtifactSourceCursor, ScratchArtifact, ScratchId,
+};
 use cognivium_types::{CommitSeq, ResourceId, TenantId};
 use serde::Serialize;
+
+use crate::artifact_sort::{
+    ArtifactSortErrorDomain, ArtifactSortReceipt, EncodedSortRecordSource, sort_artifact_records,
+};
 
 const KEY_MAGIC: &[u8; 8] = b"CGVPLK01";
 const VALUE_MAGIC: &[u8; 8] = b"CGVPLV01";
@@ -16,6 +25,12 @@ const MINOR: u16 = 0;
 const VALUE_HEADER_BYTES: usize = 64;
 const VALUE_FIXED_BYTES: u64 = VALUE_HEADER_BYTES as u64 + 4;
 const KEY_FIXED_BYTES: u64 = 8 + 1 + 4 + LocalityKey::BYTES as u64 + 1;
+const SORT_ERRORS: ArtifactSortErrorDomain = ArtifactSortErrorDomain {
+    contract_code: "PAGED_VECTOR_PARTITION_LOCALITY_SORT_CONTRACT",
+    corrupt_code: "PAGED_VECTOR_PARTITION_LOCALITY_CORRUPT",
+    limit_code: "PAGED_VECTOR_PARTITION_LOCALITY_LIMIT",
+    subject: "partition-locality",
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PartitionLocalityIdentity {
@@ -349,6 +364,119 @@ pub fn validate_partition_locality_sort_plan(
         ));
     }
     Ok(plan)
+}
+
+pub trait PartitionLocalityRecordSource: Debug {
+    fn next_record(&mut self) -> Result<Option<PartitionLocalityRecord>>;
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PartitionLocalitySortReceipt {
+    pub source_records: u64,
+    pub source_key_bytes: u64,
+    pub source_value_bytes: u64,
+    pub initial_runs: u32,
+    pub merge_passes: u16,
+    pub scratch_peak_bytes: u64,
+    pub scratch_peak_entries: u32,
+    pub final_run_bytes: u64,
+}
+
+impl From<ArtifactSortReceipt> for PartitionLocalitySortReceipt {
+    fn from(receipt: ArtifactSortReceipt) -> Self {
+        Self {
+            source_records: receipt.source_records,
+            source_key_bytes: receipt.source_key_bytes,
+            source_value_bytes: receipt.source_value_bytes,
+            initial_runs: receipt.initial_runs,
+            merge_passes: receipt.merge_passes,
+            scratch_peak_bytes: receipt.scratch_peak_bytes,
+            scratch_peak_entries: receipt.scratch_peak_entries,
+            final_run_bytes: receipt.final_run_bytes,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct PartitionLocalitySortedRun {
+    artifact: ScratchArtifact,
+    plan: SortPlan,
+    shape: PartitionLocalityShape,
+    identity: PartitionLocalityIdentity,
+}
+
+impl PartitionLocalitySortedRun {
+    pub const fn scratch_id(&self) -> ScratchId {
+        self.artifact.id
+    }
+
+    pub fn artifact(&self) -> &ScratchArtifact {
+        &self.artifact
+    }
+
+    pub fn cursor(&self) -> Result<PartitionLocalityExternalRunCursor> {
+        PartitionLocalityExternalRunCursor::open(
+            self.artifact.source.clone(),
+            self.plan,
+            self.shape,
+            self.identity,
+        )
+    }
+}
+
+#[derive(Debug)]
+pub struct PartitionLocalitySortOutput {
+    pub run: Option<PartitionLocalitySortedRun>,
+    pub receipt: PartitionLocalitySortReceipt,
+}
+
+pub fn sort_partition_locality_records(
+    source: &mut dyn PartitionLocalityRecordSource,
+    workspace: &mut dyn ArtifactBuildWorkspace,
+    plan: SortPlan,
+    shape: PartitionLocalityShape,
+    identity: PartitionLocalityIdentity,
+) -> Result<PartitionLocalitySortOutput> {
+    let identity = identity.validate()?;
+    let shape = shape.validate()?;
+    if shape.dimension != identity.dimension {
+        return Err(corrupt(
+            "partition-locality sort shape and identity disagree",
+        ));
+    }
+    let plan = validate_partition_locality_sort_plan(plan, shape, true)?;
+    let mut source = PartitionLocalityEncodedSource { source, identity };
+    let output = sort_artifact_records(&mut source, workspace, plan, SORT_ERRORS)?;
+    Ok(PartitionLocalitySortOutput {
+        run: output.run.map(|run| {
+            let (artifact, plan) = run.into_parts();
+            PartitionLocalitySortedRun {
+                artifact,
+                plan,
+                shape,
+                identity,
+            }
+        }),
+        receipt: output.receipt.into(),
+    })
+}
+
+#[derive(Debug)]
+struct PartitionLocalityEncodedSource<'a> {
+    source: &'a mut dyn PartitionLocalityRecordSource,
+    identity: PartitionLocalityIdentity,
+}
+
+impl EncodedSortRecordSource for PartitionLocalityEncodedSource<'_> {
+    fn next_sort_record(&mut self) -> Result<Option<SortRecord>> {
+        self.source
+            .next_record()?
+            .map(|record| {
+                let (key, value) = encode_partition_locality_record(&record, self.identity)?;
+                SortRecord::new(key, value)
+            })
+            .transpose()
+    }
 }
 
 #[derive(Debug)]

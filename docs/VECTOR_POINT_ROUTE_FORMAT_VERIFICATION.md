@@ -68,8 +68,8 @@ byte分别翻转后的拒绝。10,000条fixture进一步证明多层树递归计
 命中/缺失、node共享、逐层offset顺序、候选预算少1零node I/O、过期零node I/O、I/O少1无结果、root
 损坏、重签校验和但parent fence错误、空/乱序batch、显式内存单调性和4路并发隔离。strict Clippy
 和ARM64纯Rust交叉检查通过。另以3,000条多层树证明structural scrub逐条有序visitor、精确I/O字节/
-调用、完整归约和内存合同，并覆盖I/O少1、过期零额外读取、有效校验和orphan root、错误节点区摘要、
-有效树但断裂leaf链与规范空树。整个crate为142项通过、2项介质测试按环境显式忽略；交叉检查不替代
+  调用、完整归约和内存合同，并覆盖I/O少1、过期零额外读取、有效校验和orphan root、错误节点区摘要、
+有效树但断裂leaf链与规范空树。整个crate为145项通过、2项介质测试按环境显式忽略；交叉检查不替代
 原生ARM64运行与双向工件互换。
 
 10,000条、16 KiB node的固定shape plan冻结为leaf保证容量256、internal保证容量171、leaf/node上界
@@ -92,7 +92,9 @@ seekable scratch另覆盖中途可重试错误、计划越界、panic、独立�
 与buffered oracle逐字节相同；run中部单bit损坏和不同plan摘要均在树写入前拒绝。source cursor独立覆盖
 Start/Current/End、EOF、空读、负位置及越过EOF且失败不移动位置。
 
-新的10,000条乱序E2E在持久`LocalArtifactStore`工作区把每run上限压到73条，实际生成137个初始run、
+Artifact-workspace排序实现已抽为算法无关的crate私有内核，point-route层仅保留typed source adapter、
+codec、plan门禁、稳定错误域和run wrapper；下述输出、收据及生命周期回归保持不变。新的10,000条乱序
+E2E在持久`LocalArtifactStore`工作区把每run上限压到73条，实际生成137个初始run、
 完成5轮fan-in=3归并，归并时scratch实际峰值为138个条目；最终run逐条驱动正式tree writer，随后完成
 scratch structural scrub、强摘要verified copy、final重开与二次scrub，删除全部scratch后才发布Manifest，
 发布后点查结果与输入一致。独立负例覆盖跨初始run重复键、冻结source shape漂移、错误duplicate policy及

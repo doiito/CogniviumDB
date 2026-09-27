@@ -1,6 +1,6 @@
 # ADR 0305：分区局部性Run与共享Artifact External Sort内核
 
-- 状态：Accepted；locality wire/shape/cursor先行，共享排序内核与1.3 producer后续接入
+- 状态：Accepted；locality wire/shape/cursor及共享排序内核已完成，1.3 producer后续接入
 - 日期：2026-09-28
 - 关联：ADR-0298、ADR-0301、ADR-0302、ADR-0304
 
@@ -51,7 +51,7 @@ dimension。External Sort `SourceShape`由精确公式生成：
 
 ### 共享排序内核边界
 
-后续从`point_route::sort`抽取算法无关的`artifact_sort`私有模块，拥有spill、固定fan-in归并、run验证、
+从`point_route::sort`抽取算法无关的`artifact_sort`私有模块，拥有spill、固定fan-in归并、run验证、
 scratch峰值、成功回收和故障点。领域adapter只负责：
 
 1. 从类型化source产生`SortRecord`；
@@ -68,5 +68,6 @@ typed records；后者进入第二sort。组合计划在首读authority前冻结
 scratch生命周期峰值。locality run直到两份data和目录强校验完成才回收；point-route run完成tree
 scrub后回收。任何失败不得发布部分1.3 generation。
 
-本阶段只交付locality wire、精确shape、plan验证和verified run cursor，不解除ADR-0303的format 1.3
-硬闸。共享sort重构、模型训练/assignment pass、双数据发射及组合故障矩阵完成后才能进入下一激活阶段。
+本阶段已交付locality wire、精确shape、plan验证、verified run cursor、共享sort重构及locality typed
+多run/多pass入口，但不解除ADR-0303的format 1.3硬闸。模型训练/assignment pass、双数据发射及组合
+故障矩阵完成后才能进入下一激活阶段。

@@ -1,8 +1,15 @@
+use std::collections::BTreeMap;
 use std::io;
+use std::io::Cursor;
 use std::sync::Arc;
 
+use cognivium_common::{Digest, Result, StableError};
 use cognivium_external_sort::{
     DuplicatePolicy, RunCompression, RunWriter, SortPlan, SortPolicy, SortRecord,
+};
+use cognivium_index_api::{
+    ArtifactBuildWorkspace, ArtifactFile, ArtifactFileEmitter, ArtifactRangeFile,
+    ArtifactReadWriteSeek, ArtifactSeekableFileEmitter, ScratchArtifact, ScratchId,
 };
 
 use super::*;
@@ -162,12 +169,16 @@ fn exact_shape_uses_same_record_tuple_max_and_reproduces_sort_shape() {
 }
 
 fn plan(shape: PartitionLocalityShape) -> SortPlan {
+    plan_with(shape, SortPolicy::default())
+}
+
+fn plan_with(shape: PartitionLocalityShape, policy: SortPolicy) -> SortPlan {
     SortPlan::build(
         shape.sort_source_shape().unwrap(),
         SortPolicy {
             duplicate_policy: DuplicatePolicy::Reject,
             run_compression: RunCompression::Raw,
-            ..SortPolicy::default()
+            ..policy
         },
     )
     .unwrap()
@@ -192,6 +203,81 @@ impl ArtifactByteSource for MemorySource {
             .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "short source"))?;
         output.copy_from_slice(source);
         Ok(())
+    }
+}
+
+#[derive(Debug)]
+struct VecRecordSource(std::vec::IntoIter<PartitionLocalityRecord>);
+
+impl PartitionLocalityRecordSource for VecRecordSource {
+    fn next_record(&mut self) -> Result<Option<PartitionLocalityRecord>> {
+        Ok(self.0.next())
+    }
+}
+
+#[derive(Debug, Default)]
+struct MemoryWorkspace {
+    next: u64,
+    scratch: BTreeMap<ScratchId, Vec<u8>>,
+}
+
+impl MemoryWorkspace {
+    fn insert(&mut self, bytes: Vec<u8>) -> ScratchArtifact {
+        self.next += 1;
+        let id = ScratchId::from_workspace(self.next);
+        let artifact = ScratchArtifact {
+            id,
+            bytes: bytes.len() as u64,
+            digest: Digest::blake3(&bytes),
+            source: Arc::new(MemorySource(bytes.clone())),
+        };
+        self.scratch.insert(id, bytes);
+        artifact
+    }
+}
+
+impl ArtifactBuildWorkspace for MemoryWorkspace {
+    fn write_scratch(&mut self, emitter: &mut dyn ArtifactFileEmitter) -> Result<ScratchArtifact> {
+        let mut bytes = Vec::new();
+        emitter.emit(&mut bytes)?;
+        Ok(self.insert(bytes))
+    }
+
+    fn write_seekable_scratch(
+        &mut self,
+        emitter: &mut dyn ArtifactSeekableFileEmitter,
+    ) -> Result<ScratchArtifact> {
+        let mut output = Cursor::new(Vec::new());
+        emitter.emit(&mut output as &mut dyn ArtifactReadWriteSeek)?;
+        Ok(self.insert(output.into_inner()))
+    }
+
+    fn open_scratch(&self, id: ScratchId) -> Result<ScratchArtifact> {
+        let bytes = self
+            .scratch
+            .get(&id)
+            .ok_or_else(|| StableError::new("TEST_WORKSPACE", "missing scratch"))?;
+        Ok(ScratchArtifact {
+            id,
+            bytes: bytes.len() as u64,
+            digest: Digest::blake3(bytes),
+            source: Arc::new(MemorySource(bytes.clone())),
+        })
+    }
+
+    fn remove_scratch(&mut self, id: ScratchId) -> Result<()> {
+        self.scratch
+            .remove(&id)
+            .ok_or_else(|| StableError::new("TEST_WORKSPACE", "missing scratch"))?;
+        Ok(())
+    }
+
+    fn write_final(&mut self, _: &str, _: &mut dyn ArtifactFileEmitter) -> Result<ArtifactFile> {
+        Err(StableError::new("TEST_WORKSPACE", "final unsupported"))
+    }
+
+    fn open_final(&self, _: &str) -> Result<ArtifactRangeFile> {
+        Err(StableError::new("TEST_WORKSPACE", "final unsupported"))
     }
 }
 
@@ -244,6 +330,153 @@ fn verified_external_run_cursor_round_trips_sorted_typed_records() {
         decoded.push(record);
     }
     assert_eq!(decoded, records);
+}
+
+#[test]
+fn shared_kernel_sorts_multi_run_multi_pass_locality_records() {
+    let canonical = (0..1_000_u32)
+        .map(|index| {
+            let mut locality = [0_u8; 16];
+            locality[..4].copy_from_slice(&index.rotate_left(7).to_be_bytes());
+            record(
+                &format!("tenant-{:02}", index % 11),
+                index % identity().partition_count,
+                locality,
+                &format!("resource-{index:08}"),
+                index as f32 + 0.25,
+            )
+        })
+        .collect::<Vec<_>>();
+    let input = (0..1_000_usize)
+        .map(|position| canonical[(position * 997) % canonical.len()].clone())
+        .collect::<Vec<_>>();
+    let shape = PartitionLocalityShape::from_records(&input, identity()).unwrap();
+    let plan = plan_with(
+        shape,
+        SortPolicy {
+            run_memory_bytes: 64 * 1024,
+            maximum_records_per_run: 7,
+            fan_in: 3,
+            ..SortPolicy::default()
+        },
+    );
+    assert!(plan.initial_runs > 1);
+    assert!(plan.merge_passes > 1);
+    let mut source = VecRecordSource(input.into_iter());
+    let mut workspace = MemoryWorkspace::default();
+    let output =
+        sort_partition_locality_records(&mut source, &mut workspace, plan, shape, identity())
+            .unwrap();
+    assert_eq!(output.receipt.source_records, 1_000);
+    assert_eq!(output.receipt.initial_runs, plan.initial_runs);
+    assert_eq!(output.receipt.merge_passes, plan.merge_passes);
+    assert!(output.receipt.scratch_peak_entries > 1);
+    let run = output.run.unwrap();
+    assert_eq!(run.artifact().bytes, output.receipt.final_run_bytes);
+    assert_eq!(workspace.scratch.len(), 1);
+    let run_id = run.scratch_id();
+    let mut cursor = run.cursor().unwrap();
+    let mut actual = Vec::new();
+    while let Some(record) = cursor.next_record().unwrap() {
+        actual.push(record);
+    }
+    let mut expected = canonical;
+    expected.sort_by(|left, right| left.key.cmp(&right.key));
+    assert_eq!(actual, expected);
+    drop(cursor);
+    drop(run);
+    workspace.remove_scratch(run_id).unwrap();
+    assert!(workspace.scratch.is_empty());
+}
+
+#[test]
+fn locality_sort_rejects_cross_run_duplicates_shape_drift_and_wrong_identity() {
+    let duplicated = vec![
+        record("tenant", 0, [0; 16], "resource-0", 1.0),
+        record("tenant", 0, [1; 16], "resource-1", 2.0),
+        record("tenant", 0, [0; 16], "resource-0", 1.0),
+    ];
+    let duplicate_shape = PartitionLocalityShape::from_records(&duplicated, identity()).unwrap();
+    let duplicate_plan = plan_with(
+        duplicate_shape,
+        SortPolicy {
+            maximum_records_per_run: 1,
+            ..SortPolicy::default()
+        },
+    );
+    let mut source = VecRecordSource(duplicated.into_iter());
+    let mut workspace = MemoryWorkspace::default();
+    assert_eq!(
+        sort_partition_locality_records(
+            &mut source,
+            &mut workspace,
+            duplicate_plan,
+            duplicate_shape,
+            identity(),
+        )
+        .unwrap_err()
+        .code,
+        "PAGED_VECTOR_PARTITION_LOCALITY_CORRUPT"
+    );
+
+    let declared = vec![
+        record("tenant", 0, [0; 16], "resource-0", 1.0),
+        record("tenant", 0, [1; 16], "resource-1", 2.0),
+    ];
+    let shape = PartitionLocalityShape::from_records(&declared, identity()).unwrap();
+    let mut short = VecRecordSource(vec![declared[0].clone()].into_iter());
+    let mut short_workspace = MemoryWorkspace::default();
+    assert_eq!(
+        sort_partition_locality_records(
+            &mut short,
+            &mut short_workspace,
+            plan(shape),
+            shape,
+            identity(),
+        )
+        .unwrap_err()
+        .code,
+        "PAGED_VECTOR_PARTITION_LOCALITY_SORT_CONTRACT"
+    );
+
+    let wrong_identity = PartitionLocalityIdentity {
+        dimension: 5,
+        ..identity()
+    };
+    let mut untouched = VecRecordSource(declared.into_iter());
+    let mut untouched_workspace = MemoryWorkspace::default();
+    assert!(
+        sort_partition_locality_records(
+            &mut untouched,
+            &mut untouched_workspace,
+            plan(shape),
+            shape,
+            wrong_identity,
+        )
+        .is_err()
+    );
+    assert!(untouched_workspace.scratch.is_empty());
+}
+
+#[test]
+fn empty_locality_sort_has_no_run_and_no_scratch() {
+    let shape = PartitionLocalityShape {
+        dimension: identity().dimension,
+        ..PartitionLocalityShape::default()
+    };
+    let mut source = VecRecordSource(Vec::new().into_iter());
+    let mut workspace = MemoryWorkspace::default();
+    let output = sort_partition_locality_records(
+        &mut source,
+        &mut workspace,
+        plan(shape),
+        shape,
+        identity(),
+    )
+    .unwrap();
+    assert!(output.run.is_none());
+    assert_eq!(output.receipt, PartitionLocalitySortReceipt::default());
+    assert!(workspace.scratch.is_empty());
 }
 
 #[test]
