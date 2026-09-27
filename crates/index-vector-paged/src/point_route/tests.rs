@@ -127,3 +127,67 @@ fn golden_node_bytes_are_stable() {
         "2fb2a30dd70fd62583bf70d729fde39311a23ca4361eaa4e6e301678dc5dd263"
     );
 }
+
+fn identity() -> PointRouteFileIdentity {
+    PointRouteFileIdentity {
+        fp32_data_file_bytes: 9_000_000,
+        partition_model_digest: *blake3::hash(b"partition-model").as_bytes(),
+        locality_layout_digest: *blake3::hash(b"locality-layout").as_bytes(),
+    }
+}
+
+#[test]
+fn empty_file_header_is_canonical_identity_bound_and_fully_protected() {
+    let bytes = build_empty_point_route_file(16 * 1024, identity()).unwrap();
+    assert_eq!(bytes.len(), POINT_ROUTE_FILE_HEADER_BYTES);
+    let summary = inspect_point_route_file_header(&bytes, 16 * 1024, identity()).unwrap();
+    assert_eq!(summary.entry_count, 0);
+    assert_eq!(summary.nodes_digest, *blake3::hash(&[]).as_bytes());
+    assert_eq!(
+        bytes,
+        build_empty_point_route_file(16 * 1024, identity()).unwrap()
+    );
+
+    let mut wrong = identity();
+    wrong.fp32_data_file_bytes += 1;
+    assert!(inspect_point_route_file_header(&bytes, 16 * 1024, wrong).is_err());
+    for offset in 0..bytes.len() {
+        let mut damaged = bytes.clone();
+        damaged[offset] ^= 1;
+        assert!(
+            inspect_point_route_file_header(&damaged, 16 * 1024, identity()).is_err(),
+            "header byte {offset} was not protected"
+        );
+    }
+}
+
+#[test]
+fn nonempty_header_requires_a_last_root_and_consistent_counts() {
+    let summary = PointRouteFileSummary {
+        entry_count: 10,
+        node_count: 1,
+        leaf_count: 1,
+        maximum_height: 1,
+        file_bytes: 4_352,
+        root_offset: 256,
+        root_bytes: 4_096,
+        root_crc32: 77,
+        nodes_digest: *blake3::hash(b"nodes").as_bytes(),
+    };
+    let bytes = encode_point_route_file_header(16 * 1024, identity(), summary).unwrap();
+    assert_eq!(
+        inspect_point_route_file_header(&bytes, 16 * 1024, identity()).unwrap(),
+        summary
+    );
+    assert!(
+        encode_point_route_file_header(
+            16 * 1024,
+            identity(),
+            PointRouteFileSummary {
+                file_bytes: 4_353,
+                ..summary
+            }
+        )
+        .is_err()
+    );
+}

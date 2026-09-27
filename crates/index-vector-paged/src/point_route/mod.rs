@@ -1,5 +1,6 @@
 //! Exact `(tenant, resource_id)` routing for locality-ordered vector data.
 
+mod file;
 mod format;
 
 use std::cmp::Ordering;
@@ -7,6 +8,10 @@ use std::cmp::Ordering;
 use cognivium_common::{Result, StableError};
 use cognivium_types::{ResourceId, TenantId};
 
+pub use file::{
+    POINT_ROUTE_FILE_HEADER_BYTES, PointRouteFileIdentity, PointRouteFileSummary,
+    build_empty_point_route_file, encode_point_route_file_header, inspect_point_route_file_header,
+};
 pub use format::{
     EncodedPointRouteNode, PointRouteChild, PointRouteNode, PointRouteNodeEntry,
     PointRouteNodeKind, decode_point_route_node, encode_point_route_internal,

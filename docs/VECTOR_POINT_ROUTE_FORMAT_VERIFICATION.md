@@ -1,7 +1,7 @@
 # Vector Point Route格式基础验证
 
 日期：2026-09-27
-状态：Node codec complete；完整point-route未完成
+状态：Node codec/file header complete；完整point-route未完成
 
 ## 已实现
 
@@ -12,6 +12,8 @@
 - 固定little-endian node header、首末完整key与摘要、header CRC、payload CRC和完整node CRC；
 - node 16 KiB～4 MiB、字符串、entry、level、reserved、排序、范围和checked locator边界门禁；
 - decoder在字符串分配前验证重建长度上限。
+- 规范256字节文件header，绑定最大node、FP32文件长度、partition model/layout摘要、计数、末尾root
+  locator/CRC与节点区BLAKE3；空文件为唯一表示，非空root必须恰好结束于EOF。
 
 固定单条fixture的node BLAKE3为：
 
@@ -27,13 +29,14 @@ cargo clippy -p cognivium-index-vector-paged --all-targets --all-features -- -D 
 cargo check -p cognivium-index-vector-paged --target aarch64-unknown-linux-gnu --features blake3/pure
 ```
 
-5项定向测试通过，覆盖40条跨restart叶、跨tenant内部范围、精确/缺失路由、重复键、node限制、
-locator文件边界、固定golden，以及对完整node每一个byte分别翻转后的拒绝。strict Clippy和ARM64
+7项定向测试通过，覆盖40条跨restart叶、跨tenant内部范围、精确/缺失路由、重复键、node限制、
+locator文件边界、固定golden、空/非空header、identity/root/计数绑定，以及对完整node和header每一个
+byte分别翻转后的拒绝。strict Clippy和ARM64
 纯Rust交叉检查通过；后者不替代原生ARM64运行与双向工件互换。
 
 ## 开放项
 
-本记录不能证明完整point-route。文件header与节点区摘要、空文件规范、受限后序流式writer、多层
-树、ArtifactByteSource批量reader、candidate/I/O/deadline少1、同node共享、顺序scrub、FP32反向
+本记录不能证明完整point-route。受限后序流式writer、多层树、节点区摘要最终readback、
+ArtifactByteSource批量reader、candidate/I/O/deadline少1、同node共享、顺序scrub、FP32反向
 交叉证明、External构建、发布恢复、format 1.3集成和持久介质性能仍未实现。默认writer/query路径
 没有改变。

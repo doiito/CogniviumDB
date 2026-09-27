@@ -1,6 +1,6 @@
 # ADR 0299：向量精确Point Route格式与有界批量定位
 
-- 状态：Accepted；节点codec已实现，文件树/reader/scrub尚未实现
+- 状态：Accepted；节点codec与文件header已实现，writer/reader/scrub尚未实现
 - 日期：2026-09-27
 - 关联：ADR-0129、ADR-0130、ADR-0298
 
@@ -146,6 +146,10 @@ point-route保留按ID精确定位能力，同时允许FP32 authority按语义�
 完整node CRC、固定golden以及严格的长度/排序/level/reserved/UTF-8/类型验证。decoder在重建字符串前
 检查配置长度上限，locator提供checked FP32文件边界验证；叶精确命中与内部range路由语义分离。
 
-这只是node codec，不是point-route功能完成。256字节文件header、节点区BLAKE3、流式后序writer、
-有界批量reader、External sort适配、双向scrub、format 1.3组合及故障/性能矩阵仍按本ADR保持开放。
+规范256字节文件header也已实现：绑定最大node、FP32文件长度、partition model/locality layout摘要、
+全局计数、末尾root locator/CRC和节点区BLAKE3；空文件具有唯一表示，非空文件强制root恰好结束于
+EOF，header每个byte的单bit损坏均被拒绝。
+
+这仍不是point-route功能完成。流式后序writer、节点区摘要的最终readback、有界批量reader、
+External sort适配、双向scrub、format 1.3组合及故障/性能矩阵仍按本ADR保持开放。
 验证边界见[Point Route格式基础验证](../VECTOR_POINT_ROUTE_FORMAT_VERIFICATION.md)。
