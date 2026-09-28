@@ -39,12 +39,12 @@ data完整覆盖、scratch写删守恒及计划峰值。空输入生成六个规
 独立进程退出。每个边界均验证失败generation不可见、Store重开可协调私有staging，并以同generation完成健康
 重试。外层Store fsync/rename仍由共通发布内核故障矩阵覆盖。
 
-当前paged-vector库完整测试为194项通过、2项库内介质测试显式忽略；另有3项持久介质性能测试仅在提供持久
+当前paged-vector库完整测试为196项通过、2项库内介质测试显式忽略；另有3项持久介质性能测试仅在提供持久
 测试根时运行。strict Clippy、ARM64交叉编译及正式文档/架构门禁在提交前复核。
 
 ## 未完成边界
 
 ADR-0314/0315已从发布后的六文件完成directory↔双data range、首页CRC、Point Route↔FP32逐ID双向覆盖及两个registry/
 config模型身份的`FullArtifact` scrub。下一步接入partition probe、量化range extent扫描、FP32局部
-精排、overlay及Engine生命周期。百万级RSS、原生x86-64/ARM64互产互读和独占物理HDD cold/warm/mixed门禁
+精排与overlay已由ADR-0315接入；Engine生命周期仍开放。百万级RSS、原生x86-64/ARM64互产互读和独占物理HDD cold/warm/mixed门禁
 未关闭前，format 1.3仍不可发布。

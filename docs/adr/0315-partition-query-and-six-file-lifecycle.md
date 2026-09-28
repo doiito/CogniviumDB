@@ -1,6 +1,6 @@
 # ADR 0315：分区查询内核与六文件生命周期
 
-- 状态：Accepted；六文件不可变base查询内核已实现，overlay与Engine生命周期继续推进
+- 状态：Accepted；六文件base查询与overlay合并内核已实现，Engine生命周期继续推进
 - 日期：2026-09-28
 - 关联：ADR-0296、ADR-0298、ADR-0303、ADR-0313、ADR-0314
 
@@ -63,12 +63,27 @@ query memory governor保留峰值后才能进入scan。deadline在每次预算�
 候选预算分别覆盖directory keys、量化records、route keys与精排记录；I/O预算覆盖tree node、量化range和实际唯一
 FP32页。任何预算少1必须在对应阶段的首个payload读取前失败，且不得返回截断TopK。
 
+### Overlay 合并合同
+
+不可变base查询与mutable overlay通过独立合并模块组合，不能把overlay判断下沉到量化码扫描或FP32页解码。调用方只传入
+已经按tenant过滤、与base相同规范化合同的overlay change；模块拒绝重复Resource ID。进入任何base I/O前，一次扣除
+全部overlay FP32评分工作，避免完成昂贵读取后才发现overlay预算不足。
+
+为防止delete/update遮蔽base结果后不足`k`，base精排深度固定为
+`k + overlay_change_count`；所有出现于overlay的base ID先无条件移除，delete不产生候选，
+insert/update按相同metric对FP32向量精确评分，最后用稳定ID tie-break形成`k`。该公式保守地把insert也视作可能遮蔽，
+但不改变正确性；如果候选上限不足以容纳补位，模块明确返回容量错误，调用方必须提高候选上限或走完整精确回退，
+不能返回伪装完整的结果。
+
+合并内存计划显式计入overlay owner、扩展后的base结果和最终TopK；所有乘加使用checked算术。底层base失败、overlay
+维度/数值非法、预算/截止时间失败或重复ID均不发布部分结果。
+
 ## 激活顺序与硬闸
 
 1. 已交付受预算的partition range reader及损坏/预算测试；
 2. 已把quantization model加入组合plan、workspace、故障矩阵和发布后六文件scrub；
 3. 已实现partition probe、directory批量定位、量化候选scan与FP32精排内核；
-4. 接入overlay、Engine build/open/backup/restore和E2E；
+4. 已接入overlay合并；继续接入Engine build/open/backup/restore和E2E；
 5. 通过百万级RSS、领域Recall、真实持久盘HDD、x86-64/ARM64原生互产互读门禁后，一次性打开1.3。
 
 本ADR的范围读取基础完成不改变`preferred_format=1.2`，也不放宽1.3拒绝条件。

@@ -2,6 +2,7 @@
 //! separate lifecycle concern; this module owns only immutable six-file data.
 
 mod candidate;
+mod overlay;
 mod rerank;
 
 use std::sync::Arc;
@@ -22,6 +23,8 @@ use crate::partition_directory::{PartitionDirectoryIndex, PartitionDirectoryKey,
 use crate::point_route::{PointRouteIndex, PointRouteKey};
 
 const CANDIDATE_OWNER_BYTES: u64 = 192;
+
+pub use overlay::PartitionOverlayChange;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct PartitionBaseQueryResult {
@@ -118,6 +121,26 @@ impl PartitionBaseQueryKernel {
         IndexMemoryEstimate::new(peak, 0)
     }
 
+    pub fn memory_with_overlay(
+        &self,
+        nprobe: u32,
+        candidate_limit: usize,
+        overlay_change_count: usize,
+        result_limit: usize,
+    ) -> Result<IndexMemoryEstimate> {
+        let required_depth = result_limit
+            .checked_add(overlay_change_count)
+            .ok_or_else(|| limit("partition overlay result depth overflows"))?;
+        if result_limit == 0 || required_depth > candidate_limit {
+            return Err(limit(
+                "partition candidate limit cannot guarantee overlay replacement depth",
+            ));
+        }
+        let base = self.memory(nprobe, candidate_limit)?;
+        let overlay = overlay::memory(overlay_change_count, result_limit)?;
+        IndexMemoryEstimate::new(checked_add(base.peak_bytes, overlay.peak_bytes)?, 0)
+    }
+
     pub fn search(
         &self,
         tenant: &TenantId,
@@ -185,6 +208,34 @@ impl PartitionBaseQueryKernel {
             fp32_page_reads: reranked.page_reads,
             fp32_page_bytes: reranked.page_bytes,
         })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn search_with_overlay(
+        &self,
+        tenant: &TenantId,
+        query: &[f32],
+        nprobe: u32,
+        candidate_limit: usize,
+        result_limit: usize,
+        changes: &[PartitionOverlayChange<'_>],
+        budget: &mut ResourceBudget,
+    ) -> Result<PartitionBaseQueryResult> {
+        let prepared = overlay::prepare(changes)?;
+        self.memory_with_overlay(nprobe, candidate_limit, prepared.len(), result_limit)?;
+        budget.consume_candidates(prepared.len())?;
+        let base_result_limit = result_limit
+            .checked_add(prepared.len())
+            .ok_or_else(|| limit("partition overlay result depth overflows"))?;
+        let base = self.search(
+            tenant,
+            query,
+            nprobe,
+            candidate_limit,
+            base_result_limit,
+            budget,
+        )?;
+        overlay::merge(self.metric, query, base, &prepared, result_limit)
     }
 }
 

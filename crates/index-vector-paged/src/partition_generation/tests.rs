@@ -39,7 +39,7 @@ use crate::partition_quantization_model::{
     PARTITION_QUANTIZATION_MODEL_FILE_NAME, PartitionQuantizationModelFileEmitter,
     PartitionQuantizationModelFilePlan,
 };
-use crate::partition_query::PartitionBaseQueryKernel;
+use crate::partition_query::{PartitionBaseQueryKernel, PartitionOverlayChange};
 use crate::point_route::{
     PointRouteFileIdentity, PointRouteIndex, PointRouteKey, PointRouteMetrics,
     PointRoutePipelineShape, plan_point_route_pipeline,
@@ -905,6 +905,7 @@ fn six_file_partition_query_matches_exact_fp32_oracle_and_is_tenant_isolated() {
     )
     .unwrap();
     let fp32_file = snapshot.files.get(PARTITION_FP32_DATA_FILE_NAME).unwrap();
+    let fp32_page = generation.fp32_route.composite.fp32.config.page;
     let kernel = PartitionBaseQueryKernel::new(
         partition_model,
         quantization_model,
@@ -956,6 +957,94 @@ fn six_file_partition_query_matches_exact_fp32_oracle_and_is_tenant_isolated() {
     expected.truncate(10);
     assert_eq!(actual.values.len(), expected.len());
     for (actual, (expected_id, expected_score)) in actual.values.iter().zip(expected) {
+        assert_eq!(actual.id, expected_id);
+        assert_eq!(actual.score.to_bits(), expected_score.to_bits());
+    }
+
+    let deleted_id = actual.values[0].id.clone();
+    let updated_id = actual.values[9].id.clone();
+    let inserted_id = ResourceId::parse("resource-overlay-insert").unwrap();
+    let updated_vector = query.clone();
+    let inserted_vector = query
+        .iter()
+        .enumerate()
+        .map(|(index, value)| value + index as f32 * 0.000_001)
+        .collect::<Vec<_>>();
+    let changes = [
+        PartitionOverlayChange::delete(&deleted_id),
+        PartitionOverlayChange::upsert(&updated_id, &updated_vector),
+        PartitionOverlayChange::upsert(&inserted_id, &inserted_vector),
+    ];
+    assert!(
+        kernel
+            .memory_with_overlay(8, 32, changes.len(), 10)
+            .unwrap()
+            .peak_bytes
+            > kernel.memory(8, 32).unwrap().peak_bytes
+    );
+    assert_eq!(
+        kernel
+            .memory_with_overlay(8, 12, changes.len(), 10)
+            .unwrap_err()
+            .code,
+        "PAGED_VECTOR_PARTITION_QUERY_LIMIT"
+    );
+    let mut insufficient_overlay_budget = ResourceBudget::new(2, 1 << 30, deadline);
+    assert_eq!(
+        kernel
+            .search_with_overlay(
+                &tenant,
+                &query,
+                8,
+                32,
+                10,
+                &changes,
+                &mut insufficient_overlay_budget,
+            )
+            .unwrap_err()
+            .code,
+        "BUDGET_EXCEEDED"
+    );
+    let mut budget = ResourceBudget::new(1_000_000, 1 << 30, deadline);
+    let merged = kernel
+        .search_with_overlay(&tenant, &query, 8, 32, 10, &changes, &mut budget)
+        .unwrap();
+    let mut overlay_oracle = oracle_records
+        .iter()
+        .filter(|record| record.key.tenant == tenant)
+        .map(|record| {
+            (
+                record.key.resource_id.clone(),
+                record.fp32_vector(fp32_page).unwrap(),
+            )
+        })
+        .collect::<std::collections::BTreeMap<_, _>>();
+    overlay_oracle.remove(&deleted_id);
+    overlay_oracle.insert(updated_id, updated_vector);
+    overlay_oracle.insert(inserted_id, inserted_vector);
+    let mut overlay_expected = overlay_oracle
+        .into_iter()
+        .map(|(id, vector)| {
+            (
+                id,
+                cognivium_index_api::vector_score_with_spec(
+                    VectorMetricSpec::canonical(VectorMetric::L2),
+                    &query,
+                    &vector,
+                )
+                .unwrap(),
+            )
+        })
+        .collect::<Vec<_>>();
+    overlay_expected.sort_by(|left, right| {
+        right
+            .1
+            .total_cmp(&left.1)
+            .then_with(|| left.0.cmp(&right.0))
+    });
+    overlay_expected.truncate(10);
+    assert_eq!(merged.values.len(), overlay_expected.len());
+    for (actual, (expected_id, expected_score)) in merged.values.iter().zip(overlay_expected) {
         assert_eq!(actual.id, expected_id);
         assert_eq!(actual.score.to_bits(), expected_score.to_bits());
     }

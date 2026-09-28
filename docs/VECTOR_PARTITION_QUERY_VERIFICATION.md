@@ -2,9 +2,9 @@
 
 ## 当前结论
 
-format 1.3仍保持硬关闭。六文件不可变base查询内核已经完成：按Partition Directory物理range执行受预算、
-页内存有界的量化扫描，再经Point Route定位唯一FP32 authority精排。overlay/Engine生命周期及非功能证据仍未
-完成，因此不能宣称format 1.3可发布。
+format 1.3仍保持硬关闭。六文件不可变base查询与overlay合并内核已经完成：按Partition Directory物理range执行
+受预算、页内存有界的量化扫描，再经Point Route定位唯一FP32 authority精排；tenant overlay在独立模块中执行
+确定性遮蔽和精确评分。Engine生命周期及非功能证据仍未完成，因此不能宣称format 1.3可发布。
 
 ## 已验证能力
 
@@ -29,6 +29,9 @@ format 1.3仍保持硬关闭。六文件不可变base查询内核已经完成：
   page ordinal、tenant与resource ID，公开结果只使用FP32精确距离；
 - 真实96条、多tenant、多partition、RaBitQ 4-bit六文件发布快照查询，`nprobe=8`覆盖全部partition、32个tenant候选，
   top-10 ID与分数逐bit等于全量FP32 oracle；不存在tenant返回空且零range扫描。
+- overlay在base I/O前一次扣除完整FP32评分工作；重复ID失败关闭，delete遮蔽base，update/insert使用相同metric精确
+  评分。base精排深度扩为`k + overlay_count`，候选容量不足时明确拒绝而不返回不完整Top-K；三类mutation合并结果
+  逐bit等于应用overlay后的全量FP32 oracle。
 
 ## 资源语义
 
@@ -38,7 +41,6 @@ range即使大于内存也逐页推进。
 
 ## 未完成硬门禁
 
-- overlay insert/update强制进入精排、delete遮蔽base及snapshot合并；
 - Engine build/open、备份恢复、故障注入与完整E2E；
 - 领域Recall、百万级RSS、持久硬盘吞吐/尾延迟、x86-64与ARM64原生互换。
 
