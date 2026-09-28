@@ -5,16 +5,16 @@ use cognivium_common::{Result, StableError};
 use cognivium_index_api::{ArtifactBuildWorkspace, ExternalBuildPlan};
 
 use crate::PagedVectorConfig;
+use crate::authority_plan::AuthorityPlan;
 use crate::build::external::chunk::SpillRun;
 use crate::build::external::run::{RunEmitter, RunReader, RunRecord, RunRecordSource, RunSpec};
 use crate::build::external::workspace::TrackedWorkspace;
-use crate::format::DataPlan;
 
 #[derive(Debug)]
 pub(crate) struct MergeResult {
     pub(crate) run: SpillRun,
     pub(crate) passes: u16,
-    pub(crate) data_plan: DataPlan,
+    pub(crate) data_plan: AuthorityPlan,
 }
 
 pub(crate) fn merge_runs(
@@ -82,7 +82,7 @@ fn merge_round(
     fan_in: usize,
     drop_tombstones: bool,
     maximum_run_bytes: u64,
-) -> Result<(Vec<SpillRun>, Option<DataPlan>)> {
+) -> Result<(Vec<SpillRun>, Option<AuthorityPlan>)> {
     let mut remaining = runs.into_iter();
     let mut output = Vec::new();
     let mut data_plan = None;

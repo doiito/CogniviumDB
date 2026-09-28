@@ -297,7 +297,8 @@ impl PointRouteIndex {
                                         ));
                                     }
                                     record.locator.validate(
-                                        crate::format::DATA_HEADER_BYTES as u64,
+                                        crate::partition_data::PARTITION_DATA_FILE_HEADER_BYTES
+                                            as u64,
                                         self.identity.fp32_data_file_bytes,
                                     )?;
                                     output[index] = Some(record.locator);

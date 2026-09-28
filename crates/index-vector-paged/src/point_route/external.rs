@@ -184,7 +184,7 @@ pub fn encode_point_route_sort_record(
 ) -> Result<(Vec<u8>, [u8; POINT_ROUTE_SORT_VALUE_BYTES])> {
     record.key.validate()?;
     record.locator.validate(
-        crate::format::DATA_HEADER_BYTES as u64,
+        crate::partition_data::PARTITION_DATA_FILE_HEADER_BYTES as u64,
         identity.fp32_data_file_bytes,
     )?;
     let tenant = record.key.tenant.as_str().as_bytes();
@@ -249,7 +249,7 @@ pub fn decode_point_route_sort_record(
     };
     record.key.validate()?;
     record.locator.validate(
-        crate::format::DATA_HEADER_BYTES as u64,
+        crate::partition_data::PARTITION_DATA_FILE_HEADER_BYTES as u64,
         identity.fp32_data_file_bytes,
     )?;
     let (canonical_key, canonical_value) = encode_point_route_sort_record(&record, identity)?;

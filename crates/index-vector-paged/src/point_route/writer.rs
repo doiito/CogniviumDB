@@ -87,7 +87,7 @@ impl<W: Read + Write + Seek> PointRouteStreamWriter<W> {
             return Err(limit("point-route record exceeds its frozen build shape"));
         }
         record.locator.validate(
-            crate::format::DATA_HEADER_BYTES as u64,
+            crate::partition_data::PARTITION_DATA_FILE_HEADER_BYTES as u64,
             self.identity.fp32_data_file_bytes,
         )?;
         if self

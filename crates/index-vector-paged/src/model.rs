@@ -31,23 +31,3 @@ pub(crate) struct OverlayData {
     pub changes: BTreeMap<DocumentKey, Option<VectorRecord>>,
     pub entry_delta: i64,
 }
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct TenantLocation {
-    pub data_start: u64,
-    pub data_end: u64,
-    pub page_count: u32,
-    pub record_count: u64,
-    pub route: Option<RouteLocation>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct RouteLocation {
-    pub route_start: u64,
-    pub route_end: u64,
-    pub root_offset: u64,
-    pub root_bytes: u32,
-    pub height: u16,
-    pub leaf_count: u32,
-    pub entry_count: u32,
-}

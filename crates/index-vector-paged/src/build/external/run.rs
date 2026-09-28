@@ -10,8 +10,8 @@ use cognivium_index_api::{
 };
 use cognivium_types::{CommitSeq, ResourceId, TenantId};
 
+use crate::authority_plan::{AuthorityPlan, AuthorityPlanAccumulator};
 use crate::config::MAX_STRING_BYTES;
-use crate::format::{DataPlan, DataPlanAccumulator};
 use crate::model::DocumentKey;
 
 const FILE_MAGIC: &[u8; 8] = b"CVPVRUN1";
@@ -133,8 +133,8 @@ pub(crate) struct RunEmitter {
     maximum_bytes: u64,
     source: Option<Box<dyn RunRecordSource>>,
     summary: Option<RunSummary>,
-    data_planner: Option<DataPlanAccumulator>,
-    data_plan: Option<DataPlan>,
+    data_planner: Option<AuthorityPlanAccumulator>,
+    data_plan: Option<AuthorityPlan>,
 }
 
 impl RunEmitter {
@@ -211,7 +211,7 @@ impl RunEmitter {
         config: &crate::PagedVectorConfig,
     ) -> Result<Self> {
         let mut emitter = Self::new_bounded(spec, maximum_records, maximum_bytes, source)?;
-        emitter.data_planner = Some(DataPlanAccumulator::new(config));
+        emitter.data_planner = Some(AuthorityPlanAccumulator::new(config));
         Ok(emitter)
     }
 
@@ -219,7 +219,7 @@ impl RunEmitter {
         self.summary.as_ref()
     }
 
-    pub(crate) fn data_plan(&self) -> Option<DataPlan> {
+    pub(crate) fn data_plan(&self) -> Option<AuthorityPlan> {
         self.data_plan
     }
 }
@@ -255,7 +255,7 @@ fn write_run(
     spec: RunSpec,
     maximum_records: u64,
     source: &mut dyn RunRecordSource,
-    mut data_planner: Option<&mut DataPlanAccumulator>,
+    mut data_planner: Option<&mut AuthorityPlanAccumulator>,
     output: &mut dyn Write,
 ) -> Result<RunSummary> {
     let header = encode_file_header(spec)?;

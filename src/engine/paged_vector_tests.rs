@@ -123,7 +123,7 @@ fn paged_vector_generation_activates_queries_and_reopens_from_range_artifact() {
     assert_eq!(build_metrics.index_external_build.rejected_builds, 0);
     assert_eq!(build_metrics.index_external_build.source_records_total, 1);
     assert_eq!(build_metrics.index_external_build.output_records_total, 1);
-    assert_eq!(build_metrics.index_external_build.final_files_total, 4);
+    assert_eq!(build_metrics.index_external_build.final_files_total, 6);
     assert!(build_metrics.index_external_build.final_bytes_total > 0);
     assert!(build_metrics.index_external_build.scratch_peak_bytes_max > 0);
     assert!(build_metrics.index_external_build.scratch_write_calls_total > 0);
@@ -144,7 +144,7 @@ fn paged_vector_generation_activates_queries_and_reopens_from_range_artifact() {
     );
     assert_eq!(
         build_metrics.index_external_build.final_write_calls_total,
-        4
+        6
     );
     db.activate_index_generation(
         "system",
@@ -182,7 +182,7 @@ fn paged_vector_generation_activates_queries_and_reopens_from_range_artifact() {
     );
     assert_eq!(
         generation.descriptor.format,
-        FormatVersion { major: 1, minor: 2 }
+        FormatVersion { major: 1, minor: 3 }
     );
     assert!(
         generation
@@ -219,7 +219,7 @@ fn paged_vector_generation_activates_queries_and_reopens_from_range_artifact() {
         vector_scrub.integrity.depth,
         cognivium_index_api::IndexIntegrityDepth::FullArtifact
     );
-    assert_eq!(vector_scrub.integrity.checked_files, 4);
+    assert_eq!(vector_scrub.integrity.checked_files, 6);
     assert_eq!(vector_scrub.integrity.checked_entries, 1);
     assert!(vector_scrub.integrity.checked_pages > 0);
     assert!(verification.index_checked_bytes > 0);
@@ -261,11 +261,10 @@ fn paged_vector_generation_activates_queries_and_reopens_from_range_artifact() {
     assert!(metrics.paged_vector_query_memory_admissions_total > 0);
     assert_eq!(metrics.paged_vector_query_memory.used, 0);
     assert_eq!(metrics.paged_vector_query_memory_rejections, 0);
-    assert!(metrics.paged_vector_io.directory_read_calls > 0);
-    assert!(metrics.paged_vector_io.data_source_read_calls > 0);
-    assert!(metrics.paged_vector_io.pages_read > 0);
-    assert!(metrics.paged_vector_io.tenant_records_scanned > 0);
-    assert_eq!(metrics.paged_vector_io.checksum_failures, 0);
+    assert!(metrics.paged_vector_io.quantized_queries > 0);
+    assert!(metrics.paged_vector_io.quantized_code_records > 0);
+    assert!(metrics.paged_vector_io.quantized_code_pages > 0);
+    assert!(metrics.paged_vector_io.quantized_code_bytes > 0);
     drop(db);
 
     let mut replica_config = DatabaseConfig::new(directory.path());
@@ -293,7 +292,7 @@ fn paged_vector_generation_activates_queries_and_reopens_from_range_artifact() {
             .metrics()
             .unwrap()
             .paged_vector_io
-            .data_source_read_calls
+            .quantized_queries
             > 0
     );
 }
@@ -334,7 +333,7 @@ fn format_1_3_generation_backup_restores_reopens_and_fails_closed_on_damage() {
             "maximum_model_resident_bytes": 4 * 1024 * 1024
         }
     });
-    db.build_index_generation_for_test_format(
+    db.build_index_generation(
         "system",
         "build-format-1-3-backup",
         &IndexBuildRequest {
@@ -342,7 +341,6 @@ fn format_1_3_generation_backup_restores_reopens_and_fails_closed_on_damage() {
             provider: "builtin.vector.paged-exact".into(),
             config: provider_config,
         },
-        FormatVersion { major: 1, minor: 3 },
     )
     .unwrap();
     db.activate_index_generation(
@@ -488,7 +486,7 @@ fn format_1_3_hyperbolic_generation_activates_and_restarts_through_engine_regist
             .unwrap()
             .claim_ids[0]
             .clone();
-        db.build_index_generation_for_test_format(
+        db.build_index_generation(
             "system",
             &format!("build-format-1-3-{case}"),
             &IndexBuildRequest {
@@ -525,7 +523,6 @@ fn format_1_3_hyperbolic_generation_activates_and_restarts_through_engine_regist
                     }
                 }),
             },
-            FormatVersion { major: 1, minor: 3 },
         )
         .unwrap();
         db.activate_index_generation(
@@ -640,7 +637,7 @@ fn database_verify_rejects_active_paged_vector_damage_after_activation() {
         .map(|(path, _)| path)
         .find(|path| {
             path.file_name()
-                .is_some_and(|name| name == "vector.data.bin")
+                .is_some_and(|name| name == "vector.partition-fp32.bin")
         })
         .unwrap();
     let file = OpenOptions::new()
@@ -649,13 +646,15 @@ fn database_verify_rejects_active_paged_vector_damage_after_activation() {
         .open(data_path)
         .unwrap();
     let mut byte = [0_u8; 1];
-    file.read_exact_at(&mut byte, 96 + 256).unwrap();
+    let offset = file.metadata().unwrap().len() - 1;
+    file.read_exact_at(&mut byte, offset).unwrap();
     byte[0] ^= 0x20;
-    assert_eq!(file.write_at(&byte, 96 + 256).unwrap(), 1);
+    assert_eq!(file.write_at(&byte, offset).unwrap(), 1);
+    file.sync_data().unwrap();
     drop(file);
 
     let error = db.verify().unwrap_err();
-    assert!(error.to_string().contains("PAGED_VECTOR_CORRUPT"));
+    assert!(error.to_string().contains("ARTIFACT_SCRUB_CORRUPT"));
     drop(db);
     let damaged = fs::read(data_path).unwrap();
     let mut replica_config = DatabaseConfig::new(directory.path());

@@ -9,10 +9,6 @@ use serde::{Deserialize, Serialize};
 pub(crate) const MIN_PAGE_BYTES: usize = 16 * 1024;
 pub(crate) const MAX_PAGE_BYTES: usize = 4 * 1024 * 1024;
 pub(crate) const MAX_STRING_BYTES: usize = 4_096;
-pub(crate) const MAX_METADATA_BYTES: usize = 64 * 1024;
-pub(crate) const MAX_ROOT_BYTES: usize = 64 * 1024 * 1024;
-pub(crate) const DIRECT_ROOT_TARGET_BYTES: usize = 4 * 1024 * 1024;
-pub(crate) const MAX_COLLISION_LEAVES: usize = 16;
 pub(crate) const MIN_SCAN_EXTENT_BYTES: usize = 256 * 1024;
 pub(crate) const MAX_SCAN_EXTENT_BYTES: usize = 4 * 1024 * 1024;
 const DEFAULT_CANDIDATE_MODEL_FILE_BYTES: u64 = 16 * 1024 * 1024;
@@ -168,12 +164,6 @@ impl PagedVectorConfig {
             .saturating_mul(4)
             .clamp(MIN_SCAN_EXTENT_BYTES, MAX_SCAN_EXTENT_BYTES)
     }
-
-    pub(crate) fn rerank_max_gap_bytes(&self) -> usize {
-        self.candidate_quantization
-            .as_ref()
-            .map_or(0, |candidate| candidate.rerank_max_gap_bytes)
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -223,13 +213,117 @@ impl Default for PagedVectorConfig {
 }
 
 pub(crate) fn parse_config(bytes: &[u8]) -> Result<(PagedVectorConfig, Vec<u8>, Digest)> {
-    let config: PagedVectorConfig = serde_json::from_slice(bytes)
+    let mut config: PagedVectorConfig = serde_json::from_slice(bytes)
         .map_err(|value| StableError::new("INVALID_INDEX_CONFIG", value.to_string()))?;
+    apply_format_1_3_defaults(&mut config)?;
     validate_config(&config)?;
     let canonical = serde_json::to_vec(&config)
         .map_err(|value| StableError::new("INVALID_INDEX_CONFIG", value.to_string()))?;
     let digest = Digest::blake3(&canonical);
     Ok((config, canonical, digest))
+}
+
+/// Completes the only pre-release disk format with a production-safe provider
+/// pair. The small/metric-neutral path is exact and single-partition; the
+/// high-dimensional L2/cosine path uses the bounded approximate providers.
+/// Explicit provider selections are never rewritten.
+fn apply_format_1_3_defaults(config: &mut PagedVectorConfig) -> Result<()> {
+    const APPROXIMATE_CANDIDATE: &str = "builtin.vector.segmented-rabitq4";
+    const APPROXIMATE_PARTITIONER: &str = "builtin.vector.partition.centroid";
+    let metric_supports_approximation =
+        config.dimension >= 64 && matches!(config.metric, VectorMetric::L2 | VectorMetric::Cosine);
+    let approximate_candidate_default = metric_supports_approximation
+        && config
+            .partitioning
+            .as_ref()
+            .is_none_or(|partitioning| partitioning.provider_id == APPROXIMATE_PARTITIONER);
+    let approximate_partition_default = metric_supports_approximation
+        && config
+            .candidate_quantization
+            .as_ref()
+            .is_none_or(|candidate| candidate.provider_id == APPROXIMATE_CANDIDATE);
+    if config.candidate_quantization.is_none() {
+        let rerank_capacity = config.max_rerank_candidates / config.max_query_k.max(1);
+        if rerank_capacity == 0 {
+            return Err(StableError::new(
+                "INVALID_INDEX_CONFIG",
+                "max_rerank_candidates must cover at least max_query_k",
+            ));
+        }
+        let model_file_bytes = if approximate_candidate_default {
+            u64::from(config.dimension)
+                .checked_mul(32)
+                .and_then(|bytes| bytes.checked_add(1024 * 1024))
+                .ok_or_else(|| {
+                    StableError::new(
+                        "INVALID_INDEX_CONFIG",
+                        "default candidate model limit overflows",
+                    )
+                })?
+        } else {
+            1024 * 1024
+        };
+        config.candidate_quantization = Some(PagedVectorCandidateQuantization {
+            provider_id: if approximate_candidate_default {
+                APPROXIMATE_CANDIDATE.into()
+            } else {
+                "builtin.vector.segmented-exact-fp32".into()
+            },
+            rerank_factor: u16::try_from(rerank_capacity.min(8)).unwrap_or(8),
+            exact_scan_threshold: config.max_documents.min(4_096),
+            maximum_model_file_bytes: model_file_bytes,
+            maximum_model_resident_bytes: model_file_bytes.checked_mul(2).ok_or_else(|| {
+                StableError::new(
+                    "INVALID_INDEX_CONFIG",
+                    "default candidate resident limit overflows",
+                )
+            })?,
+            ..PagedVectorCandidateQuantization::default()
+        });
+    }
+    if config.partitioning.is_none() {
+        config.partitioning = Some(if approximate_partition_default {
+            let partition_count = u32::try_from(config.max_documents.min(256)).unwrap_or(256);
+            let model_file_bytes = u64::from(config.dimension)
+                .checked_mul(u64::from(partition_count))
+                .and_then(|elements| elements.checked_mul(4))
+                .and_then(|bytes| bytes.checked_add(1024 * 1024))
+                .ok_or_else(|| {
+                    StableError::new(
+                        "INVALID_INDEX_CONFIG",
+                        "default partition model limit overflows",
+                    )
+                })?;
+            PagedVectorPartitioning {
+                partition_count,
+                max_training_vectors: config.max_documents.min(100_000),
+                nprobe: partition_count.min(8),
+                max_partitions_per_tenant: partition_count,
+                maximum_model_file_bytes: model_file_bytes,
+                maximum_model_resident_bytes: model_file_bytes.checked_mul(2).ok_or_else(|| {
+                    StableError::new(
+                        "INVALID_INDEX_CONFIG",
+                        "default partition resident limit overflows",
+                    )
+                })?,
+                ..PagedVectorPartitioning::default()
+            }
+        } else {
+            PagedVectorPartitioning {
+                provider_id: "builtin.vector.partition.single".into(),
+                partition_count: 1,
+                max_training_vectors: 1,
+                training_iterations: 1,
+                nprobe: 1,
+                max_partitions_per_tenant: 1,
+                maximum_partition_skew_permille: 1_000,
+                maximum_model_file_bytes: 1024 * 1024,
+                maximum_model_resident_bytes: 1024 * 1024,
+                ..PagedVectorPartitioning::default()
+            }
+        });
+    }
+    Ok(())
 }
 
 pub(crate) fn validate_config(config: &PagedVectorConfig) -> Result<()> {
@@ -445,14 +539,7 @@ mod tests {
     }
 
     #[test]
-    fn absent_partitioning_preserves_legacy_json_and_complete_config_round_trips() {
-        let legacy = PagedVectorConfig {
-            dimension: 64,
-            ..PagedVectorConfig::default()
-        };
-        let legacy_json = serde_json::to_value(&legacy).unwrap();
-        assert!(legacy_json.get("partitioning").is_none());
-
+    fn explicit_complete_config_round_trips_without_rewriting_providers() {
         let configured = partitioned_config();
         validate_config(&configured).unwrap();
         let encoded = serde_json::to_vec(&configured).unwrap();
@@ -466,6 +553,98 @@ mod tests {
         );
         assert_eq!(partitioning.spec(&configured).dimension, 64);
         assert_eq!(partitioning.spec(&configured).partition_count, 256);
+    }
+
+    #[test]
+    fn minimal_config_gets_metric_aware_format_1_3_defaults() {
+        let (small, canonical, _) = parse_config(br#"{"dimension":2}"#).unwrap();
+        assert_eq!(
+            small.candidate_quantization.unwrap().provider_id,
+            "builtin.vector.segmented-exact-fp32"
+        );
+        let small_partition = small.partitioning.unwrap();
+        assert_eq!(
+            small_partition.provider_id,
+            "builtin.vector.partition.single"
+        );
+        assert_eq!(small_partition.partition_count, 1);
+        let canonical: serde_json::Value = serde_json::from_slice(&canonical).unwrap();
+        assert!(canonical.get("candidate_quantization").is_some());
+        assert!(canonical.get("partitioning").is_some());
+
+        let (large, _, _) = parse_config(br#"{"dimension":64,"max_documents":17}"#).unwrap();
+        let candidate = large.candidate_quantization.unwrap();
+        assert_eq!(candidate.provider_id, "builtin.vector.segmented-rabitq4");
+        assert_eq!(candidate.exact_scan_threshold, 17);
+        let partition = large.partitioning.unwrap();
+        assert_eq!(partition.provider_id, "builtin.vector.partition.centroid");
+        assert_eq!(partition.partition_count, 17);
+        assert_eq!(partition.nprobe, 8);
+        assert_eq!(partition.max_partitions_per_tenant, 17);
+    }
+
+    #[test]
+    fn minimal_hyperbolic_config_selects_exact_metric_neutral_providers() {
+        let (config, _, _) =
+            parse_config(br#"{"dimension":2,"metric":"poincare","curvature":0.5}"#).unwrap();
+        assert_eq!(
+            config.candidate_quantization.unwrap().provider_id,
+            "builtin.vector.segmented-exact-fp32"
+        );
+        assert_eq!(
+            config.partitioning.unwrap().provider_id,
+            "builtin.vector.partition.single"
+        );
+    }
+
+    #[test]
+    fn one_sided_explicit_provider_gets_a_coherent_conservative_default() {
+        let exact_candidate = serde_json::to_vec(&PagedVectorCandidateQuantization {
+            provider_id: "builtin.vector.segmented-exact-fp32".into(),
+            ..PagedVectorCandidateQuantization::default()
+        })
+        .unwrap();
+        let exact_candidate: serde_json::Value = serde_json::from_slice(&exact_candidate).unwrap();
+        let (config, _, _) = parse_config(
+            serde_json::to_string(&serde_json::json!({
+                "dimension": 64,
+                "candidate_quantization": exact_candidate
+            }))
+            .unwrap()
+            .as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(
+            config.partitioning.unwrap().provider_id,
+            "builtin.vector.partition.single"
+        );
+
+        let single_partition = serde_json::to_vec(&PagedVectorPartitioning {
+            provider_id: "builtin.vector.partition.single".into(),
+            partition_count: 1,
+            max_training_vectors: 1,
+            training_iterations: 1,
+            nprobe: 1,
+            max_partitions_per_tenant: 1,
+            maximum_partition_skew_permille: 1_000,
+            ..PagedVectorPartitioning::default()
+        })
+        .unwrap();
+        let single_partition: serde_json::Value =
+            serde_json::from_slice(&single_partition).unwrap();
+        let (config, _, _) = parse_config(
+            serde_json::to_string(&serde_json::json!({
+                "dimension": 64,
+                "partitioning": single_partition
+            }))
+            .unwrap()
+            .as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(
+            config.candidate_quantization.unwrap().provider_id,
+            "builtin.vector.segmented-exact-fp32"
+        );
     }
 
     #[test]

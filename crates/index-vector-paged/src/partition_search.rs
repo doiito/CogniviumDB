@@ -4,7 +4,7 @@ use cognivium_common::{ResourceBudget, Result, StableError};
 use cognivium_types::{CandidateSet, CommitSeq, ResourceId, TenantId};
 
 use crate::partition_query::PartitionOverlayChange;
-use crate::{BaseStorage, PagedVectorIndex, candidate_set, corrupt_identity};
+use crate::{PagedVectorIndex, candidate_set, corrupt_identity};
 
 pub(super) fn search(
     index: &PagedVectorIndex,
@@ -14,12 +14,7 @@ pub(super) fn search(
     snapshot: CommitSeq,
     budget: &mut ResourceBudget,
 ) -> Result<CandidateSet> {
-    let BaseStorage::Partitioned(base) = &index.base else {
-        return Err(StableError::new(
-            "PAGED_VECTOR_PARTITION_QUERY_CONTRACT",
-            "partition search requires a format 1.3 base",
-        ));
-    };
+    let base = index.partitioned_base()?;
     let partitioning = index.config.partitioning.as_ref().ok_or_else(|| {
         StableError::new(
             "PAGED_VECTOR_PARTITION_QUERY_CORRUPT",
@@ -112,10 +107,6 @@ pub(super) fn search(
         index.base_watermark.policy_generation,
         result.values,
     )
-}
-
-pub(super) fn is_partitioned(index: &PagedVectorIndex) -> bool {
-    matches!(&index.base, BaseStorage::Partitioned(_))
 }
 
 fn limit_error(message: impl Into<String>) -> StableError {

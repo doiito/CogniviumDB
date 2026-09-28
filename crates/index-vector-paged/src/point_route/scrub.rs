@@ -150,7 +150,7 @@ pub(super) fn scrub_point_route(
                         return Err(corrupt("point-route leaf sequence is not strictly ordered"));
                     }
                     record.locator.validate(
-                        crate::format::DATA_HEADER_BYTES as u64,
+                        crate::partition_data::PARTITION_DATA_FILE_HEADER_BYTES as u64,
                         identity.fp32_data_file_bytes,
                     )?;
                     visitor(record, budget)?;

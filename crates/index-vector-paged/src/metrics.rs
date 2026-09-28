@@ -129,56 +129,6 @@ impl PagedVectorMetrics {
         }
     }
 
-    pub(crate) fn record_directory_read(&self, bytes: u64) {
-        increment(&self.inner.directory_read_calls, 1);
-        increment(&self.inner.directory_read_bytes, bytes);
-    }
-
-    pub(crate) fn record_data_source_read(&self, bytes: usize) {
-        increment(&self.inner.data_source_read_calls, 1);
-        increment(&self.inner.data_source_read_bytes, bytes as u64);
-    }
-
-    pub(crate) fn record_route_read(&self, bytes: usize) {
-        increment(&self.inner.route_read_calls, 1);
-        increment(&self.inner.route_read_bytes, bytes as u64);
-    }
-
-    pub(crate) fn record_route_node_verified(&self) {
-        increment(&self.inner.route_nodes_verified, 1);
-    }
-
-    pub(crate) fn record_page_read(&self, encoded: usize, compressed: bool) {
-        increment(&self.inner.pages_read, 1);
-        increment(&self.inner.encoded_bytes, encoded as u64);
-        let pages = if compressed {
-            &self.inner.compressed_pages
-        } else {
-            &self.inner.raw_pages
-        };
-        increment(pages, 1);
-    }
-
-    pub(crate) fn record_page_decoded(&self, decoded: usize) {
-        increment(&self.inner.decoded_bytes, decoded as u64);
-    }
-
-    pub(crate) fn record_page_verified(&self) {
-        increment(&self.inner.pages_verified, 1);
-    }
-
-    pub(crate) fn record_checksum(&self, bytes: usize) {
-        increment(&self.inner.checksum_bytes, bytes as u64);
-    }
-
-    pub(crate) fn record_checksum_failure(&self) {
-        increment(&self.inner.checksum_failures, 1);
-    }
-
-    pub(crate) fn record_tenant_records(&self, records: u64) {
-        increment(&self.inner.tenant_records_scanned, records);
-    }
-
     pub(crate) fn record_overlay_records(&self, records: usize) {
         increment(&self.inner.overlay_records_scanned, records as u64);
     }
@@ -242,23 +192,18 @@ mod tests {
     fn counters_are_shared() {
         let metrics = PagedVectorMetrics::default();
         let shared = metrics.clone();
-        metrics.record_directory_read(17);
-        shared.record_page_read(11, true);
-        shared.record_page_decoded(19);
-        shared.record_page_verified();
-        shared.record_checksum(30);
+        metrics.record_overlay_records(17);
+        shared.record_quantized_scan(19, 3, 2, 30);
         metrics.record_error("BUDGET_EXCEEDED");
         assert_eq!(
             metrics.snapshot(),
             PagedVectorMetricsSnapshot {
-                directory_read_calls: 1,
-                directory_read_bytes: 17,
-                pages_read: 1,
-                pages_verified: 1,
-                encoded_bytes: 11,
-                decoded_bytes: 19,
-                compressed_pages: 1,
-                checksum_bytes: 30,
+                overlay_records_scanned: 17,
+                quantized_queries: 1,
+                quantized_code_records: 19,
+                quantized_code_pages: 3,
+                quantized_code_extents: 2,
+                quantized_code_bytes: 30,
                 budget_aborts: 1,
                 ..PagedVectorMetricsSnapshot::default()
             }
