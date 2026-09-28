@@ -6,18 +6,15 @@ use std::fmt::Debug;
 use std::sync::Arc;
 
 use cognivium_common::{Result, StableError, checksum};
-use cognivium_external_sort::{
-    DuplicatePolicy, RunCompression, RunReader, SortPlan, SortRecord, SourceShape,
-};
+use cognivium_external_sort::{DuplicatePolicy, RunCompression, SortPlan, SortRecord, SourceShape};
 use cognivium_index_api::partitioning::{LocalityKey, VectorPartitionAssignment};
-use cognivium_index_api::{
-    ArtifactBuildWorkspace, ArtifactByteSource, ArtifactSourceCursor, ScratchArtifact, ScratchId,
-};
+use cognivium_index_api::{ArtifactBuildWorkspace, ArtifactByteSource, ScratchArtifact, ScratchId};
 use cognivium_types::{CommitSeq, ResourceId, TenantId};
 use serde::Serialize;
 
 use crate::artifact_sort::{
-    ArtifactSortErrorDomain, ArtifactSortReceipt, EncodedSortRecordSource, sort_artifact_records,
+    ArtifactSortErrorDomain, ArtifactSortReceipt, BufferedSortRunReader, EncodedSortRecordSource,
+    open_buffered_sort_run, sort_artifact_records,
 };
 
 pub use authority::{
@@ -540,7 +537,7 @@ impl EncodedSortRecordSource for PartitionLocalityEncodedSource<'_> {
 
 #[derive(Debug)]
 pub struct PartitionLocalityExternalRunCursor {
-    reader: RunReader<ArtifactSourceCursor>,
+    reader: BufferedSortRunReader,
     identity: PartitionLocalityIdentity,
 }
 
@@ -558,7 +555,7 @@ impl PartitionLocalityExternalRunCursor {
             ));
         }
         Ok(Self {
-            reader: RunReader::open(ArtifactSourceCursor::new(source), plan)?,
+            reader: open_buffered_sort_run(source, plan)?,
             identity,
         })
     }

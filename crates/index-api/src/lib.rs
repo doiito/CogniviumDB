@@ -18,8 +18,8 @@ pub use artifact_build::{
 };
 pub use artifact_scrub::{ArtifactScrubReport, scrub_range_artifact};
 pub use artifact_source::{
-    ArtifactByteSource, ArtifactOpenMode, ArtifactRangeFile, ArtifactRangeSnapshot,
-    ArtifactSourceCursor, ArtifactSourceUsage,
+    ArtifactBufferedCursor, ArtifactByteSource, ArtifactOpenMode, ArtifactRangeFile,
+    ArtifactRangeSnapshot, ArtifactSourceCursor, ArtifactSourceUsage,
 };
 pub use external_build::{
     ArtifactBuildWorkspace, ExternalBuildPlan, ExternalBuildProfiler, ExternalBuildProjection,

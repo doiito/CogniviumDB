@@ -3,6 +3,7 @@ use std::fmt::Debug;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::Arc;
 
+use cognivium_common::{Result, StableError};
 use serde::{Deserialize, Serialize};
 
 use crate::{ArtifactFile, ArtifactManifest};
@@ -115,6 +116,140 @@ impl Seek for ArtifactSourceCursor {
     }
 }
 
+/// A fixed-capacity, fallibly allocated sequential cursor for governed
+/// artifact sources. Small reads are coalesced without changing source
+/// ownership or positioned-I/O accounting; large reads bypass the buffer.
+#[derive(Debug)]
+pub struct ArtifactBufferedCursor {
+    source: Arc<dyn ArtifactByteSource>,
+    position: u64,
+    buffer: Box<[u8]>,
+    buffer_start: u64,
+    buffered: usize,
+}
+
+impl ArtifactBufferedCursor {
+    pub fn new(source: Arc<dyn ArtifactByteSource>, capacity: usize) -> Result<Self> {
+        if capacity == 0 || capacity > isize::MAX as usize {
+            return Err(StableError::new(
+                "ARTIFACT_CURSOR_LIMIT",
+                "artifact cursor buffer capacity is invalid",
+            ));
+        }
+        let mut buffer = Vec::new();
+        buffer.try_reserve_exact(capacity).map_err(|_| {
+            StableError::new(
+                "ARTIFACT_CURSOR_LIMIT",
+                "artifact cursor buffer allocation failed",
+            )
+        })?;
+        buffer.resize(capacity, 0);
+        Ok(Self {
+            source,
+            position: 0,
+            buffer: buffer.into_boxed_slice(),
+            buffer_start: 0,
+            buffered: 0,
+        })
+    }
+
+    pub const fn position(&self) -> u64 {
+        self.position
+    }
+
+    pub fn source(&self) -> &Arc<dyn ArtifactByteSource> {
+        &self.source
+    }
+
+    pub fn into_source(self) -> Arc<dyn ArtifactByteSource> {
+        self.source
+    }
+
+    pub const fn capacity(&self) -> usize {
+        self.buffer.len()
+    }
+
+    fn contains_position(&self) -> bool {
+        self.position >= self.buffer_start
+            && self
+                .buffer_start
+                .checked_add(self.buffered as u64)
+                .is_some_and(|end| self.position < end)
+    }
+
+    fn advance(&mut self, bytes: usize) -> io::Result<()> {
+        self.position = self
+            .position
+            .checked_add(bytes as u64)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "cursor overflow"))?;
+        Ok(())
+    }
+}
+
+impl Read for ArtifactBufferedCursor {
+    fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
+        if output.is_empty() || self.position == self.source.len() {
+            return Ok(0);
+        }
+        let remaining = self
+            .source
+            .len()
+            .checked_sub(self.position)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "cursor past EOF"))?;
+        let requested = usize::try_from(remaining.min(output.len() as u64))
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "read size"))?;
+        if output.len() >= self.buffer.len() {
+            self.source
+                .read_exact_at(self.position, &mut output[..requested])?;
+            self.advance(requested)?;
+            self.buffered = 0;
+            return Ok(requested);
+        }
+        if !self.contains_position() {
+            let fill = usize::try_from(remaining.min(self.buffer.len() as u64))
+                .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "buffer size"))?;
+            self.source
+                .read_exact_at(self.position, &mut self.buffer[..fill])?;
+            self.buffer_start = self.position;
+            self.buffered = fill;
+        }
+        let offset = usize::try_from(self.position - self.buffer_start)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "buffer offset"))?;
+        let available = self
+            .buffered
+            .checked_sub(offset)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "buffer range"))?;
+        let count = requested.min(available);
+        output[..count].copy_from_slice(&self.buffer[offset..offset + count]);
+        self.advance(count)?;
+        Ok(count)
+    }
+}
+
+impl Seek for ArtifactBufferedCursor {
+    fn seek(&mut self, target: SeekFrom) -> io::Result<u64> {
+        let length = i128::from(self.source.len());
+        let target = match target {
+            SeekFrom::Start(offset) => i128::from(offset),
+            SeekFrom::Current(delta) => i128::from(self.position)
+                .checked_add(i128::from(delta))
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "seek overflow"))?,
+            SeekFrom::End(delta) => length
+                .checked_add(i128::from(delta))
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "seek overflow"))?,
+        };
+        if target < 0 || target > length {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "artifact cursor seek is outside the source",
+            ));
+        }
+        self.position = u64::try_from(target)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "seek position"))?;
+        Ok(self.position)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ArtifactRangeFile {
     pub metadata: ArtifactFile,
@@ -218,6 +353,23 @@ mod tests {
     }
 
     #[derive(Debug)]
+    struct FailingSource {
+        length: u64,
+        reads: Arc<AtomicUsize>,
+    }
+
+    impl ArtifactByteSource for FailingSource {
+        fn len(&self) -> u64 {
+            self.length
+        }
+
+        fn read_exact_at(&self, _: u64, _: &mut [u8]) -> io::Result<()> {
+            self.reads.fetch_add(1, Ordering::Relaxed);
+            Err(io::Error::other("injected read"))
+        }
+    }
+
+    #[derive(Debug)]
     struct DropOwner(Arc<AtomicUsize>);
 
     impl Drop for DropOwner {
@@ -316,5 +468,85 @@ mod tests {
         cursor.seek(SeekFrom::End(0)).unwrap();
         assert_eq!(cursor.read(&mut [0_u8; 1]).unwrap(), 0);
         assert_eq!(reads.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn buffered_cursor_coalesces_small_reads_and_reuses_seekable_ranges() {
+        let reads = Arc::new(AtomicUsize::new(0));
+        let source: Arc<dyn ArtifactByteSource> = Arc::new(BytesSource {
+            bytes: (0_u8..32).collect(),
+            reads: reads.clone(),
+        });
+        let mut cursor = ArtifactBufferedCursor::new(source.clone(), 8).unwrap();
+        assert_eq!(cursor.capacity(), 8);
+        let mut output = [0_u8; 3];
+        cursor.read_exact(&mut output).unwrap();
+        assert_eq!(output, [0, 1, 2]);
+        cursor.read_exact(&mut output).unwrap();
+        assert_eq!(output, [3, 4, 5]);
+        assert_eq!(reads.load(Ordering::Relaxed), 1);
+
+        cursor.seek(SeekFrom::Start(1)).unwrap();
+        cursor.read_exact(&mut output).unwrap();
+        assert_eq!(output, [1, 2, 3]);
+        assert_eq!(reads.load(Ordering::Relaxed), 1);
+
+        cursor.seek(SeekFrom::Start(16)).unwrap();
+        cursor.read_exact(&mut output).unwrap();
+        assert_eq!(output, [16, 17, 18]);
+        assert_eq!(reads.load(Ordering::Relaxed), 2);
+        assert_eq!(cursor.position(), 19);
+        assert!(Arc::ptr_eq(cursor.source(), &source));
+        assert!(Arc::ptr_eq(&cursor.into_source(), &source));
+    }
+
+    #[test]
+    fn buffered_cursor_large_reads_bypass_buffer_and_bounds_fail_without_io() {
+        let reads = Arc::new(AtomicUsize::new(0));
+        let source: Arc<dyn ArtifactByteSource> = Arc::new(BytesSource {
+            bytes: (0_u8..32).collect(),
+            reads: reads.clone(),
+        });
+        assert_eq!(
+            ArtifactBufferedCursor::new(source.clone(), 0)
+                .unwrap_err()
+                .code,
+            "ARTIFACT_CURSOR_LIMIT"
+        );
+        let mut cursor = ArtifactBufferedCursor::new(source, 8).unwrap();
+        let mut output = [0_u8; 12];
+        cursor.read_exact(&mut output).unwrap();
+        assert_eq!(output, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+        assert_eq!(reads.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            cursor.seek(SeekFrom::Start(33)).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(cursor.position(), 12);
+        assert_eq!(reads.load(Ordering::Relaxed), 1);
+        cursor.seek(SeekFrom::End(-4)).unwrap();
+        let mut tail = [0_u8; 8];
+        assert_eq!(cursor.read(&mut tail).unwrap(), 4);
+        assert_eq!(&tail[..4], &[28, 29, 30, 31]);
+        assert_eq!(cursor.read(&mut tail).unwrap(), 0);
+        assert_eq!(reads.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn buffered_cursor_propagates_backend_errors_without_advancing() {
+        let reads = Arc::new(AtomicUsize::new(0));
+        let source: Arc<dyn ArtifactByteSource> = Arc::new(FailingSource {
+            length: 32,
+            reads: reads.clone(),
+        });
+        let mut cursor = ArtifactBufferedCursor::new(source, 8).unwrap();
+        let mut output = [0_u8; 3];
+        assert_eq!(
+            cursor.read(&mut output).unwrap_err().kind(),
+            io::ErrorKind::Other
+        );
+        assert_eq!(cursor.position(), 0);
+        assert_eq!(reads.load(Ordering::Relaxed), 1);
+        assert_eq!(output, [0, 0, 0]);
     }
 }

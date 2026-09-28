@@ -3,18 +3,15 @@ use std::io::{Read, Seek, Write};
 use std::sync::Arc;
 
 use cognivium_common::{Result, StableError, checksum};
-use cognivium_external_sort::{
-    DuplicatePolicy, RunCompression, RunReader, SortPlan, SortRecord, SourceShape,
-};
-use cognivium_index_api::{
-    ArtifactByteSource, ArtifactReadWriteSeek, ArtifactSeekableFileEmitter, ArtifactSourceCursor,
-};
+use cognivium_external_sort::{DuplicatePolicy, RunCompression, SortPlan, SortRecord, SourceShape};
+use cognivium_index_api::{ArtifactByteSource, ArtifactReadWriteSeek, ArtifactSeekableFileEmitter};
 use cognivium_types::{ResourceId, TenantId};
 
 use super::{
     PointLocator, PointRouteBuildPlan, PointRouteFileIdentity, PointRoutePipelineShape,
     PointRouteRecord, PointRouteStreamOutput, PointRouteStreamWriter, corrupt, limit,
 };
+use crate::artifact_sort::{BufferedSortRunReader, open_buffered_sort_run};
 
 const KEY_MAGIC: &[u8; 8] = b"CGVPSK01";
 const VALUE_MAGIC: &[u8; 8] = b"CGVPSV01";
@@ -84,7 +81,7 @@ where
 
 #[derive(Debug)]
 pub struct PointRouteExternalRunCursor {
-    reader: RunReader<ArtifactSourceCursor>,
+    reader: BufferedSortRunReader,
     current: Option<SortRecord>,
 }
 
@@ -92,7 +89,7 @@ impl PointRouteExternalRunCursor {
     pub fn open(source: Arc<dyn ArtifactByteSource>, plan: SortPlan) -> Result<Self> {
         let plan = validate_point_route_sort_plan(plan, false)?;
         Ok(Self {
-            reader: RunReader::open(ArtifactSourceCursor::new(source), plan)?,
+            reader: open_buffered_sort_run(source, plan)?,
             current: None,
         })
     }

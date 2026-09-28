@@ -3,15 +3,34 @@
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 use std::fmt::Debug;
+use std::sync::Arc;
 
 use cognivium_common::{Result, StableError};
 use cognivium_external_sort::{
     RunReader, RunWriter, SortPlan, SortRecord, SourceShape, StreamingRunWriter, raw_run_file_bytes,
 };
 use cognivium_index_api::{
-    ArtifactBuildWorkspace, ArtifactFileEmitter, ArtifactReadWriteSeek,
-    ArtifactSeekableFileEmitter, ArtifactSourceCursor, ScratchArtifact,
+    ArtifactBufferedCursor, ArtifactBuildWorkspace, ArtifactByteSource, ArtifactFileEmitter,
+    ArtifactReadWriteSeek, ArtifactSeekableFileEmitter, ScratchArtifact,
 };
+
+pub(crate) type BufferedSortRunReader = RunReader<ArtifactBufferedCursor>;
+
+pub(crate) fn open_buffered_sort_run(
+    source: Arc<dyn ArtifactByteSource>,
+    plan: SortPlan,
+) -> Result<BufferedSortRunReader> {
+    let plan = plan.validate()?;
+    let capacity_u64 = (plan.policy.io_buffer_bytes as u64).min(plan.maximum_decoded_block_bytes);
+    let capacity = usize::try_from(capacity_u64).map_err(|_| {
+        StableError::new(
+            "PAGED_VECTOR_SORT_LIMIT",
+            "sort run read buffer exceeds the platform address space",
+        )
+    })?;
+    let cursor = ArtifactBufferedCursor::new(source, capacity)?;
+    RunReader::open(cursor, plan)
+}
 
 pub(crate) trait EncodedSortRecordSource: Debug {
     fn next_sort_record(&mut self) -> Result<Option<SortRecord>>;
@@ -324,7 +343,7 @@ fn merge_round(
 
 #[derive(Debug)]
 struct MergeSource {
-    readers: Vec<RunReader<ArtifactSourceCursor>>,
+    readers: Vec<BufferedSortRunReader>,
     current: Vec<Option<SortRecord>>,
     heap: BinaryHeap<Reverse<(Vec<u8>, usize)>>,
     errors: ArtifactSortErrorDomain,
@@ -336,8 +355,7 @@ impl MergeSource {
         let mut current = Vec::with_capacity(runs.len());
         let mut heap = BinaryHeap::with_capacity(runs.len());
         for (index, run) in runs.iter().enumerate() {
-            let mut reader =
-                RunReader::open(ArtifactSourceCursor::new(run.artifact.source.clone()), plan)?;
+            let mut reader = open_buffered_sort_run(run.artifact.source.clone(), plan)?;
             let record = reader.next_record()?;
             if let Some(record) = &record {
                 heap.push(Reverse((record.key().to_vec(), index)));
@@ -451,7 +469,7 @@ fn verify_run(run: &RunArtifact, plan: SortPlan, errors: ArtifactSortErrorDomain
     if run.artifact.bytes != run.stats.file_bytes {
         return Err(errors.corrupt(errors.message("sort run bytes disagree with its summary")));
     }
-    let reader = RunReader::open(ArtifactSourceCursor::new(run.artifact.source.clone()), plan)?;
+    let reader = open_buffered_sort_run(run.artifact.source.clone(), plan)?;
     if reader.record_count() != run.stats.records {
         return Err(errors.corrupt(errors.message("verified run count changed after publication")));
     }
