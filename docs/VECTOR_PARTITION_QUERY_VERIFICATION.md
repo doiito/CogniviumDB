@@ -32,6 +32,9 @@ format 1.3仍保持硬关闭。六文件不可变base查询与overlay合并内�
 - overlay在base I/O前一次扣除完整FP32评分工作；重复ID失败关闭，delete遮蔽base，update/insert使用相同metric精确
   评分。base精排深度扩为`k + overlay_count`，候选容量不足时明确拒绝而不返回不完整Top-K；三类mutation合并结果
   逐bit等于应用overlay后的全量FP32 oracle。
+- FP32、quantized data、Partition Directory和Point Route全部从自身header重建运行态；组合根交叉验证双模型摘要、
+  representation、dimension、partition count、code width、双data长度与locality layout。真实六文件查询E2E不再传递
+  data/directory/route构建plan。
 
 ## 资源语义
 

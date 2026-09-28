@@ -879,10 +879,8 @@ fn six_file_partition_query_matches_exact_fp32_oracle_and_is_tenant_isolated() {
         )
         .unwrap();
     let directory_file = snapshot.files.get(PARTITION_DIRECTORY_FILE_NAME).unwrap();
-    let directory = PartitionDirectoryIndex::open(
+    let directory = PartitionDirectoryIndex::open_self_describing(
         directory_file.source.clone(),
-        generation.directory.maximum_node_bytes as usize,
-        generation.directory_identity,
         PartitionDirectoryMetrics::default(),
     )
     .unwrap();
@@ -890,30 +888,27 @@ fn six_file_partition_query_matches_exact_fp32_oracle_and_is_tenant_isolated() {
         .files
         .get(PARTITION_QUANTIZED_DATA_FILE_NAME)
         .unwrap();
-    let quantized_reader = PartitionDataExtentReader::open(
+    let quantized_reader = PartitionDataExtentReader::open_self_describing(
         quantized_file.source.clone(),
-        generation.quantized.clone(),
         runtime.clone(),
     )
     .unwrap();
     let route_file = snapshot.files.get(PARTITION_POINT_ROUTE_FILE_NAME).unwrap();
-    let point_route = PointRouteIndex::open(
+    let point_route = PointRouteIndex::open_self_describing(
         route_file.source.clone(),
-        generation.fp32_route.point_route.tree.maximum_node_bytes as usize,
-        generation.fp32_route.composite.point_route_identity,
         PointRouteMetrics::default(),
     )
     .unwrap();
     let fp32_file = snapshot.files.get(PARTITION_FP32_DATA_FILE_NAME).unwrap();
     let fp32_page = generation.fp32_route.composite.fp32.config.page;
-    let kernel = PartitionBaseQueryKernel::new(
+    let kernel = PartitionBaseQueryKernel::open_self_describing(
         partition_model,
+        partition_view.summary.file_digest,
         quantization_model,
         directory,
         quantized_reader,
         point_route,
         fp32_file.source.clone(),
-        generation.fp32_route.composite.fp32,
         runtime,
         VectorMetricSpec::canonical(VectorMetric::L2),
     )

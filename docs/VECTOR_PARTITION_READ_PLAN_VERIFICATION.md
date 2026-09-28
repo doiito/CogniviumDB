@@ -22,5 +22,5 @@ format 1.3分区数据文件不再依赖进程内构建对象才能安全打开�
 
 ## 尚未完成
 
-FP32精排仍需改为只消费ReadPlan；Partition Directory和Point Route也需提供对称的无BuildPlan header view，随后才能
-完成Engine format 1.3 restart/backup restore接线。版本硬闸保持关闭。
+FP32精排、Partition Directory和Point Route的自描述打开已由ADR-0317完成。下一步是把六文件模型重开和这些reader
+组合成Provider/Engine format 1.3 open、scrub及backup restore生命周期；版本硬闸保持关闭。

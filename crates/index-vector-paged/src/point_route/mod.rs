@@ -24,8 +24,9 @@ pub use external::{
     write_point_route_sorted_cursor,
 };
 pub use file::{
-    POINT_ROUTE_FILE_HEADER_BYTES, PointRouteFileIdentity, PointRouteFileSummary,
-    build_empty_point_route_file, encode_point_route_file_header, inspect_point_route_file_header,
+    POINT_ROUTE_FILE_HEADER_BYTES, PointRouteFileHeader, PointRouteFileIdentity,
+    PointRouteFileSummary, build_empty_point_route_file, decode_point_route_file_header,
+    encode_point_route_file_header, inspect_point_route_file_header,
 };
 pub use format::{
     EncodedPointRouteNode, PointRouteChild, PointRouteNode, PointRouteNodeEntry,

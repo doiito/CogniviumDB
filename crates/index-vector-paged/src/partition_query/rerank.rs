@@ -8,7 +8,7 @@ use cognivium_types::{ScoredId, TenantId};
 use crate::distance;
 use crate::partition_data::{
     PARTITION_DATA_FILE_HEADER_BYTES, PARTITION_DATA_PAGE_FIXED_HEADER_BYTES,
-    PartitionDataBuildPlan, PartitionDataPagePosition, decode_partition_data_page,
+    PartitionDataPagePosition, PartitionDataReadPlan, decode_partition_data_page,
 };
 use crate::point_route::{PointLocator, PointRouteIndex};
 use crate::topk::StableTopK;
@@ -31,7 +31,7 @@ struct LocatedCandidate {
 #[allow(clippy::too_many_arguments)]
 pub(super) fn rerank(
     source: Arc<dyn ArtifactByteSource>,
-    fp32: &PartitionDataBuildPlan,
+    fp32: &PartitionDataReadPlan,
     codecs: &PageCodecRuntime,
     routes: &PointRouteIndex,
     metric: VectorMetricSpec,
@@ -98,7 +98,7 @@ pub(super) fn rerank(
         }
         let page_bytes = locator.fp32_page_bytes as usize;
         if page_bytes < PARTITION_DATA_PAGE_FIXED_HEADER_BYTES
-            || page_bytes > fp32.config.page.maximum_page_bytes as usize
+            || page_bytes > fp32.identity.page.maximum_page_bytes as usize
         {
             return Err(corrupt("candidate FP32 page length is invalid"));
         }
@@ -122,7 +122,7 @@ pub(super) fn rerank(
         );
         let decoded = decode_partition_data_page(
             &page,
-            fp32.config.page,
+            fp32.identity.page,
             PartitionDataPagePosition {
                 page_offset: locator.fp32_page_offset,
                 first_record_ordinal,

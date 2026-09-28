@@ -13,8 +13,8 @@ use serde::Serialize;
 use super::{
     PARTITION_DIRECTORY_FILE_HEADER_BYTES, PartitionDirectoryFileIdentity,
     PartitionDirectoryFileSummary, PartitionDirectoryKey, PartitionDirectoryNodeEntry,
-    PartitionDirectoryNodeKind, PartitionRange, corrupt, decode_partition_directory_node,
-    inspect_partition_directory_file_header, limit,
+    PartitionDirectoryNodeKind, PartitionRange, corrupt, decode_partition_directory_file_header,
+    decode_partition_directory_node, inspect_partition_directory_file_header, limit,
 };
 
 #[derive(Debug, Default)]
@@ -156,8 +156,42 @@ impl PartitionDirectoryIndex {
         })
     }
 
+    pub fn open_self_describing(
+        source: Arc<dyn ArtifactByteSource>,
+        metrics: PartitionDirectoryMetrics,
+    ) -> Result<Self> {
+        if source.len() < PARTITION_DIRECTORY_FILE_HEADER_BYTES as u64 {
+            return Err(corrupt(
+                "partition-directory file is shorter than its header",
+            ));
+        }
+        let mut header = [0_u8; PARTITION_DIRECTORY_FILE_HEADER_BYTES];
+        source.read_exact_at(0, &mut header).map_err(source_io)?;
+        let decoded = decode_partition_directory_file_header(&header)?;
+        if source.len() != decoded.summary.file_bytes {
+            return Err(corrupt(
+                "partition-directory source length disagrees with its header",
+            ));
+        }
+        Ok(Self {
+            source,
+            maximum_node_bytes: decoded.maximum_node_bytes,
+            identity: decoded.identity,
+            summary: decoded.summary,
+            metrics,
+        })
+    }
+
     pub const fn summary(&self) -> PartitionDirectoryFileSummary {
         self.summary
+    }
+
+    pub const fn identity(&self) -> PartitionDirectoryFileIdentity {
+        self.identity
+    }
+
+    pub const fn maximum_node_bytes(&self) -> usize {
+        self.maximum_node_bytes
     }
 
     pub fn batch_memory(&self, candidate_count: usize) -> Result<IndexMemoryEstimate> {

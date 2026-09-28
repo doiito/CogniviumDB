@@ -13,8 +13,9 @@ use cognivium_common::{Result, StableError};
 use cognivium_types::TenantId;
 
 pub use file::{
-    PARTITION_DIRECTORY_FILE_HEADER_BYTES, PartitionDirectoryFileIdentity,
-    PartitionDirectoryFileSummary, build_empty_partition_directory_file,
+    PARTITION_DIRECTORY_FILE_HEADER_BYTES, PartitionDirectoryFileHeader,
+    PartitionDirectoryFileIdentity, PartitionDirectoryFileSummary,
+    build_empty_partition_directory_file, decode_partition_directory_file_header,
     encode_partition_directory_file_header, inspect_partition_directory_file_header,
 };
 pub use format::{

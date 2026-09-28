@@ -18,6 +18,7 @@ use cognivium_types::{ResourceId, ScoredId, TenantId};
 
 use crate::partition_data::{
     PartitionDataBuildPlan, PartitionDataExtentReader, PartitionDataQueryExtent,
+    PartitionDataReadPlan, PartitionDataRepresentation,
 };
 use crate::partition_directory::{PartitionDirectoryIndex, PartitionDirectoryKey, PartitionRange};
 use crate::point_route::{PointRouteIndex, PointRouteKey};
@@ -45,7 +46,7 @@ pub struct PartitionBaseQueryKernel {
     quantized: PartitionDataExtentReader,
     point_route: PointRouteIndex,
     fp32_source: Arc<dyn ArtifactByteSource>,
-    fp32_plan: PartitionDataBuildPlan,
+    fp32_plan: PartitionDataReadPlan,
     codecs: PageCodecRuntime,
     metric: VectorMetricSpec,
 }
@@ -63,29 +64,108 @@ impl PartitionBaseQueryKernel {
         codecs: PageCodecRuntime,
         metric: VectorMetricSpec,
     ) -> Result<Self> {
+        fp32_plan.validate_with_runtime(&codecs)?;
+        let partition_model_file_digest = fp32_plan.identity.partition_model_digest;
+        let read_plan = PartitionDataReadPlan::open(fp32_source.clone(), &codecs)?;
+        if read_plan.identity != fp32_plan.identity || read_plan.summary != fp32_plan.summary {
+            return Err(contract(
+                "partition query FP32 read plan disagrees with its build plan",
+            ));
+        }
+        Self::from_read_plan(
+            partition_model,
+            partition_model_file_digest,
+            quantization_model,
+            directory,
+            quantized,
+            point_route,
+            fp32_source,
+            read_plan,
+            codecs,
+            metric,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_self_describing(
+        partition_model: Box<dyn VectorPartitionModel>,
+        partition_model_file_digest: [u8; 32],
+        quantization_model: Box<dyn SegmentedVectorQuantizationModel>,
+        directory: PartitionDirectoryIndex,
+        quantized: PartitionDataExtentReader,
+        point_route: PointRouteIndex,
+        fp32_source: Arc<dyn ArtifactByteSource>,
+        codecs: PageCodecRuntime,
+        metric: VectorMetricSpec,
+    ) -> Result<Self> {
+        let fp32_plan = PartitionDataReadPlan::open(fp32_source.clone(), &codecs)?;
+        Self::from_read_plan(
+            partition_model,
+            partition_model_file_digest,
+            quantization_model,
+            directory,
+            quantized,
+            point_route,
+            fp32_source,
+            fp32_plan,
+            codecs,
+            metric,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn from_read_plan(
+        partition_model: Box<dyn VectorPartitionModel>,
+        partition_model_file_digest: [u8; 32],
+        quantization_model: Box<dyn SegmentedVectorQuantizationModel>,
+        directory: PartitionDirectoryIndex,
+        quantized: PartitionDataExtentReader,
+        point_route: PointRouteIndex,
+        fp32_source: Arc<dyn ArtifactByteSource>,
+        fp32_plan: PartitionDataReadPlan,
+        codecs: PageCodecRuntime,
+        metric: VectorMetricSpec,
+    ) -> Result<Self> {
         partition_model.verify()?;
         quantization_model.verify()?;
-        fp32_plan.validate_with_runtime(&codecs)?;
         let fixed = quantization_model.fixed_width_codes().ok_or_else(|| {
             contract("partition query quantization model has no fixed-width code port")
         })?;
         let fixed_shape = fixed.code_shape()?.validate(quantization_model.spec())?;
         let quantized_plan = quantized.plan();
         let quantized_model_digest = digest_bytes(&fixed_shape.model_digest)?;
+        let directory_identity = directory.identity();
+        let point_route_identity = point_route.identity();
         if partition_model.spec().dimension != quantization_model.spec().dimension
             || partition_model.spec().metric != quantization_model.spec().metric
-            || partition_model.spec().dimension != fp32_plan.config.page.dimension
+            || partition_model.spec().dimension != fp32_plan.identity.page.dimension
             || metric.metric != partition_model.spec().metric
-            || quantized_plan.identity.page.dimension != fp32_plan.config.page.dimension
-            || quantized_plan.identity.page.partition_count != fp32_plan.config.page.partition_count
+            || fp32_plan.identity.page.representation != PartitionDataRepresentation::Fp32Authority
+            || quantized_plan.identity.page.representation
+                != PartitionDataRepresentation::QuantizedCandidate
+            || quantized_plan.identity.page.dimension != fp32_plan.identity.page.dimension
+            || quantized_plan.identity.page.partition_count
+                != fp32_plan.identity.page.partition_count
             || quantized_plan.identity.page.representation_bytes
                 != fixed_shape.code_bytes_per_vector
             || quantized_plan.identity.representation_model_digest != quantized_model_digest
             || quantized_plan.identity.partition_model_digest
-                != fp32_plan.config.partition_model_digest
+                != fp32_plan.identity.partition_model_digest
             || quantized_plan.identity.locality_layout_digest
                 != fp32_plan.identity.locality_layout_digest
             || fp32_source.len() != fp32_plan.final_bytes
+            || fp32_plan.identity.partition_model_digest != partition_model_file_digest
+            || directory_identity.partition_count != fp32_plan.identity.page.partition_count
+            || directory_identity.fp32_data_file_bytes != fp32_plan.final_bytes
+            || directory_identity.quant_data_file_bytes != quantized_plan.final_bytes
+            || directory_identity.partition_model_digest != partition_model_file_digest
+            || directory_identity.quantization_model_digest != quantized_model_digest
+            || directory_identity.locality_layout_digest
+                != fp32_plan.identity.locality_layout_digest
+            || point_route_identity.fp32_data_file_bytes != fp32_plan.final_bytes
+            || point_route_identity.partition_model_digest != partition_model_file_digest
+            || point_route_identity.locality_layout_digest
+                != fp32_plan.identity.locality_layout_digest
         {
             return Err(contract("partition query component identities disagree"));
         }

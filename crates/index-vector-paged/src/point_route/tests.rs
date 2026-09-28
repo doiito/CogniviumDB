@@ -399,8 +399,23 @@ fn batch_reader_matches_oracle_shares_nodes_and_reads_each_level_in_offset_order
         .iter()
         .map(|record| (record.key.clone(), record.locator))
         .collect::<std::collections::BTreeMap<_, _>>();
-    let (bytes, _) = build_point_route_file(records, 16 * 1024, identity()).unwrap();
+    let (bytes, summary) = build_point_route_file(records, 16 * 1024, identity()).unwrap();
     let immutable_bytes = bytes.clone();
+    let self_describing = PointRouteIndex::open_self_describing(
+        Arc::new(TestSource::new(immutable_bytes.clone())),
+        PointRouteMetrics::default(),
+    )
+    .unwrap();
+    assert_eq!(self_describing.summary(), summary);
+    assert!(
+        PointRouteIndex::open_self_describing(
+            Arc::new(TestSource::new(
+                immutable_bytes[..immutable_bytes.len() - 1].to_vec(),
+            )),
+            PointRouteMetrics::default(),
+        )
+        .is_err()
+    );
     let source = Arc::new(TestSource::new(bytes));
     let metrics = PointRouteMetrics::default();
     let index =

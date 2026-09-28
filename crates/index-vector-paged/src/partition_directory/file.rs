@@ -36,6 +36,13 @@ pub struct PartitionDirectoryFileSummary {
     pub nodes_digest: [u8; 32],
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PartitionDirectoryFileHeader {
+    pub maximum_node_bytes: usize,
+    pub identity: PartitionDirectoryFileIdentity,
+    pub summary: PartitionDirectoryFileSummary,
+}
+
 pub fn build_empty_partition_directory_file(
     maximum_node_bytes: usize,
     identity: PartitionDirectoryFileIdentity,
@@ -108,6 +115,18 @@ pub fn inspect_partition_directory_file_header(
 ) -> Result<PartitionDirectoryFileSummary> {
     validate_node_limit(maximum_node_bytes)?;
     validate_identity(expected_identity)?;
+    let decoded = decode_partition_directory_file_header(bytes)?;
+    if decoded.maximum_node_bytes != maximum_node_bytes || decoded.identity != expected_identity {
+        return Err(corrupt(
+            "partition-directory file header identity or checksum is invalid",
+        ));
+    }
+    Ok(decoded.summary)
+}
+
+pub fn decode_partition_directory_file_header(
+    bytes: &[u8],
+) -> Result<PartitionDirectoryFileHeader> {
     if bytes.len() != PARTITION_DIRECTORY_FILE_HEADER_BYTES || bytes[..8] != MAGIC[..] {
         return Err(StableError::new(
             "INCOMPATIBLE_FORMAT",
@@ -161,14 +180,14 @@ pub fn inspect_partition_directory_file_header(
         locality_layout_digest,
     };
     if header_bytes != PARTITION_DIRECTORY_FILE_HEADER_BYTES
-        || encoded_node_bytes != maximum_node_bytes
-        || actual_identity != expected_identity
         || stored_header_crc != header_crc(bytes)?
     {
         return Err(corrupt(
             "partition-directory file header identity or checksum is invalid",
         ));
     }
+    validate_node_limit(encoded_node_bytes)?;
+    validate_identity(actual_identity)?;
     let summary = PartitionDirectoryFileSummary {
         entry_count,
         node_count,
@@ -183,7 +202,11 @@ pub fn inspect_partition_directory_file_header(
         nodes_digest,
     };
     validate_summary(summary)?;
-    Ok(summary)
+    Ok(PartitionDirectoryFileHeader {
+        maximum_node_bytes: encoded_node_bytes,
+        identity: actual_identity,
+        summary,
+    })
 }
 
 fn validate_identity(identity: PartitionDirectoryFileIdentity) -> Result<()> {

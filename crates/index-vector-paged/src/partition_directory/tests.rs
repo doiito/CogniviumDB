@@ -603,8 +603,21 @@ fn batch_reader_matches_oracle_shares_nodes_and_reads_offsets_in_order() {
         .iter()
         .map(|record| (record.key.clone(), record.range))
         .collect::<std::collections::BTreeMap<_, _>>();
-    let (bytes, _) = build_partition_directory_file(records, 16 * 1024, identity).unwrap();
+    let (bytes, summary) = build_partition_directory_file(records, 16 * 1024, identity).unwrap();
     let immutable = bytes.clone();
+    let self_describing = PartitionDirectoryIndex::open_self_describing(
+        Arc::new(TestSource::new(immutable.clone())),
+        PartitionDirectoryMetrics::default(),
+    )
+    .unwrap();
+    assert_eq!(self_describing.summary(), summary);
+    assert!(
+        PartitionDirectoryIndex::open_self_describing(
+            Arc::new(TestSource::new(immutable[..immutable.len() - 1].to_vec())),
+            PartitionDirectoryMetrics::default(),
+        )
+        .is_err()
+    );
     let source = Arc::new(TestSource::new(bytes));
     let metrics = PartitionDirectoryMetrics::default();
     let index = PartitionDirectoryIndex::open(source.clone(), 16 * 1024, identity, metrics.clone())

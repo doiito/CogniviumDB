@@ -12,8 +12,9 @@ use serde::Serialize;
 
 use super::{
     POINT_ROUTE_FILE_HEADER_BYTES, PointLocator, PointRouteFileIdentity, PointRouteFileSummary,
-    PointRouteKey, PointRouteNodeEntry, PointRouteNodeKind, corrupt, decode_point_route_node,
-    inspect_point_route_file_header, limit,
+    PointRouteKey, PointRouteNodeEntry, PointRouteNodeKind, corrupt,
+    decode_point_route_file_header, decode_point_route_node, inspect_point_route_file_header,
+    limit,
 };
 
 #[derive(Debug, Default)]
@@ -152,8 +153,40 @@ impl PointRouteIndex {
         })
     }
 
+    pub fn open_self_describing(
+        source: Arc<dyn ArtifactByteSource>,
+        metrics: PointRouteMetrics,
+    ) -> Result<Self> {
+        if source.len() < POINT_ROUTE_FILE_HEADER_BYTES as u64 {
+            return Err(corrupt("point-route file is shorter than its header"));
+        }
+        let mut header = [0_u8; POINT_ROUTE_FILE_HEADER_BYTES];
+        source.read_exact_at(0, &mut header).map_err(source_io)?;
+        let decoded = decode_point_route_file_header(&header)?;
+        if source.len() != decoded.summary.file_bytes {
+            return Err(corrupt(
+                "point-route source length disagrees with its header",
+            ));
+        }
+        Ok(Self {
+            source,
+            maximum_node_bytes: decoded.maximum_node_bytes,
+            identity: decoded.identity,
+            summary: decoded.summary,
+            metrics,
+        })
+    }
+
     pub const fn summary(&self) -> PointRouteFileSummary {
         self.summary
+    }
+
+    pub const fn identity(&self) -> PointRouteFileIdentity {
+        self.identity
+    }
+
+    pub const fn maximum_node_bytes(&self) -> usize {
+        self.maximum_node_bytes
     }
 
     pub fn batch_memory(&self, candidate_count: usize) -> Result<IndexMemoryEstimate> {

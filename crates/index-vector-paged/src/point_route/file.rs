@@ -29,6 +29,13 @@ pub struct PointRouteFileSummary {
     pub nodes_digest: [u8; 32],
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PointRouteFileHeader {
+    pub maximum_node_bytes: usize,
+    pub identity: PointRouteFileIdentity,
+    pub summary: PointRouteFileSummary,
+}
+
 pub fn build_empty_point_route_file(
     maximum_node_bytes: usize,
     identity: PointRouteFileIdentity,
@@ -90,6 +97,16 @@ pub fn inspect_point_route_file_header(
     expected_identity: PointRouteFileIdentity,
 ) -> Result<PointRouteFileSummary> {
     validate_node_limit(maximum_node_bytes)?;
+    let decoded = decode_point_route_file_header(bytes)?;
+    if decoded.maximum_node_bytes != maximum_node_bytes || decoded.identity != expected_identity {
+        return Err(corrupt(
+            "point-route file header identity or checksum is invalid",
+        ));
+    }
+    Ok(decoded.summary)
+}
+
+pub fn decode_point_route_file_header(bytes: &[u8]) -> Result<PointRouteFileHeader> {
     if bytes.len() != POINT_ROUTE_FILE_HEADER_BYTES || bytes[..8] != MAGIC[..] {
         return Err(StableError::new(
             "INCOMPATIBLE_FORMAT",
@@ -122,17 +139,17 @@ pub fn inspect_point_route_file_header(
     if reserved != 0 || reader.remaining().iter().any(|byte| *byte != 0) {
         return Err(corrupt("point-route file reserved fields are nonzero"));
     }
-    if header_bytes != POINT_ROUTE_FILE_HEADER_BYTES
-        || encoded_node_bytes != maximum_node_bytes
-        || fp32_data_file_bytes != expected_identity.fp32_data_file_bytes
-        || partition_model_digest != expected_identity.partition_model_digest
-        || locality_layout_digest != expected_identity.locality_layout_digest
-        || stored_header_crc != header_crc(bytes)?
-    {
+    if header_bytes != POINT_ROUTE_FILE_HEADER_BYTES || stored_header_crc != header_crc(bytes)? {
         return Err(corrupt(
             "point-route file header identity or checksum is invalid",
         ));
     }
+    validate_node_limit(encoded_node_bytes)?;
+    let identity = PointRouteFileIdentity {
+        fp32_data_file_bytes,
+        partition_model_digest,
+        locality_layout_digest,
+    };
     let summary = PointRouteFileSummary {
         entry_count,
         node_count,
@@ -145,7 +162,11 @@ pub fn inspect_point_route_file_header(
         nodes_digest,
     };
     validate_summary(summary)?;
-    Ok(summary)
+    Ok(PointRouteFileHeader {
+        maximum_node_bytes: encoded_node_bytes,
+        identity,
+        summary,
+    })
 }
 
 fn validate_summary(summary: PointRouteFileSummary) -> Result<()> {
