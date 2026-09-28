@@ -25,11 +25,11 @@ use cognivium_vector_partition_centroid::PortableCentroidPartitioner;
 use cognivium_vector_rabitq::SegmentedRaBitQ4;
 
 use crate::partition_data::{
-    PARTITION_FP32_DATA_FILE_NAME, PARTITION_POINT_ROUTE_FILE_NAME,
-    PARTITION_QUANTIZED_DATA_FILE_NAME, PartitionDataBuildConfig, PartitionDataExtentReader,
-    PartitionDataKey, PartitionDataPageIdentity, PartitionDataRecord, PartitionDataRecordFactory,
-    PartitionDataRecordSource, PartitionDataRepresentation, plan_fp32_route_composite,
-    plan_fp32_route_pipeline, plan_partition_data_build,
+    PARTITION_DATA_FILE_HEADER_BYTES, PARTITION_FP32_DATA_FILE_NAME,
+    PARTITION_POINT_ROUTE_FILE_NAME, PARTITION_QUANTIZED_DATA_FILE_NAME, PartitionDataBuildConfig,
+    PartitionDataExtentReader, PartitionDataKey, PartitionDataPageIdentity, PartitionDataRecord,
+    PartitionDataRecordFactory, PartitionDataRecordSource, PartitionDataRepresentation,
+    plan_fp32_route_composite, plan_fp32_route_pipeline, plan_partition_data_build,
 };
 use crate::partition_directory::{PartitionDirectoryIndex, PartitionDirectoryMetrics};
 use crate::partition_model::{
@@ -595,6 +595,55 @@ fn full_scrub(
     .unwrap()
 }
 
+fn self_describing_full_scrub(
+    snapshot: &ArtifactRangeSnapshot,
+    config: &PartitionedSelfScrubConfig,
+    runtime: &PageCodecRuntime,
+) -> PartitionedFullArtifactScrubReport {
+    self_describing_full_scrub_with_data_budget(snapshot, config, runtime, u64::MAX).unwrap()
+}
+
+fn self_describing_full_scrub_with_data_budget(
+    snapshot: &ArtifactRangeSnapshot,
+    config: &PartitionedSelfScrubConfig,
+    runtime: &PageCodecRuntime,
+    data_io_bytes: u64,
+) -> Result<PartitionedFullArtifactScrubReport> {
+    let registry = cognivium_index_api::partitioning::VectorPartitionerRegistry::default();
+    registry
+        .register(Arc::new(PortableCentroidPartitioner::new()))
+        .unwrap();
+    let quantization_registry =
+        cognivium_index_api::segmented_quantization::SegmentedVectorQuantizerRegistry::default();
+    quantization_registry
+        .register(Arc::new(SegmentedRaBitQ4::new()))
+        .unwrap();
+    let deadline = Deadline::after(Duration::from_secs(30));
+    let mut artifact_hash = ResourceBudget::new(0, u64::MAX, deadline);
+    let mut model = ResourceBudget::new(0, u64::MAX, deadline);
+    let mut quantization_model = ResourceBudget::new(0, u64::MAX, deadline);
+    let mut data = ResourceBudget::new(0, data_io_bytes, deadline);
+    let mut assignment = ResourceBudget::new(100_000, 0, deadline);
+    let mut directory = ResourceBudget::new(0, u64::MAX, deadline);
+    let mut point_route = ResourceBudget::new(0, u64::MAX, deadline);
+    scrub_partitioned_full_artifact_self_describing(
+        snapshot,
+        config,
+        &registry,
+        &quantization_registry,
+        runtime,
+        PartitionedFullScrubBudgets {
+            artifact_hash: &mut artifact_hash,
+            model: &mut model,
+            quantization_model: &mut quantization_model,
+            data: &mut data,
+            assignment: &mut assignment,
+            directory: &mut directory,
+            point_route: &mut point_route,
+        },
+    )
+}
+
 #[test]
 fn persistent_generation_publishes_six_verified_finals_and_cleans_scratch() {
     let (fp32, quantized) = records();
@@ -688,6 +737,59 @@ fn published_six_file_snapshot_proves_full_artifact_semantics() {
     assert_eq!(report.data.record_count, 96);
     assert_eq!(report.directory.total_record_count, 96);
     assert!(report.route_data.fp32_page_reads > 0);
+    let self_config = PartitionedSelfScrubConfig {
+        expected_manifest_seed: scrub_plan.expected_manifest_seed.clone(),
+        quantization_provider: scrub_plan
+            .generation
+            .quantization_model
+            .identity
+            .provider_id
+            .clone(),
+        quantization_spec: scrub_plan.generation.quantization_model.spec,
+        hash_buffer_bytes: scrub_plan.hash_buffer_bytes,
+        route_batch_records: scrub_plan.route_batch_records,
+        maximum_partition_model_file_bytes: scrub_plan.generation.model.summary.file_bytes,
+        maximum_partition_model_resident_bytes: scrub_plan.maximum_model_resident_bytes,
+        maximum_quantization_model_file_bytes: scrub_plan.generation.quantization_model.file.bytes,
+        maximum_quantization_model_resident_bytes: scrub_plan
+            .generation
+            .quantization_model
+            .maximum_model_resident_bytes,
+    };
+    assert!(self_config.memory(&snapshot, &runtime).unwrap().peak_bytes > 0);
+    let self_describing = self_describing_full_scrub(&snapshot, &self_config, &runtime);
+    assert!(self_describing.full_artifact);
+    assert_eq!(self_describing.artifact.checked_files, 6);
+    assert_eq!(self_describing.checked_assignments, 96);
+    assert_eq!(self_describing.data, report.data);
+    assert_eq!(self_describing.directory, report.directory);
+    assert_eq!(self_describing.point_route, report.point_route);
+    assert_eq!(self_describing.route_data.checked_routes, 96);
+    let required_data_bytes = snapshot.files[PARTITION_FP32_DATA_FILE_NAME].metadata.bytes
+        + snapshot.files[PARTITION_QUANTIZED_DATA_FILE_NAME]
+            .metadata
+            .bytes
+        + (2 * PARTITION_DATA_FILE_HEADER_BYTES) as u64;
+    assert_eq!(
+        self_describing_full_scrub_with_data_budget(
+            &snapshot,
+            &self_config,
+            &runtime,
+            required_data_bytes - 1,
+        )
+        .unwrap_err()
+        .code,
+        "BUDGET_EXCEEDED"
+    );
+    let mut wrong_self_config = self_config.clone();
+    wrong_self_config.expected_manifest_seed = seed(999);
+    assert_eq!(
+        wrong_self_config
+            .memory(&snapshot, &runtime)
+            .unwrap_err()
+            .code,
+        "PAGED_VECTOR_PARTITION_GENERATION_CORRUPT"
+    );
 
     let single_route_plan = PartitionedFullScrubPlan::new(
         scrub_plan.generation.clone(),

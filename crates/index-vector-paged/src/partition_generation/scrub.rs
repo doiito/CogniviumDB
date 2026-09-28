@@ -101,11 +101,9 @@ pub fn scrub_partitioned_full_artifact(
     data_budget.consume_io(plan.data_read_bytes)?;
     let fp32_file = file(artifact, PARTITION_FP32_DATA_FILE_NAME)?;
     let quantized_file = file(artifact, PARTITION_QUANTIZED_DATA_FILE_NAME)?;
-    let mut paired = PairedPartitionRangeSource::open(
+    let mut paired = PairedPartitionRangeSource::open_self_describing(
         fp32_file.source.clone(),
-        plan.generation.fp32_route.composite.fp32.clone(),
         quantized_file.source.clone(),
-        plan.generation.quantized.clone(),
         codecs.clone(),
     )?;
     let mut checked_assignments = 0_u64;
@@ -180,9 +178,8 @@ pub fn scrub_partitioned_full_artifact(
         PointRouteMetrics::default(),
     )?;
     validate_route_summary(route_index.summary(), plan)?;
-    let mut route_data = PointRouteDataVerifier::new(
+    let mut route_data = PointRouteDataVerifier::new_self_describing(
         fp32_file.source.clone(),
-        plan.generation.fp32_route.composite.fp32.clone(),
         codecs.clone(),
         plan.route_batch_records as usize,
     )?;

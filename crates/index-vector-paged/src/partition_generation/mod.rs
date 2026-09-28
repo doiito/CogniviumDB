@@ -10,6 +10,7 @@ mod scrub_model;
 mod scrub_plan;
 mod scrub_quantization_model;
 mod scrub_route;
+mod self_scrub;
 mod source;
 
 pub use pipeline::{
@@ -23,6 +24,7 @@ pub use scrub::{
 };
 pub use scrub_plan::PartitionedFullScrubPlan;
 pub use scrub_route::PointRouteDataScrubReport;
+pub use self_scrub::{PartitionedSelfScrubConfig, scrub_partitioned_full_artifact_self_describing};
 pub use source::{PairedPartitionRangeSource, PairedPartitionRangeVerification};
 
 fn corrupt(message: impl Into<String>) -> StableError {

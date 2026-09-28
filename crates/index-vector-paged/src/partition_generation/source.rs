@@ -3,7 +3,8 @@ use cognivium_index_api::ArtifactByteSource;
 use cognivium_page_codec::PageCodecRuntime;
 
 use crate::partition_data::{
-    PartitionDataBuildPlan, PartitionDataRangeCursor, PartitionDataVerificationReport,
+    PartitionDataBuildPlan, PartitionDataRangeCursor, PartitionDataReadPlan,
+    PartitionDataVerificationReport,
 };
 use crate::partition_directory::{PartitionDirectoryKey, PartitionDirectoryRecord, PartitionRange};
 
@@ -39,6 +40,41 @@ impl PairedPartitionRangeSource {
         Ok(Self {
             fp32: PartitionDataRangeCursor::open(fp32, fp32_plan, codecs.clone())?,
             quantized: PartitionDataRangeCursor::open(quantized, quantized_plan, codecs)?,
+            partition_count: 0,
+            record_count: 0,
+            verification: None,
+        })
+    }
+
+    pub fn open_self_describing(
+        fp32: std::sync::Arc<dyn ArtifactByteSource>,
+        quantized: std::sync::Arc<dyn ArtifactByteSource>,
+        codecs: PageCodecRuntime,
+    ) -> Result<Self> {
+        Ok(Self {
+            fp32: PartitionDataRangeCursor::open_self_describing(fp32, codecs.clone())?,
+            quantized: PartitionDataRangeCursor::open_self_describing(quantized, codecs)?,
+            partition_count: 0,
+            record_count: 0,
+            verification: None,
+        })
+    }
+
+    pub fn open_read_plans(
+        fp32: std::sync::Arc<dyn ArtifactByteSource>,
+        fp32_plan: PartitionDataReadPlan,
+        quantized: std::sync::Arc<dyn ArtifactByteSource>,
+        quantized_plan: PartitionDataReadPlan,
+        codecs: PageCodecRuntime,
+    ) -> Result<Self> {
+        Ok(Self {
+            fp32: PartitionDataRangeCursor::from_read_plan(fp32, fp32_plan, codecs.clone(), None)?,
+            quantized: PartitionDataRangeCursor::from_read_plan(
+                quantized,
+                quantized_plan,
+                codecs,
+                None,
+            )?,
             partition_count: 0,
             record_count: 0,
             verification: None,

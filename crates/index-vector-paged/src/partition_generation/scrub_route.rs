@@ -6,7 +6,7 @@ use cognivium_page_codec::{PageCodecDecoderPool, PageCodecRuntime};
 
 use crate::partition_data::{
     PARTITION_DATA_FILE_HEADER_BYTES, PARTITION_DATA_PAGE_FIXED_HEADER_BYTES,
-    PartitionDataBuildPlan, PartitionDataPagePosition, decode_partition_data_page,
+    PartitionDataPagePosition, PartitionDataReadPlan, decode_partition_data_page,
 };
 use crate::point_route::PointRouteRecord;
 
@@ -22,7 +22,7 @@ pub struct PointRouteDataScrubReport {
 #[derive(Debug)]
 pub(super) struct PointRouteDataVerifier {
     source: Arc<dyn ArtifactByteSource>,
-    fp32: PartitionDataBuildPlan,
+    fp32: PartitionDataReadPlan,
     decoders: PageCodecDecoderPool,
     capacity: usize,
     batch: Vec<PointRouteRecord>,
@@ -30,9 +30,18 @@ pub(super) struct PointRouteDataVerifier {
 }
 
 impl PointRouteDataVerifier {
-    pub fn new(
+    pub fn new_self_describing(
         source: Arc<dyn ArtifactByteSource>,
-        fp32: PartitionDataBuildPlan,
+        codecs: PageCodecRuntime,
+        capacity: usize,
+    ) -> Result<Self> {
+        let fp32 = PartitionDataReadPlan::open(source.clone(), &codecs)?;
+        Self::from_read_plan(source, fp32, codecs, capacity)
+    }
+
+    fn from_read_plan(
+        source: Arc<dyn ArtifactByteSource>,
+        fp32: PartitionDataReadPlan,
         codecs: PageCodecRuntime,
         capacity: usize,
     ) -> Result<Self> {
@@ -106,7 +115,7 @@ impl PointRouteDataVerifier {
         }
         let page_bytes = locator.fp32_page_bytes as usize;
         if page_bytes < PARTITION_DATA_PAGE_FIXED_HEADER_BYTES
-            || page_bytes > self.fp32.config.page.maximum_page_bytes as usize
+            || page_bytes > self.fp32.identity.page.maximum_page_bytes as usize
         {
             return Err(corrupt("point-route FP32 page length is invalid"));
         }
@@ -125,7 +134,7 @@ impl PointRouteDataVerifier {
         );
         let decoded = decode_partition_data_page(
             &page,
-            self.fp32.config.page,
+            self.fp32.identity.page,
             PartitionDataPagePosition {
                 page_offset: locator.fp32_page_offset,
                 first_record_ordinal,

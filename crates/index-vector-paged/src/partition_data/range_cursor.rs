@@ -9,7 +9,7 @@ use super::stream::{finish_layout_digest, new_layout_hasher, update_layout_hashe
 use super::{
     PARTITION_DATA_FILE_HEADER_BYTES, PARTITION_DATA_PAGE_FIXED_HEADER_BYTES,
     PartitionDataBuildPlan, PartitionDataDecodedPage, PartitionDataKey, PartitionDataPagePosition,
-    PartitionDataVerificationReport, corrupt, decode_partition_data_page,
+    PartitionDataReadPlan, PartitionDataVerificationReport, corrupt, decode_partition_data_page,
     inspect_partition_data_file_header, limit,
 };
 
@@ -32,7 +32,8 @@ pub struct PartitionDataPhysicalRange {
 #[derive(Debug)]
 pub struct PartitionDataRangeCursor {
     source: Arc<dyn ArtifactByteSource>,
-    plan: PartitionDataBuildPlan,
+    plan: PartitionDataReadPlan,
+    expected_decoded_payload_bytes: Option<u64>,
     decoders: PageCodecDecoderPool,
     pending: Option<PartitionDataDecodedPage>,
     offset: u64,
@@ -55,9 +56,34 @@ impl PartitionDataRangeCursor {
         codecs: PageCodecRuntime,
     ) -> Result<Self> {
         plan.validate_with_runtime(&codecs)?;
-        if source.len() != plan.final_bytes {
-            return Err(corrupt("partition data range source length changed"));
+        let read_plan = PartitionDataReadPlan::open(source.clone(), &codecs)?;
+        if read_plan.identity != plan.identity || read_plan.summary != plan.summary {
+            return Err(corrupt(
+                "partition data range read plan disagrees with its build plan",
+            ));
         }
+        Self::from_read_plan(
+            source,
+            read_plan,
+            codecs,
+            Some(plan.shape.decoded_payload_bytes),
+        )
+    }
+
+    pub fn open_self_describing(
+        source: Arc<dyn ArtifactByteSource>,
+        codecs: PageCodecRuntime,
+    ) -> Result<Self> {
+        let plan = PartitionDataReadPlan::open(source.clone(), &codecs)?;
+        Self::from_read_plan(source, plan, codecs, None)
+    }
+
+    pub(crate) fn from_read_plan(
+        source: Arc<dyn ArtifactByteSource>,
+        plan: PartitionDataReadPlan,
+        codecs: PageCodecRuntime,
+        expected_decoded_payload_bytes: Option<u64>,
+    ) -> Result<Self> {
         let mut header = [0_u8; PARTITION_DATA_FILE_HEADER_BYTES];
         source.read_exact_at(0, &mut header).map_err(source_io)?;
         if inspect_partition_data_file_header(&header, plan.identity)? != plan.summary {
@@ -70,6 +96,7 @@ impl PartitionDataRangeCursor {
         Ok(Self {
             source,
             plan,
+            expected_decoded_payload_bytes,
             decoders: PageCodecDecoderPool::with_runtime(codecs),
             pending: None,
             offset: PARTITION_DATA_FILE_HEADER_BYTES as u64,
@@ -187,7 +214,7 @@ impl PartitionDataRangeCursor {
             .map_err(source_io)?;
         let page_bytes = u32::from_le_bytes(prefix[16..20].try_into().unwrap()) as usize;
         if page_bytes < PARTITION_DATA_PAGE_FIXED_HEADER_BYTES
-            || page_bytes > self.plan.config.page.maximum_page_bytes as usize
+            || page_bytes > self.plan.identity.page.maximum_page_bytes as usize
             || page_bytes as u64 > remaining
         {
             return Err(corrupt(
@@ -210,7 +237,7 @@ impl PartitionDataRangeCursor {
             .map_err(source_io)?;
         let decoded = decode_partition_data_page(
             &bytes,
-            self.plan.config.page,
+            self.plan.identity.page,
             PartitionDataPagePosition {
                 page_offset: self.offset,
                 first_record_ordinal: self.record_ordinal,
@@ -282,7 +309,9 @@ impl PartitionDataRangeCursor {
             || self.page_count != self.plan.summary.page_count
             || self.tenant_count != self.plan.summary.tenant_count
             || self.partition_count != self.plan.summary.nonempty_partition_count
-            || self.decoded_payload_bytes != self.plan.shape.decoded_payload_bytes
+            || self
+                .expected_decoded_payload_bytes
+                .is_some_and(|expected| self.decoded_payload_bytes != expected)
             || pages != self.plan.summary.pages_digest
             || layout != self.plan.identity.locality_layout_digest
         {

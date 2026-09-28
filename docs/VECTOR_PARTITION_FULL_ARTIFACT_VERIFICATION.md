@@ -34,6 +34,11 @@ deadline矩阵继续覆盖底层组成件。
 当前paged-vector库完整测试为196项通过、2项库内介质测试显式忽略；另有3项持久介质性能测试仅在提供持久介质
 根时运行。strict Clippy、ARM64纯Rust交叉检查、架构/正式文档及单文件3000行门禁在提交前复核。
 
+ADR-0318新增不依赖`PartitionedGenerationPlan`的自描述FullArtifact入口：partition model从envelope重开，量化模型由
+规范provider/spec重开，双data、directory和Point Route全部从自身header重建。组合证明交叉绑定双模型摘要、metric、
+dimension、partition count、code width、双文件长度、layout和全量记录；其报告与构建期plan路径一致。独立内存计划按
+阶段取峰值，量化模型在data验证前释放、partition model在assignment后释放。
+
 ## 保持开放的硬门禁
 
 FullArtifact完成不等于format 1.3可发布。Point Route与locality物理顺序不同，有限batch不能保证全局顺序I/O；
