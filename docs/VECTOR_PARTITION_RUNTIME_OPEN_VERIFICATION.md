@@ -25,6 +25,8 @@
 真实六文件测试先通过Store workspace发布代际，再经`IndexMemoryRuntime::open_range`重启打开。测试覆盖：
 
 - Provider external build从最终去重/删除后的merge authority训练双模型，经受治理locality sort一次生成六文件；
+- Engine权威shape pass产生绑定键总量/最大值和向量bit摘要的常量空间projection；format 1.3计划据此计算run、
+  locality、route、directory和data上界，builder真实消费时重算完整projection，来源漂移不会发布；
 - 五条更新/重复/删除输入归并为两条权威记录，发布、重开、KNN、rerank和overlay贯通；
 - 空authority也走相同六文件生命周期，通用buffered writer对1.3失败关闭；
 - format 1.3 capability与descriptor/Manifest绑定；
@@ -41,7 +43,8 @@
 该里程碑不等于format 1.3正式激活。Provider external writer已接入组合六文件producer，但`preferred_format`尚未原子切换；
 完整数据库backup/restore E2E已由[Format 1.3备份恢复验证](VECTOR_FORMAT_1_3_BACKUP_RESTORE_VERIFICATION.md)关闭，
 完整软件组合故障矩阵已由[ADR-0324](adr/0324-format-1-3-external-fault-matrix.md)关闭，2,034-case确定性格式变异门禁
-已由[ADR-0325](adr/0325-format-1-3-adversarial-mutation-gate.md)关闭；原生ARM64互产互读、物理HDD cold/warm/mixed
-性能、长期RSS及长期coverage-guided fuzz仍需完成。双曲距离的1.3正确性能力边界已由
+已由[ADR-0325](adr/0325-format-1-3-adversarial-mutation-gate.md)关闭；[规模验证](VECTOR_FORMAT_1_3_SCALE_VERIFICATION.md)
+已通过干净提交持久盘smoke，但正式百万形状、原生ARM64互产互读、物理HDD cold/warm/mixed性能、长期RSS及长期
+coverage-guided fuzz仍需完成。双曲距离的1.3正确性能力边界已由
 [ADR-0323](adr/0323-format-1-3-hyperbolic-exact-baseline.md)关闭，但高压缩近似后端、领域质量和物理性能仍开放。ADR-0320
 要求全部发布门禁完成后删除1.0～1.2生产分支，只保留1.3。

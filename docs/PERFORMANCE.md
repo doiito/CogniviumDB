@@ -764,3 +764,15 @@ SHA-256 `90a0ece4fcb0ceea043662176cdae57252354879eb837e9bbc5565a0972cd9c6`，绑
 rename和父目录sync。校验读取发生在刚写后的warm cache；设备是共享WSL2、`ROTA=1 Virtual Disk`，所以3.37 GiB/s不解释为
 物理盘读带宽。本轮不是页尺寸、压缩或I/O后端A/B，且只有x86-64三次烟测；它不授权默认压缩、自定义SIMD、Direct I/O或
 `io_uring`，也不关闭物理HDD cold/warm、前台干扰、P99、长稳和原生ARM64门禁。
+
+## Format 1.3 六文件规模门禁 smoke
+
+日期：2026-09-28。原始报告：[format-1.3 scale smoke](performance-reports/2026-09-28-format-1-3-scale-smoke.json)，
+SHA-256 `4e76d1972f5b1da314ef270daad92bbd550900073ee161d421da860e0a6b1cfe`，绑定clean-tree提交`473911d`。
+2,000×64、4 partitions、256训练样本、2 iterations的构建耗时2.466 s，生成815,053 B六文件；build/query独立
+子进程RSS增长分别为2.43/2.44 MiB，FullArtifact打开36.59 ms，5次自命中查询P50/P95为18.91/18.98 ms。
+scratch/workspace峰值为2.10/2.66 MiB，查询内存峰值8.85 MiB，结束时资源全部归零。
+
+该结果的价值是证明新来源投影、冻结计划、真实发布/重开、RSS采样和报告裁决链能工作。它是`smoke-only`：共享WSL2
+Virtual Disk、cache未控制、物理读sector为0、主机非独占，且规模远低于正式百万形状。不得用上述延迟推断HDD性能，
+不得关闭百万RSS、物理HDD cold/warm、原生ARM64或领域召回门禁；完整边界见[验证记录](VECTOR_FORMAT_1_3_SCALE_VERIFICATION.md)。

@@ -88,7 +88,7 @@ IndexBuilder 提供 ingest 和 finish，finish 统一返回运行时 handle 与�
 Provider；未知或合同漂移失败关闭。需要配置bytes或持久文件的目录算法必须另建版本化Manifest、摘要与迁移合同，
 不能把该进程内SPI冒充制品兼容。
 
-超内存Provider可实现External扩展。`ExternalBuildSourceShape`冻结权威输入，`ExternalBuildPlan`冻结内存、run、scratch、final和同时占盘workspace硬帽；Runtime在source消费前准入，Store逐I/O复核。若仅凭source内存形状会产生过大空间上界，Provider可返回常量空间`ExternalBuildProfiler`，由Engine既有shape pass生成`ExternalBuildProjection`。Projection是provider-neutral envelope，绑定Provider、规范化配置、snapshot/count/bytes和Provider私有摘要，并给出主/辅助run的记录、payload、单记录与单批上界。Runtime只调用Provider的profile-aware计划器，builder必须用同一纯函数重算计划并在实际构建中复核摘要与上界；缺少Projection时回退保守计划。该扩展允许新增倒排、向量或其他索引算法自行定义投影，Engine和Store不理解其内部格式。
+超内存Provider可实现External扩展。`ExternalBuildSourceShape`冻结权威输入，`ExternalBuildPlan`冻结内存、run、scratch、final和同时占盘workspace硬帽；Runtime在source消费前准入，Store逐I/O复核。若仅凭source内存形状会产生过大空间上界，Provider可返回常量空间`ExternalBuildProfiler`，由Engine既有shape pass生成`ExternalBuildProjection`。Projection是provider-neutral envelope，绑定Provider、规范化配置、snapshot/count/bytes、tenant/Resource ID总字节与最大字节和Provider私有摘要，并给出主/辅助run的记录、payload、单记录与单批上界。通用校验要求空/非空键shape一致、总量覆盖最大值且不超过source bytes。Runtime只调用Provider的profile-aware计划器，builder必须用同一纯函数重算计划并在实际构建中复核完整投影；缺少Projection时回退保守计划。该扩展允许新增倒排、向量或其他索引算法自行定义投影，Engine和Store不理解其内部格式。
 
 ## 能力协商
 
