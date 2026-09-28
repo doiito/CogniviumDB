@@ -138,6 +138,7 @@ pub(crate) struct RunEmitter {
 }
 
 impl RunEmitter {
+    #[cfg(test)]
     pub(crate) fn from_records(spec: RunSpec, records: Vec<RunRecord>) -> Result<Self> {
         let maximum_records = u64::try_from(records.len())
             .map_err(|_| limit("external run record count exceeds u64"))?;
@@ -148,6 +149,22 @@ impl RunEmitter {
         )
     }
 
+    pub(crate) fn from_records_bounded(
+        spec: RunSpec,
+        records: Vec<RunRecord>,
+        maximum_bytes: u64,
+    ) -> Result<Self> {
+        let maximum_records = u64::try_from(records.len())
+            .map_err(|_| limit("external run record count exceeds u64"))?;
+        Self::new_bounded(
+            spec,
+            maximum_records,
+            maximum_bytes,
+            Box::new(VecRecordSource(records.into_iter())),
+        )
+    }
+
+    #[cfg(test)]
     pub(crate) fn new(
         spec: RunSpec,
         maximum_records: u64,
@@ -165,13 +182,35 @@ impl RunEmitter {
         })
     }
 
-    pub(crate) fn new_with_data_plan(
+    pub(crate) fn new_bounded(
         spec: RunSpec,
         maximum_records: u64,
+        maximum_bytes: u64,
+        source: Box<dyn RunRecordSource>,
+    ) -> Result<Self> {
+        let spec = spec.validate()?;
+        if maximum_bytes < (FILE_HEADER_BYTES + FILE_FOOTER_BYTES) as u64 {
+            return Err(limit("external run byte bound is too small"));
+        }
+        Ok(Self {
+            spec,
+            maximum_records,
+            maximum_bytes,
+            source: Some(source),
+            summary: None,
+            data_planner: None,
+            data_plan: None,
+        })
+    }
+
+    pub(crate) fn new_bounded_with_data_plan(
+        spec: RunSpec,
+        maximum_records: u64,
+        maximum_bytes: u64,
         source: Box<dyn RunRecordSource>,
         config: &crate::PagedVectorConfig,
     ) -> Result<Self> {
-        let mut emitter = Self::new(spec, maximum_records, source)?;
+        let mut emitter = Self::new_bounded(spec, maximum_records, maximum_bytes, source)?;
         emitter.data_planner = Some(DataPlanAccumulator::new(config));
         Ok(emitter)
     }
@@ -1037,6 +1076,41 @@ pub(crate) fn maximum_run_bytes(spec: RunSpec, records: u64) -> Result<u64> {
         .and_then(|bytes| bytes.checked_add(FILE_HEADER_BYTES as u64))
         .and_then(|bytes| bytes.checked_add(FILE_FOOTER_BYTES as u64))
         .ok_or_else(|| limit("external run maximum file bytes overflow"))
+}
+
+pub(crate) fn maximum_profiled_run_bytes(
+    records: u64,
+    payload_bytes: u64,
+    maximum_tenant_bytes: u32,
+    maximum_resource_id_bytes: u32,
+) -> Result<u64> {
+    if records == 0 {
+        if payload_bytes != 0 || maximum_tenant_bytes != 0 || maximum_resource_id_bytes != 0 {
+            return Err(limit("empty profiled run shape contains record bytes"));
+        }
+        return Ok((FILE_HEADER_BYTES + FILE_FOOTER_BYTES) as u64);
+    }
+    if payload_bytes < records || maximum_tenant_bytes == 0 || maximum_resource_id_bytes == 0 {
+        return Err(limit("profiled run shape is invalid"));
+    }
+    let maximum_key_bytes = u64::from(maximum_tenant_bytes)
+        .checked_add(u64::from(maximum_resource_id_bytes))
+        .ok_or_else(|| limit("profiled run maximum key bytes overflow"))?;
+    let maximum_page_header = (PAGE_PREFIX_BYTES as u64)
+        .checked_add(
+            maximum_key_bytes
+                .checked_mul(2)
+                .ok_or_else(|| limit("profiled run page fence bytes overflow"))?,
+        )
+        .ok_or_else(|| limit("profiled run page header bytes overflow"))?;
+    payload_bytes
+        .checked_add(
+            records
+                .checked_mul(maximum_page_header)
+                .ok_or_else(|| limit("profiled run page bytes overflow"))?,
+        )
+        .and_then(|bytes| bytes.checked_add((FILE_HEADER_BYTES + FILE_FOOTER_BYTES) as u64))
+        .ok_or_else(|| limit("profiled run maximum file bytes overflow"))
 }
 
 fn page_header_bytes(first: &DocumentKey, last: &DocumentKey) -> Result<usize> {

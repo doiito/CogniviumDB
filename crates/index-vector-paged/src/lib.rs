@@ -36,11 +36,11 @@ use cognivium_index_api::segmented_quantization::{
 };
 use cognivium_index_api::{
     ArtifactOpenMode, ArtifactRangeSnapshot, ArtifactSetProducer, CapabilitySet,
-    ConsistencyCapability, DeltaOperation, ExternalBuildPlan, ExternalBuildSourceShape,
-    ExternalIndexBuilder, FormatVersion, Index, IndexBuildMode, IndexBuildOutput, IndexBuilder,
-    IndexDelta, IndexDescriptor, IndexProvider, IndexQuery, IndexScrubReport, IndexStatistics,
-    IndexVerificationReport, IndexWatermark, MutableIndex, QueryCapability, descriptor_digest,
-    vector_score_with_spec,
+    ConsistencyCapability, DeltaOperation, ExternalBuildPlan, ExternalBuildProfiler,
+    ExternalBuildProjection, ExternalBuildSourceShape, ExternalIndexBuilder, FormatVersion, Index,
+    IndexBuildMode, IndexBuildOutput, IndexBuilder, IndexDelta, IndexDescriptor, IndexProvider,
+    IndexQuery, IndexScrubReport, IndexStatistics, IndexVerificationReport, IndexWatermark,
+    MutableIndex, QueryCapability, descriptor_digest, vector_score_with_spec,
 };
 use cognivium_page_codec::PageCodecRuntime;
 use cognivium_types::{
@@ -833,6 +833,59 @@ impl IndexProvider for PagedVectorIndexProvider {
             &self.resources,
             &canonical,
             source,
+            None,
+            descriptor.format,
+        )
+    }
+
+    fn create_external_profiler(
+        &self,
+        descriptor: &IndexDescriptor,
+        normalized_config: &[u8],
+    ) -> Result<Option<Box<dyn ExternalBuildProfiler>>> {
+        let config = self.validated_for_build(descriptor, normalized_config)?;
+        if descriptor.format != (FormatVersion { major: 1, minor: 3 }) {
+            return Ok(None);
+        }
+        Ok(Some(Box::new(
+            build::external::profile::PagedVectorProfiler::new(
+                descriptor.provider.clone(),
+                descriptor.config_digest.clone(),
+                config,
+            ),
+        )))
+    }
+
+    fn external_build_plan_with_projection(
+        &self,
+        descriptor: &IndexDescriptor,
+        normalized_config: &[u8],
+        source: ExternalBuildSourceShape,
+        projection: Option<&ExternalBuildProjection>,
+    ) -> Result<ExternalBuildPlan> {
+        let config = self.validated_for_build(descriptor, normalized_config)?;
+        let (_, canonical, _) = config::parse_config(normalized_config)?;
+        if descriptor.format != (FormatVersion { major: 1, minor: 3 }) && projection.is_some() {
+            return Err(StableError::new(
+                "UNSUPPORTED_EXTERNAL_PROJECTION",
+                "vector source projection is only defined for format 1.3",
+            ));
+        }
+        if let Some(projection) = projection
+            && (projection.provider != descriptor.provider
+                || projection.config_digest != descriptor.config_digest)
+        {
+            return Err(StableError::new(
+                "INDEX_EXTERNAL_BUILD_BINDING",
+                "vector external projection does not bind its descriptor",
+            ));
+        }
+        build::external::producer::plan_for_with_resources(
+            &config,
+            &self.resources,
+            &canonical,
+            source,
+            projection,
             descriptor.format,
         )
     }

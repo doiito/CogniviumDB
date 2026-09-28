@@ -23,6 +23,7 @@ pub(crate) fn merge_runs(
     config: &PagedVectorConfig,
     spec: RunSpec,
     plan: ExternalBuildPlan,
+    maximum_run_bytes: u64,
 ) -> Result<Option<MergeResult>> {
     if runs.is_empty() {
         return Ok(None);
@@ -31,10 +32,27 @@ pub(crate) fn merge_runs(
     let mut passes = 0_u16;
     while runs.len() > fan_in {
         passes = next_pass(passes, plan)?;
-        runs = merge_round(runs, workspace, config, spec, fan_in, false)?.0;
+        runs = merge_round(
+            runs,
+            workspace,
+            config,
+            spec,
+            fan_in,
+            false,
+            maximum_run_bytes,
+        )?
+        .0;
     }
     passes = next_pass(passes, plan)?;
-    let (mut final_round, data_plan) = merge_round(runs, workspace, config, spec, fan_in, true)?;
+    let (mut final_round, data_plan) = merge_round(
+        runs,
+        workspace,
+        config,
+        spec,
+        fan_in,
+        true,
+        maximum_run_bytes,
+    )?;
     if final_round.len() != 1 {
         return Err(corrupt("final external merge did not produce one run"));
     }
@@ -63,6 +81,7 @@ fn merge_round(
     spec: RunSpec,
     fan_in: usize,
     drop_tombstones: bool,
+    maximum_run_bytes: u64,
 ) -> Result<(Vec<SpillRun>, Option<DataPlan>)> {
     let mut remaining = runs.into_iter();
     let mut output = Vec::new();
@@ -79,9 +98,15 @@ fn merge_round(
         })?;
         let source = MergeSource::new(&group, spec, drop_tombstones)?;
         let mut emitter = if drop_tombstones {
-            RunEmitter::new_with_data_plan(spec, maximum_records, Box::new(source), config)?
+            RunEmitter::new_bounded_with_data_plan(
+                spec,
+                maximum_records,
+                maximum_run_bytes,
+                Box::new(source),
+                config,
+            )?
         } else {
-            RunEmitter::new(spec, maximum_records, Box::new(source))?
+            RunEmitter::new_bounded(spec, maximum_records, maximum_run_bytes, Box::new(source))?
         };
         let artifact = workspace.write_scratch(&mut emitter)?;
         let summary = emitter

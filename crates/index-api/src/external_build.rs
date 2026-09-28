@@ -42,6 +42,12 @@ pub struct ExternalBuildProjection {
     pub source_snapshot: CommitSeq,
     pub source_records: u64,
     pub source_bytes: u64,
+    /// Sum of tenant UTF-8 bytes across the authoritative source pass.
+    pub source_tenant_bytes: u64,
+    /// Sum of resource-ID UTF-8 bytes across the authoritative source pass.
+    pub source_resource_id_bytes: u64,
+    pub maximum_tenant_bytes: u32,
+    pub maximum_resource_id_bytes: u32,
     pub maximum_primary_records: u64,
     pub maximum_primary_payload_bytes: u64,
     pub maximum_primary_record_bytes: u64,
@@ -56,11 +62,29 @@ pub struct ExternalBuildProjection {
 impl ExternalBuildProjection {
     pub fn validate(&self, source: ExternalBuildSourceShape) -> Result<&Self> {
         source.validate()?;
+        let empty_source = self.source_records == 0;
         let empty_primary = self.maximum_primary_records == 0;
         let empty_auxiliary = self.maximum_auxiliary_records == 0;
+        let source_keys_empty = self.source_tenant_bytes == 0
+            && self.source_resource_id_bytes == 0
+            && self.maximum_tenant_bytes == 0
+            && self.maximum_resource_id_bytes == 0;
+        let source_keys_valid = self.source_tenant_bytes >= u64::from(self.maximum_tenant_bytes)
+            && self.source_resource_id_bytes >= u64::from(self.maximum_resource_id_bytes)
+            && self.source_tenant_bytes >= self.source_records
+            && self.source_resource_id_bytes >= self.source_records
+            && self
+                .source_tenant_bytes
+                .checked_add(self.source_resource_id_bytes)
+                .is_some_and(|bytes| bytes <= self.source_bytes);
         if self.source_snapshot != source.snapshot
             || self.source_records != source.maximum_records
             || self.source_bytes != source.maximum_input_bytes
+            || empty_source != source_keys_empty
+            || (!empty_source
+                && (self.maximum_tenant_bytes == 0
+                    || self.maximum_resource_id_bytes == 0
+                    || !source_keys_valid))
             || empty_primary
                 != (self.maximum_primary_payload_bytes == 0
                     && self.maximum_primary_record_bytes == 0
@@ -640,6 +664,78 @@ mod tests {
                 "INDEX_EXTERNAL_BUILD_CONTRACT"
             );
         }
+    }
+
+    #[test]
+    fn projection_key_shape_is_source_bound_and_fail_closed() {
+        let source_shape = source(2, 1_000);
+        let projection = ExternalBuildProjection {
+            provider: ProviderId::parse("builtin.test").unwrap(),
+            config_digest: Digest::blake3(b"config"),
+            source_snapshot: source_shape.snapshot,
+            source_records: 2,
+            source_bytes: 1_000,
+            source_tenant_bytes: 12,
+            source_resource_id_bytes: 16,
+            maximum_tenant_bytes: 6,
+            maximum_resource_id_bytes: 8,
+            maximum_primary_records: 2,
+            maximum_primary_payload_bytes: 800,
+            maximum_primary_record_bytes: 400,
+            maximum_primary_batch_memory_bytes: 900,
+            maximum_auxiliary_records: 0,
+            maximum_auxiliary_payload_bytes: 0,
+            maximum_auxiliary_record_bytes: 0,
+            projection_digest: Digest::blake3(b"projection"),
+        };
+        projection.validate(source_shape).unwrap();
+        for invalid in [
+            ExternalBuildProjection {
+                source_tenant_bytes: 1,
+                ..projection.clone()
+            },
+            ExternalBuildProjection {
+                maximum_resource_id_bytes: 17,
+                ..projection.clone()
+            },
+            ExternalBuildProjection {
+                source_resource_id_bytes: 995,
+                ..projection.clone()
+            },
+            ExternalBuildProjection {
+                source_snapshot: CommitSeq(42),
+                ..projection.clone()
+            },
+        ] {
+            assert_eq!(
+                invalid.validate(source_shape).unwrap_err().code,
+                "INDEX_EXTERNAL_BUILD_CONTRACT"
+            );
+        }
+        let empty_source = source(0, 0);
+        assert_eq!(
+            ExternalBuildProjection {
+                source_snapshot: empty_source.snapshot,
+                source_records: 0,
+                source_bytes: 0,
+                source_tenant_bytes: 1,
+                source_resource_id_bytes: 0,
+                maximum_tenant_bytes: 0,
+                maximum_resource_id_bytes: 0,
+                maximum_primary_records: 0,
+                maximum_primary_payload_bytes: 0,
+                maximum_primary_record_bytes: 0,
+                maximum_primary_batch_memory_bytes: 0,
+                maximum_auxiliary_records: 0,
+                maximum_auxiliary_payload_bytes: 0,
+                maximum_auxiliary_record_bytes: 0,
+                ..projection
+            }
+            .validate(empty_source)
+            .unwrap_err()
+            .code,
+            "INDEX_EXTERNAL_BUILD_CONTRACT"
+        );
     }
 
     #[test]

@@ -3,7 +3,8 @@ use std::cmp::Ordering;
 use cognivium_common::{Result, StableError};
 use cognivium_index_api::memory::index_delta_memory_bytes;
 use cognivium_index_api::{
-    ArtifactBuildWorkspace, DeltaOperation, ExternalBuildPlan, IndexDeltaSource, ScratchArtifact,
+    ArtifactBuildWorkspace, DeltaOperation, ExternalBuildPlan, ExternalBuildProfiler,
+    IndexDeltaSource, ScratchArtifact,
 };
 
 use crate::PagedVectorConfig;
@@ -32,6 +33,8 @@ pub(crate) fn spill_chunks(
     config: &PagedVectorConfig,
     spec: RunSpec,
     plan: ExternalBuildPlan,
+    maximum_run_bytes: u64,
+    mut profiler: Option<&mut dyn ExternalBuildProfiler>,
 ) -> Result<SpillResult> {
     let mut chunk = Vec::new();
     let mut chunk_bytes = 0_u64;
@@ -42,6 +45,9 @@ pub(crate) fn spill_chunks(
     let mut previous_commit = None;
 
     while let Some(delta) = source.next()? {
+        if let Some(profiler) = profiler.as_deref_mut() {
+            profiler.observe(&delta)?;
+        }
         if delta.commit_seq > spec.snapshot
             || previous_commit.is_some_and(|previous| delta.commit_seq < previous)
         {
@@ -77,7 +83,14 @@ pub(crate) fn spill_chunks(
                 .checked_add(charge)
                 .is_none_or(|bytes| bytes > plan.run_memory_bytes)
         {
-            spill_chunk(&mut chunk, workspace, spec, plan, &mut runs)?;
+            spill_chunk(
+                &mut chunk,
+                workspace,
+                spec,
+                plan,
+                maximum_run_bytes,
+                &mut runs,
+            )?;
             chunk_bytes = 0;
         }
         chunk_bytes = chunk_bytes
@@ -86,7 +99,14 @@ pub(crate) fn spill_chunks(
         chunk.push(record);
     }
     if !chunk.is_empty() {
-        spill_chunk(&mut chunk, workspace, spec, plan, &mut runs)?;
+        spill_chunk(
+            &mut chunk,
+            workspace,
+            spec,
+            plan,
+            maximum_run_bytes,
+            &mut runs,
+        )?;
     }
     Ok(SpillResult {
         runs,
@@ -128,6 +148,7 @@ fn spill_chunk(
     workspace: &mut TrackedWorkspace<'_>,
     spec: RunSpec,
     plan: ExternalBuildPlan,
+    maximum_run_bytes: u64,
     runs: &mut Vec<SpillRun>,
 ) -> Result<()> {
     if runs.len() >= plan.maximum_runs as usize {
@@ -148,7 +169,7 @@ fn spill_chunk(
             .all(|window| window[0].key.cmp(&window[1].key) == Ordering::Less)
     );
     let records = std::mem::take(chunk);
-    let mut emitter = RunEmitter::from_records(spec, records)?;
+    let mut emitter = RunEmitter::from_records_bounded(spec, records, maximum_run_bytes)?;
     let artifact = workspace.write_scratch(&mut emitter)?;
     let summary = emitter
         .summary()

@@ -8,10 +8,10 @@ use cognivium_common::{Deadline, Digest, ResourceBudget, Result};
 use cognivium_index_api::memory::index_delta_memory_bytes;
 use cognivium_index_api::{
     ArtifactKey, ArtifactManifest, ArtifactManifestSeed, ArtifactOpenMode, ArtifactStore,
-    DeltaOperation, ExternalBuildSourceShape, FormatVersion, IndexBuildMode, IndexBuilder,
-    IndexDelta, IndexDeltaSource, IndexDescriptor, IndexIntegrityDepth, IndexProvider, IndexQuery,
-    QueryCapability, VectorMetric, VectorMetricSpec, descriptor_digest, vector_distance,
-    vector_score_with_spec,
+    DeltaOperation, ExternalBuildProjection, ExternalBuildSourceShape, FormatVersion,
+    IndexBuildMode, IndexBuilder, IndexDelta, IndexDeltaSource, IndexDescriptor,
+    IndexIntegrityDepth, IndexProvider, IndexQuery, QueryCapability, VectorMetric,
+    VectorMetricSpec, descriptor_digest, vector_distance, vector_score_with_spec,
 };
 use cognivium_index_artifact_local::LocalArtifactStore;
 use cognivium_index_runtime::IndexMemoryRuntime;
@@ -236,6 +236,7 @@ fn rerank_query(
 #[derive(Debug)]
 struct ExternalSource {
     shape: ExternalBuildSourceShape,
+    projection: Option<ExternalBuildProjection>,
     records: std::vec::IntoIter<IndexDelta>,
 }
 
@@ -258,7 +259,30 @@ impl ExternalSource {
                 maximum_record_bytes,
                 maximum_text_bytes: 0,
             },
+            projection: None,
             records: records.into_iter(),
+        }
+    }
+
+    fn profiled(
+        provider: &PagedVectorIndexProvider,
+        descriptor: &IndexDescriptor,
+        normalized: &[u8],
+        records: Vec<IndexDelta>,
+        snapshot: CommitSeq,
+    ) -> Self {
+        let source = Self::new(records.clone(), snapshot);
+        let mut profiler = provider
+            .create_external_profiler(descriptor, normalized)
+            .unwrap()
+            .expect("format 1.3 profiler");
+        for delta in &records {
+            profiler.observe(delta).unwrap();
+        }
+        let projection = profiler.finish(source.shape).unwrap();
+        Self {
+            projection: Some(projection),
+            ..Self::new(records, snapshot)
         }
     }
 }
@@ -266,6 +290,10 @@ impl ExternalSource {
 impl IndexDeltaSource for ExternalSource {
     fn shape(&self) -> ExternalBuildSourceShape {
         self.shape
+    }
+
+    fn projection(&self) -> Option<&ExternalBuildProjection> {
+        self.projection.as_ref()
     }
 
     fn next(&mut self) -> Result<Option<IndexDelta>> {
@@ -1493,6 +1521,85 @@ fn format_1_3_external_build_publishes_six_files_and_reopens_queryable() {
         )
         .unwrap();
     assert_eq!(overlay.ids.iter().next().unwrap().as_str(), "overlay");
+}
+
+#[test]
+fn format_1_3_profile_is_recomputed_and_source_mutation_cannot_publish() {
+    let provider = provider(32 * 1024 * 1024);
+    provider
+        .resources
+        .partitioners
+        .register(Arc::new(PortableCentroidPartitioner::new()))
+        .unwrap();
+    let config = partitioned_config(PagedVectorCompression::Raw);
+    let (normalized, digest) = normalized(&provider, &config);
+    let descriptor = descriptor_with_minor(&provider, digest, 33, 3);
+    let snapshot = CommitSeq(2);
+    let records = vec![
+        upsert(1, "tenant-alpha", "a", vector_dim(1, 64)),
+        upsert(2, "tenant-alpha", "b", vector_dim(2, 64)),
+    ];
+    let profiled = ExternalSource::profiled(
+        &provider,
+        &descriptor,
+        &normalized,
+        records.clone(),
+        snapshot,
+    );
+    let projection = profiled.projection.clone().unwrap();
+    assert_eq!(projection.maximum_primary_records, 2);
+    assert_eq!(projection.maximum_tenant_bytes, 12);
+    assert_eq!(projection.maximum_resource_id_bytes, 1);
+    provider
+        .external_build_plan_with_projection(
+            &descriptor,
+            &normalized,
+            profiled.shape,
+            Some(&projection),
+        )
+        .unwrap();
+
+    let mut changed = records.clone();
+    let component = &mut changed[0].vector.as_mut().unwrap()[0];
+    *component = f32::from_bits(component.to_bits() ^ 1);
+    let mut changed_source = ExternalSource::new(changed, snapshot);
+    changed_source.projection = Some(projection);
+    let runtime = IndexMemoryRuntime::isolated(256 * 1024 * 1024);
+    let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let store = LocalArtifactStore::open(root.path()).unwrap();
+    let watermark = IndexWatermark {
+        base_seq: snapshot,
+        delta_seq: snapshot,
+        schema_generation: Generation(0),
+        policy_generation: Generation(0),
+    };
+    let error = runtime
+        .build_external_and_publish(
+            &provider,
+            descriptor.clone(),
+            &normalized,
+            &store,
+            seed(&descriptor, watermark),
+            &mut changed_source,
+        )
+        .unwrap_err();
+    assert_eq!(error.code, "PAGED_VECTOR_EXTERNAL_CONTRACT");
+    assert!(!store.contains(&seed(&descriptor, watermark).key).unwrap());
+
+    let mut retry =
+        ExternalSource::profiled(&provider, &descriptor, &normalized, records, snapshot);
+    let published = runtime
+        .build_external_and_publish(
+            &provider,
+            descriptor.clone(),
+            &normalized,
+            &store,
+            seed(&descriptor, watermark),
+            &mut retry,
+        )
+        .unwrap();
+    assert_eq!(published.output.receipt.output_records, 2);
+    assert!(store.contains(&published.manifest.body.seed.key).unwrap());
 }
 
 #[test]

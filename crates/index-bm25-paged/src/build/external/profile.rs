@@ -23,6 +23,10 @@ pub(crate) struct PagedFullTextProfiler {
     max_positions: u32,
     source_records: u64,
     source_bytes: u64,
+    source_tenant_bytes: u64,
+    source_resource_id_bytes: u64,
+    maximum_tenant_bytes: u32,
+    maximum_resource_id_bytes: u32,
     primary_records: u64,
     primary_payload_bytes: u64,
     primary_record_bytes: u64,
@@ -52,6 +56,10 @@ impl PagedFullTextProfiler {
             max_positions: config.bm25.max_positions_per_document,
             source_records: 0,
             source_bytes: 0,
+            source_tenant_bytes: 0,
+            source_resource_id_bytes: 0,
+            maximum_tenant_bytes: 0,
+            maximum_resource_id_bytes: 0,
             primary_records: 0,
             primary_payload_bytes: 0,
             primary_record_bytes: 0,
@@ -150,6 +158,15 @@ impl ExternalBuildProfiler for PagedFullTextProfiler {
     fn observe(&mut self, delta: &IndexDelta) -> Result<()> {
         self.source_records = checked_add(self.source_records, 1)?;
         self.source_bytes = checked_add(self.source_bytes, index_delta_memory_bytes(delta)?)?;
+        let tenant_bytes = u32::try_from(delta.tenant.as_str().len())
+            .map_err(|_| limit("external tenant length exceeds u32"))?;
+        let resource_id_bytes = u32::try_from(delta.resource_id.as_str().len())
+            .map_err(|_| limit("external resource ID length exceeds u32"))?;
+        self.source_tenant_bytes = checked_add(self.source_tenant_bytes, u64::from(tenant_bytes))?;
+        self.source_resource_id_bytes =
+            checked_add(self.source_resource_id_bytes, u64::from(resource_id_bytes))?;
+        self.maximum_tenant_bytes = self.maximum_tenant_bytes.max(tenant_bytes);
+        self.maximum_resource_id_bytes = self.maximum_resource_id_bytes.max(resource_id_bytes);
         update_delta_digest(&mut self.digest, delta);
         match delta.operation {
             DeltaOperation::Upsert => self.observe_upsert(delta),
@@ -192,6 +209,10 @@ impl ExternalBuildProfiler for PagedFullTextProfiler {
             source_snapshot: source.snapshot,
             source_records: self.source_records,
             source_bytes: self.source_bytes,
+            source_tenant_bytes: self.source_tenant_bytes,
+            source_resource_id_bytes: self.source_resource_id_bytes,
+            maximum_tenant_bytes: self.maximum_tenant_bytes,
+            maximum_resource_id_bytes: self.maximum_resource_id_bytes,
             maximum_primary_records: self.primary_records,
             maximum_primary_payload_bytes: self.primary_payload_bytes,
             maximum_primary_record_bytes: self.primary_record_bytes,

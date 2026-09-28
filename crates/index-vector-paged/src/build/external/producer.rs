@@ -5,8 +5,9 @@ use std::sync::Arc;
 use cognivium_common::{Digest, Result, StableError};
 use cognivium_index_api::{
     ArtifactBuildWorkspace, ArtifactByteSource, ArtifactFileEmitter, ExternalBuildPlan,
-    ExternalBuildReceipt, ExternalBuildSourceShape, ExternalIndexBuildOutput, ExternalIndexBuilder,
-    FormatVersion, IndexDeltaSource, IndexVerificationReport, IndexWatermark,
+    ExternalBuildProfiler, ExternalBuildProjection, ExternalBuildReceipt, ExternalBuildSourceShape,
+    ExternalIndexBuildOutput, ExternalIndexBuilder, FormatVersion, IndexDeltaSource,
+    IndexVerificationReport, IndexWatermark,
 };
 use cognivium_types::Generation;
 
@@ -21,7 +22,10 @@ use super::final_route::VerifiedFinalRouteEmitter;
 use super::layout::LayoutEmitter;
 use super::merge::{MergeResult, merge_runs};
 use super::partitioned::emit_partitioned;
-use super::plan::{ExternalPlanPolicy, build_partitioned_plan, build_plan_versioned};
+use super::plan::{
+    ExternalPlanPolicy, build_partitioned_plan, build_plan_versioned, maximum_source_run_bytes,
+};
+use super::profile::PagedVectorProfiler;
 use super::run::{RunSpec, maximum_record_bytes};
 use super::workspace::TrackedWorkspace;
 use crate::build::quantized::{
@@ -92,6 +96,7 @@ pub(crate) fn plan_for_with_resources(
     resources: &PagedVectorResources,
     canonical_config: &[u8],
     source: ExternalBuildSourceShape,
+    projection: Option<&ExternalBuildProjection>,
     format: FormatVersion,
 ) -> Result<ExternalBuildPlan> {
     let spec = run_spec(config, canonical_config, source.snapshot)?;
@@ -100,6 +105,7 @@ pub(crate) fn plan_for_with_resources(
             config,
             resources,
             source,
+            projection,
             spec,
             ExternalPlanPolicy::default(),
         )
@@ -123,11 +129,17 @@ impl ExternalIndexBuilder for PagedExternalBuilder {
         let source_shape = source.shape().validate()?;
         let plan = self.plan.validate(source_shape)?;
         let spec = run_spec_from_digest(&self.config, self.config_digest, source_shape.snapshot)?;
+        let projection = if self.format == (FormatVersion { major: 1, minor: 3 }) {
+            source.projection().cloned()
+        } else {
+            None
+        };
         let expected_plan = if self.format == (FormatVersion { major: 1, minor: 3 }) {
             build_partitioned_plan(
                 &self.config,
                 &self.resources,
                 source_shape,
+                projection.as_ref(),
                 spec,
                 ExternalPlanPolicy::default(),
             )?
@@ -145,11 +157,44 @@ impl ExternalIndexBuilder for PagedExternalBuilder {
                 "external builder plan is not the provider's frozen source plan",
             ));
         }
+        let maximum_run_bytes = maximum_source_run_bytes(source_shape, spec, projection.as_ref())?;
         let mut workspace = TrackedWorkspace::new(workspace, plan.workspace_plan())?;
-        let spilled = spill_chunks(source, &mut workspace, &self.config, spec, plan)?;
+        let mut profiler = projection.as_ref().map(|projection| {
+            PagedVectorProfiler::new(
+                projection.provider.clone(),
+                projection.config_digest.clone(),
+                self.config.clone(),
+            )
+        });
+        let spilled = spill_chunks(
+            source,
+            &mut workspace,
+            &self.config,
+            spec,
+            plan,
+            maximum_run_bytes,
+            profiler
+                .as_mut()
+                .map(|value| value as &mut dyn ExternalBuildProfiler),
+        )?;
+        if let (Some(expected), Some(profiler)) = (projection.as_ref(), profiler) {
+            let actual = Box::new(profiler).finish(source_shape)?;
+            if &actual != expected {
+                return Err(contract(
+                    "external build source changed after its vector authority profile",
+                ));
+            }
+        }
         let spill_runs = u32::try_from(spilled.runs.len())
             .map_err(|_| limit("external spill run count exceeds u32"))?;
-        let merged = merge_runs(spilled.runs, &mut workspace, &self.config, spec, plan)?;
+        let merged = merge_runs(
+            spilled.runs,
+            &mut workspace,
+            &self.config,
+            spec,
+            plan,
+            maximum_run_bytes,
+        )?;
 
         let outcome = if self.format == (FormatVersion { major: 1, minor: 3 }) {
             let merge_passes = merged.as_ref().map_or(0, |value| value.passes);

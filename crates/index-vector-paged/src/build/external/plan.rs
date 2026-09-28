@@ -3,9 +3,11 @@ use cognivium_external_sort::{DuplicatePolicy, RunCompression, SortPlan, SortPol
 use cognivium_index_api::memory::IndexMemoryEstimate;
 use cognivium_index_api::memory::{checked_add, checked_mul};
 use cognivium_index_api::quantization::VectorQuantizationInput;
-use cognivium_index_api::{ExternalBuildPlan, ExternalBuildSourceShape};
+use cognivium_index_api::{ExternalBuildPlan, ExternalBuildProjection, ExternalBuildSourceShape};
 
-use crate::build::external::run::{RunSpec, maximum_record_bytes, maximum_run_bytes};
+use crate::build::external::run::{
+    RunSpec, maximum_profiled_run_bytes, maximum_record_bytes, maximum_run_bytes,
+};
 use crate::config::{MAX_METADATA_BYTES, MAX_ROOT_BYTES, MAX_STRING_BYTES};
 use crate::format::{MAX_ROUTE_HEIGHT, maximum_directory_shape};
 use crate::partition_directory::{PartitionDirectoryBuildShape, plan_partition_directory_build};
@@ -58,19 +60,112 @@ pub(crate) fn build_plan(
     build_plan_versioned(config, source, spec, policy, false)
 }
 
-pub(crate) fn build_plan_versioned(
-    config: &PagedVectorConfig,
+#[derive(Debug, Clone, Copy)]
+struct SourceRunBounds {
+    records: u64,
+    payload_bytes: u64,
+    maximum_record_bytes: u64,
+    tenant_bytes: u64,
+    resource_id_bytes: u64,
+    maximum_tenant_bytes: u32,
+    maximum_resource_id_bytes: u32,
+    maximum_batch_memory_bytes: u64,
+    profiled: bool,
+}
+
+impl SourceRunBounds {
+    fn conservative(source: ExternalBuildSourceShape, spec: RunSpec) -> Result<Self> {
+        Ok(Self {
+            records: source.maximum_records,
+            payload_bytes: 0,
+            maximum_record_bytes: maximum_record_bytes(spec.dimension)? as u64,
+            tenant_bytes: checked_mul(source.maximum_records, MAX_STRING_BYTES as u64)?,
+            resource_id_bytes: checked_mul(source.maximum_records, MAX_STRING_BYTES as u64)?,
+            maximum_tenant_bytes: nonempty_max(source.maximum_records),
+            maximum_resource_id_bytes: nonempty_max(source.maximum_records),
+            maximum_batch_memory_bytes: 0,
+            profiled: false,
+        })
+    }
+
+    fn profiled(
+        source: ExternalBuildSourceShape,
+        projection: &ExternalBuildProjection,
+    ) -> Result<Self> {
+        projection.validate(source)?;
+        if projection.maximum_primary_records > source.maximum_records
+            || projection.maximum_tenant_bytes as usize > MAX_STRING_BYTES
+            || projection.maximum_resource_id_bytes as usize > MAX_STRING_BYTES
+        {
+            return Err(contract(
+                "vector external projection exceeds its authoritative source",
+            ));
+        }
+        let records = projection.maximum_primary_records;
+        let maximum_tenant_bytes = if records == 0 {
+            0
+        } else {
+            projection.maximum_tenant_bytes
+        };
+        let maximum_resource_id_bytes = if records == 0 {
+            0
+        } else {
+            projection.maximum_resource_id_bytes
+        };
+        Ok(Self {
+            records,
+            payload_bytes: projection.maximum_primary_payload_bytes,
+            maximum_record_bytes: projection.maximum_primary_record_bytes,
+            tenant_bytes: projection
+                .source_tenant_bytes
+                .min(checked_mul(records, u64::from(maximum_tenant_bytes))?),
+            resource_id_bytes: projection
+                .source_resource_id_bytes
+                .min(checked_mul(records, u64::from(maximum_resource_id_bytes))?),
+            maximum_tenant_bytes,
+            maximum_resource_id_bytes,
+            maximum_batch_memory_bytes: projection.maximum_primary_batch_memory_bytes,
+            profiled: true,
+        })
+    }
+
+    fn maximum_key_bytes(self) -> Result<u64> {
+        checked_add(
+            u64::from(self.maximum_tenant_bytes),
+            u64::from(self.maximum_resource_id_bytes),
+        )
+    }
+
+    fn one_run_bytes(self, spec: RunSpec) -> Result<u64> {
+        if self.profiled {
+            maximum_profiled_run_bytes(
+                self.records,
+                self.payload_bytes,
+                self.maximum_tenant_bytes,
+                self.maximum_resource_id_bytes,
+            )
+        } else {
+            maximum_run_bytes(spec, self.records)
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct SourceRunPlan {
+    one_run_bytes: u64,
+    memory_peak_bytes: u64,
+    maximum_scratch_bytes: u64,
+    maximum_scratch_entries: u32,
+    maximum_runs: u32,
+    maximum_merge_passes: u16,
+}
+
+fn plan_source_runs(
     source: ExternalBuildSourceShape,
     spec: RunSpec,
     policy: ExternalPlanPolicy,
-    routed: bool,
-) -> Result<ExternalBuildPlan> {
-    source.validate()?;
-    spec.validate()?;
-    validate_policy(policy)?;
-    if spec.dimension != config.dimension || spec.snapshot != source.snapshot {
-        return Err(contract("external plan inputs are not bound to one build"));
-    }
+    bounds: SourceRunBounds,
+) -> Result<SourceRunPlan> {
     let retained_input = source
         .maximum_records
         .checked_mul(RUN_RECORD_ACCOUNTING_BYTES)
@@ -85,54 +180,33 @@ pub(crate) fn build_plan_versioned(
     if maximum_merge_passes > policy.maximum_merge_passes {
         return Err(limit("external build exceeds the configured merge passes"));
     }
-
-    let one_run = maximum_run_bytes(spec, source.maximum_records)?;
+    let one_run_bytes = bounds.one_run_bytes(spec)?;
     let run_headers = initial_runs
         .checked_sub(1)
         .and_then(|runs| runs.checked_mul(FILE_ENVELOPE_BYTES))
         .ok_or_else(|| limit("external run envelope bound overflow"))?;
-    let all_runs = one_run
+    let all_runs = one_run_bytes
         .checked_add(run_headers)
         .ok_or_else(|| limit("external run byte bound overflow"))?;
-    let merge_peak = all_runs
+    let maximum_scratch_bytes = all_runs
         .checked_mul(2)
         .ok_or_else(|| limit("external merge scratch bound overflow"))?;
-
-    let (_maximum_data_bytes, maximum_directory_bytes, maximum_final_bytes) =
-        final_bounds(config, source.maximum_records, routed)?;
-    if maximum_final_bytes > policy.maximum_final_bytes {
-        return Err(limit(
-            "external final artifacts exceed the configured byte cap",
-        ));
-    }
-    let final_scratch = one_run
-        .checked_add(
-            maximum_directory_bytes
-                .checked_mul(2)
-                .ok_or_else(|| limit("external layout scratch bound overflow"))?,
-        )
-        .ok_or_else(|| limit("external final scratch bound overflow"))?;
-    let maximum_scratch_bytes = merge_peak.max(final_scratch).max(policy.run_memory_bytes);
-    if maximum_scratch_bytes > policy.maximum_scratch_bytes {
-        return Err(limit("external scratch exceeds the configured byte cap"));
-    }
-    let maximum_workspace_bytes = maximum_scratch_bytes
-        .checked_add(maximum_final_bytes)
-        .ok_or_else(|| limit("external workspace byte bound overflow"))?;
     let next_runs = initial_runs.div_ceil(u64::from(policy.fan_in));
     let maximum_scratch_entries = initial_runs
         .checked_add(next_runs)
         .and_then(|entries| entries.checked_add(2))
         .and_then(|entries| u32::try_from(entries).ok())
         .ok_or_else(|| limit("external scratch entry bound overflow"))?;
-
     let page_bytes = u64::try_from(spec.page_payload_bytes)
         .map_err(|_| limit("external page bytes exceed u64"))?;
+    let merge_record = checked_add(
+        bounds.maximum_record_bytes,
+        checked_add(bounds.maximum_key_bytes()?, 512)?,
+    )?;
     let merge_memory = u64::from(policy.fan_in)
         .checked_mul(
             page_bytes
-                .checked_add(maximum_record_bytes(spec.dimension)? as u64)
-                .and_then(|bytes| bytes.checked_add(MAX_STRING_BYTES as u64 * 2 + 512))
+                .checked_add(merge_record)
                 .ok_or_else(|| limit("external merge reader memory overflow"))?,
         )
         .and_then(|bytes| bytes.checked_add(page_bytes * 2))
@@ -142,6 +216,79 @@ pub(crate) fn build_plan_versioned(
         .checked_mul(2)
         .and_then(|bytes| bytes.checked_add(page_bytes))
         .ok_or_else(|| limit("external chunk memory bound overflow"))?;
+    Ok(SourceRunPlan {
+        one_run_bytes,
+        memory_peak_bytes: chunk_memory
+            .max(merge_memory)
+            .max(bounds.maximum_batch_memory_bytes),
+        maximum_scratch_bytes,
+        maximum_scratch_entries,
+        maximum_runs,
+        maximum_merge_passes,
+    })
+}
+
+pub(crate) fn maximum_source_run_bytes(
+    source: ExternalBuildSourceShape,
+    spec: RunSpec,
+    projection: Option<&ExternalBuildProjection>,
+) -> Result<u64> {
+    source.validate()?;
+    spec.validate()?;
+    match projection {
+        Some(projection) => SourceRunBounds::profiled(source, projection)?,
+        None => SourceRunBounds::conservative(source, spec)?,
+    }
+    .one_run_bytes(spec)
+}
+
+pub(crate) fn build_plan_versioned(
+    config: &PagedVectorConfig,
+    source: ExternalBuildSourceShape,
+    spec: RunSpec,
+    policy: ExternalPlanPolicy,
+    routed: bool,
+) -> Result<ExternalBuildPlan> {
+    source.validate()?;
+    spec.validate()?;
+    validate_policy(policy)?;
+    if spec.dimension != config.dimension || spec.snapshot != source.snapshot {
+        return Err(contract("external plan inputs are not bound to one build"));
+    }
+    let source_runs = plan_source_runs(
+        source,
+        spec,
+        policy,
+        SourceRunBounds::conservative(source, spec)?,
+    )?;
+
+    let (_maximum_data_bytes, maximum_directory_bytes, maximum_final_bytes) =
+        final_bounds(config, source.maximum_records, routed)?;
+    if maximum_final_bytes > policy.maximum_final_bytes {
+        return Err(limit(
+            "external final artifacts exceed the configured byte cap",
+        ));
+    }
+    let final_scratch = source_runs
+        .one_run_bytes
+        .checked_add(
+            maximum_directory_bytes
+                .checked_mul(2)
+                .ok_or_else(|| limit("external layout scratch bound overflow"))?,
+        )
+        .ok_or_else(|| limit("external final scratch bound overflow"))?;
+    let maximum_scratch_bytes = source_runs
+        .maximum_scratch_bytes
+        .max(final_scratch)
+        .max(policy.run_memory_bytes);
+    if maximum_scratch_bytes > policy.maximum_scratch_bytes {
+        return Err(limit("external scratch exceeds the configured byte cap"));
+    }
+    let maximum_workspace_bytes = maximum_scratch_bytes
+        .checked_add(maximum_final_bytes)
+        .ok_or_else(|| limit("external workspace byte bound overflow"))?;
+    let page_bytes = u64::try_from(spec.page_payload_bytes)
+        .map_err(|_| limit("external page bytes exceed u64"))?;
     let quantized_memory = if config.candidate_quantization.is_some() {
         let padded = u64::from(config.dimension).div_ceil(64) * 64;
         padded
@@ -168,13 +315,13 @@ pub(crate) fn build_plan_versioned(
         })
         .and_then(|bytes| bytes.checked_add(quantized_memory))
         .ok_or_else(|| limit("external final memory bound overflow"))?;
-    let memory = IndexMemoryEstimate::new(chunk_memory.max(merge_memory).max(final_memory), 0)?;
+    let memory = IndexMemoryEstimate::new(source_runs.memory_peak_bytes.max(final_memory), 0)?;
     let plan = ExternalBuildPlan {
         memory,
         run_memory_bytes: policy.run_memory_bytes,
         maximum_scratch_bytes,
         maximum_workspace_bytes,
-        maximum_scratch_entries,
+        maximum_scratch_entries: source_runs.maximum_scratch_entries,
         maximum_final_bytes,
         final_file_count: if config.candidate_quantization.is_some() {
             8
@@ -184,8 +331,8 @@ pub(crate) fn build_plan_versioned(
             3
         },
         fan_in: policy.fan_in,
-        maximum_runs,
-        maximum_merge_passes,
+        maximum_runs: source_runs.maximum_runs,
+        maximum_merge_passes: source_runs.maximum_merge_passes,
     };
     plan.validate(source)
 }
@@ -197,10 +344,21 @@ pub(crate) fn build_partitioned_plan(
     config: &PagedVectorConfig,
     resources: &PagedVectorResources,
     source: ExternalBuildSourceShape,
+    projection: Option<&ExternalBuildProjection>,
     spec: RunSpec,
     policy: ExternalPlanPolicy,
 ) -> Result<ExternalBuildPlan> {
-    let mut plan = build_plan_versioned(config, source, spec, policy, true)?;
+    source.validate()?;
+    spec.validate()?;
+    validate_policy(policy)?;
+    if spec.dimension != config.dimension || spec.snapshot != source.snapshot {
+        return Err(contract("external plan inputs are not bound to one build"));
+    }
+    let bounds = match projection {
+        Some(projection) => SourceRunBounds::profiled(source, projection)?,
+        None => SourceRunBounds::conservative(source, spec)?,
+    };
+    let source_runs = plan_source_runs(source, spec, policy, bounds)?;
     let partitioning = config
         .partitioning
         .as_ref()
@@ -236,12 +394,12 @@ pub(crate) fn build_partitioned_plan(
         ));
     }
 
-    let locality_shape = worst_locality_shape(config.dimension, source.maximum_records)?;
+    let locality_shape = locality_shape(config.dimension, bounds)?;
     let locality_sort = SortPlan::build(
         locality_shape.sort_source_shape()?,
         partition_locality_sort_policy(),
     )?;
-    let route_shape = worst_route_shape(source.maximum_records)?;
+    let route_shape = route_shape(bounds)?;
     let route = plan_point_route_pipeline(
         route_shape,
         point_route_sort_policy(),
@@ -249,20 +407,17 @@ pub(crate) fn build_partitioned_plan(
     )?;
     let directory = plan_partition_directory_build(
         PartitionDirectoryBuildShape {
-            entry_count: source.maximum_records,
-            tenant_count: source.maximum_records,
-            total_record_count: source.maximum_records,
-            maximum_tenant_bytes: nonempty_max(source.maximum_records),
+            entry_count: bounds.records,
+            tenant_count: bounds.records,
+            total_record_count: bounds.records,
+            maximum_tenant_bytes: bounds.maximum_tenant_bytes,
         },
         partitioning.partition_directory_node_bytes,
     )?;
 
-    let fp32_data = maximum_partition_data_bytes(
-        source.maximum_records,
-        checked_mul(u64::from(config.dimension), 4)?,
-    )?;
-    let quantized_data =
-        maximum_partition_data_bytes(source.maximum_records, u64::from(code_bytes))?;
+    let fp32_data =
+        maximum_partition_data_bytes(bounds, checked_mul(u64::from(config.dimension), 4)?)?;
+    let quantized_data = maximum_partition_data_bytes(bounds, u64::from(code_bytes))?;
     let maximum_final_bytes = checked_add(
         checked_add(
             checked_add(
@@ -282,14 +437,16 @@ pub(crate) fn build_partitioned_plan(
         ));
     }
 
-    let authority_run = maximum_run_bytes(spec, source.maximum_records)?;
-    let locality_stage = checked_add(authority_run, locality_sort.maximum_scratch_bytes)?;
+    let locality_stage = checked_add(
+        source_runs.one_run_bytes,
+        locality_sort.maximum_scratch_bytes,
+    )?;
     let composite = maximum_fp32_route_composite_bytes(fp32_data, route_shape)?;
     let generation_stage = checked_add(
         locality_sort.maximum_final_bytes,
         checked_add(composite, route.maximum_scratch_bytes)?.max(directory.final_bytes_upper_bound),
     )?;
-    let maximum_scratch_bytes = plan
+    let maximum_scratch_bytes = source_runs
         .maximum_scratch_bytes
         .max(locality_stage)
         .max(generation_stage)
@@ -305,7 +462,7 @@ pub(crate) fn build_partitioned_plan(
         .maximum_scratch_entries
         .checked_add(2)
         .ok_or_else(|| limit("partitioned generation scratch entry bound overflow"))?;
-    let maximum_scratch_entries = plan
+    let maximum_scratch_entries = source_runs
         .maximum_scratch_entries
         .max(locality_entries)
         .max(generation_entries);
@@ -337,20 +494,26 @@ pub(crate) fn build_partitioned_plan(
         locality_sort.maximum_operation_memory_bytes,
     )?;
     let memory = IndexMemoryEstimate::new(
-        plan.memory
-            .peak_bytes
+        source_runs
+            .memory_peak_bytes
             .max(partition_training.peak_bytes)
             .max(quantization_training.peak_bytes)
             .max(assignment_memory)
             .max(generation_memory),
         0,
     )?;
-    plan.memory = memory;
-    plan.maximum_scratch_bytes = maximum_scratch_bytes;
-    plan.maximum_workspace_bytes = maximum_workspace_bytes;
-    plan.maximum_scratch_entries = maximum_scratch_entries;
-    plan.maximum_final_bytes = maximum_final_bytes;
-    plan.final_file_count = 6;
+    let plan = ExternalBuildPlan {
+        memory,
+        run_memory_bytes: policy.run_memory_bytes,
+        maximum_scratch_bytes,
+        maximum_workspace_bytes,
+        maximum_scratch_entries,
+        maximum_final_bytes,
+        final_file_count: 6,
+        fan_in: policy.fan_in,
+        maximum_runs: source_runs.maximum_runs,
+        maximum_merge_passes: source_runs.maximum_merge_passes,
+    };
     plan.validate(source)
 }
 
@@ -366,34 +529,38 @@ pub(crate) fn point_route_sort_policy() -> SortPolicy {
     partition_locality_sort_policy()
 }
 
-fn worst_locality_shape(dimension: u32, records: u64) -> Result<PartitionLocalityShape> {
+fn locality_shape(dimension: u32, bounds: SourceRunBounds) -> Result<PartitionLocalityShape> {
     PartitionLocalityShape {
-        record_count: records,
-        tenant_bytes: checked_mul(records, MAX_STRING_BYTES as u64)?,
-        resource_id_bytes: checked_mul(records, MAX_STRING_BYTES as u64)?,
-        maximum_tuple_bytes: if records == 0 {
+        record_count: bounds.records,
+        tenant_bytes: bounds.tenant_bytes,
+        resource_id_bytes: bounds.resource_id_bytes,
+        maximum_tuple_bytes: if bounds.records == 0 {
             0
         } else {
-            u32::try_from(MAX_STRING_BYTES * 2)
-                .map_err(|_| limit("partitioned maximum tuple bytes exceed u32"))?
+            bounds
+                .maximum_tenant_bytes
+                .checked_add(bounds.maximum_resource_id_bytes)
+                .ok_or_else(|| limit("partitioned maximum tuple bytes exceed u32"))?
         },
         dimension,
     }
     .validate()
 }
 
-fn worst_route_shape(records: u64) -> Result<PointRoutePipelineShape> {
+fn route_shape(bounds: SourceRunBounds) -> Result<PointRoutePipelineShape> {
     PointRoutePipelineShape {
-        record_count: records,
-        tenant_bytes: checked_mul(records, MAX_STRING_BYTES as u64)?,
-        resource_id_bytes: checked_mul(records, MAX_STRING_BYTES as u64)?,
-        maximum_tenant_bytes: nonempty_max(records),
-        maximum_resource_id_bytes: nonempty_max(records),
-        maximum_tuple_bytes: if records == 0 {
+        record_count: bounds.records,
+        tenant_bytes: bounds.tenant_bytes,
+        resource_id_bytes: bounds.resource_id_bytes,
+        maximum_tenant_bytes: bounds.maximum_tenant_bytes,
+        maximum_resource_id_bytes: bounds.maximum_resource_id_bytes,
+        maximum_tuple_bytes: if bounds.records == 0 {
             0
         } else {
-            u32::try_from(MAX_STRING_BYTES * 2)
-                .map_err(|_| limit("partitioned route tuple bytes exceed u32"))?
+            bounds
+                .maximum_tenant_bytes
+                .checked_add(bounds.maximum_resource_id_bytes)
+                .ok_or_else(|| limit("partitioned route tuple bytes exceed u32"))?
         },
     }
     .validate()
@@ -407,11 +574,16 @@ fn nonempty_max(records: u64) -> u32 {
     }
 }
 
-fn maximum_partition_data_bytes(records: u64, representation_bytes: u64) -> Result<u64> {
-    let key_and_page = checked_add(256, checked_mul(MAX_STRING_BYTES as u64, 4)?)?;
+fn maximum_partition_data_bytes(bounds: SourceRunBounds, representation_bytes: u64) -> Result<u64> {
+    let fixed = checked_mul(bounds.records, 128 + 16 + 4 + 8)?;
+    let representations = checked_mul(bounds.records, representation_bytes)?;
+    let resource_bytes = checked_mul(bounds.resource_id_bytes, 3)?;
     checked_add(
         256,
-        checked_mul(records, checked_add(key_and_page, representation_bytes)?)?,
+        checked_add(
+            checked_add(fixed, representations)?,
+            checked_add(bounds.tenant_bytes, resource_bytes)?,
+        )?,
     )
 }
 
@@ -518,8 +690,11 @@ fn limit(message: impl Into<String>) -> StableError {
 
 #[cfg(test)]
 mod tests {
+    use cognivium_common::Digest;
     use cognivium_index_api::VectorMetric;
-    use cognivium_types::CommitSeq;
+    use cognivium_types::{CommitSeq, ProviderId};
+    use cognivium_vector_partition_centroid::PortableCentroidPartitioner;
+    use cognivium_vector_rabitq::SegmentedRaBitQ4;
 
     use super::*;
 
@@ -625,5 +800,90 @@ mod tests {
         ] {
             assert!(build_plan(&config(), shape, spec(), policy).is_err());
         }
+    }
+
+    #[test]
+    fn profiled_million_shape_uses_short_key_fanout_without_weakening_fallback() {
+        let records = 1_000_000_u64;
+        let source = ExternalBuildSourceShape {
+            snapshot: CommitSeq(11),
+            maximum_records: records,
+            maximum_input_bytes: records * 777,
+            maximum_record_bytes: 777,
+            maximum_text_bytes: 0,
+        };
+        let provider = ProviderId::parse("builtin.vector.paged-exact").unwrap();
+        let config_digest = Digest::blake3(b"profiled-million-config");
+        let projection = ExternalBuildProjection {
+            provider,
+            config_digest,
+            source_snapshot: source.snapshot,
+            source_records: records,
+            source_bytes: source.maximum_input_bytes,
+            source_tenant_bytes: records * 12,
+            source_resource_id_bytes: records * 29,
+            maximum_tenant_bytes: 12,
+            maximum_resource_id_bytes: 29,
+            maximum_primary_records: records,
+            maximum_primary_payload_bytes: records * 325,
+            maximum_primary_record_bytes: 325,
+            maximum_primary_batch_memory_bytes: 1_595,
+            maximum_auxiliary_records: 0,
+            maximum_auxiliary_payload_bytes: 0,
+            maximum_auxiliary_record_bytes: 0,
+            projection_digest: Digest::blake3(b"profiled-million-source"),
+        };
+        let mut config = config();
+        config.candidate_quantization = Some(Default::default());
+        config.partitioning = Some(Default::default());
+        config.max_documents = records;
+        config.max_pages = records;
+        let resources = PagedVectorResources::isolated(1024 * 1024 * 1024);
+        resources
+            .segmented_quantizers
+            .register(std::sync::Arc::new(SegmentedRaBitQ4::new()))
+            .unwrap();
+        resources
+            .partitioners
+            .register(std::sync::Arc::new(PortableCentroidPartitioner::new()))
+            .unwrap();
+        let plan = build_partitioned_plan(
+            &config,
+            &resources,
+            source,
+            Some(&projection),
+            spec(),
+            Default::default(),
+        )
+        .unwrap();
+        assert_eq!(plan.final_file_count, 6);
+        assert!(plan.maximum_runs > 1);
+        assert!(
+            build_partitioned_plan(
+                &config,
+                &resources,
+                source,
+                None,
+                spec(),
+                Default::default(),
+            )
+            .is_err()
+        );
+
+        let mut understated = projection;
+        understated.maximum_primary_records = records + 1;
+        assert_eq!(
+            build_partitioned_plan(
+                &config,
+                &resources,
+                source,
+                Some(&understated),
+                spec(),
+                Default::default(),
+            )
+            .unwrap_err()
+            .code,
+            "PAGED_VECTOR_EXTERNAL_CONTRACT"
+        );
     }
 }

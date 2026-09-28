@@ -20,7 +20,7 @@ use super::final_directory::{DirectFinalDirectoryEmitter, HierarchicalFinalDirec
 use super::layout::{LayoutEmitter, LayoutReader};
 use super::merge::merge_runs;
 use super::producer::{PagedExternalBuilder, plan_for};
-use super::run::{RunReader, RunSpec, maximum_record_bytes};
+use super::run::{RunReader, RunSpec, maximum_record_bytes, maximum_run_bytes};
 use super::workspace::TrackedWorkspace;
 use crate::config::{PagedVectorCandidateQuantization, PagedVectorCompression};
 use crate::format::{build_page_routes, write_data, write_directory, write_routed_directory};
@@ -228,12 +228,29 @@ fn build(
     let mut inner = MemoryWorkspace::default();
     let mut workspace = TrackedWorkspace::new(&mut inner, plan.workspace_plan()).unwrap();
     let mut source = source(records);
-    let spilled = spill_chunks(&mut source, &mut workspace, &config(), spec(), plan).unwrap();
+    let maximum_run = maximum_run_bytes(spec(), source.shape.maximum_records).unwrap();
+    let spilled = spill_chunks(
+        &mut source,
+        &mut workspace,
+        &config(),
+        spec(),
+        plan,
+        maximum_run,
+        None,
+    )
+    .unwrap();
     let source_records = spilled.source_records;
     assert_eq!(spilled.source_bytes, source.shape.maximum_input_bytes);
-    let merged = merge_runs(spilled.runs, &mut workspace, &config(), spec(), plan)
-        .unwrap()
-        .unwrap();
+    let merged = merge_runs(
+        spilled.runs,
+        &mut workspace,
+        &config(),
+        spec(),
+        plan,
+        maximum_run,
+    )
+    .unwrap()
+    .unwrap();
     let mut bytes = vec![0; merged.run.artifact.bytes as usize];
     merged
         .run
@@ -474,12 +491,29 @@ fn empty_source_creates_no_scratch_run() {
     let mut inner = MemoryWorkspace::default();
     let mut workspace = TrackedWorkspace::new(&mut inner, plan.workspace_plan()).unwrap();
     let mut source = source(Vec::new());
-    let spilled = spill_chunks(&mut source, &mut workspace, &config(), spec(), plan).unwrap();
+    let maximum_run = maximum_run_bytes(spec(), source.shape.maximum_records).unwrap();
+    let spilled = spill_chunks(
+        &mut source,
+        &mut workspace,
+        &config(),
+        spec(),
+        plan,
+        maximum_run,
+        None,
+    )
+    .unwrap();
     assert!(spilled.runs.is_empty());
     assert!(
-        merge_runs(spilled.runs, &mut workspace, &config(), spec(), plan)
-            .unwrap()
-            .is_none()
+        merge_runs(
+            spilled.runs,
+            &mut workspace,
+            &config(),
+            spec(),
+            plan,
+            maximum_run,
+        )
+        .unwrap()
+        .is_none()
     );
     assert_eq!(workspace.usage(), Default::default());
 }
