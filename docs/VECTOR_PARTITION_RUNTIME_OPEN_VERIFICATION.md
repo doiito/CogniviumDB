@@ -39,7 +39,8 @@
 ## 尚未关闭
 
 该里程碑不等于format 1.3正式激活。Provider external writer已接入组合六文件producer，但`preferred_format`尚未原子切换；
-完整数据库backup/restore E2E已由[Format 1.3备份恢复验证](VECTOR_FORMAT_1_3_BACKUP_RESTORE_VERIFICATION.md)关闭；
-原生ARM64互产互读、物理HDD cold/warm/mixed性能、完整故障矩阵和长期RSS仍需完成。双曲距离的1.3正确性能力边界已由
+完整数据库backup/restore E2E已由[Format 1.3备份恢复验证](VECTOR_FORMAT_1_3_BACKUP_RESTORE_VERIFICATION.md)关闭，
+完整软件组合故障矩阵已由[ADR-0324](adr/0324-format-1-3-external-fault-matrix.md)关闭；原生ARM64互产互读、物理HDD
+cold/warm/mixed性能和长期RSS仍需完成。双曲距离的1.3正确性能力边界已由
 [ADR-0323](adr/0323-format-1-3-hyperbolic-exact-baseline.md)关闭，但高压缩近似后端、领域质量和物理性能仍开放。ADR-0320
 要求全部发布门禁完成后删除1.0～1.2生产分支，只保留1.3。

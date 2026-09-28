@@ -40,5 +40,5 @@ ARM64纯Rust交叉编译、架构与正式文档门禁通过。
 
 该结果不表示format 1.3可发布。模型已与双data、Partition Directory和Point Route进入同一个组合容量/生命周期
 计划；发布snapshot的registry/config身份比较、assignment重算和六文件FullArtifact scrub已由ADR-0314/0315完成。
-partition query、Provider/Engine restart与external build已接入；backup restore、完整故障矩阵、双原生与物理介质
-非功能门禁未完成，因此默认格式硬闸继续关闭。
+partition query、Provider/Engine restart、external build、backup/restore与完整软件组合故障矩阵均已接入；双原生与
+物理介质非功能门禁未完成，因此默认格式硬闸继续关闭。

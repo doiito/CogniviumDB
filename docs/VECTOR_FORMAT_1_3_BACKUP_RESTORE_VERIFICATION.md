@@ -22,6 +22,6 @@
 
 ## 未关闭门禁
 
-本结果是持久文件系统功能E2E，不是物理HDD性能或原生ARM64证据。format 1.3系统化Error/panic/进程退出故障矩阵、
-原生x86-64/ARM64互产互读、百万级RSS和物理HDD cold/warm/mixed测试仍需完成；`preferred_format`保持1.2，直到
-ADR-0320全部激活门禁一次性关闭。
+本结果是持久文件系统功能E2E，不是物理HDD性能或原生ARM64证据。format 1.3系统化Error/panic/进程退出软件矩阵已由
+ADR-0324关闭；原生x86-64/ARM64互产互读、百万级RSS和物理HDD cold/warm/mixed测试仍需完成；`preferred_format`
+保持1.2，直到ADR-0320全部激活门禁一次性关闭。

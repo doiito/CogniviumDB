@@ -44,5 +44,6 @@ shape边界及跨架构golden。1,000条乱序typed记录在每run最多7条、f
 数据发射，并联动生成partition directory、point route及双模型共六个final。实际shape建立精确计划并证明不超过
 读取source前的保守准入；成功后locality scratch归零。更新/重复/删除与空authority均通过真实Store发布、重开和查询。
 
-该结果仍不表示format 1.3已经正式激活。完整数据库backup/restore已由ADR-0322关闭；完整故障矩阵、原生ARM64
-互产互读、物理HDD性能与长期RSS证据尚未关闭，`preferred_format`及旧开发格式分支保持ADR-0320硬闸。
+该结果仍不表示format 1.3已经正式激活。完整数据库backup/restore已由ADR-0322关闭，完整软件组合故障矩阵已由
+ADR-0324关闭；原生ARM64互产互读、物理HDD性能与长期RSS证据尚未关闭，`preferred_format`及旧开发格式分支保持
+ADR-0320硬闸。

@@ -32,5 +32,5 @@ physical HDD cold-read或原生ARM64运行证据。
 
 exact-FP32候选文件接近增加一份未压缩向量，single partition会扫描目标tenant的全部base记录；超越函数仍比L2/dot昂贵。
 该组合是无召回损失的发布正确性fallback，不是大规模双曲ANN的最终性能形态。可替换的多分区/切空间provider只有在领域
-金标Recall/NDCG、双原生数值差分、持久物理HDD I/O与长期RSS门禁通过后才能启用。format 1.3的默认切换仍受ADR-0320
-其余故障矩阵、双原生和物理非功能门禁约束。
+金标Recall/NDCG、双原生数值差分、持久物理HDD I/O与长期RSS门禁通过后才能启用。软件组合故障矩阵已由ADR-0324
+关闭；format 1.3的默认切换仍受ADR-0320的双原生和物理非功能门禁约束。
