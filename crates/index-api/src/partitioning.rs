@@ -202,6 +202,7 @@ pub trait VectorPartitionModel: Send + Sync + std::fmt::Debug {
     fn identity(&self) -> &VectorPartitionerIdentity;
     fn spec(&self) -> &VectorPartitioningSpec;
     fn shape(&self) -> &VectorPartitionModelShape;
+    fn prepare_query_memory(&self) -> Result<IndexMemoryEstimate>;
     fn assign(
         &self,
         vector: &[f32],
@@ -226,6 +227,11 @@ pub trait VectorPartitioner: Send + Sync + std::fmt::Debug {
     fn identity(&self) -> &VectorPartitionerIdentity;
     fn capabilities(&self) -> VectorPartitionerCapabilities;
     fn validate(&self, spec: &VectorPartitioningSpec) -> Result<()>;
+    /// Exact candidate-budget units consumed by one model assignment.
+    ///
+    /// Lifecycle planners use this before opening provider-private model
+    /// bytes, so the value must depend only on the validated public spec.
+    fn assignment_candidate_work(&self, spec: &VectorPartitioningSpec) -> Result<usize>;
     fn train_memory(
         &self,
         spec: &VectorPartitioningSpec,
@@ -334,6 +340,10 @@ mod tests {
 
         fn validate(&self, _: &VectorPartitioningSpec) -> Result<()> {
             Ok(())
+        }
+
+        fn assignment_candidate_work(&self, spec: &VectorPartitioningSpec) -> Result<usize> {
+            Ok(spec.partition_count as usize)
         }
 
         fn train_memory(

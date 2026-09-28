@@ -2,9 +2,10 @@
 
 ## 当前结论
 
-format 1.3仍保持硬关闭。六文件不可变base查询与overlay合并内核已经完成：按Partition Directory物理range执行
+format 1.3 writer/default仍保持硬关闭。六文件不可变base查询与overlay合并内核已经完成：按Partition Directory物理range执行
 受预算、页内存有界的量化扫描，再经Point Route定位唯一FP32 authority精排；tenant overlay在独立模块中执行
-确定性遮蔽和精确评分。Engine生命周期及非功能证据仍未完成，因此不能宣称format 1.3可发布。
+确定性遮蔽和精确评分。Provider/Engine range-open现已在发布对象前执行FullArtifact scrub并接入KNN/rerank/overlay；
+producer、backup restore及非功能证据仍未完成，因此不能宣称format 1.3可发布。
 
 ## 已验证能力
 
@@ -44,7 +45,7 @@ range即使大于内存也逐页推进。
 
 ## 未完成硬门禁
 
-- Engine build/open、备份恢复、故障注入与完整E2E；
+- Engine六文件build、备份恢复、故障注入与完整E2E；
 - 领域Recall、百万级RSS、持久硬盘吞吐/尾延迟、x86-64与ARM64原生互换。
 
-上述项目全部通过前，Provider继续拒绝format 1.3 descriptor。
+上述项目全部通过前，Provider只允许读取并完整验证既有1.3代际，仍拒绝1.3 build且不将其设为preferred format。

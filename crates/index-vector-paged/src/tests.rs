@@ -1370,6 +1370,13 @@ fn capability_contract_is_exact_and_range_open_only() {
             .queries,
         BTreeSet::from([QueryCapability::VectorKnn, QueryCapability::VectorRerank,])
     );
+    assert_eq!(
+        provider
+            .capabilities_for_format(FormatVersion { major: 1, minor: 3 })
+            .unwrap()
+            .queries,
+        BTreeSet::from([QueryCapability::VectorKnn, QueryCapability::VectorRerank,])
+    );
 }
 
 #[test]
@@ -1419,13 +1426,13 @@ fn partitioning_config_is_injectable_but_cannot_publish_a_partial_format() {
         )
         .unwrap_err();
     assert_eq!(error.code, "UNSUPPORTED_INDEX_FORMAT");
-    assert!(error.message.contains("complete paged vector format 1.3"));
+    assert!(error.message.contains("requires paged vector format 1.3"));
     assert_eq!(
         provider
             .capabilities_for_format(FormatVersion { major: 1, minor: 3 })
-            .unwrap_err()
-            .code,
-        "UNSUPPORTED_INDEX_FORMAT"
+            .unwrap()
+            .queries,
+        BTreeSet::from([QueryCapability::VectorKnn, QueryCapability::VectorRerank])
     );
 }
 

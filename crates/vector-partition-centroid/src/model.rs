@@ -84,6 +84,13 @@ impl VectorPartitionModel for CentroidPartitionModel {
         &self.shape
     }
 
+    fn prepare_query_memory(&self) -> Result<IndexMemoryEstimate> {
+        let mut memory = MemoryEstimator::new();
+        memory.add_vec_capacity(self.spec.dimension as usize, 4)?;
+        memory.add(256)?;
+        Ok(IndexMemoryEstimate::retained(memory.bytes()))
+    }
+
     fn assign(
         &self,
         vector: &[f32],

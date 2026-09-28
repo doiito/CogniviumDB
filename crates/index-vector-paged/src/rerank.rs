@@ -48,15 +48,18 @@ pub(super) fn search(
             "vector rerank limit or candidate count is outside the configured range",
         ));
     }
-    let _query_memory =
-        index
-            .resources
-            .query_memory
-            .reserve(memory::rerank_query_scratch_bytes(
-                &index.config,
-                limit,
-                candidates.len(),
-            )?)?;
+    let legacy_memory = memory::rerank_query_scratch_bytes(&index.config, limit, candidates.len())?;
+    let partition_memory = match &index.base {
+        BaseStorage::Partitioned(base) => usize::try_from(
+            base.kernel.rerank_memory(candidates.len())?.peak_bytes,
+        )
+        .map_err(|_| StableError::new("BUDGET_EXCEEDED", "rerank memory exceeds address space"))?,
+        _ => 0,
+    };
+    let _query_memory = index
+        .resources
+        .query_memory
+        .reserve(legacy_memory.max(partition_memory))?;
     let query = index.config.prepare_query_vector(query)?;
     budget.consume_candidates(candidates.len())?;
     let input_candidates = candidates.len();
@@ -238,6 +241,23 @@ pub(super) fn search(
                             .ok_or_else(|| corrupt("rerank gap bytes overflow"))?;
                         extent_start = extent_end;
                     }
+                }
+            }
+            BaseStorage::Partitioned(base) => {
+                let base_limit = limit.min(base_candidates.len());
+                let result = base.kernel.rerank_candidates(
+                    tenant,
+                    &query,
+                    &base_candidates,
+                    base_limit,
+                    budget,
+                )?;
+                distinct_pages = result.fp32_page_reads as usize;
+                data_extents = distinct_pages;
+                target_page_bytes = result.fp32_page_bytes;
+                matched = matched.saturating_add(result.values.len());
+                for value in result.values {
+                    top.insert(value.id, value.score);
                 }
             }
         }

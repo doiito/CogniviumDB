@@ -1,3 +1,5 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,15 +14,17 @@ use cognivium_index_api::segmented_quantization::{
     ReplayableVectorSource, SegmentedVectorQuantizer,
 };
 use cognivium_index_api::{
-    ArtifactBuildWorkspace, ArtifactFile, ArtifactFileEmitter, ArtifactManifestSeed,
-    ArtifactRangeFile, ArtifactRangeSnapshot, ArtifactSeekableFileEmitter, ArtifactStore,
-    ArtifactWorkspaceBuildOutput, ArtifactWorkspacePlan, ArtifactWorkspaceProducer,
-    ArtifactWorkspaceVerification, FormatVersion, IndexWatermark, ScratchArtifact, ScratchId,
-    VectorMetric, VectorMetricSpec,
+    ArtifactBuildWorkspace, ArtifactByteSource, ArtifactFile, ArtifactFileEmitter,
+    ArtifactManifestSeed, ArtifactRangeFile, ArtifactRangeSnapshot, ArtifactSeekableFileEmitter,
+    ArtifactStore, ArtifactWorkspaceBuildOutput, ArtifactWorkspacePlan, ArtifactWorkspaceProducer,
+    ArtifactWorkspaceVerification, DeltaOperation, FormatVersion, IndexDelta, IndexDescriptor,
+    IndexProvider, IndexQuery, IndexWatermark, QueryCapability, ScratchArtifact, ScratchId,
+    VectorMetric, VectorMetricSpec, descriptor_digest,
 };
 use cognivium_index_artifact_local::LocalArtifactStore;
+use cognivium_index_runtime::IndexMemoryRuntime;
 use cognivium_page_codec::{PageCodecKey, PageCodecRuntime};
-use cognivium_types::{CommitSeq, Generation, IndexId, ProviderId, ResourceId, TenantId};
+use cognivium_types::{CommitSeq, Domain, Generation, IndexId, ProviderId, ResourceId, TenantId};
 use cognivium_vector_partition_centroid::PortableCentroidPartitioner;
 use cognivium_vector_rabitq::SegmentedRaBitQ4;
 
@@ -44,10 +48,37 @@ use crate::point_route::{
     PointRouteFileIdentity, PointRouteIndex, PointRouteKey, PointRouteMetrics,
     PointRoutePipelineShape, plan_point_route_pipeline,
 };
+use crate::{
+    PagedVectorCandidateQuantization, PagedVectorCompression, PagedVectorConfig,
+    PagedVectorIndexProvider, PagedVectorPartitioning, PagedVectorResources,
+};
 
 use super::*;
 
 const QUANT_CODE_BYTES: u32 = 140;
+
+#[derive(Debug)]
+struct TestBytesSource(Vec<u8>);
+
+impl ArtifactByteSource for TestBytesSource {
+    fn len(&self) -> u64 {
+        self.0.len() as u64
+    }
+
+    fn read_exact_at(&self, offset: u64, output: &mut [u8]) -> io::Result<()> {
+        let start = usize::try_from(offset)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "offset exceeds usize"))?;
+        let end = start
+            .checked_add(output.len())
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "range overflows"))?;
+        let source = self
+            .0
+            .get(start..end)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "range exceeds source"))?;
+        output.copy_from_slice(source);
+        Ok(())
+    }
+}
 
 #[derive(Debug)]
 struct TestFactory {
@@ -946,6 +977,202 @@ fn published_six_file_snapshot_proves_full_artifact_semantics() {
         .code,
         "BUDGET_EXCEEDED"
     );
+}
+
+#[test]
+fn provider_reopens_six_file_generation_before_serving_queries() {
+    let model = TestModel::new();
+    let (fp32, quantized) = assigned_records(&model);
+    let producer = GenerationProducer::with_model(model, fp32, quantized);
+    let resources = PagedVectorResources::isolated(64 * 1024 * 1024);
+    resources
+        .partitioners
+        .register(Arc::new(PortableCentroidPartitioner::new()))
+        .unwrap();
+    resources
+        .segmented_quantizers
+        .register(Arc::new(SegmentedRaBitQ4::new()))
+        .unwrap();
+    let provider_id = ProviderId::parse("builtin.vector.paged").unwrap();
+    let provider = PagedVectorIndexProvider::new(provider_id.clone(), resources);
+    let config = PagedVectorConfig {
+        dimension: 256,
+        metric: VectorMetric::L2,
+        curvature: 1.0,
+        normalization: cognivium_index_api::VectorNormalization::None,
+        data_page_bytes: 64 * 1024,
+        directory_leaf_bytes: 64 * 1024,
+        compression: PagedVectorCompression::AdaptiveLz4Fast,
+        max_page_expansion_ratio: 512,
+        max_documents: 10_000,
+        max_tenants: 100,
+        max_pages: 10_000,
+        max_overlay_documents: 100,
+        max_query_k: 100,
+        max_rerank_candidates: 1_000,
+        candidate_quantization: Some(PagedVectorCandidateQuantization {
+            build_seed: 0x1020_3040_5060_7080,
+            rerank_factor: 4,
+            exact_scan_threshold: 1,
+            maximum_model_file_bytes: 8 * 1024 * 1024,
+            maximum_model_resident_bytes: 8 * 1024 * 1024,
+            ..PagedVectorCandidateQuantization::default()
+        }),
+        partitioning: Some(PagedVectorPartitioning {
+            build_seed: 0x0102_0304_0506_0708,
+            partition_count: 8,
+            max_training_vectors: 32,
+            training_iterations: 4,
+            nprobe: 8,
+            max_partitions_per_tenant: 8,
+            maximum_model_file_bytes: 8 * 1024 * 1024,
+            maximum_model_resident_bytes: 8 * 1024 * 1024,
+            ..PagedVectorPartitioning::default()
+        }),
+    };
+    let normalized = provider
+        .normalize_config(&serde_json::to_vec(&config).unwrap())
+        .unwrap();
+    let config_digest = provider.validate(&normalized).unwrap();
+    let format = FormatVersion { major: 1, minor: 3 };
+    let descriptor = IndexDescriptor {
+        id: IndexId::parse("partition-generation-pipeline").unwrap(),
+        provider: provider_id,
+        domain: Domain::Claim,
+        capabilities: provider.capabilities_for_format(format).unwrap(),
+        format,
+        generation: Generation(21),
+        config_digest: config_digest.clone(),
+    };
+    assert_eq!(
+        descriptor.capabilities.queries,
+        BTreeSet::from([QueryCapability::VectorKnn, QueryCapability::VectorRerank])
+    );
+    let manifest_seed = ArtifactManifestSeed {
+        format,
+        key: cognivium_index_api::ArtifactKey {
+            index_id: descriptor.id.clone(),
+            generation: descriptor.generation,
+        },
+        provider: descriptor.provider.clone(),
+        descriptor_digest: descriptor_digest(&descriptor).unwrap(),
+        config_digest,
+        watermark: IndexWatermark {
+            base_seq: CommitSeq(10),
+            delta_seq: CommitSeq(10),
+            schema_generation: Generation(1),
+            policy_generation: Generation(1),
+        },
+    };
+    let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let store = LocalArtifactStore::open(root.path()).unwrap();
+    let published = store
+        .publish_workspace(manifest_seed.clone(), Box::new(producer))
+        .unwrap();
+    let snapshot = store
+        .open_range(&manifest_seed.key, &published.manifest.manifest_digest)
+        .unwrap();
+    let mut damaged = snapshot.clone();
+    let mut damaged_model = read_snapshot_file(&damaged, PARTITION_QUANTIZATION_MODEL_FILE_NAME);
+    let damaged_offset = damaged_model.len() / 2;
+    damaged_model[damaged_offset] ^= 0x80;
+    damaged
+        .files
+        .get_mut(PARTITION_QUANTIZATION_MODEL_FILE_NAME)
+        .unwrap()
+        .source = Arc::new(TestBytesSource(damaged_model));
+    let runtime = IndexMemoryRuntime::isolated(64 * 1024 * 1024);
+    assert!(
+        provider
+            .open_range_memory(&descriptor, &normalized, &damaged)
+            .unwrap()
+            .peak_bytes
+            > 0
+    );
+    let damaged_error =
+        match runtime.open_range(&provider, descriptor.clone(), &normalized, damaged) {
+            Ok(_) => panic!("damaged partition artifact must not publish an index"),
+            Err(error) => error,
+        };
+    assert_eq!(damaged_error.code, "ARTIFACT_SCRUB_CORRUPT");
+    let index = runtime
+        .open_range(&provider, descriptor, &normalized, snapshot)
+        .unwrap();
+    assert_eq!(index.statistics().unwrap().entries, 96);
+
+    let tenant = TenantId::parse("tenant-0").unwrap();
+    let query = test_vector(100, 256);
+    let mut query_budget =
+        ResourceBudget::new(1_000_000, 1 << 30, Deadline::after(Duration::from_secs(30)));
+    let knn = index
+        .search(
+            &IndexQuery::VectorKnn {
+                tenant: tenant.clone(),
+                vector: query.clone(),
+                limit: 10,
+                snapshot: CommitSeq(10),
+            },
+            &mut query_budget,
+        )
+        .unwrap();
+    assert_eq!(knn.ids.len(), 10);
+
+    let mut rerank_budget =
+        ResourceBudget::new(1_000_000, 1 << 30, Deadline::after(Duration::from_secs(30)));
+    let reranked = index
+        .search(
+            &IndexQuery::VectorRerank {
+                tenant: tenant.clone(),
+                vector: query.clone(),
+                candidates: knn.scores.iter().map(|value| value.id.clone()).collect(),
+                limit: 5,
+                snapshot: CommitSeq(10),
+            },
+            &mut rerank_budget,
+        )
+        .unwrap();
+    assert_eq!(reranked.scores, knn.scores[..5]);
+
+    let overlay_id = ResourceId::parse("resource-overlay").unwrap();
+    index
+        .apply(&[IndexDelta {
+            commit_seq: CommitSeq(11),
+            tenant: tenant.clone(),
+            resource_id: overlay_id.clone(),
+            operation: DeltaOperation::Upsert,
+            fields: BTreeMap::new(),
+            ordered_fields: BTreeMap::new(),
+            text: None,
+            vector: Some(query.clone()),
+            prior_vector_presence: Some(false),
+            links: Vec::new(),
+            graph: None,
+        }])
+        .unwrap();
+    let mut overlay_budget =
+        ResourceBudget::new(1_000_000, 1 << 30, Deadline::after(Duration::from_secs(30)));
+    let overlaid = index
+        .search(
+            &IndexQuery::VectorKnn {
+                tenant,
+                vector: query,
+                limit: 10,
+                snapshot: CommitSeq(11),
+            },
+            &mut overlay_budget,
+        )
+        .unwrap();
+    assert!(overlaid.ids.contains(&overlay_id));
+
+    let mut scrub_budget =
+        ResourceBudget::new(1_000_000, 1 << 30, Deadline::after(Duration::from_secs(30)));
+    let scrub = index.scrub(&mut scrub_budget).unwrap();
+    assert_eq!(
+        scrub.depth,
+        cognivium_index_api::IndexIntegrityDepth::FullArtifact
+    );
+    assert_eq!(scrub.checked_files, 6);
+    assert_eq!(scrub.checked_entries, 96);
 }
 
 #[test]

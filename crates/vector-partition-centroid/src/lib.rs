@@ -67,6 +67,12 @@ impl VectorPartitioner for PortableCentroidPartitioner {
         Ok(())
     }
 
+    fn assignment_candidate_work(&self, spec: &VectorPartitioningSpec) -> Result<usize> {
+        self.validate(spec)?;
+        usize::try_from(spec.partition_count)
+            .map_err(|_| limit("partition count exceeds address space"))
+    }
+
     fn train_memory(
         &self,
         spec: &VectorPartitioningSpec,

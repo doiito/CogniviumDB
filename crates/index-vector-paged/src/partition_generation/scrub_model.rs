@@ -9,13 +9,13 @@ use crate::partition_model::{
 
 use super::{corrupt, limit};
 
-pub(super) struct OpenedScrubModel {
+pub(crate) struct OpenedScrubModel {
     pub model: Box<dyn VectorPartitionModel>,
     pub summary: PartitionModelFileSummary,
     pub checked_bytes: u64,
 }
 
-pub(super) fn verify_and_open_model_self_describing(
+pub(crate) fn verify_and_open_model_self_describing(
     source: &dyn ArtifactByteSource,
     registry: &VectorPartitionerRegistry,
     maximum_file_bytes: u64,

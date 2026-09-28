@@ -52,6 +52,14 @@ pub struct PartitionBaseQueryKernel {
 }
 
 impl PartitionBaseQueryKernel {
+    pub(crate) fn partition_model_resident_bytes(&self) -> Result<u64> {
+        self.partition_model.resident_memory_bytes()
+    }
+
+    pub(crate) fn quantization_model_resident_bytes(&self) -> Result<u64> {
+        self.quantization_model.resident_memory_bytes()
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         partition_model: Box<dyn VectorPartitionModel>,
@@ -189,6 +197,8 @@ impl PartitionBaseQueryKernel {
         let directory = self.directory.batch_memory(nprobe as usize)?;
         let route = self.point_route.batch_memory(candidate_limit)?;
         let candidate_owners = checked_mul(candidate_limit as u64, CANDIDATE_OWNER_BYTES)?;
+        let partition_query = self.partition_model.prepare_query_memory()?.validate()?;
+        let quantization_query = self.quantization_model.prepare_query_memory()?.validate()?;
         let peak = checked_add(
             checked_add(directory.peak_bytes, route.peak_bytes)?,
             checked_add(
@@ -196,7 +206,10 @@ impl PartitionBaseQueryKernel {
                     self.quantized.scan_memory()?.peak_bytes,
                     self.fp32_plan.memory.peak_bytes,
                 )?,
-                candidate_owners,
+                checked_add(
+                    candidate_owners,
+                    checked_add(partition_query.peak_bytes, quantization_query.peak_bytes)?,
+                )?,
             )?,
         )?;
         IndexMemoryEstimate::new(peak, 0)
@@ -220,6 +233,62 @@ impl PartitionBaseQueryKernel {
         let base = self.memory(nprobe, candidate_limit)?;
         let overlay = overlay::memory(overlay_change_count, result_limit)?;
         IndexMemoryEstimate::new(checked_add(base.peak_bytes, overlay.peak_bytes)?, 0)
+    }
+
+    pub(crate) fn rerank_memory(&self, candidate_count: usize) -> Result<IndexMemoryEstimate> {
+        let route = self.point_route.batch_memory(candidate_count)?;
+        let owners = checked_mul(candidate_count as u64, CANDIDATE_OWNER_BYTES)?;
+        IndexMemoryEstimate::new(
+            checked_add(
+                checked_add(route.peak_bytes, self.fp32_plan.memory.peak_bytes)?,
+                owners,
+            )?,
+            0,
+        )
+    }
+
+    pub(crate) fn rerank_candidates(
+        &self,
+        tenant: &TenantId,
+        query: &[f32],
+        candidates: &[ResourceId],
+        result_limit: usize,
+        budget: &mut ResourceBudget,
+    ) -> Result<PartitionBaseQueryResult> {
+        if query.len() != self.fp32_plan.identity.page.dimension as usize
+            || result_limit == 0
+            || result_limit > candidates.len()
+        {
+            return Err(contract("partition rerank shape or limit is invalid"));
+        }
+        self.rerank_memory(candidates.len())?;
+        let approximate = candidates
+            .iter()
+            .cloned()
+            .map(|id| ScoredId { id, score: 0.0 })
+            .collect::<Vec<_>>();
+        let reranked = rerank::rerank(
+            self.fp32_source.clone(),
+            &self.fp32_plan,
+            &self.codecs,
+            &self.point_route,
+            self.metric,
+            tenant,
+            query,
+            &approximate,
+            result_limit,
+            budget,
+        )?;
+        Ok(PartitionBaseQueryResult {
+            values: reranked.values,
+            probed_partitions: 0,
+            located_partitions: 0,
+            scanned_quantized_records: 0,
+            approximate_candidates: u32::try_from(candidates.len())
+                .map_err(|_| limit("partition rerank candidate count exceeds u32"))?,
+            fp32_page_reads: reranked.page_reads,
+            fp32_page_bytes: reranked.page_bytes,
+        })
     }
 
     pub fn search(

@@ -15,6 +15,8 @@ pub mod partition_locality;
 pub mod partition_model;
 pub mod partition_quantization_model;
 pub mod partition_query;
+mod partition_runtime;
+mod partition_search;
 pub mod point_route;
 mod quantized_search;
 mod query_memory;
@@ -152,6 +154,7 @@ enum BaseStorage {
         quantized: Option<Box<QuantizedBase>>,
         artifact: Box<ArtifactRangeSnapshot>,
     },
+    Partitioned(Box<partition_runtime::PartitionRuntimeBase>),
 }
 
 #[derive(Debug)]
@@ -204,6 +207,9 @@ impl PagedVectorIndex {
                 "INVALID_VECTOR_QUERY",
                 "vector query limit is outside the configured range",
             ));
+        }
+        if partition_search::is_partitioned(self) {
+            return partition_search::search(self, tenant, query, limit, snapshot, budget);
         }
         if let Some(result) =
             quantized_search::search(self, tenant, query, limit, snapshot, budget)?
@@ -286,6 +292,7 @@ impl PagedVectorIndex {
                     )?;
                 }
             }
+            BaseStorage::Partitioned(_) => unreachable!("partition search returned above"),
         }
         for (key, record) in overlay
             .changes
@@ -402,6 +409,16 @@ impl Index for PagedVectorIndex {
                     return Err(corrupt("paged base shape is inconsistent"));
                 }
             }
+            BaseStorage::Partitioned(base) => {
+                if self.descriptor.format != (FormatVersion { major: 1, minor: 3 })
+                    || !base.open_proof.full_artifact
+                    || base.record_count != self.base_count
+                    || base.open_proof.data.record_count != self.base_count
+                    || base.page_count > self.config.max_pages
+                {
+                    return Err(corrupt("partitioned base shape is inconsistent"));
+                }
+            }
         }
         let overlay = self.overlay()?;
         let delta_watermark = CommitSeq(self.delta_watermark.load(Ordering::Acquire));
@@ -475,7 +492,9 @@ impl MutableIndex for PagedVectorIndex {
                 .map(Option::is_some)
                 .or_else(|| match &self.base {
                     BaseStorage::Memory(records) => Some(records.contains_key(&key)),
-                    BaseStorage::Paged { .. } => delta.prior_vector_presence,
+                    BaseStorage::Paged { .. } | BaseStorage::Partitioned(_) => {
+                        delta.prior_vector_presence
+                    }
                 })
                 .ok_or_else(|| {
                     StableError::new(
@@ -668,7 +687,7 @@ impl PagedVectorIndexProvider {
                 "descriptor provider does not match paged vector provider",
             ));
         }
-        if descriptor.format.major != 1 || descriptor.format.minor > 2 {
+        if descriptor.format.major != 1 || descriptor.format.minor > 3 {
             return Err(StableError::new(
                 "UNSUPPORTED_INDEX_FORMAT",
                 "paged vector index format major is unsupported",
@@ -681,22 +700,45 @@ impl PagedVectorIndexProvider {
             ));
         }
         let (config, _, digest) = config::parse_config(normalized_config)?;
-        if config.candidate_quantization.is_some() && descriptor.format.minor != 2 {
+        if config.candidate_quantization.is_some() && !matches!(descriptor.format.minor, 2 | 3) {
             return Err(StableError::new(
                 "UNSUPPORTED_INDEX_FORMAT",
-                "candidate quantization requires paged vector format 1.2",
+                "candidate quantization requires paged vector format 1.2 or 1.3",
             ));
         }
-        if config.partitioning.is_some() {
+        if descriptor.format.minor == 3
+            && (config.partitioning.is_none() || config.candidate_quantization.is_none())
+        {
             return Err(StableError::new(
                 "UNSUPPORTED_INDEX_FORMAT",
-                "partitioned locality requires the complete paged vector format 1.3",
+                "paged vector format 1.3 requires partitioning and candidate quantization",
+            ));
+        }
+        if descriptor.format.minor != 3 && config.partitioning.is_some() {
+            return Err(StableError::new(
+                "UNSUPPORTED_INDEX_FORMAT",
+                "partitioned locality requires paged vector format 1.3",
             ));
         }
         if digest != descriptor.config_digest {
             return Err(StableError::new(
                 "CONFIG_DIGEST_MISMATCH",
                 "paged vector config does not match descriptor digest",
+            ));
+        }
+        Ok(config)
+    }
+
+    fn validated_for_build(
+        &self,
+        descriptor: &IndexDescriptor,
+        normalized_config: &[u8],
+    ) -> Result<PagedVectorConfig> {
+        let config = self.validated(descriptor, normalized_config)?;
+        if descriptor.format.minor == 3 {
+            return Err(StableError::new(
+                "UNSUPPORTED_INDEX_FORMAT",
+                "paged vector format 1.3 producer activation is not complete",
             ));
         }
         Ok(config)
@@ -725,7 +767,7 @@ impl IndexProvider for PagedVectorIndexProvider {
         let mut capabilities = self.capabilities();
         match (format.major, format.minor) {
             (1, 0) => Ok(capabilities),
-            (1, 1) | (1, 2) => {
+            (1, 1) | (1, 2) | (1, 3) => {
                 capabilities.queries.insert(QueryCapability::VectorRerank);
                 Ok(capabilities)
             }
@@ -755,7 +797,7 @@ impl IndexProvider for PagedVectorIndexProvider {
         deltas: &[IndexDelta],
     ) -> Result<IndexMemoryEstimate> {
         memory::build(
-            &self.validated(descriptor, normalized_config)?,
+            &self.validated_for_build(descriptor, normalized_config)?,
             deltas,
             descriptor.format.minor >= 1,
         )
@@ -766,7 +808,7 @@ impl IndexProvider for PagedVectorIndexProvider {
         descriptor: IndexDescriptor,
         normalized_config: &[u8],
     ) -> Result<Box<dyn IndexBuilder>> {
-        let config = self.validated(&descriptor, normalized_config)?;
+        let config = self.validated_for_build(&descriptor, normalized_config)?;
         Ok(Box::new(Builder {
             descriptor,
             config,
@@ -782,7 +824,7 @@ impl IndexProvider for PagedVectorIndexProvider {
         normalized_config: &[u8],
         source: ExternalBuildSourceShape,
     ) -> Result<ExternalBuildPlan> {
-        let config = self.validated(descriptor, normalized_config)?;
+        let config = self.validated_for_build(descriptor, normalized_config)?;
         let (_, canonical, _) = config::parse_config(normalized_config)?;
         build::external::producer::plan_for(&config, &canonical, source, descriptor.format)
     }
@@ -793,7 +835,7 @@ impl IndexProvider for PagedVectorIndexProvider {
         normalized_config: &[u8],
         plan: ExternalBuildPlan,
     ) -> Result<Box<dyn ExternalIndexBuilder>> {
-        let config = self.validated(&descriptor, normalized_config)?;
+        let config = self.validated_for_build(&descriptor, normalized_config)?;
         let (_, canonical, _) = config::parse_config(normalized_config)?;
         Ok(Box::new(
             build::external::producer::PagedExternalBuilder::new(
@@ -813,6 +855,11 @@ impl IndexProvider for PagedVectorIndexProvider {
         artifact: &ArtifactRangeSnapshot,
     ) -> Result<IndexMemoryEstimate> {
         let config = self.validated(descriptor, normalized_config)?;
+        if descriptor.format.minor == 3 {
+            validate_artifact_binding(descriptor, artifact)?;
+            return partition_runtime::plan_open(&config, artifact, &self.resources)
+                .map(|plan| plan.memory());
+        }
         let directory = artifact
             .files
             .get(DIRECTORY_FILE)
@@ -861,6 +908,36 @@ impl IndexProvider for PagedVectorIndexProvider {
     ) -> Result<Box<dyn MutableIndex>> {
         let config = self.validated(&descriptor, normalized_config)?;
         validate_artifact_binding(&descriptor, &artifact)?;
+        if descriptor.format.minor == 3 {
+            let plan = partition_runtime::plan_open(&config, &artifact, &self.resources)?;
+            let base_watermark = artifact.manifest.body.seed.watermark;
+            let artifact_bytes = artifact.manifest.body.total_bytes;
+            let partitioned = partition_runtime::open(&config, artifact, &self.resources, &plan)?;
+            let base_count = plan.record_count();
+            let base_resident_bytes = partitioned.resident_bytes;
+            let overlay = Arc::new(OverlayData {
+                changes: BTreeMap::new(),
+                entry_delta: 0,
+            });
+            let resident = memory::paged_base_bytes(base_resident_bytes)?
+                .checked_add(memory::overlay_bytes(&overlay)?)
+                .ok_or_else(|| corrupt("partition vector resident memory overflow"))?;
+            let index = PagedVectorIndex {
+                descriptor,
+                config,
+                resources: self.resources.clone(),
+                base: BaseStorage::Partitioned(Box::new(partitioned)),
+                base_count,
+                base_watermark,
+                base_resident_bytes,
+                artifact_bytes,
+                overlay: RwLock::new(overlay),
+                delta_watermark: AtomicU64::new(base_watermark.base_seq.0),
+                resident_bytes: AtomicU64::new(resident),
+            };
+            index.verify()?;
+            return Ok(Box::new(index));
+        }
         let mut expected = BTreeSet::from([
             META_FILE.to_owned(),
             DIRECTORY_FILE.to_owned(),

@@ -208,6 +208,7 @@ pub trait SegmentedVectorQuantizationModel: Send + Sync + std::fmt::Debug {
     fn identity(&self) -> &VectorQuantizerIdentity;
     fn spec(&self) -> VectorQuantizationSpec;
     fn shape(&self) -> &SegmentedQuantizationModelShape;
+    fn prepare_query_memory(&self) -> Result<IndexMemoryEstimate>;
     fn prepare_query(
         &self,
         query: &[f32],

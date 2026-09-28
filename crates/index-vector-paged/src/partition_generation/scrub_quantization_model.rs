@@ -10,12 +10,12 @@ use crate::partition_quantization_model::PartitionQuantizationModelFilePlan;
 
 use super::{corrupt, limit};
 
-pub(super) struct OpenedScrubQuantizationModel {
+pub(crate) struct OpenedScrubQuantizationModel {
     pub model: Box<dyn SegmentedVectorQuantizationModel>,
     pub checked_bytes: u64,
 }
 
-pub(super) fn verify_and_open_quantization_model_self_describing(
+pub(crate) fn verify_and_open_quantization_model_self_describing(
     source: &dyn ArtifactByteSource,
     provider: &ProviderId,
     spec: VectorQuantizationSpec,

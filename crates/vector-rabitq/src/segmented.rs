@@ -1,6 +1,6 @@
 use cognivium_common::{ResourceBudget, Result, StableError};
 use cognivium_index_api::FormatVersion;
-use cognivium_index_api::memory::IndexMemoryEstimate;
+use cognivium_index_api::memory::{IndexMemoryEstimate, checked_add, checked_mul};
 use cognivium_index_api::quantization::{
     QuantizedDistanceEstimate, VectorQuantizationInput, VectorQuantizationSpec,
     VectorQuantizerCapabilities, VectorQuantizerIdentity,
@@ -309,6 +309,14 @@ impl SegmentedVectorQuantizationModel for SegmentedRaBitQModel {
 
     fn shape(&self) -> &SegmentedQuantizationModelShape {
         &self.layout.shape
+    }
+
+    fn prepare_query_memory(&self) -> Result<IndexMemoryEstimate> {
+        let dimension = u64::from(self.spec.dimension);
+        let padded = u64::from(self.layout.shape.padded_dimension);
+        let retained = checked_add(checked_mul(padded, 4)?, 256)?;
+        let peak = checked_add(retained, checked_add(checked_mul(dimension, 4)?, 256)?)?;
+        IndexMemoryEstimate::new(peak, retained)
     }
 
     fn prepare_query(

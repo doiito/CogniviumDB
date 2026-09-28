@@ -1,6 +1,6 @@
 # ADR 0319：分区代际 Provider 打开生命周期
 
-- 状态：Accepted
+- 状态：Implemented；1.3 read/open/restart链路完成，producer切换仍开放
 - 日期：2026-09-28
 - 关联：ADR-0315、ADR-0318
 
@@ -38,3 +38,10 @@ Route定位FP32 authority页，不经过量化近似评分。
 
 本ADR先关闭1.3制品的Provider/Engine restart读取设计。完成producer适配、backup/restore E2E、双原生架构互产互读、
 物理HDD性能/故障门禁及长期RSS证据后，按ADR-0320一次性将唯一格式切换为1.3并删除1.0～1.2生产分支。
+
+## 实现结果
+
+`partition_runtime`将header-only内存规划、FullArtifact scrub和模型/reader重开隔离为三个阶段。模型文件及常驻上限来自
+规范配置；内存准入前不读取模型payload。partitioner SPI新增每条assignment精确candidate-work声明，避免runtime写死
+centroid算法成本；partition与quantization模型prepared query也各自声明内存合同。Provider format 1.3 range-open在返回Index前验证六文件强摘要与跨文件语义；运行时已接通KNN、FP32
+VectorRerank、delta overlay和再次管理scrub。损坏量化模型可通过header规划，但必在对象发布前由Manifest scrub拒绝。

@@ -1,0 +1,37 @@
+# 分区向量 Runtime Open 验证
+
+日期：2026-09-28  
+状态：format 1.3 read/open/restart、KNN、rerank、overlay与管理scrub完成；producer/default切换和非功能门禁开放
+
+## 已实现合同
+
+- `partition_runtime`只用Manifest和六文件固定header生成打开内存计划；完整partition/quantization model payload只能在
+  `IndexMemoryRuntime`完成reservation后读取。
+- 文件集合必须精确包含partition model、quantization model、FP32 data、quantized data、Partition Directory和Point
+  Route。文件长度、descriptor/config/Manifest seed、模型provider/spec、数据identity与跨文件摘要全部失败关闭。
+- 首次对象发布前必须取得`full_artifact=true`证明，覆盖Manifest强摘要、逐record assignment、双data等势、directory
+  双向覆盖和Point Route到FP32等势单射；没有“仅结构验证”降级路径。
+- partitioner provider通过`assignment_candidate_work(spec)`声明每条assignment的候选预算。runtime以记录数乘provider
+  工作量并检查溢出，不把centroid的`partition_count`成本固化到通用层。
+- partition model与segmented quantization model分别声明prepared-query内存；组合query plan计入两者瞬时峰值，
+  overlay ID/引用及query normalization都在共享查询内存reservation成功后分配。
+- KNN按固定`nprobe`读取物理连续量化range并通过Point Route读取唯一FP32页；overlay候选深度至少为
+  `k + tenant_overlay_count`。VectorRerank直接定位FP32 authority，不把近似分数作为公开最终分数。
+- 管理scrub重新读取底层六文件，预付完整候选/I/O上界并继承调用方绝对deadline。同步启动使用显式unbounded lifecycle
+  deadline，不改变普通请求必须有deadline的合同。
+
+## 自动验证
+
+真实六文件测试先通过Store workspace发布代际，再经`IndexMemoryRuntime::open_range`重启打开。测试覆盖：
+
+- format 1.3 capability与descriptor/Manifest绑定；
+- 打开后96条记录统计、KNN、显式rerank、delta upsert overlay和FullArtifact管理scrub；
+- 同长度量化模型payload单bit损坏：header内存规划成功，但完整打开返回`ARTIFACT_SCRUB_CORRUPT`，未发布Index；
+- provider声明assignment工作量，预算按`records × work_per_assignment`执行；
+- 完整crate测试、严格Clippy、x86-64/ARM64编译和架构/正式文档门禁。
+
+## 尚未关闭
+
+该里程碑不等于format 1.3正式激活。Provider writer仍未接入组合六文件producer，`preferred_format`尚未原子切换；
+backup/restore E2E、原生ARM64互产互读、物理HDD cold/warm/mixed性能、故障注入和长期RSS仍需完成。ADR-0320要求
+这些门禁完成后删除1.0～1.2生产分支，只保留1.3。

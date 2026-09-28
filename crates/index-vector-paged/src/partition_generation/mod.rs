@@ -22,7 +22,9 @@ pub use scrub::{
     PartitionedFullArtifactScrubReport, PartitionedFullScrubBudgets,
     scrub_partitioned_full_artifact,
 };
+pub(crate) use scrub_model::verify_and_open_model_self_describing;
 pub use scrub_plan::PartitionedFullScrubPlan;
+pub(crate) use scrub_quantization_model::verify_and_open_quantization_model_self_describing;
 pub use scrub_route::PointRouteDataScrubReport;
 pub use self_scrub::{PartitionedSelfScrubConfig, scrub_partitioned_full_artifact_self_describing};
 pub use source::{PairedPartitionRangeSource, PairedPartitionRangeVerification};
