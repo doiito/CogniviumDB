@@ -1,7 +1,7 @@
 # ADR 0303：分区向量配置、Runtime注册与1.3激活边界
 
-> 兼容策略已由ADR-0320取代：首次正式发布只支持分页向量format 1.3。本ADR保留的1.0～1.2硬闸仅记录开发顺序，
-> 不再是最终产品兼容要求。
+> 兼容策略已由ADR-0320取代，生产入口切换由ADR-0328完成：首次正式发布只支持分页向量format 1.3。
+> 本ADR保留的1.0～1.2硬闸仅记录开发顺序，不再描述当前实现或最终产品兼容要求。
 
 - 状态：Accepted；配置与Runtime依赖注入阶段
 - 日期：2026-09-28
@@ -34,9 +34,9 @@
 分页存储crate的依赖。数据库Runtime负责注册内置portable centroid provider；测试和嵌入式调用者可注入
 其他实现，重复ID仍由registry失败关闭。
 
-## 版本硬闸
+## 版本硬闸（历史阶段）
 
-本阶段不提高`preferred_format`，Provider仍只接受1.0～1.2。带`partitioning`的配置可独立规范化和验证，
+本阶段曾不提高`preferred_format`，Provider只接受1.0～1.2。带`partitioning`的配置可独立规范化和验证，
 但与1.0～1.2 descriptor组合必须返回稳定的`UNSUPPORTED_INDEX_FORMAT`；1.3 descriptor也继续拒绝，直至
 以下项目同时存在并通过门禁：partition model、partition-local FP32/量化数据、partition directory、
 point-route、双向scrub、查询、备份恢复和完整原子producer。
@@ -57,6 +57,5 @@ builder/open/query/scrub和E2E，不允许中间状态生成可发布的1.3 Mani
 
 ## 结果
 
-后续format 1.3组件获得稳定、可扩展且可注入的配置与runtime入口，同时保持旧格式字节兼容和明确的
-fail-closed激活边界。代价是配置可先被规范化但暂不能绑定可发布descriptor；这是防止伪1.3制品的有意
-过渡状态。
+后续format 1.3组件获得了稳定、可扩展且可注入的配置与runtime入口。该过渡硬闸已经由ADR-0328移除，
+当前只接受1.3且不再保持开发期旧格式字节兼容；明确的版本字段和fail-closed未知版本拒绝继续保留。

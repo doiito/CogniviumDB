@@ -1,6 +1,6 @@
 # ADR 0319：分区代际 Provider 打开生命周期
 
-- 状态：Implemented；1.3 external produce/read/open/restart链路完成，默认切换仍开放
+- 状态：Implemented；1.3 external produce/read/open/restart及唯一格式切换已完成
 - 日期：2026-09-28
 - 关联：ADR-0315、ADR-0318
 
@@ -37,8 +37,8 @@ Route定位FP32 authority页，不经过量化近似评分。
 ## 激活边界
 
 本ADR已关闭1.3制品的Provider external produce与Engine restart读取设计，ADR-0322已关闭完整数据库backup/restore E2E。
-完成双原生架构互产互读、物理HDD性能/故障门禁及长期RSS证据后，按ADR-0320一次性将唯一格式切换为1.3并删除
-1.0～1.2生产分支。
+ADR-0328已在软件正确性、恢复和故障门禁闭合后一次性将唯一格式切换为1.3并删除1.0～1.2生产分支。
+双原生架构互产互读、物理HDD性能/故障门禁及长期RSS证据继续作为正式发布门禁。
 
 ## 实现结果
 

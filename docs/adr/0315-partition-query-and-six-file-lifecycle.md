@@ -1,7 +1,7 @@
 # ADR 0315：分区查询内核与六文件生命周期
 
-> ADR-0320已取代“保留1.2默认格式”的兼容决定。六文件1.3是首次正式发布的唯一分页向量格式；切换仍须在完整
-> producer/open/scrub/恢复链路闭合后原子完成。
+> ADR-0320已取代“保留1.2默认格式”的兼容决定；ADR-0328已经完成生产入口原子切换。六文件1.3是首次正式
+> 发布的唯一分页向量格式。本ADR中的激活顺序保留为历史验收记录。
 
 - 状态：Accepted；六文件base查询与overlay合并内核已实现，Engine生命周期继续推进
 - 日期：2026-09-28
@@ -87,9 +87,8 @@ insert/update按相同metric对FP32向量精确评分，最后用稳定ID tie-br
 2. 已把quantization model加入组合plan、workspace、故障矩阵和发布后六文件scrub；
 3. 已实现partition probe、directory批量定位、量化候选scan与FP32精排内核；
 4. 已接入overlay合并；继续接入Engine build/open/backup/restore和E2E；
-5. 通过百万级RSS、领域Recall、真实持久盘HDD、x86-64/ARM64原生互产互读门禁后，一次性打开1.3。
-
-本ADR的范围读取基础完成不改变`preferred_format=1.2`，也不放宽1.3拒绝条件。
+5. ADR-0328已在软件正确性门禁闭合后一次性把所有生产入口切换至1.3；百万级RSS、领域Recall、真实
+   物理HDD、x86-64/ARM64原生互产互读仍是正式发布认证门禁，不是保留开发期旧格式的理由。
 
 ## 验收
 

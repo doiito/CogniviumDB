@@ -23,8 +23,9 @@ RaBitQ provider只声明欧氏metric，因此Poincaré Ball和Lorentz Hyperboloi
    绑定，禁止不同曲率之间复用查询或模型。
 4. partitioner/quantizer capability按六种metric显式声明，不把“provider自行校验”当作可发现能力。通用registry、planner和
    runtime仍只依赖SPI，不硬编码provider ID。
-5. 双曲format 1.3配置必须显式选择single-partition和exact-FP32 provider，并满足`partition_count = nprobe =
-   max_partitions_per_tenant = 1`。普通欧氏默认继续使用centroid与RaBitQ；在完成所有发布门禁前`preferred_format`保持1.2。
+5. 双曲format 1.3配置必须使用single-partition和exact-FP32 provider，并满足`partition_count = nprobe =
+   max_partitions_per_tenant = 1`。ADR-0328完成1.3唯一格式切换后，最小双曲配置会自动选择该精确组合；
+   高维L2/Cosine最小配置选择centroid与RaBitQ4，显式算法选择仍保持可扩展。
 
 ## 资源与性能边界
 

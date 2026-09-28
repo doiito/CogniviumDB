@@ -183,14 +183,16 @@ WAL 恢复内存由独立 `WalRecoveryMemory` capability 管理，但其 child �
 
 `Wal`、主存储和派生检索结构不共享事务所有权。StorageEngine 通过 prepare/publish 边界扩展；全文、向量和其他索引通过 IndexProvider/IndexRegistry 注册，只能通过 generation/watermark 激活。权威租户、状态、时态和证据过滤仍留在 Engine。任何新索引都必须有精确结果差分、故障恢复和 stale-index 回退测试。
 
-向量量化同时提供整体 artifact 与共享模型分段 SPI。分段训练只依赖可重放顺序 source；模型
-拥有中心/旋转/码本，码页只保存模型摘要绑定的记录，prepared query 以类型安全的进程内状态
-完成一次预处理后跨页复用。分页存储只能通过 registry/trait 打开模型和页，不得解析具体算法
-布局；format 1.2 把model/code-directory/code-route/code-data作为四个可选artifact，外排最终run
-可重放训练并按精确页边界编码。租户码页按物理offset合并顺序extent，近似码只产生候选，现有
-FP32 page route保留最终距离、overlay合并和稳定排序所有权。配置未显式启用时不生成或读取这些
-文件，1.0/1.1继续兼容。详见
-[ADR-0296](adr/0296-segmented-vector-quantization-cold-scan.md)。
+向量量化同时提供整体artifact与共享模型分段SPI。分段训练只依赖可重放顺序source；模型拥有
+中心、旋转和码本，码页只保存模型摘要绑定的记录，prepared query以类型安全的进程内状态完成
+一次预处理后跨页复用。分页存储只能通过registry/trait打开模型和页，不得解析具体算法布局。
+当前唯一分页向量磁盘合同是format 1.3六文件：partition model、quantization model、分区连续
+FP32 authority data、quantized candidate data、Partition Directory和Point Route。构建固定走
+External profile→spill/merge→六文件发射；发布后必须range reopen并完成跨文件FullArtifact scrub。
+近似码只产生候选，Point Route定位的FP32 authority保留最终距离、overlay合并和稳定排序所有权。
+配置缺项在生成摘要前补成完整相容的算法对；显式算法仍由不可替换registry与资源合同验证。
+开发期1.0～1.2 reader/writer已删除，未知版本在artifact/workspace I/O前拒绝。详见
+[ADR-0328](adr/0328-format-1-3-single-production-path.md)。
 
 FP32 routed rerank另有算法无关的有界extent planner。候选页先按物理offset排序；量化配置可用
 `rerank_max_gap_bytes`允许一个scan extent内跨越小间隙，以额外顺序字节换取更少positioned read。

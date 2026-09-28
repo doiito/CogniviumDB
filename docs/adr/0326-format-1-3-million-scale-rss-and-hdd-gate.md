@@ -7,8 +7,8 @@
 ## 背景
 
 小数据功能、故障与格式变异门禁不能证明format 1.3在百万向量上仍保持External流式内存边界，也不能给出六文件构建、
-FullArtifact打开和分区查询在真实持久介质上的I/O放大。既有paged-vector性能入口覆盖1.0～1.2精确/量化布局，不得外推到
-1.3的双模型训练、locality sort、六文件派生、打开时完整scrub和partition query。
+FullArtifact打开和分区查询在真实持久介质上的I/O放大。历史paged-vector性能入口曾覆盖1.0～1.2精确/量化布局，
+这些入口已随旧格式删除且其结果不得外推到1.3的双模型训练、locality sort、六文件派生、打开时完整scrub和partition query。
 
 进程内读取`VmHWM`也不能作为独立case的RSS证据：高水位不会下降，会被先前测试和其他codec case污染。因此规模门禁必须
 把构建和打开/查询放进独立子进程，并把逻辑内存账本、进程RSS、workspace、系统I/O和块设备I/O同时记录。

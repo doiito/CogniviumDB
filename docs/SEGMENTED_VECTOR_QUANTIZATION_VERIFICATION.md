@@ -1,5 +1,9 @@
 # 分段向量量化与分页冷扫描验证
 
+> 历史验证说明：本文记录曾用于开发期format 1.2的算法与性能取舍。ADR-0320/0328已经删除该磁盘格式的
+> 生产reader/writer；本文不代表当前产品支持1.2。共享模型SPI、量化provider、运行时内核和质量方法仍由
+> format 1.3六文件路径复用，当前状态以`VECTOR_FORMAT_1_3_SINGLE_PATH_VERIFICATION.md`为准。
+
 日期：2026-09-27。范围：ADR-0296/0297 的 provider-neutral SPI、共享模型 Extended RaBitQ
 4/7-bit provider、portable model/page artifact，以及分页向量format 1.2的构建、range-open、
 候选扫描和FP32精确重排。该能力已形成显式opt-in的完整软件路径；尚无领域质量与物理HDD
