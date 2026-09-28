@@ -44,6 +44,8 @@ impl ExtendedRaBitQ {
             supports_l2_squared: false,
             supports_cosine: true,
             supports_inner_product: false,
+            supports_poincare: false,
+            supports_lorentz: false,
             reports_error_estimate: true,
             portable_artifact: true,
         }
@@ -526,6 +528,7 @@ mod tests {
         VectorQuantizationSpec {
             dimension,
             metric,
+            curvature_bits: 1.0_f64.to_bits(),
             build_seed: 0x5eed,
         }
     }

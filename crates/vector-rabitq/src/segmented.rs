@@ -51,6 +51,8 @@ impl SegmentedExtendedRaBitQ {
             supports_l2_squared: false,
             supports_cosine: true,
             supports_inner_product: false,
+            supports_poincare: false,
+            supports_lorentz: false,
             reports_error_estimate: true,
             portable_artifact: true,
         }
@@ -647,6 +649,7 @@ fn validate_prepared(
         || query.format != identity.format
         || query.dimension != spec.dimension
         || query.metric != spec.metric
+        || query.curvature_bits != spec.curvature_bits
         || &query.model_digest != model_digest
     {
         return Err(contract(
@@ -738,6 +741,7 @@ mod tests {
         VectorQuantizationSpec {
             dimension: 65,
             metric,
+            curvature_bits: 1.0_f64.to_bits(),
             build_seed: seed,
         }
     }

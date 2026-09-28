@@ -22,6 +22,8 @@ cognivium-resource-governor = { path = "../resource-governor" }
 cognivium-testkit = { path = "../testkit" }
 cognivium-vector-rabitq = { path = "../vector-rabitq" }
 cognivium-vector-partition-centroid = { path = "../vector-partition-centroid" }
+cognivium-vector-partition-single = { path = "../vector-partition-single" }
+cognivium-vector-segmented-exact = { path = "../vector-segmented-exact" }
 tempfile = "3.27.0"
 
 [lints]

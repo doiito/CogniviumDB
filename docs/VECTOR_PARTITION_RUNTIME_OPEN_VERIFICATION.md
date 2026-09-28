@@ -31,11 +31,15 @@
 - 打开后96条记录统计、KNN、显式rerank、delta upsert overlay和FullArtifact管理scrub；
 - 同长度量化模型payload单bit损坏：header内存规划成功，但完整打开返回`ARTIFACT_SCRUB_CORRUPT`，未发布Index；
 - provider声明assignment工作量，预算按`records × work_per_assignment`执行；
+- Poincaré/Lorentz通过single-partition与exact-FP32 provider完成external build、六文件发布、重开、全候选扫描、
+  FP32精排、overlay和FullArtifact验证，结果逐bit等于统一精确距离oracle；
+- format 1.3查询补齐量化records/pages/extents/bytes观测，不再只统计旧1.2量化路径；
 - 完整crate测试、严格Clippy、x86-64/ARM64编译和架构/正式文档门禁。
 
 ## 尚未关闭
 
 该里程碑不等于format 1.3正式激活。Provider external writer已接入组合六文件producer，但`preferred_format`尚未原子切换；
 完整数据库backup/restore E2E已由[Format 1.3备份恢复验证](VECTOR_FORMAT_1_3_BACKUP_RESTORE_VERIFICATION.md)关闭；
-原生ARM64互产互读、物理HDD cold/warm/mixed性能、完整故障矩阵和长期RSS仍需完成。双曲距离还需要在单一1.3布局中
-关闭生产能力边界。ADR-0320要求这些门禁完成后删除1.0～1.2生产分支，只保留1.3。
+原生ARM64互产互读、物理HDD cold/warm/mixed性能、完整故障矩阵和长期RSS仍需完成。双曲距离的1.3正确性能力边界已由
+[ADR-0323](adr/0323-format-1-3-hyperbolic-exact-baseline.md)关闭，但高压缩近似后端、领域质量和物理性能仍开放。ADR-0320
+要求全部发布门禁完成后删除1.0～1.2生产分支，只保留1.3。

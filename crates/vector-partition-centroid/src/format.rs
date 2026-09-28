@@ -57,6 +57,7 @@ pub(crate) fn encode(
     }
     let payload_crc = checksum::hash(&output[HEADER_BYTES..]);
     output[72..76].copy_from_slice(&payload_crc.to_le_bytes());
+    output[80..88].copy_from_slice(&spec.curvature_bits.to_le_bytes());
     let header_crc = header_crc(&output[..HEADER_BYTES]);
     output[HEADER_CRC_OFFSET..HEADER_CRC_OFFSET + 4].copy_from_slice(&header_crc.to_le_bytes());
     Ok(output)
@@ -91,6 +92,7 @@ pub(crate) fn inspect(
         .map_err(|_| limit("centroid payload exceeds address space"))?;
     let payload_crc = reader.u32()?;
     let stored_header_crc = reader.u32()?;
+    let curvature_bits = reader.u64()?;
     if reader.remaining().iter().any(|byte| *byte != 0) {
         return Err(corrupt("centroid artifact reserved bytes are nonzero"));
     }
@@ -105,6 +107,7 @@ pub(crate) fn inspect(
         || locality_key_bytes != 16
         || max_training_vectors != spec.max_training_vectors
         || build_seed != spec.build_seed
+        || curvature_bits != spec.curvature_bits
         || sampled_vector_count > training_vector_count
         || sampled_vector_count > spec.max_training_vectors
         || payload_bytes != expected_payload

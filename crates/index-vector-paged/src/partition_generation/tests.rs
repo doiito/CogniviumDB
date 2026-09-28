@@ -154,6 +154,7 @@ impl TestQuantizationModel {
         let spec = VectorQuantizationSpec {
             dimension: 256,
             metric: VectorMetric::L2,
+            curvature_bits: 1.0_f64.to_bits(),
             build_seed: 0x1020_3040_5060_7080,
         };
         let quantizer = SegmentedRaBitQ4::new();
@@ -199,6 +200,7 @@ impl TestModel {
         let spec = VectorPartitioningSpec {
             dimension: 256,
             metric: VectorMetric::L2,
+            curvature_bits: 1.0_f64.to_bits(),
             build_seed: 0x0102_0304_0506_0708,
             partition_count: 8,
             max_training_vectors: 32,
@@ -720,7 +722,7 @@ fn persistent_generation_publishes_six_verified_finals_and_cleans_scratch() {
     }
     assert_eq!(
         golden.finalize().to_hex().as_str(),
-        "8d65cbdabd651e956b5111e5c6f100907b5acc9b733d0470dae031178f33070c"
+        "5d36a1ec0a122f733bdc3076923a65c5e73c1559402a32e1d8fd65a677215003"
     );
     assert_eq!(
         receipt.directory_final_scrub.fp32_covered_bytes,

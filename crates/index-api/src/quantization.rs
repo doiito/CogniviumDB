@@ -11,7 +11,7 @@ use cognivium_common::{Digest, ResourceBudget, Result, StableError};
 use cognivium_types::ProviderId;
 use serde::{Deserialize, Serialize};
 
-use crate::{FormatVersion, VectorMetric, memory::IndexMemoryEstimate};
+use crate::{FormatVersion, VectorMetric, VectorMetricSpec, memory::IndexMemoryEstimate};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -44,6 +44,10 @@ pub struct VectorQuantizerCapabilities {
     pub supports_cosine: bool,
     #[serde(default)]
     pub supports_inner_product: bool,
+    #[serde(default)]
+    pub supports_poincare: bool,
+    #[serde(default)]
+    pub supports_lorentz: bool,
     pub reports_error_estimate: bool,
     pub portable_artifact: bool,
 }
@@ -55,7 +59,9 @@ impl VectorQuantizerCapabilities {
             || (!self.supports_l2
                 && !self.supports_l2_squared
                 && !self.supports_cosine
-                && !self.supports_inner_product)
+                && !self.supports_inner_product
+                && !self.supports_poincare
+                && !self.supports_lorentz)
             || !self.portable_artifact
         {
             return Err(contract("vector quantizer capabilities are invalid"));
@@ -69,7 +75,8 @@ impl VectorQuantizerCapabilities {
             VectorMetric::Cosine => self.supports_cosine,
             VectorMetric::L2Squared => self.supports_l2_squared,
             VectorMetric::InnerProduct => self.supports_inner_product,
-            VectorMetric::Poincare | VectorMetric::Lorentz => false,
+            VectorMetric::Poincare => self.supports_poincare,
+            VectorMetric::Lorentz => self.supports_lorentz,
         }
     }
 }
@@ -79,6 +86,9 @@ impl VectorQuantizerCapabilities {
 pub struct VectorQuantizationSpec {
     pub dimension: u32,
     pub metric: VectorMetric,
+    /// Canonical IEEE-754 bits for the positive magnitude of the metric's
+    /// negative curvature. Euclidean metrics require `1.0`.
+    pub curvature_bits: u64,
     pub build_seed: u64,
 }
 
@@ -87,7 +97,13 @@ impl VectorQuantizationSpec {
         if self.dimension == 0 {
             return Err(contract("vector quantization dimension must be positive"));
         }
+        self.metric_spec()?;
         Ok(self)
+    }
+
+    pub fn metric_spec(self) -> Result<VectorMetricSpec> {
+        VectorMetricSpec::new(self.metric, f64::from_bits(self.curvature_bits))
+            .map_err(|error| StableError::new(error.code, error.message))
     }
 
     pub fn digest(self, identity: &VectorQuantizerIdentity) -> Result<Digest> {
@@ -319,6 +335,8 @@ mod tests {
                 supports_l2_squared: false,
                 supports_cosine: false,
                 supports_inner_product: false,
+                supports_poincare: false,
+                supports_lorentz: false,
                 reports_error_estimate: false,
                 portable_artifact: true,
             }
@@ -398,6 +416,7 @@ mod tests {
         let spec = VectorQuantizationSpec {
             dimension: 64,
             metric: VectorMetric::L2,
+            curvature_bits: 1.0_f64.to_bits(),
             build_seed: 7,
         };
         assert!(
@@ -419,6 +438,23 @@ mod tests {
             }
             .validate()
             .is_err()
+        );
+        assert!(
+            VectorQuantizationSpec {
+                curvature_bits: 0.5_f64.to_bits(),
+                ..spec
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            VectorQuantizationSpec {
+                metric: VectorMetric::Poincare,
+                curvature_bits: 0.5_f64.to_bits(),
+                ..spec
+            }
+            .validate()
+            .is_ok()
         );
     }
 }

@@ -31,6 +31,7 @@ fn spec(
     cognivium_index_api::partitioning::VectorPartitioningSpec {
         dimension: 2,
         metric,
+        curvature_bits: 1.0_f64.to_bits(),
         build_seed: seed,
         partition_count: 2,
         max_training_vectors: 4,
@@ -70,7 +71,7 @@ fn training_is_deterministic_bounded_and_portable() {
     assert_eq!(shape.artifact_bytes as usize, artifact_a.len());
     assert_eq!(
         shape.model_digest.value,
-        "78f9c4cf8a6ad49bce0bd985b2b0f961f7c38932b4da95bfa5b1e419228bf29e"
+        "de665f2402159ffd5b1809cd767bd0963b6c6ae69d958d30bb2b1624cab68f38"
     );
 }
 

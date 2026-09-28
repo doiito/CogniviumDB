@@ -110,6 +110,8 @@ fn capabilities(kind: QuantizerKind) -> VectorQuantizerCapabilities {
         supports_l2_squared: true,
         supports_cosine: true,
         supports_inner_product: true,
+        supports_poincare: false,
+        supports_lorentz: false,
         reports_error_estimate: false,
         portable_artifact: true,
     }

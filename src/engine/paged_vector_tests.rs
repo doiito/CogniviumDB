@@ -474,6 +474,121 @@ fn format_1_3_generation_backup_restores_reopens_and_fails_closed_on_damage() {
 }
 
 #[test]
+fn format_1_3_hyperbolic_generation_activates_and_restarts_through_engine_registry() {
+    for (case, metric, curvature, point) in [
+        ("poincare", "poincare", 4.0, vec![0.1, 0.0]),
+        ("lorentz", "lorentz", 4.0, vec![0.5, 0.0]),
+    ] {
+        let directory = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+        let mut observation = super::tests::input();
+        observation.embedding = point.clone();
+        let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+        let claim_id = db
+            .ingest("tenant-a", &format!("format-1-3-{case}"), observation)
+            .unwrap()
+            .claim_ids[0]
+            .clone();
+        db.build_index_generation_for_test_format(
+            "system",
+            &format!("build-format-1-3-{case}"),
+            &IndexBuildRequest {
+                index_id: "claim-vector".into(),
+                provider: "builtin.vector.paged-exact".into(),
+                config: serde_json::json!({
+                    "dimension": 2,
+                    "metric": metric,
+                    "curvature": curvature,
+                    "data_page_bytes": 16 * 1024,
+                    "directory_leaf_bytes": 16 * 1024,
+                    "compression": "adaptive_lz4_fast",
+                    "candidate_quantization": {
+                        "provider_id": "builtin.vector.segmented-exact-fp32",
+                        "build_seed": 17,
+                        "rerank_factor": 8,
+                        "exact_scan_threshold": 1,
+                        "maximum_model_file_bytes": 1024 * 1024,
+                        "maximum_model_resident_bytes": 1024 * 1024
+                    },
+                    "partitioning": {
+                        "provider_id": "builtin.vector.partition.single",
+                        "build_seed": 17,
+                        "partition_count": 1,
+                        "max_training_vectors": 16,
+                        "training_iterations": 1,
+                        "nprobe": 1,
+                        "max_partitions_per_tenant": 1,
+                        "maximum_partition_skew_permille": 1_000,
+                        "point_route_node_bytes": 64 * 1024,
+                        "partition_directory_node_bytes": 64 * 1024,
+                        "maximum_model_file_bytes": 1024 * 1024,
+                        "maximum_model_resident_bytes": 1024 * 1024
+                    }
+                }),
+            },
+            FormatVersion { major: 1, minor: 3 },
+        )
+        .unwrap();
+        db.activate_index_generation(
+            "system",
+            "claim-vector",
+            &format!("activate-format-1-3-{case}"),
+            &IndexActivationRequest {
+                generation: 2,
+                expected_active_generation: None,
+            },
+        )
+        .unwrap();
+        let request = RetrievalRequest {
+            query: "knowledge graph".into(),
+            query_vector: point,
+            max_hops: 1,
+            max_candidates: 10,
+            max_evidence: 10,
+            valid_time: Some(1),
+            snapshot_seq: None,
+            mode: RetrievalMode::Strict,
+        };
+        assert!(
+            db.retrieve("tenant-a", &request)
+                .unwrap()
+                .facts
+                .iter()
+                .any(|fact| fact.claim.id == claim_id)
+        );
+        assert!(db.metrics().unwrap().paged_vector_io.quantized_queries > 0);
+        let vector_scrub = db
+            .verify()
+            .unwrap()
+            .index_scrubs
+            .into_iter()
+            .find(|scrub| scrub.index_id.as_str() == "claim-vector")
+            .unwrap();
+        assert_eq!(vector_scrub.integrity.checked_files, 6);
+        drop(db);
+
+        let reopened = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+        assert!(
+            reopened
+                .retrieve("tenant-a", &request)
+                .unwrap()
+                .facts
+                .iter()
+                .any(|fact| fact.claim.id == claim_id)
+        );
+        let active = reopened
+            .index_generations("system", "claim-vector")
+            .unwrap()
+            .into_iter()
+            .find(|record| record.state == LifecycleState::Active)
+            .unwrap();
+        assert_eq!(
+            active.descriptor.format,
+            FormatVersion { major: 1, minor: 3 }
+        );
+    }
+}
+
+#[test]
 fn database_verify_rejects_active_paged_vector_damage_after_activation() {
     let directory = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
     let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();

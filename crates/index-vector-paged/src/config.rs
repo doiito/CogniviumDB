@@ -109,6 +109,7 @@ impl PagedVectorPartitioning {
         VectorPartitioningSpec {
             dimension: config.dimension,
             metric: config.metric,
+            curvature_bits: config.curvature.to_bits(),
             build_seed: self.build_seed,
             partition_count: self.partition_count,
             max_training_vectors: self.max_training_vectors,
@@ -145,6 +146,7 @@ impl PagedVectorCandidateQuantization {
         VectorQuantizationSpec {
             dimension: config.dimension,
             metric: config.metric,
+            curvature_bits: config.curvature.to_bits(),
             build_seed: self.build_seed,
         }
     }
@@ -269,7 +271,6 @@ pub(crate) fn validate_config(config: &PagedVectorConfig) -> Result<()> {
             })
         || config.partitioning.as_ref().is_some_and(|partitioning| {
             config.candidate_quantization.is_none()
-                || !matches!(config.metric, VectorMetric::L2 | VectorMetric::Cosine)
                 || partitioning.provider().is_err()
                 || partitioning.spec(config).validate().is_err()
                 || u64::from(partitioning.partition_count) > config.max_documents
@@ -477,6 +478,7 @@ mod tests {
         invalid.push(value);
         let mut value = valid.clone();
         value.metric = VectorMetric::InnerProduct;
+        value.curvature = 0.5;
         invalid.push(value);
         let mut value = valid.clone();
         value.partitioning.as_mut().unwrap().provider_id.clear();

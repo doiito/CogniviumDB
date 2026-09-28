@@ -33,8 +33,10 @@ canonical curvature。分页 artifact 继续由 canonical config digest 和 desc
 失败关闭。
 
 `builtin.vector.graph` 使用真实双曲距离构图、遍历和最终 FP32 authority table 精排，因此交付的是双曲 HNSW-like 候选图，
-不是切空间等价声明。`builtin.vector.paged` 提供持久页上的精确全扫描和候选重排 oracle。当前 RaBitQ、binary/PQ 或未来
-DiskANN 后端只有在 capability 明确声明双曲 metric 后才能启用；本阶段对双曲配置失败关闭，不用欧氏量化分数冒充双曲距离。
+不是切空间等价声明。`builtin.vector.paged` 提供持久页上的精确全扫描和候选重排 oracle。RaBitQ、binary/PQ 或未来
+DiskANN 后端只有在 capability 明确声明双曲 metric 后才能启用，不用欧氏量化分数冒充双曲距离。ADR-0323进一步为
+format 1.3增加无粗筛的single-partition和exact-FP32 segmented provider，作为不损失召回的六文件正确性基线；它不改变
+RaBitQ的拒绝边界。
 
 ## 数值与安全门禁
 

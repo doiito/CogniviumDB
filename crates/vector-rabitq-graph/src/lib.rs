@@ -512,6 +512,7 @@ fn quantization_spec(spec: VectorBuildSpec) -> VectorQuantizationSpec {
     VectorQuantizationSpec {
         dimension: spec.dimension,
         metric: spec.metric,
+        curvature_bits: spec.curvature.to_bits(),
         build_seed: spec.build_seed,
     }
 }

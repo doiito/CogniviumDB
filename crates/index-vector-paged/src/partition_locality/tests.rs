@@ -480,6 +480,7 @@ fn verified_locality_run_is_a_replayable_fp32_partition_data_source() {
     let quant_spec = VectorQuantizationSpec {
         dimension: data_identity.dimension,
         metric: VectorMetric::L2,
+        curvature_bits: 1.0_f64.to_bits(),
         build_seed: 19,
     };
     let mut training = TrainingVectors(
@@ -724,6 +725,7 @@ fn replayed_authority_profiles_assigns_and_sorts_without_collecting_assigned_rec
     let spec = VectorPartitioningSpec {
         dimension: 4,
         metric: VectorMetric::L2,
+        curvature_bits: 1.0_f64.to_bits(),
         build_seed: 7,
         partition_count: 2,
         max_training_vectors: 3,

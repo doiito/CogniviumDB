@@ -54,6 +54,7 @@ impl CentroidPartitionModel {
             || query.format != self.identity.format
             || query.dimension != self.spec.dimension
             || query.metric != self.spec.metric
+            || query.curvature_bits != self.spec.curvature_bits
             || query.model_digest != self.shape.model_digest
         {
             return Err(contract(

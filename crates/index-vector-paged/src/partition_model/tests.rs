@@ -39,6 +39,7 @@ fn spec(metric: VectorMetric) -> VectorPartitioningSpec {
     VectorPartitioningSpec {
         dimension: 4,
         metric,
+        curvature_bits: 1.0_f64.to_bits(),
         build_seed: 0x0102_0304_0506_0708,
         partition_count: 2,
         max_training_vectors: 3,
@@ -161,6 +162,7 @@ fn mismatched_identity_shape_artifact_and_metric_fail_before_emission() {
     );
     let mut unsupported = spec;
     unsupported.metric = VectorMetric::InnerProduct;
+    unsupported.curvature_bits = 0.5_f64.to_bits();
     assert!(
         PartitionModelFileEmitter::new(
             VectorPartitionerIdentity {
@@ -181,7 +183,7 @@ fn cross_architecture_file_digest_is_frozen() {
     let bytes = encode(VectorMetric::L2);
     assert_eq!(
         blake3::hash(&bytes).to_hex().as_str(),
-        "4fa65f35d32d965c8b4164bbd3a2f61d41d7c4860a0c6be069e60d545cf24db6"
+        "9e7a3e3cb4bd930238db61440201ede84c6a8b8193887dd7e91d05f1ae1751ec"
     );
 }
 

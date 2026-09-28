@@ -100,6 +100,12 @@ pub(super) fn search(
         &changes,
         budget,
     )?;
+    index.resources.metrics.record_quantized_scan(
+        result.scanned_quantized_records,
+        result.scanned_quantized_pages,
+        result.scanned_quantized_extents,
+        result.scanned_quantized_bytes,
+    );
     candidate_set(
         index.descriptor.domain,
         snapshot,

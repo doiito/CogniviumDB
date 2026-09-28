@@ -49,6 +49,10 @@ impl VectorPartitioner for PortableCentroidPartitioner {
         VectorPartitionerCapabilities {
             supports_l2: true,
             supports_cosine: true,
+            supports_l2_squared: false,
+            supports_inner_product: false,
+            supports_poincare: false,
+            supports_lorentz: false,
             portable_artifact: true,
             locality_key_bytes: 16,
         }

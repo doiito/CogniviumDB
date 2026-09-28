@@ -244,6 +244,7 @@ fn binding_digest(identity: &VectorQuantizerIdentity, spec: VectorBuildSpec) -> 
     let quantization = cognivium_index_api::quantization::VectorQuantizationSpec {
         dimension: spec.dimension,
         metric: spec.metric,
+        curvature_bits: spec.curvature.to_bits(),
         build_seed: spec.build_seed,
     };
     let bytes = serde_json::to_vec(&(identity, quantization))

@@ -14,6 +14,9 @@ use super::{corrupt, quantized_extent};
 pub(super) struct CandidateScan {
     pub values: Vec<ScoredId>,
     pub scanned_records: u64,
+    pub scanned_pages: usize,
+    pub scanned_extents: usize,
+    pub scanned_bytes: u64,
 }
 
 pub(super) fn scan(
@@ -30,6 +33,9 @@ pub(super) fn scan(
         .ok_or_else(|| corrupt("partition query model lost its fixed-width code port"))?;
     let mut top = StableTopK::new(candidate_limit);
     let mut scanned_records = 0_u64;
+    let mut scanned_pages = 0_usize;
+    let mut scanned_extents = 0_usize;
+    let mut scanned_bytes = 0_u64;
     for (key, range) in ranges {
         if &key.tenant != tenant {
             return Err(corrupt("partition query range crosses its tenant"));
@@ -61,9 +67,21 @@ pub(super) fn scan(
         scanned_records = scanned_records
             .checked_add(report.checked_records)
             .ok_or_else(|| super::limit("partition query scanned record count overflows"))?;
+        scanned_pages = scanned_pages
+            .checked_add(report.checked_pages as usize)
+            .ok_or_else(|| super::limit("partition query scanned page count overflows"))?;
+        scanned_extents = scanned_extents
+            .checked_add(1)
+            .ok_or_else(|| super::limit("partition query scanned extent count overflows"))?;
+        scanned_bytes = scanned_bytes
+            .checked_add(report.checked_bytes)
+            .ok_or_else(|| super::limit("partition query scanned byte count overflows"))?;
     }
     Ok(CandidateScan {
         values: top.finish(),
         scanned_records,
+        scanned_pages,
+        scanned_extents,
+        scanned_bytes,
     })
 }

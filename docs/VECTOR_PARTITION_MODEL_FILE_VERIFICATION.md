@@ -28,7 +28,7 @@
 长度、artifact摘要和不支持metric，以及emitter二次消费。跨x86-64/ARM64固定fixture文件BLAKE3为：
 
 ```text
-4fa65f35d32d965c8b4164bbd3a2f61d41d7c4860a0c6be069e60d545cf24db6
+9e7a3e3cb4bd930238db61440201ede84c6a8b8193887dd7e91d05f1ae1751ec
 ```
 
 真实持久文件系统上的`LocalArtifactStore` E2E另验证精确容量预留、Store-owned final、写后range readback、

@@ -10,13 +10,16 @@ use serde::{Deserialize, Serialize};
 
 use crate::memory::IndexMemoryEstimate;
 use crate::segmented_quantization::ReplayableVectorSource;
-use crate::{FormatVersion, VectorMetric};
+use crate::{FormatVersion, VectorMetric, VectorMetricSpec};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct VectorPartitioningSpec {
     pub dimension: u32,
     pub metric: VectorMetric,
+    /// Canonical IEEE-754 curvature bits. The field is part of the portable
+    /// model identity even for metric-independent partitioners.
+    pub curvature_bits: u64,
     pub build_seed: u64,
     pub partition_count: u32,
     pub max_training_vectors: u64,
@@ -27,7 +30,6 @@ impl VectorPartitioningSpec {
     pub fn validate(self) -> Result<Self> {
         if self.dimension == 0
             || self.dimension > 65_536
-            || !matches!(self.metric, VectorMetric::L2 | VectorMetric::Cosine)
             || self.partition_count == 0
             || self.partition_count > 1_048_576
             || self.max_training_vectors == 0
@@ -37,7 +39,13 @@ impl VectorPartitioningSpec {
         {
             return Err(contract("vector partitioning specification is invalid"));
         }
+        self.metric_spec()?;
         Ok(self)
+    }
+
+    pub fn metric_spec(&self) -> Result<VectorMetricSpec> {
+        VectorMetricSpec::new(self.metric, f64::from_bits(self.curvature_bits))
+            .map_err(|error| StableError::new(error.code, error.message))
     }
 }
 
@@ -67,13 +75,26 @@ impl VectorPartitionerIdentity {
 pub struct VectorPartitionerCapabilities {
     pub supports_l2: bool,
     pub supports_cosine: bool,
+    #[serde(default)]
+    pub supports_l2_squared: bool,
+    #[serde(default)]
+    pub supports_inner_product: bool,
+    #[serde(default)]
+    pub supports_poincare: bool,
+    #[serde(default)]
+    pub supports_lorentz: bool,
     pub portable_artifact: bool,
     pub locality_key_bytes: u8,
 }
 
 impl VectorPartitionerCapabilities {
     pub fn validate(self) -> Result<Self> {
-        if (!self.supports_l2 && !self.supports_cosine)
+        if (!self.supports_l2
+            && !self.supports_cosine
+            && !self.supports_l2_squared
+            && !self.supports_inner_product
+            && !self.supports_poincare
+            && !self.supports_lorentz)
             || !self.portable_artifact
             || self.locality_key_bytes != LocalityKey::BYTES as u8
         {
@@ -86,7 +107,10 @@ impl VectorPartitionerCapabilities {
         match metric {
             VectorMetric::L2 => self.supports_l2,
             VectorMetric::Cosine => self.supports_cosine,
-            _ => false,
+            VectorMetric::L2Squared => self.supports_l2_squared,
+            VectorMetric::InnerProduct => self.supports_inner_product,
+            VectorMetric::Poincare => self.supports_poincare,
+            VectorMetric::Lorentz => self.supports_lorentz,
         }
     }
 }
@@ -153,6 +177,7 @@ pub struct PreparedVectorPartitionQuery {
     pub format: FormatVersion,
     pub dimension: u32,
     pub metric: VectorMetric,
+    pub curvature_bits: u64,
     pub model_digest: Digest,
     state: Arc<dyn Any + Send + Sync>,
 }
@@ -165,6 +190,7 @@ impl std::fmt::Debug for PreparedVectorPartitionQuery {
             .field("format", &self.format)
             .field("dimension", &self.dimension)
             .field("metric", &self.metric)
+            .field("curvature_bits", &self.curvature_bits)
             .field("model_digest", &self.model_digest)
             .finish_non_exhaustive()
     }
@@ -188,6 +214,7 @@ impl PreparedVectorPartitionQuery {
             format: identity.format,
             dimension: spec.dimension,
             metric: spec.metric,
+            curvature_bits: spec.curvature_bits,
             model_digest,
             state: Arc::new(state),
         })
@@ -333,6 +360,10 @@ mod tests {
             VectorPartitionerCapabilities {
                 supports_l2: true,
                 supports_cosine: true,
+                supports_l2_squared: false,
+                supports_inner_product: false,
+                supports_poincare: false,
+                supports_lorentz: false,
                 portable_artifact: true,
                 locality_key_bytes: 16,
             }
@@ -417,6 +448,7 @@ mod tests {
         let spec = VectorPartitioningSpec {
             dimension: 64,
             metric: VectorMetric::Cosine,
+            curvature_bits: 1.0_f64.to_bits(),
             build_seed: 7,
             partition_count: 16,
             max_training_vectors: 1_024,
@@ -444,6 +476,23 @@ mod tests {
             }
             .validate()
             .is_err()
+        );
+        assert!(
+            VectorPartitioningSpec {
+                curvature_bits: 0.5_f64.to_bits(),
+                ..spec
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            VectorPartitioningSpec {
+                metric: VectorMetric::Lorentz,
+                curvature_bits: 0.5_f64.to_bits(),
+                ..spec
+            }
+            .validate()
+            .is_ok()
         );
     }
 }

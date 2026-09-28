@@ -10,13 +10,16 @@ use cognivium_index_api::{
     ArtifactKey, ArtifactManifest, ArtifactManifestSeed, ArtifactOpenMode, ArtifactStore,
     DeltaOperation, ExternalBuildSourceShape, FormatVersion, IndexBuildMode, IndexBuilder,
     IndexDelta, IndexDeltaSource, IndexDescriptor, IndexIntegrityDepth, IndexProvider, IndexQuery,
-    QueryCapability, VectorMetric, descriptor_digest, vector_distance,
+    QueryCapability, VectorMetric, VectorMetricSpec, descriptor_digest, vector_distance,
+    vector_score_with_spec,
 };
 use cognivium_index_artifact_local::LocalArtifactStore;
 use cognivium_index_runtime::IndexMemoryRuntime;
 use cognivium_types::{CommitSeq, Domain, Generation, IndexId, ProviderId, ResourceId, TenantId};
 use cognivium_vector_partition_centroid::PortableCentroidPartitioner;
+use cognivium_vector_partition_single::PortableSinglePartitioner;
 use cognivium_vector_rabitq::SegmentedRaBitQ4;
+use cognivium_vector_segmented_exact::SegmentedExactFp32;
 use tempfile::TempDir;
 
 use super::*;
@@ -1490,6 +1493,174 @@ fn format_1_3_external_build_publishes_six_files_and_reopens_queryable() {
         )
         .unwrap();
     assert_eq!(overlay.ids.iter().next().unwrap().as_str(), "overlay");
+}
+
+#[test]
+fn format_1_3_hyperbolic_exact_providers_preserve_full_recall_and_lifecycle() {
+    let cases = [
+        (
+            VectorMetric::Poincare,
+            4.0,
+            vec![
+                vec![0.0, 0.0],
+                vec![0.1, 0.0],
+                vec![0.2, 0.0],
+                vec![0.0, 0.3],
+                vec![-0.15, 0.1],
+            ],
+            vec![0.15, 0.05],
+        ),
+        (
+            VectorMetric::Lorentz,
+            4.0,
+            [0.0_f32, 0.25, 0.5, 0.75, 1.0]
+                .into_iter()
+                .map(|value| vec![0.5 * value.cosh(), 0.5 * value.sinh()])
+                .collect(),
+            vec![0.5 * 0.43_f32.cosh(), 0.5 * 0.43_f32.sinh()],
+        ),
+    ];
+    for (case, (metric, curvature, vectors, needle)) in cases.into_iter().enumerate() {
+        let resources = PagedVectorResources::isolated(32 * 1024 * 1024);
+        resources
+            .segmented_quantizers
+            .register(Arc::new(SegmentedExactFp32::new()))
+            .unwrap();
+        resources
+            .partitioners
+            .register(Arc::new(PortableSinglePartitioner::new()))
+            .unwrap();
+        let provider = PagedVectorIndexProvider::new(
+            ProviderId::parse("builtin.vector.paged-exact").unwrap(),
+            resources,
+        );
+        let mut config = config(PagedVectorCompression::AdaptiveLz4Fast);
+        config.dimension = 2;
+        config.metric = metric;
+        config.curvature = curvature;
+        config.candidate_quantization = Some(PagedVectorCandidateQuantization {
+            provider_id: "builtin.vector.segmented-exact-fp32".into(),
+            build_seed: 17,
+            rerank_factor: 8,
+            exact_scan_threshold: 1,
+            maximum_model_file_bytes: 1024 * 1024,
+            maximum_model_resident_bytes: 1024 * 1024,
+            ..PagedVectorCandidateQuantization::default()
+        });
+        config.partitioning = Some(PagedVectorPartitioning {
+            provider_id: "builtin.vector.partition.single".into(),
+            build_seed: 17,
+            partition_count: 1,
+            max_training_vectors: 16,
+            training_iterations: 1,
+            nprobe: 1,
+            max_partitions_per_tenant: 1,
+            maximum_partition_skew_permille: 1_000,
+            maximum_model_file_bytes: 1024 * 1024,
+            maximum_model_resident_bytes: 1024 * 1024,
+            ..PagedVectorPartitioning::default()
+        });
+        let deltas = vectors
+            .iter()
+            .enumerate()
+            .map(|(index, vector)| {
+                upsert(
+                    index as u64 + 1,
+                    "tenant-hyperbolic",
+                    &format!("point-{index}"),
+                    vector.clone(),
+                )
+            })
+            .collect::<Vec<_>>();
+        let snapshot = CommitSeq(deltas.len() as u64);
+        let (normalized, digest) = normalized(&provider, &config);
+        let descriptor = descriptor_with_minor(&provider, digest, 40 + case as u64, 3);
+        let mut source = ExternalSource::new(deltas.clone(), snapshot);
+        let runtime = IndexMemoryRuntime::isolated(256 * 1024 * 1024);
+        let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+        let store = LocalArtifactStore::open(root.path()).unwrap();
+        let watermark = IndexWatermark {
+            base_seq: snapshot,
+            delta_seq: snapshot,
+            schema_generation: Generation(0),
+            policy_generation: Generation(0),
+        };
+        let published = runtime
+            .build_external_and_publish(
+                &provider,
+                descriptor.clone(),
+                &normalized,
+                &store,
+                seed(&descriptor, watermark),
+                &mut source,
+            )
+            .unwrap();
+        assert_eq!(published.manifest.body.files.len(), 6);
+        assert_eq!(
+            published.output.receipt.output_records,
+            vectors.len() as u64
+        );
+        let artifact = store
+            .open_range(
+                &published.manifest.body.seed.key,
+                &published.manifest.manifest_digest,
+            )
+            .unwrap();
+        let index = runtime
+            .open_range(&provider, descriptor, &normalized, artifact)
+            .unwrap();
+        index.verify().unwrap();
+        let before = provider.resources.metrics.snapshot();
+        let result = index
+            .search(
+                &query("tenant-hyperbolic", needle.clone(), vectors.len(), snapshot),
+                &mut budget(),
+            )
+            .unwrap();
+        let spec = VectorMetricSpec::new(metric, curvature).unwrap();
+        let mut expected = vectors
+            .iter()
+            .enumerate()
+            .map(|(index, vector)| {
+                (
+                    format!("point-{index}"),
+                    vector_score_with_spec(spec, &needle, vector)
+                        .unwrap()
+                        .to_bits(),
+                )
+            })
+            .collect::<Vec<_>>();
+        expected.sort_by(|left, right| {
+            f32::from_bits(right.1)
+                .total_cmp(&f32::from_bits(left.1))
+                .then_with(|| left.0.cmp(&right.0))
+        });
+        assert_eq!(observed(&result), expected);
+        let after = provider.resources.metrics.snapshot();
+        assert_eq!(after.quantized_queries - before.quantized_queries, 1);
+        assert_eq!(
+            after.quantized_code_records - before.quantized_code_records,
+            vectors.len() as u64
+        );
+        assert!(after.quantized_code_pages > before.quantized_code_pages);
+        assert!(after.quantized_code_bytes > before.quantized_code_bytes);
+
+        index
+            .apply(&[upsert(
+                snapshot.0 + 1,
+                "tenant-hyperbolic",
+                "point-overlay",
+                needle.clone(),
+            )])
+            .unwrap();
+        let overlay = index
+            .search(
+                &query("tenant-hyperbolic", needle, 1, CommitSeq(snapshot.0 + 1)),
+                &mut budget(),
+            )
+            .unwrap();
+        assert_eq!(overlay.scores[0].id.as_str(), "point-overlay");
+    }
 }
 
 #[test]

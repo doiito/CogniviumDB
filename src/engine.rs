@@ -69,12 +69,14 @@ use cognivium_storage_local::{LocalStorage, LocalStorageConfig, StorageResources
 use cognivium_types::{CommitSeq, Domain, Generation, IndexId, ProviderId, ResourceId, TenantId};
 use cognivium_vector_graph::DeterministicLayeredGraph;
 use cognivium_vector_partition_centroid::PortableCentroidPartitioner;
+use cognivium_vector_partition_single::PortableSinglePartitioner;
 use cognivium_vector_quantized::{PortableBf16, PortableFp16, PortableSq8};
 use cognivium_vector_rabitq::{
     PortableRaBitQ1, PortableRaBitQ4, PortableRaBitQ7, RaBitQKernelPolicy, SegmentedRaBitQ4,
     SegmentedRaBitQ7,
 };
 use cognivium_vector_rabitq_graph::QuantizedLayeredGraph;
+use cognivium_vector_segmented_exact::SegmentedExactFp32;
 
 use crate::device_io::DatabaseRuntime;
 use crate::error::{Error, Result};
@@ -1208,9 +1210,15 @@ impl Database {
                 RaBitQKernelPolicy::Auto,
             )))
             .map_err(index_error)?;
+        segmented_quantizers
+            .register(Arc::new(SegmentedExactFp32::new()))
+            .map_err(index_error)?;
         let partitioners = Arc::new(VectorPartitionerRegistry::default());
         partitioners
             .register(Arc::new(PortableCentroidPartitioner::new()))
+            .map_err(index_error)?;
+        partitioners
+            .register(Arc::new(PortableSinglePartitioner::new()))
             .map_err(index_error)?;
         let paged_vector_resources = PagedVectorResources {
             page_codecs: page_codecs.clone(),

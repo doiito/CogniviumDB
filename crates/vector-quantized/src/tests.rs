@@ -20,6 +20,7 @@ fn spec(metric: VectorMetric, dimension: u32) -> VectorQuantizationSpec {
     VectorQuantizationSpec {
         dimension,
         metric,
+        curvature_bits: 1.0_f64.to_bits(),
         build_seed: 0x5eed,
     }
 }

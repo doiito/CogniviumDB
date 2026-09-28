@@ -122,6 +122,7 @@ pub struct PreparedSegmentedQuantizedQuery {
     pub format: FormatVersion,
     pub dimension: u32,
     pub metric: VectorMetric,
+    pub curvature_bits: u64,
     pub model_digest: Digest,
     state: Arc<dyn Any + Send + Sync>,
 }
@@ -134,6 +135,7 @@ impl std::fmt::Debug for PreparedSegmentedQuantizedQuery {
             .field("format", &self.format)
             .field("dimension", &self.dimension)
             .field("metric", &self.metric)
+            .field("curvature_bits", &self.curvature_bits)
             .field("model_digest", &self.model_digest)
             .finish_non_exhaustive()
     }
@@ -164,6 +166,7 @@ impl PreparedSegmentedQuantizedQuery {
             format: identity.format,
             dimension: spec.dimension,
             metric: spec.metric,
+            curvature_bits: spec.curvature_bits,
             model_digest,
             state: Arc::new(state),
         })
@@ -347,6 +350,8 @@ mod tests {
                 supports_l2_squared: false,
                 supports_cosine: false,
                 supports_inner_product: false,
+                supports_poincare: false,
+                supports_lorentz: false,
                 reports_error_estimate: true,
                 portable_artifact: true,
             }
@@ -429,6 +434,7 @@ mod tests {
         let spec = VectorQuantizationSpec {
             dimension: 64,
             metric: VectorMetric::L2,
+            curvature_bits: 1.0_f64.to_bits(),
             build_seed: 7,
         };
         let digest = Digest::blake3(b"model");
@@ -464,6 +470,7 @@ mod tests {
         let spec = VectorQuantizationSpec {
             dimension: 64,
             metric: VectorMetric::L2,
+            curvature_bits: 1.0_f64.to_bits(),
             build_seed: 7,
         };
         let valid = FixedWidthVectorCodeShape {

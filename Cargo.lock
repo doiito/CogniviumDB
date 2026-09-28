@@ -683,7 +683,9 @@ dependencies = [
  "cognivium-testkit",
  "cognivium-types",
  "cognivium-vector-partition-centroid",
+ "cognivium-vector-partition-single",
  "cognivium-vector-rabitq",
+ "cognivium-vector-segmented-exact",
  "serde",
  "serde_json",
  "tempfile",
@@ -1060,6 +1062,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "cognivium-vector-partition-single"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "cognivium-common",
+ "cognivium-index-api",
+ "cognivium-types",
+]
+
+[[package]]
 name = "cognivium-vector-quantized"
 version = "0.1.0"
 dependencies = [
@@ -1100,6 +1112,16 @@ dependencies = [
 [[package]]
 name = "cognivium-vector-rabitq-kernel"
 version = "0.1.0"
+
+[[package]]
+name = "cognivium-vector-segmented-exact"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "cognivium-common",
+ "cognivium-index-api",
+ "cognivium-types",
+]
 
 [[package]]
 name = "cognivium-wal"
@@ -1171,10 +1193,12 @@ dependencies = [
  "cognivium-types",
  "cognivium-vector-graph",
  "cognivium-vector-partition-centroid",
+ "cognivium-vector-partition-single",
  "cognivium-vector-quantized",
  "cognivium-vector-rabitq",
  "cognivium-vector-rabitq-graph",
  "cognivium-vector-rabitq-kernel",
+ "cognivium-vector-segmented-exact",
  "cognivium-wal",
  "futures-core",
  "rustix",

@@ -351,6 +351,7 @@ pub fn inspect_partition_model_file(bytes: &[u8]) -> Result<PartitionModelFileVi
     let artifact_bytes = u64_at(header, 80)?;
     let artifact_digest = array_at::<32>(header, 88)?;
     let body_digest = array_at::<32>(header, 120)?;
+    let curvature_bits = u64_at(header, 152)?;
     let stored_crc = u32_at(header, HEADER_CRC_OFFSET)?;
     if header_bytes != PARTITION_MODEL_FILE_HEADER_BYTES
         || file_bytes != bytes.len() as u64
@@ -358,7 +359,7 @@ pub fn inspect_partition_model_file(bytes: &[u8]) -> Result<PartitionModelFileVi
         || provider_bytes > MAX_PROVIDER_ID_BYTES
         || implementation_bytes == 0
         || implementation_bytes > MAX_IMPLEMENTATION_BYTES
-        || header[152..HEADER_CRC_OFFSET]
+        || header[160..HEADER_CRC_OFFSET]
             .iter()
             .chain(header[252..].iter())
             .any(|byte| *byte != 0)
@@ -405,6 +406,7 @@ pub fn inspect_partition_model_file(bytes: &[u8]) -> Result<PartitionModelFileVi
     let spec = VectorPartitioningSpec {
         dimension,
         metric,
+        curvature_bits,
         build_seed,
         partition_count,
         max_training_vectors,
@@ -599,6 +601,7 @@ fn build_header(
     put_u64(&mut header, 80, shape.artifact_bytes);
     header[88..120].copy_from_slice(&artifact_digest);
     header[120..152].copy_from_slice(&body_digest);
+    put_u64(&mut header, 152, spec.curvature_bits);
     let crc = header_crc(&header);
     put_u32(&mut header, HEADER_CRC_OFFSET, crc);
     Ok(header)
@@ -608,9 +611,10 @@ fn encode_metric(metric: VectorMetric) -> Result<u8> {
     match metric {
         VectorMetric::L2 => Ok(1),
         VectorMetric::Cosine => Ok(2),
-        _ => Err(contract(
-            "partition model metric is not supported by the envelope",
-        )),
+        VectorMetric::L2Squared => Ok(3),
+        VectorMetric::InnerProduct => Ok(4),
+        VectorMetric::Poincare => Ok(5),
+        VectorMetric::Lorentz => Ok(6),
     }
 }
 
@@ -618,6 +622,10 @@ fn decode_metric(value: u8) -> Result<VectorMetric> {
     match value {
         1 => Ok(VectorMetric::L2),
         2 => Ok(VectorMetric::Cosine),
+        3 => Ok(VectorMetric::L2Squared),
+        4 => Ok(VectorMetric::InnerProduct),
+        5 => Ok(VectorMetric::Poincare),
+        6 => Ok(VectorMetric::Lorentz),
         _ => Err(corrupt("partition model metric code is invalid")),
     }
 }

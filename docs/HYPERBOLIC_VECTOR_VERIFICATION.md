@@ -1,8 +1,8 @@
 # 双曲向量实现与验证记录
 
 - 日期：2026-09-25
-- 设计：[ADR-0288](adr/0288-hyperbolic-vector-metrics.md)
-- 范围：Poincaré Ball、Lorentz Hyperboloid、精确距离、图 ANN、分页精确扫描/重排
+- 设计：[ADR-0288](adr/0288-hyperbolic-vector-metrics.md)、[ADR-0323](adr/0323-format-1-3-hyperbolic-exact-baseline.md)
+- 范围：Poincaré Ball、Lorentz Hyperboloid、精确距离、图 ANN、format 1.3六文件精确候选/重排
 - 工具链：Rust 1.98.1，safe Rust
 
 ## 价值与限制判断
@@ -22,6 +22,12 @@
 - Poincaré/Lorentz 双向等距转换，不隐式裁剪、投影或修复用户输入；
 - `builtin.vector.graph` 以真实双曲距离构图、遍历和候选排序，ANN 的 FP32 authority table 再用同一 metric 精排；
 - `builtin.vector.paged` 对 resident、overlay 和 little-endian 页记录使用同一精确语义；页路径不为每个候选分配解码向量；
+- `VectorPartitioningSpec`、`VectorQuantizationSpec`、provider artifact和prepared query全部绑定canonical曲率位，
+  不同曲率模型/查询不可混用；六种metric capability可由registry发现；
+- `builtin.vector.partition.single`提供无粗筛漏召回的单分区及确定性locality key；
+  `builtin.vector.segmented-exact-fp32`以固定宽度小端FP32 code直接调用统一精确距离，误差为零；
+- 两个provider经生产external builder生成format 1.3六文件，完成Store发布、range重开、候选扫描、FP32精排、delta
+  overlay、Engine registry激活/重启和FullArtifact管理校验；
 - ANN、分页 config 与临时 external-run 格式绑定曲率；图 v2 artifact 持久化曲率，v1 Cosine/L2 artifact 按 canonical `1.0` 兼容读取；
 - RaBitQ capability 不声明双曲 metric，validate/build-memory 在构建和内存准入前稳定拒绝。
 
@@ -34,6 +40,8 @@
 - 球边界、错误 sheet、双曲面偏离、非有限值、维度和曲率负路径；
 - 图 build/open/search/verify、旧 artifact、ANN Recall@K 激活门禁；
 - 分页 build/publish/range-open/exact scan/delta、页字节核与 scalar authority bit-exact 对拍；
+- Poincaré/Lorentz format 1.3 external build/reopen的完整排序逐bit等于oracle，且metrics证明实际扫描quantized
+  records/pages/bytes而非绕过候选路径；Engine分别完成代际激活、真实检索、六文件scrub和重启重开；
 - 不支持量化后端的准入前失败关闭，以及既有 Cosine/L2 bit-exact 回归。
 
 本地命令：
@@ -62,7 +70,9 @@ cargo test -p cognivium-vector-metric -p cognivium-vector-graph -p cognivium-ind
 
 ## 性能与后续门禁
 
-当前不启用专用 SIMD：内积/范数 reduction 可以向 AVX2/AVX-512/NEON 优化，但超越函数仍占成本，且不同归约顺序可能改变
+format 1.3精确基线会保存接近额外一份FP32候选code，并扫描目标tenant的单一partition；这是无召回损失的首次发布
+fallback，不是压缩率或ANN吞吐结论。当前不启用专用 SIMD：内积/范数 reduction 可以向 AVX2/AVX-512/NEON 优化，
+但超越函数仍占成本，且不同归约顺序可能改变
 边界排序。`VectorMetricKernel` SPI 已隔离替换点；只有 x86-64 与原生 ARM64 对 portable oracle 的误差、Recall/NDCG、
 吞吐和功耗消融均通过后才可激活硬件 kernel。
 

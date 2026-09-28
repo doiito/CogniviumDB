@@ -64,7 +64,7 @@ structural scrub证明后序root归约、全局leaf顺序、双文件完整覆�
 固定L2 fixture的模型BLAKE3为：
 
 ```text
-78f9c4cf8a6ad49bce0bd985b2b0f961f7c38932b4da95bfa5b1e419228bf29e
+de665f2402159ffd5b1809cd767bd0963b6c6ae69d958d30bb2b1624cab68f38
 ```
 
 ## 尚未关闭的门禁

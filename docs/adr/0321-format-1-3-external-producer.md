@@ -61,5 +61,5 @@ Provider 在读取源之前使用 `ExternalBuildSourceShape`、配置硬上限�
 
 Provider external build已接通上述唯一写入链路，真实Store测试覆盖更新/重复/删除归并、六文件精确集合、发布后重启、
 KNN、rerank、overlay及规范空代际。通用buffered writer对1.3失败关闭。该实现尚未触发默认格式切换；完整数据库
-backup/restore已由ADR-0322关闭；系统化故障矩阵、原生ARM64互产互读、物理HDD性能、长期RSS及双曲
-距离在1.3布局中的能力边界仍是激活硬门禁。
+backup/restore已由ADR-0322关闭，双曲距离在1.3布局中的正确性能力边界已由ADR-0323关闭；系统化故障矩阵、
+原生ARM64互产互读、物理HDD性能与长期RSS仍是激活硬门禁。

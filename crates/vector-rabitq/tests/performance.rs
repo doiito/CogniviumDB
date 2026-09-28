@@ -81,6 +81,7 @@ fn persistent_extended_rabitq_profile() {
     let spec = VectorQuantizationSpec {
         dimension: dimension as u32,
         metric: VectorMetric::Cosine,
+        curvature_bits: 1.0_f64.to_bits(),
         build_seed: 0x5eed,
     };
     let exact_distances = queries

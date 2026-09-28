@@ -1,0 +1,15 @@
+[package]
+name = "cognivium-vector-segmented-exact"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98.1"
+license = "Apache-2.0"
+
+[dependencies]
+blake3 = "1.8.5"
+cognivium-common = { path = "../common" }
+cognivium-index-api = { path = "../index-api" }
+cognivium-types = { path = "../types" }
+
+[lints]
+workspace = true
