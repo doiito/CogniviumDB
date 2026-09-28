@@ -2,9 +2,9 @@
 
 ## 当前结论
 
-format 1.3仍保持硬关闭。本里程碑完成了查询路径第一个独立生产前置件：按Partition Directory物理range执行的
-受预算、页内存有界、顺序读取器；最终六文件生命周期也已实现并纳入发布后证明。完整查询协调器、
-overlay/Engine生命周期及非功能证据仍未完成，因此不能宣称format 1.3可发布。
+format 1.3仍保持硬关闭。六文件不可变base查询内核已经完成：按Partition Directory物理range执行受预算、
+页内存有界的量化扫描，再经Point Route定位唯一FP32 authority精排。overlay/Engine生命周期及非功能证据仍未
+完成，因此不能宣称format 1.3可发布。
 
 ## 已验证能力
 
@@ -20,6 +20,15 @@ overlay/Engine生命周期及非功能证据仍未完成，因此不能宣称for
 - 发布后scrub从不可替换registry复核provider identity/capabilities/spec/shape、声明与实际resident memory、
   `verify()`及fixed-width code shape，并与量化data/directory的model digest和record width闭合；
 - 空/非空六文件E2E、六文件golden和新增workspace故障点的error/panic/process-exit重试矩阵通过。
+- partition model严格返回固定`nprobe`个有限、距离有序且ordinal唯一的probe；结果按数值ordinal排序后执行一次
+  tenant-bound Partition Directory批量定位，miss不回退到其他tenant；
+- 命中的quantized range按物理offset排序，fixed-width provider只解释opaque code。range reader从主请求预算
+  一次预留record work，provider使用同deadline的prepaid子预算逐码计费，避免双重收费；
+- approximate TopK只保存受配置限制的候选，分数不公开；候选Resource ID严格唯一后由Point Route批量定位；
+- 精排先计算唯一FP32页总字节并完整预检，再按offset分组读取。每个locator复核page bytes/header CRC、partition、
+  page ordinal、tenant与resource ID，公开结果只使用FP32精确距离；
+- 真实96条、多tenant、多partition、RaBitQ 4-bit六文件发布快照查询，`nprobe=8`覆盖全部partition、32个tenant候选，
+  top-10 ID与分数逐bit等于全量FP32 oracle；不存在tenant返回空且零range扫描。
 
 ## 资源语义
 
@@ -29,8 +38,7 @@ range即使大于内存也逐页推进。
 
 ## 未完成硬门禁
 
-- partition model probe、directory批量命中、fixed-width量化评分、候选TopK；
-- Point Route批量定位、唯一FP32页精排和overlay合并；
+- overlay insert/update强制进入精排、delete遮蔽base及snapshot合并；
 - Engine build/open、备份恢复、故障注入与完整E2E；
 - 领域Recall、百万级RSS、持久硬盘吞吐/尾延迟、x86-64与ARM64原生互换。
 

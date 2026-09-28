@@ -75,6 +75,10 @@ impl PartitionDataExtentReader {
         self.plan.memory.validate()
     }
 
+    pub const fn plan(&self) -> &PartitionDataBuildPlan {
+        &self.plan
+    }
+
     pub fn scan(
         &self,
         tenant: &TenantId,

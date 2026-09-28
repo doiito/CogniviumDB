@@ -16,7 +16,7 @@ use cognivium_index_api::{
     ArtifactRangeFile, ArtifactRangeSnapshot, ArtifactSeekableFileEmitter, ArtifactStore,
     ArtifactWorkspaceBuildOutput, ArtifactWorkspacePlan, ArtifactWorkspaceProducer,
     ArtifactWorkspaceVerification, FormatVersion, IndexWatermark, ScratchArtifact, ScratchId,
-    VectorMetric,
+    VectorMetric, VectorMetricSpec,
 };
 use cognivium_index_artifact_local::LocalArtifactStore;
 use cognivium_page_codec::{PageCodecKey, PageCodecRuntime};
@@ -26,11 +26,12 @@ use cognivium_vector_rabitq::SegmentedRaBitQ4;
 
 use crate::partition_data::{
     PARTITION_FP32_DATA_FILE_NAME, PARTITION_POINT_ROUTE_FILE_NAME,
-    PARTITION_QUANTIZED_DATA_FILE_NAME, PartitionDataBuildConfig, PartitionDataKey,
-    PartitionDataPageIdentity, PartitionDataRecord, PartitionDataRecordFactory,
+    PARTITION_QUANTIZED_DATA_FILE_NAME, PartitionDataBuildConfig, PartitionDataExtentReader,
+    PartitionDataKey, PartitionDataPageIdentity, PartitionDataRecord, PartitionDataRecordFactory,
     PartitionDataRecordSource, PartitionDataRepresentation, plan_fp32_route_composite,
     plan_fp32_route_pipeline, plan_partition_data_build,
 };
+use crate::partition_directory::{PartitionDirectoryIndex, PartitionDirectoryMetrics};
 use crate::partition_model::{
     PARTITION_MODEL_FILE_NAME, PartitionModelFileEmitter, PartitionModelFilePlan,
 };
@@ -38,8 +39,10 @@ use crate::partition_quantization_model::{
     PARTITION_QUANTIZATION_MODEL_FILE_NAME, PartitionQuantizationModelFileEmitter,
     PartitionQuantizationModelFilePlan,
 };
+use crate::partition_query::PartitionBaseQueryKernel;
 use crate::point_route::{
-    PointRouteFileIdentity, PointRouteKey, PointRoutePipelineShape, plan_point_route_pipeline,
+    PointRouteFileIdentity, PointRouteIndex, PointRouteKey, PointRouteMetrics,
+    PointRoutePipelineShape, plan_point_route_pipeline,
 };
 
 use super::*;
@@ -295,12 +298,23 @@ fn assigned_records(model: &TestModel) -> (Vec<PartitionDataRecord>, Vec<Partiti
         );
     }
     fp32.sort_by(|left, right| left.key.cmp(&right.key));
+    let quantization = TestQuantizationModel::new();
+    let quantizer = SegmentedRaBitQ4::new();
+    let opened_quantization = quantizer
+        .open_model(quantization.spec, quantization.artifact.as_slice())
+        .unwrap();
+    let codes = opened_quantization.fixed_width_codes().unwrap();
     let quantized = fp32
         .iter()
-        .map(|record| PartitionDataRecord {
-            key: record.key.clone(),
-            source_commit: record.source_commit,
-            representation: vec![(record.source_commit.0 % 251) as u8; QUANT_CODE_BYTES as usize],
+        .map(|record| {
+            let vector = record.fp32_vector(fp32_page).unwrap();
+            let mut representation = vec![0_u8; QUANT_CODE_BYTES as usize];
+            codes.encode_code(&vector, &mut representation).unwrap();
+            PartitionDataRecord {
+                key: record.key.clone(),
+                source_commit: record.source_commit,
+                representation,
+            }
         })
         .collect();
     (fp32, quantized)
@@ -531,6 +545,13 @@ fn seed(generation: u64) -> ArtifactManifestSeed {
 
 fn digest_bytes(digest: &Digest) -> [u8; 32] {
     *blake3::Hash::from_hex(&digest.value).unwrap().as_bytes()
+}
+
+fn read_snapshot_file(snapshot: &ArtifactRangeSnapshot, name: &str) -> Vec<u8> {
+    let file = snapshot.files.get(name).unwrap();
+    let mut bytes = vec![0_u8; file.metadata.bytes as usize];
+    file.source.read_exact_at(0, &mut bytes).unwrap();
+    bytes
 }
 
 fn full_scrub(
@@ -823,6 +844,136 @@ fn published_six_file_snapshot_proves_full_artifact_semantics() {
         .code,
         "BUDGET_EXCEEDED"
     );
+}
+
+#[test]
+fn six_file_partition_query_matches_exact_fp32_oracle_and_is_tenant_isolated() {
+    let model = TestModel::new();
+    let (fp32, quantized) = assigned_records(&model);
+    let oracle_records = fp32.clone();
+    let producer = GenerationProducer::with_model(model, fp32, quantized);
+    let generation = producer.plan.clone();
+    let manifest_seed = seed(13);
+    let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let store = LocalArtifactStore::open(root.path()).unwrap();
+    let published = store
+        .publish_workspace(manifest_seed.clone(), Box::new(producer))
+        .unwrap();
+    let snapshot = store
+        .open_range(&manifest_seed.key, &published.manifest.manifest_digest)
+        .unwrap();
+    let runtime = PageCodecRuntime::isolated_with_builtins();
+
+    let partition_model_bytes = read_snapshot_file(&snapshot, PARTITION_MODEL_FILE_NAME);
+    let partition_view =
+        crate::partition_model::inspect_partition_model_file(&partition_model_bytes).unwrap();
+    let partition_model = PortableCentroidPartitioner::new()
+        .open_model(&partition_view.spec, partition_view.artifact)
+        .unwrap();
+    let quantization_model_bytes =
+        read_snapshot_file(&snapshot, PARTITION_QUANTIZATION_MODEL_FILE_NAME);
+    let quantization_model = SegmentedRaBitQ4::new()
+        .open_model(
+            generation.quantization_model.spec,
+            &quantization_model_bytes,
+        )
+        .unwrap();
+    let directory_file = snapshot.files.get(PARTITION_DIRECTORY_FILE_NAME).unwrap();
+    let directory = PartitionDirectoryIndex::open(
+        directory_file.source.clone(),
+        generation.directory.maximum_node_bytes as usize,
+        generation.directory_identity,
+        PartitionDirectoryMetrics::default(),
+    )
+    .unwrap();
+    let quantized_file = snapshot
+        .files
+        .get(PARTITION_QUANTIZED_DATA_FILE_NAME)
+        .unwrap();
+    let quantized_reader = PartitionDataExtentReader::open(
+        quantized_file.source.clone(),
+        generation.quantized.clone(),
+        runtime.clone(),
+    )
+    .unwrap();
+    let route_file = snapshot.files.get(PARTITION_POINT_ROUTE_FILE_NAME).unwrap();
+    let point_route = PointRouteIndex::open(
+        route_file.source.clone(),
+        generation.fp32_route.point_route.tree.maximum_node_bytes as usize,
+        generation.fp32_route.composite.point_route_identity,
+        PointRouteMetrics::default(),
+    )
+    .unwrap();
+    let fp32_file = snapshot.files.get(PARTITION_FP32_DATA_FILE_NAME).unwrap();
+    let kernel = PartitionBaseQueryKernel::new(
+        partition_model,
+        quantization_model,
+        directory,
+        quantized_reader,
+        point_route,
+        fp32_file.source.clone(),
+        generation.fp32_route.composite.fp32,
+        runtime,
+        VectorMetricSpec::canonical(VectorMetric::L2),
+    )
+    .unwrap();
+    assert!(kernel.memory(8, 32).unwrap().peak_bytes > 0);
+
+    let tenant = TenantId::parse("tenant-0").unwrap();
+    let query = test_vector(100, 256);
+    let deadline = Deadline::after(Duration::from_secs(30));
+    let mut budget = ResourceBudget::new(1_000_000, 1 << 30, deadline);
+    let actual = kernel
+        .search(&tenant, &query, 8, 32, 10, &mut budget)
+        .unwrap();
+    assert_eq!(actual.probed_partitions, 8);
+    assert_eq!(actual.scanned_quantized_records, 32);
+    assert_eq!(actual.approximate_candidates, 32);
+    assert!(actual.located_partitions > 0);
+    assert!(actual.fp32_page_reads > 0);
+
+    let mut expected = oracle_records
+        .iter()
+        .filter(|record| record.key.tenant == tenant)
+        .map(|record| {
+            (
+                record.key.resource_id.clone(),
+                crate::distance::score_bytes(
+                    VectorMetricSpec::canonical(VectorMetric::L2),
+                    &query,
+                    &record.representation,
+                )
+                .unwrap(),
+            )
+        })
+        .collect::<Vec<_>>();
+    expected.sort_by(|left, right| {
+        right
+            .1
+            .total_cmp(&left.1)
+            .then_with(|| left.0.cmp(&right.0))
+    });
+    expected.truncate(10);
+    assert_eq!(actual.values.len(), expected.len());
+    for (actual, (expected_id, expected_score)) in actual.values.iter().zip(expected) {
+        assert_eq!(actual.id, expected_id);
+        assert_eq!(actual.score.to_bits(), expected_score.to_bits());
+    }
+
+    let mut budget = ResourceBudget::new(1_000_000, 1 << 30, deadline);
+    let missing = kernel
+        .search(
+            &TenantId::parse("tenant-missing").unwrap(),
+            &query,
+            8,
+            32,
+            10,
+            &mut budget,
+        )
+        .unwrap();
+    assert!(missing.values.is_empty());
+    assert_eq!(missing.located_partitions, 0);
+    assert_eq!(missing.scanned_quantized_records, 0);
 }
 
 #[test]

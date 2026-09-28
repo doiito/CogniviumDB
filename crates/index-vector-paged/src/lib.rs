@@ -14,6 +14,7 @@ pub mod partition_generation;
 pub mod partition_locality;
 pub mod partition_model;
 pub mod partition_quantization_model;
+pub mod partition_query;
 pub mod point_route;
 mod quantized_search;
 mod query_memory;
