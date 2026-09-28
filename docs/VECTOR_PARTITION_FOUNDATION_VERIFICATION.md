@@ -69,10 +69,8 @@ de665f2402159ffd5b1809cd767bd0963b6c6ae69d958d30bb2b1624cab68f38
 
 ## 尚未关闭的门禁
 
-该结果不代表分区冷层已可用。point-route格式、第二External sort及独立生产pipeline内核已经实现；
-partition-directory独立子系统已交付wire、流式树、reader与structural scrub，format 1.3仍缺跨文件组合scrub、locality External sort、同分区连续FP32/量化码发射、按分区查询、
-显式rerank、overlay、全量双向scrub、
-Store/Runtime/Engine生命周期、随机格式fuzz、百万级RSS和故障矩阵仍待实现。随后还必须完成领域
-Recall/NDCG、最终FP32 score逐bit、原生x86-64/ARM64工件互换，以及独占物理HDD cold/warm/mixed
-和重建干扰的至少30个平衡样本。完成前默认writer/query不启用该能力，也不据此启用新的SIMD、
-Direct I/O或`io_uring`。
+本记录冻结的是早期foundation里程碑；后续ADR-0305～0325已经完成locality External sort、六文件producer、查询/rerank/
+overlay、全量双向scrub、Store/Runtime/Engine生命周期、备份恢复、软件组合故障矩阵及2,034-case确定性格式变异门禁。
+分区冷层仍不能据此默认激活：百万级RSS、领域Recall/NDCG、最终FP32 score逐bit的大规模证明、原生x86-64/ARM64
+工件互换，以及独占物理HDD cold/warm/mixed和重建干扰的至少30个平衡样本仍待完成。完成前不据此启用新的SIMD、
+Direct I/O或`io_uring`；长期coverage-guided fuzz也不由确定性变异门禁冒充。
