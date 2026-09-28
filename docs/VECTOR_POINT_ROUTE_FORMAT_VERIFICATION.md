@@ -1,7 +1,7 @@
 # Vector Point Route格式基础验证
 
 日期：2026-09-28
-状态：Node codec/file header/staging writer/bounded batch reader/structural scrub/生产pipeline内核 complete；完整point-route未完成
+状态：Node codec/file header/staging writer/bounded batch reader/structural scrub/生产pipeline及format 1.3组合接线 complete
 
 ## 已实现
 
@@ -107,8 +107,9 @@ tuple最大值而非错误相加两个独立最大值；同时覆盖规范plan�
 
 ## 开放项
 
-本记录不能证明完整point-route。Store-owned seekable staging、typed emitter、通用run reader桥接、
-第二sort及独立PointRoute生产pipeline plan/build kernel已经验证；但分页Provider的完整format 1.3
-workspace producer仍未接线。该完整组合层的Error/panic/进程退出矩阵、FP32反向交叉证明与
-`FullArtifact`组合、External构建、发布恢复、reader随机property/fuzz及持久介质性能仍未实现。
-默认writer/query路径没有改变。
+Store-owned seekable staging、typed emitter、通用run reader桥接、第二sort及独立PointRoute生产pipeline
+plan/build kernel已经验证，并已接入分页Provider的format 1.3 external workspace producer。Point Route从最终FP32页
+派生，发布前组合`FullArtifact` scrub执行FP32反向等势证明；真实Store构建、发布、重开、KNN与rerank E2E通过。
+
+完整组合层的系统化Error/panic/进程退出矩阵、reader随机property/fuzz、备份恢复及持久介质性能仍未关闭；
+`preferred_format`保持不变。

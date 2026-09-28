@@ -33,11 +33,12 @@
 
 真实持久文件系统上的`LocalArtifactStore` E2E另验证精确容量预留、Store-owned final、写后range readback、
 完整验证收据、单文件Manifest原子安装及发布后range重开；I/O收据证明一个final write、一个final open和
-有界分块读取。整个paged-vector crate为152项通过、2项库内介质测试按环境显式忽略；strict Clippy、
+有界分块读取。当前paged-vector crate为201项通过、2项库内介质测试按环境显式忽略；strict Clippy、
 ARM64纯Rust交叉编译、架构与正式文档门禁通过。
 
 ## 未完成边界
 
 该结果不表示format 1.3可发布。模型已与双data、Partition Directory和Point Route进入同一个组合容量/生命周期
 计划；发布snapshot的registry/config身份比较、assignment重算和六文件FullArtifact scrub已由ADR-0314/0315完成。
-partition query与Engine生命周期尚未接入，ADR-0303版本硬闸继续关闭。
+partition query、Provider/Engine restart与external build已接入；backup restore、完整故障矩阵、双原生与物理介质
+非功能门禁未完成，因此默认格式硬闸继续关闭。

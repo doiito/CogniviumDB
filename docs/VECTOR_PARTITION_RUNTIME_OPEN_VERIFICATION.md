@@ -1,7 +1,7 @@
 # 分区向量 Runtime Open 验证
 
 日期：2026-09-28  
-状态：format 1.3 read/open/restart、KNN、rerank、overlay与管理scrub完成；producer/default切换和非功能门禁开放
+状态：format 1.3 external producer、read/open/restart、KNN、rerank、overlay与管理scrub完成；default切换和非功能门禁开放
 
 ## 已实现合同
 
@@ -24,6 +24,9 @@
 
 真实六文件测试先通过Store workspace发布代际，再经`IndexMemoryRuntime::open_range`重启打开。测试覆盖：
 
+- Provider external build从最终去重/删除后的merge authority训练双模型，经受治理locality sort一次生成六文件；
+- 五条更新/重复/删除输入归并为两条权威记录，发布、重开、KNN、rerank和overlay贯通；
+- 空authority也走相同六文件生命周期，通用buffered writer对1.3失败关闭；
 - format 1.3 capability与descriptor/Manifest绑定；
 - 打开后96条记录统计、KNN、显式rerank、delta upsert overlay和FullArtifact管理scrub；
 - 同长度量化模型payload单bit损坏：header内存规划成功，但完整打开返回`ARTIFACT_SCRUB_CORRUPT`，未发布Index；
@@ -32,6 +35,6 @@
 
 ## 尚未关闭
 
-该里程碑不等于format 1.3正式激活。Provider writer仍未接入组合六文件producer，`preferred_format`尚未原子切换；
-backup/restore E2E、原生ARM64互产互读、物理HDD cold/warm/mixed性能、故障注入和长期RSS仍需完成。ADR-0320要求
-这些门禁完成后删除1.0～1.2生产分支，只保留1.3。
+该里程碑不等于format 1.3正式激活。Provider external writer已接入组合六文件producer，但`preferred_format`尚未原子切换；
+backup/restore E2E、原生ARM64互产互读、物理HDD cold/warm/mixed性能、完整故障矩阵和长期RSS仍需完成。双曲距离
+还需要在单一1.3布局中关闭生产能力边界。ADR-0320要求这些门禁完成后删除1.0～1.2生产分支，只保留1.3。

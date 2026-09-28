@@ -224,6 +224,14 @@ macro_rules! fixed_segmented_quantizer {
                 self.0.validate(spec)
             }
 
+            fn fixed_width_code_bytes_bound(&self, spec: VectorQuantizationSpec) -> Result<u32> {
+                self.0.validate(spec)?;
+                let padded = transform::padded_dimension(spec.dimension as usize)?;
+                let code = bitplanes::encoded_bytes(padded, $bits)?;
+                u32::try_from(code.checked_add(FACTOR_BYTES).ok_or_else(memory_limit)?)
+                    .map_err(|_| memory_limit())
+            }
+
             fn train_memory(
                 &self,
                 spec: VectorQuantizationSpec,
@@ -802,6 +810,10 @@ mod tests {
             let model = quantizer.open_model(spec, &model_artifact).unwrap();
             let codes = model.fixed_width_codes().unwrap();
             let shape = codes.code_shape().unwrap().validate(spec).unwrap();
+            assert_eq!(
+                quantizer.fixed_width_code_bytes_bound(spec).unwrap(),
+                shape.code_bytes_per_vector
+            );
             assert_eq!(codes.identity(), model.identity());
             assert_eq!(codes.spec(), spec);
             assert_eq!(shape.model_digest, model.shape().model_digest);

@@ -1,7 +1,7 @@
 # 向量分区Locality Run验证记录
 
 日期：2026-09-28
-状态：wire/shape/共享Artifact Sort/typed多轮外排/assignment adapter complete；format 1.3 producer未完成
+状态：wire/shape/共享Artifact Sort/typed多轮外排/assignment adapter与format 1.3 external producer complete
 
 ## 已交付
 
@@ -38,9 +38,11 @@ shape边界及跨架构golden。1,000条乱序typed记录在每run最多7条、f
 训练、模型打开、预算化assignment、3-run/2-pass sort与typed cursor回读，并证明增量shape与batch shape
 完全相同、逆序authority及篡改训练内存计划失败关闭。
 
-## 未完成边界
+## 集成结果与未完成边界
 
-该结果不表示format 1.3可用。共享Artifact-workspace External Sort内核及locality多run/多pass外排
-及独立assignment adapter已经完成；下一步把最终merge run factory接入训练/profile/assignment，将规范
-模型envelope写入final，再实现分区封页的FP32/量化双数据发射、partition-directory/point-route联动、跨文件scrub
-和完整故障矩阵。ADR-0303版本硬闸继续关闭。
+最终merge run现已作为唯一可重放FP32 authority接入训练、profile和assignment；同一locality run驱动FP32与量化
+数据发射，并联动生成partition directory、point route及双模型共六个final。实际shape建立精确计划并证明不超过
+读取source前的保守准入；成功后locality scratch归零。更新/重复/删除与空authority均通过真实Store发布、重开和查询。
+
+该结果仍不表示format 1.3已经正式激活。backup/restore、完整故障矩阵、原生ARM64互产互读、物理HDD性能与长期RSS
+证据尚未关闭，`preferred_format`及旧开发格式分支保持ADR-0320硬闸。

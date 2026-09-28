@@ -1,11 +1,17 @@
 use cognivium_common::{Result, StableError};
+use cognivium_external_sort::{DuplicatePolicy, RunCompression, SortPlan, SortPolicy};
 use cognivium_index_api::memory::IndexMemoryEstimate;
+use cognivium_index_api::memory::{checked_add, checked_mul};
+use cognivium_index_api::quantization::VectorQuantizationInput;
 use cognivium_index_api::{ExternalBuildPlan, ExternalBuildSourceShape};
 
-use crate::PagedVectorConfig;
 use crate::build::external::run::{RunSpec, maximum_record_bytes, maximum_run_bytes};
 use crate::config::{MAX_METADATA_BYTES, MAX_ROOT_BYTES, MAX_STRING_BYTES};
 use crate::format::{MAX_ROUTE_HEIGHT, maximum_directory_shape};
+use crate::partition_directory::{PartitionDirectoryBuildShape, plan_partition_directory_build};
+use crate::partition_locality::PartitionLocalityShape;
+use crate::point_route::{PointRoutePipelineShape, plan_point_route_pipeline};
+use crate::{PagedVectorConfig, PagedVectorResources};
 
 const FILE_ENVELOPE_BYTES: u64 = 96 + 128;
 const FINAL_DATA_HEADER_BYTES: u64 = 96;
@@ -182,6 +188,242 @@ pub(crate) fn build_plan_versioned(
         maximum_merge_passes,
     };
     plan.validate(source)
+}
+
+/// Builds the pre-source admission envelope for the format 1.3 producer.
+/// Exact model and page layouts are frozen only after deduplication, but every
+/// exact stage must fit this monotonic worst-case envelope.
+pub(crate) fn build_partitioned_plan(
+    config: &PagedVectorConfig,
+    resources: &PagedVectorResources,
+    source: ExternalBuildSourceShape,
+    spec: RunSpec,
+    policy: ExternalPlanPolicy,
+) -> Result<ExternalBuildPlan> {
+    let mut plan = build_plan_versioned(config, source, spec, policy, true)?;
+    let partitioning = config
+        .partitioning
+        .as_ref()
+        .ok_or_else(|| contract("format 1.3 requires partitioning"))?;
+    let candidate = config
+        .candidate_quantization
+        .as_ref()
+        .ok_or_else(|| contract("format 1.3 requires candidate quantization"))?;
+    let partitioner = resources
+        .partitioners
+        .partitioner(&partitioning.provider()?)?;
+    let quantizer = resources
+        .segmented_quantizers
+        .quantizer(&candidate.provider()?)?;
+    let partition_spec = partitioning.spec(config);
+    let quantization_spec = candidate.spec(config);
+    partitioner.validate(&partition_spec)?;
+    quantizer.validate(quantization_spec)?;
+    let input = VectorQuantizationInput {
+        vector_count: source.maximum_records,
+        vector_elements: checked_mul(source.maximum_records, u64::from(config.dimension))?,
+    };
+    let partition_training = partitioner
+        .train_memory(&partition_spec, input)?
+        .validate()?;
+    let quantization_training = quantizer
+        .train_memory(quantization_spec, input)?
+        .validate()?;
+    let code_bytes = quantizer.fixed_width_code_bytes_bound(quantization_spec)?;
+    if code_bytes == 0 || code_bytes > 4 * 1024 * 1024 {
+        return Err(limit(
+            "quantizer fixed-width code bound exceeds the partition page contract",
+        ));
+    }
+
+    let locality_shape = worst_locality_shape(config.dimension, source.maximum_records)?;
+    let locality_sort = SortPlan::build(
+        locality_shape.sort_source_shape()?,
+        partition_locality_sort_policy(),
+    )?;
+    let route_shape = worst_route_shape(source.maximum_records)?;
+    let route = plan_point_route_pipeline(
+        route_shape,
+        point_route_sort_policy(),
+        partitioning.point_route_node_bytes,
+    )?;
+    let directory = plan_partition_directory_build(
+        PartitionDirectoryBuildShape {
+            entry_count: source.maximum_records,
+            tenant_count: source.maximum_records,
+            total_record_count: source.maximum_records,
+            maximum_tenant_bytes: nonempty_max(source.maximum_records),
+        },
+        partitioning.partition_directory_node_bytes,
+    )?;
+
+    let fp32_data = maximum_partition_data_bytes(
+        source.maximum_records,
+        checked_mul(u64::from(config.dimension), 4)?,
+    )?;
+    let quantized_data =
+        maximum_partition_data_bytes(source.maximum_records, u64::from(code_bytes))?;
+    let maximum_final_bytes = checked_add(
+        checked_add(
+            checked_add(
+                checked_add(
+                    partitioning.maximum_model_file_bytes,
+                    candidate.maximum_model_file_bytes,
+                )?,
+                checked_add(fp32_data, quantized_data)?,
+            )?,
+            route.tree.final_bytes_upper_bound,
+        )?,
+        directory.final_bytes_upper_bound,
+    )?;
+    if maximum_final_bytes > policy.maximum_final_bytes {
+        return Err(limit(
+            "partitioned final artifacts exceed the configured byte cap",
+        ));
+    }
+
+    let authority_run = maximum_run_bytes(spec, source.maximum_records)?;
+    let locality_stage = checked_add(authority_run, locality_sort.maximum_scratch_bytes)?;
+    let composite = maximum_fp32_route_composite_bytes(fp32_data, route_shape)?;
+    let generation_stage = checked_add(
+        locality_sort.maximum_final_bytes,
+        checked_add(composite, route.maximum_scratch_bytes)?.max(directory.final_bytes_upper_bound),
+    )?;
+    let maximum_scratch_bytes = plan
+        .maximum_scratch_bytes
+        .max(locality_stage)
+        .max(generation_stage)
+        .max(policy.run_memory_bytes);
+    if maximum_scratch_bytes > policy.maximum_scratch_bytes {
+        return Err(limit("partitioned scratch exceeds the configured byte cap"));
+    }
+    let locality_entries = locality_sort
+        .maximum_live_files
+        .checked_add(1)
+        .ok_or_else(|| limit("partitioned locality scratch entry bound overflow"))?;
+    let generation_entries = route
+        .maximum_scratch_entries
+        .checked_add(2)
+        .ok_or_else(|| limit("partitioned generation scratch entry bound overflow"))?;
+    let maximum_scratch_entries = plan
+        .maximum_scratch_entries
+        .max(locality_entries)
+        .max(generation_entries);
+    let maximum_workspace_bytes = checked_add(maximum_scratch_bytes, maximum_final_bytes)?;
+
+    let retained_models = checked_add(
+        checked_add(
+            partitioning.maximum_model_file_bytes,
+            partitioning.maximum_model_resident_bytes,
+        )?,
+        checked_add(
+            candidate.maximum_model_file_bytes,
+            candidate.maximum_model_resident_bytes,
+        )?,
+    )?;
+    let generation_memory = checked_add(
+        retained_models,
+        route
+            .memory
+            .peak_bytes
+            .max(directory.memory.peak_bytes)
+            .max(checked_mul(config.data_page_bytes as u64, 8)?),
+    )?;
+    let assignment_memory = checked_add(
+        checked_add(
+            partitioning.maximum_model_file_bytes,
+            partitioning.maximum_model_resident_bytes,
+        )?,
+        locality_sort.maximum_operation_memory_bytes,
+    )?;
+    let memory = IndexMemoryEstimate::new(
+        plan.memory
+            .peak_bytes
+            .max(partition_training.peak_bytes)
+            .max(quantization_training.peak_bytes)
+            .max(assignment_memory)
+            .max(generation_memory),
+        0,
+    )?;
+    plan.memory = memory;
+    plan.maximum_scratch_bytes = maximum_scratch_bytes;
+    plan.maximum_workspace_bytes = maximum_workspace_bytes;
+    plan.maximum_scratch_entries = maximum_scratch_entries;
+    plan.maximum_final_bytes = maximum_final_bytes;
+    plan.final_file_count = 6;
+    plan.validate(source)
+}
+
+pub(crate) fn partition_locality_sort_policy() -> SortPolicy {
+    SortPolicy {
+        duplicate_policy: DuplicatePolicy::Reject,
+        run_compression: RunCompression::Raw,
+        ..SortPolicy::default()
+    }
+}
+
+pub(crate) fn point_route_sort_policy() -> SortPolicy {
+    partition_locality_sort_policy()
+}
+
+fn worst_locality_shape(dimension: u32, records: u64) -> Result<PartitionLocalityShape> {
+    PartitionLocalityShape {
+        record_count: records,
+        tenant_bytes: checked_mul(records, MAX_STRING_BYTES as u64)?,
+        resource_id_bytes: checked_mul(records, MAX_STRING_BYTES as u64)?,
+        maximum_tuple_bytes: if records == 0 {
+            0
+        } else {
+            u32::try_from(MAX_STRING_BYTES * 2)
+                .map_err(|_| limit("partitioned maximum tuple bytes exceed u32"))?
+        },
+        dimension,
+    }
+    .validate()
+}
+
+fn worst_route_shape(records: u64) -> Result<PointRoutePipelineShape> {
+    PointRoutePipelineShape {
+        record_count: records,
+        tenant_bytes: checked_mul(records, MAX_STRING_BYTES as u64)?,
+        resource_id_bytes: checked_mul(records, MAX_STRING_BYTES as u64)?,
+        maximum_tenant_bytes: nonempty_max(records),
+        maximum_resource_id_bytes: nonempty_max(records),
+        maximum_tuple_bytes: if records == 0 {
+            0
+        } else {
+            u32::try_from(MAX_STRING_BYTES * 2)
+                .map_err(|_| limit("partitioned route tuple bytes exceed u32"))?
+        },
+    }
+    .validate()
+}
+
+fn nonempty_max(records: u64) -> u32 {
+    if records == 0 {
+        0
+    } else {
+        MAX_STRING_BYTES as u32
+    }
+}
+
+fn maximum_partition_data_bytes(records: u64, representation_bytes: u64) -> Result<u64> {
+    let key_and_page = checked_add(256, checked_mul(MAX_STRING_BYTES as u64, 4)?)?;
+    checked_add(
+        256,
+        checked_mul(records, checked_add(key_and_page, representation_bytes)?)?,
+    )
+}
+
+fn maximum_fp32_route_composite_bytes(
+    fp32_data_bytes: u64,
+    shape: PointRoutePipelineShape,
+) -> Result<u64> {
+    let route_per_record = checked_add(96, checked_mul(u64::from(shape.maximum_tuple_bytes), 2)?)?;
+    checked_add(
+        checked_add(fp32_data_bytes, 512)?,
+        checked_mul(shape.record_count, route_per_record)?,
+    )
 }
 
 fn final_bounds(config: &PagedVectorConfig, records: u64, routed: bool) -> Result<(u64, u64, u64)> {

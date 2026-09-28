@@ -230,6 +230,17 @@ pub trait SegmentedVectorQuantizer: Send + Sync + std::fmt::Debug {
     fn identity(&self) -> &VectorQuantizerIdentity;
     fn capabilities(&self) -> VectorQuantizerCapabilities;
     fn validate(&self, spec: VectorQuantizationSpec) -> Result<()>;
+    /// Monotonic upper bound for the complete fixed-width code record emitted
+    /// by any model trained with `spec`, including provider-owned factors.
+    ///
+    /// External builders call this before consuming their source so storage
+    /// and scratch admission never depend on a model that has not been trained.
+    fn fixed_width_code_bytes_bound(&self, _spec: VectorQuantizationSpec) -> Result<u32> {
+        Err(StableError::new(
+            "SEGMENTED_VECTOR_QUANTIZATION_CONTRACT_REQUIRED",
+            "quantizer does not declare a fixed-width code byte bound",
+        ))
+    }
     fn train_memory(
         &self,
         spec: VectorQuantizationSpec,

@@ -734,14 +734,7 @@ impl PagedVectorIndexProvider {
         descriptor: &IndexDescriptor,
         normalized_config: &[u8],
     ) -> Result<PagedVectorConfig> {
-        let config = self.validated(descriptor, normalized_config)?;
-        if descriptor.format.minor == 3 {
-            return Err(StableError::new(
-                "UNSUPPORTED_INDEX_FORMAT",
-                "paged vector format 1.3 producer activation is not complete",
-            ));
-        }
-        Ok(config)
+        self.validated(descriptor, normalized_config)
     }
 }
 
@@ -796,11 +789,14 @@ impl IndexProvider for PagedVectorIndexProvider {
         normalized_config: &[u8],
         deltas: &[IndexDelta],
     ) -> Result<IndexMemoryEstimate> {
-        memory::build(
-            &self.validated_for_build(descriptor, normalized_config)?,
-            deltas,
-            descriptor.format.minor >= 1,
-        )
+        let config = self.validated_for_build(descriptor, normalized_config)?;
+        if descriptor.format.minor == 3 {
+            return Err(StableError::new(
+                "INDEX_BUILD_MODE",
+                "paged vector format 1.3 requires the governed external build path",
+            ));
+        }
+        memory::build(&config, deltas, descriptor.format.minor >= 1)
     }
 
     fn create(
@@ -809,6 +805,12 @@ impl IndexProvider for PagedVectorIndexProvider {
         normalized_config: &[u8],
     ) -> Result<Box<dyn IndexBuilder>> {
         let config = self.validated_for_build(&descriptor, normalized_config)?;
+        if descriptor.format.minor == 3 {
+            return Err(StableError::new(
+                "INDEX_BUILD_MODE",
+                "paged vector format 1.3 requires the governed external build path",
+            ));
+        }
         Ok(Box::new(Builder {
             descriptor,
             config,
@@ -826,7 +828,13 @@ impl IndexProvider for PagedVectorIndexProvider {
     ) -> Result<ExternalBuildPlan> {
         let config = self.validated_for_build(descriptor, normalized_config)?;
         let (_, canonical, _) = config::parse_config(normalized_config)?;
-        build::external::producer::plan_for(&config, &canonical, source, descriptor.format)
+        build::external::producer::plan_for_with_resources(
+            &config,
+            &self.resources,
+            &canonical,
+            source,
+            descriptor.format,
+        )
     }
 
     fn create_external(

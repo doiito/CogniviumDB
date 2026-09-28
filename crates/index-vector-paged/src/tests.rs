@@ -1379,6 +1379,191 @@ fn capability_contract_is_exact_and_range_open_only() {
     );
 }
 
+fn partitioned_config(compression: PagedVectorCompression) -> PagedVectorConfig {
+    let mut value = config(compression);
+    value.dimension = 64;
+    value.candidate_quantization = Some(PagedVectorCandidateQuantization {
+        exact_scan_threshold: 1,
+        maximum_model_file_bytes: 1024 * 1024,
+        maximum_model_resident_bytes: 4 * 1024 * 1024,
+        ..PagedVectorCandidateQuantization::default()
+    });
+    value.partitioning = Some(PagedVectorPartitioning {
+        partition_count: 8,
+        max_training_vectors: 1_000,
+        training_iterations: 4,
+        nprobe: 8,
+        max_partitions_per_tenant: 8,
+        maximum_model_file_bytes: 1024 * 1024,
+        maximum_model_resident_bytes: 4 * 1024 * 1024,
+        ..PagedVectorPartitioning::default()
+    });
+    value
+}
+
+#[test]
+fn format_1_3_external_build_publishes_six_files_and_reopens_queryable() {
+    let provider = provider(32 * 1024 * 1024);
+    provider
+        .resources
+        .partitioners
+        .register(Arc::new(PortableCentroidPartitioner::new()))
+        .unwrap();
+    let config = partitioned_config(PagedVectorCompression::AdaptiveLz4Fast);
+    let (normalized, digest) = normalized(&provider, &config);
+    let descriptor = descriptor_with_minor(&provider, digest, 30, 3);
+    let deltas = vec![
+        upsert(1, "tenant-alpha", "a", vector_dim(1, 64)),
+        upsert(2, "tenant-alpha", "b", vector_dim(2, 64)),
+        upsert(3, "tenant-alpha", "a", vector_dim(3, 64)),
+        delete(4, "tenant-alpha", "b"),
+        upsert(5, "tenant-beta", "c", vector_dim(4, 64)),
+    ];
+    let snapshot = CommitSeq(5);
+    let mut source = ExternalSource::new(deltas, snapshot);
+    let runtime = IndexMemoryRuntime::isolated(256 * 1024 * 1024);
+    let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let store = LocalArtifactStore::open(root.path()).unwrap();
+    let watermark = IndexWatermark {
+        base_seq: snapshot,
+        delta_seq: snapshot,
+        schema_generation: Generation(0),
+        policy_generation: Generation(0),
+    };
+    let published = runtime
+        .build_external_and_publish(
+            &provider,
+            descriptor.clone(),
+            &normalized,
+            &store,
+            seed(&descriptor, watermark),
+            &mut source,
+        )
+        .unwrap();
+    assert_eq!(published.output.receipt.source_records, 5);
+    assert_eq!(published.output.receipt.output_records, 2);
+    assert_eq!(published.manifest.body.files.len(), 6);
+    for name in [
+        crate::partition_model::PARTITION_MODEL_FILE_NAME,
+        crate::partition_quantization_model::PARTITION_QUANTIZATION_MODEL_FILE_NAME,
+        crate::partition_data::PARTITION_FP32_DATA_FILE_NAME,
+        crate::partition_data::PARTITION_QUANTIZED_DATA_FILE_NAME,
+        crate::partition_data::PARTITION_POINT_ROUTE_FILE_NAME,
+        crate::partition_generation::PARTITION_DIRECTORY_FILE_NAME,
+    ] {
+        assert!(
+            published.manifest.body.files.contains_key(name),
+            "missing {name}"
+        );
+    }
+    let artifact = store
+        .open_range(
+            &published.manifest.body.seed.key,
+            &published.manifest.manifest_digest,
+        )
+        .unwrap();
+    let index = runtime
+        .open_range(&provider, descriptor, &normalized, artifact)
+        .unwrap();
+    let result = index
+        .search(
+            &query("tenant-alpha", vector_dim(3, 64), 1, snapshot),
+            &mut budget(),
+        )
+        .unwrap();
+    assert_eq!(result.ids.iter().next().unwrap().as_str(), "a");
+    let reranked = index
+        .search(
+            &rerank_query("tenant-alpha", vector_dim(3, 64), &["a"], 2, snapshot),
+            &mut budget(),
+        )
+        .unwrap();
+    assert_eq!(reranked.ids.len(), 1);
+    assert_eq!(reranked.ids.iter().next().unwrap().as_str(), "a");
+    index
+        .apply(&[upsert(6, "tenant-alpha", "overlay", vector_dim(9, 64))])
+        .unwrap();
+    let overlay = index
+        .search(
+            &query("tenant-alpha", vector_dim(9, 64), 1, CommitSeq(6)),
+            &mut budget(),
+        )
+        .unwrap();
+    assert_eq!(overlay.ids.iter().next().unwrap().as_str(), "overlay");
+}
+
+#[test]
+fn format_1_3_external_empty_build_uses_the_same_six_file_lifecycle() {
+    let provider = provider(32 * 1024 * 1024);
+    provider
+        .resources
+        .partitioners
+        .register(Arc::new(PortableCentroidPartitioner::new()))
+        .unwrap();
+    let config = partitioned_config(PagedVectorCompression::Raw);
+    let (normalized, digest) = normalized(&provider, &config);
+    let descriptor = descriptor_with_minor(&provider, digest, 31, 3);
+    let snapshot = CommitSeq(0);
+    let mut source = ExternalSource::new(Vec::new(), snapshot);
+    let runtime = IndexMemoryRuntime::isolated(256 * 1024 * 1024);
+    let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let store = LocalArtifactStore::open(root.path()).unwrap();
+    let watermark = IndexWatermark {
+        base_seq: snapshot,
+        delta_seq: snapshot,
+        schema_generation: Generation(0),
+        policy_generation: Generation(0),
+    };
+    let published = runtime
+        .build_external_and_publish(
+            &provider,
+            descriptor.clone(),
+            &normalized,
+            &store,
+            seed(&descriptor, watermark),
+            &mut source,
+        )
+        .unwrap();
+    assert_eq!(published.manifest.body.files.len(), 6);
+    assert_eq!(published.output.receipt.output_records, 0);
+    let artifact = store
+        .open_range(
+            &published.manifest.body.seed.key,
+            &published.manifest.manifest_digest,
+        )
+        .unwrap();
+    let index = runtime
+        .open_range(&provider, descriptor, &normalized, artifact)
+        .unwrap();
+    let result = index
+        .search(
+            &query("tenant-alpha", vector_dim(0, 64), 1, snapshot),
+            &mut budget(),
+        )
+        .unwrap();
+    assert!(result.ids.is_empty());
+}
+
+#[test]
+fn format_1_3_rejects_the_ungoverned_buffered_writer() {
+    let provider = provider(8 * 1024 * 1024);
+    let config = partitioned_config(PagedVectorCompression::Raw);
+    let (normalized, digest) = normalized(&provider, &config);
+    let descriptor = descriptor_with_minor(&provider, digest, 32, 3);
+    let deltas = [upsert(1, "tenant-alpha", "a", vector_dim(1, 64))];
+    assert_eq!(
+        provider
+            .build_memory(&descriptor, &normalized, &deltas)
+            .unwrap_err()
+            .code,
+        "INDEX_BUILD_MODE"
+    );
+    assert_eq!(
+        provider.create(descriptor, &normalized).err().unwrap().code,
+        "INDEX_BUILD_MODE"
+    );
+}
+
 #[test]
 fn partitioning_config_is_injectable_but_cannot_publish_a_partial_format() {
     let provider = provider(8 * 1024 * 1024);

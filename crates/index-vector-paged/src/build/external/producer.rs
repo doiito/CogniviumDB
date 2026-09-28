@@ -20,7 +20,8 @@ use super::final_directory::{
 use super::final_route::VerifiedFinalRouteEmitter;
 use super::layout::LayoutEmitter;
 use super::merge::{MergeResult, merge_runs};
-use super::plan::{ExternalPlanPolicy, build_plan_versioned};
+use super::partitioned::emit_partitioned;
+use super::plan::{ExternalPlanPolicy, build_partitioned_plan, build_plan_versioned};
 use super::run::{RunSpec, maximum_record_bytes};
 use super::workspace::TrackedWorkspace;
 use crate::build::quantized::{
@@ -69,6 +70,7 @@ impl PagedExternalBuilder {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn plan_for(
     config: &PagedVectorConfig,
     canonical_config: &[u8],
@@ -85,6 +87,33 @@ pub(crate) fn plan_for(
     )
 }
 
+pub(crate) fn plan_for_with_resources(
+    config: &PagedVectorConfig,
+    resources: &PagedVectorResources,
+    canonical_config: &[u8],
+    source: ExternalBuildSourceShape,
+    format: FormatVersion,
+) -> Result<ExternalBuildPlan> {
+    let spec = run_spec(config, canonical_config, source.snapshot)?;
+    if format == (FormatVersion { major: 1, minor: 3 }) {
+        build_partitioned_plan(
+            config,
+            resources,
+            source,
+            spec,
+            ExternalPlanPolicy::default(),
+        )
+    } else {
+        build_plan_versioned(
+            config,
+            source,
+            spec,
+            ExternalPlanPolicy::default(),
+            format.minor >= 1,
+        )
+    }
+}
+
 impl ExternalIndexBuilder for PagedExternalBuilder {
     fn build(
         self: Box<Self>,
@@ -94,13 +123,23 @@ impl ExternalIndexBuilder for PagedExternalBuilder {
         let source_shape = source.shape().validate()?;
         let plan = self.plan.validate(source_shape)?;
         let spec = run_spec_from_digest(&self.config, self.config_digest, source_shape.snapshot)?;
-        let expected_plan = build_plan_versioned(
-            &self.config,
-            source_shape,
-            spec,
-            ExternalPlanPolicy::default(),
-            self.format.minor >= 1,
-        )?;
+        let expected_plan = if self.format == (FormatVersion { major: 1, minor: 3 }) {
+            build_partitioned_plan(
+                &self.config,
+                &self.resources,
+                source_shape,
+                spec,
+                ExternalPlanPolicy::default(),
+            )?
+        } else {
+            build_plan_versioned(
+                &self.config,
+                source_shape,
+                spec,
+                ExternalPlanPolicy::default(),
+                self.format.minor >= 1,
+            )?
+        };
         if plan != expected_plan {
             return Err(contract(
                 "external builder plan is not the provider's frozen source plan",
@@ -112,9 +151,37 @@ impl ExternalIndexBuilder for PagedExternalBuilder {
             .map_err(|_| limit("external spill run count exceeds u32"))?;
         let merged = merge_runs(spilled.runs, &mut workspace, &self.config, spec, plan)?;
 
-        let outcome = match merged {
-            Some(merged) => self.emit_merged(&mut workspace, spec, merged)?,
-            None => self.emit_empty(&mut workspace, spec)?,
+        let outcome = if self.format == (FormatVersion { major: 1, minor: 3 }) {
+            let merge_passes = merged.as_ref().map_or(0, |value| value.passes);
+            let run_chain_digest = merged.as_ref().map_or_else(
+                || empty_chain_digest(spec),
+                |value| {
+                    run_chain_digest(
+                        spec,
+                        &value.run.artifact.digest,
+                        &value.run.summary,
+                        value.passes,
+                    )
+                },
+            );
+            let partitioned = emit_partitioned(
+                &self.config,
+                &self.resources,
+                &mut workspace,
+                spec,
+                merged,
+                plan,
+            )?;
+            BuildOutcome {
+                records: partitioned.records,
+                merge_passes,
+                run_chain_digest,
+            }
+        } else {
+            match merged {
+                Some(merged) => self.emit_merged(&mut workspace, spec, merged)?,
+                None => self.emit_empty(&mut workspace, spec)?,
+            }
         };
         if workspace.has_scratch() {
             return Err(contract(
