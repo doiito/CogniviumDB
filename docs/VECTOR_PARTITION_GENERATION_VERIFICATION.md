@@ -32,7 +32,7 @@ data完整覆盖、scratch写删守恒及计划峰值。空输入生成六个规
 六文件digest按`partition-model/quantization-model/FP32/quantized/point-route/directory`固定顺序拼接后的跨架构golden为：
 
 ```text
-25e3bba3f18c7a5596976393b08ff01a6ad2cd59c56701fccc2836087ea79385
+8d65cbdabd651e956b5111e5c6f100907b5acc9b733d0470dae031178f33070c
 ```
 
 测试专用透明workspace装饰器从成功路径自动发现全部真实workspace调用，在每个调用前分别注入Error、panic和

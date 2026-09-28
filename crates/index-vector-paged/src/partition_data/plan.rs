@@ -95,6 +95,9 @@ impl PartitionDataBuildPlan {
             || self.shape.tenant_count != self.summary.tenant_count
             || self.shape.nonempty_partition_count != self.summary.nonempty_partition_count
             || self.shape.page_region_bytes != self.summary.page_region_bytes
+            || self.shape.maximum_records_per_page != self.summary.maximum_records_per_page
+            || self.shape.maximum_tenant_bytes != self.summary.maximum_tenant_bytes
+            || self.shape.maximum_resource_id_bytes != self.summary.maximum_resource_id_bytes
             || self.shape.maximum_page_bytes > self.config.page.maximum_page_bytes
             || (self.shape.record_count == 0 && (self.shape != PartitionDataBuildShape::default()))
             || (self.shape.record_count != 0
@@ -154,6 +157,9 @@ pub fn plan_partition_data_build(
         file_bytes: final_bytes,
         page_region_bytes: stream.page_region_bytes,
         pages_digest: stream.pages_digest,
+        maximum_records_per_page: stream.maximum_records_per_page,
+        maximum_tenant_bytes: stream.maximum_tenant_bytes,
+        maximum_resource_id_bytes: stream.maximum_resource_id_bytes,
     };
     encode_partition_data_file_header(identity, summary)?;
     let shape = PartitionDataBuildShape {

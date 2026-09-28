@@ -15,6 +15,7 @@ mod observation;
 mod page;
 mod plan;
 mod range_cursor;
+mod read_plan;
 mod reader;
 mod route_spool;
 mod source;
@@ -45,8 +46,9 @@ pub use extent_reader::{
     PartitionDataExtentReadReport, PartitionDataExtentReader, PartitionDataQueryExtent,
 };
 pub use file::{
-    PARTITION_DATA_FILE_HEADER_BYTES, PartitionDataFileIdentity, PartitionDataFileSummary,
-    encode_partition_data_file_header, inspect_partition_data_file_header,
+    PARTITION_DATA_FILE_HEADER_BYTES, PartitionDataFileHeader, PartitionDataFileIdentity,
+    PartitionDataFileSummary, decode_partition_data_file_header, encode_partition_data_file_header,
+    inspect_partition_data_file_header,
 };
 pub use observation::{
     PartitionDataObservationSummary, PartitionDataPageObservation, PartitionDataPageObserver,
@@ -61,6 +63,7 @@ pub use plan::{
     plan_partition_data_build,
 };
 pub use range_cursor::{PartitionDataPhysicalRange, PartitionDataRangeCursor};
+pub use read_plan::PartitionDataReadPlan;
 pub use reader::{PartitionDataVerificationReport, verify_partition_data_source};
 pub use route_spool::{
     POINT_ROUTE_SPOOL_HEADER_BYTES, PointRouteSpoolBodyWriter, PointRouteSpoolCursor,

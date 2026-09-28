@@ -76,11 +76,12 @@ impl PartitionBaseQueryKernel {
             || partition_model.spec().metric != quantization_model.spec().metric
             || partition_model.spec().dimension != fp32_plan.config.page.dimension
             || metric.metric != partition_model.spec().metric
-            || quantized_plan.config.page.dimension != fp32_plan.config.page.dimension
-            || quantized_plan.config.page.partition_count != fp32_plan.config.page.partition_count
-            || quantized_plan.config.page.representation_bytes != fixed_shape.code_bytes_per_vector
-            || quantized_plan.config.representation_model_digest != quantized_model_digest
-            || quantized_plan.config.partition_model_digest
+            || quantized_plan.identity.page.dimension != fp32_plan.config.page.dimension
+            || quantized_plan.identity.page.partition_count != fp32_plan.config.page.partition_count
+            || quantized_plan.identity.page.representation_bytes
+                != fixed_shape.code_bytes_per_vector
+            || quantized_plan.identity.representation_model_digest != quantized_model_digest
+            || quantized_plan.identity.partition_model_digest
                 != fp32_plan.config.partition_model_digest
             || quantized_plan.identity.locality_layout_digest
                 != fp32_plan.identity.locality_layout_digest

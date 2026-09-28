@@ -8,8 +8,8 @@ use cognivium_types::TenantId;
 
 use super::{
     PARTITION_DATA_FILE_HEADER_BYTES, PARTITION_DATA_PAGE_FIXED_HEADER_BYTES,
-    PartitionDataBuildPlan, PartitionDataPagePosition, PartitionDataRecord, corrupt,
-    decode_partition_data_page, inspect_partition_data_file_header, limit,
+    PartitionDataBuildPlan, PartitionDataPagePosition, PartitionDataReadPlan, PartitionDataRecord,
+    corrupt, decode_partition_data_page, limit,
 };
 
 /// An exact, physically contiguous `(tenant, partition)` extent obtained from
@@ -39,7 +39,7 @@ pub struct PartitionDataExtentReadReport {
 #[derive(Debug)]
 pub struct PartitionDataExtentReader {
     source: Arc<dyn ArtifactByteSource>,
-    plan: PartitionDataBuildPlan,
+    plan: PartitionDataReadPlan,
     codecs: PageCodecRuntime,
 }
 
@@ -50,16 +50,24 @@ impl PartitionDataExtentReader {
         codecs: PageCodecRuntime,
     ) -> Result<Self> {
         plan.validate_with_runtime(&codecs)?;
-        if source.len() != plan.final_bytes {
-            return Err(corrupt("partition data extent source length changed"));
-        }
-        let mut header = [0_u8; PARTITION_DATA_FILE_HEADER_BYTES];
-        source.read_exact_at(0, &mut header).map_err(source_io)?;
-        if inspect_partition_data_file_header(&header, plan.identity)? != plan.summary {
+        let read_plan = PartitionDataReadPlan::open(source.clone(), &codecs)?;
+        if read_plan.identity != plan.identity || read_plan.summary != plan.summary {
             return Err(corrupt(
-                "partition data extent header disagrees with its frozen plan",
+                "partition data read plan disagrees with its build plan",
             ));
         }
+        Ok(Self {
+            source,
+            plan: read_plan,
+            codecs,
+        })
+    }
+
+    pub fn open_self_describing(
+        source: Arc<dyn ArtifactByteSource>,
+        codecs: PageCodecRuntime,
+    ) -> Result<Self> {
+        let plan = PartitionDataReadPlan::open(source.clone(), &codecs)?;
         Ok(Self {
             source,
             plan,
@@ -75,7 +83,7 @@ impl PartitionDataExtentReader {
         self.plan.memory.validate()
     }
 
-    pub const fn plan(&self) -> &PartitionDataBuildPlan {
+    pub const fn plan(&self) -> &PartitionDataReadPlan {
         &self.plan
     }
 
@@ -91,7 +99,7 @@ impl PartitionDataExtentReader {
             extent,
             partition_ordinal,
             self.source.len(),
-            self.plan.config.page.partition_count,
+            self.plan.identity.page.partition_count,
         )?;
         let candidate_count = usize::try_from(extent.record_count)
             .map_err(|_| limit("partition data extent record count exceeds address space"))?;
@@ -132,7 +140,7 @@ impl PartitionDataExtentReader {
             let page_bytes = u32::from_le_bytes(prefix[16..20].try_into().unwrap()) as usize;
             let first_record_ordinal = u64::from_le_bytes(prefix[56..64].try_into().unwrap());
             if page_bytes < PARTITION_DATA_PAGE_FIXED_HEADER_BYTES
-                || page_bytes > self.plan.config.page.maximum_page_bytes as usize
+                || page_bytes > self.plan.identity.page.maximum_page_bytes as usize
                 || page_bytes as u64 > remaining
                 || next_record_ordinal.is_some_and(|expected| expected != first_record_ordinal)
             {
@@ -161,7 +169,7 @@ impl PartitionDataExtentReader {
             }
             let decoded = decode_partition_data_page(
                 &page,
-                self.plan.config.page,
+                self.plan.identity.page,
                 PartitionDataPagePosition {
                     page_offset: offset,
                     first_record_ordinal,

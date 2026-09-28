@@ -640,7 +640,7 @@ fn persistent_generation_publishes_six_verified_finals_and_cleans_scratch() {
     }
     assert_eq!(
         golden.finalize().to_hex().as_str(),
-        "25e3bba3f18c7a5596976393b08ff01a6ad2cd59c56701fccc2836087ea79385"
+        "8d65cbdabd651e956b5111e5c6f100907b5acc9b733d0470dae031178f33070c"
     );
     assert_eq!(
         receipt.directory_final_scrub.fp32_covered_bytes,

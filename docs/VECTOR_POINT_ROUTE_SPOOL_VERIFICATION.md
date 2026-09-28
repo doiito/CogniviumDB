@@ -40,13 +40,13 @@ locator相等；相同来源再生成多block复合scratch并完成全语义read
 固定fixture header的跨架构BLAKE3为：
 
 ```text
-39eb5b75b644077ae3d79b42c76166f6ba0043dcd0c406dad5b00d8bb7e076a1
+5175fb92dec3c0d44feb5ac3102abd4c894dad89f7b7d0ae089b296697aa9040
 ```
 
 同一真实多block fixture的复合header跨架构BLAKE3为：
 
 ```text
-b689c3ef1e841bc5b848f610eef17ffe460986837a480f4926e602f5303db3d2
+abb24370e697872d6a2afa7a4929f19c4a137bd17bcb30773f5edaaa276b1cbb
 ```
 
 ## 未完成边界

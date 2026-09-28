@@ -13,7 +13,7 @@ use cognivium_index_api::{
 };
 use cognivium_index_artifact_local::LocalArtifactStore;
 use cognivium_page_codec::{
-    PageCodecDecoderPool, PageCodecEncoderPool, PageCodecKey, PageCodecRuntime,
+    PageCodecDecoderPool, PageCodecEncoderPool, PageCodecKey, PageCodecRegistry, PageCodecRuntime,
 };
 use cognivium_types::{Generation, IndexId, ProviderId};
 
@@ -646,6 +646,26 @@ fn exact_file_plan_emits_and_semantically_reopens_multiple_partitions() {
     emitter.emit(&mut file).unwrap();
     assert_eq!(file.len() as u64, plan.final_bytes);
     assert_eq!(factory.opens.load(Ordering::Relaxed), 2);
+    let read_plan =
+        PartitionDataReadPlan::open(Arc::new(BytesSource(file.clone())), &runtime).unwrap();
+    assert_eq!(read_plan.identity, plan.identity);
+    assert_eq!(read_plan.summary, plan.summary);
+    assert_eq!(read_plan.final_bytes, plan.final_bytes);
+    assert!(read_plan.memory.peak_bytes > u64::from(plan.config.page.maximum_page_bytes));
+    assert!(
+        PartitionDataReadPlan::open(
+            Arc::new(BytesSource(file[..file.len() - 1].to_vec())),
+            &runtime,
+        )
+        .is_err()
+    );
+    assert!(
+        PartitionDataReadPlan::open(
+            Arc::new(BytesSource(file.clone())),
+            &PageCodecRuntime::isolated(Arc::new(PageCodecRegistry::default())),
+        )
+        .is_err()
+    );
     let report = verify_partition_data_source(&BytesSource(file.clone()), &plan, &runtime).unwrap();
     assert_eq!(report.checked_bytes, file.len() as u64);
     assert_eq!(report.checked_pages, 5);
@@ -998,7 +1018,7 @@ fn point_route_spool_streams_reopens_and_detects_damage() {
         blake3::hash(&composite_file[..FP32_ROUTE_COMPOSITE_HEADER_BYTES as usize])
             .to_hex()
             .as_str(),
-        "b689c3ef1e841bc5b848f610eef17ffe460986837a480f4926e602f5303db3d2"
+        "abb24370e697872d6a2afa7a4929f19c4a137bd17bcb30773f5edaaa276b1cbb"
     );
     let composite_summary = composite_emitter.summary().unwrap();
     assert_eq!(composite_summary.fp32_file_digest, fp32_digest);
@@ -1091,7 +1111,7 @@ fn point_route_spool_streams_reopens_and_detects_damage() {
     let header = encode_point_route_spool_header(identity, fp32_digest, summary).unwrap();
     assert_eq!(
         blake3::hash(&header).to_hex().as_str(),
-        "39eb5b75b644077ae3d79b42c76166f6ba0043dcd0c406dad5b00d8bb7e076a1"
+        "5175fb92dec3c0d44feb5ac3102abd4c894dad89f7b7d0ae089b296697aa9040"
     );
     assert_eq!(
         inspect_point_route_spool_header(&header, identity, fp32_digest).unwrap(),
@@ -1255,7 +1275,7 @@ fn file_header_detects_every_single_bit_change_and_has_frozen_bytes() {
     let header = encode_partition_data_file_header(plan.identity, plan.summary).unwrap();
     assert_eq!(
         blake3::hash(&header).to_hex().as_str(),
-        "5c4dfdc7f6430043fe7e1902930f36935479d910ba171ac956d99b6a1133b0b0"
+        "7b83941e9b3f46e95876c2f8dabd8941c759597b2c235c602ab349a98bd42bc8"
     );
     assert_eq!(
         inspect_partition_data_file_header(&header, plan.identity).unwrap(),
