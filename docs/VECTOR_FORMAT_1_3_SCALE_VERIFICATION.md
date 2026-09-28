@@ -1,7 +1,7 @@
 # Format 1.3 规模、RSS 与持久介质验证
 
-日期：2026-09-28  
-状态：规模门禁与来源绑定规划已实现；干净提交持久盘 smoke 通过；百万规模、物理 HDD 与原生 ARM64仍开放
+日期：2026-09-28
+状态：x86-64默认百万production持久盘门禁通过；物理HDD、长期分布与原生ARM64仍开放
 
 ## 已实现合同
 
@@ -34,6 +34,25 @@ SHA-256 `4e76d1972f5b1da314ef270daad92bbd550900073ee161d421da860e0a6b1cfe`，绑
 - 叶设备记录 29,224 个写 sector、0 个读 sector。环境是共享 WSL2 `Virtual Disk`，cache 未控制、主机非独占，
   因此这些延迟只证明 warm 持久文件路径，不是物理 HDD 吞吐或延迟证据。
 
+## 2026-09-28 默认百万 production 结果
+
+原始报告：[2026-09-28-format-1-3-scale-1m-x86-64-persistent-ext4.json](performance-reports/2026-09-28-format-1-3-scale-1m-x86-64-persistent-ext4.json)，
+SHA-256 `e970377d9b198730274d412e70a232269e28ece4612d94e3fc66e4d0b4d82b7a`，绑定提交
+`9fcfb01a2439db16b8c131ffc607dbb373822487`，`source_dirty=false`，validation tier为`persistent-scale`。
+正式形状为1,000,000×64、256 partitions、100,000训练样本、12 iterations、`nprobe=8`和30 queries。
+
+- profile/plan/build分别为1.207秒、0.047毫秒和134.313秒；57个初始spill run经2轮merge发布恰好六文件，
+  合计412,120,644 B；source/output均为1,000,000；
+- scratch峰值1,221,302,002 B，workspace峰值1,509,641,027 B；Runtime逻辑内存峰值1,313,391,872 B，
+  build子进程HWM增长35,475,456 B，结束后Runtime与capacity reservation均为0；
+- FullArtifact reopen为59.728秒；30次查询P50/P95/P99为90.816/236.411/503.869毫秒，查询内存峰值
+  10,039,180 B且结束为0；全部self-hit top-1正确，稳定结果摘要为
+  `758008216ec9e41aec5e787ae382ff660621c8cc8eb9f34407451b3ac99f8dc2`；
+- query source读取678,056,895 B/7,315 calls且0错误；叶设备观测3,736个读sector与3,640,232个写sector。
+  设备仍是共享WSL2 `Virtual Disk`、cache不受控、主机非独占，所以报告明确拒绝物理HDD认证；
+- workspace另记录48,056,587次scratch read calls和15,134,540,756 B读取。该小调用放大不影响本次容量/RSS
+  结论，但不满足生产性能目标；[ADR-0329](adr/0329-governed-artifact-run-read-buffer.md)冻结受治理顺序缓冲A/B门禁。
+
 ## 执行入口
 
 正式百万规模使用 production profile，并只指定持久根和一个尚不存在的报告路径；其余参数采用 1,000,000×64、
@@ -53,9 +72,8 @@ cargo test --locked --offline --profile production \
 
 ## 尚未关闭
 
-- 默认百万形状的 production 报告及长期 RSS/构建分布；
+- 百万形状的长期RSS/构建分布与ADR-0329 scratch调用放大优化；单次成功不能替代分布；
 - 真实物理 HDD 的 cold、warm、前台查询与维护干扰矩阵；
 - 原生 x86-64 与原生 ARM64 分别生产、互读同一格式的规模报告；
 - 领域金标 Recall/NDCG；合成自命中只验证数据路径正确性；
 - 长期 coverage-guided fuzz。确定性格式变异门禁已关闭，但不能替代长期 fuzz。
-
