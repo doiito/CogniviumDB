@@ -15,6 +15,11 @@ pub(crate) const DIRECT_ROOT_TARGET_BYTES: usize = 4 * 1024 * 1024;
 pub(crate) const MAX_COLLISION_LEAVES: usize = 16;
 pub(crate) const MIN_SCAN_EXTENT_BYTES: usize = 256 * 1024;
 pub(crate) const MAX_SCAN_EXTENT_BYTES: usize = 4 * 1024 * 1024;
+const DEFAULT_CANDIDATE_MODEL_FILE_BYTES: u64 = 16 * 1024 * 1024;
+const DEFAULT_CANDIDATE_MODEL_RESIDENT_BYTES: u64 = 256 * 1024 * 1024;
+const DEFAULT_PARTITION_MODEL_FILE_BYTES: u64 = 512 * 1024 * 1024;
+const DEFAULT_PARTITION_MODEL_RESIDENT_BYTES: u64 = 1024 * 1024 * 1024;
+const ABSOLUTE_MODEL_BYTES_LIMIT: u64 = 16 * 1024 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -34,6 +39,16 @@ pub struct PagedVectorCandidateQuantization {
     pub exact_scan_threshold: u64,
     #[serde(default, skip_serializing_if = "is_zero_usize")]
     pub rerank_max_gap_bytes: usize,
+    #[serde(
+        default = "default_candidate_model_file_bytes",
+        skip_serializing_if = "is_default_candidate_model_file_bytes"
+    )]
+    pub maximum_model_file_bytes: u64,
+    #[serde(
+        default = "default_candidate_model_resident_bytes",
+        skip_serializing_if = "is_default_candidate_model_resident_bytes"
+    )]
+    pub maximum_model_resident_bytes: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -49,6 +64,16 @@ pub struct PagedVectorPartitioning {
     pub maximum_partition_skew_permille: u32,
     pub point_route_node_bytes: usize,
     pub partition_directory_node_bytes: usize,
+    #[serde(
+        default = "default_partition_model_file_bytes",
+        skip_serializing_if = "is_default_partition_model_file_bytes"
+    )]
+    pub maximum_model_file_bytes: u64,
+    #[serde(
+        default = "default_partition_model_resident_bytes",
+        skip_serializing_if = "is_default_partition_model_resident_bytes"
+    )]
+    pub maximum_model_resident_bytes: u64,
 }
 
 impl Default for PagedVectorPartitioning {
@@ -64,6 +89,8 @@ impl Default for PagedVectorPartitioning {
             maximum_partition_skew_permille: 8_000,
             point_route_node_bytes: 64 * 1024,
             partition_directory_node_bytes: 64 * 1024,
+            maximum_model_file_bytes: DEFAULT_PARTITION_MODEL_FILE_BYTES,
+            maximum_model_resident_bytes: DEFAULT_PARTITION_MODEL_RESIDENT_BYTES,
         }
     }
 }
@@ -98,6 +125,8 @@ impl Default for PagedVectorCandidateQuantization {
             rerank_factor: 8,
             exact_scan_threshold: 4_096,
             rerank_max_gap_bytes: 0,
+            maximum_model_file_bytes: DEFAULT_CANDIDATE_MODEL_FILE_BYTES,
+            maximum_model_resident_bytes: DEFAULT_CANDIDATE_MODEL_RESIDENT_BYTES,
         }
     }
 }
@@ -229,6 +258,10 @@ pub(crate) fn validate_config(config: &PagedVectorConfig) -> Result<()> {
                     || candidate.exact_scan_threshold == 0
                     || candidate.exact_scan_threshold > config.max_documents
                     || candidate.rerank_max_gap_bytes > config.scan_extent_bytes()
+                    || candidate.maximum_model_file_bytes == 0
+                    || candidate.maximum_model_file_bytes > ABSOLUTE_MODEL_BYTES_LIMIT
+                    || candidate.maximum_model_resident_bytes == 0
+                    || candidate.maximum_model_resident_bytes > ABSOLUTE_MODEL_BYTES_LIMIT
                     || u64::from(config.max_query_k)
                         .checked_mul(u64::from(candidate.rerank_factor))
                         .is_none_or(|value| value > u64::from(config.max_rerank_candidates))
@@ -248,6 +281,10 @@ pub(crate) fn validate_config(config: &PagedVectorConfig) -> Result<()> {
                 || !(MIN_PAGE_BYTES..=MAX_PAGE_BYTES).contains(&partitioning.point_route_node_bytes)
                 || !(MIN_PAGE_BYTES..=MAX_PAGE_BYTES)
                     .contains(&partitioning.partition_directory_node_bytes)
+                || partitioning.maximum_model_file_bytes == 0
+                || partitioning.maximum_model_file_bytes > ABSOLUTE_MODEL_BYTES_LIMIT
+                || partitioning.maximum_model_resident_bytes == 0
+                || partitioning.maximum_model_resident_bytes > ABSOLUTE_MODEL_BYTES_LIMIT
         })
     {
         return Err(StableError::new(
@@ -260,6 +297,38 @@ pub(crate) fn validate_config(config: &PagedVectorConfig) -> Result<()> {
     cognivium_index_api::validate_normalization(metric, config.normalization)
         .map_err(|error| StableError::new(error.code, error.message))?;
     Ok(())
+}
+
+const fn default_candidate_model_file_bytes() -> u64 {
+    DEFAULT_CANDIDATE_MODEL_FILE_BYTES
+}
+
+const fn default_candidate_model_resident_bytes() -> u64 {
+    DEFAULT_CANDIDATE_MODEL_RESIDENT_BYTES
+}
+
+const fn default_partition_model_file_bytes() -> u64 {
+    DEFAULT_PARTITION_MODEL_FILE_BYTES
+}
+
+const fn default_partition_model_resident_bytes() -> u64 {
+    DEFAULT_PARTITION_MODEL_RESIDENT_BYTES
+}
+
+fn is_default_candidate_model_file_bytes(value: &u64) -> bool {
+    *value == DEFAULT_CANDIDATE_MODEL_FILE_BYTES
+}
+
+fn is_default_candidate_model_resident_bytes(value: &u64) -> bool {
+    *value == DEFAULT_CANDIDATE_MODEL_RESIDENT_BYTES
+}
+
+fn is_default_partition_model_file_bytes(value: &u64) -> bool {
+    *value == DEFAULT_PARTITION_MODEL_FILE_BYTES
+}
+
+fn is_default_partition_model_resident_bytes(value: &u64) -> bool {
+    *value == DEFAULT_PARTITION_MODEL_RESIDENT_BYTES
 }
 
 fn is_zero_usize(value: &usize) -> bool {
@@ -337,8 +406,41 @@ mod tests {
         let candidate = PagedVectorCandidateQuantization::default();
         let encoded = serde_json::to_value(&candidate).unwrap();
         assert!(encoded.get("rerank_max_gap_bytes").is_none());
+        assert!(encoded.get("maximum_model_file_bytes").is_none());
+        assert!(encoded.get("maximum_model_resident_bytes").is_none());
         let decoded: PagedVectorCandidateQuantization = serde_json::from_value(encoded).unwrap();
         assert_eq!(decoded, candidate);
+    }
+
+    #[test]
+    fn model_resource_limits_are_bounded_and_custom_values_are_canonical() {
+        let mut config = partitioned_config();
+        let partitioning = config.partitioning.as_mut().unwrap();
+        partitioning.maximum_model_file_bytes = 8 * 1024 * 1024;
+        partitioning.maximum_model_resident_bytes = 16 * 1024 * 1024;
+        let candidate = config.candidate_quantization.as_mut().unwrap();
+        candidate.maximum_model_file_bytes = 2 * 1024 * 1024;
+        candidate.maximum_model_resident_bytes = 4 * 1024 * 1024;
+        validate_config(&config).unwrap();
+        let encoded = serde_json::to_value(&config).unwrap();
+        assert_eq!(
+            encoded["partitioning"]["maximum_model_file_bytes"],
+            8 * 1024 * 1024
+        );
+        assert_eq!(
+            encoded["candidate_quantization"]["maximum_model_resident_bytes"],
+            4 * 1024 * 1024
+        );
+
+        config
+            .partitioning
+            .as_mut()
+            .unwrap()
+            .maximum_model_resident_bytes = 0;
+        assert_eq!(
+            validate_config(&config).unwrap_err().code,
+            "INVALID_INDEX_CONFIG"
+        );
     }
 
     #[test]

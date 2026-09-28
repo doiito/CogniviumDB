@@ -42,16 +42,33 @@ impl StableError {
 
 pub type Result<T> = std::result::Result<T, StableError>;
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Deadline {
-    expires_at: Instant,
+    expires_at: Option<Instant>,
+}
+
+impl PartialOrd for Deadline {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Deadline {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        match (self.expires_at, other.expires_at) {
+            (Some(left), Some(right)) => left.cmp(&right),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (None, None) => std::cmp::Ordering::Equal,
+        }
+    }
 }
 
 impl fmt::Debug for Deadline {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("Deadline")
-            .field("remaining", &self.remaining())
+            .field("remaining", &self.expires_at.map(|_| self.remaining()))
             .finish()
     }
 }
@@ -59,12 +76,22 @@ impl fmt::Debug for Deadline {
 impl Deadline {
     pub fn after(duration: Duration) -> Self {
         Self {
-            expires_at: Instant::now() + duration,
+            expires_at: Some(Instant::now() + duration),
         }
     }
 
+    /// Creates a deadline which never expires.
+    ///
+    /// This is for synchronous lifecycle work without a caller deadline. It
+    /// must not be substituted for a request or background-job deadline.
+    pub const fn unbounded() -> Self {
+        Self { expires_at: None }
+    }
+
     pub fn remaining(self) -> Duration {
-        self.expires_at.saturating_duration_since(Instant::now())
+        self.expires_at.map_or(Duration::MAX, |expires_at| {
+            expires_at.saturating_duration_since(Instant::now())
+        })
     }
 
     /// Returns whether this deadline is no later than `earliest + slack`.
@@ -72,13 +99,17 @@ impl Deadline {
     /// This compares monotonic instants directly, so scheduler decisions do not
     /// drift while iterating over a set of deadlines.
     pub fn expires_within(self, earliest: Self, slack: Duration) -> bool {
-        self.expires_at
-            .saturating_duration_since(earliest.expires_at)
-            <= slack
+        match (self.expires_at, earliest.expires_at) {
+            (Some(expires_at), Some(earliest)) => {
+                expires_at.saturating_duration_since(earliest) <= slack
+            }
+            (Some(_), None) => true,
+            (None, _) => false,
+        }
     }
 
     pub fn check(self) -> Result<()> {
-        if self.remaining().is_zero() {
+        if self.expires_at.is_some() && self.remaining().is_zero() {
             Err(StableError::new(
                 "DEADLINE_EXCEEDED",
                 "request deadline exceeded",
@@ -234,5 +265,16 @@ mod tests {
         assert!(earliest < nearby);
         assert!(nearby.expires_within(earliest, Duration::from_millis(5)));
         assert!(!later.expires_within(earliest, Duration::from_millis(5)));
+    }
+
+    #[test]
+    fn unbounded_deadline_never_expires_and_sorts_last() {
+        let finite = Deadline::after(Duration::ZERO);
+        let unbounded = Deadline::unbounded();
+        assert!(unbounded.check().is_ok());
+        assert_eq!(unbounded.remaining(), Duration::MAX);
+        assert!(finite.expires_within(unbounded, Duration::ZERO));
+        assert!(!unbounded.expires_within(finite, Duration::MAX));
+        assert!(unbounded > finite);
     }
 }

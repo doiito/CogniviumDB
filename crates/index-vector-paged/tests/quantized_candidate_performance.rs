@@ -413,6 +413,7 @@ fn build_arm(
                 rerank_factor,
                 exact_scan_threshold: 1,
                 rerank_max_gap_bytes,
+                ..PagedVectorCandidateQuantization::default()
             }
         }),
         partitioning: None,
