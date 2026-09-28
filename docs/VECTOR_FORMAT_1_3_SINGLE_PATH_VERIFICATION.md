@@ -48,7 +48,8 @@ cargo clippy --workspace --all-targets --all-features -- -D warnings
 
 ## 尚未关闭的发布门禁
 
-- 默认1,000,000×64 x86-64 production单次RSS/workspace报告已通过；长期构建分布仍开放；
+- 默认1,000,000×64 x86-64 production单次RSS/workspace报告已通过；受治理run reader已将scratch read calls
+  减少99.8177%且最终文件/内存峰值不变；长期构建分布仍开放；
 - 可证明为旋转介质的物理HDD cold、warm、mixed以及查询/构建/备份干扰矩阵；
 - 原生x86-64和原生ARM64分别生产并互读相同artifact，包含SIMD对拍和性能证据；
 - 真实领域金标的Recall@K、NDCG与精确FP32对照；合成self-hit不替代质量认证；

@@ -1,6 +1,6 @@
 # ADR 0329：受治理的 Artifact Run 顺序读取缓冲
 
-- 状态：Accepted；实现与百万A/B待完成
+- 状态：Implemented
 - 日期：2026-09-28
 - 依赖：ADR-0301、ADR-0305、ADR-0326～0328
 
@@ -42,6 +42,42 @@ workspace执行48,056,587次scratch read调用并读取15,134,540,756字节。�
 - 在相同1,000,000×64 production形状上，scratch read calls相对`9fcfb01`基线至少减少90%，read errors保持0，
   Runtime/query/capacity结束归零，RSS仍不超过1 GiB；
 - build wall不得回退超过10%。共享虚拟盘上的改善只授权该代码路径，不替代物理HDD cold/warm/mixed认证。
+
+## 实现
+
+提交`492148b736d330c1608bfae3bc68acd8a77f944c`完成以下实现：
+
+- index API提供fallible固定容量`ArtifactBufferedCursor`，覆盖小读合并、缓冲内外seek、EOF、越界、直接大读与
+  backend error不前移；
+- paged-vector私有`open_buffered_sort_run`先重验`SortPlan`，并唯一计算
+  `min(policy.io_buffer_bytes, maximum_decoded_block_bytes)`；
+- artifact merge、spill后run验证、locality typed replay与Point Route typed replay全部接入该helper；
+- 缓冲占用现有`maximum_operation_memory_bytes`已经为每个merge source预留的decoded-block slot，计划值与运行时峰值
+  均未增加，持久格式及最终字节不变。
+
+单元与组合验证覆盖公共cursor、multi-run/multi-pass typed sort、142项paged-vector测试、4项真实故障矩阵、
+2,034-case变异门禁、workspace strict Clippy、架构及正式文档门禁。
+
+## 百万规模 A/B 结果
+
+候选报告为
+[2026-09-28-format-1-3-scale-1m-buffered-x86-64-persistent-ext4.json](../performance-reports/2026-09-28-format-1-3-scale-1m-buffered-x86-64-persistent-ext4.json)，
+SHA-256 `5ea70eb401069391c53fd0acd1e2b962e57562e3bc964be90f07d0671d86f698`，绑定上述干净实现提交。
+它与`9fcfb01`基线使用相同的1,000,000×64、256 partitions、57 spill runs、2 merge passes、production profile和
+持久ext4根：
+
+- scratch read calls由48,056,587降至87,628，减少99.8177%，read errors保持0；
+- scratch logical read bytes由15,134,540,756增至15,209,808,420 B（+0.4973%），是受限顺序预读带来的允许开销；
+- build wall由134.313秒降至105.249秒，改善21.639%；没有触发“回退不超过10%”门槛；
+- 六个最终文件的长度与BLAKE3逐项不变，总计412,120,644 B；查询结果摘要亦保持
+  `758008216ec9e41aec5e787ae382ff660621c8cc8eb9f34407451b3ac99f8dc2`；
+- Runtime逻辑峰值仍为1,313,391,872 B，workspace峰值仍为1,509,641,027 B，query memory峰值仍为
+  10,039,180 B；build RSS/HWM增长由35,475,456降至35,405,824 B，所有结束态资源归零；
+- reopen由59.728降至55.445秒，查询P50/P95/P99为91.196/133.649/141.782毫秒。它们是单次共享主机观测，
+  仅作诊断，不作为稳定延迟改善声明。
+
+因此本ADR的软件调用放大与内存/正确性门禁已关闭。报告仍因`Virtual Disk`、非独占主机和未控制cache明确拒绝
+物理HDD认证。
 
 ## 结果边界
 

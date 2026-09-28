@@ -50,8 +50,27 @@ SHA-256 `e970377d9b198730274d412e70a232269e28ece4612d94e3fc66e4d0b4d82b7a`，绑
   `758008216ec9e41aec5e787ae382ff660621c8cc8eb9f34407451b3ac99f8dc2`；
 - query source读取678,056,895 B/7,315 calls且0错误；叶设备观测3,736个读sector与3,640,232个写sector。
   设备仍是共享WSL2 `Virtual Disk`、cache不受控、主机非独占，所以报告明确拒绝物理HDD认证；
-- workspace另记录48,056,587次scratch read calls和15,134,540,756 B读取。该小调用放大不影响本次容量/RSS
-  结论，但不满足生产性能目标；[ADR-0329](adr/0329-governed-artifact-run-read-buffer.md)冻结受治理顺序缓冲A/B门禁。
+- workspace另记录48,056,587次scratch read calls和15,134,540,756 B读取。该基线暴露的小调用放大已由
+  [ADR-0329](adr/0329-governed-artifact-run-read-buffer.md)的软件A/B门禁关闭，结果见下一节。
+
+## 2026-09-28 受治理顺序缓冲 A/B
+
+优化报告：[2026-09-28-format-1-3-scale-1m-buffered-x86-64-persistent-ext4.json](performance-reports/2026-09-28-format-1-3-scale-1m-buffered-x86-64-persistent-ext4.json)，
+SHA-256 `5ea70eb401069391c53fd0acd1e2b962e57562e3bc964be90f07d0671d86f698`，绑定提交
+`492148b736d330c1608bfae3bc68acd8a77f944c`，`source_dirty=false`。形状、production profile、持久ext4根和
+功能参数与上述基线相同。
+
+- artifact merge、run验证及两个typed replay共享同一受计划约束的读取缓冲；持久format 1.3没有变化；
+- scratch read calls从48,056,587降至87,628，减少99.8177%，read errors仍为0；logical read bytes增加
+  0.4973%，由有界顺序预读产生；
+- build从134.313秒降至105.249秒，改善21.639%；reopen从59.728秒降至55.445秒；
+- 六文件长度与BLAKE3逐项完全相同，总计412,120,644 B；self-hit结果摘要完全相同；
+- Runtime峰值1,313,391,872 B、workspace峰值1,509,641,027 B、query memory峰值10,039,180 B均未增加，
+  build RSS/HWM增长为35,405,824 B，结束态资源全部归零；
+- 查询P50/P95/P99为91.196/133.649/141.782毫秒。单次共享主机上的reopen和查询波动不外推为稳定性能收益。
+
+该A/B关闭scratch小调用放大优化门禁。设备仍为共享`Virtual Disk`，cache未受控、主机非独占；它不关闭物理HDD
+cold/warm/mixed或长期分布门禁。
 
 ## 执行入口
 
@@ -72,7 +91,7 @@ cargo test --locked --offline --profile production \
 
 ## 尚未关闭
 
-- 百万形状的长期RSS/构建分布与ADR-0329 scratch调用放大优化；单次成功不能替代分布；
+- 百万形状的长期RSS、构建与查询分布；单次成功不能替代分布；
 - 真实物理 HDD 的 cold、warm、前台查询与维护干扰矩阵；
 - 原生 x86-64 与原生 ARM64 分别生产、互读同一格式的规模报告；
 - 领域金标 Recall/NDCG；合成自命中只验证数据路径正确性；

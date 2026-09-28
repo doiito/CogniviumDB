@@ -1,0 +1,576 @@
+{
+  "build": {
+    "build_ns": 105248571914,
+    "device": {
+      "capacity": {
+        "admissions": 1,
+        "last_available_bytes": 628571713536,
+        "last_emergency_reserve_bytes": 1073741824,
+        "last_required_bytes": 2581397409,
+        "observations": 1,
+        "peak_reserved_bytes": 2581397409,
+        "rejections": 0,
+        "reserved_bytes": 0
+      },
+      "classes": {
+        "bulk": {
+          "admitted_bytes_total": 0,
+          "admitted_total": 0,
+          "cancelled_total": 0,
+          "completed_bytes_total": 0,
+          "completed_total": 0,
+          "data_admitted_total": 0,
+          "deadline_promoted_total": 0,
+          "failed_total": 0,
+          "inflight_bytes": 0,
+          "inflight_operations": 0,
+          "metadata_admitted_total": 0,
+          "oversized_rejected_total": 0,
+          "queue_rejected_total": 0,
+          "queued": 0,
+          "service_micros_total": 0,
+          "timed_out_total": 0,
+          "wait_micros_total": 0
+        },
+        "commit_recovery": {
+          "admitted_bytes_total": 0,
+          "admitted_total": 0,
+          "cancelled_total": 0,
+          "completed_bytes_total": 0,
+          "completed_total": 0,
+          "data_admitted_total": 0,
+          "deadline_promoted_total": 0,
+          "failed_total": 0,
+          "inflight_bytes": 0,
+          "inflight_operations": 0,
+          "metadata_admitted_total": 0,
+          "oversized_rejected_total": 0,
+          "queue_rejected_total": 0,
+          "queued": 0,
+          "service_micros_total": 0,
+          "timed_out_total": 0,
+          "wait_micros_total": 0
+        },
+        "interactive": {
+          "admitted_bytes_total": 0,
+          "admitted_total": 0,
+          "cancelled_total": 0,
+          "completed_bytes_total": 0,
+          "completed_total": 0,
+          "data_admitted_total": 0,
+          "deadline_promoted_total": 0,
+          "failed_total": 0,
+          "inflight_bytes": 0,
+          "inflight_operations": 0,
+          "metadata_admitted_total": 0,
+          "oversized_rejected_total": 0,
+          "queue_rejected_total": 0,
+          "queued": 0,
+          "service_micros_total": 0,
+          "timed_out_total": 0,
+          "wait_micros_total": 0
+        },
+        "maintenance": {
+          "admitted_bytes_total": 21791434661,
+          "admitted_total": 24139199,
+          "cancelled_total": 0,
+          "completed_bytes_total": 21791434661,
+          "completed_total": 24139199,
+          "data_admitted_total": 24137037,
+          "deadline_promoted_total": 0,
+          "failed_total": 0,
+          "inflight_bytes": 0,
+          "inflight_operations": 0,
+          "metadata_admitted_total": 2162,
+          "oversized_rejected_total": 0,
+          "queue_rejected_total": 0,
+          "queued": 0,
+          "service_micros_total": 7754717,
+          "timed_out_total": 0,
+          "wait_micros_total": 0
+        }
+      },
+      "deadline_slack_millis": 5,
+      "device_label": "database-root",
+      "fenced": false,
+      "inflight_bytes": 0,
+      "inflight_operations": 0,
+      "max_inflight_bytes": 4194304,
+      "max_inflight_operations": 4,
+      "max_queued_operations": 4096,
+      "max_request_bytes": 1048576,
+      "peak_inflight_bytes": 262144,
+      "peak_inflight_operations": 1
+    },
+    "files": {
+      "vector.partition-codes.bin": {
+        "bytes": 79207045,
+        "digest": {
+          "algorithm": "blake3",
+          "value": "97fa51ceafd4a59e0c17490c08f572270dc4523ac89fde7af79873666ea6c6e1"
+        }
+      },
+      "vector.partition-directory.bin": {
+        "bytes": 17080,
+        "digest": {
+          "algorithm": "blake3",
+          "value": "d707559d3c25dca243fb471622731919c61a50812f115276075bad1044fea5ea"
+        }
+      },
+      "vector.partition-fp32.bin": {
+        "bytes": 292745536,
+        "digest": {
+          "algorithm": "blake3",
+          "value": "9cbcd25ad2d57e48e9cfe78f618ec4f27dfde99872941e8bcbf70993aae5fc27"
+        }
+      },
+      "vector.partition-model.bin": {
+        "bytes": 65987,
+        "digest": {
+          "algorithm": "blake3",
+          "value": "fba27a1d5035f1e0db87acb417afa7d50338e0066754d198ed7c0a6e5ea96f7d"
+        }
+      },
+      "vector.point-route.bin": {
+        "bytes": 40084564,
+        "digest": {
+          "algorithm": "blake3",
+          "value": "3ebb12d2585f6583ecd83b4616960849c67a8bc4404ebb41e08e295f3d8f2a8f"
+        }
+      },
+      "vector.quantization-model.bin": {
+        "bytes": 432,
+        "digest": {
+          "algorithm": "blake3",
+          "value": "f90581d1f4c9f98d0af00e6ffba6fc7e32ad0e8fcc90be2e35a9332b7bbe6c96"
+        }
+      }
+    },
+    "manifest_digest": {
+      "algorithm": "blake3",
+      "value": "0177d5fafa01931fdf765c224ada9d9b6da323d0f6c9a40f99f181a62c816217"
+    },
+    "manifest_total_bytes": 412120644,
+    "plan": {
+      "fan_in": 16,
+      "final_file_count": 6,
+      "maximum_final_bytes": 1106485888,
+      "maximum_merge_passes": 2,
+      "maximum_runs": 57,
+      "maximum_scratch_bytes": 1463905136,
+      "maximum_scratch_entries": 90,
+      "maximum_workspace_bytes": 2570391024,
+      "memory": {
+        "peak_bytes": 1313391360,
+        "retained_bytes": 0
+      },
+      "run_memory_bytes": 16777216
+    },
+    "plan_ns": 67600,
+    "process": {
+      "after": {
+        "io": {
+          "read_write_calls": [
+            121624,
+            24015470
+          ],
+          "storage_bytes": [
+            8192,
+            3693498368
+          ]
+        },
+        "major_faults": 0,
+        "minor_faults": 9559,
+        "system_ticks": 864,
+        "user_ticks": 9407,
+        "vm_hwm_kib": 39740,
+        "vm_rss_kib": 20408
+      },
+      "before": {
+        "io": {
+          "read_write_calls": [
+            32,
+            1
+          ],
+          "storage_bytes": [
+            0,
+            0
+          ]
+        },
+        "major_faults": 0,
+        "minor_faults": 185,
+        "system_ticks": 0,
+        "user_ticks": 97,
+        "vm_hwm_kib": 5164,
+        "vm_rss_kib": 5164
+      },
+      "rss_growth_bytes": 35405824
+    },
+    "profile_ns": 974282592,
+    "projection": {
+      "config_digest": {
+        "algorithm": "blake3",
+        "value": "90545e0db9f4ff7af7785d11f828f9a993e015a9cb0357a63d774164b1c97634"
+      },
+      "maximum_auxiliary_payload_bytes": 0,
+      "maximum_auxiliary_record_bytes": 0,
+      "maximum_auxiliary_records": 0,
+      "maximum_primary_batch_memory_bytes": 1595,
+      "maximum_primary_payload_bytes": 325000000,
+      "maximum_primary_record_bytes": 325,
+      "maximum_primary_records": 1000000,
+      "maximum_resource_id_bytes": 29,
+      "maximum_tenant_bytes": 12,
+      "projection_digest": {
+        "algorithm": "blake3",
+        "value": "3b75ce5943a8499312e23aee0a894360015979662f110ee567540e8b1a9262ef"
+      },
+      "provider": "builtin.vector.paged-exact",
+      "source_bytes": 777000000,
+      "source_records": 1000000,
+      "source_resource_id_bytes": 29000000,
+      "source_snapshot": 1000000,
+      "source_tenant_bytes": 12000000
+    },
+    "receipt": {
+      "final_bytes": 412120644,
+      "final_file_count": 6,
+      "merge_passes": 2,
+      "output_records": 1000000,
+      "run_chain_digest": {
+        "algorithm": "blake3",
+        "value": "16ff8bbde705b2a311810cf0cb4be0cd49be4943024b44e75066bcae78f6697c"
+      },
+      "scratch_peak_bytes": 1221302002,
+      "scratch_peak_entries": 85,
+      "source_bytes": 777000000,
+      "source_records": 1000000,
+      "source_snapshot": 1000000,
+      "spill_runs": 57
+    },
+    "runtime": {
+      "apply_admissions": 0,
+      "build_admissions": 1,
+      "contract_violations": 0,
+      "external_build": {
+        "failure_elapsed_micros_max": 0,
+        "failure_elapsed_micros_total": 0,
+        "final_bytes_total": 412120644,
+        "final_files_total": 6,
+        "final_open_calls_total": 8,
+        "final_read_bytes_total": 1568376466,
+        "final_read_calls_total": 14400,
+        "final_write_calls_total": 6,
+        "merge_passes_total": 2,
+        "output_records_total": 1000000,
+        "rejected_builds": 0,
+        "scratch_open_calls_total": 207,
+        "scratch_peak_bytes_max": 1221302002,
+        "scratch_peak_entries_max": 85,
+        "scratch_read_bytes_total": 15209808420,
+        "scratch_read_calls_total": 87628,
+        "scratch_remove_calls_total": 207,
+        "scratch_write_calls_total": 207,
+        "scratch_written_bytes_total": 3280887860,
+        "source_bytes_total": 777000000,
+        "source_records_total": 1000000,
+        "spill_runs_total": 57,
+        "success_elapsed_micros_max": 105248563,
+        "success_elapsed_micros_total": 105248563,
+        "successful_builds": 1,
+        "workspace_peak_bytes_max": 1509641027
+      },
+      "external_build_admissions": 1,
+      "external_build_rejections": 0,
+      "external_profile_admissions": 0,
+      "external_profile_rejections": 0,
+      "memory": {
+        "limit": 2147483648,
+        "peak": 1313391872,
+        "used": 0
+      },
+      "open_admissions": 0,
+      "rejections": 0
+    },
+    "thread_schedstat": {
+      "execution_ns": 101747365000,
+      "run_delay_ns": 10123400,
+      "timeslices": 1219
+    },
+    "workspace": {
+      "final_open_calls": 8,
+      "final_read_bytes": 1568376466,
+      "final_read_calls": 14400,
+      "final_read_errors": 0,
+      "final_write_calls": 6,
+      "final_written_bytes": 412120644,
+      "scratch_open_calls": 207,
+      "scratch_peak_bytes": 1221302002,
+      "scratch_peak_entries": 85,
+      "scratch_read_bytes": 15209808420,
+      "scratch_read_calls": 87628,
+      "scratch_read_errors": 0,
+      "scratch_remove_calls": 207,
+      "scratch_write_calls": 207,
+      "scratch_written_bytes": 3280887860,
+      "workspace_peak_bytes": 1509641027
+    }
+  },
+  "certification_rejections": [
+    "physical certification requires an exclusive host",
+    "physical certification requires an explicit cache protocol",
+    "leaf device sdd has a virtual or non-HDD model",
+    "physical certification cache state must be cold or warm"
+  ],
+  "certification_requested": false,
+  "environment": {
+    "architecture": "x86_64",
+    "benchmark_root": "/dev-data/ai-test/project_report/td_agent/CogniviumDB/target/format-1-3-scale",
+    "cache_protocol": null,
+    "cache_state": "uncontrolled",
+    "compiler": "rustc 1.98.1 (48a229cea 2026-09-01)\nbinary: rustc\ncommit-hash: 48a229ceaefd4985c50990b14116b6d856af0985\ncommit-date: 2026-09-01\nhost: x86_64-unknown-linux-gnu\nrelease: 1.98.1\nLLVM version: 22.1.8",
+    "cpu": "Architecture:                            x86_64\nCPU op-mode(s):                          32-bit, 64-bit\nAddress sizes:                           39 bits physical, 48 bits virtual\nByte Order:                              Little Endian\nCPU(s):                                  32\nOn-line CPU(s) list:                     0-31\nVendor ID:                               GenuineIntel\nModel name:                              Intel(R) Core(TM) i9-14900KF\nCPU family:                              6\nModel:                                   183\nThread(s) per core:                      2\nCore(s) per socket:                      16\nSocket(s):                               1\nStepping:                                1\nBogoMIPS:                                6374.40\nFlags:                                   fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ss ht syscall nx pdpe1gb rdtscp lm rep_good nopl xtopology cpuid tsc_known_freq pni pclmulqdq ssse3 fma cx16 pcid sse4_1 sse4_2 movbe popcnt aes xsave avx f16c rdrand hypervisor lahf_lm abm 3dnowprefetch ssbd ibrs ibpb stibp ibrs_enhanced fsgsbase bmi1 avx2 smep bmi2 erms invpcid rdseed adx smap clflushopt clwb sha_ni xsaveopt xsavec xgetbv1 xsaves umip gfni vaes vpclmulqdq rdpid fsrm md_clear flush_l1d arch_capabilities\nHypervisor vendor:                       Microsoft\nVirtualization type:                     full\nL1d cache:                               768 KiB (16 instances)\nL1i cache:                               512 KiB (16 instances)\nL2 cache:                                32 MiB (16 instances)\nL3 cache:                                36 MiB (1 instance)\nNUMA node(s):                            1\nNUMA node0 CPU(s):                       0-31\nVulnerability Gather data sampling:      Not affected\nVulnerability Ghostwrite:                Not affected\nVulnerability Indirect target selection: Not affected\nVulnerability Itlb multihit:             Not affected\nVulnerability L1tf:                      Not affected\nVulnerability Mds:                       Not affected\nVulnerability Meltdown:                  Not affected\nVulnerability Mmio stale data:           Not affected\nVulnerability Old microcode:             Not affected\nVulnerability Reg file data sampling:    Mitigation; Clear Register File\nVulnerability Retbleed:                  Mitigation; Enhanced IBRS\nVulnerability Spec rstack overflow:      Not affected\nVulnerability Spec store bypass:         Mitigation; Speculative Store Bypass disabled via prctl\nVulnerability Spectre v1:                Mitigation; usercopy/swapgs barriers and __user pointer sanitization\nVulnerability Spectre v2:                Mitigation; Enhanced / Automatic IBRS; IBPB conditional; PBRSB-eIBRS SW sequence; BHI BHI_DIS_S\nVulnerability Srbds:                     Not affected\nVulnerability Tsa:                       Not affected\nVulnerability Tsx async abort:           Not affected\nVulnerability Vmscape:                   Not affected",
+    "devices": "NAME   TYPE   SIZE ROTA MODEL\nloop0  loop   6.9G    1 \nsda    disk 356.9M    1 Virtual Disk\nsdb    disk 159.4M    1 Virtual Disk\nsdc    disk    24G    1 Virtual Disk\nsdd    disk   3.4T    1 Virtual Disk\n└─sdd1 part   3.4T    1 \nsde    disk     1T    1 Virtual Disk\nnbd0   disk     0B    0 \nnbd1   disk     0B    0 \nnbd2   disk     0B    0 \nnbd3   disk     0B    0 \nnbd4   disk     0B    0 \nnbd5   disk     0B    0 \nnbd6   disk     0B    0 \nnbd7   disk     0B    0 \nnbd8   disk     0B    0 \nnbd9   disk     0B    0 \nnbd10  disk     0B    0 \nnbd11  disk     0B    0 \nnbd12  disk     0B    0 \nnbd13  disk     0B    0 \nnbd14  disk     0B    0 \nnbd15  disk     0B    0",
+    "hardware_counters": "not collected",
+    "host_exclusive": false,
+    "kernel": "Linux 6.18.33.2-microsoft-standard-WSL2",
+    "mount": "/dev/sdd1[/ai-test/project_report/td_agent] ext4   /dev-data/ai-test/project_report/td_agent",
+    "timestamp": "2026-09-28T15:12:29Z",
+    "topology": {
+      "devices": [
+        {
+          "logical_block_bytes": 512,
+          "model": "Virtual Disk",
+          "name": "sdd",
+          "rotational": true
+        }
+      ],
+      "mount_major_minor": "8:49"
+    }
+  },
+  "excluded_user_worktree_paths": [
+    ".gitignore"
+  ],
+  "formal_shape": true,
+  "implementation_revision": "492148b736d330c1608bfae3bc68acd8a77f944c",
+  "invariants": "generated O(1) source; frozen plan; real multi-run/merge; exactly six files; full range reopen; self-hit query oracle; stable digest; Runtime/query/capacity reservations released; per-child RSS gate",
+  "kernel_sector_bytes": 512,
+  "leaf_block_delta": {
+    "stats": [
+      [
+        "sdd",
+        {
+          "io_millis": 11332,
+          "read_millis": 6596,
+          "reads_completed": 22,
+          "sectors_read": 176,
+          "sectors_written": 3284280,
+          "weighted_io_millis": 160723,
+          "write_millis": 152272,
+          "writes_completed": 734
+        }
+      ]
+    ]
+  },
+  "limitations": [
+    "one million-vector build closes capacity and RSS, not a build latency distribution",
+    "cold/warm claims require an external cache protocol and separate reports",
+    "physical certification requires an exclusive proven rotational device",
+    "x86-64 and ARM64 require separate native reports",
+    "synthetic self-hit correctness is not a domain Recall/NDCG gold set"
+  ],
+  "open_and_query": {
+    "open_ns": 55445242130,
+    "process": {
+      "after": {
+        "io": {
+          "read_write_calls": [
+            314633,
+            1
+          ],
+          "storage_bytes": [
+            0,
+            0
+          ]
+        },
+        "major_faults": 0,
+        "minor_faults": 5519,
+        "system_ticks": 678,
+        "user_ticks": 5169,
+        "vm_hwm_kib": 8064,
+        "vm_rss_kib": 7008
+      },
+      "before": {
+        "io": {
+          "read_write_calls": [
+            34,
+            1
+          ],
+          "storage_bytes": [
+            0,
+            0
+          ]
+        },
+        "major_faults": 0,
+        "minor_faults": 162,
+        "system_ticks": 0,
+        "user_ticks": 0,
+        "vm_hwm_kib": 4564,
+        "vm_rss_kib": 4564
+      },
+      "rss_growth_bytes": 3584000
+    },
+    "provider_metrics": {
+      "budget_aborts": 0,
+      "checksum_bytes": 0,
+      "checksum_failures": 0,
+      "compressed_pages": 0,
+      "data_source_read_bytes": 0,
+      "data_source_read_calls": 0,
+      "deadline_aborts": 0,
+      "decoded_bytes": 0,
+      "directory_read_bytes": 0,
+      "directory_read_calls": 0,
+      "encoded_bytes": 0,
+      "overlay_records_scanned": 0,
+      "pages_read": 0,
+      "pages_verified": 0,
+      "quantized_code_bytes": 74351113,
+      "quantized_code_extents": 240,
+      "quantized_code_pages": 480,
+      "quantized_code_records": 938705,
+      "quantized_queries": 30,
+      "raw_pages": 0,
+      "rerank_candidates": 0,
+      "rerank_data_extents": 0,
+      "rerank_distinct_pages": 0,
+      "rerank_gap_bytes": 0,
+      "rerank_matched_candidates": 0,
+      "rerank_target_page_bytes": 0,
+      "rerank_unique_candidates": 0,
+      "route_nodes_verified": 0,
+      "route_read_bytes": 0,
+      "route_read_calls": 0,
+      "tenant_records_scanned": 0
+    },
+    "queries": 30,
+    "query_latency": {
+      "p50_ns": 91196000,
+      "p95_ns": 133649201,
+      "p99_ns": 141781700,
+      "samples_ns": [
+        105031900,
+        86477899,
+        90045000,
+        89285000,
+        93485900,
+        114796299,
+        102602300,
+        88317100,
+        109703699,
+        141781700,
+        91196000,
+        92979599,
+        87021400,
+        87275100,
+        93561600,
+        86139901,
+        87977600,
+        92726000,
+        85545601,
+        89055800,
+        95320501,
+        115963600,
+        84904101,
+        89313200,
+        85915000,
+        85103301,
+        108867900,
+        98624001,
+        133649201,
+        96010200
+      ]
+    },
+    "query_memory": {
+      "admissions": 30,
+      "memory": {
+        "limit": 536870912,
+        "peak": 10039180,
+        "used": 0
+      },
+      "rejections": 0
+    },
+    "query_source": {
+      "backend_calls": 7315,
+      "backend_interrupts": 0,
+      "backend_short_progress": 0,
+      "read_bytes": 678056895,
+      "read_calls": 7315,
+      "read_errors": 0
+    },
+    "result_digest": "758008216ec9e41aec5e787ae382ff660621c8cc8eb9f34407451b3ac99f8dc2",
+    "runtime": {
+      "apply_admissions": 0,
+      "build_admissions": 0,
+      "contract_violations": 0,
+      "external_build": {
+        "failure_elapsed_micros_max": 0,
+        "failure_elapsed_micros_total": 0,
+        "final_bytes_total": 0,
+        "final_files_total": 0,
+        "final_open_calls_total": 0,
+        "final_read_bytes_total": 0,
+        "final_read_calls_total": 0,
+        "final_write_calls_total": 0,
+        "merge_passes_total": 0,
+        "output_records_total": 0,
+        "rejected_builds": 0,
+        "scratch_open_calls_total": 0,
+        "scratch_peak_bytes_max": 0,
+        "scratch_peak_entries_max": 0,
+        "scratch_read_bytes_total": 0,
+        "scratch_read_calls_total": 0,
+        "scratch_remove_calls_total": 0,
+        "scratch_write_calls_total": 0,
+        "scratch_written_bytes_total": 0,
+        "source_bytes_total": 0,
+        "source_records_total": 0,
+        "spill_runs_total": 0,
+        "success_elapsed_micros_max": 0,
+        "success_elapsed_micros_total": 0,
+        "successful_builds": 0,
+        "workspace_peak_bytes_max": 0
+      },
+      "external_build_admissions": 0,
+      "external_build_rejections": 0,
+      "external_profile_admissions": 0,
+      "external_profile_rejections": 0,
+      "memory": {
+        "limit": 2147483648,
+        "peak": 1073775536,
+        "used": 0
+      },
+      "open_admissions": 1,
+      "rejections": 0
+    },
+    "thread_schedstat": {
+      "execution_ns": 58480066400,
+      "run_delay_ns": 1341700,
+      "timeslices": 153
+    }
+  },
+  "schema": "cognivium-format-1-3-scale-v1",
+  "shape": {
+    "dimension": 64,
+    "documents": 1000000,
+    "nprobe": 8,
+    "partitions": 256,
+    "queries": 30,
+    "rss_limit_bytes_per_child": 1073741824,
+    "runtime_bytes": 2147483648,
+    "training_iterations": 12,
+    "training_vectors": 100000
+  },
+  "source_dirty": false,
+  "validation_tier": "persistent-scale"
+}
