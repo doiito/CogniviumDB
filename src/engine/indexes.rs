@@ -77,6 +77,27 @@ impl Database {
         idempotency_key: &str,
         request: &IndexBuildRequest,
     ) -> Result<ManagedWriteResponse> {
+        self.build_index_generation_inner(tenant, idempotency_key, request, None)
+    }
+
+    #[cfg(test)]
+    pub(in crate::engine) fn build_index_generation_for_test_format(
+        &self,
+        tenant: &str,
+        idempotency_key: &str,
+        request: &IndexBuildRequest,
+        format: FormatVersion,
+    ) -> Result<ManagedWriteResponse> {
+        self.build_index_generation_inner(tenant, idempotency_key, request, Some(format))
+    }
+
+    fn build_index_generation_inner(
+        &self,
+        tenant: &str,
+        idempotency_key: &str,
+        request: &IndexBuildRequest,
+        requested_format: Option<FormatVersion>,
+    ) -> Result<ManagedWriteResponse> {
         validate_index_admin(tenant, idempotency_key)?;
         let _commit_guard = self.lock_commit()?;
         if let Some(response) = self.integration_replay(tenant, idempotency_key)? {
@@ -119,7 +140,7 @@ impl Database {
             .checked_add(1)
             .ok_or_else(|| Error::Conflict("index generation exhausted".into()))?;
         let commit_seq = next_sequence(&state)?;
-        let format = provider.preferred_format();
+        let format = requested_format.unwrap_or_else(|| provider.preferred_format());
         let descriptor = IndexDescriptor {
             id: index_id.clone(),
             provider: provider_id,

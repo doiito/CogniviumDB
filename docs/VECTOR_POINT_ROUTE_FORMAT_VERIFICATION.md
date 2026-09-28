@@ -111,5 +111,6 @@ Store-owned seekable staging、typed emitter、通用run reader桥接、第二so
 plan/build kernel已经验证，并已接入分页Provider的format 1.3 external workspace producer。Point Route从最终FP32页
 派生，发布前组合`FullArtifact` scrub执行FP32反向等势证明；真实Store构建、发布、重开、KNN与rerank E2E通过。
 
-完整组合层的系统化Error/panic/进程退出矩阵、reader随机property/fuzz、备份恢复及持久介质性能仍未关闭；
+完整数据库备份恢复已由ADR-0322关闭；完整组合层的系统化Error/panic/进程退出矩阵、reader随机property/fuzz及
+持久介质性能仍未关闭；
 `preferred_format`保持不变。

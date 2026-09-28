@@ -5,7 +5,7 @@
 format 1.3的Provider external writer已经接入，通用buffered writer仍失败关闭，default切换保持硬关闭。六文件不可变base查询与overlay合并内核已经完成：按Partition Directory物理range执行
 受预算、页内存有界的量化扫描，再经Point Route定位唯一FP32 authority精排；tenant overlay在独立模块中执行
 确定性遮蔽和精确评分。Provider/Engine range-open现已在发布对象前执行FullArtifact scrub并接入KNN/rerank/overlay；
-external producer已通过真实Store publish/reopen/query E2E；backup restore及非功能证据仍未完成，因此不能宣称format 1.3可发布。
+external producer和完整数据库backup/restore已通过真实持久Store E2E；非功能证据仍未完成，因此不能宣称format 1.3可发布。
 
 ## 已验证能力
 
@@ -45,7 +45,7 @@ range即使大于内存也逐页推进。
 
 ## 未完成硬门禁
 
-- 备份恢复、完整故障矩阵与发布级E2E；
+- 完整故障矩阵与发布级E2E；
 - 领域Recall、百万级RSS、持久硬盘吞吐/尾延迟、x86-64与ARM64原生互换。
 
 上述项目全部通过前，Provider只允许通过受治理external build生产1.3代际，不开放buffered build，也不将其设为

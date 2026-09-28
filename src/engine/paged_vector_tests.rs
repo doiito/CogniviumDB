@@ -299,6 +299,181 @@ fn paged_vector_generation_activates_queries_and_reopens_from_range_artifact() {
 }
 
 #[test]
+fn format_1_3_generation_backup_restores_reopens_and_fails_closed_on_damage() {
+    let database_parent = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let backup_parent = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let backup = backup_parent.path().join("format-1-3-backup");
+    let db = Database::open(DatabaseConfig::new(database_parent.path())).unwrap();
+    let mut observation = super::tests::input();
+    observation.embedding = vec![0.0; 64];
+    observation.embedding[0] = 1.0;
+    let claim_id = db
+        .ingest("tenant-a", "format-1-3-base", observation)
+        .unwrap()
+        .claim_ids[0]
+        .clone();
+    let provider_config = serde_json::json!({
+        "dimension": 64,
+        "data_page_bytes": 16 * 1024,
+        "directory_leaf_bytes": 16 * 1024,
+        "compression": "adaptive_lz4_fast",
+        "candidate_quantization": {
+            "exact_scan_threshold": 1,
+            "maximum_model_file_bytes": 1024 * 1024,
+            "maximum_model_resident_bytes": 4 * 1024 * 1024
+        },
+        "partitioning": {
+            "partition_count": 8,
+            "max_training_vectors": 1_000,
+            "training_iterations": 4,
+            "nprobe": 8,
+            "max_partitions_per_tenant": 8,
+            "point_route_node_bytes": 64 * 1024,
+            "partition_directory_node_bytes": 64 * 1024,
+            "maximum_model_file_bytes": 1024 * 1024,
+            "maximum_model_resident_bytes": 4 * 1024 * 1024
+        }
+    });
+    db.build_index_generation_for_test_format(
+        "system",
+        "build-format-1-3-backup",
+        &IndexBuildRequest {
+            index_id: "claim-vector".into(),
+            provider: "builtin.vector.paged-exact".into(),
+            config: provider_config,
+        },
+        FormatVersion { major: 1, minor: 3 },
+    )
+    .unwrap();
+    db.activate_index_generation(
+        "system",
+        "claim-vector",
+        "activate-format-1-3-backup",
+        &IndexActivationRequest {
+            generation: 2,
+            expected_active_generation: None,
+        },
+    )
+    .unwrap();
+
+    let active = db
+        .index_generations("system", "claim-vector")
+        .unwrap()
+        .into_iter()
+        .find(|record| record.state == LifecycleState::Active)
+        .unwrap();
+    assert_eq!(
+        active.descriptor.format,
+        FormatVersion { major: 1, minor: 3 }
+    );
+    let binding = active.artifact.as_ref().unwrap();
+    let key = ArtifactKey {
+        index_id: active.descriptor.id.clone(),
+        generation: active.descriptor.generation,
+    };
+    let export = db
+        .artifact_store
+        .export_view(&key, &binding.manifest_digest)
+        .unwrap();
+    assert_eq!(export.manifest.body.files.len(), 6);
+    assert_eq!(export.files.len(), 7);
+    let request = RetrievalRequest {
+        query: "knowledge graph".into(),
+        query_vector: {
+            let mut vector = vec![0.0; 64];
+            vector[0] = 1.0;
+            vector
+        },
+        max_hops: 1,
+        max_candidates: 10,
+        max_evidence: 10,
+        valid_time: Some(1),
+        snapshot_seq: None,
+        mode: RetrievalMode::Strict,
+    };
+    assert!(
+        db.retrieve("tenant-a", &request)
+            .unwrap()
+            .facts
+            .iter()
+            .any(|fact| fact.claim.id == claim_id)
+    );
+    let verification = db.verify().unwrap();
+    let vector_scrub = verification
+        .index_scrubs
+        .iter()
+        .find(|scrub| scrub.index_id.as_str() == "claim-vector")
+        .unwrap();
+    assert_eq!(vector_scrub.integrity.checked_files, 6);
+    assert_eq!(vector_scrub.integrity.checked_entries, 1);
+
+    let backup_manifest = db.backup(&backup).unwrap();
+    for relative in export.files.keys() {
+        assert!(
+            backup_manifest
+                .files
+                .contains_key(&format!("index-artifacts/{relative}")),
+            "backup omitted {relative}"
+        );
+    }
+    drop(db);
+
+    let restored = Database::open(DatabaseConfig::new(&backup)).unwrap();
+    let restored_active = restored
+        .index_generations("system", "claim-vector")
+        .unwrap()
+        .into_iter()
+        .find(|record| record.state == LifecycleState::Active)
+        .unwrap();
+    assert_eq!(
+        restored_active.descriptor.format,
+        FormatVersion { major: 1, minor: 3 }
+    );
+    assert_eq!(restored_active.descriptor.generation, Generation(2));
+    assert!(
+        restored
+            .retrieve("tenant-a", &request)
+            .unwrap()
+            .facts
+            .iter()
+            .any(|fact| fact.claim.id == claim_id)
+    );
+    let restored_verification = restored.verify().unwrap();
+    let restored_vector_scrub = restored_verification
+        .index_scrubs
+        .iter()
+        .find(|scrub| scrub.index_id.as_str() == "claim-vector")
+        .unwrap();
+    assert_eq!(restored_vector_scrub.integrity.checked_files, 6);
+    assert_eq!(restored_vector_scrub.integrity.checked_entries, 1);
+    drop(restored);
+
+    let damaged_relative = backup_manifest
+        .files
+        .keys()
+        .find(|path| path.ends_with("vector.quantization-model.bin"))
+        .unwrap();
+    let damaged_path = backup.join(damaged_relative);
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&damaged_path)
+        .unwrap();
+    let offset = file.metadata().unwrap().len() - 1;
+    let mut byte = [0_u8; 1];
+    file.read_exact_at(&mut byte, offset).unwrap();
+    byte[0] ^= 0x80;
+    assert_eq!(file.write_at(&byte, offset).unwrap(), 1);
+    file.sync_data().unwrap();
+    drop(file);
+    let damaged = fs::read(&damaged_path).unwrap();
+    let mut replica_config = DatabaseConfig::new(&backup);
+    replica_config.access_mode = DatabaseAccessMode::ReadOnlyReplica;
+    assert!(Database::open(replica_config).is_err());
+    assert_eq!(fs::read(damaged_path).unwrap(), damaged);
+}
+
+#[test]
 fn database_verify_rejects_active_paged_vector_damage_after_activation() {
     let directory = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
     let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();

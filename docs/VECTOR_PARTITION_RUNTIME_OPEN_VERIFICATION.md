@@ -36,5 +36,6 @@
 ## 尚未关闭
 
 该里程碑不等于format 1.3正式激活。Provider external writer已接入组合六文件producer，但`preferred_format`尚未原子切换；
-backup/restore E2E、原生ARM64互产互读、物理HDD cold/warm/mixed性能、完整故障矩阵和长期RSS仍需完成。双曲距离
-还需要在单一1.3布局中关闭生产能力边界。ADR-0320要求这些门禁完成后删除1.0～1.2生产分支，只保留1.3。
+完整数据库backup/restore E2E已由[Format 1.3备份恢复验证](VECTOR_FORMAT_1_3_BACKUP_RESTORE_VERIFICATION.md)关闭；
+原生ARM64互产互读、物理HDD cold/warm/mixed性能、完整故障矩阵和长期RSS仍需完成。双曲距离还需要在单一1.3布局中
+关闭生产能力边界。ADR-0320要求这些门禁完成后删除1.0～1.2生产分支，只保留1.3。

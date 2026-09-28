@@ -17,10 +17,10 @@ format 1.3分区数据文件不再依赖进程内构建对象才能安全打开�
 - `PartitionDataExtentReader`内部改持ReadPlan；兼容构建路径会先复核BuildPlan与自描述ReadPlan完全一致，重启路径可直接
   `open_self_describing`。
 
-复合spool与六文件generation因其摘要绑定数据header而同步更新golden；完整paged-vector测试仍为196项通过、2项按约定
+复合spool与六文件generation因其摘要绑定数据header而同步更新golden；当前paged-vector测试为201项通过、2项按约定
 忽略，另有3项显式持久介质测试未冒充本次正确性证据。
 
 ## 尚未完成
 
-FP32精排、Partition Directory和Point Route的自描述打开已由ADR-0317完成。下一步是把六文件模型重开和这些reader
-组合成Provider/Engine format 1.3 open、scrub及backup restore生命周期；版本硬闸保持关闭。
+FP32精排、Partition Directory和Point Route的自描述打开已由ADR-0317完成；Provider/Engine format 1.3 open、scrub、
+external build及完整数据库backup/restore生命周期已由ADR-0319、0321、0322关闭。非功能门禁完成前版本硬闸保持关闭。

@@ -36,8 +36,9 @@ Route定位FP32 authority页，不经过量化近似评分。
 
 ## 激活边界
 
-本ADR已关闭1.3制品的Provider external produce与Engine restart读取设计。完成backup/restore E2E、双原生架构互产互读、
-物理HDD性能/故障门禁及长期RSS证据后，按ADR-0320一次性将唯一格式切换为1.3并删除1.0～1.2生产分支。
+本ADR已关闭1.3制品的Provider external produce与Engine restart读取设计，ADR-0322已关闭完整数据库backup/restore E2E。
+完成双原生架构互产互读、物理HDD性能/故障门禁及长期RSS证据后，按ADR-0320一次性将唯一格式切换为1.3并删除
+1.0～1.2生产分支。
 
 ## 实现结果
 
