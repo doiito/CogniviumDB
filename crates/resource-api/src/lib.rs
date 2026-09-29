@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use cognivium_common::{Result, StableError};
 use serde::{Deserialize, Serialize};
@@ -8,6 +8,10 @@ use serde::{Deserialize, Serialize};
 pub type TimestampMillis = i64;
 
 pub const MAX_IDENTIFIER_BYTES: usize = 4_096;
+pub const MAX_MEMORY_FEEDBACK_PER_TARGET: usize = 256;
+pub const MAX_MEMORY_CONSOLIDATION_SOURCES: usize = 64;
+const MAX_MEMORY_FEEDBACK_EVIDENCE: usize = 32;
+const MAX_MEMORY_FEEDBACK_REASON_BYTES: usize = 16 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -228,6 +232,33 @@ pub struct MemoryWriteRequest {
     pub expected_version: Option<u64>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[serde(deny_unknown_fields)]
+pub struct MemoryVersionRef {
+    pub memory_id: String,
+    pub version: u64,
+}
+
+impl MemoryVersionRef {
+    pub fn validate(&self) -> Result<()> {
+        non_empty(&self.memory_id, "memory reference ID")?;
+        if self.version == 0 {
+            return Err(invalid("memory reference version must be positive"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct MemoryDerivation {
+    pub consolidation_id: String,
+    pub policy_id: String,
+    pub policy_version: u32,
+    pub source_memories: Vec<MemoryVersionRef>,
+    pub proof_digest: cognivium_common::Digest,
+}
+
 impl MemoryWriteRequest {
     pub fn validate(&self, now: TimestampMillis) -> Result<()> {
         if let Some(id) = &self.id {
@@ -280,6 +311,309 @@ pub struct MemoryRecord {
     pub system_from: u64,
     pub system_to: Option<u64>,
     pub deleted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub derivation: Option<MemoryDerivation>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[serde(tag = "target_type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum MemoryFeedbackTarget {
+    Memory {
+        memory_id: String,
+        version: u64,
+    },
+    Claim {
+        claim_id: String,
+        system_from: u64,
+    },
+    Evidence {
+        evidence_id: String,
+        commit_seq: u64,
+    },
+    QueryAnswer {
+        query_digest: String,
+        answer_digest: String,
+        snapshot_seq: u64,
+    },
+}
+
+impl MemoryFeedbackTarget {
+    pub fn validate(&self) -> Result<()> {
+        match self {
+            Self::Memory { memory_id, version } => {
+                non_empty(memory_id, "feedback memory ID")?;
+                positive(*version, "feedback memory version")
+            }
+            Self::Claim {
+                claim_id,
+                system_from,
+            } => {
+                non_empty(claim_id, "feedback claim ID")?;
+                positive(*system_from, "feedback claim system_from")
+            }
+            Self::Evidence {
+                evidence_id,
+                commit_seq,
+            } => {
+                non_empty(evidence_id, "feedback evidence ID")?;
+                positive(*commit_seq, "feedback evidence commit_seq")
+            }
+            Self::QueryAnswer {
+                query_digest,
+                answer_digest,
+                ..
+            } => {
+                digest(query_digest)?;
+                digest(answer_digest)
+            }
+        }
+    }
+
+    pub fn memory_ref(&self) -> Option<MemoryVersionRef> {
+        match self {
+            Self::Memory { memory_id, version } => Some(MemoryVersionRef {
+                memory_id: memory_id.clone(),
+                version: *version,
+            }),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryFeedbackActorKind {
+    User,
+    Agent,
+    Reviewer,
+    System,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryFeedbackAuthority {
+    Authenticated,
+    Reviewed,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryFeedbackSignal {
+    Helpful,
+    Unhelpful,
+    Correct,
+    Incorrect,
+    TaskSucceeded,
+    TaskFailed,
+    Harmful,
+    Duplicate,
+}
+
+impl MemoryFeedbackSignal {
+    pub const fn is_positive(self) -> bool {
+        matches!(self, Self::Helpful | Self::Correct | Self::TaskSucceeded)
+    }
+
+    pub const fn is_negative(self) -> bool {
+        matches!(
+            self,
+            Self::Unhelpful | Self::Incorrect | Self::TaskFailed | Self::Harmful | Self::Duplicate
+        )
+    }
+
+    pub const fn requires_execution_receipt(self) -> bool {
+        matches!(self, Self::TaskSucceeded | Self::TaskFailed)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct MemoryFeedbackWriteRequest {
+    pub target: MemoryFeedbackTarget,
+    pub actor_kind: MemoryFeedbackActorKind,
+    pub signal: MemoryFeedbackSignal,
+    pub reason: String,
+    #[serde(default)]
+    pub evidence_ids: Vec<String>,
+    #[serde(default)]
+    pub execution_receipt_id: Option<String>,
+}
+
+impl MemoryFeedbackWriteRequest {
+    pub fn validate(&self) -> Result<()> {
+        self.target.validate()?;
+        bounded_text(
+            &self.reason,
+            MAX_MEMORY_FEEDBACK_REASON_BYTES,
+            "feedback reason",
+        )?;
+        if self.evidence_ids.len() > MAX_MEMORY_FEEDBACK_EVIDENCE {
+            return Err(invalid("feedback evidence exceeds 32 items"));
+        }
+        let mut evidence = BTreeSet::new();
+        for id in &self.evidence_ids {
+            non_empty(id, "feedback evidence ID")?;
+            if !evidence.insert(id) {
+                return Err(invalid("feedback evidence IDs must be unique"));
+            }
+        }
+        if let Some(id) = &self.execution_receipt_id {
+            non_empty(id, "feedback execution receipt ID")?;
+        }
+        if self.signal.requires_execution_receipt() && self.execution_receipt_id.is_none() {
+            return Err(invalid("task feedback requires an execution receipt"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MemoryFeedbackRecord {
+    pub id: String,
+    pub tenant_id: String,
+    pub target: MemoryFeedbackTarget,
+    pub actor_kind: MemoryFeedbackActorKind,
+    pub actor_subject: String,
+    pub authority: MemoryFeedbackAuthority,
+    pub policy_generation: u64,
+    pub security_context_digest: cognivium_common::Digest,
+    pub signal: MemoryFeedbackSignal,
+    pub reason: String,
+    pub evidence_ids: Vec<String>,
+    pub execution_receipt_id: Option<String>,
+    pub commit_seq: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct MemoryFeedbackCursor {
+    pub commit_seq: u64,
+    pub feedback_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct MemoryFeedbackSearchRequest {
+    pub target: MemoryFeedbackTarget,
+    #[serde(default)]
+    pub after: Option<MemoryFeedbackCursor>,
+    #[serde(default = "default_memory_feedback_limit")]
+    pub limit: usize,
+    #[serde(default = "default_memory_feedback_deadline_ms")]
+    pub deadline_ms: u64,
+}
+
+impl MemoryFeedbackSearchRequest {
+    pub fn validate(&self) -> Result<()> {
+        self.target.validate()?;
+        if let Some(after) = &self.after {
+            positive(after.commit_seq, "feedback cursor commit_seq")?;
+            non_empty(&after.feedback_id, "feedback cursor ID")?;
+        }
+        if !(1..=MAX_MEMORY_FEEDBACK_PER_TARGET).contains(&self.limit) {
+            return Err(invalid("feedback search limit must be within 1..256"));
+        }
+        if !(1..=30_000).contains(&self.deadline_ms) {
+            return Err(invalid(
+                "feedback search deadline_ms must be within 1..30000",
+            ));
+        }
+        Ok(())
+    }
+}
+
+const fn default_memory_feedback_limit() -> usize {
+    100
+}
+
+const fn default_memory_feedback_deadline_ms() -> u64 {
+    1_000
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MemoryFeedbackSearchResponse {
+    pub records: Vec<MemoryFeedbackRecord>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_after: Option<MemoryFeedbackCursor>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryConsolidationMode {
+    DeriveLesson,
+    ReinforceProcedure,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct MemoryConsolidationRequest {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub mode: MemoryConsolidationMode,
+    pub source_memories: Vec<MemoryVersionRef>,
+    pub agent_id: String,
+    pub content: serde_json::Value,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub event_time: Option<TimestampMillis>,
+    #[serde(default = "default_memory_consolidation_deadline_ms")]
+    pub deadline_ms: u64,
+}
+
+impl MemoryConsolidationRequest {
+    pub fn validate(&self) -> Result<()> {
+        if let Some(id) = &self.id {
+            non_empty(id, "memory consolidation ID")?;
+        }
+        if self.source_memories.is_empty()
+            || self.source_memories.len() > MAX_MEMORY_CONSOLIDATION_SOURCES
+        {
+            return Err(invalid("memory consolidation sources must be within 1..64"));
+        }
+        let mut sources = BTreeSet::new();
+        for source in &self.source_memories {
+            source.validate()?;
+            if !sources.insert(source) {
+                return Err(invalid("memory consolidation sources must be unique"));
+            }
+        }
+        non_empty(&self.agent_id, "memory consolidation agent ID")?;
+        if self.content.is_null() {
+            return Err(invalid("memory consolidation content is required"));
+        }
+        if self.text.len() > 1024 * 1024 {
+            return Err(invalid("memory consolidation text exceeds 1 MiB"));
+        }
+        if !(1..=60_000).contains(&self.deadline_ms) {
+            return Err(invalid(
+                "memory consolidation deadline_ms must be within 1..60000",
+            ));
+        }
+        Ok(())
+    }
+}
+
+const fn default_memory_consolidation_deadline_ms() -> u64 {
+    5_000
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MemoryConsolidationRecord {
+    pub id: String,
+    pub tenant_id: String,
+    pub mode: MemoryConsolidationMode,
+    pub source_memories: Vec<MemoryVersionRef>,
+    pub feedback_ids: Vec<String>,
+    pub execution_receipt_ids: Vec<String>,
+    pub evidence_ids: Vec<String>,
+    pub target_memory_id: String,
+    pub target_memory_version: u64,
+    pub authority_snapshot: u64,
+    pub policy_id: String,
+    pub policy_version: u32,
+    pub proof_digest: cognivium_common::Digest,
+    pub commit_seq: u64,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -663,6 +997,22 @@ fn non_empty(value: &str, field: &str) -> Result<()> {
     Ok(())
 }
 
+fn bounded_text(value: &str, maximum_bytes: usize, field: &str) -> Result<()> {
+    if value.trim().is_empty() || value.len() > maximum_bytes {
+        return Err(invalid(format!(
+            "{field} is empty or exceeds {maximum_bytes} bytes"
+        )));
+    }
+    Ok(())
+}
+
+fn positive(value: u64, field: &str) -> Result<()> {
+    if value == 0 {
+        return Err(invalid(format!("{field} must be positive")));
+    }
+    Ok(())
+}
+
 fn bounded_strings(values: &[String], field: &str) -> Result<()> {
     if values.len() > 1024 {
         return Err(invalid(format!("too many {field} values")));
@@ -748,6 +1098,146 @@ mod tests {
             }
             .validate(10)
             .is_err()
+        );
+    }
+
+    fn feedback_request() -> MemoryFeedbackWriteRequest {
+        MemoryFeedbackWriteRequest {
+            target: MemoryFeedbackTarget::Memory {
+                memory_id: "memory-a".into(),
+                version: 3,
+            },
+            actor_kind: MemoryFeedbackActorKind::User,
+            signal: MemoryFeedbackSignal::Helpful,
+            reason: "explicitly useful result".into(),
+            evidence_ids: vec!["evidence-a".into()],
+            execution_receipt_id: None,
+        }
+    }
+
+    #[test]
+    fn memory_feedback_wire_is_strict_bounded_and_task_bound() {
+        assert!(feedback_request().validate().is_ok());
+        let mut task = feedback_request();
+        task.signal = MemoryFeedbackSignal::TaskSucceeded;
+        assert!(task.validate().is_err());
+        task.execution_receipt_id = Some("receipt-a".into());
+        assert!(task.validate().is_ok());
+
+        let mut duplicate = feedback_request();
+        duplicate.evidence_ids.push("evidence-a".into());
+        assert!(duplicate.validate().is_err());
+
+        let mut exact = feedback_request();
+        exact.reason = "x".repeat(MAX_MEMORY_FEEDBACK_REASON_BYTES);
+        assert!(exact.validate().is_ok());
+        exact.reason.push('x');
+        assert!(exact.validate().is_err());
+
+        assert!(
+            serde_json::from_value::<MemoryFeedbackWriteRequest>(serde_json::json!({
+                "target":{"target_type":"memory","memory_id":"memory-a","version":3},
+                "actor_kind":"user",
+                "signal":"helpful",
+                "reason":"ok",
+                "authority":"reviewed"
+            }))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn memory_feedback_target_and_search_cursor_fail_closed() {
+        let query = MemoryFeedbackTarget::QueryAnswer {
+            query_digest: "blake3:12345678".into(),
+            answer_digest: "sha256:abcdefgh".into(),
+            snapshot_seq: 0,
+        };
+        assert!(query.validate().is_ok());
+        assert!(
+            MemoryFeedbackTarget::Claim {
+                claim_id: "claim-a".into(),
+                system_from: 0,
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            MemoryFeedbackSearchRequest {
+                target: query.clone(),
+                after: None,
+                limit: MAX_MEMORY_FEEDBACK_PER_TARGET,
+                deadline_ms: 30_000,
+            }
+            .validate()
+            .is_ok()
+        );
+        assert!(
+            MemoryFeedbackSearchRequest {
+                target: query,
+                after: Some(MemoryFeedbackCursor {
+                    commit_seq: 0,
+                    feedback_id: "feedback-a".into(),
+                }),
+                limit: 1,
+                deadline_ms: 1,
+            }
+            .validate()
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn memory_consolidation_sources_are_unique_and_bounded() {
+        let sources = (1..=MAX_MEMORY_CONSOLIDATION_SOURCES)
+            .map(|version| MemoryVersionRef {
+                memory_id: format!("memory-{version}"),
+                version: version as u64,
+            })
+            .collect::<Vec<_>>();
+        let mut request = MemoryConsolidationRequest {
+            id: Some("consolidation-a".into()),
+            mode: MemoryConsolidationMode::DeriveLesson,
+            source_memories: sources,
+            agent_id: "agent-a".into(),
+            content: serde_json::json!({"lesson":"verify before acting"}),
+            text: "verify before acting".into(),
+            event_time: Some(7),
+            deadline_ms: 60_000,
+        };
+        assert!(request.validate().is_ok());
+        request
+            .source_memories
+            .push(request.source_memories[0].clone());
+        assert!(request.validate().is_err());
+        request.source_memories.pop();
+        request.source_memories[1] = request.source_memories[0].clone();
+        assert!(request.validate().is_err());
+    }
+
+    #[test]
+    fn memory_feedback_record_has_frozen_cross_architecture_json() {
+        let record = MemoryFeedbackRecord {
+            id: "feedback-a".into(),
+            tenant_id: "tenant-a".into(),
+            target: MemoryFeedbackTarget::Memory {
+                memory_id: "memory-a".into(),
+                version: 3,
+            },
+            actor_kind: MemoryFeedbackActorKind::Reviewer,
+            actor_subject: "reviewer-a".into(),
+            authority: MemoryFeedbackAuthority::Reviewed,
+            policy_generation: 9,
+            security_context_digest: cognivium_common::Digest::from_blake3_bytes([7; 32]),
+            signal: MemoryFeedbackSignal::Correct,
+            reason: "independently checked".into(),
+            evidence_ids: vec!["evidence-a".into()],
+            execution_receipt_id: None,
+            commit_seq: 11,
+        };
+        assert_eq!(
+            serde_json::to_string(&record).unwrap(),
+            r#"{"id":"feedback-a","tenant_id":"tenant-a","target":{"target_type":"memory","memory_id":"memory-a","version":3},"actor_kind":"reviewer","actor_subject":"reviewer-a","authority":"reviewed","policy_generation":9,"security_context_digest":{"algorithm":"blake3","value":"0707070707070707070707070707070707070707070707070707070707070707"},"signal":"correct","reason":"independently checked","evidence_ids":["evidence-a"],"execution_receipt_id":null,"commit_seq":11}"#
         );
     }
 

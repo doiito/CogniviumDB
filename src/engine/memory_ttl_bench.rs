@@ -257,6 +257,7 @@ fn install_fixture(db: &Database, records: usize) {
             system_from: u64::try_from(ordinal).unwrap().saturating_add(1),
             system_to: None,
             deleted: false,
+            derivation: None,
         };
         memory_ttl::apply_expiration_transition(&mut state, &record);
         state.resource.memories.insert(record.id.clone(), record);

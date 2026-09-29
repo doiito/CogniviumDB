@@ -268,6 +268,7 @@ fn install_fixture(db: &Database, records: usize) {
             system_from: ordinal as u64 + 1,
             system_to: None,
             deleted: false,
+            derivation: None,
         };
         state
             .resource

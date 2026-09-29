@@ -401,6 +401,7 @@ fn expiry_projection_verifier_rejects_missing_and_wrong_entries() {
         system_from: 1,
         system_to: None,
         deleted: false,
+        derivation: None,
     };
     let mut state = State::default();
     state

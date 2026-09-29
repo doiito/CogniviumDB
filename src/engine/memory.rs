@@ -76,6 +76,7 @@ impl Database {
             system_from: seq,
             system_to: None,
             deleted: false,
+            derivation: None,
         };
         self.commit_integration(
             tenant,
