@@ -183,22 +183,22 @@ jobs:
         run: ./scripts/check-native-architecture.sh
       - uses: Swatinem/rust-cache@v2
       - name: Download peer-architecture backup
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: portable-backup-${{ matrix.source }}
           path: ${{ runner.temp }}/peer-backup
       - name: Download peer-architecture graph v2 artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: graph-v2-portable-${{ matrix.source }}
           path: ${{ runner.temp }}/peer-graph-v2
       - name: Download peer-architecture generation scrub artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: generation-scrub-portable-${{ matrix.source }}
           path: ${{ runner.temp }}/peer-generation-scrub
       - name: Download local-architecture graph v2 artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: graph-v2-portable-${{ matrix.target }}
           path: ${{ runner.temp }}/local-graph-v2
