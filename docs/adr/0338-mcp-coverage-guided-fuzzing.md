@@ -56,5 +56,9 @@ instrumented `DONE` coverage counter、精确execution数、进程树RSS、corpu
 
 本地受限容器smoke以ASan、关闭LSan的显式参数各执行1,000次：framing达到97 edges/317 features，
 JSON validation达到480 edges/1,175 features，共2,000次且零failure artifact。该smoke只证明target和报告闭环，
-不是长期证据。独立GitHub Actions已在x86-64/ARM64原生runner上配置每周10,000,000次/target、默认LSan开启的
+不是长期证据。随后绑定干净提交`6081a1a`的本地x86-64有限campaign每target执行1,000,000次：
+framing达到97 edges/462 features，JSON validation达到985 edges/4,198 features，共2,000,000次且零artifact。
+其报告SHA-256为`c0fdd3444d64a56c856c4c8ccd0a2e95dcde6bb85fa0718705ea65cd36601034`；由于WSL2沙箱限制，
+该报告显式记录LSan关闭，不关闭默认LSan门禁。独立GitHub Actions已在x86-64/ARM64原生runner上配置每周
+10,000,000次/target、默认LSan开启的
 独立campaign；只有远程job实际成功并持续累积后，才能逐步关闭双原生和长期门禁。

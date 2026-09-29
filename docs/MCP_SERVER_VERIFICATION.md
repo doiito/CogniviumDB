@@ -2,7 +2,7 @@
 
 - 日期：2026-09-30
 - 状态：Partial
-- 设计：[ADR-0281](adr/0281-agent-mcp-server.md)、[ADR-0335](adr/0335-live-agent-memory-workflow-e2e.md)、[ADR-0336](adr/0336-mcp-stdio-admission-and-adversarial-framing.md)、[ADR-0337](adr/0337-mcp-real-process-rss-and-throughput-gate.md)
+- 设计：[ADR-0281](adr/0281-agent-mcp-server.md)、[ADR-0335](adr/0335-live-agent-memory-workflow-e2e.md)、[ADR-0336](adr/0336-mcp-stdio-admission-and-adversarial-framing.md)、[ADR-0337](adr/0337-mcp-real-process-rss-and-throughput-gate.md)、[ADR-0338](adr/0338-mcp-coverage-guided-fuzzing.md)
 - 协议：MCP `2026-07-28`
 - 本地环境：Linux x86-64；Rust 1.98.1；仓库 `target/` 持久路径
 
@@ -14,11 +14,15 @@
 
 配置只从指定环境变量读取Bearer，不提供命令行secret；Debug、错误和审计不输出token、上游原始body或server message。HTTPS默认强制，仅显式允许loopback HTTP。请求受stdio单帧、HTTP body、JSON深度、节点数、最大并发、deadline和MCP结果字节限制；最大并发现在是tool与动态health共用的非阻塞硬准入，饱和tool立即返回可重试`SERVER_BUSY`，不保留已解析参数等待上游槽。timeout/cancel会drop上游future并以RAII归还槽位，不返回部分成功。共享连接生命周期由framing reader区分正常EOF和fatal终止：正常EOF只关闭输入并给已提交请求默认2秒、最多5秒的有界响应排空窗口；读取错误、帧超限或reader drop立即广播取消。SDK reader之前的safe Rust framing wrapper按换行重置计数，超限终止连接，避免官方通用reader的无界单行缓冲。
 
+逐字节line-length计数已提取为异步reader直接使用的`LineLengthGuard`，不在fuzz target复制生产逻辑。
+默认关闭的`fuzzing` feature只导出窄harness；独立`fuzz/` workspace把fragmentation状态机和迭代JSON shape validator
+分别与独立oracle对拍，普通production binary不包含fuzz API或libFuzzer依赖。
+
 ## 已执行证据
 
 `./scripts/check-mcp-server.sh`已通过：
 
-- 13个library unit测试覆盖只读默认、写工具幂等schema、allowlist去重/未知拒绝、token环境变量名、iterative JSON深度/节点数、硬准入精确容量/drop复用、连接取消当前/迟到waiter、正常EOF有界排空状态、read-error/超限/drop通知、逐行framing上限、1,024组确定性随机字节/底层read分片oracle与上游错误脱敏；
+- 14个默认library unit测试覆盖只读默认、写工具幂等schema、allowlist去重/未知拒绝、token环境变量名、iterative JSON深度/节点数、硬准入精确容量/drop复用、连接取消当前/迟到waiter、正常EOF有界排空状态、read-error/超限/drop通知、逐行framing上限、1,024组确定性随机字节/底层read分片oracle与上游错误脱敏；`--all-features`另编译并执行1个fuzz harness seed回归；
 - 11个stdio集成测试覆盖discover、逐请求metadata、tools list/call、capability/health/schema resource、未知/禁用工具、缺少写入幂等键、完整MCP结果字节上限、deadline/cancel/fatal断连的上游drop与槽位复用、正常EOF窗口内响应排空、超载`SERVER_BUSY`、动态health共用准入、2,048请求突发、256组畸形/合法随机拆帧恢复和慢读客户端断连；每个读取带显式测试deadline，避免CI挂死；
 - stdio集成集合又连续执行20轮，220项全部通过，无调度竞态失败；
 - `cargo clippy --locked --offline -p cognivium-mcp --all-targets -- -D warnings`；
@@ -38,9 +42,19 @@ P50/P95为376.52/447.61 ms，中位10,662.4 responses/s；122,880个响应中1,3
 [2026-09-30-mcp-process-rss-stdio.json](performance-reports/2026-09-30-mcp-process-rss-stdio.json)，SHA-256
 `5240bb0ec7555faec04bca07f13725b1e73e4005d653c8af757d42741bb731bc`。
 
+`./scripts/test-mcp-server-fuzz.sh`在干净实现提交`6081a1a`上使用`cargo-fuzz 0.13.2`、
+Rust `1.100.0-nightly`/LLVM 23.1.1和ASan，在持久ext4路径为两个target各执行1,000,000次。
+framing达到97 edges/462 features，JSON validation达到985 edges/4,198 features；总计2,000,000次、
+零failure artifact。包含编译和campaign子进程的10 ms轮询进程树峰值分别为496,864/617,088 KiB，
+不解释为纯runtime RSS。当前WSL2沙箱不允许LSan所需ptrace，因此报告显式记录`leak_detection=false`；
+ASan与coverage instrumentation未关闭。原始报告为
+[2026-09-30-mcp-coverage-guided-fuzz-x86-64.json](performance-reports/2026-09-30-mcp-coverage-guided-fuzz-x86-64.json)，
+SHA-256 `c0fdd3444d64a56c856c4c8ccd0a2e95dcde6bb85fa0718705ea65cd36601034`。
+双原生每周workflow默认开启LSan并每target执行10,000,000次，但在实际远程成功前不记为ARM64或长期通过。
+
 ## 未关闭门禁
 
-- 确定性随机framing、2,048请求突发与60进程RSS/stdio曲线已完成；长时间coverage-guided fuzz和长稳仍开放；
+- 确定性随机framing、2,048请求突发、60进程RSS/stdio曲线与本地x86-64有限coverage-guided campaign已完成；默认LSan、原生ARM64和长期持续成功记录仍开放；
 - Streamable HTTP在认证、Origin、代理信任与限流设计完成前保持不可用；
 - 当前本地证据不是原生ARM64结果；GitHub原生ARM64、SBOM、签名和漏洞发布门禁仍需成功证据；
 - 本轮是共享WSL2主机上的stdio/loopback HTTP特征曲线，不是独占主机吞吐SLA、远程transport、数据库端到端或物理HDD结论。
