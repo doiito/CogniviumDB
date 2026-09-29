@@ -8,10 +8,17 @@ use super::*;
 #[derive(Debug)]
 pub(super) struct MemoryConsolidationMemory {
     budget: SharedMemoryBudget,
+    role: MemoryConsolidationMemoryRole,
     admissions: AtomicU64,
     rejections: AtomicU64,
     last_required_bytes: AtomicU64,
     maximum_required_bytes: AtomicU64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MemoryConsolidationMemoryRole {
+    Online,
+    Replay,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
@@ -32,8 +39,17 @@ pub(super) struct MemoryConsolidationAdmission<'a> {
 
 impl MemoryConsolidationMemory {
     pub(super) fn new(budget: SharedMemoryBudget) -> Self {
+        Self::with_role(budget, MemoryConsolidationMemoryRole::Online)
+    }
+
+    pub(super) fn new_replay(budget: SharedMemoryBudget) -> Self {
+        Self::with_role(budget, MemoryConsolidationMemoryRole::Replay)
+    }
+
+    fn with_role(budget: SharedMemoryBudget, role: MemoryConsolidationMemoryRole) -> Self {
         Self {
             budget,
+            role,
             admissions: AtomicU64::new(0),
             rejections: AtomicU64::new(0),
             last_required_bytes: AtomicU64::new(0),
@@ -45,7 +61,7 @@ impl MemoryConsolidationMemory {
         self.observe(required_bytes);
         let reservation = self.budget.reserve(required_bytes).map_err(|error| {
             self.rejections.fetch_add(1, Ordering::Relaxed);
-            memory_error(error)
+            self.memory_error(error)
         })?;
         Ok(MemoryConsolidationAdmission {
             owner: self,
@@ -70,6 +86,27 @@ impl MemoryConsolidationMemory {
         self.maximum_required_bytes
             .fetch_max(bytes, Ordering::Relaxed);
     }
+
+    fn memory_error(&self, error: cognivium_common::StableError) -> Error {
+        Error::Backpressure {
+            code: self.error_code().into(),
+            message: format!("{} allocation was not admitted: {error}", self.label()),
+        }
+    }
+
+    const fn error_code(&self) -> &'static str {
+        match self.role {
+            MemoryConsolidationMemoryRole::Online => "MEMORY_CONSOLIDATION_MEMORY",
+            MemoryConsolidationMemoryRole::Replay => "MEMORY_CONSOLIDATION_REPLAY_MEMORY",
+        }
+    }
+
+    const fn label(&self) -> &'static str {
+        match self.role {
+            MemoryConsolidationMemoryRole::Online => "memory consolidation",
+            MemoryConsolidationMemoryRole::Replay => "memory consolidation replay",
+        }
+    }
 }
 
 impl MemoryConsolidationAdmission<'_> {
@@ -82,7 +119,7 @@ impl MemoryConsolidationAdmission<'_> {
             .grow(required_bytes - self.reservation.bytes())
             .map_err(|error| {
                 self.owner.rejections.fetch_add(1, Ordering::Relaxed);
-                memory_error(error)
+                self.owner.memory_error(error)
             })
     }
 
@@ -96,15 +133,8 @@ impl MemoryConsolidationAdmission<'_> {
     pub(super) fn reject_allocation(&self, error: &std::collections::TryReserveError) -> Error {
         self.owner.rejections.fetch_add(1, Ordering::Relaxed);
         Error::Backpressure {
-            code: "MEMORY_CONSOLIDATION_MEMORY".into(),
-            message: format!("memory consolidation planning allocation failed: {error}"),
+            code: self.owner.error_code().into(),
+            message: format!("{} planning allocation failed: {error}", self.owner.label()),
         }
-    }
-}
-
-fn memory_error(error: cognivium_common::StableError) -> Error {
-    Error::Backpressure {
-        code: "MEMORY_CONSOLIDATION_MEMORY".into(),
-        message: format!("memory consolidation allocation was not admitted: {error}"),
     }
 }

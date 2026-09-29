@@ -30,8 +30,8 @@ authority-storage mutation。
    Engine前置门禁与底层防线。
 6. recovery/replay复用同一确定性策略核并逐字段比较持久record；ADR-0332已将回放输入改为借用持久record，直接比较
    每个字段，不再复制content/text/source或构造第二份期望record。proof及content规范JSON摘要均直接写入BLAKE3 sink。
-   回放仍会物化一次规范ID集合，且未接入独立恢复父池，以免启动恢复被在线操作额度锁死；这部分属于WAL恢复/Engine
-   State治理的开放项，操作子池不得被宣称为全进程RSS上限。
+   回放仍会物化一次规范ID集合；ADR-0333已把该工作集接入独立replay child和process retained-memory父池，不受在线
+   操作额度影响。Engine State、JSON解码对象和全启动RSS仍是独立治理项，任一操作子池不得被宣称为全进程RSS上限。
 7. 指标公开当前/峰值/上限、admission、rejection、last/max required bytes；静止时`used`必须归零。幂等重放在计划和
    准入之前返回，低额度不得破坏已提交key的重放能力。
 

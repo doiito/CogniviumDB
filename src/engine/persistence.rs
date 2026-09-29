@@ -238,12 +238,23 @@ pub(super) fn evidence_statistics_document(evidence: &Evidence) -> StatisticsDoc
     }
 }
 
+#[cfg(test)]
 pub(super) fn apply_durable_record(state: &mut State, record: DurableRecord) -> Result<()> {
+    apply_durable_record_with_replay_memory(state, record, None)
+}
+
+pub(super) fn apply_durable_record_with_replay_memory(
+    state: &mut State,
+    record: DurableRecord,
+    replay_memory: Option<&memory_consolidation_memory::MemoryConsolidationMemory>,
+) -> Result<()> {
     let seq = record.commit_seq();
     match record {
         DurableRecord::Knowledge(record) => apply_record(state, *record),
         DurableRecord::Management(record) => apply_management_record(state, *record),
-        DurableRecord::Integration(record) => apply_integration_record(state, *record),
+        DurableRecord::Integration(record) => {
+            apply_integration_record_with_replay_memory(state, *record, replay_memory)
+        }
     }?;
     state
         .catalog
@@ -848,6 +859,14 @@ pub(super) fn apply_management_record(state: &mut State, record: ManagementRecor
 }
 
 pub(super) fn apply_integration_record(state: &mut State, record: IntegrationRecord) -> Result<()> {
+    apply_integration_record_with_replay_memory(state, record, None)
+}
+
+fn apply_integration_record_with_replay_memory(
+    state: &mut State,
+    record: IntegrationRecord,
+    replay_memory: Option<&memory_consolidation_memory::MemoryConsolidationMemory>,
+) -> Result<()> {
     validate_next_sequence(state, record.format_version, record.commit_seq)?;
     let (id, version) = match &record.operation {
         IntegrationOperation::UpsertSemanticDocument {
@@ -967,13 +986,24 @@ pub(super) fn apply_integration_record(state: &mut State, record: IntegrationRec
             consolidation,
             memory,
         } => {
-            memory_consolidation::validate_consolidation_transition(
-                state,
-                &record.tenant_id,
-                record.commit_seq,
-                consolidation,
-                memory,
-            )?;
+            if let Some(replay_memory) = replay_memory {
+                memory_consolidation::validate_consolidation_transition_with_replay_memory(
+                    state,
+                    &record.tenant_id,
+                    record.commit_seq,
+                    consolidation,
+                    memory,
+                    replay_memory,
+                )?;
+            } else {
+                memory_consolidation::validate_consolidation_transition(
+                    state,
+                    &record.tenant_id,
+                    record.commit_seq,
+                    consolidation,
+                    memory,
+                )?;
+            }
             memory_consolidation::apply_consolidation_transition(
                 state,
                 consolidation,

@@ -492,6 +492,11 @@ pub struct MetricsSnapshot {
     pub memory_consolidation_memory_rejections_total: u64,
     pub memory_consolidation_memory_last_required_bytes: u64,
     pub memory_consolidation_memory_maximum_required_bytes: u64,
+    pub memory_consolidation_replay_memory: cognivium_common::MemoryUsage,
+    pub memory_consolidation_replay_memory_admissions_total: u64,
+    pub memory_consolidation_replay_memory_rejections_total: u64,
+    pub memory_consolidation_replay_memory_last_required_bytes: u64,
+    pub memory_consolidation_replay_memory_maximum_required_bytes: u64,
     pub query_page_active_sessions: usize,
     pub query_page_active_tokens: usize,
     pub query_page_issued_sessions_total: u64,
@@ -789,6 +794,7 @@ pub struct Database {
     query_result_memory: query::result_memory::QueryResultMemory,
     query_wire_memory: query_wire::QueryWireMemory,
     memory_consolidation_memory: memory_consolidation_memory::MemoryConsolidationMemory,
+    memory_consolidation_replay_memory: memory_consolidation_memory::MemoryConsolidationMemory,
     ordered_identities: Arc<dyn OrderedIdentityDirectory>,
     query_pages: query::page::QueryPageRegistry,
     paged_vector_query_memory: PagedVectorQueryMemory,
@@ -1020,6 +1026,12 @@ impl Database {
                     .memory_pool(config.resources.memory_consolidation_memory_hard_bytes)
                     .map_err(resource_error)?,
             );
+        let memory_consolidation_replay_memory =
+            memory_consolidation_memory::MemoryConsolidationMemory::new_replay(
+                resource_governor
+                    .memory_pool(config.resources.retained_memory_hard_bytes)
+                    .map_err(resource_error)?,
+            );
         let ordered_identity_memory = resource_governor
             .memory_pool(config.resources.ordered_identity_memory_hard_bytes)
             .map_err(resource_error)?;
@@ -1207,8 +1219,13 @@ impl Database {
             )
         })
         .map_err(index_error)?;
-        let (state, recovery_stats) =
-            proof.restore(&config, &wal, &storage, projection_migration.as_ref())?;
+        let (state, recovery_stats) = proof.restore(
+            &config,
+            &wal,
+            &storage,
+            projection_migration.as_ref(),
+            &memory_consolidation_replay_memory,
+        )?;
         let ordered_identity_rebuild = query::ordered_identity::rebuild(
             &state,
             ordered_identity_memory,
@@ -1382,6 +1399,7 @@ impl Database {
             query_result_memory,
             query_wire_memory,
             memory_consolidation_memory,
+            memory_consolidation_replay_memory,
             ordered_identities: ordered_identity_rebuild.directory,
             query_pages,
             paged_vector_query_memory,

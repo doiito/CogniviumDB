@@ -448,9 +448,12 @@ fn replay_rejects_changed_records_before_storage_publication() {
     let storage = LocalStorage::open(target.path()).unwrap();
     assert_eq!(storage.head().unwrap().0, 0);
     let (wal, _) = Wal::open(target.path()).unwrap();
+    let replay_memory = memory_consolidation_memory::MemoryConsolidationMemory::new_replay(
+        cognivium_common::SharedMemoryBudget::new(config.resources.retained_memory_hard_bytes),
+    );
     assert!(
         proof(&original)
-            .restore(&config, &wal, &storage, None)
+            .restore(&config, &wal, &storage, None, &replay_memory)
             .is_err()
     );
     assert_eq!(

@@ -422,6 +422,7 @@ impl RecoveryProof {
         wal: &Wal,
         storage: &LocalStorage,
         migration_runtime: Option<&ProjectionMigrationRuntime>,
+        consolidation_replay_memory: &memory_consolidation_memory::MemoryConsolidationMemory,
     ) -> Result<(State, RecoveryStats)> {
         let head = storage.head().map_err(storage_error)?.0;
         self.checkpoint(
@@ -459,7 +460,11 @@ impl RecoveryProof {
                     if migrate {
                         projection_events.observe(&record)?;
                     }
-                    apply_durable_record(&mut state, record)
+                    apply_durable_record_with_replay_memory(
+                        &mut state,
+                        record,
+                        Some(consolidation_replay_memory),
+                    )
                 },
             )?;
             self.pack_codec_usage
@@ -487,7 +492,11 @@ impl RecoveryProof {
                         !config.access_mode.writable(),
                     )?;
                 }
-                apply_durable_record(&mut state, record)
+                apply_durable_record_with_replay_memory(
+                    &mut state,
+                    record,
+                    Some(consolidation_replay_memory),
+                )
             },
         )?;
         check_inspection(&inspection, &wal.snapshot())?;

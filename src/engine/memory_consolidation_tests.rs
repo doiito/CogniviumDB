@@ -184,9 +184,21 @@ fn lesson_consolidation_is_atomic_provenanced_idempotent_and_recovered() {
         "memory.consolidated"
     );
     db.backup(&backup).unwrap();
+    let online_metrics = db.metrics().unwrap();
+    assert_eq!(
+        online_metrics.memory_consolidation_replay_memory_admissions_total,
+        0
+    );
+    assert_eq!(online_metrics.memory_consolidation_replay_memory.used, 0);
 
     drop(db);
     let reopened = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+    let reopened_metrics = reopened.metrics().unwrap();
+    assert_eq!(
+        reopened_metrics.memory_consolidation_replay_memory_admissions_total,
+        1
+    );
+    assert_eq!(reopened_metrics.memory_consolidation_replay_memory.used, 0);
     assert_eq!(
         reopened
             .memory_consolidation("tenant-a", &response.id)
@@ -200,6 +212,13 @@ fn lesson_consolidation_is_atomic_provenanced_idempotent_and_recovered() {
             .iter()
             .any(|memory| memory.id == "lesson-1" && memory.derivation.is_some())
     );
+    reopened.verify().unwrap();
+    let verified_metrics = reopened.metrics().unwrap();
+    assert_eq!(
+        verified_metrics.memory_consolidation_replay_memory_admissions_total,
+        2
+    );
+    assert_eq!(verified_metrics.memory_consolidation_replay_memory.used, 0);
     let restored = Database::open(DatabaseConfig::new(&backup)).unwrap();
     assert_eq!(
         restored

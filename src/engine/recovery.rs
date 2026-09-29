@@ -197,15 +197,28 @@ pub(super) fn publish_checkpoint_pack(
     Ok(published)
 }
 
+pub(super) struct VerifyResources<'a> {
+    pub(super) device_io: &'a DeviceIoGovernor,
+    pub(super) recovery_memory: &'a cognivium_wal::WalRecoveryMemory,
+    pub(super) page_codecs: &'a PageCodecRuntime,
+    pub(super) namespace_counters: Option<&'a RecoveryPackNamespaceCounters>,
+    pub(super) consolidation_replay_memory:
+        &'a memory_consolidation_memory::MemoryConsolidationMemory,
+}
+
 pub(super) fn verify_stream(
     config: &DatabaseConfig,
     expected: &wal::WalSnapshot,
-    device_io: &DeviceIoGovernor,
-    recovery_memory: &cognivium_wal::WalRecoveryMemory,
-    page_codecs: &PageCodecRuntime,
-    namespace_counters: Option<&RecoveryPackNamespaceCounters>,
+    resources: VerifyResources<'_>,
     deadline: Option<Deadline>,
 ) -> Result<VerificationReport> {
+    let VerifyResources {
+        device_io,
+        recovery_memory,
+        page_codecs,
+        namespace_counters,
+        consolidation_replay_memory,
+    } = resources;
     verification::check_deadline(deadline)?;
     let mut state = State::default();
     let history = visit_validated_records(
@@ -221,7 +234,11 @@ pub(super) fn verify_stream(
         |record| {
             verification::check_deadline(deadline)?;
             validate_semantic_record(&record)?;
-            apply_durable_record(&mut state, record)?;
+            apply_durable_record_with_replay_memory(
+                &mut state,
+                record,
+                Some(consolidation_replay_memory),
+            )?;
             verification::check_deadline(deadline)
         },
     );

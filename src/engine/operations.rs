@@ -206,6 +206,7 @@ impl Database {
         let query_result_memory = self.query_result_memory.snapshot();
         let query_wire_memory = self.query_wire_memory.snapshot();
         let memory_consolidation_memory = self.memory_consolidation_memory.snapshot();
+        let memory_consolidation_replay_memory = self.memory_consolidation_replay_memory.snapshot();
         let query_pages = self.query_pages.snapshot()?;
         let ordered_identities = self.ordered_identities.snapshot().map_err(index_error)?;
         let paged_vector_query_memory = self.paged_vector_query_memory.snapshot();
@@ -362,6 +363,15 @@ impl Database {
                 .last_required_bytes,
             memory_consolidation_memory_maximum_required_bytes: memory_consolidation_memory
                 .maximum_required_bytes,
+            memory_consolidation_replay_memory: memory_consolidation_replay_memory.memory,
+            memory_consolidation_replay_memory_admissions_total: memory_consolidation_replay_memory
+                .admissions,
+            memory_consolidation_replay_memory_rejections_total: memory_consolidation_replay_memory
+                .rejections,
+            memory_consolidation_replay_memory_last_required_bytes:
+                memory_consolidation_replay_memory.last_required_bytes,
+            memory_consolidation_replay_memory_maximum_required_bytes:
+                memory_consolidation_replay_memory.maximum_required_bytes,
             query_page_active_sessions: query_pages.active_sessions,
             query_page_active_tokens: query_pages.active_tokens,
             query_page_issued_sessions_total: query_pages.issued_sessions,
@@ -860,10 +870,13 @@ impl Database {
         let mut report = recovery::verify_stream(
             &self.config,
             &expected,
-            self.resource_governor.device_io(),
-            &recovery_memory,
-            &self.page_codecs,
-            Some(&self.recovery_pack_namespace),
+            recovery::VerifyResources {
+                device_io: self.resource_governor.device_io(),
+                recovery_memory: &recovery_memory,
+                page_codecs: &self.page_codecs,
+                namespace_counters: Some(&self.recovery_pack_namespace),
+                consolidation_replay_memory: &self.memory_consolidation_replay_memory,
+            },
             deadline,
         )?;
         verification::check_deadline(deadline)?;

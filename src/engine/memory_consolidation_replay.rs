@@ -12,6 +12,17 @@ pub(super) fn validate(
     consolidation: &MemoryConsolidationRecord,
     memory: &MemoryRecord,
 ) -> Result<()> {
+    validate_with_memory(state, tenant, seq, consolidation, memory, None)
+}
+
+pub(super) fn validate_with_memory(
+    state: &State,
+    tenant: &str,
+    seq: u64,
+    consolidation: &MemoryConsolidationRecord,
+    memory: &MemoryRecord,
+    replay_memory: Option<&memory_consolidation_memory::MemoryConsolidationMemory>,
+) -> Result<()> {
     validate_identity(state, tenant, seq, consolidation, memory)?;
     let input = memory_consolidation_plan::ConsolidationInput {
         mode: consolidation.mode,
@@ -28,9 +39,14 @@ pub(super) fn validate(
         input,
         consolidation.evaluated_at,
         None,
-        None,
+        replay_memory.map(|memory| {
+            (
+                memory,
+                memory_consolidation_plan::ConsolidationMemoryProfile::Replay,
+            )
+        }),
     )
-    .map_err(as_corruption)?;
+    .map_err(replay_validation_error)?;
     let proof_digest = memory_consolidation::consolidation_proof_digest(
         tenant,
         &consolidation.id,
@@ -39,8 +55,9 @@ pub(super) fn validate(
         consolidation.evaluated_at,
         input,
         &evaluation,
+        memory_consolidation_plan::ConsolidationMemoryProfile::Replay,
     )
-    .map_err(as_corruption)?;
+    .map_err(replay_validation_error)?;
     let derivation = memory
         .derivation
         .as_ref()
@@ -76,6 +93,13 @@ pub(super) fn validate(
         ));
     }
     Ok(())
+}
+
+fn replay_validation_error(error: Error) -> Error {
+    match error {
+        Error::Backpressure { .. } => error,
+        _ => as_corruption(error),
+    }
 }
 
 fn validate_identity(

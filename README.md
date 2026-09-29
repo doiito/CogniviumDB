@@ -92,7 +92,12 @@ authority mutation或WAL写入前检查64 MiB payload硬上限。默认子池512
 [ADR-0332](docs/adr/0332-borrowed-memory-consolidation-replay.md)消除巩固恢复校验中的大对象重复：回放从持久record借用
 content/text/source，复用确定性策略核并直接逐字段比较，不再构造恢复request或第二份期望record；content规范JSON与
 proof都直接写入BLAKE3 sink。字段级篡改oracle覆盖两个持久对象的身份、集合、策略、摘要、MVCC和派生关系。规范ID集合
-仍物化一次，恢复专用父池和最大规模受控RSS证据保持开放。
+仍物化一次，完整启动受控RSS证据保持开放。
+
+[ADR-0333](docs/adr/0333-parent-governed-memory-consolidation-replay.md)把该规范ID工作集接入独立replay child和process
+retained-memory父池；它不受在线额度影响，按恢复实际容器/字符串/规范遍历工作集计费，资源不足保留为可重试
+backpressure。64×256 production-profile resident回放30样本的wall/CPU P95为19.727/18.749 ms，计划峰值
+43,765,516 bytes且父/子池归零；计时路径无physical I/O，不能外推为物理HDD或完整启动RSS认证。
 
 [ADR-0133](docs/adr/0133-version-bound-artifact-evidence-reference.md)为 Evidence 增加可选的 Artifact 强绑定：写入在 WAL 前从 tenant-local 文件权威解析当前 Artifact，并逐项核对类型、URI 与内容摘要；持久绑定保存 Artifact ID、版本和 `system_from`，所以 Artifact 后续更新或 tombstone 不会改变历史证据语义。review promotion 会重新解析并拒绝审核期间的版本漂移。旧记录保持兼容，绑定字段可用于 Evidence 关系查询；实现、恢复、备份与 HTTP 证据见 [验证记录](docs/ARTIFACT_EVIDENCE_VERIFICATION.md)。保留策略 worker、法规物理擦除、legal hold 与 backup 删除证明仍是独立开放门禁。
 

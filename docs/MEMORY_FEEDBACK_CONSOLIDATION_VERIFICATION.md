@@ -28,7 +28,8 @@ ID去重表，随后按唯一输出形状增长同一reservation。proof JSON不
 
 ADR-0332进一步把恢复校验改为借用持久consolidation/Memory的输入并直接逐字段复核，不再复制content、text、source或
 构造第二份完整期望record。content的规范JSON和外层proof都直接流入BLAKE3 sink；规范feedback/receipt/evidence集合仍
-物化一次，恢复专用父池仍是开放门禁。
+物化一次。ADR-0333再将该工作集接入独立replay child与process retained-memory父池，并以不同于在线WAL/record多副本
+模型的精确profile计费；资源不足保持可重试backpressure，不会伪装成corruption。
 
 公共面已同步六个HTTP/OpenAPI端点、Rust client、Python sync/async、TypeScript ESM、MCP工具和C ABI v1.6
 operation 20～25。C ABI mutation从open配置的credential派生主体和权限；旧operation 1～19数值不变。
@@ -63,6 +64,12 @@ operation 20～25。C ABI mutation从open配置的credential派生主体和权�
   CPU P95分别为18.095/16.977 ms，父池计划峰值39,846,182 bytes，33次含warmup准入后used归零且无拒绝。VmHWM
   从59,720增至63,100 KiB，仅作进程级辅助观察；测试命名空间位于ext4持久工作盘，但计时路径为resident计划且physical
   read/write bytes均为0，不能声称HDD I/O认证；
+- [64×256确定性回放报告](performance-reports/2026-09-29-memory-consolidation-replay-x86-64-persistent-ext4.json)
+  在x86-64 production profile上完成30样本：wall P95/P99为19.727/24.285 ms，线程CPU P95/P99为
+  18.749/20.432 ms；计划峰值43,765,516 bytes，33次含warmup准入后replay child和4 GiB父池均归零且无拒绝。
+  报告命名空间位于`/dev/sdd1` ext4，但resident State/已解码record使physical read/write为0，只认证算法和内存所有权；
+- replay精确额度成功、少1 byte可重试失败且零apply；在线提交、WAL重开和`Database::verify`的replay admission分别为
+  0、1、2并始终used=0，证明在线与恢复额度隔离且capability覆盖两条重放路径；
 - OpenAPI YAML可解析，共享endpoint manifest与Python/TypeScript实现逐项对拍；新增生产Rust文件均远低于3,000行。
 
 ## 尚未关闭的硬门禁
@@ -73,7 +80,7 @@ operation 20～25。C ABI mutation从open配置的credential派生主体和权�
 - Python/TypeScript/MCP经真实production daemon执行本批六个端点的进程E2E；
 - 指定物理HDD的cold/warm、逐提交sync、checkpoint/backup干扰与恢复I/O证据；
 - 当前提交的原生x86-64和ARM64全量门禁、跨架构持久字节消费和长期soak；
-- 恢复规范ID集合的独立父池，以及最大64×256回放在受控RSS/cgroup下的峰值和启动失败原子性；
+- 完整启动（WAL/pack解码、Engine State和索引重开）在受控RSS/cgroup下的峰值与资源拒绝后同目录重试；
 - 协同作弊检测、feedback裁决/撤销治理及法规物理擦除仍是独立需求，不能由不可变feedback本身替代。
 
 因此需求追踪矩阵中的durable Agent memory保持`Partial`。这里的“核心已实现”只表示功能、授权、事务、恢复和公共

@@ -43,7 +43,8 @@ Memory显式巩固使用`--memory-consolidation-memory-bytes` /
 取得scratch额度后才构造feedback引用和借用ID去重表，再按唯一proof输出、提交期副本及最大合法WAL buffer增长同一
 reservation；不足返回可重试503/`MEMORY_CONSOLIDATION_MEMORY`，Storage、WAL、audit、Outbox和幂等目录均不变化。
 完整DurableRecord还会在authority prepare前执行无缓冲精确JSON计数，超过64 MiB WAL payload按输入过大拒绝。
-监控`memory_consolidation_memory.{used,peak,limit}`及`*_admissions_total`、`*_rejections_total`、
+监控`memory_consolidation_memory.{used,peak,limit}`、`memory_consolidation_replay_memory.{used,peak,limit}`及各自
+`*_admissions_total`、`*_rejections_total`、
 `*_last_required_bytes`、`*_maximum_required_bytes`；静止`used`必须为零。该额度是操作所有权上界，不包含请求body、
 已持久Engine State、allocator元数据、OS page cache或全进程RSS，详见[ADR-0331](adr/0331-governed-memory-consolidation-plan.md)。
 

@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::{self, Write};
 
 use cognivium_common::{Deadline, Digest, Result, StableError, stream_io::DigestWriter};
 use serde::{Deserialize, Serialize};
@@ -70,13 +71,13 @@ pub struct ProcessedDocument {
 }
 
 pub fn canonical_json(value: &Value, limits: SemanticLimits) -> Result<String> {
-    validate_limits(value, limits)?;
-    let mut output = String::new();
-    write_canonical(value, &mut |fragment| {
-        output.push_str(fragment);
-        Ok(())
-    })?;
-    Ok(output)
+    let serialized_bytes = validate_limits(value, limits)?;
+    let mut output = Vec::new();
+    output
+        .try_reserve_exact(serialized_bytes)
+        .map_err(allocation_error)?;
+    write_canonical(value, &mut output)?;
+    String::from_utf8(output).map_err(|error| StableError::new("INVALID_JSON", error.to_string()))
 }
 
 /// Hashes the exact canonical JSON byte stream without retaining that stream.
@@ -86,12 +87,7 @@ pub fn canonical_json(value: &Value, limits: SemanticLimits) -> Result<String> {
 pub fn canonical_json_digest(value: &Value, limits: SemanticLimits) -> Result<Digest> {
     validate_limits(value, limits)?;
     let mut output = DigestWriter::default();
-    write_canonical(value, &mut |fragment| {
-        use std::io::Write as _;
-        output
-            .write_all(fragment.as_bytes())
-            .map_err(|error| StableError::new("INVALID_JSON", error.to_string()))
-    })?;
+    write_canonical(value, &mut output)?;
     let (digest, _) = output.finish();
     Ok(Digest::from_blake3_bytes(digest))
 }
@@ -1885,14 +1881,16 @@ fn add_violation(
     });
 }
 
-fn validate_limits(value: &Value, limits: SemanticLimits) -> Result<()> {
-    let bytes = serde_json::to_vec(value)
+fn validate_limits(value: &Value, limits: SemanticLimits) -> Result<usize> {
+    let mut bytes = ByteCounter::default();
+    serde_json::to_writer(&mut bytes, value)
         .map_err(|error| StableError::new("INVALID_JSON", error.to_string()))?;
-    if bytes.len() > limits.max_bytes {
+    if bytes.bytes > limits.max_bytes {
         return Err(error("SEMANTIC_LIMIT", "document byte limit exceeded"));
     }
     let mut nodes = 0_usize;
-    walk_limits(value, 0, &mut nodes, limits)
+    walk_limits(value, 0, &mut nodes, limits)?;
+    Ok(bytes.bytes)
 }
 
 fn walk_limits(
@@ -1929,41 +1927,75 @@ fn walk_limits(
     Ok(())
 }
 
-fn write_canonical(value: &Value, output: &mut impl FnMut(&str) -> Result<()>) -> Result<()> {
+fn write_canonical(value: &Value, output: &mut impl Write) -> Result<()> {
     match value {
-        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => output(
-            &serde_json::to_string(value)
-                .map_err(|error| StableError::new("INVALID_JSON", error.to_string()))?,
-        )?,
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {
+            serde_json::to_writer(output, value)
+                .map_err(|error| StableError::new("INVALID_JSON", error.to_string()))?;
+        }
         Value::Array(items) => {
-            output("[")?;
+            output.write_all(b"[").map_err(canonical_io_error)?;
             for (index, item) in items.iter().enumerate() {
                 if index > 0 {
-                    output(",")?;
+                    output.write_all(b",").map_err(canonical_io_error)?;
                 }
-                write_canonical(item, output)?;
+                write_canonical(item, &mut *output)?;
             }
-            output("]")?;
+            output.write_all(b"]").map_err(canonical_io_error)?;
         }
         Value::Object(object) => {
-            output("{")?;
-            let mut entries: Vec<_> = object.iter().collect();
+            output.write_all(b"{").map_err(canonical_io_error)?;
+            let mut entries = Vec::new();
+            entries
+                .try_reserve_exact(object.len())
+                .map_err(allocation_error)?;
+            entries.extend(object.iter());
             entries.sort_by(|(left, _), (right, _)| left.as_bytes().cmp(right.as_bytes()));
             for (index, (key, item)) in entries.into_iter().enumerate() {
                 if index > 0 {
-                    output(",")?;
+                    output.write_all(b",").map_err(canonical_io_error)?;
                 }
-                output(
-                    &serde_json::to_string(key)
-                        .map_err(|error| StableError::new("INVALID_JSON", error.to_string()))?,
-                )?;
-                output(":")?;
-                write_canonical(item, output)?;
+                serde_json::to_writer(&mut *output, key)
+                    .map_err(|error| StableError::new("INVALID_JSON", error.to_string()))?;
+                output.write_all(b":").map_err(canonical_io_error)?;
+                write_canonical(item, &mut *output)?;
             }
-            output("}")?;
+            output.write_all(b"}").map_err(canonical_io_error)?;
         }
     }
     Ok(())
+}
+
+#[derive(Debug, Default)]
+struct ByteCounter {
+    bytes: usize,
+}
+
+impl Write for ByteCounter {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        self.bytes = self
+            .bytes
+            .checked_add(buffer.len())
+            .ok_or_else(|| io::Error::other("semantic byte count overflow"))?;
+        Ok(buffer.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn allocation_error(error: std::collections::TryReserveError) -> StableError {
+    let mut stable = StableError::new(
+        "MEMORY_ALLOCATION_FAILED",
+        format!("canonical JSON allocation failed: {error}"),
+    );
+    stable.retryable = true;
+    stable
+}
+
+fn canonical_io_error(error: io::Error) -> StableError {
+    StableError::new("INVALID_JSON", error.to_string())
 }
 
 fn optional_string(value: Option<&Value>, name: &str) -> Result<Option<String>> {
@@ -2105,6 +2137,27 @@ mod tests {
         assert_eq!(
             canonical_json_digest(&value, limits).unwrap(),
             Digest::blake3(retained.as_bytes())
+        );
+    }
+
+    #[test]
+    fn streaming_limit_counter_preserves_exact_serialized_boundary() {
+        let value = serde_json::json!({"unicode":"知识\n图谱","array":[1,2,3]});
+        let bytes = serde_json::to_vec(&value).unwrap().len();
+        let mut limits = SemanticLimits {
+            max_bytes: bytes,
+            ..SemanticLimits::default()
+        };
+        canonical_json(&value, limits).unwrap();
+        canonical_json_digest(&value, limits).unwrap();
+        limits.max_bytes -= 1;
+        assert_eq!(
+            canonical_json(&value, limits).unwrap_err().code,
+            "SEMANTIC_LIMIT"
+        );
+        assert_eq!(
+            canonical_json_digest(&value, limits).unwrap_err().code,
+            "SEMANTIC_LIMIT"
         );
     }
 

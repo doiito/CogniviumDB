@@ -1,6 +1,6 @@
 # ADR 0332：Memory 巩固借用式确定性回放
 
-- 状态：Implemented Core；恢复父池、最大规模RSS与物理介质证据保持开放
+- 状态：Implemented Core；恢复父池由ADR-0333关闭，完整启动RSS与物理介质证据保持开放
 - 日期：2026-09-29
 - 依赖：ADR-0330、ADR-0331
 
@@ -22,8 +22,9 @@
    在线与恢复必须调用同一摘要函数，禁止保留与content或proof大小同阶的JSON字符串/buffer。
 4. 恢复输入形状使用无输出JSON计数验证content的1 MiB边界，并检查ID、source严格排序/唯一、版本、目标interval和派生字段。
    任一漂移返回corruption，且发生在Storage publication之前。
-5. 本批消除的是请求副本和第二份完整期望record。规范ID集合仍由现有两遍策略核物化，恢复也尚未接入独立父池；这两项作为
-   后续恢复内存治理门禁保留，不能声称全恢复常量内存。
+5. 本批消除的是请求副本和第二份完整期望record。规范ID集合仍由现有两遍策略核物化；ADR-0333已将该工作集接入独立
+   recovery child和process retained-memory父池，但Engine State、解码对象及全启动RSS仍是独立所有权域，不能声称
+   全恢复常量内存。
 
 ## 模块边界
 
@@ -39,7 +40,7 @@
    在应用前按corruption拒绝；
 3. 回放实现不克隆content/text，不构造第二个`MemoryConsolidationRecord`或`MemoryRecord`；
 4. 在线低额度、64×256规划性能、全workspace、fault-injection及持久盘E2E无回归；
-5. 规范ID集合的恢复父池、完整64×256 recovery RSS/cgroup和物理HDD恢复报告继续开放。
+5. 规范ID集合的恢复父池和64×256 resident回放门禁由ADR-0333关闭；完整启动RSS/cgroup和物理HDD恢复报告继续开放。
 
 ## 当前证据
 

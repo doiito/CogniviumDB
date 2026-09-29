@@ -217,6 +217,66 @@ fn direct_replay_enforces_persisted_input_shape_limits() {
     );
 }
 
+#[test]
+fn replay_memory_exact_boundary_is_retryable_and_releases_parent() {
+    let (state, consolidation, memory) = fixture();
+    let measurement = memory_consolidation_memory::MemoryConsolidationMemory::new_replay(
+        cognivium_common::SharedMemoryBudget::new(64 * 1024 * 1024),
+    );
+    memory_consolidation_replay::validate_with_memory(
+        &state,
+        TENANT,
+        state.commit_seq + 1,
+        &consolidation,
+        &memory,
+        Some(&measurement),
+    )
+    .unwrap();
+    let required = usize::try_from(measurement.snapshot().maximum_required_bytes).unwrap();
+    assert!(required > 1);
+    assert_eq!(measurement.snapshot().memory.used, 0);
+
+    let parent = cognivium_common::SharedMemoryBudget::new(required - 1);
+    let insufficient = memory_consolidation_memory::MemoryConsolidationMemory::new_replay(
+        parent.child(required - 1),
+    );
+    let error = memory_consolidation_replay::validate_with_memory(
+        &state,
+        TENANT,
+        state.commit_seq + 1,
+        &consolidation,
+        &memory,
+        Some(&insufficient),
+    )
+    .unwrap_err();
+    assert!(matches!(
+        error,
+        Error::Backpressure { ref code, .. }
+            if code == "MEMORY_CONSOLIDATION_REPLAY_MEMORY"
+    ));
+    assert_eq!(insufficient.snapshot().memory.used, 0);
+    assert_eq!(parent.usage().used, 0);
+    assert_eq!(insufficient.snapshot().admissions, 0);
+    assert_eq!(insufficient.snapshot().rejections, 1);
+
+    let parent = cognivium_common::SharedMemoryBudget::new(required);
+    let exact =
+        memory_consolidation_memory::MemoryConsolidationMemory::new_replay(parent.child(required));
+    memory_consolidation_replay::validate_with_memory(
+        &state,
+        TENANT,
+        state.commit_seq + 1,
+        &consolidation,
+        &memory,
+        Some(&exact),
+    )
+    .unwrap();
+    assert_eq!(exact.snapshot().admissions, 1);
+    assert_eq!(exact.snapshot().rejections, 0);
+    assert_eq!(exact.snapshot().memory.used, 0);
+    assert_eq!(parent.usage().used, 0);
+}
+
 fn fixture() -> (State, MemoryConsolidationRecord, MemoryRecord) {
     let mut state = State::default();
     for (sequence, id) in [(1, "episode-a"), (2, "episode-b")] {

@@ -12,6 +12,7 @@ const DISTINCT_REFERENCE_BYTES: usize = 64;
 const OWNED_COPY_FACTOR: usize = 4;
 const CONTENT_VALUE_FACTOR: usize = 8;
 const JSON_STRING_EXPANSION: usize = 6;
+const REPLAY_FIXED_BYTES: usize = 8 * 1024 * 1024;
 // Explicit tenant fields plus tenant-bearing generated IDs in the integration,
 // consolidation, memory, audit and outbox records. This deliberately exceeds
 // the current serialized occurrence count so adding one envelope field cannot
@@ -51,6 +52,12 @@ pub(super) struct PlannedPolicyEvaluation<'a> {
     pub admission: Option<MemoryConsolidationAdmission<'a>>,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(super) enum ConsolidationMemoryProfile {
+    Online,
+    Replay,
+}
+
 #[derive(Debug, Default)]
 struct ScanShape {
     feedback_count: usize,
@@ -81,13 +88,13 @@ pub(super) fn evaluate<'a>(
     input: ConsolidationInput<'_>,
     evaluated_at: TimestampMillis,
     deadline: Option<(Instant, Duration)>,
-    memory: Option<&'a MemoryConsolidationMemory>,
+    memory: Option<(&'a MemoryConsolidationMemory, ConsolidationMemoryProfile)>,
 ) -> Result<PlannedPolicyEvaluation<'a>> {
     let order = source_order(input);
     let shape = scan_and_validate(state, tenant, input, evaluated_at, deadline, &order)?;
     let scratch_bytes = scratch_bytes(&shape)?;
     let mut admission = memory
-        .map(|memory| memory.begin(scratch_bytes))
+        .map(|(memory, _)| memory.begin(scratch_bytes))
         .transpose()?;
 
     let mut feedback = Vec::new();
@@ -128,16 +135,27 @@ pub(super) fn evaluate<'a>(
 
     let evidence_bytes = sum_string_bytes(evidence.iter().copied())?;
     let receipt_bytes = sum_string_bytes(receipts.iter().copied())?;
-    let required_bytes = operation_bytes(
-        &shape,
-        evidence.len(),
-        evidence_bytes,
-        receipts.len(),
-        receipt_bytes,
-        input,
-        tenant,
-        scratch_bytes,
-    )?;
+    let required_bytes = match memory.map(|(_, profile)| profile) {
+        Some(ConsolidationMemoryProfile::Replay) => replay_operation_bytes(
+            &shape,
+            evidence.len(),
+            evidence_bytes,
+            receipts.len(),
+            receipt_bytes,
+            input,
+            scratch_bytes,
+        )?,
+        _ => operation_bytes(
+            &shape,
+            evidence.len(),
+            evidence_bytes,
+            receipts.len(),
+            receipt_bytes,
+            input,
+            tenant,
+            scratch_bytes,
+        )?,
+    };
     if let Some(admission) = admission.as_mut() {
         admission.grow_to(required_bytes)?;
     }
@@ -425,6 +443,41 @@ fn operation_bytes(
     )?;
     let wal_buffer = wire_upper.min(cognivium_wal::MAX_FRAME_PAYLOAD_BYTES);
     add(scratch_bytes, add(owned, wal_buffer)?)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn replay_operation_bytes(
+    shape: &ScanShape,
+    evidence_count: usize,
+    evidence_bytes: usize,
+    receipt_count: usize,
+    receipt_bytes: usize,
+    input: ConsolidationInput<'_>,
+    scratch_bytes: usize,
+) -> Result<usize> {
+    let source_slots = mul(input.source_memories.len(), size_of::<MemoryVersionRef>())?;
+    let feedback_slots = mul(shape.feedback_count, size_of::<String>())?;
+    let evidence_slots = mul(evidence_count, size_of::<String>())?;
+    let receipt_slots = mul(receipt_count, size_of::<String>())?;
+    let output = add(
+        add(source_slots, shape.source_id_bytes)?,
+        add(
+            add(feedback_slots, shape.feedback_id_bytes)?,
+            add(
+                add(evidence_slots, evidence_bytes)?,
+                add(receipt_slots, receipt_bytes)?,
+            )?,
+        )?,
+    )?;
+    // Canonical content hashing retains only sorted object-entry references and
+    // one scalar encoding at a time. Twice the encoded content plus a fixed
+    // envelope conservatively covers that traversal without charging a second
+    // content object, expected record or WAL buffer.
+    let canonical_scratch = mul(shape.content_json_bytes, 2)?;
+    add(
+        scratch_bytes,
+        add(REPLAY_FIXED_BYTES, add(output, canonical_scratch)?)?,
+    )
 }
 
 fn sum_string_bytes<'a>(mut values: impl Iterator<Item = &'a str>) -> Result<usize> {

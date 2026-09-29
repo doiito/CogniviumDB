@@ -114,6 +114,24 @@ pub(super) fn validate_consolidation_transition(
     memory_consolidation_replay::validate(state, tenant, seq, consolidation, memory)
 }
 
+pub(super) fn validate_consolidation_transition_with_replay_memory(
+    state: &State,
+    tenant: &str,
+    seq: u64,
+    consolidation: &MemoryConsolidationRecord,
+    memory: &MemoryRecord,
+    replay_memory: &memory_consolidation_memory::MemoryConsolidationMemory,
+) -> Result<()> {
+    memory_consolidation_replay::validate_with_memory(
+        state,
+        tenant,
+        seq,
+        consolidation,
+        memory,
+        Some(replay_memory),
+    )
+}
+
 pub(super) fn apply_consolidation_transition(
     state: &mut State,
     consolidation: &MemoryConsolidationRecord,
@@ -194,7 +212,12 @@ fn build_artifacts<'a>(
         input,
         evaluated_at,
         deadline,
-        memory_budget,
+        memory_budget.map(|memory| {
+            (
+                memory,
+                memory_consolidation_plan::ConsolidationMemoryProfile::Online,
+            )
+        }),
     )?;
     let authority_snapshot = state.commit_seq;
     let proof_digest = consolidation_proof_digest(
@@ -205,6 +228,7 @@ fn build_artifacts<'a>(
         evaluated_at,
         input,
         &evaluation,
+        memory_consolidation_plan::ConsolidationMemoryProfile::Online,
     )?;
     let consolidation = MemoryConsolidationRecord {
         id: consolidation_id.to_owned(),
@@ -282,6 +306,7 @@ pub(super) fn consolidation_proof_digest(
     evaluated_at: TimestampMillis,
     input: memory_consolidation_plan::ConsolidationInput<'_>,
     evaluation: &memory_consolidation_plan::PlannedPolicyEvaluation<'_>,
+    memory_profile: memory_consolidation_plan::ConsolidationMemoryProfile,
 ) -> Result<Digest> {
     let proof = ConsolidationProofV1 {
         domain: "cognivium.memory-consolidation-proof.v1",
@@ -297,7 +322,7 @@ pub(super) fn consolidation_proof_digest(
         target_kind: evaluation.target_kind,
         agent_id: input.agent_id,
         target_content_digest: canonical_json_digest(input.content, SemanticLimits::default())
-            .map_err(semantic_error)?,
+            .map_err(|error| consolidation_semantic_error(error, memory_profile))?,
         target_text_digest: Digest::blake3(input.text.as_bytes()),
         event_time: input.event_time,
         authority_snapshot,
@@ -309,6 +334,28 @@ pub(super) fn consolidation_proof_digest(
     serde_json::to_writer(&mut proof_writer, &proof)?;
     let (proof_digest, _) = proof_writer.finish();
     Ok(Digest::from_blake3_bytes(proof_digest))
+}
+
+fn consolidation_semantic_error(
+    error: cognivium_common::StableError,
+    profile: memory_consolidation_plan::ConsolidationMemoryProfile,
+) -> Error {
+    if error.code == "MEMORY_ALLOCATION_FAILED" {
+        let code = match profile {
+            memory_consolidation_plan::ConsolidationMemoryProfile::Online => {
+                "MEMORY_CONSOLIDATION_MEMORY"
+            }
+            memory_consolidation_plan::ConsolidationMemoryProfile::Replay => {
+                "MEMORY_CONSOLIDATION_REPLAY_MEMORY"
+            }
+        };
+        Error::Backpressure {
+            code: code.into(),
+            message: error.message,
+        }
+    } else {
+        semantic_error(error)
+    }
 }
 
 fn check_deadline(deadline: Option<(Instant, Duration)>) -> Result<()> {

@@ -53,7 +53,10 @@ fn persistent_maximum_cardinality_consolidation_plan() {
             memory_consolidation_plan::ConsolidationInput::from(&request),
             10_000,
             None,
-            Some(&memory),
+            Some((
+                &memory,
+                memory_consolidation_plan::ConsolidationMemoryProfile::Online,
+            )),
         ));
     }
     let rss_before = process_memory_kib();
@@ -70,7 +73,10 @@ fn persistent_maximum_cardinality_consolidation_plan() {
             memory_consolidation_plan::ConsolidationInput::from(&request),
             10_000,
             None,
-            Some(&memory),
+            Some((
+                &memory,
+                memory_consolidation_plan::ConsolidationMemoryProfile::Online,
+            )),
         )
         .expect("evaluate maximum consolidation shape");
         let elapsed = elapsed_ns(started).max(1);
@@ -101,6 +107,7 @@ fn persistent_maximum_cardinality_consolidation_plan() {
         && snapshot.admissions == (samples + 3) as u64;
 
     environment["benchmark_root"] = json!(root);
+    environment["filesystem"] = json!(filesystem(&root));
     environment["source_revision"] =
         json!(command("git", &["rev-parse", "HEAD"]).unwrap_or_else(|_| "unknown".into()));
     environment["source_tree_state"] =
@@ -151,6 +158,136 @@ fn persistent_maximum_cardinality_consolidation_plan() {
     assert!(performance_pass, "consolidation plan P95 gate failed");
     println!(
         "MEMORY CONSOLIDATION PLAN BENCH PASS: {} feedback, {} evidence refs, {samples} samples",
+        SOURCES * FEEDBACK_PER_SOURCE,
+        SOURCES * FEEDBACK_PER_SOURCE * EVIDENCE_PER_FEEDBACK
+    );
+}
+
+#[test]
+#[ignore = "requires persistent COGNIVIUM_MEMORY_CONSOLIDATION_REPLAY_ROOT and a new COGNIVIUM_MEMORY_CONSOLIDATION_REPLAY_REPORT"]
+fn persistent_maximum_cardinality_consolidation_replay() {
+    let root = persistent_path("COGNIVIUM_MEMORY_CONSOLIDATION_REPLAY_ROOT");
+    let _namespace = tempfile::tempdir_in(&root).expect("create persistent replay namespace");
+    let (report_file, mut environment) =
+        report_from_env("COGNIVIUM_MEMORY_CONSOLIDATION_REPLAY_REPORT")
+            .expect("new consolidation replay report path required");
+    let samples = bounded_env(
+        "COGNIVIUM_MEMORY_CONSOLIDATION_REPLAY_SAMPLES",
+        DEFAULT_SAMPLES,
+        5,
+        100,
+    );
+    let p95_limit_ns = bounded_u64_env(
+        "COGNIVIUM_MEMORY_CONSOLIDATION_REPLAY_P95_LIMIT_NS",
+        DEFAULT_P95_LIMIT_NS,
+        1,
+        10_000_000_000,
+    );
+    let fixture_started = Instant::now();
+    let state = maximum_fixture();
+    let request = request();
+    let (consolidation, target) = memory_consolidation::build_test_artifacts(
+        &state,
+        TENANT,
+        &request,
+        "maximum-cardinality-lesson",
+        "maximum-cardinality-consolidation",
+        10_000,
+        state.commit_seq + 1,
+    )
+    .expect("build maximum replay artifacts");
+    let fixture_ns = elapsed_ns(fixture_started);
+    let parent = SharedMemoryBudget::new(
+        cognivium_resource_governor::ResourceGovernorConfig::default().retained_memory_hard_bytes,
+    );
+    let memory = memory_consolidation_memory::MemoryConsolidationMemory::new_replay(
+        parent.child(parent.usage().limit),
+    );
+
+    for _ in 0..3 {
+        assert_replay(&state, &consolidation, &target, &memory);
+    }
+    let rss_before = process_memory_kib();
+    let io_before = process_io_counters();
+    let mut wall = Vec::with_capacity(samples);
+    let mut cpu = Vec::with_capacity(samples);
+    for _ in 0..samples {
+        std::thread::yield_now();
+        let cpu_before = current_thread_schedstat().expect("read schedstat before replay");
+        let started = Instant::now();
+        assert_replay(&state, &consolidation, &target, &memory);
+        wall.push(elapsed_ns(started).max(1));
+        cpu.push(
+            thread_schedstat_delta(
+                cpu_before,
+                current_thread_schedstat().expect("read schedstat after replay"),
+            )
+            .expect("schedstat is monotonic"),
+        );
+    }
+    let io_after = process_io_counters();
+    let rss_after = process_memory_kib();
+    let snapshot = memory.snapshot();
+    let cpu_ns = cpu
+        .iter()
+        .map(|sample| sample.execution_ns)
+        .collect::<Vec<_>>();
+    let wall_p95 = percentile(&wall, 95);
+    let cpu_p95 = percentile(&cpu_ns, 95);
+    let performance_pass = wall_p95 <= p95_limit_ns && cpu_p95 <= p95_limit_ns;
+    let memory_pass = snapshot.memory.used == 0
+        && parent.usage().used == 0
+        && snapshot.rejections == 0
+        && snapshot.admissions == (samples + 3) as u64;
+
+    environment["benchmark_root"] = json!(root);
+    environment["filesystem"] = json!(filesystem(&root));
+    environment["source_revision"] =
+        json!(command("git", &["rev-parse", "HEAD"]).unwrap_or_else(|_| "unknown".into()));
+    environment["source_tree_state"] =
+        json!("uncommitted candidate; report and implementation commit together");
+    environment["cache_state"] =
+        json!("resident synthetic authority; direct deterministic replay validation per sample");
+    let report = json!({
+        "schema":"cognivium-memory-consolidation-replay-v1",
+        "environment":environment,
+        "fixture":{
+            "sources":SOURCES,
+            "feedback_per_source":FEEDBACK_PER_SOURCE,
+            "feedback_total":SOURCES * FEEDBACK_PER_SOURCE,
+            "evidence_references_per_feedback":EVIDENCE_PER_FEEDBACK,
+            "evidence_references_total":SOURCES * FEEDBACK_PER_SOURCE * EVIDENCE_PER_FEEDBACK,
+            "unique_evidence_ids":EVIDENCE_PER_FEEDBACK,
+            "fixture_install_ns":fixture_ns,
+        },
+        "samples":samples,
+        "wall":distribution(&wall),
+        "thread_cpu":thread_schedstat_report(&cpu),
+        "memory":snapshot,
+        "parent_memory":parent.usage(),
+        "process_memory_kib":{"before":rss_before,"after":rss_after},
+        "process_io":io_delta(io_before,io_after),
+        "gate":{
+            "p95_limit_ns":p95_limit_ns,
+            "wall_p95_ns":wall_p95,
+            "cpu_p95_ns":cpu_p95,
+            "performance_pass":performance_pass,
+            "memory_pass":memory_pass,
+            "passed":performance_pass && memory_pass,
+        },
+        "oracle":"every sample re-executes policy, proof and direct persisted-field comparison for 64 sorted sources, 16,384 feedback IDs and 32 deduplicated Evidence IDs",
+        "limitations":[
+            "resident valid State and already-decoded records exclude WAL/pack I/O, JSON decode, Storage publication and fsync",
+            "persistent non-tmpfs namespace does not turn the resident timed scope into physical HDD evidence",
+            "VmRSS/VmHWM are process-level observations, not allocator ownership or a cgroup hard-limit proof",
+            "unique-ID worst case, 10k/100k/1m history, concurrent recovery owners, native ARM64 and physical HDD remain open",
+        ],
+    });
+    write_report(report_file, &report).expect("write consolidation replay report");
+    assert!(memory_pass, "consolidation replay memory gate failed");
+    assert!(performance_pass, "consolidation replay P95 gate failed");
+    println!(
+        "MEMORY CONSOLIDATION REPLAY PASS: {} feedback, {} evidence refs, {samples} samples",
         SOURCES * FEEDBACK_PER_SOURCE,
         SOURCES * FEEDBACK_PER_SOURCE * EVIDENCE_PER_FEEDBACK
     );
@@ -245,10 +382,30 @@ fn assert_evaluation(result: Result<memory_consolidation_plan::PlannedPolicyEval
     assert!(evaluation.execution_receipt_ids.is_empty());
 }
 
+fn assert_replay(
+    state: &State,
+    consolidation: &MemoryConsolidationRecord,
+    target: &MemoryRecord,
+    memory: &memory_consolidation_memory::MemoryConsolidationMemory,
+) {
+    memory_consolidation_replay::validate_with_memory(
+        state,
+        TENANT,
+        state.commit_seq + 1,
+        consolidation,
+        target,
+        Some(memory),
+    )
+    .expect("validate maximum consolidation replay");
+}
+
 fn persistent_root() -> PathBuf {
+    persistent_path("COGNIVIUM_MEMORY_CONSOLIDATION_ROOT")
+}
+
+fn persistent_path(variable: &str) -> PathBuf {
     let root = PathBuf::from(
-        std::env::var_os("COGNIVIUM_MEMORY_CONSOLIDATION_ROOT")
-            .expect("persistent consolidation benchmark root required"),
+        std::env::var_os(variable).expect("persistent consolidation benchmark root required"),
     )
     .canonicalize()
     .expect("canonical consolidation benchmark root");
@@ -260,6 +417,16 @@ fn persistent_root() -> PathBuf {
     .expect("inspect benchmark filesystem");
     assert!(!matches!(filesystem.trim(), "tmpfs" | "ramfs"));
     root
+}
+
+fn filesystem(root: &std::path::Path) -> String {
+    command(
+        "findmnt",
+        &["-T", root.to_str().unwrap(), "-n", "-o", "SOURCE,FSTYPE"],
+    )
+    .expect("inspect benchmark filesystem")
+    .trim()
+    .to_owned()
 }
 
 fn bounded_env(name: &str, default: usize, minimum: usize, maximum: usize) -> usize {
