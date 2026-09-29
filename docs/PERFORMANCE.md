@@ -776,3 +776,23 @@ scratch/workspace峰值为2.10/2.66 MiB，查询内存峰值8.85 MiB，结束时
 该结果的价值是证明新来源投影、冻结计划、真实发布/重开、RSS采样和报告裁决链能工作。它是`smoke-only`：共享WSL2
 Virtual Disk、cache未控制、物理读sector为0、主机非独占，且规模远低于正式百万形状。不得用上述延迟推断HDD性能，
 不得关闭百万RSS、物理HDD cold/warm、原生ARM64或领域召回门禁；完整边界见[验证记录](VECTOR_FORMAT_1_3_SCALE_VERIFICATION.md)。
+
+## MCP production进程 RSS 与 stdio曲线
+
+日期：2026-09-30。原始报告：[mcp-process-rss-stdio.json](performance-reports/2026-09-30-mcp-process-rss-stdio.json)，
+SHA-256 `5240bb0ec7555faec04bca07f13725b1e73e4005d653c8af757d42741bb731bc`，绑定干净实现提交
+`2dc853dcba3ffa638ad245bd89d42ac16e8aae2d`。production profile分别启动30个全新进程；每次负载前采样独立idle
+`VmRSS/VmHWM`，运行中轮询RSS、fault、CPU tick和process I/O，stdout/stderr写入持久`/dev/sdd1` ext4后完整解析。
+
+| 场景 | 每进程请求 | 输入 | wall P50/P95 | 中位吞吐 | RSS增长P50/P95/Max | 最大VmHWM |
+|---|---:|---:|---:|---:|---:|---:|
+| stateless discover | 2,048 | 548.9 KiB | 192.49/224.69 ms | 10,519.4 req/s | 8.37/8.78/8.79 MiB | 15.15 MiB |
+| saturated query | 4,096 | 17.38 MiB | 376.52/447.61 ms | 10,662.4 responses/s | 11.36/12.39/12.64 MiB | 19.00 MiB |
+
+饱和场景共122,880个响应，其中1,328个成功、121,552个为可重试`SERVER_BUSY`；所有ID恰好一次，每个样本的进程外
+40 ms延迟HTTP oracle peak均为8且calls等于成功数。60个进程均无major fault、physical read或secret泄漏；约
+103.18 MiB physical write来自持久stdout/audit证据文件，不是数据库数据路径。
+
+主机是非独占WSL2，MCP走stdio pipe，上游是loopback HTTP/1.1 oracle；吞吐只能作为当前提交本机特征曲线，不是
+远程transport、数据库端到端或独占主机SLA。测试未读取CogniviumDB存储，因而也不是HDD结果；长稳、coverage-guided
+fuzz和原生ARM64仍单列为发布门禁。

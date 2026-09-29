@@ -1,6 +1,6 @@
 # MCP Server 验证记录
 
-- 日期：2026-09-29
+- 日期：2026-09-30
 - 状态：Partial
 - 设计：[ADR-0281](adr/0281-agent-mcp-server.md)、[ADR-0335](adr/0335-live-agent-memory-workflow-e2e.md)、[ADR-0336](adr/0336-mcp-stdio-admission-and-adversarial-framing.md)、[ADR-0337](adr/0337-mcp-real-process-rss-and-throughput-gate.md)
 - 协议：MCP `2026-07-28`
@@ -29,9 +29,18 @@
 
 显式Memory写工具allowlist随后以独立stdio进程分阶段完成两条Episodic source upsert、普通与reviewed feedback、固定target search、`derive_lesson`及同key retry。响应按JSON-RPC id关联，逐项要求`isError=false`并检查structured content、credential派生subject、两类authority和原commit幂等重放。daemon停止后的`verify`通过；同一持久目录重启后，新MCP进程读回两条feedback及带正确consolidation derivation的Reflective Memory。全部MCP进程的stdout只含预期协议帧，stderr含工具审计且不含token。
 
+`./scripts/test-mcp-server-performance.sh`又在干净实现提交`2dc853d`上以production profile执行60个独立
+`cognivium-mcp`子进程。30个static进程各处理2,048个discover，wall P50/P95为192.49/224.69 ms，中位
+10,519.4 requests/s，RSS增量最大8.79 MiB。30个saturated进程各处理4,096个带4 KiB padding的query，wall
+P50/P95为376.52/447.61 ms，中位10,662.4 responses/s；122,880个响应中1,328个成功、121,552个为可重试
+`SERVER_BUSY`，每个样本的进程外HTTP oracle peak均精确为8且calls等于成功数。RSS增量最大12.64 MiB，最大
+`VmHWM`为19.00 MiB；全部样本无重复/缺失ID、其他错误、secret泄漏、major fault或physical read。原始报告为
+[2026-09-30-mcp-process-rss-stdio.json](performance-reports/2026-09-30-mcp-process-rss-stdio.json)，SHA-256
+`5240bb0ec7555faec04bca07f13725b1e73e4005d653c8af757d42741bb731bc`。
+
 ## 未关闭门禁
 
-- 确定性随机framing与2,048请求突发矩阵已完成；长时间coverage-guided fuzz、真实进程RSS/stdio吞吐曲线和长稳仍开放；
+- 确定性随机framing、2,048请求突发与60进程RSS/stdio曲线已完成；长时间coverage-guided fuzz和长稳仍开放；
 - Streamable HTTP在认证、Origin、代理信任与限流设计完成前保持不可用；
 - 当前本地证据不是原生ARM64结果；GitHub原生ARM64、SBOM、签名和漏洞发布门禁仍需成功证据；
-- 本轮没有性能或HDD结论，stdio/HTTP吞吐与高并发资源曲线仍需独立非tmpfs测试。
+- 本轮是共享WSL2主机上的stdio/loopback HTTP特征曲线，不是独占主机吞吐SLA、远程transport、数据库端到端或物理HDD结论。

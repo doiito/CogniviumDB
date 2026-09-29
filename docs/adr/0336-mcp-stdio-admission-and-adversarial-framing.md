@@ -74,5 +74,6 @@ MCP stdio 已限制单帧、JSON 深度/节点、结果大小和上游执行并�
   future在有界窗口内被drop；正常完成和2,048请求突发后的探针也证明容量归零；
 - framing单元门禁执行1,024组不同limit、内容和1～31字节底层read分片oracle；stdio再交错256个畸形JSON/UTF-8与
   256个合法请求并随机拆写，合法ID全集精确返回；
-- 13项library与11项stdio集成测试通过，最终实现上的stdio集合连续执行20轮、共220项全部通过。该确定性证据不替代长时间coverage-guided fuzz、真实进程RSS/吞吐、
-  Streamable HTTP或当前提交原生ARM64认证。
+- 13项library与11项stdio集成测试通过，最终实现上的stdio集合连续执行20轮、共220项全部通过。本ADR的确定性证据
+  自身不替代真实进程RSS/吞吐；该项后由ADR-0337独立关闭本机曲线。长时间coverage-guided fuzz、Streamable HTTP
+  和当前提交原生ARM64认证仍保持开放。

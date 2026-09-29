@@ -94,8 +94,12 @@ stdio；远程 transport 在认证、Origin、代理信任与限流门禁完成�
 ```bash
 ./scripts/check-mcp-server.sh
 ./scripts/test-mcp-server-e2e.sh
+COGNIVIUM_MCP_PROCESS_ROOT=/persistent/new-work-dir \
+COGNIVIUM_MCP_PROCESS_REPORT=/persistent/new-report.json \
+  ./scripts/test-mcp-server-performance.sh
 ```
 
 第二个脚本在仓库 `target/mcp-e2e/` 的持久文件系统路径运行真实 daemon，不使用
-`/tmp` 或 tmpfs 生成性能结论。完整证据和未关闭门禁见
+`/tmp` 或 tmpfs 生成性能结论。第三个脚本拒绝已有work/report路径，并以60个独立production进程生成本机RSS/stdio
+曲线；它需要绑定loopback延迟oracle，不测试数据库存储或远程transport。完整证据和未关闭门禁见
 [MCP Server 验证记录](MCP_SERVER_VERIFICATION.md)。

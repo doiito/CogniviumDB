@@ -1,6 +1,6 @@
 # ADR 0337：MCP 真实进程 RSS 与 stdio 吞吐门禁
 
-- 状态：Accepted；门禁实现和缩小smoke完成，完整本机曲线待运行
+- 状态：Implemented；完整本机曲线通过
 - 日期：2026-09-29
 - 依赖：ADR-0281、ADR-0336
 
@@ -47,3 +47,14 @@ allocator共同作用时的进程RSS，也没有独立进程吞吐分布。单�
 - production运行生成30个以上静态与饱和独立样本，并通过全部响应、并发、RSS和secret门禁；
 - 报告可复现地包含环境、shape、原始样本和分位数，并明确shared-host/non-HDD限制；
 - MCP全测试、strict Clippy、架构、正式文档、真实daemon E2E及主E2E继续通过。
+
+## 实现证据
+
+门禁实现提交`2dc853d`上的完整x86-64本机曲线使用production profile，static与saturated各运行30个全新子进程。
+static每进程2,048帧，wall P50/P95为192.49/224.69 ms，RSS增量最大8.79 MiB；saturated每进程4,096帧、
+每帧4 KiB padding，wall P50/P95为376.52/447.61 ms，RSS增量最大12.64 MiB、进程`VmHWM`最大19.00 MiB。
+
+饱和30个样本共122,880个响应中1,328个成功、121,552个为可重试`SERVER_BUSY`，每个样本的oracle
+peak均精确为8，oracle calls逐样本等于成功响应；没有其他错误、重复/缺失ID、secret泄漏、major fault或physical read。
+原始报告及其边界记录在`docs/performance-reports/2026-09-30-mcp-process-rss-stdio.json`。该结果关闭当前x86-64
+真实进程RSS/stdio本机曲线，不关闭独占主机SLA、长稳、远程transport、物理HDD或原生ARM64门禁。
