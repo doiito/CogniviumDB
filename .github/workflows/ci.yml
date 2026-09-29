@@ -21,7 +21,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.98.1
@@ -85,7 +85,7 @@ jobs:
       - name: Run isolated publication fault and process recovery gates
         run: ./scripts/test-publication-faults.sh
       - name: Check out pinned previous writer for downgrade rejection
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: 3bc7c7e4275966c463da8f0452c25e3284d5ea40
           path: .legacy-writer
@@ -173,7 +173,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.98.1
@@ -230,7 +230,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.98.1
