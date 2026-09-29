@@ -1074,6 +1074,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "cognivium-vector-product-quantized"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "cognivium-common",
+ "cognivium-index-api",
+ "cognivium-types",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "cognivium-vector-quantized"
 version = "0.1.0"
 dependencies = [
@@ -1196,6 +1208,7 @@ dependencies = [
  "cognivium-vector-graph",
  "cognivium-vector-partition-centroid",
  "cognivium-vector-partition-single",
+ "cognivium-vector-product-quantized",
  "cognivium-vector-quantized",
  "cognivium-vector-rabitq",
  "cognivium-vector-rabitq-graph",

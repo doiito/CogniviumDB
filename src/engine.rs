@@ -70,6 +70,7 @@ use cognivium_types::{CommitSeq, Domain, Generation, IndexId, ProviderId, Resour
 use cognivium_vector_graph::DeterministicLayeredGraph;
 use cognivium_vector_partition_centroid::PortableCentroidPartitioner;
 use cognivium_vector_partition_single::PortableSinglePartitioner;
+use cognivium_vector_product_quantized::register_builtins as register_product_quantizers;
 use cognivium_vector_quantized::{PortableBf16, PortableFp16, PortableSq8};
 use cognivium_vector_rabitq::{
     PortableRaBitQ1, PortableRaBitQ4, PortableRaBitQ7, RaBitQKernelPolicy, SegmentedRaBitQ4,
@@ -1258,6 +1259,7 @@ impl Database {
         segmented_quantizers
             .register(Arc::new(SegmentedExactFp32::new()))
             .map_err(index_error)?;
+        register_product_quantizers(&segmented_quantizers).map_err(index_error)?;
         let partitioners = Arc::new(VectorPartitionerRegistry::default());
         partitioners
             .register(Arc::new(PortableCentroidPartitioner::new()))
