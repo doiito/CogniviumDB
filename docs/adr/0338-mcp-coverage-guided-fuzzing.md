@@ -62,3 +62,5 @@ framing达到97 edges/462 features，JSON validation达到985 edges/4,198 featur
 该报告显式记录LSan关闭，不关闭默认LSan门禁。独立GitHub Actions已在x86-64/ARM64原生runner上配置每周
 10,000,000次/target、默认LSan开启的
 独立campaign；只有远程job实际成功并持续累积后，才能逐步关闭双原生和长期门禁。
+首次手动触发run `36643374798`已产生两个正确架构job，但GitHub在任何step前因账户billing/spending-limit
+将它们全部拒绝。该零step外部阻塞不构成产品失败或通过，双原生与默认LSan门禁保持开放。

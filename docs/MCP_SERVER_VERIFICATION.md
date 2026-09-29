@@ -51,6 +51,10 @@ ASan与coverage instrumentation未关闭。原始报告为
 [2026-09-30-mcp-coverage-guided-fuzz-x86-64.json](performance-reports/2026-09-30-mcp-coverage-guided-fuzz-x86-64.json)，
 SHA-256 `c0fdd3444d64a56c856c4c8ccd0a2e95dcde6bb85fa0718705ea65cd36601034`。
 双原生每周workflow默认开启LSan并每target执行10,000,000次，但在实际远程成功前不记为ARM64或长期通过。
+2026-09-30手动触发的GitHub Actions run `36643374798`已正确展开为`mcp-fuzz-x86-64`与
+`mcp-fuzz-arm64`，但两者都在执行任何step之前被账户billing/spending-limit拒绝；常规CI run
+`36639331187`的audit与双原生quality job也以同一零step原因未启动。该外部阻塞不是测试失败，
+但不能计为任何远程通过证据。
 
 ## 未关闭门禁
 
