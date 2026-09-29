@@ -573,3 +573,93 @@ fn consolidation_plan_deduplicates_repeated_evidence_before_owned_output() {
     assert_eq!(metrics.memory_consolidation_memory_rejections_total, 0);
     assert!(metrics.memory_consolidation_memory_last_required_bytes < 8 * 1024 * 1024);
 }
+
+#[cfg(feature = "fault-injection")]
+#[test]
+fn consolidation_wal_uncertainty_reopens_to_exactly_one_idempotent_result() {
+    use cognivium_wal::{FaultAction, FaultController, FaultPoint};
+
+    for point in [
+        FaultPoint::HeaderPartial,
+        FaultPoint::PayloadWritten,
+        FaultPoint::BeforeDataSync,
+        FaultPoint::Installed,
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let controller = FaultController::default();
+        let mut config = DatabaseConfig::new(directory.path());
+        config.wal_faults = Some(controller.clone());
+        let db = Database::open(config.clone()).unwrap();
+        for (key, id) in [("fault-one", "episode-1"), ("fault-two", "episode-2")] {
+            db.upsert_memory("tenant-a", key, &memory(id, MemoryKind::Episodic))
+                .unwrap();
+        }
+        let principal = MemoryFeedbackPrincipal::authenticated("fault-user", 1, [1; 32]).unwrap();
+        db.record_memory_feedback(
+            "tenant-a",
+            "fault-feedback",
+            &feedback(
+                target("episode-1"),
+                MemoryFeedbackSignal::Helpful,
+                Vec::new(),
+                None,
+            ),
+            &principal,
+        )
+        .unwrap();
+        let manager = MemoryFeedbackPrincipal::reviewed("fault-manager", 2, [2; 32]).unwrap();
+        let request = consolidation(
+            "fault-lesson",
+            MemoryConsolidationMode::DeriveLesson,
+            &["episode-1", "episode-2"],
+        );
+        let old_head = db.metrics().unwrap().commit_seq;
+        controller.arm(point, 1, FaultAction::Error).unwrap();
+        assert!(matches!(
+            db.consolidate_memory("tenant-a", "fault-consolidation", &request, &manager),
+            Err(Error::RecoveryRequired { ref code, .. }) if code == "WAL_RECOVERY_REQUIRED"
+        ));
+        assert!(
+            controller.was_triggered(),
+            "fault did not trigger: {point:?}"
+        );
+        assert!(!db.is_ready());
+        assert_eq!(db.metrics().unwrap().commit_seq, old_head);
+        assert_eq!(db.storage.head().unwrap().0, old_head);
+        assert!(
+            !db.memories("tenant-a", None)
+                .unwrap()
+                .iter()
+                .any(|memory| memory.id == "fault-lesson")
+        );
+        drop(db);
+
+        config.wal_faults = None;
+        let reopened = Database::open(config).unwrap();
+        let durable_frame = matches!(point, FaultPoint::BeforeDataSync | FaultPoint::Installed);
+        assert_eq!(
+            reopened.metrics().unwrap().commit_seq,
+            old_head + u64::from(durable_frame)
+        );
+        let response = reopened
+            .consolidate_memory("tenant-a", "fault-consolidation", &request, &manager)
+            .unwrap();
+        assert_eq!(response.commit_seq, old_head + 1);
+        assert_eq!(response.idempotent_replay, durable_frame);
+        let replay = reopened
+            .consolidate_memory("tenant-a", "fault-consolidation", &request, &manager)
+            .unwrap();
+        assert!(replay.idempotent_replay);
+        assert_eq!(replay.commit_seq, response.commit_seq);
+        assert_eq!(replay.id, response.id);
+        assert_eq!(
+            reopened
+                .memory_consolidation("tenant-a", &response.id)
+                .unwrap()
+                .target_memory_id,
+            "fault-lesson"
+        );
+        assert_eq!(reopened.storage.head().unwrap().0, old_head + 1);
+        assert_eq!(reopened.verify().unwrap().commit_seq, old_head + 1);
+    }
+}

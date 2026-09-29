@@ -1,0 +1,2784 @@
+{
+  "commit": {
+    "aggregate_process_io": {
+      "physical_read_bytes": 0,
+      "physical_write_bytes": 43671552,
+      "read_calls": 372,
+      "write_calls": 60
+    },
+    "online_memory": {
+      "admissions": 33,
+      "last_required_bytes": 51336331,
+      "maximum_required_bytes": 51336331,
+      "memory": {
+        "limit": 536870912,
+        "peak": 51336331,
+        "used": 0
+      },
+      "rejections": 0
+    },
+    "process_memory_kib": {
+      "after": {
+        "vm_hwm": 304904,
+        "vm_rss": 304904
+      },
+      "before": {
+        "vm_hwm": 244852,
+        "vm_rss": 244852
+      }
+    },
+    "samples": [
+      {
+        "commit_recovery_io": {
+          "admitted_bytes_total": 1451642,
+          "admitted_total": 4,
+          "completed_bytes_total": 1451642,
+          "completed_total": 4,
+          "data_admitted_total": 2,
+          "failed_total": 0,
+          "metadata_admitted_total": 2,
+          "service_micros_total": 18830,
+          "wait_micros_total": 0
+        },
+        "commit_seq": 16484,
+        "ordinal": 3,
+        "process_io": {
+          "physical_read_bytes": 0,
+          "physical_write_bytes": 1458176,
+          "read_calls": 8,
+          "write_calls": 2
+        },
+        "storage_active_bytes_delta": 0,
+        "storage_managed_bytes_delta": 0,
+        "thread_cpu": {
+          "execution_ns": 97585400,
+          "run_delay_ns": 0,
+          "timeslices": 9
+        },
+        "wal_managed_bytes_delta": 1451642,
+        "wall_ns": 116887902
+      },
+      {
+        "commit_recovery_io": {
+          "admitted_bytes_total": 1451642,
+          "admitted_total": 4,
+          "completed_bytes_total": 1451642,
+          "completed_total": 4,
+          "data_admitted_total": 2,
+          "failed_total": 0,
+          "metadata_admitted_total": 2,
+          "service_micros_total": 102627,
+          "wait_micros_total": 0
+        },
+        "commit_seq": 16485,
+        "ordinal": 4,
+        "process_io": {
+          "physical_read_bytes": 0,
+          "physical_write_bytes": 1454080,
+          "read_calls": 8,
+          "write_calls": 2
+        },
+        "storage_active_bytes_delta": 0,
+        "storage_managed_bytes_delta": 0,
+        "thread_cpu": {
+          "execution_ns": 97764900,
+          "run_delay_ns": 0,
+          "timeslices": 7
+        },
+        "wal_managed_bytes_delta": 1451642,
+        "wall_ns": 196694705
+      },
+      {
+        "commit_recovery_io": {
+          "admitted_bytes_total": 1451642,
+          "admitted_total": 4,
+          "completed_bytes_total": 1451642,
+          "completed_total": 4,
+          "data_admitted_total": 2,
+          "failed_total": 0,
+          "metadata_admitted_total": 2,
+          "service_micros_total": 24313,
+          "wait_micros_total": 0
+        },
+        "commit_seq": 16486,
+        "ordinal": 5,
+        "process_io": {
+          "physical_read_bytes": 0,
+          "physical_write_bytes": 1454080,
+          "read_calls": 8,
+          "write_calls": 2
+        },
+        "storage_active_bytes_delta": 0,
+        "storage_managed_bytes_delta": 0,
+        "thread_cpu": {
+          "execution_ns": 104071700,
+          "run_delay_ns": 0,
+          "timeslices": 7
+        },
+        "wal_managed_bytes_delta": 1451642,
+        "wall_ns": 127120303
+      },
+      {
+        "commit_recovery_io": {
+          "admitted_bytes_total": 1451642,
+          "admitted_total": 4,
+          "completed_bytes_total": 1451642,
+          "completed_total": 4,
+          "data_admitted_total": 2,
+          "failed_total": 0,
+          "metadata_admitted_total": 2,
+          "service_micros_total": 146745,
+          "wait_micros_total": 0
+        },
+        "commit_seq": 16487,
+        "ordinal": 6,
+        "process_io": {
+          "physical_read_bytes": 0,
+          "physical_write_bytes": 1458176,
+          "read_calls": 8,
+          "write_calls": 2
+        },
+        "storage_active_bytes_delta": 0,
+        "storage_managed_bytes_delta": 0,
+        "thread_cpu": {
+          "execution_ns": 93613600,
+          "run_delay_ns": 16700,
+          "timeslices": 9
+        },
+        "wal_managed_bytes_delta": 1451642,
+        "wall_ns": 239873505
+      },
+      {
+        "commit_recovery_io": {
+          "admitted_bytes_total": 1451642,
+          "admitted_total": 4,
+          "completed_bytes_total": 1451642,
+          "completed_total": 4,
+          "data_admitted_total": 2,
+          "failed_total": 0,
+          "metadata_admitted_total": 2,
+          "service_micros_total": 154400,
+          "wait_micros_total": 0
+        },
+        "commit_seq": 16488,
+        "ordinal": 7,
+        "process_io": {
+          "physical_read_bytes": 0,
+          "physical_write_bytes": 1454080,
+          "read_calls": 8,
+          "write_calls": 2
+        },
+        "storage_active_bytes_delta": 0,
+        "storage_managed_bytes_delta": 0,
+        "thread_cpu": {
+          "execution_ns": 97996500,
+          "run_delay_ns": 8900,
+          "timeslices": 8
+        },
+        "wal_managed_bytes_delta": 1451642,
+        "wall_ns": 251149706
+      },
+      {
+        "commit_recovery_io": {
+          "admitted_bytes_total": 1451642,
+          "admitted_total": 4,
+          "completed_bytes_total": 1451642,
+          "completed_total": 4,
+          "data_admitted_total": 2,
+          "failed_total": 0,
+          "metadata_admitted_total": 2,
+          "service_micros_total": 128934,
+          "wait_micros_total": 0
+        },
+        "commit_seq": 16489,
+        "ordinal": 8,
+        "process_io": {
+          "physical_read_bytes": 0,
+          "physical_write_bytes": 1458176,
+          "read_calls": 8,
+          "write_calls": 2
+        },
+        "storage_active_bytes_delta": 0,
+        "storage_managed_bytes_delta": 0,
+        "thread_cpu": {
+          "execution_ns": 115778200,
+          "run_delay_ns": 0,
+          "timeslices": 7
+        },
+        "wal_managed_bytes_delta": 1451642,
+        "wall_ns": 243218005
+      },
+      {
+        "commit_recovery_io": {
+          "admitted_bytes_total": 1451642,
+          "admitted_total": 4,
+          "completed_bytes_total": 1451642,
+          "completed_total": 4,
+          "data_admitted_total": 2,
+          "failed_total": 0,
+          "metadata_admitted_total": 2,
+          "service_micros_total": 162910,
+          "wait_micros_total": 0
+        },
+        "commit_seq": 16490,
+        "ordinal": 9,
+        "process_io": {
+          "physical_read_bytes": 0,
+          "physical_write_bytes": 1454080,
+          "read_calls": 8,
+          "write_calls": 2
+        },
+        "storage_active_bytes_delta": 0,
+        "storage_managed_bytes_delta": 0,
+        "thread_cpu": {
+          "execution_ns": 97505100,
+          "run_delay_ns": 0,
+          "timeslices": 9
+        },
+        "wal_managed_bytes_delta": 1451642,
+        "wall_ns": 260848506
+      },
+      {
+        "commit_recovery_io": {
+          "admitted_bytes_total": 1451644,
+          "admitted_total": 4,
+          "completed_bytes_total": 1451644,
+          "completed_total": 4,
+          "data_admitted_total": 2,
+          "failed_total": 0,
+          "metadata_admitted_total": 2,
+          "service_micros_total": 17394,
+          "wait_micros_total": 0
+        },
+        "commit_seq": 16491,
+        "ordinal": 10,
+        "process_io": {
+          "physical_read_bytes": 0,
+          "physical_write_bytes": 1454080,
+          "read_calls": 8,
+          "write_calls": 2
+        },
+        "storage_active_bytes_delta": 0,
+        "storage_managed_bytes_delta": 0,
+        "thread_cpu": {
+          "execution_ns": 90944600,
+          "run_delay_ns": 0,
+          "timeslices": 4
+        },
+        "wal_managed_bytes_delta": 1451644,
+        "wall_ns": 111000302
+      },
+      {
+        "commit_recovery_io": {
+          "admitted_bytes_total": 1451644,
+          "admitted_total": 4,
+          "completed_bytes_total": 1451644,
+          "completed_total": 4,
+          "data_admitted_total": 2,
+          "failed_total": 0,
+          "metadata_admitted_total": 2,
+          "service_micros_total": 27197,
+          "wait_micros_total": 0
+        },
+        "commit_seq": 16492,
+        "ordinal": 11,
+        "process_io": {
+          "physical_read_bytes": 0,
+          "physical_write_bytes": 1458176,
+          "read_calls": 8,
+          "write_calls": 2
+        },
+        "storage_active_bytes_delta": 0,
+        "storage_managed_bytes_delta": 0,
+        "thread_cpu": {
+          "execution_ns": 101283000,
+          "run_delay_ns": 0,
+          "timeslices": 7
+        },
+        "wal_managed_bytes_delta": 1451644,
+        "wall_ns": 129307803
+      },
+      {
+        "commit_recovery_io": {
+          "admitted_bytes_total": 1451644,
+          "admitted_total": 4,
+          "completed_bytes_total": 1451644,
+          "completed_total": 4,
+          "data_admitted_total": 2,
+          "failed_total": 0,
+          "metadata_admitted_total": 2,
+          "service_micros_total": 98090,
+          "wait_micros_total": 0
+        },
+        "commit_seq": 16493,
+        "ordinal": 12,
+        "process_io": {
+          "physical_read_bytes": 0,
+          "physical_write_bytes": 1454080,
+          "read_calls": 8,
+          "write_calls": 2
+        },
+        "storage_active_bytes_delta": 0,
+        "storage_managed_bytes_delta": 0,
+        "thread_cpu": {
+          "execution_ns": 98276600,
+          "run_delay_ns": 0,
+          "timeslices": 5
+        },
+        "wal_managed_bytes_delta": 1451644,
+        "wall_ns": 195002605
+      },
+      {
+        "commit_recovery_io": {
+          "admitted_bytes_total": 1451644,
+          "admitted_total": 4,
+          "completed_bytes_total": 1451644,
+          "completed_total": 4,
+          "data_admitted_total": 2,
+          "failed_total": 0,
+          "metadata_admitted_total": 2,
+          "service_micros_total": 24094,
+          "wait_micros_total": 0
+        },
+        "commit_seq": 16494,
+        "ordinal": 13,
+        "process_io": {
+          "physical_read_bytes": 0,
+          "physical_write_bytes": 1458176,
+          "read_calls": 8,
+          "write_calls": 2
+        },
+        "storage_active_bytes_delta": 0,
+        "storage_managed_bytes_delta": 0,
+        "thread_cpu": {
+          "execution_ns": 92274700,
+          "run_delay_ns": 0,
+          "timeslices": 9
+        },
+        "wal_managed_bytes_delta": 1451644,
+        "wall_ns": 115812102
+      },
+      {
+        "commit_recovery_io": {
+          "admitted_bytes_total": 1451644,
+          "admitted_total": 4,
+          "completed_bytes_total": 1451644,
+          "completed_total": 4,
+          "data_admitted_total": 2,
+          "failed_total": 0,
+          "metadata_admitted_total": 2,
+          "service_micros_total": 108477,
+          "wait_micros_total": 0
+        },
+        "commit_seq": 16495,
+        "ordinal": 14,
+        "process_io": {
+          "physical_read_bytes": 0,
+          "physical_write_bytes": 1454080,
+          "read_calls": 8,
+          "write_calls": 2
+        },
+        "storage_active_bytes_delta": 0,
+        "storage_managed_bytes_delta": 0,
+        "thread_cpu": {
+          "execution_ns": 99884500,
+          "run_delay_ns": 10500,
+          "timeslices": 9
+        },
+        "wal_managed_bytes_delta": 1451644,
+        "wall_ns": 205974805
+      },
+      {
+        "commit_recovery_io": {
+          "admitted_bytes_total": 1451644,
+          "admitted_total": 4,
+          "completed_bytes_total": 1451644,
+          "completed_total": 4,
+          "data_admitted_total": 2,
+          "failed_total": 0,
+          "metadata_admitted_total": 2,
+          "service_micros_total": 18292,
+          "wait_micros_total": 0
+        },
+        "commit_seq": 16496,
+        "ordinal": 15,
+        "process_io": {
+          "physical_read_bytes": 0,
+          "physical_write_bytes": 1454080,
+          "read_calls": 8,
+          "write_calls": 2
+        },
+        "storage_active_bytes_delta": 0,
+        "storage_managed_bytes_delta": 0,
+        "thread_cpu": {
+          "execution_ns": 102094800,
+          "run_delay_ns": 0,
+          "timeslices": 9
+        },
+        "wal_managed_bytes_delta": 1451644,
+        "wall_ns": 121790603
+      },
+      {
+        "commit_recovery_io": {
+          "admitted_bytes_total": 1451644,
+          "admitted_total": 4,
+          "completed_bytes_total": 1451644,
+          "completed_total": 4,
+          "data_admitted_total": 2,
+          "failed_total": 0,
+          "metadata_admitted_total": 2,
+          "service_micros_total": 129882,
+          "wait_micros_total": 0
+        },
+        "commit_seq": 16497,
+        "ordinal": 16,
+        "process_io": {
+          "physical_read_bytes": 0,
+          "physical_write_bytes": 1458176,
+          "read_calls": 8,
+          "write_calls": 2
+        },
+        "storage_active_bytes_delta": 0,
+        "storage_managed_bytes_delta": 0,
+        "thread_cpu": {
+          "execution_ns": 110547200,
+          "run_delay_ns": 0,
+          "timeslices": 12
+        },
+        "wal_managed_bytes_delta": 1451644,
+        "wall_ns": 240184805
+      },
+      {
+        "commit_recovery_io": {
+          "admitted_bytes_total": 1451644,
+          "admitted_total": 4,
+          "completed_bytes_total": 1451644,
+          "completed_total": 4,
+          "data_admitted_total": 2,
+          "failed_total": 0,
+          "metadata_admitted_total": 2,
+          "service_micros_total": 17919,
+          "wait_micros_total": 0
+        },
+        "commit_seq": 16498,
+        "ordinal": 17,
+        "process_io": {
+          "physical_read_bytes": 0,
+          "physical_write_bytes": 1454080,
+          "read_calls": 8,
+          "write_calls": 2
+        },
+        "storage_active_bytes_delta": 0,
+        "storage_managed_bytes_delta": 0,
+        "thread_cpu": {
+          "execution_ns": 106471500,
+          "run_delay_ns": 0,
+          "timeslices": 7
+        },
+        "wal_managed_bytes_delta": 1451644,
+        "wall_ns": 121726703
+      },
+      {
+        "commit_recovery_io": {
+          "admitted_bytes_total": 1451644,
+          "admitted_total": 4,
+          "completed_bytes_total": 1451644,
+          "completed_total": 4,
+          "data_admitted_total": 2,
+          "failed_total": 0,
+          "metadata_admitted_total": 2,
+          "service_micros_total": 110825,
+          "wait_micros_total": 0
+        },
+        "commit_seq": 16499,
+        "ordinal": 18,
+        "process_io": {
+          "physical_read_bytes": 0,
+          "physical_write_bytes": 1458176,
+          "read_calls": 8,
+          "write_calls": 2
+        },
+        "storage_active_bytes_delta": 0,
+        "storage_managed_bytes_delta": 0,
+        "thread_cpu": {
+          "execution_ns": 97772300,
+          "run_delay_ns": 0,
+          "timeslices": 10
+        },
+        "wal_managed_bytes_delta": 1451644,
+        "wall_ns": 206429405
+      },
+      {
+        "commit_recovery_io": {
+          "admitted_bytes_total": 1451644,
+          "admitted_total": 4,
+          "completed_bytes_total": 1451644,
+          "completed_total": 4,
+          "data_admitted_total": 2,
+          "failed_total": 0,
+          "metadata_admitted_total": 2,
+          "service_micros_total": 21630,
+          "wait_micros_total": 0
+        },
+        "commit_seq": 16500,
+        "ordinal": 19,
+        "process_io": {
+          "physical_read_bytes": 0,
+          "physical_write_bytes": 1454080,
+          "read_calls": 8,
+          "write_calls": 2
+        },
+        "storage_active_bytes_delta": 0,
+        "storage_managed_bytes_delta": 0,
+        "thread_cpu": {
+          "execution_ns": 94729400,
+          "run_delay_ns": 0,
+          "timeslices": 5
+        },
+        "wal_managed_bytes_delta": 1451644,
+        "wall_ns": 114529302
+      },
+      {
+        "commit_recovery_io": {
+          "admitted_bytes_total": 1451644,
+          "admitted_total": 4,
+          "completed_bytes_total": 1451644,
+          "completed_total": 4,
+          "data_admitted_total": 2,
+          "failed_total": 0,
+          "metadata_admitted_total": 2,
+          "service_micros_total": 142192,
+          "wait_micros_total": 0
+        },
+        "commit_seq": 16501,
+        "ordinal": 20,
+        "process_io": {
+          "physical_read_bytes": 0,
+          "physical_write_bytes": 1458176,
+          "read_calls": 8,
+          "write_calls": 2
+        },
+        "storage_active_bytes_delta": 0,
+        "storage_managed_bytes_delta": 0,
+        "thread_cpu": {
+          "execution_ns": 94174700,
+          "run_delay_ns": 0,
+          "timeslices": 6
+        },
+        "wal_managed_bytes_delta": 1451644,
+        "wall_ns": 235294005
+      },
+      {
+        "commit_recovery_io": {
+          "admitted_bytes_total": 1451644,
+          "admitted_total": 4,
+          "completed_bytes_total": 1451644,
+          "completed_total": 4,
+          "data_admitted_total": 2,
+          "failed_total": 0,
+          "metadata_admitted_total": 2,
+          "service_micros_total": 20713,
+          "wait_micros_total": 0
+        },
+        "commit_seq": 16502,
+        "ordinal": 21,
+        "process_io": {
+          "physical_read_bytes": 0,
+          "physical_write_bytes": 1454080,
+          "read_calls": 8,
+          "write_calls": 2
+        },
+        "storage_active_bytes_delta": 0,
+        "storage_managed_bytes_delta": 0,
+        "thread_cpu": {
+          "execution_ns": 95654300,
+          "run_delay_ns": 0,
+          "timeslices": 6
+        },
+        "wal_managed_bytes_delta": 1451644,
+        "wall_ns": 115055703
+      },
+      {
+        "commit_recovery_io": {
+          "admitted_bytes_total": 1451644,
+          "admitted_total": 4,
+          "completed_bytes_total": 1451644,
+          "completed_total": 4,
+          "data_admitted_total": 2,
+          "failed_total": 0,
+          "metadata_admitted_total": 2,
+          "service_micros_total": 128017,
+          "wait_micros_total": 0
+        },
+        "commit_seq": 16503,
+        "ordinal": 22,
+        "process_io": {
+          "physical_read_bytes": 0,
+          "physical_write_bytes": 1454080,
+          "read_calls": 8,
+          "write_calls": 2
+        },
+        "storage_active_bytes_delta": 0,
+        "storage_managed_bytes_delta": 0,
+        "thread_cpu": {
+          "execution_ns": 96417600,
+          "run_delay_ns": 0,
+          "timeslices": 13
+        },
+        "wal_managed_bytes_delta": 1451644,
+        "wall_ns": 223868305
+      },
+      {
+        "commit_recovery_io": {
+          "admitted_bytes_total": 1451644,
+          "admitted_total": 4,
+          "completed_bytes_total": 1451644,
+          "completed_total": 4,
+          "data_admitted_total": 2,
+          "failed_total": 0,
+          "metadata_admitted_total": 2,
+          "service_micros_total": 25382,
+          "wait_micros_total": 0
+        },
+        "commit_seq": 16504,
+        "ordinal": 23,
+        "process_io": {
+          "physical_read_bytes": 0,
+          "physical_write_bytes": 1458176,
+          "read_calls": 8,
+          "write_calls": 2
+        },
+        "storage_active_bytes_delta": 0,
+        "storage_managed_bytes_delta": 0,
+        "thread_cpu": {
+          "execution_ns": 95016800,
+          "run_delay_ns": 4800,
+          "timeslices": 15
+        },
+        "wal_managed_bytes_delta": 1451644,
+        "wall_ns": 119859103
+      },
+      {
+        "commit_recovery_io": {
+          "admitted_bytes_total": 1451644,
+          "admitted_total": 4,
+          "completed_bytes_total": 1451644,
+          "completed_total": 4,
+          "data_admitted_total": 2,
+          "failed_total": 0,
+          "metadata_admitted_total": 2,
+          "service_micros_total": 128838,
+          "wait_micros_total": 0
+        },
+        "commit_seq": 16505,
+        "ordinal": 24,
+        "process_io": {
+          "physical_read_bytes": 0,
+          "physical_write_bytes": 1454080,
+          "read_calls": 8,
+          "write_calls": 2
+        },
+        "storage_active_bytes_delta": 0,
+        "storage_managed_bytes_delta": 0,
+        "thread_cpu": {
+          "execution_ns": 107541900,
+          "run_delay_ns": 0,
+          "timeslices": 10
+        },
+        "wal_managed_bytes_delta": 1451644,
+        "wall_ns": 237966505
+      },
+      {
+        "commit_recovery_io": {
+          "admitted_bytes_total": 1451644,
+          "admitted_total": 4,
+          "completed_bytes_total": 1451644,
+          "completed_total": 4,
+          "data_admitted_total": 2,
+          "failed_total": 0,
+          "metadata_admitted_total": 2,
+          "service_micros_total": 20315,
+          "wait_micros_total": 0
+        },
+        "commit_seq": 16506,
+        "ordinal": 25,
+        "process_io": {
+          "physical_read_bytes": 0,
+          "physical_write_bytes": 1458176,
+          "read_calls": 8,
+          "write_calls": 2
+        },
+        "storage_active_bytes_delta": 0,
+        "storage_managed_bytes_delta": 0,
+        "thread_cpu": {
+          "execution_ns": 96037100,
+          "run_delay_ns": 0,
+          "timeslices": 4
+        },
+        "wal_managed_bytes_delta": 1451644,
+        "wall_ns": 115419903
+      },
+      {
+        "commit_recovery_io": {
+          "admitted_bytes_total": 1451644,
+          "admitted_total": 4,
+          "completed_bytes_total": 1451644,
+          "completed_total": 4,
+          "data_admitted_total": 2,
+          "failed_total": 0,
+          "metadata_admitted_total": 2,
+          "service_micros_total": 95145,
+          "wait_micros_total": 0
+        },
+        "commit_seq": 16507,
+        "ordinal": 26,
+        "process_io": {
+          "physical_read_bytes": 0,
+          "physical_write_bytes": 1454080,
+          "read_calls": 8,
+          "write_calls": 2
+        },
+        "storage_active_bytes_delta": 0,
+        "storage_managed_bytes_delta": 0,
+        "thread_cpu": {
+          "execution_ns": 105254500,
+          "run_delay_ns": 0,
+          "timeslices": 4
+        },
+        "wal_managed_bytes_delta": 1451644,
+        "wall_ns": 202409004
+      },
+      {
+        "commit_recovery_io": {
+          "admitted_bytes_total": 1451644,
+          "admitted_total": 4,
+          "completed_bytes_total": 1451644,
+          "completed_total": 4,
+          "data_admitted_total": 2,
+          "failed_total": 0,
+          "metadata_admitted_total": 2,
+          "service_micros_total": 20692,
+          "wait_micros_total": 0
+        },
+        "commit_seq": 16508,
+        "ordinal": 27,
+        "process_io": {
+          "physical_read_bytes": 0,
+          "physical_write_bytes": 1454080,
+          "read_calls": 8,
+          "write_calls": 2
+        },
+        "storage_active_bytes_delta": 0,
+        "storage_managed_bytes_delta": 0,
+        "thread_cpu": {
+          "execution_ns": 99671900,
+          "run_delay_ns": 0,
+          "timeslices": 6
+        },
+        "wal_managed_bytes_delta": 1451644,
+        "wall_ns": 117902103
+      },
+      {
+        "commit_recovery_io": {
+          "admitted_bytes_total": 1451644,
+          "admitted_total": 4,
+          "completed_bytes_total": 1451644,
+          "completed_total": 4,
+          "data_admitted_total": 2,
+          "failed_total": 0,
+          "metadata_admitted_total": 2,
+          "service_micros_total": 161194,
+          "wait_micros_total": 0
+        },
+        "commit_seq": 16509,
+        "ordinal": 28,
+        "process_io": {
+          "physical_read_bytes": 0,
+          "physical_write_bytes": 1458176,
+          "read_calls": 8,
+          "write_calls": 2
+        },
+        "storage_active_bytes_delta": 0,
+        "storage_managed_bytes_delta": 0,
+        "thread_cpu": {
+          "execution_ns": 95177700,
+          "run_delay_ns": 6200,
+          "timeslices": 6
+        },
+        "wal_managed_bytes_delta": 1451644,
+        "wall_ns": 255965506
+      },
+      {
+        "commit_recovery_io": {
+          "admitted_bytes_total": 1451644,
+          "admitted_total": 4,
+          "completed_bytes_total": 1451644,
+          "completed_total": 4,
+          "data_admitted_total": 2,
+          "failed_total": 0,
+          "metadata_admitted_total": 2,
+          "service_micros_total": 19810,
+          "wait_micros_total": 0
+        },
+        "commit_seq": 16510,
+        "ordinal": 29,
+        "process_io": {
+          "physical_read_bytes": 0,
+          "physical_write_bytes": 1454080,
+          "read_calls": 8,
+          "write_calls": 2
+        },
+        "storage_active_bytes_delta": 0,
+        "storage_managed_bytes_delta": 0,
+        "thread_cpu": {
+          "execution_ns": 96544300,
+          "run_delay_ns": 0,
+          "timeslices": 5
+        },
+        "wal_managed_bytes_delta": 1451644,
+        "wall_ns": 116444602
+      },
+      {
+        "commit_recovery_io": {
+          "admitted_bytes_total": 1451644,
+          "admitted_total": 4,
+          "completed_bytes_total": 1451644,
+          "completed_total": 4,
+          "data_admitted_total": 2,
+          "failed_total": 0,
+          "metadata_admitted_total": 2,
+          "service_micros_total": 110633,
+          "wait_micros_total": 0
+        },
+        "commit_seq": 16511,
+        "ordinal": 30,
+        "process_io": {
+          "physical_read_bytes": 0,
+          "physical_write_bytes": 1458176,
+          "read_calls": 8,
+          "write_calls": 2
+        },
+        "storage_active_bytes_delta": 0,
+        "storage_managed_bytes_delta": 0,
+        "thread_cpu": {
+          "execution_ns": 97724900,
+          "run_delay_ns": 0,
+          "timeslices": 7
+        },
+        "wal_managed_bytes_delta": 1451644,
+        "wall_ns": 208349105
+      },
+      {
+        "commit_recovery_io": {
+          "admitted_bytes_total": 1451644,
+          "admitted_total": 4,
+          "completed_bytes_total": 1451644,
+          "completed_total": 4,
+          "data_admitted_total": 2,
+          "failed_total": 0,
+          "metadata_admitted_total": 2,
+          "service_micros_total": 19293,
+          "wait_micros_total": 0
+        },
+        "commit_seq": 16512,
+        "ordinal": 31,
+        "process_io": {
+          "physical_read_bytes": 0,
+          "physical_write_bytes": 1454080,
+          "read_calls": 8,
+          "write_calls": 2
+        },
+        "storage_active_bytes_delta": 0,
+        "storage_managed_bytes_delta": 0,
+        "thread_cpu": {
+          "execution_ns": 93071500,
+          "run_delay_ns": 0,
+          "timeslices": 6
+        },
+        "wal_managed_bytes_delta": 1451644,
+        "wall_ns": 111836303
+      },
+      {
+        "commit_recovery_io": {
+          "admitted_bytes_total": 1451644,
+          "admitted_total": 4,
+          "completed_bytes_total": 1451644,
+          "completed_total": 4,
+          "data_admitted_total": 2,
+          "failed_total": 0,
+          "metadata_admitted_total": 2,
+          "service_micros_total": 173425,
+          "wait_micros_total": 0
+        },
+        "commit_seq": 16513,
+        "ordinal": 32,
+        "process_io": {
+          "physical_read_bytes": 0,
+          "physical_write_bytes": 1454080,
+          "read_calls": 8,
+          "write_calls": 2
+        },
+        "storage_active_bytes_delta": 0,
+        "storage_managed_bytes_delta": 0,
+        "thread_cpu": {
+          "execution_ns": 98932600,
+          "run_delay_ns": 0,
+          "timeslices": 9
+        },
+        "wal_managed_bytes_delta": 1451644,
+        "wall_ns": 270725206
+      }
+    ],
+    "thread_cpu": {
+      "execution": {
+        "p50_ns": 97724900,
+        "p95_ns": 110547200,
+        "p99_ns": 115778200,
+        "samples_ns": [
+          97585400,
+          97764900,
+          104071700,
+          93613600,
+          97996500,
+          115778200,
+          97505100,
+          90944600,
+          101283000,
+          98276600,
+          92274700,
+          99884500,
+          102094800,
+          110547200,
+          106471500,
+          97772300,
+          94729400,
+          94174700,
+          95654300,
+          96417600,
+          95016800,
+          107541900,
+          96037100,
+          105254500,
+          99671900,
+          95177700,
+          96544300,
+          97724900,
+          93071500,
+          98932600
+        ]
+      },
+      "run_delay": {
+        "p50_ns": 0,
+        "p95_ns": 10500,
+        "p99_ns": 16700,
+        "samples_ns": [
+          0,
+          0,
+          0,
+          16700,
+          8900,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          10500,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          4800,
+          0,
+          0,
+          0,
+          0,
+          6200,
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      "samples": [
+        {
+          "execution_ns": 97585400,
+          "run_delay_ns": 0,
+          "timeslices": 9
+        },
+        {
+          "execution_ns": 97764900,
+          "run_delay_ns": 0,
+          "timeslices": 7
+        },
+        {
+          "execution_ns": 104071700,
+          "run_delay_ns": 0,
+          "timeslices": 7
+        },
+        {
+          "execution_ns": 93613600,
+          "run_delay_ns": 16700,
+          "timeslices": 9
+        },
+        {
+          "execution_ns": 97996500,
+          "run_delay_ns": 8900,
+          "timeslices": 8
+        },
+        {
+          "execution_ns": 115778200,
+          "run_delay_ns": 0,
+          "timeslices": 7
+        },
+        {
+          "execution_ns": 97505100,
+          "run_delay_ns": 0,
+          "timeslices": 9
+        },
+        {
+          "execution_ns": 90944600,
+          "run_delay_ns": 0,
+          "timeslices": 4
+        },
+        {
+          "execution_ns": 101283000,
+          "run_delay_ns": 0,
+          "timeslices": 7
+        },
+        {
+          "execution_ns": 98276600,
+          "run_delay_ns": 0,
+          "timeslices": 5
+        },
+        {
+          "execution_ns": 92274700,
+          "run_delay_ns": 0,
+          "timeslices": 9
+        },
+        {
+          "execution_ns": 99884500,
+          "run_delay_ns": 10500,
+          "timeslices": 9
+        },
+        {
+          "execution_ns": 102094800,
+          "run_delay_ns": 0,
+          "timeslices": 9
+        },
+        {
+          "execution_ns": 110547200,
+          "run_delay_ns": 0,
+          "timeslices": 12
+        },
+        {
+          "execution_ns": 106471500,
+          "run_delay_ns": 0,
+          "timeslices": 7
+        },
+        {
+          "execution_ns": 97772300,
+          "run_delay_ns": 0,
+          "timeslices": 10
+        },
+        {
+          "execution_ns": 94729400,
+          "run_delay_ns": 0,
+          "timeslices": 5
+        },
+        {
+          "execution_ns": 94174700,
+          "run_delay_ns": 0,
+          "timeslices": 6
+        },
+        {
+          "execution_ns": 95654300,
+          "run_delay_ns": 0,
+          "timeslices": 6
+        },
+        {
+          "execution_ns": 96417600,
+          "run_delay_ns": 0,
+          "timeslices": 13
+        },
+        {
+          "execution_ns": 95016800,
+          "run_delay_ns": 4800,
+          "timeslices": 15
+        },
+        {
+          "execution_ns": 107541900,
+          "run_delay_ns": 0,
+          "timeslices": 10
+        },
+        {
+          "execution_ns": 96037100,
+          "run_delay_ns": 0,
+          "timeslices": 4
+        },
+        {
+          "execution_ns": 105254500,
+          "run_delay_ns": 0,
+          "timeslices": 4
+        },
+        {
+          "execution_ns": 99671900,
+          "run_delay_ns": 0,
+          "timeslices": 6
+        },
+        {
+          "execution_ns": 95177700,
+          "run_delay_ns": 6200,
+          "timeslices": 6
+        },
+        {
+          "execution_ns": 96544300,
+          "run_delay_ns": 0,
+          "timeslices": 5
+        },
+        {
+          "execution_ns": 97724900,
+          "run_delay_ns": 0,
+          "timeslices": 7
+        },
+        {
+          "execution_ns": 93071500,
+          "run_delay_ns": 0,
+          "timeslices": 6
+        },
+        {
+          "execution_ns": 98932600,
+          "run_delay_ns": 0,
+          "timeslices": 9
+        }
+      ],
+      "timeslices": {
+        "p50_ns": 7,
+        "p95_ns": 13,
+        "p99_ns": 15,
+        "samples_ns": [
+          9,
+          7,
+          7,
+          9,
+          8,
+          7,
+          9,
+          4,
+          7,
+          5,
+          9,
+          9,
+          9,
+          12,
+          7,
+          10,
+          5,
+          6,
+          6,
+          13,
+          15,
+          10,
+          4,
+          4,
+          6,
+          6,
+          5,
+          7,
+          6,
+          9
+        ]
+      }
+    },
+    "wall": {
+      "p50_ns": 195002605,
+      "p95_ns": 260848506,
+      "p99_ns": 270725206,
+      "samples_ns": [
+        116887902,
+        196694705,
+        127120303,
+        239873505,
+        251149706,
+        243218005,
+        260848506,
+        111000302,
+        129307803,
+        195002605,
+        115812102,
+        205974805,
+        121790603,
+        240184805,
+        121726703,
+        206429405,
+        114529302,
+        235294005,
+        115055703,
+        223868305,
+        119859103,
+        237966505,
+        115419903,
+        202409004,
+        117902103,
+        255965506,
+        116444602,
+        208349105,
+        111836303,
+        270725206
+      ]
+    },
+    "warmups": 3
+  },
+  "environment": {
+    "architecture": "x86_64",
+    "benchmark_root": "/dev-data/ai-test/project_report/td_agent/CogniviumDB-verify-tmp/memory-consolidation-pipeline",
+    "cache_state": "durable fresh-file commits; reopen samples use uncontrolled warm/mixed host page cache",
+    "compiler": "rustc 1.98.1 (48a229cea 2026-09-01)\nbinary: rustc\ncommit-hash: 48a229ceaefd4985c50990b14116b6d856af0985\ncommit-date: 2026-09-01\nhost: x86_64-unknown-linux-gnu\nrelease: 1.98.1\nLLVM version: 22.1.8",
+    "cpu": "Architecture:                            x86_64\nCPU op-mode(s):                          32-bit, 64-bit\nAddress sizes:                           39 bits physical, 48 bits virtual\nByte Order:                              Little Endian\nCPU(s):                                  32\nOn-line CPU(s) list:                     0-31\nVendor ID:                               GenuineIntel\nModel name:                              Intel(R) Core(TM) i9-14900KF\nCPU family:                              6\nModel:                                   183\nThread(s) per core:                      2\nCore(s) per socket:                      16\nSocket(s):                               1\nStepping:                                1\nBogoMIPS:                                6374.40\nFlags:                                   fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ss ht syscall nx pdpe1gb rdtscp lm rep_good nopl xtopology cpuid tsc_known_freq pni pclmulqdq ssse3 fma cx16 pcid sse4_1 sse4_2 movbe popcnt aes xsave avx f16c rdrand hypervisor lahf_lm abm 3dnowprefetch ssbd ibrs ibpb stibp ibrs_enhanced fsgsbase bmi1 avx2 smep bmi2 erms invpcid rdseed adx smap clflushopt clwb sha_ni xsaveopt xsavec xgetbv1 xsaves umip gfni vaes vpclmulqdq rdpid fsrm md_clear flush_l1d arch_capabilities\nHypervisor vendor:                       Microsoft\nVirtualization type:                     full\nL1d cache:                               768 KiB (16 instances)\nL1i cache:                               512 KiB (16 instances)\nL2 cache:                                32 MiB (16 instances)\nL3 cache:                                36 MiB (1 instance)\nNUMA node(s):                            1\nNUMA node0 CPU(s):                       0-31\nVulnerability Gather data sampling:      Not affected\nVulnerability Ghostwrite:                Not affected\nVulnerability Indirect target selection: Not affected\nVulnerability Itlb multihit:             Not affected\nVulnerability L1tf:                      Not affected\nVulnerability Mds:                       Not affected\nVulnerability Meltdown:                  Not affected\nVulnerability Mmio stale data:           Not affected\nVulnerability Old microcode:             Not affected\nVulnerability Reg file data sampling:    Mitigation; Clear Register File\nVulnerability Retbleed:                  Mitigation; Enhanced IBRS\nVulnerability Spec rstack overflow:      Not affected\nVulnerability Spec store bypass:         Mitigation; Speculative Store Bypass disabled via prctl\nVulnerability Spectre v1:                Mitigation; usercopy/swapgs barriers and __user pointer sanitization\nVulnerability Spectre v2:                Mitigation; Enhanced / Automatic IBRS; IBPB conditional; PBRSB-eIBRS SW sequence; BHI BHI_DIS_S\nVulnerability Srbds:                     Not affected\nVulnerability Tsa:                       Not affected\nVulnerability Tsx async abort:           Not affected\nVulnerability Vmscape:                   Not affected",
+    "database_root": "/dev-data/ai-test/project_report/td_agent/CogniviumDB-verify-tmp/memory-consolidation-pipeline/.tmpE36mbu/database",
+    "devices": "NAME   TYPE   SIZE ROTA MODEL\nloop0  loop   6.9G    1 \nsda    disk 356.9M    1 Virtual Disk\nsdb    disk 159.4M    1 Virtual Disk\nsdc    disk    24G    1 Virtual Disk\nsdd    disk   3.4T    1 Virtual Disk\n└─sdd1 part   3.4T    1 \nsde    disk     1T    1 Virtual Disk\nnbd0   disk     0B    0 \nnbd1   disk     0B    0 \nnbd2   disk     0B    0 \nnbd3   disk     0B    0 \nnbd4   disk     0B    0 \nnbd5   disk     0B    0 \nnbd6   disk     0B    0 \nnbd7   disk     0B    0 \nnbd8   disk     0B    0 \nnbd9   disk     0B    0 \nnbd10  disk     0B    0 \nnbd11  disk     0B    0 \nnbd12  disk     0B    0 \nnbd13  disk     0B    0 \nnbd14  disk     0B    0 \nnbd15  disk     0B    0",
+    "filesystem": "/dev/sdd1[/ai-test/project_report/td_agent] ext4",
+    "hardware_counters": "not collected",
+    "host_exclusive": false,
+    "kernel": "Linux 6.18.33.2-microsoft-standard-WSL2",
+    "mount": "/dev/sdd1[/ai-test/project_report/td_agent] ext4   /dev-data/ai-test/project_report/td_agent",
+    "source_revision": "c941e7d374c5e7c4293569359ff67041ecfe4c22",
+    "source_tree_state": "uncommitted candidate; report and implementation commit together",
+    "timestamp": "2026-09-29T09:36:59Z"
+  },
+  "final": {
+    "commit_seq": 16513,
+    "parent_memory": {
+      "limit": 4294967296,
+      "peak": 98934136,
+      "used": 53903133
+    },
+    "replay_memory": {
+      "limit": 4294967296,
+      "peak": 44914542,
+      "used": 0
+    },
+    "storage_active_bytes": 66121352,
+    "storage_managed_bytes": 66121352,
+    "wal": {
+      "capacity": {
+        "admissions_total": 0,
+        "last_requested_bytes": 0,
+        "max_requested_bytes": 0,
+        "rejections_total": 0,
+        "rotation_admissions_total": 0
+      },
+      "config": {
+        "capacity_emergency_reserve_bytes": 1073741824,
+        "max_directory_entries": 65536,
+        "max_manifest_bytes": 16777216,
+        "max_sealed_segments": 16384,
+        "recovery_memory_hard_bytes": 134217728,
+        "segment_bytes": 67108864
+      },
+      "current_bytes": 48324064,
+      "current_frame_version": 2,
+      "current_segment_id": 2,
+      "head": 16513,
+      "legacy_sealed_segments": 0,
+      "manifest_format_version": 2,
+      "namespace": {
+        "admission_failures": 0,
+        "deleted_temporaries": 0,
+        "inventory_entries": 6,
+        "inventory_quanta": 2,
+        "inventory_scan_passes": 2,
+        "reconcile_entries": 6,
+        "reconcile_mutation_passes": 1,
+        "reconcile_quanta": 2,
+        "reconcile_validation_passes": 1,
+        "verified_opens": 3
+      },
+      "publication": {
+        "first_failed_phase": null,
+        "recovery_required": false
+      },
+      "recovery_memory": {
+        "allocation_failures_total": 0,
+        "frame_admissions_total": 49539,
+        "frames_delivered_total": 49539,
+        "maximum_frame_request_bytes": 1451988,
+        "memory": {
+          "limit": 134217728,
+          "peak": 1517588,
+          "used": 0
+        },
+        "reader_admissions_total": 6,
+        "rejections_total": 0
+      },
+      "retention_anchor": null,
+      "sealed_segments": 1
+    }
+  },
+  "fixture": {
+    "durable_head": 16480,
+    "evidence_references_per_feedback": 32,
+    "evidence_references_total": 524288,
+    "feedback_per_source": 256,
+    "feedback_total": 16384,
+    "installation": "public Evidence, Memory and Memory Feedback APIs with production durability",
+    "process_io": {
+      "physical_read_bytes": 0,
+      "physical_write_bytes": 201158656,
+      "read_calls": 2642,
+      "write_calls": 16579
+    },
+    "process_memory_kib": {
+      "after": {
+        "vm_hwm": 243128,
+        "vm_rss": 243128
+      },
+      "before": {
+        "vm_hwm": 14104,
+        "vm_rss": 14104
+      }
+    },
+    "sources": 64,
+    "unique_evidence_ids": 32,
+    "wall_ns": 334675411919
+  },
+  "gate": {
+    "commit_p95_limit_ns": 1000000000,
+    "commit_pass": true,
+    "memory_pass": true,
+    "passed": true,
+    "physical_write_observed": true,
+    "reopen_p95_limit_ns": 5000000000,
+    "reopen_pass": true
+  },
+  "limitations": [
+    "the local /dev-data device is reported by the environment and must not be described as physical HDD when its model is virtual",
+    "reopen samples do not evict shared-host page cache and therefore are not cold-read evidence",
+    "process physical bytes are Linux task accounting, not RAID/controller/media write amplification or fsync latency histograms",
+    "cgroup hard-limit, concurrent foreground interference, power-loss hardware testing and native ARM64 remain separate release gates"
+  ],
+  "oracle": "64 durable version-pinned sources, 16,384 durable feedback records, 524,288 Evidence references, unique transactions, idempotent replay, exact proof/derivation checks and 30+ complete reopens",
+  "reopen": {
+    "aggregate_process_io": {
+      "physical_read_bytes": 0,
+      "physical_write_bytes": 122880,
+      "read_calls": 144103,
+      "write_calls": 30
+    },
+    "cache_state": "warm/mixed; no host-global cache eviction",
+    "process_memory_kib": {
+      "after": {
+        "vm_hwm": 301460,
+        "vm_rss": 297412
+      },
+      "before": {
+        "vm_hwm": 301460,
+        "vm_rss": 232884
+      }
+    },
+    "samples": [
+      {
+        "commit_recovery_io": {
+          "admitted_bytes_total": 366109355,
+          "admitted_total": 4849,
+          "cancelled_total": 0,
+          "completed_bytes_total": 365854225,
+          "completed_total": 4849,
+          "data_admitted_total": 4792,
+          "deadline_promoted_total": 0,
+          "failed_total": 0,
+          "inflight_bytes": 0,
+          "inflight_operations": 0,
+          "metadata_admitted_total": 57,
+          "oversized_rejected_total": 0,
+          "queue_rejected_total": 0,
+          "queued": 0,
+          "service_micros_total": 59650,
+          "timed_out_total": 0,
+          "wait_micros_total": 0
+        },
+        "ordinal": 0,
+        "process_io": {
+          "physical_read_bytes": 0,
+          "physical_write_bytes": 4096,
+          "read_calls": 4799,
+          "write_calls": 1
+        },
+        "replay_admissions": 33,
+        "replay_peak_bytes": 44914542,
+        "thread_cpu": {
+          "execution_ns": 2536271400,
+          "run_delay_ns": 76000,
+          "timeslices": 15
+        },
+        "wall_ns": 2545508461
+      },
+      {
+        "commit_recovery_io": {
+          "admitted_bytes_total": 366109355,
+          "admitted_total": 4849,
+          "cancelled_total": 0,
+          "completed_bytes_total": 365854225,
+          "completed_total": 4849,
+          "data_admitted_total": 4792,
+          "deadline_promoted_total": 0,
+          "failed_total": 0,
+          "inflight_bytes": 0,
+          "inflight_operations": 0,
+          "metadata_admitted_total": 57,
+          "oversized_rejected_total": 0,
+          "queue_rejected_total": 0,
+          "queued": 0,
+          "service_micros_total": 64991,
+          "timed_out_total": 0,
+          "wait_micros_total": 0
+        },
+        "ordinal": 1,
+        "process_io": {
+          "physical_read_bytes": 0,
+          "physical_write_bytes": 4096,
+          "read_calls": 4799,
+          "write_calls": 1
+        },
+        "replay_admissions": 33,
+        "replay_peak_bytes": 44914542,
+        "thread_cpu": {
+          "execution_ns": 2528985900,
+          "run_delay_ns": 22800,
+          "timeslices": 23
+        },
+        "wall_ns": 2549813461
+      },
+      {
+        "commit_recovery_io": {
+          "admitted_bytes_total": 366109355,
+          "admitted_total": 4849,
+          "cancelled_total": 0,
+          "completed_bytes_total": 365854225,
+          "completed_total": 4849,
+          "data_admitted_total": 4792,
+          "deadline_promoted_total": 0,
+          "failed_total": 0,
+          "inflight_bytes": 0,
+          "inflight_operations": 0,
+          "metadata_admitted_total": 57,
+          "oversized_rejected_total": 0,
+          "queue_rejected_total": 0,
+          "queued": 0,
+          "service_micros_total": 64582,
+          "timed_out_total": 0,
+          "wait_micros_total": 0
+        },
+        "ordinal": 2,
+        "process_io": {
+          "physical_read_bytes": 0,
+          "physical_write_bytes": 4096,
+          "read_calls": 4799,
+          "write_calls": 1
+        },
+        "replay_admissions": 33,
+        "replay_peak_bytes": 44914542,
+        "thread_cpu": {
+          "execution_ns": 2495865600,
+          "run_delay_ns": 204500,
+          "timeslices": 25
+        },
+        "wall_ns": 2512891760
+      },
+      {
+        "commit_recovery_io": {
+          "admitted_bytes_total": 366109355,
+          "admitted_total": 4849,
+          "cancelled_total": 0,
+          "completed_bytes_total": 365854225,
+          "completed_total": 4849,
+          "data_admitted_total": 4792,
+          "deadline_promoted_total": 0,
+          "failed_total": 0,
+          "inflight_bytes": 0,
+          "inflight_operations": 0,
+          "metadata_admitted_total": 57,
+          "oversized_rejected_total": 0,
+          "queue_rejected_total": 0,
+          "queued": 0,
+          "service_micros_total": 64978,
+          "timed_out_total": 0,
+          "wait_micros_total": 0
+        },
+        "ordinal": 3,
+        "process_io": {
+          "physical_read_bytes": 0,
+          "physical_write_bytes": 4096,
+          "read_calls": 4799,
+          "write_calls": 1
+        },
+        "replay_admissions": 33,
+        "replay_peak_bytes": 44914542,
+        "thread_cpu": {
+          "execution_ns": 2581321400,
+          "run_delay_ns": 73200,
+          "timeslices": 11
+        },
+        "wall_ns": 2600533483
+      },
+      {
+        "commit_recovery_io": {
+          "admitted_bytes_total": 366109355,
+          "admitted_total": 4849,
+          "cancelled_total": 0,
+          "completed_bytes_total": 365854225,
+          "completed_total": 4849,
+          "data_admitted_total": 4792,
+          "deadline_promoted_total": 0,
+          "failed_total": 0,
+          "inflight_bytes": 0,
+          "inflight_operations": 0,
+          "metadata_admitted_total": 57,
+          "oversized_rejected_total": 0,
+          "queue_rejected_total": 0,
+          "queued": 0,
+          "service_micros_total": 89794,
+          "timed_out_total": 0,
+          "wait_micros_total": 0
+        },
+        "ordinal": 4,
+        "process_io": {
+          "physical_read_bytes": 0,
+          "physical_write_bytes": 4096,
+          "read_calls": 4799,
+          "write_calls": 1
+        },
+        "replay_admissions": 33,
+        "replay_peak_bytes": 44914542,
+        "thread_cpu": {
+          "execution_ns": 2411006000,
+          "run_delay_ns": 155000,
+          "timeslices": 23
+        },
+        "wall_ns": 2457740983
+      },
+      {
+        "commit_recovery_io": {
+          "admitted_bytes_total": 366109355,
+          "admitted_total": 4849,
+          "cancelled_total": 0,
+          "completed_bytes_total": 365854225,
+          "completed_total": 4849,
+          "data_admitted_total": 4792,
+          "deadline_promoted_total": 0,
+          "failed_total": 0,
+          "inflight_bytes": 0,
+          "inflight_operations": 0,
+          "metadata_admitted_total": 57,
+          "oversized_rejected_total": 0,
+          "queue_rejected_total": 0,
+          "queued": 0,
+          "service_micros_total": 73363,
+          "timed_out_total": 0,
+          "wait_micros_total": 0
+        },
+        "ordinal": 5,
+        "process_io": {
+          "physical_read_bytes": 0,
+          "physical_write_bytes": 4096,
+          "read_calls": 4799,
+          "write_calls": 1
+        },
+        "replay_admissions": 33,
+        "replay_peak_bytes": 44914542,
+        "thread_cpu": {
+          "execution_ns": 2492810200,
+          "run_delay_ns": 81100,
+          "timeslices": 13
+        },
+        "wall_ns": 2520203683
+      },
+      {
+        "commit_recovery_io": {
+          "admitted_bytes_total": 366109355,
+          "admitted_total": 4849,
+          "cancelled_total": 0,
+          "completed_bytes_total": 365854225,
+          "completed_total": 4849,
+          "data_admitted_total": 4792,
+          "deadline_promoted_total": 0,
+          "failed_total": 0,
+          "inflight_bytes": 0,
+          "inflight_operations": 0,
+          "metadata_admitted_total": 57,
+          "oversized_rejected_total": 0,
+          "queue_rejected_total": 0,
+          "queued": 0,
+          "service_micros_total": 55515,
+          "timed_out_total": 0,
+          "wait_micros_total": 0
+        },
+        "ordinal": 6,
+        "process_io": {
+          "physical_read_bytes": 0,
+          "physical_write_bytes": 4096,
+          "read_calls": 4799,
+          "write_calls": 1
+        },
+        "replay_admissions": 33,
+        "replay_peak_bytes": 44914542,
+        "thread_cpu": {
+          "execution_ns": 2638018900,
+          "run_delay_ns": 94500,
+          "timeslices": 19
+        },
+        "wall_ns": 2650385509
+      },
+      {
+        "commit_recovery_io": {
+          "admitted_bytes_total": 366109355,
+          "admitted_total": 4849,
+          "cancelled_total": 0,
+          "completed_bytes_total": 365854225,
+          "completed_total": 4849,
+          "data_admitted_total": 4792,
+          "deadline_promoted_total": 0,
+          "failed_total": 0,
+          "inflight_bytes": 0,
+          "inflight_operations": 0,
+          "metadata_admitted_total": 57,
+          "oversized_rejected_total": 0,
+          "queue_rejected_total": 0,
+          "queued": 0,
+          "service_micros_total": 93345,
+          "timed_out_total": 0,
+          "wait_micros_total": 0
+        },
+        "ordinal": 7,
+        "process_io": {
+          "physical_read_bytes": 0,
+          "physical_write_bytes": 4096,
+          "read_calls": 4799,
+          "write_calls": 1
+        },
+        "replay_admissions": 33,
+        "replay_peak_bytes": 44914542,
+        "thread_cpu": {
+          "execution_ns": 2615605300,
+          "run_delay_ns": 58900,
+          "timeslices": 13
+        },
+        "wall_ns": 2656654110
+      },
+      {
+        "commit_recovery_io": {
+          "admitted_bytes_total": 366109355,
+          "admitted_total": 4849,
+          "cancelled_total": 0,
+          "completed_bytes_total": 365854225,
+          "completed_total": 4849,
+          "data_admitted_total": 4792,
+          "deadline_promoted_total": 0,
+          "failed_total": 0,
+          "inflight_bytes": 0,
+          "inflight_operations": 0,
+          "metadata_admitted_total": 57,
+          "oversized_rejected_total": 0,
+          "queue_rejected_total": 0,
+          "queued": 0,
+          "service_micros_total": 83866,
+          "timed_out_total": 0,
+          "wait_micros_total": 0
+        },
+        "ordinal": 8,
+        "process_io": {
+          "physical_read_bytes": 0,
+          "physical_write_bytes": 4096,
+          "read_calls": 4799,
+          "write_calls": 1
+        },
+        "replay_admissions": 33,
+        "replay_peak_bytes": 44914542,
+        "thread_cpu": {
+          "execution_ns": 2561931900,
+          "run_delay_ns": 17500,
+          "timeslices": 9
+        },
+        "wall_ns": 2600885410
+      },
+      {
+        "commit_recovery_io": {
+          "admitted_bytes_total": 366109355,
+          "admitted_total": 4849,
+          "cancelled_total": 0,
+          "completed_bytes_total": 365854225,
+          "completed_total": 4849,
+          "data_admitted_total": 4792,
+          "deadline_promoted_total": 0,
+          "failed_total": 0,
+          "inflight_bytes": 0,
+          "inflight_operations": 0,
+          "metadata_admitted_total": 57,
+          "oversized_rejected_total": 0,
+          "queue_rejected_total": 0,
+          "queued": 0,
+          "service_micros_total": 78109,
+          "timed_out_total": 0,
+          "wait_micros_total": 0
+        },
+        "ordinal": 9,
+        "process_io": {
+          "physical_read_bytes": 0,
+          "physical_write_bytes": 4096,
+          "read_calls": 4800,
+          "write_calls": 1
+        },
+        "replay_admissions": 33,
+        "replay_peak_bytes": 44914542,
+        "thread_cpu": {
+          "execution_ns": 2721859600,
+          "run_delay_ns": 152000,
+          "timeslices": 24
+        },
+        "wall_ns": 2752428292
+      },
+      {
+        "commit_recovery_io": {
+          "admitted_bytes_total": 366109355,
+          "admitted_total": 4849,
+          "cancelled_total": 0,
+          "completed_bytes_total": 365854225,
+          "completed_total": 4849,
+          "data_admitted_total": 4792,
+          "deadline_promoted_total": 0,
+          "failed_total": 0,
+          "inflight_bytes": 0,
+          "inflight_operations": 0,
+          "metadata_admitted_total": 57,
+          "oversized_rejected_total": 0,
+          "queue_rejected_total": 0,
+          "queued": 0,
+          "service_micros_total": 63365,
+          "timed_out_total": 0,
+          "wait_micros_total": 0
+        },
+        "ordinal": 10,
+        "process_io": {
+          "physical_read_bytes": 0,
+          "physical_write_bytes": 4096,
+          "read_calls": 4799,
+          "write_calls": 1
+        },
+        "replay_admissions": 33,
+        "replay_peak_bytes": 44914542,
+        "thread_cpu": {
+          "execution_ns": 2695862800,
+          "run_delay_ns": 47400,
+          "timeslices": 9
+        },
+        "wall_ns": 2713251492
+      },
+      {
+        "commit_recovery_io": {
+          "admitted_bytes_total": 366109355,
+          "admitted_total": 4849,
+          "cancelled_total": 0,
+          "completed_bytes_total": 365854225,
+          "completed_total": 4849,
+          "data_admitted_total": 4792,
+          "deadline_promoted_total": 0,
+          "failed_total": 0,
+          "inflight_bytes": 0,
+          "inflight_operations": 0,
+          "metadata_admitted_total": 57,
+          "oversized_rejected_total": 0,
+          "queue_rejected_total": 0,
+          "queued": 0,
+          "service_micros_total": 74853,
+          "timed_out_total": 0,
+          "wait_micros_total": 0
+        },
+        "ordinal": 11,
+        "process_io": {
+          "physical_read_bytes": 0,
+          "physical_write_bytes": 4096,
+          "read_calls": 4799,
+          "write_calls": 1
+        },
+        "replay_admissions": 33,
+        "replay_peak_bytes": 44914542,
+        "thread_cpu": {
+          "execution_ns": 2612941100,
+          "run_delay_ns": 147500,
+          "timeslices": 20
+        },
+        "wall_ns": 2639160486
+      },
+      {
+        "commit_recovery_io": {
+          "admitted_bytes_total": 366109355,
+          "admitted_total": 4849,
+          "cancelled_total": 0,
+          "completed_bytes_total": 365854225,
+          "completed_total": 4849,
+          "data_admitted_total": 4792,
+          "deadline_promoted_total": 0,
+          "failed_total": 0,
+          "inflight_bytes": 0,
+          "inflight_operations": 0,
+          "metadata_admitted_total": 57,
+          "oversized_rejected_total": 0,
+          "queue_rejected_total": 0,
+          "queued": 0,
+          "service_micros_total": 78343,
+          "timed_out_total": 0,
+          "wait_micros_total": 0
+        },
+        "ordinal": 12,
+        "process_io": {
+          "physical_read_bytes": 0,
+          "physical_write_bytes": 4096,
+          "read_calls": 4799,
+          "write_calls": 1
+        },
+        "replay_admissions": 33,
+        "replay_peak_bytes": 44914542,
+        "thread_cpu": {
+          "execution_ns": 2572367900,
+          "run_delay_ns": 51400,
+          "timeslices": 12
+        },
+        "wall_ns": 2601775057
+      },
+      {
+        "commit_recovery_io": {
+          "admitted_bytes_total": 366109355,
+          "admitted_total": 4849,
+          "cancelled_total": 0,
+          "completed_bytes_total": 365854225,
+          "completed_total": 4849,
+          "data_admitted_total": 4792,
+          "deadline_promoted_total": 0,
+          "failed_total": 0,
+          "inflight_bytes": 0,
+          "inflight_operations": 0,
+          "metadata_admitted_total": 57,
+          "oversized_rejected_total": 0,
+          "queue_rejected_total": 0,
+          "queued": 0,
+          "service_micros_total": 61730,
+          "timed_out_total": 0,
+          "wait_micros_total": 0
+        },
+        "ordinal": 13,
+        "process_io": {
+          "physical_read_bytes": 0,
+          "physical_write_bytes": 4096,
+          "read_calls": 4799,
+          "write_calls": 1
+        },
+        "replay_admissions": 33,
+        "replay_peak_bytes": 44914542,
+        "thread_cpu": {
+          "execution_ns": 2606893900,
+          "run_delay_ns": 127500,
+          "timeslices": 20
+        },
+        "wall_ns": 2621498257
+      },
+      {
+        "commit_recovery_io": {
+          "admitted_bytes_total": 366109355,
+          "admitted_total": 4849,
+          "cancelled_total": 0,
+          "completed_bytes_total": 365854225,
+          "completed_total": 4849,
+          "data_admitted_total": 4792,
+          "deadline_promoted_total": 0,
+          "failed_total": 0,
+          "inflight_bytes": 0,
+          "inflight_operations": 0,
+          "metadata_admitted_total": 57,
+          "oversized_rejected_total": 0,
+          "queue_rejected_total": 0,
+          "queued": 0,
+          "service_micros_total": 63074,
+          "timed_out_total": 0,
+          "wait_micros_total": 0
+        },
+        "ordinal": 14,
+        "process_io": {
+          "physical_read_bytes": 0,
+          "physical_write_bytes": 4096,
+          "read_calls": 4799,
+          "write_calls": 1
+        },
+        "replay_admissions": 33,
+        "replay_peak_bytes": 44914542,
+        "thread_cpu": {
+          "execution_ns": 2458108900,
+          "run_delay_ns": 8800,
+          "timeslices": 7
+        },
+        "wall_ns": 2475665362
+      },
+      {
+        "commit_recovery_io": {
+          "admitted_bytes_total": 366109355,
+          "admitted_total": 4849,
+          "cancelled_total": 0,
+          "completed_bytes_total": 365854225,
+          "completed_total": 4849,
+          "data_admitted_total": 4792,
+          "deadline_promoted_total": 0,
+          "failed_total": 0,
+          "inflight_bytes": 0,
+          "inflight_operations": 0,
+          "metadata_admitted_total": 57,
+          "oversized_rejected_total": 0,
+          "queue_rejected_total": 0,
+          "queued": 0,
+          "service_micros_total": 80145,
+          "timed_out_total": 0,
+          "wait_micros_total": 0
+        },
+        "ordinal": 15,
+        "process_io": {
+          "physical_read_bytes": 0,
+          "physical_write_bytes": 4096,
+          "read_calls": 4799,
+          "write_calls": 1
+        },
+        "replay_admissions": 33,
+        "replay_peak_bytes": 44914542,
+        "thread_cpu": {
+          "execution_ns": 2646618000,
+          "run_delay_ns": 121800,
+          "timeslices": 15
+        },
+        "wall_ns": 2678849573
+      },
+      {
+        "commit_recovery_io": {
+          "admitted_bytes_total": 366109355,
+          "admitted_total": 4849,
+          "cancelled_total": 0,
+          "completed_bytes_total": 365854225,
+          "completed_total": 4849,
+          "data_admitted_total": 4792,
+          "deadline_promoted_total": 0,
+          "failed_total": 0,
+          "inflight_bytes": 0,
+          "inflight_operations": 0,
+          "metadata_admitted_total": 57,
+          "oversized_rejected_total": 0,
+          "queue_rejected_total": 0,
+          "queued": 0,
+          "service_micros_total": 67362,
+          "timed_out_total": 0,
+          "wait_micros_total": 0
+        },
+        "ordinal": 16,
+        "process_io": {
+          "physical_read_bytes": 0,
+          "physical_write_bytes": 4096,
+          "read_calls": 4799,
+          "write_calls": 1
+        },
+        "replay_admissions": 33,
+        "replay_peak_bytes": 44914542,
+        "thread_cpu": {
+          "execution_ns": 2634055400,
+          "run_delay_ns": 78200,
+          "timeslices": 13
+        },
+        "wall_ns": 2657046973
+      },
+      {
+        "commit_recovery_io": {
+          "admitted_bytes_total": 366109355,
+          "admitted_total": 4849,
+          "cancelled_total": 0,
+          "completed_bytes_total": 365854225,
+          "completed_total": 4849,
+          "data_admitted_total": 4792,
+          "deadline_promoted_total": 0,
+          "failed_total": 0,
+          "inflight_bytes": 0,
+          "inflight_operations": 0,
+          "metadata_admitted_total": 57,
+          "oversized_rejected_total": 0,
+          "queue_rejected_total": 0,
+          "queued": 0,
+          "service_micros_total": 72343,
+          "timed_out_total": 0,
+          "wait_micros_total": 0
+        },
+        "ordinal": 17,
+        "process_io": {
+          "physical_read_bytes": 0,
+          "physical_write_bytes": 4096,
+          "read_calls": 4799,
+          "write_calls": 1
+        },
+        "replay_admissions": 33,
+        "replay_peak_bytes": 44914542,
+        "thread_cpu": {
+          "execution_ns": 2654775600,
+          "run_delay_ns": 156100,
+          "timeslices": 24
+        },
+        "wall_ns": 2677663275
+      },
+      {
+        "commit_recovery_io": {
+          "admitted_bytes_total": 366109355,
+          "admitted_total": 4849,
+          "cancelled_total": 0,
+          "completed_bytes_total": 365854225,
+          "completed_total": 4849,
+          "data_admitted_total": 4792,
+          "deadline_promoted_total": 0,
+          "failed_total": 0,
+          "inflight_bytes": 0,
+          "inflight_operations": 0,
+          "metadata_admitted_total": 57,
+          "oversized_rejected_total": 0,
+          "queue_rejected_total": 0,
+          "queued": 0,
+          "service_micros_total": 73641,
+          "timed_out_total": 0,
+          "wait_micros_total": 0
+        },
+        "ordinal": 18,
+        "process_io": {
+          "physical_read_bytes": 0,
+          "physical_write_bytes": 4096,
+          "read_calls": 4799,
+          "write_calls": 1
+        },
+        "replay_admissions": 33,
+        "replay_peak_bytes": 44914542,
+        "thread_cpu": {
+          "execution_ns": 2576752100,
+          "run_delay_ns": 113300,
+          "timeslices": 22
+        },
+        "wall_ns": 2603529883
+      },
+      {
+        "commit_recovery_io": {
+          "admitted_bytes_total": 366109355,
+          "admitted_total": 4849,
+          "cancelled_total": 0,
+          "completed_bytes_total": 365854225,
+          "completed_total": 4849,
+          "data_admitted_total": 4792,
+          "deadline_promoted_total": 0,
+          "failed_total": 0,
+          "inflight_bytes": 0,
+          "inflight_operations": 0,
+          "metadata_admitted_total": 57,
+          "oversized_rejected_total": 0,
+          "queue_rejected_total": 0,
+          "queued": 0,
+          "service_micros_total": 66006,
+          "timed_out_total": 0,
+          "wait_micros_total": 0
+        },
+        "ordinal": 19,
+        "process_io": {
+          "physical_read_bytes": 0,
+          "physical_write_bytes": 4096,
+          "read_calls": 4799,
+          "write_calls": 1
+        },
+        "replay_admissions": 33,
+        "replay_peak_bytes": 44914542,
+        "thread_cpu": {
+          "execution_ns": 2678642700,
+          "run_delay_ns": 28300,
+          "timeslices": 10
+        },
+        "wall_ns": 2699014482
+      },
+      {
+        "commit_recovery_io": {
+          "admitted_bytes_total": 366109355,
+          "admitted_total": 4849,
+          "cancelled_total": 0,
+          "completed_bytes_total": 365854225,
+          "completed_total": 4849,
+          "data_admitted_total": 4792,
+          "deadline_promoted_total": 0,
+          "failed_total": 0,
+          "inflight_bytes": 0,
+          "inflight_operations": 0,
+          "metadata_admitted_total": 57,
+          "oversized_rejected_total": 0,
+          "queue_rejected_total": 0,
+          "queued": 0,
+          "service_micros_total": 76545,
+          "timed_out_total": 0,
+          "wait_micros_total": 0
+        },
+        "ordinal": 20,
+        "process_io": {
+          "physical_read_bytes": 0,
+          "physical_write_bytes": 4096,
+          "read_calls": 4799,
+          "write_calls": 1
+        },
+        "replay_admissions": 33,
+        "replay_peak_bytes": 44914542,
+        "thread_cpu": {
+          "execution_ns": 2480715000,
+          "run_delay_ns": 170800,
+          "timeslices": 25
+        },
+        "wall_ns": 2513442980
+      },
+      {
+        "commit_recovery_io": {
+          "admitted_bytes_total": 366109355,
+          "admitted_total": 4849,
+          "cancelled_total": 0,
+          "completed_bytes_total": 365854225,
+          "completed_total": 4849,
+          "data_admitted_total": 4792,
+          "deadline_promoted_total": 0,
+          "failed_total": 0,
+          "inflight_bytes": 0,
+          "inflight_operations": 0,
+          "metadata_admitted_total": 57,
+          "oversized_rejected_total": 0,
+          "queue_rejected_total": 0,
+          "queued": 0,
+          "service_micros_total": 69773,
+          "timed_out_total": 0,
+          "wait_micros_total": 0
+        },
+        "ordinal": 21,
+        "process_io": {
+          "physical_read_bytes": 0,
+          "physical_write_bytes": 4096,
+          "read_calls": 4799,
+          "write_calls": 1
+        },
+        "replay_admissions": 33,
+        "replay_peak_bytes": 44914542,
+        "thread_cpu": {
+          "execution_ns": 2468417000,
+          "run_delay_ns": 35900,
+          "timeslices": 15
+        },
+        "wall_ns": 2492567574
+      },
+      {
+        "commit_recovery_io": {
+          "admitted_bytes_total": 366109355,
+          "admitted_total": 4849,
+          "cancelled_total": 0,
+          "completed_bytes_total": 365854225,
+          "completed_total": 4849,
+          "data_admitted_total": 4792,
+          "deadline_promoted_total": 0,
+          "failed_total": 0,
+          "inflight_bytes": 0,
+          "inflight_operations": 0,
+          "metadata_admitted_total": 57,
+          "oversized_rejected_total": 0,
+          "queue_rejected_total": 0,
+          "queued": 0,
+          "service_micros_total": 96882,
+          "timed_out_total": 0,
+          "wait_micros_total": 0
+        },
+        "ordinal": 22,
+        "process_io": {
+          "physical_read_bytes": 0,
+          "physical_write_bytes": 4096,
+          "read_calls": 4799,
+          "write_calls": 1
+        },
+        "replay_admissions": 33,
+        "replay_peak_bytes": 44914542,
+        "thread_cpu": {
+          "execution_ns": 2562159500,
+          "run_delay_ns": 270600,
+          "timeslices": 19
+        },
+        "wall_ns": 2611386273
+      },
+      {
+        "commit_recovery_io": {
+          "admitted_bytes_total": 366109355,
+          "admitted_total": 4849,
+          "cancelled_total": 0,
+          "completed_bytes_total": 365854225,
+          "completed_total": 4849,
+          "data_admitted_total": 4792,
+          "deadline_promoted_total": 0,
+          "failed_total": 0,
+          "inflight_bytes": 0,
+          "inflight_operations": 0,
+          "metadata_admitted_total": 57,
+          "oversized_rejected_total": 0,
+          "queue_rejected_total": 0,
+          "queued": 0,
+          "service_micros_total": 61470,
+          "timed_out_total": 0,
+          "wait_micros_total": 0
+        },
+        "ordinal": 23,
+        "process_io": {
+          "physical_read_bytes": 0,
+          "physical_write_bytes": 4096,
+          "read_calls": 4799,
+          "write_calls": 1
+        },
+        "replay_admissions": 33,
+        "replay_peak_bytes": 44914542,
+        "thread_cpu": {
+          "execution_ns": 2507900400,
+          "run_delay_ns": 64200,
+          "timeslices": 14
+        },
+        "wall_ns": 2527012680
+      },
+      {
+        "commit_recovery_io": {
+          "admitted_bytes_total": 366109355,
+          "admitted_total": 4849,
+          "cancelled_total": 0,
+          "completed_bytes_total": 365854225,
+          "completed_total": 4849,
+          "data_admitted_total": 4792,
+          "deadline_promoted_total": 0,
+          "failed_total": 0,
+          "inflight_bytes": 0,
+          "inflight_operations": 0,
+          "metadata_admitted_total": 57,
+          "oversized_rejected_total": 0,
+          "queue_rejected_total": 0,
+          "queued": 0,
+          "service_micros_total": 78865,
+          "timed_out_total": 0,
+          "wait_micros_total": 0
+        },
+        "ordinal": 24,
+        "process_io": {
+          "physical_read_bytes": 0,
+          "physical_write_bytes": 4096,
+          "read_calls": 4799,
+          "write_calls": 1
+        },
+        "replay_admissions": 33,
+        "replay_peak_bytes": 44914542,
+        "thread_cpu": {
+          "execution_ns": 2579061600,
+          "run_delay_ns": 86000,
+          "timeslices": 17
+        },
+        "wall_ns": 2610256793
+      },
+      {
+        "commit_recovery_io": {
+          "admitted_bytes_total": 366109355,
+          "admitted_total": 4849,
+          "cancelled_total": 0,
+          "completed_bytes_total": 365854225,
+          "completed_total": 4849,
+          "data_admitted_total": 4792,
+          "deadline_promoted_total": 0,
+          "failed_total": 0,
+          "inflight_bytes": 0,
+          "inflight_operations": 0,
+          "metadata_admitted_total": 57,
+          "oversized_rejected_total": 0,
+          "queue_rejected_total": 0,
+          "queued": 0,
+          "service_micros_total": 58202,
+          "timed_out_total": 0,
+          "wait_micros_total": 0
+        },
+        "ordinal": 25,
+        "process_io": {
+          "physical_read_bytes": 0,
+          "physical_write_bytes": 4096,
+          "read_calls": 4799,
+          "write_calls": 1
+        },
+        "replay_admissions": 33,
+        "replay_peak_bytes": 44914542,
+        "thread_cpu": {
+          "execution_ns": 2554887900,
+          "run_delay_ns": 27200,
+          "timeslices": 13
+        },
+        "wall_ns": 2564758693
+      },
+      {
+        "commit_recovery_io": {
+          "admitted_bytes_total": 366109355,
+          "admitted_total": 4849,
+          "cancelled_total": 0,
+          "completed_bytes_total": 365854225,
+          "completed_total": 4849,
+          "data_admitted_total": 4792,
+          "deadline_promoted_total": 0,
+          "failed_total": 0,
+          "inflight_bytes": 0,
+          "inflight_operations": 0,
+          "metadata_admitted_total": 57,
+          "oversized_rejected_total": 0,
+          "queue_rejected_total": 0,
+          "queued": 0,
+          "service_micros_total": 80692,
+          "timed_out_total": 0,
+          "wait_micros_total": 0
+        },
+        "ordinal": 26,
+        "process_io": {
+          "physical_read_bytes": 0,
+          "physical_write_bytes": 4096,
+          "read_calls": 4799,
+          "write_calls": 1
+        },
+        "replay_admissions": 33,
+        "replay_peak_bytes": 44914542,
+        "thread_cpu": {
+          "execution_ns": 2476589900,
+          "run_delay_ns": 125400,
+          "timeslices": 19
+        },
+        "wall_ns": 2512021598
+      },
+      {
+        "commit_recovery_io": {
+          "admitted_bytes_total": 366109355,
+          "admitted_total": 4849,
+          "cancelled_total": 0,
+          "completed_bytes_total": 365854225,
+          "completed_total": 4849,
+          "data_admitted_total": 4792,
+          "deadline_promoted_total": 0,
+          "failed_total": 0,
+          "inflight_bytes": 0,
+          "inflight_operations": 0,
+          "metadata_admitted_total": 57,
+          "oversized_rejected_total": 0,
+          "queue_rejected_total": 0,
+          "queued": 0,
+          "service_micros_total": 67499,
+          "timed_out_total": 0,
+          "wait_micros_total": 0
+        },
+        "ordinal": 27,
+        "process_io": {
+          "physical_read_bytes": 0,
+          "physical_write_bytes": 4096,
+          "read_calls": 4799,
+          "write_calls": 1
+        },
+        "replay_admissions": 33,
+        "replay_peak_bytes": 44914542,
+        "thread_cpu": {
+          "execution_ns": 2471263300,
+          "run_delay_ns": 41000,
+          "timeslices": 11
+        },
+        "wall_ns": 2492274009
+      },
+      {
+        "commit_recovery_io": {
+          "admitted_bytes_total": 366109355,
+          "admitted_total": 4849,
+          "cancelled_total": 0,
+          "completed_bytes_total": 365854225,
+          "completed_total": 4849,
+          "data_admitted_total": 4792,
+          "deadline_promoted_total": 0,
+          "failed_total": 0,
+          "inflight_bytes": 0,
+          "inflight_operations": 0,
+          "metadata_admitted_total": 57,
+          "oversized_rejected_total": 0,
+          "queue_rejected_total": 0,
+          "queued": 0,
+          "service_micros_total": 95808,
+          "timed_out_total": 0,
+          "wait_micros_total": 0
+        },
+        "ordinal": 28,
+        "process_io": {
+          "physical_read_bytes": 0,
+          "physical_write_bytes": 4096,
+          "read_calls": 4799,
+          "write_calls": 1
+        },
+        "replay_admissions": 33,
+        "replay_peak_bytes": 44914542,
+        "thread_cpu": {
+          "execution_ns": 2572220500,
+          "run_delay_ns": 88900,
+          "timeslices": 19
+        },
+        "wall_ns": 2616854709
+      },
+      {
+        "commit_recovery_io": {
+          "admitted_bytes_total": 366109355,
+          "admitted_total": 4849,
+          "cancelled_total": 0,
+          "completed_bytes_total": 365854225,
+          "completed_total": 4849,
+          "data_admitted_total": 4792,
+          "deadline_promoted_total": 0,
+          "failed_total": 0,
+          "inflight_bytes": 0,
+          "inflight_operations": 0,
+          "metadata_admitted_total": 57,
+          "oversized_rejected_total": 0,
+          "queue_rejected_total": 0,
+          "queued": 0,
+          "service_micros_total": 72209,
+          "timed_out_total": 0,
+          "wait_micros_total": 0
+        },
+        "ordinal": 29,
+        "process_io": {
+          "physical_read_bytes": 0,
+          "physical_write_bytes": 4096,
+          "read_calls": 4799,
+          "write_calls": 1
+        },
+        "replay_admissions": 33,
+        "replay_peak_bytes": 44914542,
+        "thread_cpu": {
+          "execution_ns": 2959942400,
+          "run_delay_ns": 31200,
+          "timeslices": 9
+        },
+        "wall_ns": 2975968298
+      }
+    ],
+    "thread_cpu": {
+      "execution": {
+        "p50_ns": 2572220500,
+        "p95_ns": 2721859600,
+        "p99_ns": 2959942400,
+        "samples_ns": [
+          2536271400,
+          2528985900,
+          2495865600,
+          2581321400,
+          2411006000,
+          2492810200,
+          2638018900,
+          2615605300,
+          2561931900,
+          2721859600,
+          2695862800,
+          2612941100,
+          2572367900,
+          2606893900,
+          2458108900,
+          2646618000,
+          2634055400,
+          2654775600,
+          2576752100,
+          2678642700,
+          2480715000,
+          2468417000,
+          2562159500,
+          2507900400,
+          2579061600,
+          2554887900,
+          2476589900,
+          2471263300,
+          2572220500,
+          2959942400
+        ]
+      },
+      "run_delay": {
+        "p50_ns": 78200,
+        "p95_ns": 204500,
+        "p99_ns": 270600,
+        "samples_ns": [
+          76000,
+          22800,
+          204500,
+          73200,
+          155000,
+          81100,
+          94500,
+          58900,
+          17500,
+          152000,
+          47400,
+          147500,
+          51400,
+          127500,
+          8800,
+          121800,
+          78200,
+          156100,
+          113300,
+          28300,
+          170800,
+          35900,
+          270600,
+          64200,
+          86000,
+          27200,
+          125400,
+          41000,
+          88900,
+          31200
+        ]
+      },
+      "samples": [
+        {
+          "execution_ns": 2536271400,
+          "run_delay_ns": 76000,
+          "timeslices": 15
+        },
+        {
+          "execution_ns": 2528985900,
+          "run_delay_ns": 22800,
+          "timeslices": 23
+        },
+        {
+          "execution_ns": 2495865600,
+          "run_delay_ns": 204500,
+          "timeslices": 25
+        },
+        {
+          "execution_ns": 2581321400,
+          "run_delay_ns": 73200,
+          "timeslices": 11
+        },
+        {
+          "execution_ns": 2411006000,
+          "run_delay_ns": 155000,
+          "timeslices": 23
+        },
+        {
+          "execution_ns": 2492810200,
+          "run_delay_ns": 81100,
+          "timeslices": 13
+        },
+        {
+          "execution_ns": 2638018900,
+          "run_delay_ns": 94500,
+          "timeslices": 19
+        },
+        {
+          "execution_ns": 2615605300,
+          "run_delay_ns": 58900,
+          "timeslices": 13
+        },
+        {
+          "execution_ns": 2561931900,
+          "run_delay_ns": 17500,
+          "timeslices": 9
+        },
+        {
+          "execution_ns": 2721859600,
+          "run_delay_ns": 152000,
+          "timeslices": 24
+        },
+        {
+          "execution_ns": 2695862800,
+          "run_delay_ns": 47400,
+          "timeslices": 9
+        },
+        {
+          "execution_ns": 2612941100,
+          "run_delay_ns": 147500,
+          "timeslices": 20
+        },
+        {
+          "execution_ns": 2572367900,
+          "run_delay_ns": 51400,
+          "timeslices": 12
+        },
+        {
+          "execution_ns": 2606893900,
+          "run_delay_ns": 127500,
+          "timeslices": 20
+        },
+        {
+          "execution_ns": 2458108900,
+          "run_delay_ns": 8800,
+          "timeslices": 7
+        },
+        {
+          "execution_ns": 2646618000,
+          "run_delay_ns": 121800,
+          "timeslices": 15
+        },
+        {
+          "execution_ns": 2634055400,
+          "run_delay_ns": 78200,
+          "timeslices": 13
+        },
+        {
+          "execution_ns": 2654775600,
+          "run_delay_ns": 156100,
+          "timeslices": 24
+        },
+        {
+          "execution_ns": 2576752100,
+          "run_delay_ns": 113300,
+          "timeslices": 22
+        },
+        {
+          "execution_ns": 2678642700,
+          "run_delay_ns": 28300,
+          "timeslices": 10
+        },
+        {
+          "execution_ns": 2480715000,
+          "run_delay_ns": 170800,
+          "timeslices": 25
+        },
+        {
+          "execution_ns": 2468417000,
+          "run_delay_ns": 35900,
+          "timeslices": 15
+        },
+        {
+          "execution_ns": 2562159500,
+          "run_delay_ns": 270600,
+          "timeslices": 19
+        },
+        {
+          "execution_ns": 2507900400,
+          "run_delay_ns": 64200,
+          "timeslices": 14
+        },
+        {
+          "execution_ns": 2579061600,
+          "run_delay_ns": 86000,
+          "timeslices": 17
+        },
+        {
+          "execution_ns": 2554887900,
+          "run_delay_ns": 27200,
+          "timeslices": 13
+        },
+        {
+          "execution_ns": 2476589900,
+          "run_delay_ns": 125400,
+          "timeslices": 19
+        },
+        {
+          "execution_ns": 2471263300,
+          "run_delay_ns": 41000,
+          "timeslices": 11
+        },
+        {
+          "execution_ns": 2572220500,
+          "run_delay_ns": 88900,
+          "timeslices": 19
+        },
+        {
+          "execution_ns": 2959942400,
+          "run_delay_ns": 31200,
+          "timeslices": 9
+        }
+      ],
+      "timeslices": {
+        "p50_ns": 15,
+        "p95_ns": 25,
+        "p99_ns": 25,
+        "samples_ns": [
+          15,
+          23,
+          25,
+          11,
+          23,
+          13,
+          19,
+          13,
+          9,
+          24,
+          9,
+          20,
+          12,
+          20,
+          7,
+          15,
+          13,
+          24,
+          22,
+          10,
+          25,
+          15,
+          19,
+          14,
+          17,
+          13,
+          19,
+          11,
+          19,
+          9
+        ]
+      }
+    },
+    "wall": {
+      "p50_ns": 2601775057,
+      "p95_ns": 2752428292,
+      "p99_ns": 2975968298,
+      "samples_ns": [
+        2545508461,
+        2549813461,
+        2512891760,
+        2600533483,
+        2457740983,
+        2520203683,
+        2650385509,
+        2656654110,
+        2600885410,
+        2752428292,
+        2713251492,
+        2639160486,
+        2601775057,
+        2621498257,
+        2475665362,
+        2678849573,
+        2657046973,
+        2677663275,
+        2603529883,
+        2699014482,
+        2513442980,
+        2492567574,
+        2611386273,
+        2527012680,
+        2610256793,
+        2564758693,
+        2512021598,
+        2492274009,
+        2616854709,
+        2975968298
+      ]
+    }
+  },
+  "schema": "cognivium-memory-consolidation-durable-pipeline-v1",
+  "verify": {
+    "commit_seq": 16513,
+    "process_io": {
+      "physical_read_bytes": 0,
+      "physical_write_bytes": 0,
+      "read_calls": 1745,
+      "write_calls": 0
+    },
+    "thread_cpu": {
+      "execution_ns": 1999180200,
+      "run_delay_ns": 13400,
+      "timeslices": 3
+    },
+    "wall_ns": 2000790387
+  }
+}

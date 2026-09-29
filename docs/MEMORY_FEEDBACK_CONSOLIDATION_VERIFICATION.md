@@ -70,13 +70,21 @@ operation 20～25。C ABI mutation从open配置的credential派生主体和权�
   报告命名空间位于`/dev/sdd1` ext4，但resident State/已解码record使physical read/write为0，只认证算法和内存所有权；
 - replay精确额度成功、少1 byte可重试失败且零apply；在线提交、WAL重开和`Database::verify`的replay admission分别为
   0、1、2并始终used=0，证明在线与恢复额度隔离且capability覆盖两条重放路径；
+- [完整耐久管线报告](performance-reports/2026-09-29-memory-consolidation-durable-pipeline-x86-64-persistent-ext4.json)
+  通过正式API耐久建立64 source/16,384 Feedback/524,288 Evidence引用夹具，随后执行3次warmup与30次唯一提交。
+  wall P95/P99为260.849/270.725 ms，线程CPU P95/P99为110.547/115.778 ms，30次physical writes为
+  43,671,552 bytes；每次WAL约1.452 MiB，online child峰值51,336,331 bytes并归零；
+- 同一报告执行30次完整warm/mixed重开并逐次复核33个proof/派生Memory，wall P95/P99为2.752/2.976秒，
+  replay child峰值44,914,542 bytes并归零；四个WAL不确定点的专用oracle证明不完整/完整frame重开后严格收敛为
+  零次/一次逻辑提交；
 - OpenAPI YAML可解析，共享endpoint manifest与Python/TypeScript实现逐项对拍；新增生产Rust文件均远低于3,000行。
 
 ## 尚未关闭的硬门禁
 
-- 10k/100k/1m feedback偏斜、64×256完整事务的WAL/Storage/fsync、并发写入干扰、deadline和受控RSS/cgroup报告；
-  64×256 resident两遍计划、单目标256条重复Evidence去重和父池拒绝原子性已覆盖，但不能代替完整事务与介质证据；
-- WAL每个持久边界的Error/panic/process-exit矩阵，以及proof/Memory/audit/Outbox/index均不可出现半状态的进程级证明；
+- 10k/100k/1m feedback偏斜、64×256并发写入干扰、deadline和受控RSS/cgroup报告；完整事务已覆盖持久Virtual Disk，
+  但不能代替物理HDD cold/warm与干扰证据；
+- Storage publication以及WAL其余持久边界的Error/panic/process-exit矩阵，proof/Memory/audit/Outbox/index均不可出现
+  半状态的进程级证明；四个WAL Error边界的Memory巩固专用收敛oracle已经覆盖；
 - Python/TypeScript/MCP经真实production daemon执行本批六个端点的进程E2E；
 - 指定物理HDD的cold/warm、逐提交sync、checkpoint/backup干扰与恢复I/O证据；
 - 当前提交的原生x86-64和ARM64全量门禁、跨架构持久字节消费和长期soak；

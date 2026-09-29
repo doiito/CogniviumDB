@@ -157,6 +157,8 @@ mod memory_consolidation;
 #[cfg(all(test, not(feature = "fault-injection")))]
 mod memory_consolidation_bench;
 mod memory_consolidation_memory;
+#[cfg(all(test, not(feature = "fault-injection")))]
+mod memory_consolidation_pipeline_bench;
 mod memory_consolidation_plan;
 mod memory_consolidation_replay;
 #[cfg(test)]
