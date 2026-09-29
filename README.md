@@ -67,6 +67,8 @@ repair发布准备实现完整候选namespace身份快照、语义验证器写�
 
 [ADR-0290](docs/adr/0290-portable-fp16-bf16-sq8-quantizers.md)补齐可注册 FP16、BF16 与 generation-segment SQ8 provider，并以独立量化图 ID 接入 ANN。三种 portable artifact 均绑定 metric/shape/seed、分段 CRC 和完整 payload 摘要，支持 L2/L2-square/Cosine/Inner Product；近似分数只生成候选，最终结果仍由 FP32 authority 精排。4,096×128 合成 production profile 的完整 artifact/raw 分别约为 0.5001/0.5001/0.2505，但 portable 扫描 CPU 均未优于 exact，故保持显式 opt-in；详见[可移植标量量化验证](docs/SCALAR_QUANTIZATION_VERIFICATION.md)。
 
+[ADR-0339](docs/adr/0339-product-opq-binary-quantization.md)新增模块化PQ8-d12、48维块OPQ8-d12和centered FHT sign-scale Binary分段provider。训练、模型/page wire、固定宽码与查询状态均位于独立crate，format 1.3只通过通用SPI组合，并始终保留FP32 authority最终精排。4,096×96合成profile中OPQ在同码宽下将Recall@10从PQ的0.7875提高到0.8625；Binary为0.7750且portable扫描优势有限，因此三者仍显式opt-in，默认RaBitQ4不变。实现和未关闭的领域、物理介质、双原生门禁见[PQ、Block-OPQ与Binary候选量化验证](docs/PRODUCT_QUANTIZATION_VERIFICATION.md)。
+
 [ADR-0288](docs/adr/0288-hyperbolic-vector-metrics.md)已交付显式 opt-in 的 Poincaré Ball 与 Lorentz Hyperboloid、可配置曲率、稳定精确测地距离及模型等距互转。独立 metric kernel SPI 被图 ANN、FP32 authority 精排和分页零分配页扫描共同复用；旧图 artifact 保持兼容，不支持双曲几何的量化后端在准入前失败关闭。该能力面向本体/分类层级，不把普通文本 embedding 重新解释成双曲向量，也不替代现有 BM25/dense/learned-sparse/graph 通道。当前持久 ext4 warm smoke 仅为共享虚拟盘证据，原生 ARM64、物理 HDD、领域质量和 SIMD 消融仍开放，详见[双曲向量验证](docs/HYPERBOLIC_VECTOR_VERIFICATION.md)。
 
 [ADR-0289](docs/adr/0289-complete-p0-vector-distance-semantics.md)已补齐 L2-square、Inner Product 与 `none/on_write/query_time/on_write_and_query` 四种显式归一化策略。统一数值内核贯通图候选、ANN 精排、分页 external build/range scan/rerank/delta；图 v3 持久化完整语义并兼容读取 v1/v2，不支持新语义的量化后端在资源准入前失败关闭。production 持久盘 smoke 与完整软件门禁已通过，物理 HDD、原生 ARM64 和领域质量仍是发布硬门禁，详见[P0 向量距离验证](docs/P0_VECTOR_METRIC_VERIFICATION.md)。

@@ -59,6 +59,7 @@ cargo test --locked --offline --profile production \
 - 原生 Linux ARM64 的相同 golden、功能、E2E 和 30 样本性能；
 - 指定物理 HDD/NVMe 的 cold/warm、query+rebuild、并发和尾延迟；
 - profile 证明热点后才评估 AVX2/AVX-512/NEON；
-- PQ、OPQ、Binary 与 Extended 4/7-bit 的独立训练、格式和质量门禁。
+- Extended 4/7-bit 的独立发布门禁；PQ、OPQ与Binary的软件切片已由
+  [ADR-0339](adr/0339-product-opq-binary-quantization.md)交付，但其领域、物理介质和双原生认证仍独立开放。
 
 上述证据完成前，三种算法保持显式 opt-in，不能替代发布硬门禁。

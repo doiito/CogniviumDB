@@ -1,6 +1,6 @@
 # ADR 0339：PQ、Block-OPQ 与 Binary 候选量化
 
-- 状态：Accepted；实现与非功能认证进行中
+- 状态：Accepted；软件切片已实现，生产认证Partial
 - 日期：2026-09-30
 - 关联：ADR-0278、ADR-0290、ADR-0296、ADR-0309、ADR-0328
 
@@ -112,6 +112,13 @@ offset/length及固定码宽。模型digest覆盖完整artifact并绑定format 1
 5. 注册到Engine的分段量化registry，以显式format 1.3配置完成build/open/query/restart/scrub/backup E2E；
 6. 如需热层ANN，再通过独立的segmented-to-whole adapter接入`VectorQuantizer`，不得复制算法wire；
 7. 在真实领域集、原生x86-64/ARM64和目标HDD/NVMe上完成质量与性能认证，再决定默认策略或SIMD布局。
+
+## 实现快照
+
+步骤1～5已经由提交`c2f28f8a605302c0f47ed653cbead6281f7d550f`实现。独立crate、三个provider、训练与
+wire、fixed-width端口、Engine registry和format 1.3 build/query/scrub/restart E2E均已落地；证据见
+[PQ、Block-OPQ与Binary候选量化验证](../PRODUCT_QUANTIZATION_VERIFICATION.md)。步骤6仍为按需能力，步骤7的
+领域集、物理介质和双原生证据是首次发布硬门禁，因此本ADR不能标记为生产认证Complete，也不改变默认RaBitQ4。
 
 ## 验收与硬门禁
 
