@@ -52,7 +52,7 @@ jobs:
           COGNIVIUM_MCP_FUZZ_TOOLCHAIN: nightly-2026-09-03
         run: ./scripts/test-mcp-server-fuzz.sh
       - name: Upload successful fuzz evidence
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: mcp-fuzz-${{ matrix.architecture }}
           path: |
@@ -63,7 +63,7 @@ jobs:
           retention-days: 30
       - name: Upload failure artifacts and logs
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: mcp-fuzz-failure-${{ matrix.architecture }}
           path: |
