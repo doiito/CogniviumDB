@@ -154,6 +154,10 @@ mod memory;
 #[cfg(all(test, not(feature = "fault-injection")))]
 mod memory_bench;
 mod memory_consolidation;
+#[cfg(all(test, not(feature = "fault-injection")))]
+mod memory_consolidation_bench;
+mod memory_consolidation_memory;
+mod memory_consolidation_plan;
 #[cfg(test)]
 mod memory_consolidation_tests;
 mod memory_feedback;
@@ -480,6 +484,11 @@ pub struct MetricsSnapshot {
     pub query_wire_allocation_failures_total: u64,
     pub query_wire_serialization_failures_total: u64,
     pub query_wire_contract_failures_total: u64,
+    pub memory_consolidation_memory: cognivium_common::MemoryUsage,
+    pub memory_consolidation_memory_admissions_total: u64,
+    pub memory_consolidation_memory_rejections_total: u64,
+    pub memory_consolidation_memory_last_required_bytes: u64,
+    pub memory_consolidation_memory_maximum_required_bytes: u64,
     pub query_page_active_sessions: usize,
     pub query_page_active_tokens: usize,
     pub query_page_issued_sessions_total: u64,
@@ -776,6 +785,7 @@ pub struct Database {
     index_memory: IndexMemoryRuntime,
     query_result_memory: query::result_memory::QueryResultMemory,
     query_wire_memory: query_wire::QueryWireMemory,
+    memory_consolidation_memory: memory_consolidation_memory::MemoryConsolidationMemory,
     ordered_identities: Arc<dyn OrderedIdentityDirectory>,
     query_pages: query::page::QueryPageRegistry,
     paged_vector_query_memory: PagedVectorQueryMemory,
@@ -1001,6 +1011,12 @@ impl Database {
                 .memory_pool(config.resources.query_wire_memory_hard_bytes)
                 .map_err(resource_error)?,
         );
+        let memory_consolidation_memory =
+            memory_consolidation_memory::MemoryConsolidationMemory::new(
+                resource_governor
+                    .memory_pool(config.resources.memory_consolidation_memory_hard_bytes)
+                    .map_err(resource_error)?,
+            );
         let ordered_identity_memory = resource_governor
             .memory_pool(config.resources.ordered_identity_memory_hard_bytes)
             .map_err(resource_error)?;
@@ -1362,6 +1378,7 @@ impl Database {
             index_memory,
             query_result_memory,
             query_wire_memory,
+            memory_consolidation_memory,
             ordered_identities: ordered_identity_rebuild.directory,
             query_pages,
             paged_vector_query_memory,

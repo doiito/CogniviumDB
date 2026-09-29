@@ -1,20 +1,9 @@
+use cognivium_common::stream_io::DigestWriter;
 use serde::Serialize;
 
 use super::*;
 
-const LESSON_POLICY_ID: &str = "builtin.memory.derive-lesson";
-const PROCEDURE_POLICY_ID: &str = "builtin.memory.reinforce-procedure";
 const CONSOLIDATION_POLICY_VERSION: u32 = 1;
-
-#[derive(Debug)]
-struct PolicyEvaluation {
-    sources: Vec<MemoryVersionRef>,
-    feedback_ids: Vec<String>,
-    execution_receipt_ids: Vec<String>,
-    evidence_ids: Vec<String>,
-    target_kind: MemoryKind,
-    policy_id: &'static str,
-}
 
 #[derive(Serialize)]
 struct ConsolidationProofV1<'a> {
@@ -70,7 +59,7 @@ impl Database {
         let consolidation_id = resource_id(tenant, "memory-consolidation");
         let state = self.state.read().map_err(lock_error)?;
         let seq = next_sequence(&state)?;
-        let (consolidation, memory) = build_artifacts(
+        let (consolidation, memory, _memory_admission) = build_artifacts(
             &state,
             tenant,
             request,
@@ -79,6 +68,7 @@ impl Database {
             evaluated_at,
             seq,
             Some((started, deadline)),
+            Some(&self.memory_consolidation_memory),
         )?;
         drop(state);
 
@@ -152,6 +142,7 @@ pub(super) fn validate_consolidation_transition(
         consolidation.evaluated_at,
         seq,
         None,
+        None,
     )
     .map_err(as_corruption)?;
     if expected.0 != *consolidation || expected.1 != *memory {
@@ -194,8 +185,8 @@ pub(super) fn apply_consolidation_transition(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn build_artifacts(
-    state: &State,
+fn build_artifacts<'a>(
+    state: &'a State,
     tenant: &str,
     request: &MemoryConsolidationRequest,
     target_memory_id: &str,
@@ -203,7 +194,12 @@ fn build_artifacts(
     evaluated_at: TimestampMillis,
     seq: u64,
     deadline: Option<(Instant, Duration)>,
-) -> Result<(MemoryConsolidationRecord, MemoryRecord)> {
+    memory_budget: Option<&'a memory_consolidation_memory::MemoryConsolidationMemory>,
+) -> Result<(
+    MemoryConsolidationRecord,
+    MemoryRecord,
+    Option<memory_consolidation_memory::MemoryConsolidationAdmission<'a>>,
+)> {
     check_deadline(deadline)?;
     if state.resource.memories.contains_key(target_memory_id)
         || state
@@ -230,7 +226,14 @@ fn build_artifacts(
             "memory consolidation evaluation timestamp must be positive".into(),
         ));
     }
-    let evaluation = evaluate_policy(state, tenant, request, evaluated_at, deadline)?;
+    let evaluation = memory_consolidation_plan::evaluate(
+        state,
+        tenant,
+        request,
+        evaluated_at,
+        deadline,
+        memory_budget,
+    )?;
     let authority_snapshot = state.commit_seq;
     let canonical_content =
         canonical_json(&request.content, SemanticLimits::default()).map_err(semantic_error)?;
@@ -255,7 +258,10 @@ fn build_artifacts(
         policy_id: evaluation.policy_id,
         policy_version: CONSOLIDATION_POLICY_VERSION,
     };
-    let proof_digest = Digest::blake3(&serde_json::to_vec(&proof)?);
+    let mut proof_writer = DigestWriter::default();
+    serde_json::to_writer(&mut proof_writer, &proof)?;
+    let (proof_digest, _) = proof_writer.finish();
+    let proof_digest = Digest::from_blake3_bytes(proof_digest);
     let consolidation = MemoryConsolidationRecord {
         id: consolidation_id.to_owned(),
         tenant_id: tenant.to_owned(),
@@ -296,163 +302,7 @@ fn build_artifacts(
             proof_digest,
         }),
     };
-    Ok((consolidation, memory))
-}
-
-fn evaluate_policy(
-    state: &State,
-    tenant: &str,
-    request: &MemoryConsolidationRequest,
-    evaluated_at: TimestampMillis,
-    deadline: Option<(Instant, Duration)>,
-) -> Result<PolicyEvaluation> {
-    let mut sources = request.source_memories.clone();
-    sources.sort();
-    let mut source_records = Vec::with_capacity(sources.len());
-    for source in &sources {
-        check_deadline(deadline)?;
-        let memory = state
-            .resource
-            .memories
-            .get(&source.memory_id)
-            .filter(|memory| {
-                memory.tenant_id == tenant
-                    && memory.version == source.version
-                    && memory.system_to.is_none()
-                    && !memory.deleted
-                    && memory.expires_at.is_none_or(|expiry| evaluated_at < expiry)
-            })
-            .ok_or_else(|| {
-                policy_conflict("source memory is missing, stale, deleted or expired")
-            })?;
-        if memory.agent_id != request.agent_id {
-            return Err(policy_conflict(
-                "all source memories must belong to the target agent",
-            ));
-        }
-        source_records.push(memory);
-    }
-
-    match request.mode {
-        MemoryConsolidationMode::DeriveLesson => {
-            if source_records.len() < 2
-                || source_records
-                    .iter()
-                    .any(|memory| memory.kind != MemoryKind::Episodic)
-            {
-                return Err(policy_conflict(
-                    "derive_lesson requires at least two Episodic sources",
-                ));
-            }
-        }
-        MemoryConsolidationMode::ReinforceProcedure => {
-            if !source_records
-                .iter()
-                .any(|memory| memory.kind == MemoryKind::Procedural)
-            {
-                return Err(policy_conflict(
-                    "reinforce_procedure requires a Procedural source",
-                ));
-            }
-        }
-    }
-
-    let mut feedback = Vec::new();
-    for source in &sources {
-        check_deadline(deadline)?;
-        feedback.extend(memory_feedback::feedback_for_memory(state, tenant, source)?);
-    }
-    feedback.sort_by(|left, right| {
-        left.commit_seq
-            .cmp(&right.commit_seq)
-            .then_with(|| left.id.cmp(&right.id))
-    });
-    if feedback.iter().any(|item| item.signal.is_negative()) {
-        return Err(policy_conflict(
-            "negative source feedback prevents memory consolidation",
-        ));
-    }
-
-    let positive = feedback
-        .iter()
-        .copied()
-        .filter(|item| item.signal.is_positive())
-        .collect::<Vec<_>>();
-    let independent_actors = positive
-        .iter()
-        .filter(|item| item.actor_subject != request.agent_id)
-        .map(|item| item.actor_subject.clone())
-        .collect::<BTreeSet<_>>();
-    match request.mode {
-        MemoryConsolidationMode::DeriveLesson if independent_actors.is_empty() => {
-            return Err(policy_conflict(
-                "derive_lesson requires independent positive feedback",
-            ));
-        }
-        MemoryConsolidationMode::ReinforceProcedure => {
-            if independent_actors.len() < 2 {
-                return Err(policy_conflict(
-                    "reinforce_procedure requires two independent positive actors",
-                ));
-            }
-            if !positive
-                .iter()
-                .any(|item| item.authority == MemoryFeedbackAuthority::Reviewed)
-            {
-                return Err(policy_conflict(
-                    "reinforce_procedure requires reviewed positive feedback",
-                ));
-            }
-            if !positive.iter().any(|item| {
-                item.signal == MemoryFeedbackSignal::TaskSucceeded
-                    && item.execution_receipt_id.as_ref().is_some_and(|id| {
-                        state.resource.receipts.get(id).is_some_and(|receipt| {
-                            receipt.tenant_id == tenant && receipt.status == "succeeded"
-                        })
-                    })
-            }) {
-                return Err(policy_conflict(
-                    "reinforce_procedure requires a succeeded task receipt",
-                ));
-            }
-            if !positive.iter().any(|item| {
-                item.authority == MemoryFeedbackAuthority::Reviewed && !item.evidence_ids.is_empty()
-            }) {
-                return Err(policy_conflict(
-                    "reinforce_procedure requires reviewed evidence",
-                ));
-            }
-        }
-        _ => {}
-    }
-
-    let feedback_ids = feedback.iter().map(|item| item.id.clone()).collect();
-    let mut execution_receipt_ids = feedback
-        .iter()
-        .filter_map(|item| item.execution_receipt_id.clone())
-        .collect::<Vec<_>>();
-    execution_receipt_ids.sort();
-    execution_receipt_ids.dedup();
-    let mut evidence_ids = feedback
-        .iter()
-        .flat_map(|item| item.evidence_ids.iter().cloned())
-        .collect::<Vec<_>>();
-    evidence_ids.sort();
-    evidence_ids.dedup();
-    let (target_kind, policy_id) = match request.mode {
-        MemoryConsolidationMode::DeriveLesson => (MemoryKind::Reflective, LESSON_POLICY_ID),
-        MemoryConsolidationMode::ReinforceProcedure => {
-            (MemoryKind::Procedural, PROCEDURE_POLICY_ID)
-        }
-    };
-    Ok(PolicyEvaluation {
-        sources,
-        feedback_ids,
-        execution_receipt_ids,
-        evidence_ids,
-        target_kind,
-        policy_id,
-    })
+    Ok((consolidation, memory, evaluation.admission))
 }
 
 fn check_deadline(deadline: Option<(Instant, Duration)>) -> Result<()> {
@@ -460,12 +310,5 @@ fn check_deadline(deadline: Option<(Instant, Duration)>) -> Result<()> {
         Err(Error::DeadlineExceeded)
     } else {
         Ok(())
-    }
-}
-
-fn policy_conflict(message: &str) -> Error {
-    Error::CodedConflict {
-        code: "MEMORY_CONSOLIDATION_POLICY".into(),
-        message: message.into(),
     }
 }

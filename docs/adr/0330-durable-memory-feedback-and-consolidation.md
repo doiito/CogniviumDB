@@ -46,7 +46,8 @@ Agent自评不得改变事实状态。数据库不执行反思模型，不自主
 
 - `resource-api`只定义严格wire、枚举、尺寸上限和纯验证，不访问Engine状态；
 - `engine/memory_feedback.rs`负责目标冻结、主体唯一性、引用验证及不可变提交；
-- `engine/memory_consolidation.rs`负责有序feedback收集、policy判定、proof摘要和原子目标构造；
+- `engine/memory_consolidation.rs`负责proof和原子目标构造；ADR-0331的独立plan/memory模块负责两遍feedback扫描、
+  去重、checked内存计划及父池准入；
 - `engine/persistence.rs`只编排Integration replay，并调用两个模块的确定性验证/应用函数；
 - HTTP授权先于JSON body；SDK endpoint、OpenAPI、C ABI按追加版本同步，不复用已有operation ID；
 - 新生产Rust文件尽量不超过3000行，测试与业务实现分文件。
@@ -69,7 +70,7 @@ GET  /v1/memory-consolidations/{id}
 ## 资源、恢复与安全合同
 
 - body集合、reason、content/text、source/feedback/evidence/receipt数量均在状态锁和WAL前检查；所有乘加使用checked
-  arithmetic和fallible allocation；
+  arithmetic，巩固按ADR-0331先取得process父池额度再执行数据量相关fallible allocation，proof直接流式写入BLAKE3；
 - target有序目录使feedback查找为`O(log N + K)`，`K<=256`；巩固最多读取64×256项并受deadline限制；
 - 幂等重试返回原commit；相同actor/target的不同key返回Conflict；跨tenant、旧version、已删除/过期来源、未知引用、
   self-only反馈、负向反馈、伪造成功status和proof漂移全部失败关闭；

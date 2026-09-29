@@ -274,6 +274,43 @@ impl Wal {
     }
 }
 
+pub(super) fn validate_record_size(record: &DurableRecord) -> Result<usize> {
+    let mut counter = CountingWriter::default();
+    serde_json::to_writer(&mut counter, record)?;
+    require_frame_payload_size(counter.bytes)?;
+    Ok(counter.bytes)
+}
+
+fn require_frame_payload_size(bytes: usize) -> Result<()> {
+    if bytes > cognivium_wal::MAX_FRAME_PAYLOAD_BYTES {
+        Err(Error::InvalidInput(format!(
+            "durable record exceeds WAL frame payload limit: encoded={bytes}, limit={}",
+            cognivium_wal::MAX_FRAME_PAYLOAD_BYTES
+        )))
+    } else {
+        Ok(())
+    }
+}
+
+#[derive(Debug, Default)]
+struct CountingWriter {
+    bytes: usize,
+}
+
+impl Write for CountingWriter {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        self.bytes = self
+            .bytes
+            .checked_add(buffer.len())
+            .ok_or_else(|| io::Error::other("durable record byte count overflow"))?;
+        Ok(buffer.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 fn validate_canonical_payload(
     commit_seq: u64,
     payload: &[u8],

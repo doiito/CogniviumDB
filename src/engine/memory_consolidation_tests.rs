@@ -432,3 +432,125 @@ fn procedure_reinforcement_requires_every_independent_proof_class() {
         Error::CodedConflict { ref code, .. } if code == "MEMORY_CONSOLIDATION_POLICY"
     ));
 }
+
+#[test]
+fn consolidation_memory_rejects_before_commit_and_same_key_retries_after_reopen() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut config = DatabaseConfig::new(directory.path());
+    config.resources.memory_consolidation_memory_hard_bytes = 1;
+    let db = Database::open(config).unwrap();
+    for (key, id) in [("bounded-one", "episode-1"), ("bounded-two", "episode-2")] {
+        db.upsert_memory("tenant-a", key, &memory(id, MemoryKind::Episodic))
+            .unwrap();
+    }
+    let principal = MemoryFeedbackPrincipal::authenticated("user-a", 1, [1; 32]).unwrap();
+    db.record_memory_feedback(
+        "tenant-a",
+        "bounded-feedback",
+        &feedback(
+            target("episode-1"),
+            MemoryFeedbackSignal::Helpful,
+            Vec::new(),
+            None,
+        ),
+        &principal,
+    )
+    .unwrap();
+    let manager = MemoryFeedbackPrincipal::reviewed("manager-a", 2, [2; 32]).unwrap();
+    let request = consolidation(
+        "bounded-lesson",
+        MemoryConsolidationMode::DeriveLesson,
+        &["episode-1", "episode-2"],
+    );
+    let before = db.metrics().unwrap();
+    let audit_before = db.audit("tenant-a", 0, 100).unwrap().len();
+    let outbox_before = db.outbox("tenant-a", 0, 100).unwrap().len();
+    let error = db
+        .consolidate_memory("tenant-a", "bounded-consolidation", &request, &manager)
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        Error::Backpressure { ref code, .. } if code == "MEMORY_CONSOLIDATION_MEMORY"
+    ));
+    let after = db.metrics().unwrap();
+    assert_eq!(after.commit_seq, before.commit_seq);
+    assert_eq!(after.wal.head, before.wal.head);
+    assert_eq!(db.audit("tenant-a", 0, 100).unwrap().len(), audit_before);
+    assert_eq!(db.outbox("tenant-a", 0, 100).unwrap().len(), outbox_before);
+    assert_eq!(after.memory_consolidation_memory.used, 0);
+    assert_eq!(after.memory_consolidation_memory_admissions_total, 0);
+    assert_eq!(after.memory_consolidation_memory_rejections_total, 1);
+    assert!(after.memory_consolidation_memory_last_required_bytes > 1);
+    assert!(
+        !db.memories("tenant-a", None)
+            .unwrap()
+            .iter()
+            .any(|memory| memory.id == "bounded-lesson")
+    );
+
+    drop(db);
+    let reopened = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+    let response = reopened
+        .consolidate_memory("tenant-a", "bounded-consolidation", &request, &manager)
+        .unwrap();
+    assert!(!response.idempotent_replay);
+    assert_eq!(
+        reopened
+            .memory_consolidation("tenant-a", &response.id)
+            .unwrap()
+            .target_memory_id,
+        "bounded-lesson"
+    );
+}
+
+#[test]
+fn consolidation_plan_deduplicates_repeated_evidence_before_owned_output() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+    for (key, id) in [("dedup-one", "episode-1"), ("dedup-two", "episode-2")] {
+        db.upsert_memory("tenant-a", key, &memory(id, MemoryKind::Episodic))
+            .unwrap();
+    }
+    let evidence = evidence_id(&db);
+    for index in 0..MAX_MEMORY_FEEDBACK_PER_TARGET {
+        let principal = MemoryFeedbackPrincipal::authenticated(
+            &format!("dedup-user-{index}"),
+            1,
+            [(index & 0xff) as u8; 32],
+        )
+        .unwrap();
+        db.record_memory_feedback(
+            "tenant-a",
+            &format!("dedup-feedback-{index}"),
+            &feedback(
+                target("episode-1"),
+                MemoryFeedbackSignal::Helpful,
+                vec![evidence.clone()],
+                None,
+            ),
+            &principal,
+        )
+        .unwrap();
+    }
+    let manager = MemoryFeedbackPrincipal::reviewed("manager-a", 2, [2; 32]).unwrap();
+    let response = db
+        .consolidate_memory(
+            "tenant-a",
+            "dedup-consolidation",
+            &consolidation(
+                "deduplicated-lesson",
+                MemoryConsolidationMode::DeriveLesson,
+                &["episode-1", "episode-2"],
+            ),
+            &manager,
+        )
+        .unwrap();
+    let proof = db.memory_consolidation("tenant-a", &response.id).unwrap();
+    assert_eq!(proof.feedback_ids.len(), MAX_MEMORY_FEEDBACK_PER_TARGET);
+    assert_eq!(proof.evidence_ids, [evidence]);
+    let metrics = db.metrics().unwrap();
+    assert_eq!(metrics.memory_consolidation_memory.used, 0);
+    assert_eq!(metrics.memory_consolidation_memory_admissions_total, 1);
+    assert_eq!(metrics.memory_consolidation_memory_rejections_total, 0);
+    assert!(metrics.memory_consolidation_memory_last_required_bytes < 8 * 1024 * 1024);
+}

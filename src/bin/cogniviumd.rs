@@ -345,6 +345,8 @@ mod cli_tests {
             "3221225472",
             "--query-result-memory-bytes",
             "234881024",
+            "--memory-consolidation-memory-bytes",
+            "301989888",
             "--ordered-identity-memory-bytes",
             "226492416",
             "--ordered-identity-provider",
@@ -450,6 +452,10 @@ mod cli_tests {
         let resources = config.resources;
         assert_eq!(resources.retained_memory_hard_bytes, 3_221_225_472);
         assert_eq!(resources.query_result_memory_hard_bytes, 234_881_024);
+        assert_eq!(
+            resources.memory_consolidation_memory_hard_bytes,
+            301_989_888
+        );
         assert_eq!(resources.ordered_identity_memory_hard_bytes, 226_492_416);
         assert_eq!(resources.query_wire_memory_hard_bytes, 218_103_808);
         assert_eq!(resources.page_codec_session_hard_bytes, 402_653_184);
@@ -803,6 +809,12 @@ struct StorageTuning {
         default_value_t = 256_usize * 1024 * 1024
     )]
     query_result_memory_bytes: usize,
+    #[arg(
+        long,
+        env = "COGNIVIUM_MEMORY_CONSOLIDATION_MEMORY_BYTES",
+        default_value_t = cogniviumdb::DEFAULT_MEMORY_CONSOLIDATION_MEMORY_HARD_BYTES
+    )]
+    memory_consolidation_memory_bytes: usize,
     #[arg(
         long,
         env = "COGNIVIUM_ORDERED_IDENTITY_MEMORY_BYTES",
@@ -1504,6 +1516,8 @@ fn database_config(data_dir: PathBuf, tuning: &StorageTuning) -> DatabaseConfig 
         duration_or_disabled(tuning.observation_rejected_ttl_millis);
     config.resources.retained_memory_hard_bytes = tuning.process_retained_memory_bytes;
     config.resources.query_result_memory_hard_bytes = tuning.query_result_memory_bytes;
+    config.resources.memory_consolidation_memory_hard_bytes =
+        tuning.memory_consolidation_memory_bytes;
     config.resources.ordered_identity_memory_hard_bytes = tuning.ordered_identity_memory_bytes;
     config.ordered_identity_provider = tuning.ordered_identity_provider.clone();
     config.resources.query_wire_memory_hard_bytes = tuning.query_wire_memory_bytes;

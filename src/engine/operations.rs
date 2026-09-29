@@ -205,6 +205,7 @@ impl Database {
         let index_provider_memory = self.index_memory.snapshot();
         let query_result_memory = self.query_result_memory.snapshot();
         let query_wire_memory = self.query_wire_memory.snapshot();
+        let memory_consolidation_memory = self.memory_consolidation_memory.snapshot();
         let query_pages = self.query_pages.snapshot()?;
         let ordered_identities = self.ordered_identities.snapshot().map_err(index_error)?;
         let paged_vector_query_memory = self.paged_vector_query_memory.snapshot();
@@ -354,6 +355,13 @@ impl Database {
             query_wire_allocation_failures_total: query_wire_memory.allocation_failures,
             query_wire_serialization_failures_total: query_wire_memory.serialization_failures,
             query_wire_contract_failures_total: query_wire_memory.contract_failures,
+            memory_consolidation_memory: memory_consolidation_memory.memory,
+            memory_consolidation_memory_admissions_total: memory_consolidation_memory.admissions,
+            memory_consolidation_memory_rejections_total: memory_consolidation_memory.rejections,
+            memory_consolidation_memory_last_required_bytes: memory_consolidation_memory
+                .last_required_bytes,
+            memory_consolidation_memory_maximum_required_bytes: memory_consolidation_memory
+                .maximum_required_bytes,
             query_page_active_sessions: query_pages.active_sessions,
             query_page_active_tokens: query_pages.active_tokens,
             query_page_issued_sessions_total: query_pages.issued_sessions,

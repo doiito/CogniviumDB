@@ -28,8 +28,9 @@ pub use cognivium_replication_local::{
     GenerationIntegrityPolicy, LocalReplicationConfig, PackageReclamationReceipt,
 };
 pub use cognivium_resource_governor::{
-    DEFAULT_IO_DEADLINE_SLACK_MILLIS, DEFAULT_QUERY_WIRE_MEMORY_HARD_BYTES, DeviceIdentity,
-    DeviceIoOperationLimits, DeviceIoOperationObserver, DeviceIoOperationReceipt, DeviceIoRegistry,
+    DEFAULT_IO_DEADLINE_SLACK_MILLIS, DEFAULT_MEMORY_CONSOLIDATION_MEMORY_HARD_BYTES,
+    DEFAULT_QUERY_WIRE_MEMORY_HARD_BYTES, DeviceIdentity, DeviceIoOperationLimits,
+    DeviceIoOperationObserver, DeviceIoOperationReceipt, DeviceIoRegistry,
     DeviceIoRegistrySnapshot, IoClass, IoDirection, IoGovernorConfig, IoWeights,
     OPERATION_OBSERVER_MEMORY_BYTES, ResourceGovernorConfig,
 };

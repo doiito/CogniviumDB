@@ -1,0 +1,498 @@
+use std::collections::HashSet;
+use std::io::{self, Write};
+use std::mem::size_of;
+
+use super::memory_consolidation_memory::{MemoryConsolidationAdmission, MemoryConsolidationMemory};
+use super::*;
+
+const LESSON_POLICY_ID: &str = "builtin.memory.derive-lesson";
+const PROCEDURE_POLICY_ID: &str = "builtin.memory.reinforce-procedure";
+const PLAN_FIXED_BYTES: usize = 1024 * 1024;
+const DISTINCT_REFERENCE_BYTES: usize = 64;
+const OWNED_COPY_FACTOR: usize = 4;
+const CONTENT_VALUE_FACTOR: usize = 8;
+const JSON_STRING_EXPANSION: usize = 6;
+// Explicit tenant fields plus tenant-bearing generated IDs in the integration,
+// consolidation, memory, audit and outbox records. This deliberately exceeds
+// the current serialized occurrence count so adding one envelope field cannot
+// silently invalidate admission.
+const DURABLE_TENANT_OCCURRENCES: usize = 16;
+
+pub(super) struct PlannedPolicyEvaluation<'a> {
+    pub sources: Vec<MemoryVersionRef>,
+    pub feedback_ids: Vec<String>,
+    pub execution_receipt_ids: Vec<String>,
+    pub evidence_ids: Vec<String>,
+    pub target_kind: MemoryKind,
+    pub policy_id: &'static str,
+    pub admission: Option<MemoryConsolidationAdmission<'a>>,
+}
+
+#[derive(Debug, Default)]
+struct ScanShape {
+    feedback_count: usize,
+    feedback_id_bytes: usize,
+    evidence_references: usize,
+    evidence_reference_bytes: usize,
+    receipt_references: usize,
+    receipt_reference_bytes: usize,
+    source_id_bytes: usize,
+    content_json_bytes: usize,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct SourceOrder {
+    ordinals: [usize; MAX_MEMORY_CONSOLIDATION_SOURCES],
+    len: usize,
+}
+
+impl SourceOrder {
+    fn iter(&self) -> impl Iterator<Item = usize> + '_ {
+        self.ordinals[..self.len].iter().copied()
+    }
+}
+
+pub(super) fn evaluate<'a>(
+    state: &'a State,
+    tenant: &str,
+    request: &MemoryConsolidationRequest,
+    evaluated_at: TimestampMillis,
+    deadline: Option<(Instant, Duration)>,
+    memory: Option<&'a MemoryConsolidationMemory>,
+) -> Result<PlannedPolicyEvaluation<'a>> {
+    let order = source_order(request);
+    let shape = scan_and_validate(state, tenant, request, evaluated_at, deadline, &order)?;
+    let scratch_bytes = scratch_bytes(&shape)?;
+    let mut admission = memory
+        .map(|memory| memory.begin(scratch_bytes))
+        .transpose()?;
+
+    let mut feedback = Vec::new();
+    feedback
+        .try_reserve_exact(shape.feedback_count)
+        .map_err(|error| allocation_error(error, admission.as_ref()))?;
+    let mut evidence = HashSet::new();
+    evidence
+        .try_reserve(shape.evidence_references)
+        .map_err(|error| allocation_error(error, admission.as_ref()))?;
+    let mut receipts = HashSet::new();
+    receipts
+        .try_reserve(shape.receipt_references)
+        .map_err(|error| allocation_error(error, admission.as_ref()))?;
+    for ordinal in order.iter() {
+        check_deadline(deadline)?;
+        memory_feedback::visit_feedback_for_memory(
+            state,
+            tenant,
+            &request.source_memories[ordinal],
+            |item| {
+                check_deadline(deadline)?;
+                feedback.push(item);
+                evidence.extend(item.evidence_ids.iter().map(String::as_str));
+                if let Some(receipt) = item.execution_receipt_id.as_deref() {
+                    receipts.insert(receipt);
+                }
+                Ok(())
+            },
+        )?;
+    }
+    if feedback.len() != shape.feedback_count {
+        return Err(Error::Corruption {
+            offset: 0,
+            reason: "memory feedback changed while the state read lock was held".into(),
+        });
+    }
+
+    let evidence_bytes = sum_string_bytes(evidence.iter().copied())?;
+    let receipt_bytes = sum_string_bytes(receipts.iter().copied())?;
+    let required_bytes = operation_bytes(
+        &shape,
+        evidence.len(),
+        evidence_bytes,
+        receipts.len(),
+        receipt_bytes,
+        request,
+        tenant,
+        scratch_bytes,
+    )?;
+    if let Some(admission) = admission.as_mut() {
+        admission.grow_to(required_bytes)?;
+    }
+
+    feedback.sort_unstable_by(|left, right| {
+        left.commit_seq
+            .cmp(&right.commit_seq)
+            .then_with(|| left.id.cmp(&right.id))
+    });
+    let feedback_ids = clone_strings(
+        feedback.iter().map(|item| item.id.as_str()),
+        feedback.len(),
+        admission.as_ref(),
+    )?;
+    let evidence_count = evidence.len();
+    let mut evidence_ids = clone_strings(evidence.into_iter(), evidence_count, admission.as_ref())?;
+    evidence_ids.sort_unstable();
+    let receipt_count = receipts.len();
+    let mut execution_receipt_ids =
+        clone_strings(receipts.into_iter(), receipt_count, admission.as_ref())?;
+    execution_receipt_ids.sort_unstable();
+    let mut sources = Vec::new();
+    sources
+        .try_reserve_exact(order.len)
+        .map_err(|error| allocation_error(error, admission.as_ref()))?;
+    for ordinal in order.iter() {
+        let source = &request.source_memories[ordinal];
+        sources.push(MemoryVersionRef {
+            memory_id: clone_string(&source.memory_id, admission.as_ref())?,
+            version: source.version,
+        });
+    }
+    if let Some(admission) = admission.as_mut() {
+        admission.accept();
+    }
+    let (target_kind, policy_id) = match request.mode {
+        MemoryConsolidationMode::DeriveLesson => (MemoryKind::Reflective, LESSON_POLICY_ID),
+        MemoryConsolidationMode::ReinforceProcedure => {
+            (MemoryKind::Procedural, PROCEDURE_POLICY_ID)
+        }
+    };
+    Ok(PlannedPolicyEvaluation {
+        sources,
+        feedback_ids,
+        execution_receipt_ids,
+        evidence_ids,
+        target_kind,
+        policy_id,
+        admission,
+    })
+}
+
+fn source_order(request: &MemoryConsolidationRequest) -> SourceOrder {
+    let mut order = SourceOrder {
+        ordinals: [0; MAX_MEMORY_CONSOLIDATION_SOURCES],
+        len: request.source_memories.len(),
+    };
+    for (ordinal, slot) in order.ordinals[..order.len].iter_mut().enumerate() {
+        *slot = ordinal;
+    }
+    order.ordinals[..order.len].sort_unstable_by(|left, right| {
+        request.source_memories[*left].cmp(&request.source_memories[*right])
+    });
+    order
+}
+
+fn scan_and_validate(
+    state: &State,
+    tenant: &str,
+    request: &MemoryConsolidationRequest,
+    evaluated_at: TimestampMillis,
+    deadline: Option<(Instant, Duration)>,
+    order: &SourceOrder,
+) -> Result<ScanShape> {
+    let mut shape = ScanShape::default();
+    let mut episodic = true;
+    let mut procedural = false;
+    let mut negative = false;
+    let mut first_independent_actor = None;
+    let mut second_independent_actor = false;
+    let mut reviewed_positive = false;
+    let mut succeeded_receipt = false;
+    let mut reviewed_evidence = false;
+
+    for ordinal in order.iter() {
+        check_deadline(deadline)?;
+        let source = &request.source_memories[ordinal];
+        shape.source_id_bytes = add(shape.source_id_bytes, source.memory_id.len())?;
+        let memory = state
+            .resource
+            .memories
+            .get(&source.memory_id)
+            .filter(|memory| {
+                memory.tenant_id == tenant
+                    && memory.version == source.version
+                    && memory.system_to.is_none()
+                    && !memory.deleted
+                    && memory.expires_at.is_none_or(|expiry| evaluated_at < expiry)
+            })
+            .ok_or_else(|| {
+                policy_conflict("source memory is missing, stale, deleted or expired")
+            })?;
+        if memory.agent_id != request.agent_id {
+            return Err(policy_conflict(
+                "all source memories must belong to the target agent",
+            ));
+        }
+        episodic &= memory.kind == MemoryKind::Episodic;
+        procedural |= memory.kind == MemoryKind::Procedural;
+        memory_feedback::visit_feedback_for_memory(state, tenant, source, |item| {
+            check_deadline(deadline)?;
+            shape.feedback_count = add(shape.feedback_count, 1)?;
+            shape.feedback_id_bytes = add(shape.feedback_id_bytes, item.id.len())?;
+            shape.evidence_references = add(shape.evidence_references, item.evidence_ids.len())?;
+            for id in &item.evidence_ids {
+                shape.evidence_reference_bytes = add(shape.evidence_reference_bytes, id.len())?;
+            }
+            if let Some(receipt) = item.execution_receipt_id.as_deref() {
+                shape.receipt_references = add(shape.receipt_references, 1)?;
+                shape.receipt_reference_bytes = add(shape.receipt_reference_bytes, receipt.len())?;
+            }
+            negative |= item.signal.is_negative();
+            if item.signal.is_positive() {
+                if item.actor_subject != request.agent_id {
+                    match first_independent_actor {
+                        None => first_independent_actor = Some(item.actor_subject.as_str()),
+                        Some(first) if first != item.actor_subject => {
+                            second_independent_actor = true;
+                        }
+                        Some(_) => {}
+                    }
+                }
+                reviewed_positive |= item.authority == MemoryFeedbackAuthority::Reviewed;
+                reviewed_evidence |= item.authority == MemoryFeedbackAuthority::Reviewed
+                    && !item.evidence_ids.is_empty();
+                succeeded_receipt |= item.signal == MemoryFeedbackSignal::TaskSucceeded
+                    && item.execution_receipt_id.as_ref().is_some_and(|id| {
+                        state.resource.receipts.get(id).is_some_and(|receipt| {
+                            receipt.tenant_id == tenant && receipt.status == "succeeded"
+                        })
+                    });
+            }
+            Ok(())
+        })?;
+    }
+    validate_policy(
+        request,
+        order.len,
+        episodic,
+        procedural,
+        negative,
+        first_independent_actor.is_some(),
+        second_independent_actor,
+        reviewed_positive,
+        succeeded_receipt,
+        reviewed_evidence,
+    )?;
+    let mut counter = ByteCounter::default();
+    serde_json::to_writer(&mut counter, &request.content)?;
+    shape.content_json_bytes = counter.bytes;
+    Ok(shape)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn validate_policy(
+    request: &MemoryConsolidationRequest,
+    source_count: usize,
+    episodic: bool,
+    procedural: bool,
+    negative: bool,
+    independent_actor: bool,
+    second_independent_actor: bool,
+    reviewed_positive: bool,
+    succeeded_receipt: bool,
+    reviewed_evidence: bool,
+) -> Result<()> {
+    match request.mode {
+        MemoryConsolidationMode::DeriveLesson if source_count < 2 || !episodic => {
+            return Err(policy_conflict(
+                "derive_lesson requires at least two Episodic sources",
+            ));
+        }
+        MemoryConsolidationMode::ReinforceProcedure if !procedural => {
+            return Err(policy_conflict(
+                "reinforce_procedure requires a Procedural source",
+            ));
+        }
+        _ => {}
+    }
+    if negative {
+        return Err(policy_conflict(
+            "negative source feedback prevents memory consolidation",
+        ));
+    }
+    match request.mode {
+        MemoryConsolidationMode::DeriveLesson if !independent_actor => Err(policy_conflict(
+            "derive_lesson requires independent positive feedback",
+        )),
+        MemoryConsolidationMode::ReinforceProcedure if !second_independent_actor => Err(
+            policy_conflict("reinforce_procedure requires two independent positive actors"),
+        ),
+        MemoryConsolidationMode::ReinforceProcedure if !reviewed_positive => Err(policy_conflict(
+            "reinforce_procedure requires reviewed positive feedback",
+        )),
+        MemoryConsolidationMode::ReinforceProcedure if !succeeded_receipt => Err(policy_conflict(
+            "reinforce_procedure requires a succeeded task receipt",
+        )),
+        MemoryConsolidationMode::ReinforceProcedure if !reviewed_evidence => Err(policy_conflict(
+            "reinforce_procedure requires reviewed evidence",
+        )),
+        _ => Ok(()),
+    }
+}
+
+fn scratch_bytes(shape: &ScanShape) -> Result<usize> {
+    let references = add(shape.evidence_references, shape.receipt_references)?;
+    let distinct = mul(references, DISTINCT_REFERENCE_BYTES)?;
+    let feedback = mul(shape.feedback_count, size_of::<&MemoryFeedbackRecord>())?;
+    add(PLAN_FIXED_BYTES, add(distinct, feedback)?)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn operation_bytes(
+    shape: &ScanShape,
+    evidence_count: usize,
+    evidence_bytes: usize,
+    receipt_count: usize,
+    receipt_bytes: usize,
+    request: &MemoryConsolidationRequest,
+    tenant: &str,
+    scratch_bytes: usize,
+) -> Result<usize> {
+    let source_slots = mul(request.source_memories.len(), size_of::<MemoryVersionRef>())?;
+    let feedback_slots = mul(shape.feedback_count, size_of::<String>())?;
+    let evidence_slots = mul(evidence_count, size_of::<String>())?;
+    let receipt_slots = mul(receipt_count, size_of::<String>())?;
+    let ids = add(
+        add(source_slots, mul(shape.source_id_bytes, 2)?)?,
+        add(
+            add(feedback_slots, shape.feedback_id_bytes)?,
+            add(
+                add(evidence_slots, evidence_bytes)?,
+                add(receipt_slots, receipt_bytes)?,
+            )?,
+        )?,
+    )?;
+    let owned_strings = add(
+        ids,
+        add(
+            request.text.len(),
+            add(
+                request.agent_id.len(),
+                mul(tenant.len(), DURABLE_TENANT_OCCURRENCES)?,
+            )?,
+        )?,
+    )?;
+    let owned = add(
+        mul(owned_strings, OWNED_COPY_FACTOR)?,
+        mul(shape.content_json_bytes, CONTENT_VALUE_FACTOR)?,
+    )?;
+    // The durable payload contains source references in both the consolidation
+    // proof and Memory derivation. Other output IDs occur once. Tenant is
+    // conservatively charged for every explicit field and generated resource
+    // identity; the fixed allowance covers JSON structure and bounded commit
+    // metadata such as idempotency key and audit subject.
+    let wire_string_bytes = add(
+        add(mul(shape.source_id_bytes, 2)?, shape.feedback_id_bytes)?,
+        add(
+            add(evidence_bytes, receipt_bytes)?,
+            add(
+                request.text.len(),
+                add(
+                    request.agent_id.len(),
+                    mul(tenant.len(), DURABLE_TENANT_OCCURRENCES)?,
+                )?,
+            )?,
+        )?,
+    )?;
+    let wire_upper = add(
+        PLAN_FIXED_BYTES,
+        add(
+            shape.content_json_bytes,
+            mul(wire_string_bytes, JSON_STRING_EXPANSION)?,
+        )?,
+    )?;
+    let wal_buffer = wire_upper.min(cognivium_wal::MAX_FRAME_PAYLOAD_BYTES);
+    add(scratch_bytes, add(owned, wal_buffer)?)
+}
+
+fn sum_string_bytes<'a>(mut values: impl Iterator<Item = &'a str>) -> Result<usize> {
+    values.try_fold(0usize, |total, value| add(total, value.len()))
+}
+
+fn add(left: usize, right: usize) -> Result<usize> {
+    left.checked_add(right).ok_or_else(planning_overflow)
+}
+
+fn mul(left: usize, right: usize) -> Result<usize> {
+    left.checked_mul(right).ok_or_else(planning_overflow)
+}
+
+fn planning_overflow() -> Error {
+    Error::Backpressure {
+        code: "MEMORY_CONSOLIDATION_MEMORY".into(),
+        message: "memory consolidation allocation plan exceeds the address space".into(),
+    }
+}
+
+fn clone_strings<'a>(
+    values: impl Iterator<Item = &'a str>,
+    count: usize,
+    admission: Option<&MemoryConsolidationAdmission<'_>>,
+) -> Result<Vec<String>> {
+    let mut output = Vec::new();
+    output
+        .try_reserve_exact(count)
+        .map_err(|error| allocation_error(error, admission))?;
+    for value in values {
+        output.push(clone_string(value, admission)?);
+    }
+    Ok(output)
+}
+
+fn clone_string(
+    value: &str,
+    admission: Option<&MemoryConsolidationAdmission<'_>>,
+) -> Result<String> {
+    let mut output = String::new();
+    output
+        .try_reserve_exact(value.len())
+        .map_err(|error| allocation_error(error, admission))?;
+    output.push_str(value);
+    Ok(output)
+}
+
+fn allocation_error(
+    error: std::collections::TryReserveError,
+    admission: Option<&MemoryConsolidationAdmission<'_>>,
+) -> Error {
+    admission.map_or_else(
+        || Error::Backpressure {
+            code: "MEMORY_CONSOLIDATION_MEMORY".into(),
+            message: format!("memory consolidation planning allocation failed: {error}"),
+        },
+        |admission| admission.reject_allocation(&error),
+    )
+}
+
+fn check_deadline(deadline: Option<(Instant, Duration)>) -> Result<()> {
+    if deadline.is_some_and(|(started, limit)| started.elapsed() >= limit) {
+        Err(Error::DeadlineExceeded)
+    } else {
+        Ok(())
+    }
+}
+
+fn policy_conflict(message: &str) -> Error {
+    Error::CodedConflict {
+        code: "MEMORY_CONSOLIDATION_POLICY".into(),
+        message: message.into(),
+    }
+}
+
+#[derive(Debug, Default)]
+struct ByteCounter {
+    bytes: usize,
+}
+
+impl Write for ByteCounter {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        self.bytes = self
+            .bytes
+            .checked_add(buffer.len())
+            .ok_or_else(|| io::Error::other("serialized byte count overflow"))?;
+        Ok(buffer.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}

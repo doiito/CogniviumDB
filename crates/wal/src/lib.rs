@@ -43,6 +43,9 @@ pub use range_visit::{
 };
 pub use recovery_memory::{WalRecoveryMemory, WalRecoveryMemorySnapshot};
 
+/// Maximum canonical payload accepted by one WAL frame.
+pub const MAX_FRAME_PAYLOAD_BYTES: usize = frame::MAX_FRAME_BYTES as usize;
+
 #[derive(Debug)]
 pub struct SegmentedWal {
     directory: PathBuf,

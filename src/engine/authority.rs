@@ -36,6 +36,7 @@ impl Database {
         &self,
         record: &DurableRecord,
     ) -> Result<Box<dyn PreparedWrite>> {
+        wal::validate_record_size(record)?;
         let state = self.state.read().map_err(lock_error)?;
         let head = state.commit_seq;
         if self.storage.head().map_err(storage_error)?.0 != head {

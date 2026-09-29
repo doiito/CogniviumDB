@@ -319,17 +319,18 @@ pub(super) fn apply_feedback_transition(
     Ok(())
 }
 
-pub(super) fn feedback_for_memory<'a>(
+pub(super) fn visit_feedback_for_memory<'a>(
     state: &'a State,
     tenant: &str,
     source: &MemoryVersionRef,
-) -> Result<Vec<&'a MemoryFeedbackRecord>> {
+    mut visitor: impl FnMut(&'a MemoryFeedbackRecord) -> Result<()>,
+) -> Result<usize> {
     let target = MemoryFeedbackTarget::Memory {
         memory_id: source.memory_id.clone(),
         version: source.version,
     };
     let start = (tenant.to_owned(), target.clone(), 0, String::new());
-    let mut records = Vec::new();
+    let mut records = 0usize;
     for ((entry_tenant, entry_target, _, _), feedback_id) in state
         .resource
         .memory_feedback_by_target
@@ -343,7 +344,11 @@ pub(super) fn feedback_for_memory<'a>(
             .memory_feedback
             .get(feedback_id)
             .ok_or_else(|| corrupt_message("memory feedback index references a missing record"))?;
-        records.push(feedback);
+        visitor(feedback)?;
+        records = records.checked_add(1).ok_or_else(|| Error::Corruption {
+            offset: 0,
+            reason: "memory feedback index count overflow".into(),
+        })?;
     }
     Ok(records)
 }

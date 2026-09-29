@@ -155,6 +155,27 @@ fn invalid_query_wire_memory_fails_before_creating_the_database_directory() {
 }
 
 #[test]
+fn invalid_memory_consolidation_memory_fails_before_creating_the_database_directory() {
+    let parent = tempfile::tempdir().unwrap();
+    for (name, hard_bytes) in [
+        ("zero-memory-consolidation", 0),
+        (
+            "oversized-memory-consolidation",
+            ResourceGovernorConfig::default().retained_memory_hard_bytes + 1,
+        ),
+    ] {
+        let path = parent.path().join(name);
+        let mut config = DatabaseConfig::new(&path);
+        config.resources.memory_consolidation_memory_hard_bytes = hard_bytes;
+        assert!(matches!(
+            Database::open(config),
+            Err(Error::InvalidInput(_))
+        ));
+        assert!(!path.exists());
+    }
+}
+
+#[test]
 fn wal_recovery_child_must_fit_process_memory_before_directory_creation() {
     let parent = tempfile::tempdir().unwrap();
     let path = parent.path().join("wal-recovery-must-not-exist");
@@ -185,6 +206,7 @@ fn recovery_proof_child_must_fit_process_memory_before_directory_creation() {
     config.resources.query_result_memory_hard_bytes = smaller_child;
     config.resources.query_wire_memory_hard_bytes = smaller_child;
     config.resources.ordered_identity_memory_hard_bytes = smaller_child;
+    config.resources.memory_consolidation_memory_hard_bytes = smaller_child;
     config.resources.page_codec_session_hard_bytes = smaller_child;
     config.resources.index_artifact_load_hard_bytes = smaller_child;
     config.resources.index_provider_memory_hard_bytes = smaller_child;
@@ -239,6 +261,7 @@ fn undersized_process_memory_for_columnar_work_fails_before_directory_creation()
         config.resources.page_codec_session_hard_bytes = 128 * 1024 * 1024;
         config.resources.index_artifact_load_hard_bytes = 128 * 1024 * 1024;
         config.resources.index_provider_memory_hard_bytes = 128 * 1024 * 1024;
+        config.resources.memory_consolidation_memory_hard_bytes = 128 * 1024 * 1024;
         config.storage.memtable_retained_hard_bytes = 128 * 1024 * 1024;
         config.storage.columnar.max_payload_bytes = 1024 * 1024;
         config.storage.columnar.max_decoded_row_group_bytes = 2 * 1024 * 1024;

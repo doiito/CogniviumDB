@@ -1,6 +1,15 @@
 use super::*;
 
 #[test]
+fn engine_wal_payload_preflight_accepts_the_limit_and_rejects_the_next_byte() {
+    require_frame_payload_size(cognivium_wal::MAX_FRAME_PAYLOAD_BYTES).unwrap();
+    let error = require_frame_payload_size(cognivium_wal::MAX_FRAME_PAYLOAD_BYTES + 1).unwrap_err();
+    assert!(
+        matches!(error, Error::InvalidInput(message) if message.contains("WAL frame payload limit"))
+    );
+}
+
+#[test]
 fn wal_record_decoder_cross_checks_every_physical_ordinal_not_only_last_head() {
     let source = tempfile::tempdir().unwrap();
     let db = crate::Database::open(crate::DatabaseConfig::new(source.path())).unwrap();
