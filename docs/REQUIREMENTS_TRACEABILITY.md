@@ -12,6 +12,8 @@
 
 以下项目已完成设计冻结，不得从 ADR 或 SPI 的存在推断完整实现：
 
+- [ADR-0340](adr/0340-segmented-whole-quantizer-adapter.md)，`Planned`：已冻结算法无关的segmented-to-whole量化适配器、256字节强校验container、typed prepared query桥、固定码语义验证端口、资源合同和PQ/OPQ/Binary三个整库及热图身份。实现、Engine ANN生命周期和非功能证据尚未开始；不得从ADR或冷层provider推断热层已经支持。
+
 - [ADR-0339](adr/0339-product-opq-binary-quantization.md)，`Partial`：[PQ、Block-OPQ与Binary候选量化验证](PRODUCT_QUANTIZATION_VERIFICATION.md)已交付PQ8-d12、48维块OPQ8-d12与centered FHT sign-scale Binary三个独立分段provider。有界确定性训练、训练集摘要、模型/page强校验wire、固定宽码、四metric ADC/sign-scale oracle、资源合同和不可替换registry均已实现；三个provider已通过format 1.3六文件build、activate、量化查询、FP32精排、FullArtifact scrub和重启E2E。绑定`c2f28f8`的4,096×96 x86-64持久ext4合成profile中，model+codes/raw为0.08350/0.09521/0.05257，PQ/OPQ/Binary Recall@10为0.7875/0.8625/0.7750；完整路径加上FP32 authority后为1.08350/1.09521/1.05257。该设备是共享云块设备，领域质量、物理HDD/NVMe、双原生互产互读、长期fuzz和独立故障矩阵仍开放；默认仍为RaBitQ4，故不得标记Complete。
 
 - [ADR-0338](adr/0338-mcp-coverage-guided-fuzzing.md)，`Partial`：MCP line-length生产状态机和JSON validator已直接接入钉住工具链的ASan coverage-guided target，独立workspace、lockfile、可审计seed corpus、持久介质runner和双原生每周workflow已交付。绑定干净提交`6081a1a`的本地x86-64有限campaign为每target 1,000,000次，共2,000,000次、零failure artifact；framing为97 edges/462 features，JSON validation为985 edges/4,198 features。本地WSL2沙箱显式关闭LSan但保留ASan与coverage，故默认LSan、远程x86-64/ARM64原生成功记录与长期持续fuzz仍开放。
