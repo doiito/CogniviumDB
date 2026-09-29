@@ -130,7 +130,7 @@ jobs:
           COGNIVIUM_ROW_GROUP_CACHE_BYTES: 1
         run: ./scripts/test-e2e.sh
       - name: Upload portable backup
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: portable-backup-${{ matrix.architecture }}
           path: ${{ runner.temp }}/cognivium-portable-backup
@@ -141,7 +141,7 @@ jobs:
           COGNIVIUM_GENERATION_SCRUB_INTERCHANGE_BUNDLE: ${{ runner.temp }}/generation-scrub-portable
         run: ./scripts/run-generation-scrub-native-interchange.sh produce
       - name: Upload native generation scrub artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: generation-scrub-portable-${{ matrix.architecture }}
           path: ${{ runner.temp }}/generation-scrub-portable
@@ -150,7 +150,7 @@ jobs:
       - name: Produce deterministic graph v2 artifact
         run: ./scripts/test-graph-v2-portability.sh produce "${{ runner.temp }}/graph-v2-portable"
       - name: Upload graph v2 artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: graph-v2-portable-${{ matrix.architecture }}
           path: ${{ runner.temp }}/graph-v2-portable
@@ -211,7 +211,7 @@ jobs:
           COGNIVIUM_GENERATION_SCRUB_INTERCHANGE_RECEIPT: ${{ runner.temp }}/generation-scrub-${{ matrix.source }}-to-${{ matrix.target }}.json
         run: ./scripts/run-generation-scrub-native-interchange.sh consume
       - name: Upload generation scrub interchange receipt
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: generation-scrub-receipt-${{ matrix.source }}-to-${{ matrix.target }}
           path: ${{ runner.temp }}/generation-scrub-${{ matrix.source }}-to-${{ matrix.target }}.json
