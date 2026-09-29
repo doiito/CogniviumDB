@@ -1,5 +1,8 @@
 #![forbid(unsafe_code)]
 
+mod admission;
+mod lifetime;
+
 pub mod adapter;
 pub mod audit;
 pub mod capabilities;
@@ -12,4 +15,5 @@ pub use adapter::CogniviumAdapter;
 pub use capabilities::{CapabilityCatalog, MCP_PROTOCOL_REVISION};
 pub use config::{Cli, McpConfig};
 pub use framing::BoundedLineReader;
+pub use lifetime::ConnectionLifetime;
 pub use server::CogniviumMcpServer;

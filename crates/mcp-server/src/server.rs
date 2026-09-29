@@ -14,9 +14,9 @@ use rmcp::service::RequestContext;
 use rmcp::{ErrorData, RoleServer, ServerHandler};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use tokio::sync::Semaphore;
 
 use crate::adapter::CogniviumAdapter;
+use crate::admission::RequestGovernor;
 use crate::audit::AuditSpan;
 use crate::capabilities::{
     CAPABILITIES_URI, CapabilityCatalog, GRAPH_RAG_TOOL, HEALTH_URI, INGEST_TOOL,
@@ -25,6 +25,7 @@ use crate::capabilities::{
     SEMANTIC_EXPORT_TOOL, TOOL_SCHEMAS_URI,
 };
 use crate::config::McpConfig;
+use crate::lifetime::ConnectionLifetime;
 use crate::validation::{request_object, validate_json};
 
 #[derive(Debug, Clone)]
@@ -32,10 +33,12 @@ pub struct CogniviumMcpServer {
     adapter: CogniviumAdapter,
     catalog: Arc<CapabilityCatalog>,
     request_timeout: Duration,
+    eof_drain_timeout: Duration,
     max_result_bytes: usize,
     max_json_depth: usize,
     max_json_nodes: usize,
-    inflight: Arc<Semaphore>,
+    governor: RequestGovernor,
+    connection: ConnectionLifetime,
 }
 
 #[derive(Debug, Deserialize)]
@@ -79,15 +82,21 @@ impl CogniviumMcpServer {
             adapter,
             catalog: Arc::new(CapabilityCatalog::new(&config.enabled_tools)),
             request_timeout: config.request_timeout,
+            eof_drain_timeout: config.eof_drain_timeout,
             max_result_bytes: config.max_result_bytes,
             max_json_depth: config.max_json_depth,
             max_json_nodes: config.max_json_nodes,
-            inflight: Arc::new(Semaphore::new(config.max_concurrent_requests)),
+            governor: RequestGovernor::new(config.max_concurrent_requests),
+            connection: ConnectionLifetime::default(),
         }
     }
 
     pub fn catalog(&self) -> &CapabilityCatalog {
         &self.catalog
+    }
+
+    pub fn connection_lifetime(&self) -> ConnectionLifetime {
+        self.connection.clone()
     }
 
     async fn dispatch_tool(
@@ -101,16 +110,19 @@ impl CogniviumMcpServer {
             return Err(ErrorData::invalid_params("tool is not enabled", None));
         }
         let arguments = Value::Object(request.arguments.unwrap_or_default());
+        let _permit = match self.governor.try_admit() {
+            Ok(permit) => permit,
+            Err(_) => {
+                audit.finish("busy", 0);
+                return Ok(tool_error("SERVER_BUSY", true, None));
+            }
+        };
         if let Err(error) = validate_json(&arguments, self.max_json_depth, self.max_json_nodes) {
             audit.finish("invalid", 0);
             return Err(ErrorData::invalid_params(error.to_string(), None));
         }
 
         let operation = async {
-            let _permit =
-                self.inflight.acquire().await.map_err(|_| {
-                    ClientError::Protocol("MCP concurrency governor is closed".into())
-                })?;
             match request.name.as_ref() {
                 QUERY_TOOL => {
                     let args = decode_read(arguments)?;
@@ -196,6 +208,10 @@ impl CogniviumMcpServer {
         };
 
         let outcome = tokio::select! {
+            () = self.connection.cancelled_after_input_closed(self.eof_drain_timeout) => {
+                audit.finish("disconnected", 0);
+                return Ok(tool_error("CANCELLED", false, None));
+            }
             () = context.ct.cancelled() => {
                 audit.finish("cancelled", 0);
                 return Ok(tool_error("CANCELLED", false, None));
@@ -294,13 +310,18 @@ impl ServerHandler for CogniviumMcpServer {
                 .schemas_json()
                 .map_err(|_| ErrorData::internal_error("failed to encode resource", None))?,
             HEALTH_URI => {
+                let _permit = self
+                    .governor
+                    .try_admit()
+                    .map_err(|_| ErrorData::internal_error("server is busy", None))?;
                 let result = tokio::select! {
+                    () = self.connection.cancelled_after_input_closed(self.eof_drain_timeout) => {
+                        return Err(ErrorData::internal_error("connection closed", None));
+                    }
                     () = context.ct.cancelled() => {
                         return Err(ErrorData::internal_error("resource read cancelled", None));
                     }
                     result = tokio::time::timeout(self.request_timeout, async {
-                        let _permit = self.inflight.acquire().await
-                            .map_err(|_| ClientError::Protocol("MCP concurrency governor is closed".into()))?;
                         self.adapter.readiness().await
                     }) => result,
                 };

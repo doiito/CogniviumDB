@@ -79,9 +79,13 @@ export COGNIVIUM_API_TOKEN='replace-with-a-scoped-token'
 - `COGNIVIUM_MCP_MAX_REQUEST_BYTES`：单个 stdio 帧和上游请求上限，默认 4 MiB；
 - `COGNIVIUM_MCP_MAX_RESULT_BYTES`：完整 MCP tool result 上限，默认 1 MiB；
 - `COGNIVIUM_MCP_MAX_JSON_DEPTH`、`COGNIVIUM_MCP_MAX_JSON_NODES`：输入复杂度上限；
-- `COGNIVIUM_MCP_MAX_CONCURRENT_REQUESTS`：共享并发上限，默认 32。
+- `COGNIVIUM_MCP_EOF_DRAIN_TIMEOUT_MS`：正常stdin EOF后已提交请求的响应排空窗口，默认2,000 ms，合法范围
+  1～5,000 ms；到期后取消仍未完成的上游调用；
+- `COGNIVIUM_MCP_MAX_CONCURRENT_REQUESTS`：上游绑定请求的硬准入上限，默认32；运行槽已满时不建立等待队列，tool
+  立即返回可重试`SERVER_BUSY`，动态health返回协议错误。客户端只应按有界退避重试，不应无界并发重放。
 
-stdout 专用于协议帧，结构化审计写入 stderr。进程收到 EOF 或客户端断开后退出；编排器应设置
+stdout 专用于协议帧，结构化审计写入 stderr。正常EOF仅表示请求输入半关闭，服务端会在上述窗口内排空已提交响应；
+读取错误、帧超限或reader被丢弃会立即取消在途上游future并释放准入槽。编排器应设置
 重启策略、内存/CPU 限额，并只给 token 授予实际工具需要的 tenant 与 capability。当前只支持
 stdio；远程 transport 在认证、Origin、代理信任与限流门禁完成前保持禁用。
 

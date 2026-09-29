@@ -12,6 +12,7 @@ use crate::capabilities::{ALL_TOOLS, DEFAULT_TOOLS};
 const MAX_MCP_RESULT_BYTES: usize = 16 * 1024 * 1024;
 const MAX_JSON_DEPTH: usize = 128;
 const MAX_JSON_NODES: usize = 1_000_000;
+const MAX_EOF_DRAIN_TIMEOUT_MILLIS: u64 = 5_000;
 
 #[derive(Debug, Parser)]
 #[command(name = "cognivium-mcp", version, about)]
@@ -47,6 +48,14 @@ pub struct Cli {
     )]
     pub request_timeout_ms: u64,
 
+    /// Grace for requests submitted before normal stdin EOF.
+    #[arg(
+        long,
+        env = "COGNIVIUM_MCP_EOF_DRAIN_TIMEOUT_MS",
+        default_value_t = 2_000
+    )]
+    pub eof_drain_timeout_ms: u64,
+
     #[arg(long, env = "COGNIVIUM_MCP_MAX_REQUEST_BYTES", default_value_t = 4 * 1024 * 1024)]
     pub max_request_bytes: usize,
 
@@ -64,6 +73,7 @@ pub struct Cli {
         env = "COGNIVIUM_MCP_MAX_CONCURRENT_REQUESTS",
         default_value_t = 32
     )]
+    /// Hard limit for retained upstream-bound requests; excess calls fail fast.
     pub max_concurrent_requests: usize,
 
     /// Validate configuration and secret availability without connecting.
@@ -80,6 +90,7 @@ pub struct McpConfig {
     pub client: ClientConfig,
     pub enabled_tools: BTreeSet<String>,
     pub request_timeout: Duration,
+    pub eof_drain_timeout: Duration,
     pub max_result_bytes: usize,
     pub max_message_bytes: usize,
     pub max_json_depth: usize,
@@ -94,6 +105,7 @@ impl fmt::Debug for McpConfig {
             .field("client", &self.client)
             .field("enabled_tools", &self.enabled_tools)
             .field("request_timeout", &self.request_timeout)
+            .field("eof_drain_timeout", &self.eof_drain_timeout)
             .field("max_result_bytes", &self.max_result_bytes)
             .field("max_message_bytes", &self.max_message_bytes)
             .field("max_json_depth", &self.max_json_depth)
@@ -111,6 +123,8 @@ pub enum ConfigError {
     MissingToken(String),
     #[error("request_timeout_ms must be within 1..=300000")]
     InvalidTimeout,
+    #[error("eof_drain_timeout_ms must be within 1..={MAX_EOF_DRAIN_TIMEOUT_MILLIS}")]
+    InvalidEofDrainTimeout,
     #[error("max_result_bytes must be within 1..={MAX_MCP_RESULT_BYTES}")]
     InvalidResultLimit,
     #[error("max_json_depth must be within 1..={MAX_JSON_DEPTH}")]
@@ -137,6 +151,9 @@ impl McpConfig {
         if !(1..=300_000).contains(&cli.request_timeout_ms) {
             return Err(ConfigError::InvalidTimeout);
         }
+        if !(1..=MAX_EOF_DRAIN_TIMEOUT_MILLIS).contains(&cli.eof_drain_timeout_ms) {
+            return Err(ConfigError::InvalidEofDrainTimeout);
+        }
         if !(1..=MAX_MCP_RESULT_BYTES).contains(&cli.max_result_bytes) {
             return Err(ConfigError::InvalidResultLimit);
         }
@@ -151,6 +168,7 @@ impl McpConfig {
         }
         let enabled_tools = Self::enabled_tools_from_cli(cli)?;
         let request_timeout = Duration::from_millis(cli.request_timeout_ms);
+        let eof_drain_timeout = Duration::from_millis(cli.eof_drain_timeout_ms);
         let client = ClientConfig::builder(&cli.base_url, token)
             .allow_insecure_loopback(cli.allow_insecure_loopback)
             .request_timeout(request_timeout)
@@ -162,6 +180,7 @@ impl McpConfig {
             client,
             enabled_tools,
             request_timeout,
+            eof_drain_timeout,
             max_result_bytes: cli.max_result_bytes,
             max_message_bytes: cli.max_request_bytes,
             max_json_depth: cli.max_json_depth,

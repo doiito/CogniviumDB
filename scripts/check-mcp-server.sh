@@ -30,4 +30,14 @@ if rg --quiet 'redaction-test-token' <<<"${check_output}"; then
   exit 1
 fi
 
+for invalid_eof_drain in 0 5001; do
+  if COGNIVIUM_API_TOKEN=redaction-test-token "${binary}" \
+    --base-url https://db.example \
+    --eof-drain-timeout-ms "${invalid_eof_drain}" \
+    --check-config >/dev/null 2>&1; then
+    echo "MCP configuration gate failed: invalid EOF drain ${invalid_eof_drain} was accepted" >&2
+    exit 1
+  fi
+done
+
 echo 'MCP SERVER PASS: protocol, bounds, allowlist, redaction, offline build and stdio tests'

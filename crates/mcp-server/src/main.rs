@@ -26,10 +26,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     init_stderr_logging()?;
     let client = Client::new(config.client.clone())?;
     let server = CogniviumMcpServer::new(CogniviumAdapter::new(client), &config);
+    let connection = server.connection_lifetime();
     let (stdin, stdout) = stdio();
     server
         .serve((
-            BoundedLineReader::new(stdin, config.max_message_bytes),
+            BoundedLineReader::new(stdin, config.max_message_bytes, connection),
             stdout,
         ))
         .await?
