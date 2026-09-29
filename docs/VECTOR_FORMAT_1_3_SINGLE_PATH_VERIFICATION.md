@@ -43,6 +43,11 @@ cargo clippy --workspace --all-targets --all-features -- -D warnings
 ./scripts/check-formal-docs.sh
 ```
 
+提交`073874e`后，本次变更直接影响的`cognivium-index-api`与`cognivium-index-vector-paged`又使用GCC 10.3
+ARM64 sysroot通过`aarch64-unknown-linux-gnu --all-targets --all-features`交叉检查。GitHub原生x86-64/ARM64 job
+在执行任何step前被账户计费/额度状态拒绝，云测试主机则是x86-64且磁盘型号为`LOGICAL VOLUME`；两者均不能形成
+缺失的原生ARM64或物理HDD认证，故下列门禁状态不变。
+
 既有独立证据继续适用：2,034-case格式变异、真实Provider/Store故障矩阵、备份恢复、双曲精确基线以及2,000×64
 持久卷scale smoke。它们验证正确性与资源编排，不外推成生产规模或物理介质性能结论。
 

@@ -56,7 +56,9 @@ workspace执行48,056,587次scratch read调用并读取15,134,540,756字节。�
   均未增加，持久格式及最终字节不变。
 
 单元与组合验证覆盖公共cursor、multi-run/multi-pass typed sort、142项paged-vector测试、4项真实故障矩阵、
-2,034-case变异门禁、workspace strict Clippy、架构及正式文档门禁。
+2,034-case变异门禁、workspace strict Clippy、架构及正式文档门禁。受影响的`index-api`与`index-vector-paged`
+全部targets/features另以GCC 10.3 sysroot通过`aarch64-unknown-linux-gnu`交叉编译；该结果证明可移植编译，
+不替代原生ARM64运行和NEON性能证据。
 
 ## 百万规模 A/B 结果
 
