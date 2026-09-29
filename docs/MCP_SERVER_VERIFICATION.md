@@ -2,7 +2,7 @@
 
 - 日期：2026-09-29
 - 状态：Partial
-- 设计：[ADR-0281](adr/0281-agent-mcp-server.md)、[ADR-0335](adr/0335-live-agent-memory-workflow-e2e.md)、[ADR-0336](adr/0336-mcp-stdio-admission-and-adversarial-framing.md)
+- 设计：[ADR-0281](adr/0281-agent-mcp-server.md)、[ADR-0335](adr/0335-live-agent-memory-workflow-e2e.md)、[ADR-0336](adr/0336-mcp-stdio-admission-and-adversarial-framing.md)、[ADR-0337](adr/0337-mcp-real-process-rss-and-throughput-gate.md)
 - 协议：MCP `2026-07-28`
 - 本地环境：Linux x86-64；Rust 1.98.1；仓库 `target/` 持久路径
 
@@ -20,7 +20,7 @@
 
 - 13个library unit测试覆盖只读默认、写工具幂等schema、allowlist去重/未知拒绝、token环境变量名、iterative JSON深度/节点数、硬准入精确容量/drop复用、连接取消当前/迟到waiter、正常EOF有界排空状态、read-error/超限/drop通知、逐行framing上限、1,024组确定性随机字节/底层read分片oracle与上游错误脱敏；
 - 11个stdio集成测试覆盖discover、逐请求metadata、tools list/call、capability/health/schema resource、未知/禁用工具、缺少写入幂等键、完整MCP结果字节上限、deadline/cancel/fatal断连的上游drop与槽位复用、正常EOF窗口内响应排空、超载`SERVER_BUSY`、动态health共用准入、2,048请求突发、256组畸形/合法随机拆帧恢复和慢读客户端断连；每个读取带显式测试deadline，避免CI挂死；
-- stdio集成集合又连续执行20轮，200项全部通过，无调度竞态失败；
+- stdio集成集合又连续执行20轮，220项全部通过，无调度竞态失败；
 - `cargo clippy --locked --offline -p cognivium-mcp --all-targets -- -D warnings`；
 - locked/offline production build；
 - 无secret可执行`--list-capabilities`，`--check-config`缺少secret失败关闭，成功输出不包含secret；EOF排空窗口的0和5,001 ms配置均失败关闭。

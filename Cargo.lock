@@ -751,6 +751,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "cognivium-client",
+ "cognivium-testkit",
  "rmcp",
  "serde",
  "serde_json",

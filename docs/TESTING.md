@@ -19,6 +19,13 @@ Typed 候选续扫门禁设置持久非 tmpfs 的 `COGNIVIUM_TYPED_CONTINUATION_
 
 MCP 门禁使用 `./scripts/check-mcp-server.sh` 执行locked/offline测试、strict Clippy、production build、配置失败关闭、secret脱敏及stdio协议互操作；`./scripts/test-mcp-server-e2e.sh`在仓库`target/mcp-e2e/`持久路径启动真实production daemon，并验证discover、乱序JSON-RPC响应关联、工具清单、query转发、stdout纯净、stderr审计与停机verify。该E2E不是性能测试，不得外推HDD或吞吐结论。
 
+MCP真实进程资源门禁设置尚不存在、非tmpfs的`COGNIVIUM_MCP_PROCESS_ROOT`和
+`COGNIVIUM_MCP_PROCESS_REPORT`，执行`./scripts/test-mcp-server-performance.sh`。默认以production profile分别启动
+30个独立子进程，每个进程处理2,048个stateless discover或4,096个带4 KiB padding的饱和query；测试记录每个进程
+独立idle/peak `VmRSS/VmHWM`、fault、CPU tick、process I/O、stdio字节和wall分布，并由进程外延迟HTTP oracle证明
+上游峰值不超过8、成功/`SERVER_BUSY`响应集合完整且secret不进入stderr。报告来自shared-host stdio/loopback路径，
+不是数据库吞吐、远程transport、物理HDD或长稳结论；详见[ADR-0337](adr/0337-mcp-real-process-rss-and-throughput-gate.md)。
+
 Format 1.3六文件对抗性格式门禁执行`cargo test --locked --offline -p cognivium-index-vector-paged --test format_1_3_mutation_gate`。健康语料必须由真实External provider和仓库持久路径上的LocalArtifactStore生成；2,034个固定case会重算外层文件/Manifest摘要后覆盖六文件分层bit、header极值、截断/扩展、随机替换和文件拓扑，并单列外层信封不一致。所有case必须由正式Provider open失败关闭、无panic且不超过读取硬上限，case数和语料摘要固定。该确定性门禁不冒充长期coverage-guided fuzz或物理HDD性能，详见[验证记录](VECTOR_FORMAT_1_3_MUTATION_VERIFICATION.md)。
 
 Format 1.3百万规模门禁需设置非tmpfs的`COGNIVIUM_FORMAT_1_3_SCALE_ROOT`和尚不存在的`COGNIVIUM_FORMAT_1_3_SCALE_REPORT`，执行`cargo test --locked --offline --profile production -p cognivium-index-vector-paged --test format_1_3_scale_performance format_1_3_million_scale_rss_and_persistent_media_gate -- --ignored --exact --nocapture`。默认形状为1,000,000×64、256 partitions、100,000训练样本、12 iterations、30 queries；低于默认值只标记smoke。测试以独立build/query子进程记录RSS/HWM，验证O(1)输入、来源投影复核、多run/merge、六文件、FullArtifact重开、自命中和资源归零。物理认证还要求显式certify、独占主机、cold/warm协议、clean tree、可证明旋转介质和非零读写sector；详见[验证记录](VECTOR_FORMAT_1_3_SCALE_VERIFICATION.md)。
