@@ -1,7 +1,7 @@
 # 客户端 SDK 验证记录
 
-- 日期：2026-09-25
-- 设计：[ADR-0077](adr/0077-versioned-client-sdk-and-c-abi.md)、[ADR-0280](adr/0280-python-typescript-sdk.md)、[ADR-0287](adr/0287-sdk-typed-retrieval-response.md)
+- 日期：2026-09-29
+- 设计：[ADR-0077](adr/0077-versioned-client-sdk-and-c-abi.md)、[ADR-0280](adr/0280-python-typescript-sdk.md)、[ADR-0287](adr/0287-sdk-typed-retrieval-response.md)、[ADR-0335](adr/0335-live-agent-memory-workflow-e2e.md)
 - 范围：HTTP protocol v1、Rust/Go/Java 8/Python 3.10+/Node.js 20+ TypeScript核心客户端、共享 golden contract、真实服务 E2E
 - 本地环境：Linux x86-64；仓库 `target/` 持久路径
 
@@ -15,7 +15,9 @@
 - Python：ruff、严格mypy与本地契约/负路径测试通过；sync/async transport分离连接池并执行TLS、无重定向、零自动重试和响应双限流；分页具备绝对总deadline、页数/行数上限和cursor防环。GraphRAG现在返回完整typed EvidenceBundle/Claim/Evidence/contradiction/trace，运行时拒绝缺失/错型/非有限数/bool冒充整数，并直接公开learned-sparse候选、generation、watermark和降级来源；完整raw对象保留未知字段。wheel与sdist在同一固定epoch双构建逐字节相同，制品成员allowlist、LICENSE、`py.typed`和离线无依赖安装smoke均通过。
 - TypeScript：Node.js 20+ ESM strict compile、ESLint和契约/transport负路径通过；原生fetch transport固定manual redirect，分别分类caller cancel与deadline timeout，并对声明/未知长度stream双限流。GraphRAG采用与Python同构的完整typed模型和运行时解析，额外拒绝超出JavaScript safe-integer范围的序号/计数，防止来源水位静默失真；完整raw对象保留未知字段。运行时零第三方依赖且生产依赖audit为0；npm tarball双构建逐字节相同，成员allowlist、LICENSE、声明文件、无安装生命周期脚本和离线安装/import smoke均通过。
 
-`./scripts/test-client-sdk-e2e.sh` 使用当前 production binary 和同一个新建数据目录顺序运行 Rust、Go、Java、Python、TypeScript客户端。原三种客户端继续完成 Resource 幂等/读回、Memory联合search、Outbox/ack和鉴权负路径；Python和TypeScript完成各自ingest、GraphRAG、真实query continuation、Memory、Outbox、Context注册、Semantic Document写入及compacted JSON-LD/N-Quads导出证明解析，Python另覆盖async读取。服务优雅停止后 `cogniviumd verify` 通过。测试目录由 `mktemp` 创建在仓库 `target/client-sdk/` 下，不使用 `/tmp` 或 tmpfs。
+`./scripts/test-client-sdk-e2e.sh` 使用当前 production binary 和同一个新建数据目录顺序运行 Rust、Go、Java、Python、TypeScript客户端。原三种客户端继续完成 Resource 幂等/读回、Memory联合search、Outbox/ack和鉴权负路径；Python和TypeScript完成各自ingest、GraphRAG、真实query continuation、Memory、Outbox、Context注册、Semantic Document写入及compacted JSON-LD/N-Quads导出证明解析。
+
+Python sync和TypeScript还分别通过公开helper建立两个固定版本Episodic source，写入普通与reviewed正向feedback，逐条读回并核对显式credential派生的subject和authority，再执行固定target search、`derive_lesson`、proof读回、Reflective Memory查询及同key幂等重放。Python async客户端再次读取reviewed feedback、search结果与相同proof。服务优雅停止后`cogniviumd verify`通过。测试目录由`mktemp`创建在仓库`target/client-sdk/`下，不使用`/tmp`或tmpfs。
 
 ADR-0103已把TTL维护路径加入共享golden，并为Rust/Go/Java追加保留JSON的raw helper；各语言contract门禁均通过。当前三语言live E2E仍以Memory联合search为主，TTL的真实进程创建/到期/回收/重启语义由`./scripts/test-e2e.sh`覆盖，不把contract helper误称为三语言live维护测试。
 

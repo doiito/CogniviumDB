@@ -2,7 +2,7 @@
 
 - 日期：2026-09-29
 - 状态：核心纵向切片已实现；发布级非功能门禁保持开放
-- 设计：[ADR-0330](adr/0330-durable-memory-feedback-and-consolidation.md)
+- 设计：[ADR-0330](adr/0330-durable-memory-feedback-and-consolidation.md)、[ADR-0335](adr/0335-live-agent-memory-workflow-e2e.md)
 - 本地环境：Linux x86-64；Rust 1.98.1；仓库`target/`及测试数据库位于持久工作盘
 
 ## 已实现边界
@@ -77,6 +77,9 @@ operation 20～25。C ABI mutation从open配置的credential派生主体和权�
 - 同一报告执行30次完整warm/mixed重开并逐次复核33个proof/派生Memory，wall P95/P99为2.752/2.976秒，
   replay child峰值44,914,542 bytes并归零；四个WAL不确定点的专用oracle证明不完整/完整frame重开后严格收敛为
   零次/一次逻辑提交；
+- Python sync/async与TypeScript通过同一production daemon分别完成普通/reviewed feedback、GET/search、
+  `derive_lesson`、proof/派生Memory读取及同key幂等重放；MCP以显式写工具allowlist完成同一工作流，并在daemon
+  `verify`及同目录重启后由新stdio进程读回两条feedback和派生Memory；
 - OpenAPI YAML可解析，共享endpoint manifest与Python/TypeScript实现逐项对拍；新增生产Rust文件均远低于3,000行。
 
 ## 尚未关闭的硬门禁
@@ -85,7 +88,6 @@ operation 20～25。C ABI mutation从open配置的credential派生主体和权�
   但不能代替物理HDD cold/warm与干扰证据；
 - Storage publication以及WAL其余持久边界的Error/panic/process-exit矩阵，proof/Memory/audit/Outbox/index均不可出现
   半状态的进程级证明；四个WAL Error边界的Memory巩固专用收敛oracle已经覆盖；
-- Python/TypeScript/MCP经真实production daemon执行本批六个端点的进程E2E；
 - 指定物理HDD的cold/warm、逐提交sync、checkpoint/backup干扰与恢复I/O证据；
 - 当前提交的原生x86-64和ARM64全量门禁、跨架构持久字节消费和长期soak；
 - 完整启动（WAL/pack解码、Engine State和索引重开）在受控RSS/cgroup下的峰值与资源拒绝后同目录重试；

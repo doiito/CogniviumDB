@@ -62,10 +62,97 @@ def test_live_service_sync_and_async_contract() -> None:
             idempotency_key="python-sdk-e2e-memory",
         )
         assert memory["id"] == "sdk-python-memory"
+        second_memory = client.upsert_memory(
+            {
+                "id": "sdk-python-memory-second",
+                "kind": "episodic",
+                "agent_id": "sdk-python-agent",
+                "content": {"result": "independently confirmed"},
+                "text": "python sdk independent confirmation",
+                "source_digest": "sha256:python-sdk-memory-second",
+            },
+            idempotency_key="python-sdk-e2e-memory-second",
+        )
+        assert second_memory["id"] == "sdk-python-memory-second"
         memories = client.list_memories(agent_id="sdk-python-agent")
-        assert [record["id"] for record in memories] == ["sdk-python-memory"]
+        assert [record["id"] for record in memories] == [
+            "sdk-python-memory",
+            "sdk-python-memory-second",
+        ]
         searched = client.search_memories({"agent_id": "sdk-python-agent"})
         assert searched["records"][0]["id"] == "sdk-python-memory"
+
+        ordinary_request = {
+            "target": {
+                "target_type": "memory",
+                "memory_id": "sdk-python-memory",
+                "version": 1,
+            },
+            "actor_kind": "user",
+            "signal": "helpful",
+            "reason": "python sdk caller confirmed the result",
+        }
+        ordinary = client.record_memory_feedback(
+            ordinary_request,
+            idempotency_key="python-sdk-e2e-feedback-ordinary",
+        )
+        ordinary_record = client.get_memory_feedback(ordinary["id"])
+        assert ordinary_record["actor_subject"] == "client-sdk-e2e"
+        assert ordinary_record["authority"] == "authenticated"
+        reviewed_request = {
+            "target": {
+                "target_type": "memory",
+                "memory_id": "sdk-python-memory-second",
+                "version": 1,
+            },
+            "actor_kind": "reviewer",
+            "signal": "correct",
+            "reason": "python sdk reviewer independently confirmed the result",
+        }
+        reviewed = client.record_reviewed_memory_feedback(
+            reviewed_request,
+            idempotency_key="python-sdk-e2e-feedback-reviewed",
+        )
+        reviewed_record = client.get_memory_feedback(reviewed["id"])
+        assert reviewed_record["actor_subject"] == "client-sdk-e2e"
+        assert reviewed_record["authority"] == "reviewed"
+        ordinary_search = client.search_memory_feedback(
+            {"target": ordinary_request["target"], "limit": 10, "deadline_ms": 1000}
+        )
+        assert [record["id"] for record in ordinary_search["records"]] == [ordinary["id"]]
+
+        consolidation_request = {
+            "id": "sdk-python-lesson",
+            "mode": "derive_lesson",
+            "source_memories": [
+                {"memory_id": "sdk-python-memory", "version": 1},
+                {"memory_id": "sdk-python-memory-second", "version": 1},
+            ],
+            "agent_id": "sdk-python-agent",
+            "content": {"lesson": "independent feedback confirms the Python workflow"},
+            "text": "python sdk durable lesson",
+            "deadline_ms": 5000,
+        }
+        consolidation = client.consolidate_memory(
+            consolidation_request,
+            idempotency_key="python-sdk-e2e-consolidation",
+        )
+        replay = client.consolidate_memory(
+            consolidation_request,
+            idempotency_key="python-sdk-e2e-consolidation",
+        )
+        assert replay["id"] == consolidation["id"]
+        assert replay["version"] == consolidation["version"]
+        assert replay["commit_seq"] == consolidation["commit_seq"]
+        assert replay["idempotent_replay"] is True
+        proof = client.get_memory_consolidation(consolidation["id"])
+        assert proof["target_memory_id"] == "sdk-python-lesson"
+        assert proof["source_memories"] == consolidation_request["source_memories"]
+        assert set(proof["feedback_ids"]) == {ordinary["id"], reviewed["id"]}
+        derived = client.search_memories({"agent_id": "sdk-python-agent", "text": "durable lesson"})
+        assert [record["id"] for record in derived["records"]] == ["sdk-python-lesson"]
+        assert derived["records"][0]["kind"] == "reflective"
+        assert derived["records"][0]["derivation"]["consolidation_id"] == consolidation["id"]
         assert client.outbox(limit=10)
         context = client.register_context(
             {
@@ -96,5 +183,13 @@ def test_live_service_sync_and_async_contract() -> None:
         async with AsyncClient(config) as client:
             bundle = await client.graph_rag(query="python sdk", max_candidates=10)
             assert bundle.facts
+            feedback = await client.get_memory_feedback(reviewed["id"])
+            assert feedback["authority"] == "reviewed"
+            searched = await client.search_memory_feedback(
+                {"target": reviewed_request["target"], "limit": 10, "deadline_ms": 1000}
+            )
+            assert [record["id"] for record in searched["records"]] == [reviewed["id"]]
+            durable_proof = await client.get_memory_consolidation(consolidation["id"])
+            assert durable_proof["proof_digest"] == proof["proof_digest"]
 
     asyncio.run(async_read())

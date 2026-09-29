@@ -36,7 +36,7 @@ cleanup() {
 }
 trap 'cleanup $?' EXIT
 
-COGNIVIUM_API_KEYS="${token}=tenant-client-e2e" \
+COGNIVIUM_API_KEYS="${token}=tenant-client-e2e|subject=client-sdk-e2e|roles=owner" \
   COGNIVIUM_INDEX_MAINTENANCE_INTERVAL_MS=0 \
   "${server_binary}" serve --data-dir "${test_root}/data" --listen "127.0.0.1:${port}" \
   >"${server_log}" 2>&1 &
@@ -76,4 +76,4 @@ kill -TERM "${server_pid}"
 wait "${server_pid}"
 server_pid=""
 "${server_binary}" verify --data-dir "${test_root}/data" >/dev/null
-echo 'CLIENT SDK E2E PASS: Rust, Go, Java 8, Python and TypeScript share one durable service contract'
+echo 'CLIENT SDK E2E PASS: five SDKs share one durable service; Python and TypeScript complete feedback/consolidation workflows'

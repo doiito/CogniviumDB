@@ -1,8 +1,8 @@
 # MCP Server 验证记录
 
-- 日期：2026-09-25
+- 日期：2026-09-29
 - 状态：Partial
-- 设计：[ADR-0281](adr/0281-agent-mcp-server.md)
+- 设计：[ADR-0281](adr/0281-agent-mcp-server.md)、[ADR-0335](adr/0335-live-agent-memory-workflow-e2e.md)
 - 协议：MCP `2026-07-28`
 - 本地环境：Linux x86-64；Rust 1.98.1；仓库 `target/` 持久路径
 
@@ -24,9 +24,9 @@
 - locked/offline production build；
 - 无secret可执行`--list-capabilities`，`--check-config`缺少secret失败关闭，成功输出不包含secret。
 
-`./scripts/test-mcp-server-e2e.sh`已在本地回环真实production daemon通过。脚本使用`target/mcp-e2e/`下的持久目录而非`/tmp`，验证discover、工具清单、`cognivium_query` EXPLAIN、semantic context/document/N-Quads export、动态readiness及tool schema到真实HTTP API的完整链路；按JSON-RPC id关联允许的并发乱序响应，确认stdout恰好只有六个协议帧、stderr含审计但不含token，最后优雅停止并执行数据库verify。
+`./scripts/test-mcp-server-e2e.sh`已在本地回环真实production daemon通过。脚本使用`target/mcp-e2e/`下的持久目录而非`/tmp`，先验证discover、默认五工具清单、`cognivium_query` EXPLAIN、semantic context/document/N-Quads export、动态readiness及tool schema到真实HTTP API的完整链路；默认清单明确包含feedback search。
 
-本批新增四个Memory工具的capability schema、allowlist分类、client adapter与server dispatch已经通过library/stdio协议门禁；真实daemon E2E尚未扩展到这些新工具，因此不把adapter测试表述为完整外部进程链路。
+显式Memory写工具allowlist随后以独立stdio进程分阶段完成两条Episodic source upsert、普通与reviewed feedback、固定target search、`derive_lesson`及同key retry。响应按JSON-RPC id关联，逐项要求`isError=false`并检查structured content、credential派生subject、两类authority和原commit幂等重放。daemon停止后的`verify`通过；同一持久目录重启后，新MCP进程读回两条feedback及带正确consolidation derivation的Reflective Memory。全部MCP进程的stdout只含预期协议帧，stderr含工具审计且不含token。
 
 ## 未关闭门禁
 

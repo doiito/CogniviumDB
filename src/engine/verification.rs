@@ -181,12 +181,13 @@ mod tests {
     #[derive(Debug)]
     struct SlowScrubIndex {
         inner: Arc<dyn MutableIndex>,
+        descriptor: IndexDescriptor,
         called: Arc<AtomicBool>,
     }
 
     impl Index for SlowScrubIndex {
         fn descriptor(&self) -> &IndexDescriptor {
-            self.inner.descriptor()
+            &self.descriptor
         }
 
         fn watermark(&self) -> IndexWatermark {
@@ -209,12 +210,15 @@ mod tests {
             self.inner.verify()
         }
 
-        fn scrub(
-            &self,
-            _budget: &mut ResourceBudget,
-        ) -> cognivium_common::Result<IndexScrubReport> {
+        fn scrub(&self, budget: &mut ResourceBudget) -> cognivium_common::Result<IndexScrubReport> {
             self.called.store(true, Ordering::SeqCst);
-            std::thread::sleep(Duration::from_millis(200));
+            let remaining = budget.deadline().remaining();
+            if !remaining.is_zero() {
+                std::thread::sleep(remaining);
+            }
+            while budget.check_deadline().is_ok() {
+                std::thread::yield_now();
+            }
             Ok(IndexScrubReport {
                 depth: cognivium_index_api::IndexIntegrityDepth::Structural,
                 checked_files: 0,
@@ -247,16 +251,20 @@ mod tests {
     }
 
     #[test]
-    fn scoped_verification_rejects_a_provider_that_returns_after_deadline() {
+    fn index_scrub_rejects_a_provider_that_returns_after_deadline() {
         let directory = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
         let database = Database::open(DatabaseConfig::new(directory.path())).unwrap();
         let called = Arc::new(AtomicBool::new(false));
         let original = database.resource_index.read().unwrap().clone();
+        let mut descriptor = original.descriptor().clone();
+        descriptor.id = IndexId::parse("000-deadline-test").unwrap();
         *database.resource_index.write().unwrap() = Arc::new(SlowScrubIndex {
             inner: original,
+            descriptor,
             called: called.clone(),
         });
-        let result = database.verify_with_deadline(Deadline::after(Duration::from_millis(100)));
+        let result =
+            scrub_active_indexes(&database, Some(Deadline::after(Duration::from_millis(100))));
         assert!(called.load(Ordering::SeqCst));
         assert!(matches!(result, Err(Error::DeadlineExceeded)));
     }
