@@ -33,6 +33,22 @@ UPSERT_SEMANTIC_DOCUMENT = Endpoint(
 )
 UPSERT_MEMORY = Endpoint("upsert_memory", "POST", "/v1/memories", "required", True)
 SEARCH_MEMORIES = Endpoint("search_memories", "POST", "/v1/memories/search", "required", False)
+RECORD_MEMORY_FEEDBACK = Endpoint(
+    "record_memory_feedback", "POST", "/v1/memory-feedback", "required", True
+)
+RECORD_REVIEWED_MEMORY_FEEDBACK = Endpoint(
+    "record_reviewed_memory_feedback",
+    "POST",
+    "/v1/memory-feedback/reviewed",
+    "required",
+    True,
+)
+SEARCH_MEMORY_FEEDBACK = Endpoint(
+    "search_memory_feedback", "POST", "/v1/memory-feedback/search", "required", False
+)
+CONSOLIDATE_MEMORY = Endpoint(
+    "consolidate_memory", "POST", "/v1/memory-consolidations", "required", True
+)
 ACK_OUTBOX = Endpoint("ack_outbox", "POST", "/v1/events/outbox/ack", "required", True)
 
 
@@ -50,6 +66,26 @@ def delete_memory(memory_id: str) -> Endpoint:
         f"/v1/memories/{_path_segment(memory_id)}",
         "required",
         True,
+    )
+
+
+def get_memory_feedback(feedback_id: str) -> Endpoint:
+    return Endpoint(
+        "get_memory_feedback",
+        "GET",
+        f"/v1/memory-feedback/{_path_segment(feedback_id)}",
+        "forbidden",
+        False,
+    )
+
+
+def get_memory_consolidation(consolidation_id: str) -> Endpoint:
+    return Endpoint(
+        "get_memory_consolidation",
+        "GET",
+        f"/v1/memory-consolidations/{_path_segment(consolidation_id)}",
+        "forbidden",
+        False,
     )
 
 

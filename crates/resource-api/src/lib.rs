@@ -564,7 +564,7 @@ pub struct MemoryConsolidationRequest {
 impl MemoryConsolidationRequest {
     pub fn validate(&self) -> Result<()> {
         if let Some(id) = &self.id {
-            non_empty(id, "memory consolidation ID")?;
+            non_empty(id, "consolidated memory ID")?;
         }
         if self.source_memories.is_empty()
             || self.source_memories.len() > MAX_MEMORY_CONSOLIDATION_SOURCES
@@ -581,6 +581,12 @@ impl MemoryConsolidationRequest {
         non_empty(&self.agent_id, "memory consolidation agent ID")?;
         if self.content.is_null() {
             return Err(invalid("memory consolidation content is required"));
+        }
+        let content_bytes = serde_json::to_vec(&self.content).map_err(|error| {
+            invalid(format!("memory consolidation content is invalid: {error}"))
+        })?;
+        if content_bytes.len() > 1024 * 1024 {
+            return Err(invalid("memory consolidation content exceeds 1 MiB"));
         }
         if self.text.len() > 1024 * 1024 {
             return Err(invalid("memory consolidation text exceeds 1 MiB"));
@@ -610,6 +616,7 @@ pub struct MemoryConsolidationRecord {
     pub target_memory_id: String,
     pub target_memory_version: u64,
     pub authority_snapshot: u64,
+    pub evaluated_at: TimestampMillis,
     pub policy_id: String,
     pub policy_version: u32,
     pub proof_digest: cognivium_common::Digest,

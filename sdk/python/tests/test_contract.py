@@ -9,15 +9,21 @@ import pytest
 from cogniviumdb import ClientConfig, ConfigurationError, InvalidRequestError
 from cogniviumdb.endpoint import (
     ACK_OUTBOX,
+    CONSOLIDATE_MEMORY,
     GRAPH_RAG,
     INGEST,
     QUERY,
     QUERY_PAGE,
+    RECORD_MEMORY_FEEDBACK,
+    RECORD_REVIEWED_MEMORY_FEEDBACK,
     REGISTER_CONTEXT,
     SEARCH_MEMORIES,
+    SEARCH_MEMORY_FEEDBACK,
     UPSERT_MEMORY,
     UPSERT_SEMANTIC_DOCUMENT,
     delete_memory,
+    get_memory_consolidation,
+    get_memory_feedback,
     list_memories,
     outbox,
     semantic_export,
@@ -49,6 +55,12 @@ def test_endpoint_manifest_and_golden_paths_are_exact() -> None:
             list_memories(),
             SEARCH_MEMORIES,
             delete_memory("{id}"),
+            RECORD_MEMORY_FEEDBACK,
+            RECORD_REVIEWED_MEMORY_FEEDBACK,
+            SEARCH_MEMORY_FEEDBACK,
+            get_memory_feedback("{id}"),
+            CONSOLIDATE_MEMORY,
+            get_memory_consolidation("{id}"),
             outbox(),
             ACK_OUTBOX,
             semantic_export("{id}"),
@@ -77,6 +89,9 @@ def test_endpoint_manifest_and_golden_paths_are_exact() -> None:
     assert endpoint.path_and_query == outbox_golden["path_and_query"]
     assert list_memories(agent_id="agent/a").path_and_query == "/v1/memories?agent_id=agent%2Fa"
     assert delete_memory("memory/a?b").path_and_query == "/v1/memories/memory%2Fa%3Fb"
+    assert (
+        get_memory_feedback("feedback/a?b").path_and_query == "/v1/memory-feedback/feedback%2Fa%3Fb"
+    )
 
 
 def test_config_is_secure_explicit_and_redacted() -> None:
@@ -120,6 +135,8 @@ def test_endpoint_bounds_fail_before_transport() -> None:
         outbox(after_seq=-1)
     with pytest.raises(InvalidRequestError):
         delete_memory("")
+    with pytest.raises(InvalidRequestError):
+        get_memory_consolidation("")
     with pytest.raises(InvalidRequestError):
         semantic_export("document", maximum_bytes=0)
     with pytest.raises(InvalidRequestError):

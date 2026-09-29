@@ -37,6 +37,34 @@ export const UPSERT_SEMANTIC_DOCUMENT = endpoint(
 );
 export const UPSERT_MEMORY = endpoint("upsert_memory", "POST", "/v1/memories", "required", true);
 export const SEARCH_MEMORIES = endpoint("search_memories", "POST", "/v1/memories/search", "required", false);
+export const RECORD_MEMORY_FEEDBACK = endpoint(
+  "record_memory_feedback",
+  "POST",
+  "/v1/memory-feedback",
+  "required",
+  true,
+);
+export const RECORD_REVIEWED_MEMORY_FEEDBACK = endpoint(
+  "record_reviewed_memory_feedback",
+  "POST",
+  "/v1/memory-feedback/reviewed",
+  "required",
+  true,
+);
+export const SEARCH_MEMORY_FEEDBACK = endpoint(
+  "search_memory_feedback",
+  "POST",
+  "/v1/memory-feedback/search",
+  "required",
+  false,
+);
+export const CONSOLIDATE_MEMORY = endpoint(
+  "consolidate_memory",
+  "POST",
+  "/v1/memory-consolidations",
+  "required",
+  true,
+);
 export const ACK_OUTBOX = endpoint("ack_outbox", "POST", "/v1/events/outbox/ack", "required", true);
 
 export function listMemories(agentId?: string): Endpoint {
@@ -51,6 +79,26 @@ export function deleteMemory(memoryId: string): Endpoint {
     `/v1/memories/${component(memoryId, 4096, "path segment")}`,
     "required",
     true,
+  );
+}
+
+export function getMemoryFeedback(feedbackId: string): Endpoint {
+  return endpoint(
+    "get_memory_feedback",
+    "GET",
+    `/v1/memory-feedback/${component(feedbackId, 4096, "path segment")}`,
+    "forbidden",
+    false,
+  );
+}
+
+export function getMemoryConsolidation(consolidationId: string): Endpoint {
+  return endpoint(
+    "get_memory_consolidation",
+    "GET",
+    `/v1/memory-consolidations/${component(consolidationId, 4096, "path segment")}`,
+    "forbidden",
+    false,
   );
 }
 

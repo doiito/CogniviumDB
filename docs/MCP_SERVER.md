@@ -50,16 +50,19 @@ export COGNIVIUM_API_TOKEN='replace-with-a-scoped-token'
 - `cognivium_query`：执行稳定 `/v1/query` 请求；
 - `cognivium_graph_rag`：执行 GraphRAG 检索；
 - `cognivium_memory_search`：检索 Agent memory；
+- `cognivium_memory_feedback_search`：按固定Memory/Claim/Evidence/QueryAnswer目标有界读取不可变反馈；
 - `cognivium_semantic_export`：导出 JSON-LD 或 N-Quads，并返回完整 proof 元数据。
 
 部署者可用 `--tools` 传入逗号分隔的精确 allowlist。写工具
-`cognivium_ingest`、`cognivium_memory_upsert` 不在默认列表中，启用后每次调用仍必须提供
-调用方生成的稳定 `idempotency_key`：
+`cognivium_ingest`、`cognivium_memory_upsert`、`cognivium_memory_feedback_record`、
+`cognivium_memory_feedback_record_reviewed`与`cognivium_memory_consolidate`不在默认列表中，启用后每次调用仍必须提供
+调用方生成的稳定`idempotency_key`。普通feedback需要绑定token具有`memory.write`；reviewed feedback和consolidation
+需要`memory.manage`，subject与authority始终来自该token而不是tool参数：
 
 ```bash
 ./target/release/cognivium-mcp \
   --base-url https://database.example.com \
-  --tools cognivium_query,cognivium_ingest
+  --tools cognivium_query,cognivium_memory_feedback_search,cognivium_memory_feedback_record
 ```
 
 客户端应从 `tools/list` 获取当前精确 schema，不应猜测参数。以下只读资源可用于启动诊断：

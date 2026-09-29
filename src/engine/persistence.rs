@@ -953,6 +953,35 @@ pub(super) fn apply_integration_record(state: &mut State, record: IntegrationRec
                 .insert(memory.id.clone(), memory.clone());
             (memory.id.clone(), memory.version)
         }
+        IntegrationOperation::RecordMemoryFeedback { feedback } => {
+            memory_feedback::validate_feedback_transition(
+                state,
+                &record.tenant_id,
+                record.commit_seq,
+                feedback,
+            )?;
+            memory_feedback::apply_feedback_transition(state, feedback)?;
+            (feedback.id.clone(), 1)
+        }
+        IntegrationOperation::ConsolidateMemory {
+            consolidation,
+            memory,
+        } => {
+            memory_consolidation::validate_consolidation_transition(
+                state,
+                &record.tenant_id,
+                record.commit_seq,
+                consolidation,
+                memory,
+            )?;
+            memory_consolidation::apply_consolidation_transition(
+                state,
+                consolidation,
+                memory,
+                record.commit_seq,
+            )?;
+            (consolidation.id.clone(), 1)
+        }
         IntegrationOperation::RegisterProvenance { reference } => {
             validate_owned(&record.tenant_id, &reference.tenant_id, &reference.id)?;
             if state.resource.provenance.contains_key(&reference.id) {

@@ -48,6 +48,6 @@ CRC/压缩继续复用版本化共通注册表、portable/hardware runtime 选�
 - 物理 HDD cold/warm startup、artifact build/open、backup、恢复与故障注入；
 - 当前 revision 的两种原生架构完整 CI 与双向持久制品消费；
 - query-local scratch 接入全进程父内存 reservation；
-- TTL reaper已由[ADR-0103](adr/0103-bounded-durable-memory-ttl-reaper.md)及其[验证记录](MEMORY_TTL_REAPER_VERIFICATION.md)续接完成；巩固/反馈状态机、法规擦除、legal hold 与 backup 删除追踪仍开放。
+- TTL reaper已由[ADR-0103](adr/0103-bounded-durable-memory-ttl-reaper.md)及其[验证记录](MEMORY_TTL_REAPER_VERIFICATION.md)续接完成；feedback/显式巩固核心由[ADR-0330](adr/0330-durable-memory-feedback-and-consolidation.md)及其[验证记录](MEMORY_FEEDBACK_CONSOLIDATION_VERIFICATION.md)续接。其规模、故障、物理盘和双原生发布门禁仍开放；法规擦除、legal hold的外部运营闭环与backup删除追踪也仍开放。
 
 因此需求矩阵中的 durable Agent memory、性能、HDD、平台兼容和安全治理仍为 `Partial`，没有以功能完成掩盖未运行的非功能门禁。

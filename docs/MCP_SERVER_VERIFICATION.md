@@ -10,7 +10,7 @@
 
 `cognivium-mcp`是独立workspace binary，只依赖`cognivium-client`，不依赖根数据库、Engine、storage或index实现。模块拆为config、capability catalog、HTTP adapter、MCP server、audit和iterative JSON validation；架构脚本同时执行依赖方向、safe Rust和单文件3,000行门禁。
 
-协议版本固定为`2026-07-28`，stdio使用官方Rust SDK的无状态`server/discover`与逐请求`_meta`校验。stdout只承载换行分隔JSON-RPC，日志写stderr。resource提供本地capability、精确启用tool schema和经稳定client读取的动态数据库readiness；默认工具为`cognivium_query`、`cognivium_graph_rag`、`cognivium_memory_search`和`cognivium_semantic_export`。semantic export由Rust client验证媒体类型、Content-Length和七项proof/trace元数据，再返回有界UTF-8内容；`cognivium_ingest`与`cognivium_memory_upsert`必须显式allowlist，且schema和运行时都要求调用方提供幂等键。
+协议版本固定为`2026-07-28`，stdio使用官方Rust SDK的无状态`server/discover`与逐请求`_meta`校验。stdout只承载换行分隔JSON-RPC，日志写stderr。resource提供本地capability、精确启用tool schema和经稳定client读取的动态数据库readiness；默认工具为`cognivium_query`、`cognivium_graph_rag`、`cognivium_memory_search`、`cognivium_memory_feedback_search`和`cognivium_semantic_export`。semantic export由Rust client验证媒体类型、Content-Length和七项proof/trace元数据，再返回有界UTF-8内容；ingest、Memory upsert、普通/reviewed feedback写入与consolidation必须显式allowlist，且schema和运行时都要求调用方提供幂等键。
 
 配置只从指定环境变量读取Bearer，不提供命令行secret；Debug、错误和审计不输出token、上游原始body或server message。HTTPS默认强制，仅显式允许loopback HTTP。请求受stdio单帧、HTTP body、JSON深度、节点数、最大并发、deadline和MCP结果字节限制；timeout/cancel会drop上游future，不返回部分成功。SDK reader之前的safe Rust framing wrapper按换行重置计数，超限终止连接，避免官方通用reader的无界单行缓冲。
 
@@ -25,6 +25,8 @@
 - 无secret可执行`--list-capabilities`，`--check-config`缺少secret失败关闭，成功输出不包含secret。
 
 `./scripts/test-mcp-server-e2e.sh`已在本地回环真实production daemon通过。脚本使用`target/mcp-e2e/`下的持久目录而非`/tmp`，验证discover、工具清单、`cognivium_query` EXPLAIN、semantic context/document/N-Quads export、动态readiness及tool schema到真实HTTP API的完整链路；按JSON-RPC id关联允许的并发乱序响应，确认stdout恰好只有六个协议帧、stderr含审计但不含token，最后优雅停止并执行数据库verify。
+
+本批新增四个Memory工具的capability schema、allowlist分类、client adapter与server dispatch已经通过library/stdio协议门禁；真实daemon E2E尚未扩展到这些新工具，因此不把adapter测试表述为完整外部进程链路。
 
 ## 未关闭门禁
 

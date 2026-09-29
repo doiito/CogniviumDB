@@ -232,6 +232,60 @@ impl Endpoint {
         )
     }
 
+    pub fn record_memory_feedback() -> Self {
+        Self::fixed(
+            HttpMethod::Post,
+            "/v1/memory-feedback",
+            true,
+            BodyPolicy::Required,
+        )
+    }
+
+    pub fn record_reviewed_memory_feedback() -> Self {
+        Self::fixed(
+            HttpMethod::Post,
+            "/v1/memory-feedback/reviewed",
+            true,
+            BodyPolicy::Required,
+        )
+    }
+
+    pub fn search_memory_feedback() -> Self {
+        Self::fixed(
+            HttpMethod::Post,
+            "/v1/memory-feedback/search",
+            false,
+            BodyPolicy::Required,
+        )
+    }
+
+    pub fn get_memory_feedback(id: &str) -> Result<Self, ClientError> {
+        Ok(Self::fixed(
+            HttpMethod::Get,
+            format!("/v1/memory-feedback/{}", encode_path_segment(id)?),
+            false,
+            BodyPolicy::Forbidden,
+        ))
+    }
+
+    pub fn consolidate_memory() -> Self {
+        Self::fixed(
+            HttpMethod::Post,
+            "/v1/memory-consolidations",
+            true,
+            BodyPolicy::Required,
+        )
+    }
+
+    pub fn get_memory_consolidation(id: &str) -> Result<Self, ClientError> {
+        Ok(Self::fixed(
+            HttpMethod::Get,
+            format!("/v1/memory-consolidations/{}", encode_path_segment(id)?),
+            false,
+            BodyPolicy::Forbidden,
+        ))
+    }
+
     pub fn reap_expired_memories() -> Self {
         Self::fixed(
             HttpMethod::Post,

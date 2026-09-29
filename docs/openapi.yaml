@@ -78,6 +78,156 @@ components:
         algorithm: { type: string, const: blake3 }
         value: { type: string, pattern: '^[0-9a-f]{64}$' }
       additionalProperties: false
+    ManagedWriteResponse:
+      type: object
+      required: [id, version, commit_seq, trace_id, idempotent_replay]
+      properties:
+        id: { type: string, minLength: 1, maxLength: 4096 }
+        version: { type: integer, format: int64, minimum: 1 }
+        commit_seq: { type: integer, format: int64, minimum: 1 }
+        trace_id: { type: string, minLength: 1 }
+        idempotent_replay: { type: boolean }
+      additionalProperties: false
+    MemoryVersionRef:
+      type: object
+      required: [memory_id, version]
+      properties:
+        memory_id: { type: string, minLength: 1, maxLength: 4096 }
+        version: { type: integer, format: int64, minimum: 1 }
+      additionalProperties: false
+    MemoryFeedbackTarget:
+      oneOf:
+        - type: object
+          required: [target_type, memory_id, version]
+          properties:
+            target_type: { type: string, const: memory }
+            memory_id: { type: string, minLength: 1, maxLength: 4096 }
+            version: { type: integer, format: int64, minimum: 1 }
+          additionalProperties: false
+        - type: object
+          required: [target_type, claim_id, system_from]
+          properties:
+            target_type: { type: string, const: claim }
+            claim_id: { type: string, minLength: 1, maxLength: 4096 }
+            system_from: { type: integer, format: int64, minimum: 1 }
+          additionalProperties: false
+        - type: object
+          required: [target_type, evidence_id, commit_seq]
+          properties:
+            target_type: { type: string, const: evidence }
+            evidence_id: { type: string, minLength: 1, maxLength: 4096 }
+            commit_seq: { type: integer, format: int64, minimum: 1 }
+          additionalProperties: false
+        - type: object
+          required: [target_type, query_digest, answer_digest, snapshot_seq]
+          properties:
+            target_type: { type: string, const: query_answer }
+            query_digest: { type: string, pattern: '^[A-Za-z0-9._-]+:.{8,512}$' }
+            answer_digest: { type: string, pattern: '^[A-Za-z0-9._-]+:.{8,512}$' }
+            snapshot_seq: { type: integer, format: int64, minimum: 0 }
+          additionalProperties: false
+    MemoryFeedbackWriteRequest:
+      type: object
+      required: [target, actor_kind, signal, reason]
+      properties:
+        target: { $ref: '#/components/schemas/MemoryFeedbackTarget' }
+        actor_kind: { type: string, enum: [user, agent, reviewer, system] }
+        signal:
+          type: string
+          enum: [helpful, unhelpful, correct, incorrect, task_succeeded, task_failed, harmful, duplicate]
+        reason: { type: string, minLength: 1, maxLength: 16384 }
+        evidence_ids:
+          type: array
+          maxItems: 32
+          uniqueItems: true
+          items: { type: string, minLength: 1, maxLength: 4096 }
+        execution_receipt_id: { type: [string, "null"], minLength: 1, maxLength: 4096 }
+      additionalProperties: false
+    MemoryFeedbackRecord:
+      type: object
+      required: [id, tenant_id, target, actor_kind, actor_subject, authority, policy_generation, security_context_digest, signal, reason, evidence_ids, commit_seq]
+      properties:
+        id: { type: string, minLength: 1, maxLength: 4096 }
+        tenant_id: { type: string, minLength: 1 }
+        target: { $ref: '#/components/schemas/MemoryFeedbackTarget' }
+        actor_kind: { type: string, enum: [user, agent, reviewer, system] }
+        actor_subject: { type: string, minLength: 1, maxLength: 512 }
+        authority: { type: string, enum: [authenticated, reviewed] }
+        policy_generation: { type: integer, format: int64, minimum: 0 }
+        security_context_digest: { $ref: '#/components/schemas/Digest' }
+        signal:
+          type: string
+          enum: [helpful, unhelpful, correct, incorrect, task_succeeded, task_failed, harmful, duplicate]
+        reason: { type: string, minLength: 1, maxLength: 16384 }
+        evidence_ids:
+          type: array
+          maxItems: 32
+          uniqueItems: true
+          items: { type: string, minLength: 1, maxLength: 4096 }
+        execution_receipt_id: { type: [string, "null"], minLength: 1, maxLength: 4096 }
+        commit_seq: { type: integer, format: int64, minimum: 1 }
+      additionalProperties: false
+    MemoryFeedbackSearchRequest:
+      type: object
+      required: [target]
+      properties:
+        target: { $ref: '#/components/schemas/MemoryFeedbackTarget' }
+        after:
+          type: [object, "null"]
+          required: [commit_seq, feedback_id]
+          properties:
+            commit_seq: { type: integer, format: int64, minimum: 1 }
+            feedback_id: { type: string, minLength: 1, maxLength: 4096 }
+          additionalProperties: false
+        limit: { type: integer, minimum: 1, maximum: 256, default: 100 }
+        deadline_ms: { type: integer, format: int64, minimum: 1, maximum: 30000, default: 1000 }
+      additionalProperties: false
+    MemoryConsolidationRequest:
+      type: object
+      required: [mode, source_memories, agent_id, content]
+      properties:
+        id:
+          type: [string, "null"]
+          minLength: 1
+          maxLength: 4096
+          description: Optional ID for the new derived Memory; never a consolidation-record ID.
+        mode: { type: string, enum: [derive_lesson, reinforce_procedure] }
+        source_memories:
+          type: array
+          minItems: 1
+          maxItems: 64
+          uniqueItems: true
+          items: { $ref: '#/components/schemas/MemoryVersionRef' }
+        agent_id: { type: string, minLength: 1, maxLength: 4096 }
+        content: { type: [object, array, string, number, boolean] }
+        text: { type: string, maxLength: 1048576, default: "" }
+        event_time: { type: [integer, "null"], format: int64 }
+        deadline_ms: { type: integer, format: int64, minimum: 1, maximum: 60000, default: 5000 }
+      additionalProperties: false
+    MemoryConsolidationRecord:
+      type: object
+      required: [id, tenant_id, mode, source_memories, feedback_ids, execution_receipt_ids, evidence_ids, target_memory_id, target_memory_version, authority_snapshot, evaluated_at, policy_id, policy_version, proof_digest, commit_seq]
+      properties:
+        id: { type: string, minLength: 1, maxLength: 4096 }
+        tenant_id: { type: string, minLength: 1 }
+        mode: { type: string, enum: [derive_lesson, reinforce_procedure] }
+        source_memories:
+          type: array
+          minItems: 1
+          maxItems: 64
+          items: { $ref: '#/components/schemas/MemoryVersionRef' }
+        feedback_ids: { type: array, maxItems: 16384, items: { type: string } }
+        execution_receipt_ids: { type: array, maxItems: 16384, items: { type: string } }
+        evidence_ids: { type: array, maxItems: 16384, items: { type: string } }
+        target_memory_id: { type: string }
+        target_memory_version: { type: integer, const: 1 }
+        authority_snapshot: { type: integer, format: int64, minimum: 0 }
+        evaluated_at: { type: integer, format: int64, minimum: 1 }
+        policy_id: { type: string }
+        policy_version: { type: integer, minimum: 1 }
+        proof_digest: { $ref: '#/components/schemas/Digest' }
+        commit_seq: { type: integer, format: int64, minimum: 1 }
+      additionalProperties: false
     GenerationRepairExtentSourceIdentity:
       type: object
       required: [execution_digest, generation_digest, receiver_state_digest]
@@ -1191,6 +1341,112 @@ paths:
       security: [{ bearerAuth: [] }]
       responses:
         "200": { description: Durable memory tombstone committed }
+  /v1/memory-feedback:
+    post:
+      summary: Record one immutable authenticated feedback fact
+      description: The actor subject, policy generation and security-context digest come only from the bearer principal. Requires memory.write.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 512 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/MemoryFeedbackWriteRequest' }
+      responses:
+        "201":
+          description: Immutable authenticated feedback committed.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ManagedWriteResponse' }
+        "404": { description: Fixed target or a tenant-bound reference does not exist }
+        "409": { description: This actor already recorded feedback for the fixed target }
+        "503": { description: The target reached its 256-record durable limit }
+  /v1/memory-feedback/reviewed:
+    post:
+      summary: Record one immutable reviewed feedback fact
+      description: Requires memory.manage; actor identity and reviewed authority cannot be supplied by the body.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 512 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/MemoryFeedbackWriteRequest' }
+      responses:
+        "201": { description: Immutable reviewed feedback committed }
+        "403": { description: memory.manage denied before body extraction }
+  /v1/memory-feedback/search:
+    post:
+      summary: Read a bounded ordered page of feedback for one fixed target
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/MemoryFeedbackSearchRequest' }
+      responses:
+        "200": { description: Commit-ordered feedback page with an exclusive continuation cursor }
+        "408": { description: Deadline exceeded without a partial page }
+  /v1/memory-feedback/{id}:
+    get:
+      summary: Read one immutable feedback record
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 4096 }
+      responses:
+        "200":
+          description: Tenant-authorized immutable feedback.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MemoryFeedbackRecord' }
+        "404": { description: Missing or cross-tenant feedback }
+  /v1/memory-consolidations:
+    post:
+      summary: Explicitly derive a Lesson or reinforce a Procedure
+      description: Requires memory.manage. The engine evaluates every durable feedback fact for every fixed source version and atomically commits the proof and new Memory.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 512 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/MemoryConsolidationRequest' }
+      responses:
+        "201": { description: Consolidation proof and derived Memory committed in one WAL transaction }
+        "403": { description: memory.manage denied before body extraction }
+        "409": { description: A policy precondition failed, a source is stale, or the target ID exists }
+        "408": { description: Deadline exceeded before commit }
+  /v1/memory-consolidations/{id}:
+    get:
+      summary: Read one immutable memory-consolidation proof
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 4096 }
+      responses:
+        "200":
+          description: Tenant-authorized consolidation proof.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MemoryConsolidationRecord' }
+        "404": { description: Missing or cross-tenant consolidation }
   /v1/provenance/refs:
     post:
       security: [{ bearerAuth: [] }]

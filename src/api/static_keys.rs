@@ -66,6 +66,27 @@ impl ApiKeys {
         ))
     }
 
+    /// Authorizes an embedded/FFI memory-feedback mutation with the same
+    /// principal semantics as the HTTP action extractor.
+    pub fn authorize_memory_feedback(
+        &self,
+        credential: &str,
+        reviewed: bool,
+    ) -> Result<AuthorizedPrincipal, Error> {
+        let action = if reviewed {
+            Action::MemoryManage
+        } else {
+            Action::MemoryWrite
+        };
+        let context = RequestSecurityContext {
+            action,
+            purpose: None,
+            workspace: None,
+            resource_domain: action.resource_domain(),
+        };
+        self.authorize_governor(credential, &context)
+    }
+
     fn authorize_governor(
         &self,
         credential: &str,

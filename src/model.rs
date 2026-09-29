@@ -12,10 +12,15 @@ pub use cognivium_query::{ExplainMode, LogicalOperator, PhysicalOperator, Statis
 pub use cognivium_resource_api::{
     ArtifactRetentionCursor, ArtifactRetentionReapRequest, ArtifactRetentionReapResponse,
     ExecutionReceipt, ExecutionReceiptWriteRequest, ExternalProvenanceRef, MAX_IDENTIFIER_BYTES,
-    ManagedWriteResponse, MemoryExpiryCursor, MemoryKind, MemoryRecord, MemorySearchRequest,
+    MAX_MEMORY_CONSOLIDATION_SOURCES, MAX_MEMORY_FEEDBACK_PER_TARGET, ManagedWriteResponse,
+    MemoryConsolidationMode, MemoryConsolidationRecord, MemoryConsolidationRequest,
+    MemoryDerivation, MemoryExpiryCursor, MemoryFeedbackActorKind, MemoryFeedbackAuthority,
+    MemoryFeedbackCursor, MemoryFeedbackRecord, MemoryFeedbackSearchRequest,
+    MemoryFeedbackSearchResponse, MemoryFeedbackSignal, MemoryFeedbackTarget,
+    MemoryFeedbackWriteRequest, MemoryKind, MemoryRecord, MemorySearchRequest,
     MemorySearchResponse, MemorySearchTrace, MemoryTextMode, MemoryTtlReapRequest,
-    MemoryTtlReapResponse, MemoryWriteRequest, ProvenanceWriteRequest, ResourceFilter,
-    ResourceObject, ResourcePayload, ResourceSearchRequest, ResourceWriteRequest,
+    MemoryTtlReapResponse, MemoryVersionRef, MemoryWriteRequest, ProvenanceWriteRequest,
+    ResourceFilter, ResourceObject, ResourcePayload, ResourceSearchRequest, ResourceWriteRequest,
 };
 pub use cognivium_retention_catalog::{
     RetentionActivation, RetentionArtifactBinding, RetentionGenerationRecord,
@@ -788,6 +793,13 @@ pub enum IntegrationOperation {
     },
     DeleteMemory {
         memory: MemoryRecord,
+    },
+    RecordMemoryFeedback {
+        feedback: MemoryFeedbackRecord,
+    },
+    ConsolidateMemory {
+        consolidation: Box<MemoryConsolidationRecord>,
+        memory: Box<MemoryRecord>,
     },
     RegisterProvenance {
         reference: ExternalProvenanceRef,

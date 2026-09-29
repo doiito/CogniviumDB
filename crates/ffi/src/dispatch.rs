@@ -2,12 +2,14 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 
 use cogniviumdb::model::{
-    ArtifactRetentionReapRequest, DeleteRequest, MemorySearchRequest, MemoryTtlReapRequest,
-    MemoryWriteRequest, ObservationInput, OutboxAckRequest, ResourceSearchRequest,
-    ResourceWriteRequest, RetrievalRequest, VerifyAnswerRequest,
+    ArtifactRetentionReapRequest, DeleteRequest, MemoryConsolidationRequest,
+    MemoryFeedbackSearchRequest, MemoryFeedbackWriteRequest, MemorySearchRequest,
+    MemoryTtlReapRequest, MemoryWriteRequest, ObservationInput, OutboxAckRequest,
+    ResourceSearchRequest, ResourceWriteRequest, RetrievalRequest, VerifyAnswerRequest,
 };
 use cogniviumdb::{
-    Database, DatabaseConfig, DeletionHoldReleaseRequest, DeletionHoldRequest, api::ApiKeys,
+    Database, DatabaseConfig, DeletionHoldReleaseRequest, DeletionHoldRequest,
+    MemoryFeedbackPrincipal, api::ApiKeys,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -107,6 +109,18 @@ struct MemoryDelete {
     expected_version: u64,
     #[serde(default)]
     reason: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MemoryFeedbackRead {
+    id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MemoryConsolidationRead {
+    id: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -288,6 +302,63 @@ pub(crate) fn execute(
                 },
             )?)
         }
+        Operation::RecordMemoryFeedback => {
+            let principal = authorize_memory_feedback(
+                database,
+                &tenant,
+                initiator_bearer_token.as_deref(),
+                false,
+            )?;
+            let request = request::<MemoryFeedbackWriteRequest>(request_value)?;
+            success(database.record_memory_feedback(
+                &tenant,
+                required_key(idempotency_key.as_deref())?,
+                &request,
+                &principal,
+            )?)
+        }
+        Operation::RecordReviewedMemoryFeedback => {
+            let principal = authorize_memory_feedback(
+                database,
+                &tenant,
+                initiator_bearer_token.as_deref(),
+                true,
+            )?;
+            let request = request::<MemoryFeedbackWriteRequest>(request_value)?;
+            success(database.record_memory_feedback(
+                &tenant,
+                required_key(idempotency_key.as_deref())?,
+                &request,
+                &principal,
+            )?)
+        }
+        Operation::SearchMemoryFeedback => {
+            let request = request::<MemoryFeedbackSearchRequest>(request_value)?;
+            success(database.search_memory_feedback(&tenant, &request)?)
+        }
+        Operation::GetMemoryFeedback => {
+            let request = request::<MemoryFeedbackRead>(request_value)?;
+            success(database.memory_feedback(&tenant, &request.id)?)
+        }
+        Operation::ConsolidateMemory => {
+            let principal = authorize_memory_feedback(
+                database,
+                &tenant,
+                initiator_bearer_token.as_deref(),
+                true,
+            )?;
+            let request = request::<MemoryConsolidationRequest>(request_value)?;
+            success(database.consolidate_memory(
+                &tenant,
+                required_key(idempotency_key.as_deref())?,
+                &request,
+                &principal,
+            )?)
+        }
+        Operation::GetMemoryConsolidation => {
+            let request = request::<MemoryConsolidationRead>(request_value)?;
+            success(database.memory_consolidation(&tenant, &request.id)?)
+        }
         Operation::Outbox => {
             let request = request::<OutboxRead>(request_value)?;
             if !(1..=10_000).contains(&request.limit) {
@@ -420,17 +491,31 @@ fn validate_identity(
             | Operation::UpsertMemory
             | Operation::DeleteMemory
             | Operation::AckOutbox
+            | Operation::RecordMemoryFeedback
+            | Operation::RecordReviewedMemoryFeedback
+            | Operation::ConsolidateMemory
     );
-    let requires_approval = matches!(
+    let requires_dual_approval = matches!(
         operation,
         Operation::EstablishDeletionHold | Operation::ReleaseDeletionHold
     );
-    if requires_approval != initiator_bearer_token.is_some()
-        || requires_approval != approval_bearer_token.is_some()
-    {
+    let requires_initiator = matches!(
+        operation,
+        Operation::RecordMemoryFeedback
+            | Operation::RecordReviewedMemoryFeedback
+            | Operation::ConsolidateMemory
+    );
+    let valid_credentials = if requires_dual_approval {
+        initiator_bearer_token.is_some() && approval_bearer_token.is_some()
+    } else if requires_initiator {
+        initiator_bearer_token.is_some() && approval_bearer_token.is_none()
+    } else {
+        initiator_bearer_token.is_none() && approval_bearer_token.is_none()
+    };
+    if !valid_credentials {
         return Err(Failure::invalid(
             "INVALID_APPROVAL",
-            "deletion governance operations require exactly two bearer tokens",
+            "operation bearer-token requirements are not satisfied",
         ));
     }
     match idempotency_key {
@@ -478,6 +563,43 @@ fn authorize_governance(
     Ok(approval)
 }
 
+fn authorize_memory_feedback(
+    database: &FfiDatabase,
+    tenant: &str,
+    initiator: Option<&str>,
+    reviewed: bool,
+) -> Result<MemoryFeedbackPrincipal, Failure> {
+    let keys = database.governance.as_ref().ok_or_else(|| {
+        Failure::invalid(
+            "GOVERNANCE_NOT_CONFIGURED",
+            "FFI memory feedback requires api_keys in the open configuration",
+        )
+    })?;
+    let principal = keys.authorize_memory_feedback(
+        initiator.ok_or_else(|| Failure::invalid("INVALID_APPROVAL", "missing initiator"))?,
+        reviewed,
+    )?;
+    if principal.tenant() != tenant {
+        return Err(Failure::from(cogniviumdb::Error::Forbidden));
+    }
+    let context_digest = *principal.context_digest();
+    if reviewed {
+        MemoryFeedbackPrincipal::reviewed(
+            principal.subject(),
+            principal.policy_generation(),
+            context_digest,
+        )
+        .map_err(Failure::from)
+    } else {
+        MemoryFeedbackPrincipal::authenticated(
+            principal.subject(),
+            principal.policy_generation(),
+            context_digest,
+        )
+        .map_err(Failure::from)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -496,6 +618,25 @@ mod tests {
         request: Value,
     ) -> Value {
         let mut envelope = serde_json::json!({"tenant": "tenant-a", "request": request});
+        if let Some(key) = key {
+            envelope["idempotency_key"] = Value::String(key.to_owned());
+        }
+        let input = serde_json::to_vec(&envelope).unwrap();
+        serde_json::from_slice(&execute(database, operation, &input).unwrap()).unwrap()
+    }
+
+    fn call_as(
+        database: &FfiDatabase,
+        operation: Operation,
+        key: Option<&str>,
+        bearer_token: &str,
+        request: Value,
+    ) -> Value {
+        let mut envelope = serde_json::json!({
+            "tenant": "tenant-a",
+            "initiator_bearer_token": bearer_token,
+            "request": request
+        });
         if let Some(key) = key {
             envelope["idempotency_key"] = Value::String(key.to_owned());
         }
@@ -611,6 +752,154 @@ mod tests {
         let failure = encode_success("result larger than limit", 8).unwrap_err();
         assert_eq!(failure.status, crate::Status::ResourceExhausted);
         assert_eq!(failure.code, "RESOURCE_EXHAUSTED");
+    }
+
+    #[test]
+    fn memory_feedback_and_consolidation_operations_enforce_identity_and_dispatch() {
+        let directory = tempfile::tempdir().unwrap();
+        let database = FfiDatabase {
+            database: Database::open(DatabaseConfig::new(directory.path())).unwrap(),
+            governance: Some(
+                ApiKeys::parse(
+                    "writer-key=tenant-a|subject=alice|allow=memory.write,manager-key=tenant-a|subject=bob|allow=memory.manage",
+                )
+                .unwrap(),
+            ),
+        };
+        for (key, id) in [
+            ("ffi-feedback-source-one", "ffi-episode-1"),
+            ("ffi-feedback-source-two", "ffi-episode-2"),
+        ] {
+            let written = call(
+                &database,
+                Operation::UpsertMemory,
+                Some(key),
+                serde_json::json!({
+                    "id": id,
+                    "kind": "episodic",
+                    "agent_id": "ffi-agent",
+                    "content": {"source": id},
+                    "text": id,
+                    "source_digest": "sha256:12345678"
+                }),
+            );
+            assert_eq!(written["result"]["version"], 1);
+        }
+
+        let target = serde_json::json!({
+            "target_type": "memory",
+            "memory_id": "ffi-episode-1",
+            "version": 1
+        });
+        let ordinary = call_as(
+            &database,
+            Operation::RecordMemoryFeedback,
+            Some("ffi-feedback-ordinary"),
+            "writer-key",
+            serde_json::json!({
+                "target": target,
+                "actor_kind": "user",
+                "signal": "helpful",
+                "reason": "validated by the task owner"
+            }),
+        );
+        let feedback_id = ordinary["result"]["id"].as_str().unwrap();
+        let ordinary_record = call(
+            &database,
+            Operation::GetMemoryFeedback,
+            None,
+            serde_json::json!({"id": feedback_id}),
+        );
+        assert_eq!(ordinary_record["result"]["authority"], "authenticated");
+        assert_eq!(ordinary_record["result"]["actor_subject"], "alice");
+
+        let reviewed = call_as(
+            &database,
+            Operation::RecordReviewedMemoryFeedback,
+            Some("ffi-feedback-reviewed"),
+            "manager-key",
+            serde_json::json!({
+                "target": {
+                    "target_type": "memory",
+                    "memory_id": "ffi-episode-2",
+                    "version": 1
+                },
+                "actor_kind": "reviewer",
+                "signal": "correct",
+                "reason": "reviewed independently"
+            }),
+        );
+        let reviewed_id = reviewed["result"]["id"].as_str().unwrap();
+        let reviewed_record = call(
+            &database,
+            Operation::GetMemoryFeedback,
+            None,
+            serde_json::json!({"id": reviewed_id}),
+        );
+        assert_eq!(reviewed_record["result"]["authority"], "reviewed");
+        assert_eq!(reviewed_record["result"]["actor_subject"], "bob");
+
+        let searched = call(
+            &database,
+            Operation::SearchMemoryFeedback,
+            None,
+            serde_json::json!({"target": target, "limit": 10}),
+        );
+        assert_eq!(searched["result"]["records"][0]["id"], feedback_id);
+        let fetched = call(
+            &database,
+            Operation::GetMemoryFeedback,
+            None,
+            serde_json::json!({"id": feedback_id}),
+        );
+        assert_eq!(fetched["result"]["actor_subject"], "alice");
+
+        let consolidated = call_as(
+            &database,
+            Operation::ConsolidateMemory,
+            Some("ffi-consolidate-lesson"),
+            "manager-key",
+            serde_json::json!({
+                "id": "ffi-derived-lesson",
+                "mode": "derive_lesson",
+                "source_memories": [
+                    {"memory_id": "ffi-episode-1", "version": 1},
+                    {"memory_id": "ffi-episode-2", "version": 1}
+                ],
+                "agent_id": "ffi-agent",
+                "content": {"lesson": "validated"},
+                "text": "validated lesson"
+            }),
+        );
+        let consolidation_id = consolidated["result"]["id"].as_str().unwrap();
+        let proof = call(
+            &database,
+            Operation::GetMemoryConsolidation,
+            None,
+            serde_json::json!({"id": consolidation_id}),
+        );
+        assert_eq!(proof["result"]["target_memory_id"], "ffi-derived-lesson");
+        assert_eq!(proof["result"]["feedback_ids"].as_array().unwrap().len(), 2);
+
+        let spoofed_body = serde_json::to_vec(&serde_json::json!({
+            "tenant": "tenant-a",
+            "idempotency_key": "ffi-feedback-spoof",
+            "initiator_bearer_token": "writer-key",
+            "request": {
+                "target": target,
+                "actor_kind": "user",
+                "actor_subject": "mallory",
+                "signal": "helpful",
+                "reason": "must not control the authenticated subject"
+            }
+        }))
+        .unwrap();
+        assert_eq!(
+            execute(&database, Operation::RecordMemoryFeedback, &spoofed_body)
+                .unwrap_err()
+                .code,
+            "INVALID_JSON"
+        );
     }
 
     #[test]

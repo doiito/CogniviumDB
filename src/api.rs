@@ -182,6 +182,18 @@ fn router_with_authorizer_and_readiness(
             post(reap_expired_memories),
         )
         .route("/v1/memories/{id}", delete(delete_memory))
+        .route("/v1/memory-feedback", post(record_memory_feedback))
+        .route(
+            "/v1/memory-feedback/reviewed",
+            post(record_reviewed_memory_feedback),
+        )
+        .route("/v1/memory-feedback/search", post(search_memory_feedback))
+        .route("/v1/memory-feedback/{id}", get(get_memory_feedback))
+        .route("/v1/memory-consolidations", post(consolidate_memory))
+        .route(
+            "/v1/memory-consolidations/{id}",
+            get(get_memory_consolidation),
+        )
         .route("/v1/provenance/refs", post(register_provenance))
         .route("/v1/provenance/refs/{id}", get(get_provenance))
         .route("/v1/execution-receipts", post(record_execution))
@@ -959,6 +971,86 @@ async fn delete_memory(
     Ok(Json(state.db.delete_memory(tenant, &id, key, &request)?))
 }
 
+async fn record_memory_feedback(
+    State(state): State<AppState>,
+    auth: MemoryWrite,
+    headers: HeaderMap,
+    Json(request): Json<MemoryFeedbackWriteRequest>,
+) -> Result<(StatusCode, Json<ManagedWriteResponse>), ApiError> {
+    let key = idempotency_key(&headers)?;
+    let principal = auth.feedback_principal()?;
+    Ok((
+        StatusCode::CREATED,
+        Json(
+            state
+                .db
+                .record_memory_feedback(auth.tenant(), key, &request, &principal)?,
+        ),
+    ))
+}
+
+async fn record_reviewed_memory_feedback(
+    State(state): State<AppState>,
+    auth: MemoryManage,
+    headers: HeaderMap,
+    Json(request): Json<MemoryFeedbackWriteRequest>,
+) -> Result<(StatusCode, Json<ManagedWriteResponse>), ApiError> {
+    let key = idempotency_key(&headers)?;
+    let principal = auth.reviewed_feedback_principal()?;
+    Ok((
+        StatusCode::CREATED,
+        Json(
+            state
+                .db
+                .record_memory_feedback(auth.tenant(), key, &request, &principal)?,
+        ),
+    ))
+}
+
+async fn get_memory_feedback(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    auth: MemoryRead,
+) -> Result<Json<MemoryFeedbackRecord>, ApiError> {
+    Ok(Json(state.db.memory_feedback(auth.tenant(), &id)?))
+}
+
+async fn search_memory_feedback(
+    State(state): State<AppState>,
+    auth: MemoryRead,
+    Json(request): Json<MemoryFeedbackSearchRequest>,
+) -> Result<Json<MemoryFeedbackSearchResponse>, ApiError> {
+    Ok(Json(
+        state.db.search_memory_feedback(auth.tenant(), &request)?,
+    ))
+}
+
+async fn consolidate_memory(
+    State(state): State<AppState>,
+    auth: MemoryManage,
+    headers: HeaderMap,
+    Json(request): Json<MemoryConsolidationRequest>,
+) -> Result<(StatusCode, Json<ManagedWriteResponse>), ApiError> {
+    let key = idempotency_key(&headers)?;
+    let principal = auth.reviewed_feedback_principal()?;
+    Ok((
+        StatusCode::CREATED,
+        Json(
+            state
+                .db
+                .consolidate_memory(auth.tenant(), key, &request, &principal)?,
+        ),
+    ))
+}
+
+async fn get_memory_consolidation(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    auth: MemoryRead,
+) -> Result<Json<MemoryConsolidationRecord>, ApiError> {
+    Ok(Json(state.db.memory_consolidation(auth.tenant(), &id)?))
+}
+
 async fn register_provenance(
     State(state): State<AppState>,
     auth: ProvenanceWrite,
@@ -1335,6 +1427,21 @@ mod tests {
             ApiKeys::parse("query-key=tenant-a|roles=reader|allow=query.execute").unwrap(),
             1024 * 1024,
         )
+    }
+
+    fn episodic_memory(id: &str, text: &str, event_time: i64) -> MemoryWriteRequest {
+        MemoryWriteRequest {
+            id: Some(id.into()),
+            kind: MemoryKind::Episodic,
+            agent_id: "agent-http".into(),
+            content: serde_json::json!({"result": id}),
+            text: text.into(),
+            source_digest: Some("sha256:12345678".into()),
+            provenance_ids: Vec::new(),
+            event_time: Some(event_time),
+            expires_at: None,
+            expected_version: None,
+        }
     }
 
     #[tokio::test]
@@ -2088,18 +2195,7 @@ mod tests {
         db.upsert_memory(
             "tenant-a",
             "memory-http",
-            &MemoryWriteRequest {
-                id: Some("memory-http".into()),
-                kind: MemoryKind::Episodic,
-                agent_id: "agent-http".into(),
-                content: serde_json::json!({"result": "ok"}),
-                text: "completed inspection".into(),
-                source_digest: Some("sha256:12345678".into()),
-                provenance_ids: Vec::new(),
-                event_time: Some(123),
-                expires_at: None,
-                expected_version: None,
-            },
+            &episodic_memory("memory-http", "completed inspection", 123),
         )
         .unwrap();
         let app = router(
@@ -2126,6 +2222,160 @@ mod tests {
         assert_eq!(trace.access_operator, "memory_index_intersection");
         assert_eq!(trace.intersection_candidates, Some(1));
         assert_eq!(trace.authority_examined, 1);
+    }
+
+    #[tokio::test]
+    async fn memory_feedback_authority_and_subject_come_from_the_authenticated_route() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Arc::new(Database::open(DatabaseConfig::new(dir.path())).unwrap());
+        db.upsert_memory(
+            "tenant-a",
+            "feedback-http-memory",
+            &episodic_memory("memory-feedback-http", "completed inspection", 123),
+        )
+        .unwrap();
+        db.upsert_memory(
+            "tenant-a",
+            "feedback-http-memory-second",
+            &episodic_memory(
+                "memory-feedback-http-second",
+                "completed independent inspection",
+                124,
+            ),
+        )
+        .unwrap();
+        let app = router(
+            db,
+            ApiKeys::parse(
+                "writer-key=tenant-a|subject=alice|allow=memory.write,manager-key=tenant-a|subject=bob|allow=memory.manage,reader-key=tenant-a|subject=reader|allow=memory.read",
+            )
+            .unwrap(),
+            16 * 1024,
+        );
+        let body = serde_json::json!({
+            "target": {
+                "target_type": "memory",
+                "memory_id": "memory-feedback-http",
+                "version": 1
+            },
+            "actor_kind": "user",
+            "signal": "helpful",
+            "reason": "owner confirmed the outcome"
+        });
+        let ordinary = Request::builder()
+            .method("POST")
+            .uri("/v1/memory-feedback")
+            .header("content-type", "application/json")
+            .header("authorization", "Bearer writer-key")
+            .header("idempotency-key", "feedback-http-ordinary")
+            .body(Body::from(serde_json::to_vec(&body).unwrap()))
+            .unwrap();
+        let response = app.clone().oneshot(ordinary).await.unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let bytes = to_bytes(response.into_body(), 4_096).await.unwrap();
+        let created: ManagedWriteResponse = serde_json::from_slice(&bytes).unwrap();
+
+        let get = Request::builder()
+            .uri(format!("/v1/memory-feedback/{}", created.id))
+            .header("authorization", "Bearer reader-key")
+            .body(Body::empty())
+            .unwrap();
+        let response = app.clone().oneshot(get).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = to_bytes(response.into_body(), 32 * 1024).await.unwrap();
+        let stored: MemoryFeedbackRecord = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(stored.actor_subject, "alice");
+        assert_eq!(stored.authority, MemoryFeedbackAuthority::Authenticated);
+        let denied = Request::builder()
+            .method("POST")
+            .uri("/v1/memory-feedback/reviewed")
+            .header("content-type", "application/json")
+            .header("authorization", "Bearer writer-key")
+            .header("idempotency-key", "feedback-http-denied")
+            .body(Body::from("invalid body that must not be parsed"))
+            .unwrap();
+        assert_eq!(
+            app.clone().oneshot(denied).await.unwrap().status(),
+            StatusCode::FORBIDDEN
+        );
+        let mut reviewed_body = body;
+        reviewed_body["signal"] = serde_json::json!("correct");
+        let reviewed = Request::builder()
+            .method("POST")
+            .uri("/v1/memory-feedback/reviewed")
+            .header("content-type", "application/json")
+            .header("authorization", "Bearer manager-key")
+            .header("idempotency-key", "feedback-http-reviewed")
+            .body(Body::from(serde_json::to_vec(&reviewed_body).unwrap()))
+            .unwrap();
+        let response = app.clone().oneshot(reviewed).await.unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let bytes = to_bytes(response.into_body(), 4_096).await.unwrap();
+        let _: ManagedWriteResponse = serde_json::from_slice(&bytes).unwrap();
+        let search = Request::builder()
+            .method("POST")
+            .uri("/v1/memory-feedback/search")
+            .header("content-type", "application/json")
+            .header("authorization", "Bearer reader-key")
+            .body(Body::from(
+                serde_json::to_vec(&serde_json::json!({
+                    "target": {
+                        "target_type": "memory",
+                        "memory_id": "memory-feedback-http",
+                        "version": 1
+                    },
+                    "limit": 10
+                }))
+                .unwrap(),
+            ))
+            .unwrap();
+        let response = app.clone().oneshot(search).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = to_bytes(response.into_body(), 32 * 1024).await.unwrap();
+        let searched: MemoryFeedbackSearchResponse = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(searched.records.len(), 2);
+        assert_eq!(searched.records[1].actor_subject, "bob");
+        assert_eq!(
+            searched.records[1].authority,
+            MemoryFeedbackAuthority::Reviewed
+        );
+        let consolidate = Request::builder()
+            .method("POST")
+            .uri("/v1/memory-consolidations")
+            .header("content-type", "application/json")
+            .header("authorization", "Bearer manager-key")
+            .header("idempotency-key", "feedback-http-consolidate")
+            .body(Body::from(
+                serde_json::to_vec(&serde_json::json!({
+                    "id": "memory-feedback-http-lesson",
+                    "mode": "derive_lesson",
+                    "source_memories": [
+                        {"memory_id": "memory-feedback-http", "version": 1},
+                        {"memory_id": "memory-feedback-http-second", "version": 1}
+                    ],
+                    "agent_id": "agent-http",
+                    "content": {"lesson": "inspection completed"},
+                    "text": "inspection lesson"
+                }))
+                .unwrap(),
+            ))
+            .unwrap();
+        let response = app.clone().oneshot(consolidate).await.unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let bytes = to_bytes(response.into_body(), 4_096).await.unwrap();
+        let consolidated: ManagedWriteResponse = serde_json::from_slice(&bytes).unwrap();
+
+        let get = Request::builder()
+            .uri(format!("/v1/memory-consolidations/{}", consolidated.id))
+            .header("authorization", "Bearer reader-key")
+            .body(Body::empty())
+            .unwrap();
+        let response = app.oneshot(get).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = to_bytes(response.into_body(), 32 * 1024).await.unwrap();
+        let proof: MemoryConsolidationRecord = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(proof.target_memory_id, "memory-feedback-http-lesson");
+        assert_eq!(proof.feedback_ids.len(), 2);
     }
 
     #[tokio::test]
@@ -2708,6 +2958,12 @@ mod tests {
             ("POST", "/v1/memories/search"),
             ("POST", "/v1/memories/maintenance/reap-expired"),
             ("DELETE", "/v1/memories/memory-1"),
+            ("POST", "/v1/memory-feedback"),
+            ("POST", "/v1/memory-feedback/reviewed"),
+            ("POST", "/v1/memory-feedback/search"),
+            ("GET", "/v1/memory-feedback/feedback-1"),
+            ("POST", "/v1/memory-consolidations"),
+            ("GET", "/v1/memory-consolidations/consolidation-1"),
             ("POST", "/v1/provenance/refs"),
             ("GET", "/v1/provenance/refs/ref-1"),
             ("POST", "/v1/execution-receipts"),

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 source ./scripts/lib/gates.sh
-require_gate_tools rg find sort wc cargo python3 rustc cut
+require_gate_tools rg find grep sort wc cargo python3 rustc cut
 
 max_source_lines=3000
 source_files="$(find src crates sdk scripts tests \
@@ -98,9 +98,20 @@ gate_reject_matches 'architecture violation: unsafe escaped RaBitQ architecture 
   crates/vector-rabitq-kernel/src/lib.rs \
   crates/vector-rabitq-kernel/src/portable.rs
 
-rabitq_kernel_unsafe_files="$(rg -l \
-  'unsafe[[:space:]]*\{|unsafe[[:space:]]+fn|unsafe[[:space:]]+extern|unsafe[[:space:]]+impl|unsafe[[:space:]]+trait' \
-  crates/vector-rabitq-kernel/src | sort || true)"
+rabitq_kernel_unsafe_files=()
+while IFS= read -r rabitq_kernel_file; do
+  rabitq_kernel_status=0
+  grep -Eq \
+    'unsafe[[:space:]]*\{|unsafe[[:space:]]+fn|unsafe[[:space:]]+extern|unsafe[[:space:]]+impl|unsafe[[:space:]]+trait' \
+    "${rabitq_kernel_file}" || rabitq_kernel_status=$?
+  if (( rabitq_kernel_status == 0 )); then
+    rabitq_kernel_unsafe_files+=("${rabitq_kernel_file}")
+  elif (( rabitq_kernel_status != 1 )); then
+    echo "architecture unsafe-boundary scan failed for ${rabitq_kernel_file} (exit ${rabitq_kernel_status})" >&2
+    exit "${rabitq_kernel_status}"
+  fi
+done < <(find crates/vector-rabitq-kernel/src -type f -name '*.rs' -print | sort)
+rabitq_kernel_unsafe_files="$(printf '%s\n' "${rabitq_kernel_unsafe_files[@]}")"
 expected_rabitq_kernel_unsafe_files=$'crates/vector-rabitq-kernel/src/arm.rs\ncrates/vector-rabitq-kernel/src/x86.rs'
 if [[ "${rabitq_kernel_unsafe_files}" != "${expected_rabitq_kernel_unsafe_files}" ]]; then
   echo 'architecture violation: RaBitQ unsafe must remain isolated to the audited ARM and x86 adapters' >&2

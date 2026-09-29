@@ -2,15 +2,21 @@ import { decodeResponse, prepareRequest, type RequestOptions } from "./core.js";
 import type { ClientConfig } from "./config.js";
 import {
   ACK_OUTBOX,
+  CONSOLIDATE_MEMORY,
   GRAPH_RAG,
   INGEST,
   QUERY,
   QUERY_PAGE,
+  RECORD_MEMORY_FEEDBACK,
+  RECORD_REVIEWED_MEMORY_FEEDBACK,
   REGISTER_CONTEXT,
   SEARCH_MEMORIES,
+  SEARCH_MEMORY_FEEDBACK,
   UPSERT_MEMORY,
   UPSERT_SEMANTIC_DOCUMENT,
   deleteMemory,
+  getMemoryConsolidation,
+  getMemoryFeedback,
   listMemories,
   outbox,
   semanticExport,
@@ -166,6 +172,30 @@ export class Client {
 
   deleteMemory(memoryId: string, request: JsonObject, options: MutationOptions): Promise<JsonValue> {
     return this.#json(deleteMemory(memoryId), request, mutation(options));
+  }
+
+  recordMemoryFeedback(request: JsonObject, options: MutationOptions): Promise<JsonValue> {
+    return this.#json(RECORD_MEMORY_FEEDBACK, request, mutation(options));
+  }
+
+  recordReviewedMemoryFeedback(request: JsonObject, options: MutationOptions): Promise<JsonValue> {
+    return this.#json(RECORD_REVIEWED_MEMORY_FEEDBACK, request, mutation(options));
+  }
+
+  searchMemoryFeedback(request: JsonObject, options: CallOptions = {}): Promise<JsonValue> {
+    return this.#json(SEARCH_MEMORY_FEEDBACK, request, call(options));
+  }
+
+  getMemoryFeedback(feedbackId: string, options: CallOptions = {}): Promise<JsonValue> {
+    return this.#json(getMemoryFeedback(feedbackId), undefined, call(options));
+  }
+
+  consolidateMemory(request: JsonObject, options: MutationOptions): Promise<JsonValue> {
+    return this.#json(CONSOLIDATE_MEMORY, request, mutation(options));
+  }
+
+  getMemoryConsolidation(consolidationId: string, options: CallOptions = {}): Promise<JsonValue> {
+    return this.#json(getMemoryConsolidation(consolidationId), undefined, call(options));
   }
 
   outbox(options: OutboxOptions = {}): Promise<JsonValue> {

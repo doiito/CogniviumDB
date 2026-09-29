@@ -9,16 +9,22 @@ from ._core import RequestOptions, decode_response, prepare_request
 from .config import ClientConfig
 from .endpoint import (
     ACK_OUTBOX,
+    CONSOLIDATE_MEMORY,
     GRAPH_RAG,
     INGEST,
     QUERY,
     QUERY_PAGE,
+    RECORD_MEMORY_FEEDBACK,
+    RECORD_REVIEWED_MEMORY_FEEDBACK,
     REGISTER_CONTEXT,
     SEARCH_MEMORIES,
+    SEARCH_MEMORY_FEEDBACK,
     UPSERT_MEMORY,
     UPSERT_SEMANTIC_DOCUMENT,
     Endpoint,
     delete_memory,
+    get_memory_consolidation,
+    get_memory_feedback,
     list_memories,
     outbox,
     semantic_export,
@@ -226,6 +232,64 @@ class AsyncClient:
             delete_memory(memory_id),
             request,
             RequestOptions(idempotency_key=idempotency_key, timeout=timeout),
+        )
+
+    async def record_memory_feedback(
+        self,
+        request: Mapping[str, Any],
+        *,
+        idempotency_key: str,
+        timeout: float | None = None,
+    ) -> Any:
+        return await self._json(
+            RECORD_MEMORY_FEEDBACK,
+            request,
+            RequestOptions(idempotency_key=idempotency_key, timeout=timeout),
+        )
+
+    async def record_reviewed_memory_feedback(
+        self,
+        request: Mapping[str, Any],
+        *,
+        idempotency_key: str,
+        timeout: float | None = None,
+    ) -> Any:
+        return await self._json(
+            RECORD_REVIEWED_MEMORY_FEEDBACK,
+            request,
+            RequestOptions(idempotency_key=idempotency_key, timeout=timeout),
+        )
+
+    async def search_memory_feedback(
+        self, request: Mapping[str, Any], *, timeout: float | None = None
+    ) -> Any:
+        return await self._json(SEARCH_MEMORY_FEEDBACK, request, RequestOptions(timeout=timeout))
+
+    async def get_memory_feedback(self, feedback_id: str, *, timeout: float | None = None) -> Any:
+        return await self._json(
+            get_memory_feedback(feedback_id), None, RequestOptions(timeout=timeout)
+        )
+
+    async def consolidate_memory(
+        self,
+        request: Mapping[str, Any],
+        *,
+        idempotency_key: str,
+        timeout: float | None = None,
+    ) -> Any:
+        return await self._json(
+            CONSOLIDATE_MEMORY,
+            request,
+            RequestOptions(idempotency_key=idempotency_key, timeout=timeout),
+        )
+
+    async def get_memory_consolidation(
+        self, consolidation_id: str, *, timeout: float | None = None
+    ) -> Any:
+        return await self._json(
+            get_memory_consolidation(consolidation_id),
+            None,
+            RequestOptions(timeout=timeout),
         )
 
     async def outbox(

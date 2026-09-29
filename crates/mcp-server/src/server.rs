@@ -20,7 +20,9 @@ use crate::adapter::CogniviumAdapter;
 use crate::audit::AuditSpan;
 use crate::capabilities::{
     CAPABILITIES_URI, CapabilityCatalog, GRAPH_RAG_TOOL, HEALTH_URI, INGEST_TOOL,
-    MEMORY_SEARCH_TOOL, MEMORY_UPSERT_TOOL, QUERY_TOOL, SEMANTIC_EXPORT_TOOL, TOOL_SCHEMAS_URI,
+    MEMORY_CONSOLIDATE_TOOL, MEMORY_FEEDBACK_RECORD_TOOL, MEMORY_FEEDBACK_REVIEWED_TOOL,
+    MEMORY_FEEDBACK_SEARCH_TOOL, MEMORY_SEARCH_TOOL, MEMORY_UPSERT_TOOL, QUERY_TOOL,
+    SEMANTIC_EXPORT_TOOL, TOOL_SCHEMAS_URI,
 };
 use crate::config::McpConfig;
 use crate::validation::{request_object, validate_json};
@@ -122,6 +124,10 @@ impl CogniviumMcpServer {
                     let args = decode_read(arguments)?;
                     self.adapter.search_memories(&args.request).await
                 }
+                MEMORY_FEEDBACK_SEARCH_TOOL => {
+                    let args = decode_read(arguments)?;
+                    self.adapter.search_memory_feedback(&args.request).await
+                }
                 INGEST_TOOL => {
                     let args = decode_write(arguments)?;
                     self.adapter
@@ -132,6 +138,24 @@ impl CogniviumMcpServer {
                     let args = decode_write(arguments)?;
                     self.adapter
                         .upsert_memory(args.idempotency_key, &args.request)
+                        .await
+                }
+                MEMORY_FEEDBACK_RECORD_TOOL => {
+                    let args = decode_write(arguments)?;
+                    self.adapter
+                        .record_memory_feedback(args.idempotency_key, &args.request)
+                        .await
+                }
+                MEMORY_FEEDBACK_REVIEWED_TOOL => {
+                    let args = decode_write(arguments)?;
+                    self.adapter
+                        .record_reviewed_memory_feedback(args.idempotency_key, &args.request)
+                        .await
+                }
+                MEMORY_CONSOLIDATE_TOOL => {
+                    let args = decode_write(arguments)?;
+                    self.adapter
+                        .consolidate_memory(args.idempotency_key, &args.request)
                         .await
                 }
                 SEMANTIC_EXPORT_TOOL => {

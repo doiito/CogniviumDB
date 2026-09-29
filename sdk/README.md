@@ -20,11 +20,11 @@ module 位于 `sdk/go`，最低语言版本为 Go 1.22。每次调用必须传�
 
 ## Python 3.10+
 
-包位于 `sdk/python`，提供 `Client` 与 `AsyncClient`、独立连接池和可注入 transport。配置默认不继承环境代理，token 及请求正文不会进入字符串表示；核心 helper 覆盖 ingest/query/受限分页、GraphRAG、Memory、Outbox 和 semantic export。wheel/sdist 采用固定时间、成员 allowlist 和离线安装 smoke 做可复现制品门禁。完整领域 typed response 仍按 ADR-0280 继续实施。
+包位于 `sdk/python`，提供 `Client` 与 `AsyncClient`、独立连接池和可注入 transport。配置默认不继承环境代理，token 及请求正文不会进入字符串表示；核心 helper 覆盖 ingest/query/受限分页、GraphRAG、Memory、Outbox 和 semantic export。Memory反馈与巩固对应`record_memory_feedback`、`record_reviewed_memory_feedback`、`search_memory_feedback`、`get_memory_feedback`、`consolidate_memory`和`get_memory_consolidation`；三个mutation helper都要求显式`idempotency_key`。wheel/sdist 采用固定时间、成员 allowlist 和离线安装 smoke 做可复现制品门禁。完整领域 typed response 仍按 ADR-0280 继续实施。
 
 ## TypeScript / Node.js 20+
 
-包位于`sdk/typescript`，发布ESM JavaScript和声明文件，运行时零第三方依赖。默认transport使用Node原生fetch、manual redirect、组合AbortSignal/deadline和受限ReadableStream读取；核心helper与Python相同，分页暴露有页数/行数/总deadline/cursor防环的AsyncIterable。npm tarball通过双构建逐字节对拍、成员allowlist、零生产依赖audit、禁止安装生命周期脚本及离线安装/import smoke。
+包位于`sdk/typescript`，发布ESM JavaScript和声明文件，运行时零第三方依赖。默认transport使用Node原生fetch、manual redirect、组合AbortSignal/deadline和受限ReadableStream读取；核心helper与Python相同，Memory反馈/巩固使用对应的camelCase helper，mutation通过`MutationOptions.idempotencyKey`强制稳定幂等键；分页暴露有页数/行数/总deadline/cursor防环的AsyncIterable。npm tarball通过双构建逐字节对拍、成员allowlist、零生产依赖audit、禁止安装生命周期脚本及离线安装/import smoke。
 
 ## 验证
 
@@ -41,7 +41,7 @@ cargo build --locked --workspace --profile production --offline
 
 ## C ABI v1
 
-冻结 header 位于 `crates/ffi/include/cogniviumdb.h`。ABI 只暴露非零 `uint64_t` handle、稳定 operation/status 数值和带 allocation token 的只读 buffer；Rust struct/allocator/capacity、trait object 与 panic payload不会跨界。`execute_json` 覆盖 query、ingest、GraphRAG、answer verification、Resource、Memory（含search与TTL维护）、Artifact Retention逻辑回收、Deletion Ledger精确读、双人hold治理和Outbox的19个operation ID；v1.5只在原有数值尾部追加operation 18～19，旧1～17数值不变。普通写操作强制envelope携带幂等键；TTL与Retention维护由引擎按候选版本派生内部幂等身份。hold操作要求open配置提供`api_keys`且execute envelope提供两份不同主体的bearer token。输入、结果、并发输入、数据库 handle 以及未释放输出的字节数和对象数均有独立硬上限，close/execute 通过 `Arc` 获取语义允许已开始调用完成而拒绝后续调用。
+冻结 header 位于 `crates/ffi/include/cogniviumdb.h`。ABI 只暴露非零 `uint64_t` handle、稳定 operation/status 数值和带 allocation token 的只读 buffer；Rust struct/allocator/capacity、trait object 与 panic payload不会跨界。`execute_json`覆盖query、ingest、GraphRAG、answer verification、Resource、Memory（含search、TTL、不可变反馈与显式巩固）、Artifact Retention逻辑回收、Deletion Ledger精确读、双人hold治理和Outbox的25个operation ID；v1.6在原有数值尾部追加operation 20～25，旧1～19数值不变。普通写操作强制envelope携带幂等键；TTL与Retention维护由引擎按候选版本派生内部幂等身份。hold操作要求open配置提供`api_keys`及两个不同主体的bearer token；feedback/consolidation mutation只接受一个initiator token并由credential派生tenant、subject和authority，body不能自报。输入、结果、并发输入、数据库 handle 以及未释放输出的字节数和对象数均有独立硬上限，close/execute 通过 `Arc` 获取语义允许已开始调用完成而拒绝后续调用。
 
 `check-client-abi.sh` 验证 Rust 负路径与并发、C11/C++17 header、ABI manifest、共享/静态链接、动态符号 allowlist 及 ASan/UBSan。原生 CI 额外启用 LeakSanitizer。
 

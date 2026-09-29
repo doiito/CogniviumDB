@@ -53,6 +53,40 @@ impl CogniviumAdapter {
         self.client.upsert_memory(idempotency_key, request).await
     }
 
+    pub async fn search_memory_feedback(&self, request: &Value) -> Result<Value, ClientError> {
+        self.client.search_memory_feedback(request).await
+    }
+
+    pub async fn record_memory_feedback(
+        &self,
+        idempotency_key: String,
+        request: &Value,
+    ) -> Result<Value, ClientError> {
+        self.client
+            .record_memory_feedback(idempotency_key, request)
+            .await
+    }
+
+    pub async fn record_reviewed_memory_feedback(
+        &self,
+        idempotency_key: String,
+        request: &Value,
+    ) -> Result<Value, ClientError> {
+        self.client
+            .record_reviewed_memory_feedback(idempotency_key, request)
+            .await
+    }
+
+    pub async fn consolidate_memory(
+        &self,
+        idempotency_key: String,
+        request: &Value,
+    ) -> Result<Value, ClientError> {
+        self.client
+            .consolidate_memory(idempotency_key, request)
+            .await
+    }
+
     pub async fn semantic_export(
         &self,
         document_id: &str,

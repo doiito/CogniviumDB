@@ -3,7 +3,7 @@ use std::ptr;
 pub type CogniviumHandle = u64;
 
 pub const ABI_MAJOR: u32 = 1;
-pub const ABI_MINOR: u32 = 5;
+pub const ABI_MINOR: u32 = 6;
 pub const ABI_VERSION: u32 = (ABI_MAJOR << 16) | ABI_MINOR;
 pub const MAX_OPEN_CONFIG_BYTES: usize = 64 * 1024;
 pub const MAX_EXECUTE_BYTES: usize = 16 * 1024 * 1024;
@@ -55,6 +55,12 @@ pub enum Operation {
     GetDeletionRecord = 17,
     EstablishDeletionHold = 18,
     ReleaseDeletionHold = 19,
+    RecordMemoryFeedback = 20,
+    RecordReviewedMemoryFeedback = 21,
+    SearchMemoryFeedback = 22,
+    GetMemoryFeedback = 23,
+    ConsolidateMemory = 24,
+    GetMemoryConsolidation = 25,
 }
 
 impl TryFrom<u32> for Operation {
@@ -81,6 +87,12 @@ impl TryFrom<u32> for Operation {
             17 => Ok(Self::GetDeletionRecord),
             18 => Ok(Self::EstablishDeletionHold),
             19 => Ok(Self::ReleaseDeletionHold),
+            20 => Ok(Self::RecordMemoryFeedback),
+            21 => Ok(Self::RecordReviewedMemoryFeedback),
+            22 => Ok(Self::SearchMemoryFeedback),
+            23 => Ok(Self::GetMemoryFeedback),
+            24 => Ok(Self::ConsolidateMemory),
+            25 => Ok(Self::GetMemoryConsolidation),
             _ => Err(()),
         }
     }
@@ -176,6 +188,30 @@ mod tests {
         assert_eq!(
             operations["release_deletion_hold"],
             Operation::ReleaseDeletionHold as u32
+        );
+        assert_eq!(
+            operations["record_memory_feedback"],
+            Operation::RecordMemoryFeedback as u32
+        );
+        assert_eq!(
+            operations["record_reviewed_memory_feedback"],
+            Operation::RecordReviewedMemoryFeedback as u32
+        );
+        assert_eq!(
+            operations["search_memory_feedback"],
+            Operation::SearchMemoryFeedback as u32
+        );
+        assert_eq!(
+            operations["get_memory_feedback"],
+            Operation::GetMemoryFeedback as u32
+        );
+        assert_eq!(
+            operations["consolidate_memory"],
+            Operation::ConsolidateMemory as u32
+        );
+        assert_eq!(
+            operations["get_memory_consolidation"],
+            Operation::GetMemoryConsolidation as u32
         );
     }
 }

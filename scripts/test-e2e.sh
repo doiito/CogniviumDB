@@ -52,6 +52,17 @@ assert_contains() {
   fi
 }
 
+assert_matches() {
+  local output="$1"
+  local expected="$2"
+  local label="$3"
+  if [[ ! "${output}" =~ ${expected} ]]; then
+    echo "E2E ${label} output did not match expected expression: ${expected}" >&2
+    echo "${output}" >&2
+    return 1
+  fi
+}
+
 port="${COGNIVIUM_E2E_PORT:-18080}"
 data_dir="${test_root}/data"
 log_file="${test_root}/server.log"
@@ -154,14 +165,16 @@ echo "${persistent_bundle}" | grep -q 'entity:server-2'
 echo "${persistent_bundle}" | grep -q '"text_index_generation":2'
 echo "${persistent_bundle}" | grep -q '"vector_index_generation":2'
 paged_vector_metrics="$(curl --fail --silent "http://127.0.0.1:${port}/metrics" -H 'authorization: Bearer integration-key')"
-echo "${paged_vector_metrics}" | grep -Eq '"paged_vector_io":\{[^}]*"directory_read_calls":[1-9][0-9]*'
-echo "${paged_vector_metrics}" | grep -Eq '"paged_vector_io":\{[^}]*"data_source_read_calls":[1-9][0-9]*'
-echo "${paged_vector_metrics}" | grep -Eq '"paged_vector_io":\{[^}]*"pages_read":[1-9][0-9]*'
-echo "${paged_vector_metrics}" | grep -Eq '"paged_vector_io":\{[^}]*"checksum_failures":0'
+assert_matches "${paged_vector_metrics}" '"paged_vector_io":\{[^}]*"quantized_queries":[1-9][0-9]*' 'format 1.3 quantized queries'
+assert_matches "${paged_vector_metrics}" '"paged_vector_io":\{[^}]*"quantized_code_records":[1-9][0-9]*' 'format 1.3 quantized records'
+assert_matches "${paged_vector_metrics}" '"paged_vector_io":\{[^}]*"quantized_code_pages":[1-9][0-9]*' 'format 1.3 quantized pages'
+assert_matches "${paged_vector_metrics}" '"paged_vector_io":\{[^}]*"quantized_code_extents":[1-9][0-9]*' 'format 1.3 quantized extents'
+assert_matches "${paged_vector_metrics}" '"paged_vector_io":\{[^}]*"quantized_code_bytes":[1-9][0-9]*' 'format 1.3 quantized bytes'
+assert_matches "${paged_vector_metrics}" '"paged_vector_io":\{[^}]*"checksum_failures":0' 'paged vector checksum failures'
 claim_fulltext_generations="$(curl --fail --silent "http://127.0.0.1:${port}/v1/indexes/claim-fulltext/generations" -H 'authorization: Bearer system-integration-key')"
 echo "${claim_fulltext_generations}" | grep -q '"provider":"builtin.bm25.paged"'
 echo "${claim_fulltext_generations}" | grep -q '"artifact":{"manifest_digest"'
-curl --fail --silent "http://127.0.0.1:${port}/metrics" -H 'authorization: Bearer integration-key' | grep -q '"paged_fulltext_query_memory_admissions_total":'
+assert_contains "${paged_vector_metrics}" '"paged_fulltext_query_memory_admissions_total":' 'paged full-text memory admissions'
 curl --fail --silent "http://127.0.0.1:${port}/v1/indexes/claim-vector/generations" -H 'authorization: Bearer system-integration-key' | grep -q '"recall_at_k"'
 shape_set="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/schema/shapes" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -H 'idempotency-key: shape-register-1' -d '{"shape_set_id":"e2e-entity-contract","actor":"e2e-schema-admin","document":{"shapes":[{"shape_id":"e2e-entity-shape","target":"entity","properties":[{"path":"state","min_count":1,"max_count":1,"datatype":"string","in":["ready"]}]}]}}')"
 echo "${shape_set}" | grep -q '"commit_seq":18'
@@ -418,17 +431,18 @@ curl --fail --silent "http://127.0.0.1:${port}/v1/semantic/documents/semantic-e2
 curl --fail --silent "http://127.0.0.1:${port}/v1/semantic/documents/semantic-e2e-1/export" -H 'authorization: Bearer integration-key' | grep -q '"name":"Ada"'
 curl --fail --silent "http://127.0.0.1:${port}/v1/semantic/documents/semantic-e2e-1/export?format=n_quads" -H 'authorization: Bearer integration-key' | grep -q '<urn:employee:1> <https://schema.example/name> "Ada" .'
 curl --fail --silent "http://127.0.0.1:${port}/v1/projections/e2e-person-view/rows" -H 'authorization: Bearer integration-key' | grep -q '"name":"Ada"'
-curl --fail --silent "http://127.0.0.1:${port}/metrics" -H 'authorization: Bearer integration-key' | grep -q '"resource_index_generation":2'
-curl --fail --silent "http://127.0.0.1:${port}/metrics" -H 'authorization: Bearer integration-key' | grep -q '"claim_index_generation":5'
-curl --fail --silent "http://127.0.0.1:${port}/metrics" -H 'authorization: Bearer integration-key' | grep -q '"claim_vector_index_generation":2'
-curl --fail --silent "http://127.0.0.1:${port}/metrics" -H 'authorization: Bearer integration-key' | grep -q '"claim_graph_index_generation":2'
-curl --fail --silent "http://127.0.0.1:${port}/metrics" -H 'authorization: Bearer integration-key' | grep -q '"index_artifact_opens_total":3'
+restarted_metrics="$(curl --fail --silent "http://127.0.0.1:${port}/metrics" -H 'authorization: Bearer integration-key')"
+assert_contains "${restarted_metrics}" '"resource_index_generation":2' 'restarted resource index generation'
+assert_contains "${restarted_metrics}" '"claim_index_generation":5' 'restarted full-text index generation'
+assert_contains "${restarted_metrics}" '"claim_vector_index_generation":2' 'restarted vector index generation'
+assert_contains "${restarted_metrics}" '"claim_graph_index_generation":2' 'restarted graph index generation'
+assert_contains "${restarted_metrics}" '"index_artifact_opens_total":3' 'restarted artifact opens'
 if [[ "${COGNIVIUM_ROW_GROUP_CACHE_BYTES:-}" = "1" ]]; then
-  cache_metrics="$(curl --fail --silent "http://127.0.0.1:${port}/metrics" -H 'authorization: Bearer integration-key')"
+  cache_metrics="${restarted_metrics}"
   assert_contains "${cache_metrics}" '"storage_row_group_cache_estimated_bytes":0' 'bounded cache bytes'
   assert_contains "${cache_metrics}" '"storage_row_group_cache_insertions":0' 'bounded cache admission'
-  echo "${cache_metrics}" | grep -Eq '"storage_source_format_v3_readers":[1-9][0-9]*'
-  echo "${cache_metrics}" | grep -Eq '"storage_lazy_metadata_read_calls":[1-9][0-9]*'
+  assert_matches "${cache_metrics}" '"storage_source_format_v3_readers":[1-9][0-9]*' 'v3 source readers'
+  assert_matches "${cache_metrics}" '"storage_lazy_metadata_read_calls":[1-9][0-9]*' 'lazy metadata reads'
 fi
 restarted_graph_bundle="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/retrieval/graph-rag" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"query":"persistent delta","query_vector":[],"max_hops":2,"max_candidates":50,"max_evidence":20,"valid_time":1}')"
 echo "${restarted_graph_bundle}" | grep -q 'path:1'
@@ -458,8 +472,8 @@ active_history="$(curl --fail --silent "http://127.0.0.1:${port}/v1/resources/ac
 assert_contains "${active_history}" 'urn:active:1' 'active memtable history'
 assert_contains "${active_history}" '"system_to":60' 'active memtable closure'
 active_metrics="$(curl --fail --silent "http://127.0.0.1:${port}/metrics" -H 'authorization: Bearer integration-key')"
-echo "${active_metrics}" | grep -Eq '"storage_memtable_rows":[1-9][0-9]*'
-echo "${active_metrics}" | grep -Eq '"storage_memtable_retained_bytes":[1-9][0-9]*'
+assert_matches "${active_metrics}" '"storage_memtable_rows":[1-9][0-9]*' 'active memtable rows'
+assert_matches "${active_metrics}" '"storage_memtable_retained_bytes":[1-9][0-9]*' 'active memtable retained bytes'
 artifact_range_before="$(echo "${active_metrics_before}" | sed -n 's/.*"index_artifact_range_read":\({[^}]*}\).*/\1/p')"
 artifact_range_after="$(echo "${active_metrics}" | sed -n 's/.*"index_artifact_range_read":\({[^}]*}\).*/\1/p')"
 test -n "${artifact_range_before}"

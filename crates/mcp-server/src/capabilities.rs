@@ -15,6 +15,10 @@ pub const GRAPH_RAG_TOOL: &str = "cognivium_graph_rag";
 pub const INGEST_TOOL: &str = "cognivium_ingest";
 pub const MEMORY_SEARCH_TOOL: &str = "cognivium_memory_search";
 pub const MEMORY_UPSERT_TOOL: &str = "cognivium_memory_upsert";
+pub const MEMORY_FEEDBACK_SEARCH_TOOL: &str = "cognivium_memory_feedback_search";
+pub const MEMORY_FEEDBACK_RECORD_TOOL: &str = "cognivium_memory_feedback_record";
+pub const MEMORY_FEEDBACK_REVIEWED_TOOL: &str = "cognivium_memory_feedback_record_reviewed";
+pub const MEMORY_CONSOLIDATE_TOOL: &str = "cognivium_memory_consolidate";
 pub const SEMANTIC_EXPORT_TOOL: &str = "cognivium_semantic_export";
 
 pub const ALL_TOOLS: &[&str] = &[
@@ -23,6 +27,10 @@ pub const ALL_TOOLS: &[&str] = &[
     INGEST_TOOL,
     MEMORY_SEARCH_TOOL,
     MEMORY_UPSERT_TOOL,
+    MEMORY_FEEDBACK_SEARCH_TOOL,
+    MEMORY_FEEDBACK_RECORD_TOOL,
+    MEMORY_FEEDBACK_REVIEWED_TOOL,
+    MEMORY_CONSOLIDATE_TOOL,
     SEMANTIC_EXPORT_TOOL,
 ];
 
@@ -30,6 +38,7 @@ pub const DEFAULT_TOOLS: &[&str] = &[
     QUERY_TOOL,
     GRAPH_RAG_TOOL,
     MEMORY_SEARCH_TOOL,
+    MEMORY_FEEDBACK_SEARCH_TOOL,
     SEMANTIC_EXPORT_TOOL,
 ];
 
@@ -125,6 +134,26 @@ fn tool_definitions() -> Vec<Tool> {
         write_tool(
             MEMORY_UPSERT_TOOL,
             "Create or update agent memory. An explicit idempotency_key is required.",
+            request_schema(true),
+        ),
+        read_tool(
+            MEMORY_FEEDBACK_SEARCH_TOOL,
+            "Read immutable feedback for one fixed Memory, Claim, Evidence, or QueryAnswer target.",
+            request_schema(false),
+        ),
+        write_tool(
+            MEMORY_FEEDBACK_RECORD_TOOL,
+            "Record authenticated immutable memory feedback. Subject and authority come from the bound API credential.",
+            request_schema(true),
+        ),
+        write_tool(
+            MEMORY_FEEDBACK_REVIEWED_TOOL,
+            "Record reviewed immutable memory feedback. The bound API credential must permit memory.manage.",
+            request_schema(true),
+        ),
+        write_tool(
+            MEMORY_CONSOLIDATE_TOOL,
+            "Explicitly derive a Lesson or reinforce a Procedure from fixed memory versions and all durable feedback.",
             request_schema(true),
         ),
         read_tool(
@@ -261,7 +290,13 @@ mod tests {
     fn write_tools_require_idempotency_key() {
         let enabled = ALL_TOOLS.iter().map(ToString::to_string).collect();
         let catalog = CapabilityCatalog::new(&enabled);
-        for name in [INGEST_TOOL, MEMORY_UPSERT_TOOL] {
+        for name in [
+            INGEST_TOOL,
+            MEMORY_UPSERT_TOOL,
+            MEMORY_FEEDBACK_RECORD_TOOL,
+            MEMORY_FEEDBACK_REVIEWED_TOOL,
+            MEMORY_CONSOLIDATE_TOOL,
+        ] {
             let tool = catalog.tools.iter().find(|tool| tool.name == name).unwrap();
             let required = tool.input_schema["required"].as_array().unwrap();
             assert!(required.contains(&Value::String("idempotency_key".into())));

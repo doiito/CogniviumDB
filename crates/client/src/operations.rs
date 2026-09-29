@@ -203,6 +203,92 @@ impl Client {
             .await
     }
 
+    pub async fn record_memory_feedback<Request, Response>(
+        &self,
+        idempotency_key: impl Into<String>,
+        request: &Request,
+    ) -> Result<Response, ClientError>
+    where
+        Request: Serialize + ?Sized,
+        Response: DeserializeOwned,
+    {
+        self.send_json(
+            Endpoint::record_memory_feedback(),
+            request,
+            keyed(idempotency_key),
+        )
+        .await
+    }
+
+    pub async fn record_reviewed_memory_feedback<Request, Response>(
+        &self,
+        idempotency_key: impl Into<String>,
+        request: &Request,
+    ) -> Result<Response, ClientError>
+    where
+        Request: Serialize + ?Sized,
+        Response: DeserializeOwned,
+    {
+        self.send_json(
+            Endpoint::record_reviewed_memory_feedback(),
+            request,
+            keyed(idempotency_key),
+        )
+        .await
+    }
+
+    pub async fn search_memory_feedback<Request, Response>(
+        &self,
+        request: &Request,
+    ) -> Result<Response, ClientError>
+    where
+        Request: Serialize + ?Sized,
+        Response: DeserializeOwned,
+    {
+        self.send_json(
+            Endpoint::search_memory_feedback(),
+            request,
+            RequestOptions::default(),
+        )
+        .await
+    }
+
+    pub async fn get_memory_feedback<Response>(&self, id: &str) -> Result<Response, ClientError>
+    where
+        Response: DeserializeOwned,
+    {
+        self.send_without_body(Endpoint::get_memory_feedback(id)?)
+            .await
+    }
+
+    pub async fn consolidate_memory<Request, Response>(
+        &self,
+        idempotency_key: impl Into<String>,
+        request: &Request,
+    ) -> Result<Response, ClientError>
+    where
+        Request: Serialize + ?Sized,
+        Response: DeserializeOwned,
+    {
+        self.send_json(
+            Endpoint::consolidate_memory(),
+            request,
+            keyed(idempotency_key),
+        )
+        .await
+    }
+
+    pub async fn get_memory_consolidation<Response>(
+        &self,
+        id: &str,
+    ) -> Result<Response, ClientError>
+    where
+        Response: DeserializeOwned,
+    {
+        self.send_without_body(Endpoint::get_memory_consolidation(id)?)
+            .await
+    }
+
     pub async fn reap_expired_memories<Request, Response>(
         &self,
         request: &Request,

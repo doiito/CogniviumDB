@@ -83,6 +83,54 @@
       "response": "json"
     },
     {
+      "name": "record_memory_feedback",
+      "method": "POST",
+      "path": "/v1/memory-feedback",
+      "body": "required",
+      "requires_idempotency": true,
+      "response": "json"
+    },
+    {
+      "name": "record_reviewed_memory_feedback",
+      "method": "POST",
+      "path": "/v1/memory-feedback/reviewed",
+      "body": "required",
+      "requires_idempotency": true,
+      "response": "json"
+    },
+    {
+      "name": "search_memory_feedback",
+      "method": "POST",
+      "path": "/v1/memory-feedback/search",
+      "body": "required",
+      "requires_idempotency": false,
+      "response": "json"
+    },
+    {
+      "name": "get_memory_feedback",
+      "method": "GET",
+      "path_template": "/v1/memory-feedback/{id}",
+      "body": "forbidden",
+      "requires_idempotency": false,
+      "response": "json"
+    },
+    {
+      "name": "consolidate_memory",
+      "method": "POST",
+      "path": "/v1/memory-consolidations",
+      "body": "required",
+      "requires_idempotency": true,
+      "response": "json"
+    },
+    {
+      "name": "get_memory_consolidation",
+      "method": "GET",
+      "path_template": "/v1/memory-consolidations/{id}",
+      "body": "forbidden",
+      "requires_idempotency": false,
+      "response": "json"
+    },
+    {
       "name": "outbox",
       "method": "GET",
       "path": "/v1/events/outbox",

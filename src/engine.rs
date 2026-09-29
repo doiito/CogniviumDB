@@ -153,6 +153,13 @@ mod learned_sparse;
 mod memory;
 #[cfg(all(test, not(feature = "fault-injection")))]
 mod memory_bench;
+mod memory_consolidation;
+#[cfg(test)]
+mod memory_consolidation_tests;
+mod memory_feedback;
+pub use memory_feedback::MemoryFeedbackPrincipal;
+#[cfg(test)]
+mod memory_feedback_tests;
 #[cfg(test)]
 mod memory_tests;
 mod memory_ttl;

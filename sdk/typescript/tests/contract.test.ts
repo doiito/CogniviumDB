@@ -6,15 +6,21 @@ import test from "node:test";
 import { ClientConfig, ConfigurationError, InvalidRequestError } from "../src/index.js";
 import {
   ACK_OUTBOX,
+  CONSOLIDATE_MEMORY,
   GRAPH_RAG,
   INGEST,
   QUERY,
   QUERY_PAGE,
+  RECORD_MEMORY_FEEDBACK,
+  RECORD_REVIEWED_MEMORY_FEEDBACK,
   REGISTER_CONTEXT,
   SEARCH_MEMORIES,
+  SEARCH_MEMORY_FEEDBACK,
   UPSERT_MEMORY,
   UPSERT_SEMANTIC_DOCUMENT,
   deleteMemory,
+  getMemoryConsolidation,
+  getMemoryFeedback,
   listMemories,
   outbox,
   semanticExport,
@@ -51,6 +57,12 @@ test("endpoint manifest is exactly implemented", async () => {
     listMemories(),
     SEARCH_MEMORIES,
     deleteMemory("{id}"),
+    RECORD_MEMORY_FEEDBACK,
+    RECORD_REVIEWED_MEMORY_FEEDBACK,
+    SEARCH_MEMORY_FEEDBACK,
+    getMemoryFeedback("{id}"),
+    CONSOLIDATE_MEMORY,
+    getMemoryConsolidation("{id}"),
     outbox(),
     ACK_OUTBOX,
     semanticExport("{id}"),
@@ -101,6 +113,11 @@ test("configuration is secure, explicit and redacted", () => {
 test("path, query and endpoint limits fail before transport", () => {
   assert.equal(listMemories("agent/a").pathAndQuery, "/v1/memories?agent_id=agent%2Fa");
   assert.equal(deleteMemory("memory/a?b").pathAndQuery, "/v1/memories/memory%2Fa%3Fb");
+  assert.equal(
+    getMemoryFeedback("feedback/a?b").pathAndQuery,
+    "/v1/memory-feedback/feedback%2Fa%3Fb",
+  );
   assert.throws(() => outbox({ limit: 0 }), InvalidRequestError);
   assert.throws(() => semanticExport("document", { maximumBytes: 0 }), InvalidRequestError);
+  assert.throws(() => getMemoryConsolidation(""), InvalidRequestError);
 });

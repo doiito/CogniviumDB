@@ -6,7 +6,7 @@ use axum::http::{HeaderMap, request::Parts};
 use serde::Serialize;
 
 use super::{ApiError, AppState};
-use crate::engine::now_millis;
+use crate::engine::{MemoryFeedbackPrincipal, now_millis};
 use crate::error::Error;
 
 pub const PURPOSE_HEADER: &str = "x-cognivium-purpose";
@@ -473,6 +473,26 @@ action_extractor!(IndexRead, IndexRead);
 action_extractor!(IndexManage, IndexManage);
 action_extractor!(AuditRead, AuditRead);
 action_extractor!(ReplicationRead, ReplicationRead);
+
+impl MemoryWrite {
+    pub(crate) fn feedback_principal(&self) -> Result<MemoryFeedbackPrincipal, Error> {
+        MemoryFeedbackPrincipal::authenticated(
+            self.0.subject(),
+            self.0.policy_generation(),
+            *self.0.context_digest(),
+        )
+    }
+}
+
+impl MemoryManage {
+    pub(crate) fn reviewed_feedback_principal(&self) -> Result<MemoryFeedbackPrincipal, Error> {
+        MemoryFeedbackPrincipal::reviewed(
+            self.0.subject(),
+            self.0.policy_generation(),
+            *self.0.context_digest(),
+        )
+    }
+}
 
 #[derive(Debug, Clone)]
 pub(crate) struct DeletionGovern {

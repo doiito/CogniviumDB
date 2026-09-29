@@ -55,11 +55,12 @@ pub use engine::{
     ManagedReplicaRepairSemanticCertificationRequest,
     ManagedReplicaRepairSemanticCertificationResourceReceipt, ManagedReplicaRepairSourceReceipt,
     ManagedReplicaScrubReceipt, ManagedReplicaScrubStatus, ManagedReplicaSeedReceipt,
-    ManagedReplicaSeedRequest, ManagedReplicaService, ObservationQuarantineConfig, PackageSource,
-    QueryFailure, QueryPageConfig, RecoveryConfig, RecoveryStats, ReplicationExportRequest,
-    ReplicationGenerationConfig, ReplicationGenerationFormat, ReplicationInstallConfig,
-    ReplicationInstallPlanSummary, ReplicationRetentionStatus, ReplicationScrubConfig,
-    ReplicationSourceEnableRequest, ReplicationSourceStatus, RetentionRuntimeConfig,
-    RetentionRuntimePhase, RetentionRuntimeSnapshot,
+    ManagedReplicaSeedRequest, ManagedReplicaService, MemoryFeedbackPrincipal,
+    ObservationQuarantineConfig, PackageSource, QueryFailure, QueryPageConfig, RecoveryConfig,
+    RecoveryStats, ReplicationExportRequest, ReplicationGenerationConfig,
+    ReplicationGenerationFormat, ReplicationInstallConfig, ReplicationInstallPlanSummary,
+    ReplicationRetentionStatus, ReplicationScrubConfig, ReplicationSourceEnableRequest,
+    ReplicationSourceStatus, RetentionRuntimeConfig, RetentionRuntimePhase,
+    RetentionRuntimeSnapshot,
 };
 pub use error::{Error, Result};
