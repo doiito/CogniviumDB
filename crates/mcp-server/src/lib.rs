@@ -3,6 +3,10 @@
 mod admission;
 mod lifetime;
 
+#[cfg(feature = "fuzzing")]
+#[doc(hidden)]
+pub mod fuzzing;
+
 pub mod adapter;
 pub mod audit;
 pub mod capabilities;

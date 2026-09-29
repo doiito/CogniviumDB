@@ -9,8 +9,7 @@ use crate::ConnectionLifetime;
 #[derive(Debug)]
 pub struct BoundedLineReader<R> {
     inner: R,
-    max_line_bytes: usize,
-    current_line_bytes: usize,
+    line_length: LineLengthGuard,
     connection: ConnectionLifetime,
 }
 
@@ -18,10 +17,38 @@ impl<R> BoundedLineReader<R> {
     pub fn new(inner: R, max_line_bytes: usize, connection: ConnectionLifetime) -> Self {
         Self {
             inner,
-            max_line_bytes,
-            current_line_bytes: 0,
+            line_length: LineLengthGuard::new(max_line_bytes),
             connection,
         }
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct LineLengthGuard {
+    maximum: usize,
+    current: usize,
+}
+
+impl LineLengthGuard {
+    pub(crate) const fn new(maximum: usize) -> Self {
+        Self {
+            maximum,
+            current: 0,
+        }
+    }
+
+    pub(crate) fn observe(&mut self, bytes: &[u8]) -> io::Result<()> {
+        for byte in bytes {
+            if *byte == b'\n' {
+                self.current = 0;
+            } else {
+                self.current = self.current.checked_add(1).ok_or_else(line_too_large)?;
+                if self.current > self.maximum {
+                    return Err(line_too_large());
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -48,19 +75,9 @@ impl<R: AsyncRead + Unpin> AsyncRead for BoundedLineReader<R> {
                 if staged.filled().is_empty() {
                     self.connection.close_input();
                 }
-                for byte in staged.filled() {
-                    if *byte == b'\n' {
-                        self.current_line_bytes = 0;
-                    } else {
-                        self.current_line_bytes = self
-                            .current_line_bytes
-                            .checked_add(1)
-                            .ok_or_else(line_too_large)?;
-                        if self.current_line_bytes > self.max_line_bytes {
-                            self.connection.cancel();
-                            return Poll::Ready(Err(line_too_large()));
-                        }
-                    }
+                if let Err(error) = self.line_length.observe(staged.filled()) {
+                    self.connection.cancel();
+                    return Poll::Ready(Err(error));
                 }
                 buffer.put_slice(staged.filled());
                 Poll::Ready(Ok(()))
@@ -204,6 +221,21 @@ mod tests {
             drop_connection.clone(),
         ));
         assert!(drop_connection.is_cancelled());
+    }
+
+    #[test]
+    fn line_length_guard_is_chunk_invariant_at_the_exact_boundary() {
+        let mut whole = LineLengthGuard::new(4);
+        whole.observe(b"1234\n12\n1234").unwrap();
+
+        let mut fragmented = LineLengthGuard::new(4);
+        for byte in b"1234\n12\n1234" {
+            fragmented.observe(std::slice::from_ref(byte)).unwrap();
+        }
+        assert_eq!(
+            fragmented.observe(b"5").unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
     }
 
     #[tokio::test]

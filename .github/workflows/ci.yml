@@ -239,4 +239,6 @@ jobs:
       - name: Record dependency auditor version
         run: cargo audit --version
       - name: Audit locked dependencies
-        run: cargo audit --deny warnings --file Cargo.lock
+        run: |
+          cargo audit --deny warnings --file Cargo.lock
+          cargo audit --deny warnings --file fuzz/Cargo.lock

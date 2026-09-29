@@ -1,0 +1,74 @@
+name: mcp-fuzz
+
+on:
+  schedule:
+    - cron: '17 3 * * 0'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  coverage-guided-fuzz:
+    name: mcp-fuzz-${{ matrix.architecture }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - architecture: x86-64
+            runner: ubuntu-24.04
+          - architecture: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.98.1
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-09-03
+          components: rustfmt,clippy
+      - name: Prove native runner architecture
+        env:
+          COGNIVIUM_EXPECTED_NATIVE_ARCH: ${{ matrix.architecture }}
+        run: ./scripts/check-native-architecture.sh
+      - name: Install pinned fuzz runner
+        run: cargo install cargo-fuzz --version 0.13.2 --locked --root target/fuzz-tools
+      - name: Fetch locked fuzz dependencies
+        run: cargo +nightly-2026-09-03 fetch --locked --manifest-path fuzz/Cargo.toml
+      - name: Verify fuzz harness quality
+        run: |
+          cargo +nightly-2026-09-03 fmt --manifest-path fuzz/Cargo.toml -- --check
+          cargo +nightly-2026-09-03 clippy --locked --manifest-path fuzz/Cargo.toml --all-targets -- -D warnings
+      - name: Run bounded ASan coverage campaign
+        env:
+          COGNIVIUM_MCP_FUZZ_ROOT: ${{ runner.temp }}/cognivium-mcp-fuzz
+          COGNIVIUM_MCP_FUZZ_REPORT: ${{ runner.temp }}/cognivium-mcp-fuzz-report.json
+          COGNIVIUM_MCP_FUZZ_RUNS: '10000000'
+          COGNIVIUM_MCP_FUZZ_SEED: '20260930'
+          COGNIVIUM_MCP_FUZZ_DETECT_LEAKS: '1'
+          COGNIVIUM_MCP_FUZZ_TOOLCHAIN: nightly-2026-09-03
+        run: ./scripts/test-mcp-server-fuzz.sh
+      - name: Upload successful fuzz evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: mcp-fuzz-${{ matrix.architecture }}
+          path: |
+            ${{ runner.temp }}/cognivium-mcp-fuzz-report.json
+            ${{ runner.temp }}/cognivium-mcp-fuzz/targets/*/libfuzzer.log
+            ${{ runner.temp }}/cognivium-mcp-fuzz/targets/*/time.txt
+          if-no-files-found: error
+          retention-days: 30
+      - name: Upload failure artifacts and logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mcp-fuzz-failure-${{ matrix.architecture }}
+          path: |
+            ${{ runner.temp }}/cognivium-mcp-fuzz/targets/*/libfuzzer.log
+            ${{ runner.temp }}/cognivium-mcp-fuzz/targets/*/time.txt
+            ${{ runner.temp }}/cognivium-mcp-fuzz/targets/*/artifacts/*
+          if-no-files-found: warn
+          retention-days: 30
