@@ -18,6 +18,29 @@ const JSON_STRING_EXPANSION: usize = 6;
 // silently invalidate admission.
 const DURABLE_TENANT_OCCURRENCES: usize = 16;
 
+#[derive(Debug, Clone, Copy)]
+pub(super) struct ConsolidationInput<'a> {
+    pub mode: MemoryConsolidationMode,
+    pub source_memories: &'a [MemoryVersionRef],
+    pub agent_id: &'a str,
+    pub content: &'a serde_json::Value,
+    pub text: &'a str,
+    pub event_time: Option<TimestampMillis>,
+}
+
+impl<'a> From<&'a MemoryConsolidationRequest> for ConsolidationInput<'a> {
+    fn from(request: &'a MemoryConsolidationRequest) -> Self {
+        Self {
+            mode: request.mode,
+            source_memories: &request.source_memories,
+            agent_id: &request.agent_id,
+            content: &request.content,
+            text: &request.text,
+            event_time: request.event_time,
+        }
+    }
+}
+
 pub(super) struct PlannedPolicyEvaluation<'a> {
     pub sources: Vec<MemoryVersionRef>,
     pub feedback_ids: Vec<String>,
@@ -55,13 +78,13 @@ impl SourceOrder {
 pub(super) fn evaluate<'a>(
     state: &'a State,
     tenant: &str,
-    request: &MemoryConsolidationRequest,
+    input: ConsolidationInput<'_>,
     evaluated_at: TimestampMillis,
     deadline: Option<(Instant, Duration)>,
     memory: Option<&'a MemoryConsolidationMemory>,
 ) -> Result<PlannedPolicyEvaluation<'a>> {
-    let order = source_order(request);
-    let shape = scan_and_validate(state, tenant, request, evaluated_at, deadline, &order)?;
+    let order = source_order(input);
+    let shape = scan_and_validate(state, tenant, input, evaluated_at, deadline, &order)?;
     let scratch_bytes = scratch_bytes(&shape)?;
     let mut admission = memory
         .map(|memory| memory.begin(scratch_bytes))
@@ -84,7 +107,7 @@ pub(super) fn evaluate<'a>(
         memory_feedback::visit_feedback_for_memory(
             state,
             tenant,
-            &request.source_memories[ordinal],
+            &input.source_memories[ordinal],
             |item| {
                 check_deadline(deadline)?;
                 feedback.push(item);
@@ -111,7 +134,7 @@ pub(super) fn evaluate<'a>(
         evidence_bytes,
         receipts.len(),
         receipt_bytes,
-        request,
+        input,
         tenant,
         scratch_bytes,
     )?;
@@ -141,7 +164,7 @@ pub(super) fn evaluate<'a>(
         .try_reserve_exact(order.len)
         .map_err(|error| allocation_error(error, admission.as_ref()))?;
     for ordinal in order.iter() {
-        let source = &request.source_memories[ordinal];
+        let source = &input.source_memories[ordinal];
         sources.push(MemoryVersionRef {
             memory_id: clone_string(&source.memory_id, admission.as_ref())?,
             version: source.version,
@@ -150,7 +173,7 @@ pub(super) fn evaluate<'a>(
     if let Some(admission) = admission.as_mut() {
         admission.accept();
     }
-    let (target_kind, policy_id) = match request.mode {
+    let (target_kind, policy_id) = match input.mode {
         MemoryConsolidationMode::DeriveLesson => (MemoryKind::Reflective, LESSON_POLICY_ID),
         MemoryConsolidationMode::ReinforceProcedure => {
             (MemoryKind::Procedural, PROCEDURE_POLICY_ID)
@@ -167,16 +190,16 @@ pub(super) fn evaluate<'a>(
     })
 }
 
-fn source_order(request: &MemoryConsolidationRequest) -> SourceOrder {
+fn source_order(input: ConsolidationInput<'_>) -> SourceOrder {
     let mut order = SourceOrder {
         ordinals: [0; MAX_MEMORY_CONSOLIDATION_SOURCES],
-        len: request.source_memories.len(),
+        len: input.source_memories.len(),
     };
     for (ordinal, slot) in order.ordinals[..order.len].iter_mut().enumerate() {
         *slot = ordinal;
     }
     order.ordinals[..order.len].sort_unstable_by(|left, right| {
-        request.source_memories[*left].cmp(&request.source_memories[*right])
+        input.source_memories[*left].cmp(&input.source_memories[*right])
     });
     order
 }
@@ -184,7 +207,7 @@ fn source_order(request: &MemoryConsolidationRequest) -> SourceOrder {
 fn scan_and_validate(
     state: &State,
     tenant: &str,
-    request: &MemoryConsolidationRequest,
+    input: ConsolidationInput<'_>,
     evaluated_at: TimestampMillis,
     deadline: Option<(Instant, Duration)>,
     order: &SourceOrder,
@@ -201,7 +224,7 @@ fn scan_and_validate(
 
     for ordinal in order.iter() {
         check_deadline(deadline)?;
-        let source = &request.source_memories[ordinal];
+        let source = &input.source_memories[ordinal];
         shape.source_id_bytes = add(shape.source_id_bytes, source.memory_id.len())?;
         let memory = state
             .resource
@@ -217,7 +240,7 @@ fn scan_and_validate(
             .ok_or_else(|| {
                 policy_conflict("source memory is missing, stale, deleted or expired")
             })?;
-        if memory.agent_id != request.agent_id {
+        if memory.agent_id != input.agent_id {
             return Err(policy_conflict(
                 "all source memories must belong to the target agent",
             ));
@@ -238,7 +261,7 @@ fn scan_and_validate(
             }
             negative |= item.signal.is_negative();
             if item.signal.is_positive() {
-                if item.actor_subject != request.agent_id {
+                if item.actor_subject != input.agent_id {
                     match first_independent_actor {
                         None => first_independent_actor = Some(item.actor_subject.as_str()),
                         Some(first) if first != item.actor_subject => {
@@ -261,7 +284,7 @@ fn scan_and_validate(
         })?;
     }
     validate_policy(
-        request,
+        input,
         order.len,
         episodic,
         procedural,
@@ -273,14 +296,14 @@ fn scan_and_validate(
         reviewed_evidence,
     )?;
     let mut counter = ByteCounter::default();
-    serde_json::to_writer(&mut counter, &request.content)?;
+    serde_json::to_writer(&mut counter, input.content)?;
     shape.content_json_bytes = counter.bytes;
     Ok(shape)
 }
 
 #[allow(clippy::too_many_arguments)]
 fn validate_policy(
-    request: &MemoryConsolidationRequest,
+    input: ConsolidationInput<'_>,
     source_count: usize,
     episodic: bool,
     procedural: bool,
@@ -291,7 +314,7 @@ fn validate_policy(
     succeeded_receipt: bool,
     reviewed_evidence: bool,
 ) -> Result<()> {
-    match request.mode {
+    match input.mode {
         MemoryConsolidationMode::DeriveLesson if source_count < 2 || !episodic => {
             return Err(policy_conflict(
                 "derive_lesson requires at least two Episodic sources",
@@ -309,7 +332,7 @@ fn validate_policy(
             "negative source feedback prevents memory consolidation",
         ));
     }
-    match request.mode {
+    match input.mode {
         MemoryConsolidationMode::DeriveLesson if !independent_actor => Err(policy_conflict(
             "derive_lesson requires independent positive feedback",
         )),
@@ -343,11 +366,11 @@ fn operation_bytes(
     evidence_bytes: usize,
     receipt_count: usize,
     receipt_bytes: usize,
-    request: &MemoryConsolidationRequest,
+    input: ConsolidationInput<'_>,
     tenant: &str,
     scratch_bytes: usize,
 ) -> Result<usize> {
-    let source_slots = mul(request.source_memories.len(), size_of::<MemoryVersionRef>())?;
+    let source_slots = mul(input.source_memories.len(), size_of::<MemoryVersionRef>())?;
     let feedback_slots = mul(shape.feedback_count, size_of::<String>())?;
     let evidence_slots = mul(evidence_count, size_of::<String>())?;
     let receipt_slots = mul(receipt_count, size_of::<String>())?;
@@ -364,9 +387,9 @@ fn operation_bytes(
     let owned_strings = add(
         ids,
         add(
-            request.text.len(),
+            input.text.len(),
             add(
-                request.agent_id.len(),
+                input.agent_id.len(),
                 mul(tenant.len(), DURABLE_TENANT_OCCURRENCES)?,
             )?,
         )?,
@@ -385,9 +408,9 @@ fn operation_bytes(
         add(
             add(evidence_bytes, receipt_bytes)?,
             add(
-                request.text.len(),
+                input.text.len(),
                 add(
-                    request.agent_id.len(),
+                    input.agent_id.len(),
                     mul(tenant.len(), DURABLE_TENANT_OCCURRENCES)?,
                 )?,
             )?,

@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use cognivium_common::{Deadline, Digest, Result, StableError};
+use cognivium_common::{Deadline, Digest, Result, StableError, stream_io::DigestWriter};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -72,8 +72,28 @@ pub struct ProcessedDocument {
 pub fn canonical_json(value: &Value, limits: SemanticLimits) -> Result<String> {
     validate_limits(value, limits)?;
     let mut output = String::new();
-    write_canonical(value, &mut output)?;
+    write_canonical(value, &mut |fragment| {
+        output.push_str(fragment);
+        Ok(())
+    })?;
     Ok(output)
+}
+
+/// Hashes the exact canonical JSON byte stream without retaining that stream.
+///
+/// This is the bounded-memory counterpart to [`canonical_json`]. Both APIs use
+/// the same traversal, key ordering and scalar serialization implementation.
+pub fn canonical_json_digest(value: &Value, limits: SemanticLimits) -> Result<Digest> {
+    validate_limits(value, limits)?;
+    let mut output = DigestWriter::default();
+    write_canonical(value, &mut |fragment| {
+        use std::io::Write as _;
+        output
+            .write_all(fragment.as_bytes())
+            .map_err(|error| StableError::new("INVALID_JSON", error.to_string()))
+    })?;
+    let (digest, _) = output.finish();
+    Ok(Digest::from_blake3_bytes(digest))
 }
 
 pub fn compile_context(document: &Value, limits: SemanticLimits) -> Result<ActiveContext> {
@@ -1909,38 +1929,38 @@ fn walk_limits(
     Ok(())
 }
 
-fn write_canonical(value: &Value, output: &mut String) -> Result<()> {
+fn write_canonical(value: &Value, output: &mut impl FnMut(&str) -> Result<()>) -> Result<()> {
     match value {
-        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => output.push_str(
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => output(
             &serde_json::to_string(value)
                 .map_err(|error| StableError::new("INVALID_JSON", error.to_string()))?,
-        ),
+        )?,
         Value::Array(items) => {
-            output.push('[');
+            output("[")?;
             for (index, item) in items.iter().enumerate() {
                 if index > 0 {
-                    output.push(',');
+                    output(",")?;
                 }
                 write_canonical(item, output)?;
             }
-            output.push(']');
+            output("]")?;
         }
         Value::Object(object) => {
-            output.push('{');
+            output("{")?;
             let mut entries: Vec<_> = object.iter().collect();
             entries.sort_by(|(left, _), (right, _)| left.as_bytes().cmp(right.as_bytes()));
             for (index, (key, item)) in entries.into_iter().enumerate() {
                 if index > 0 {
-                    output.push(',');
+                    output(",")?;
                 }
-                output.push_str(
+                output(
                     &serde_json::to_string(key)
                         .map_err(|error| StableError::new("INVALID_JSON", error.to_string()))?,
-                );
-                output.push(':');
+                )?;
+                output(":")?;
                 write_canonical(item, output)?;
             }
-            output.push('}');
+            output("}")?;
         }
     }
     Ok(())
@@ -2071,6 +2091,20 @@ mod tests {
         assert_eq!(
             canonical_json(&first, SemanticLimits::default()).unwrap(),
             canonical_json(&second, SemanticLimits::default()).unwrap()
+        );
+    }
+
+    #[test]
+    fn streaming_canonical_digest_matches_retained_canonical_json() {
+        let value = serde_json::json!({
+            "z": [true, null, {"nested":"escaped\nvalue"}],
+            "a": 1.25,
+        });
+        let limits = SemanticLimits::default();
+        let retained = canonical_json(&value, limits).unwrap();
+        assert_eq!(
+            canonical_json_digest(&value, limits).unwrap(),
+            Digest::blake3(retained.as_bytes())
         );
     }
 

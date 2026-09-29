@@ -28,10 +28,10 @@ authority-storage mutation。
 5. 通用提交在`prepare_storage_record`之前对完整`DurableRecord`执行无缓冲精确JSON计数。超过WAL公开的
    `MAX_FRAME_PAYLOAD_BYTES`按输入过大拒绝；计数失败同样不得触碰Storage或WAL。WAL编码仍保留自身上限校验，形成
    Engine前置门禁与底层防线。
-6. recovery/replay复用同一确定性策略核并逐字段比较持久record；proof摘要同样直接写入BLAKE3 sink，不再创建proof
-   JSON缓冲。当前回放仍会物化期望ID集合和期望record，且不使用在线操作子池，以免启动恢复被在线额度锁死；这部分
-   内存属于WAL恢复/Engine State治理的开放项。后续只有在流式复核能保持完全相同的排序、去重和corruption语义时，才可
-   消除第二份期望对象，不能以降低校验强度换内存。操作子池不得被宣称为全进程RSS上限。
+6. recovery/replay复用同一确定性策略核并逐字段比较持久record；ADR-0332已将回放输入改为借用持久record，直接比较
+   每个字段，不再复制content/text/source或构造第二份期望record。proof及content规范JSON摘要均直接写入BLAKE3 sink。
+   回放仍会物化一次规范ID集合，且未接入独立恢复父池，以免启动恢复被在线操作额度锁死；这部分属于WAL恢复/Engine
+   State治理的开放项，操作子池不得被宣称为全进程RSS上限。
 7. 指标公开当前/峰值/上限、admission、rejection、last/max required bytes；静止时`used`必须归零。幂等重放在计划和
    准入之前返回，低额度不得破坏已提交key的重放能力。
 

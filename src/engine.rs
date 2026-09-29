@@ -57,9 +57,9 @@ use cognivium_resource_governor::{IoContext, ResourceGovernor, ResourceGovernorC
 use cognivium_retention_paged::provider::PagedRetentionResources;
 use cognivium_semantic::{
     CompiledOntology, CompiledProjectionSet, CompiledShapeSet, SEMANTIC_EXPORT_PROFILE,
-    SemanticLimits, ShapeTarget, canonical_json, compile_context, compile_ontology,
-    compile_projection, compile_shapes, execute_projection, export_compacted_json_ld,
-    export_nquads, infer_document, process_document, validate_node,
+    SemanticLimits, ShapeTarget, canonical_json, canonical_json_digest, compile_context,
+    compile_ontology, compile_projection, compile_shapes, execute_projection,
+    export_compacted_json_ld, export_nquads, infer_document, process_document, validate_node,
 };
 use cognivium_storage_api::{
     CommitReceipt, Mutation, MutationBatch, MutationOperation, StorageEngine,
@@ -158,6 +158,9 @@ mod memory_consolidation;
 mod memory_consolidation_bench;
 mod memory_consolidation_memory;
 mod memory_consolidation_plan;
+mod memory_consolidation_replay;
+#[cfg(test)]
+mod memory_consolidation_replay_tests;
 #[cfg(test)]
 mod memory_consolidation_tests;
 mod memory_feedback;

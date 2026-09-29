@@ -26,6 +26,10 @@ ADR-0331把巩固改为两遍只读形状计划：第一遍不建立与feedback�
 ID去重表，随后按唯一输出形状增长同一reservation。proof JSON不再落入临时`Vec`，而是直接序列化到BLAKE3 sink；
 完整DurableRecord在authority prepare前精确计数并受64 MiB WAL payload上限约束。
 
+ADR-0332进一步把恢复校验改为借用持久consolidation/Memory的输入并直接逐字段复核，不再复制content、text、source或
+构造第二份完整期望record。content的规范JSON和外层proof都直接流入BLAKE3 sink；规范feedback/receipt/evidence集合仍
+物化一次，恢复专用父池仍是开放门禁。
+
 公共面已同步六个HTTP/OpenAPI端点、Rust client、Python sync/async、TypeScript ESM、MCP工具和C ABI v1.6
 operation 20～25。C ABI mutation从open配置的credential派生主体和权限；旧operation 1～19数值不变。
 
@@ -37,6 +41,9 @@ operation 20～25。C ABI mutation从open配置的credential派生主体和权�
   256条单目标硬上限及上限后的幂等重放、audit/Outbox、WAL重启恢复；
 - Engine consolidation测试覆盖Lesson原子派生/来源证明/幂等/WAL重启/backup restore、隐藏负向反馈失败，及Procedure
   对第二主体、reviewed feedback、成功receipt、reviewed Evidence四类证明逐项少一失败；
+- 直接回放oracle先接受在线构造的规范record，再逐项篡改consolidation与派生Memory的identity、tenant、source、
+  feedback/receipt/evidence、snapshot、policy、proof、content/text、MVCC interval和derivation等全部持久字段；每项都在
+  apply前按corruption拒绝。共享规范JSON摘要测试证明流式结果与原保留字符串摘要逐字节相同；
 - 1-byte巩固子池测试证明拒绝前后Storage/WAL head、commit、audit、Outbox、Memory及幂等状态不变，reservation归零；
   提高额度重开后同key成功。256条feedback共享同一Evidence的测试证明输出只保留一个ID且计划低于8 MiB；WAL
   payload精确边界测试证明limit接受、limit+1拒绝；
@@ -66,6 +73,7 @@ operation 20～25。C ABI mutation从open配置的credential派生主体和权�
 - Python/TypeScript/MCP经真实production daemon执行本批六个端点的进程E2E；
 - 指定物理HDD的cold/warm、逐提交sync、checkpoint/backup干扰与恢复I/O证据；
 - 当前提交的原生x86-64和ARM64全量门禁、跨架构持久字节消费和长期soak；
+- 恢复规范ID集合的独立父池，以及最大64×256回放在受控RSS/cgroup下的峰值和启动失败原子性；
 - 协同作弊检测、feedback裁决/撤销治理及法规物理擦除仍是独立需求，不能由不可变feedback本身替代。
 
 因此需求追踪矩阵中的durable Agent memory保持`Partial`。这里的“核心已实现”只表示功能、授权、事务、恢复和公共

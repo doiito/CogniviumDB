@@ -50,7 +50,7 @@ fn persistent_maximum_cardinality_consolidation_plan() {
         assert_evaluation(memory_consolidation_plan::evaluate(
             &state,
             TENANT,
-            &request,
+            memory_consolidation_plan::ConsolidationInput::from(&request),
             10_000,
             None,
             Some(&memory),
@@ -67,7 +67,7 @@ fn persistent_maximum_cardinality_consolidation_plan() {
         let evaluation = memory_consolidation_plan::evaluate(
             &state,
             TENANT,
-            &request,
+            memory_consolidation_plan::ConsolidationInput::from(&request),
             10_000,
             None,
             Some(&memory),

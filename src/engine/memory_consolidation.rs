@@ -3,7 +3,7 @@ use serde::Serialize;
 
 use super::*;
 
-const CONSOLIDATION_POLICY_VERSION: u32 = 1;
+pub(super) const CONSOLIDATION_POLICY_VERSION: u32 = 1;
 
 #[derive(Serialize)]
 struct ConsolidationProofV1<'a> {
@@ -111,46 +111,7 @@ pub(super) fn validate_consolidation_transition(
     consolidation: &MemoryConsolidationRecord,
     memory: &MemoryRecord,
 ) -> Result<()> {
-    validate_owned(tenant, &consolidation.tenant_id, &consolidation.id)?;
-    validate_owned(tenant, &memory.tenant_id, &memory.id)?;
-    if consolidation.commit_seq != seq
-        || consolidation.evaluated_at <= 0
-        || consolidation.id.trim().is_empty()
-        || consolidation.id.len() > MAX_IDENTIFIER_BYTES
-    {
-        return Err(corrupt_message(
-            "memory consolidation identity, timestamp or sequence is invalid",
-        ));
-    }
-    let request = MemoryConsolidationRequest {
-        id: Some(memory.id.clone()),
-        mode: consolidation.mode,
-        source_memories: consolidation.source_memories.clone(),
-        agent_id: memory.agent_id.clone(),
-        content: memory.content.clone(),
-        text: memory.text.clone(),
-        event_time: memory.event_time,
-        deadline_ms: 60_000,
-    };
-    request.validate().map_err(integration_corruption)?;
-    let expected = build_artifacts(
-        state,
-        tenant,
-        &request,
-        &memory.id,
-        &consolidation.id,
-        consolidation.evaluated_at,
-        seq,
-        None,
-        None,
-    )
-    .map_err(as_corruption)?;
-    if expected.0 != *consolidation || expected.1 != *memory {
-        return Err(corrupt_message(
-            "memory consolidation payload or proof is inconsistent",
-        ));
-    }
-    Ok(())
+    memory_consolidation_replay::validate(state, tenant, seq, consolidation, memory)
 }
 
 pub(super) fn apply_consolidation_transition(
@@ -226,42 +187,25 @@ fn build_artifacts<'a>(
             "memory consolidation evaluation timestamp must be positive".into(),
         ));
     }
+    let input = memory_consolidation_plan::ConsolidationInput::from(request);
     let evaluation = memory_consolidation_plan::evaluate(
         state,
         tenant,
-        request,
+        input,
         evaluated_at,
         deadline,
         memory_budget,
     )?;
     let authority_snapshot = state.commit_seq;
-    let canonical_content =
-        canonical_json(&request.content, SemanticLimits::default()).map_err(semantic_error)?;
-    let proof = ConsolidationProofV1 {
-        domain: "cognivium.memory-consolidation-proof.v1",
-        tenant_id: tenant,
+    let proof_digest = consolidation_proof_digest(
+        tenant,
         consolidation_id,
-        mode: request.mode,
-        source_memories: &evaluation.sources,
-        feedback_ids: &evaluation.feedback_ids,
-        execution_receipt_ids: &evaluation.execution_receipt_ids,
-        evidence_ids: &evaluation.evidence_ids,
         target_memory_id,
-        target_memory_version: 1,
-        target_kind: evaluation.target_kind,
-        agent_id: &request.agent_id,
-        target_content_digest: Digest::blake3(canonical_content.as_bytes()),
-        target_text_digest: Digest::blake3(request.text.as_bytes()),
-        event_time: request.event_time,
         authority_snapshot,
         evaluated_at,
-        policy_id: evaluation.policy_id,
-        policy_version: CONSOLIDATION_POLICY_VERSION,
-    };
-    let mut proof_writer = DigestWriter::default();
-    serde_json::to_writer(&mut proof_writer, &proof)?;
-    let (proof_digest, _) = proof_writer.finish();
-    let proof_digest = Digest::from_blake3_bytes(proof_digest);
+        input,
+        &evaluation,
+    )?;
     let consolidation = MemoryConsolidationRecord {
         id: consolidation_id.to_owned(),
         tenant_id: tenant.to_owned(),
@@ -303,6 +247,68 @@ fn build_artifacts<'a>(
         }),
     };
     Ok((consolidation, memory, evaluation.admission))
+}
+
+#[cfg(test)]
+pub(super) fn build_test_artifacts(
+    state: &State,
+    tenant: &str,
+    request: &MemoryConsolidationRequest,
+    target_memory_id: &str,
+    consolidation_id: &str,
+    evaluated_at: TimestampMillis,
+    seq: u64,
+) -> Result<(MemoryConsolidationRecord, MemoryRecord)> {
+    build_artifacts(
+        state,
+        tenant,
+        request,
+        target_memory_id,
+        consolidation_id,
+        evaluated_at,
+        seq,
+        None,
+        None,
+    )
+    .map(|(consolidation, memory, _)| (consolidation, memory))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn consolidation_proof_digest(
+    tenant: &str,
+    consolidation_id: &str,
+    target_memory_id: &str,
+    authority_snapshot: u64,
+    evaluated_at: TimestampMillis,
+    input: memory_consolidation_plan::ConsolidationInput<'_>,
+    evaluation: &memory_consolidation_plan::PlannedPolicyEvaluation<'_>,
+) -> Result<Digest> {
+    let proof = ConsolidationProofV1 {
+        domain: "cognivium.memory-consolidation-proof.v1",
+        tenant_id: tenant,
+        consolidation_id,
+        mode: input.mode,
+        source_memories: &evaluation.sources,
+        feedback_ids: &evaluation.feedback_ids,
+        execution_receipt_ids: &evaluation.execution_receipt_ids,
+        evidence_ids: &evaluation.evidence_ids,
+        target_memory_id,
+        target_memory_version: 1,
+        target_kind: evaluation.target_kind,
+        agent_id: input.agent_id,
+        target_content_digest: canonical_json_digest(input.content, SemanticLimits::default())
+            .map_err(semantic_error)?,
+        target_text_digest: Digest::blake3(input.text.as_bytes()),
+        event_time: input.event_time,
+        authority_snapshot,
+        evaluated_at,
+        policy_id: evaluation.policy_id,
+        policy_version: CONSOLIDATION_POLICY_VERSION,
+    };
+    let mut proof_writer = DigestWriter::default();
+    serde_json::to_writer(&mut proof_writer, &proof)?;
+    let (proof_digest, _) = proof_writer.finish();
+    Ok(Digest::from_blake3_bytes(proof_digest))
 }
 
 fn check_deadline(deadline: Option<(Instant, Duration)>) -> Result<()> {
