@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use cognivium_common::Result;
 
+use crate::authority_faults::{AuthorityStateFaultPoint as P, AuthorityStateHooks};
 use crate::authority_progress::AuthorityProgress;
 use crate::authority_state::{AuthorityState, DirectoryStamp, VerifiedAuthorityState};
 use crate::authority_state_wire::{self, AUTHORITY_STATE_BYTES};
@@ -19,6 +20,7 @@ pub(crate) struct AuthorityStateStore {
     root: PathBuf,
     current: Option<VerifiedAuthorityState>,
     reset_required: bool,
+    hooks: AuthorityStateHooks,
 }
 
 impl AuthorityStateStore {
@@ -43,6 +45,7 @@ impl AuthorityStateStore {
         state_root: &Path,
         plan: &SoakPlan,
         workload: &WorkloadPlan,
+        hooks: AuthorityStateHooks,
     ) -> Result<Self> {
         require_real_directory(state_root, "soak state directory")?;
         validate_state_root(state_root)?;
@@ -111,6 +114,7 @@ impl AuthorityStateStore {
             root,
             current,
             reset_required,
+            hooks,
         })
     }
 
@@ -134,8 +138,11 @@ impl AuthorityStateStore {
         progress.validate(plan)?;
         if self.reset_required {
             self.remove_slot(0)?;
+            self.hooks.hit(P::ResetSlotZeroRemoved)?;
             self.remove_slot(1)?;
+            self.hooks.hit(P::ResetSlotOneRemoved)?;
             sync_directory(&self.root)?;
+            self.hooks.hit(P::ResetDirectorySynced)?;
             self.current = None;
             self.reset_required = false;
         }
@@ -161,9 +168,24 @@ impl AuthorityStateStore {
         let bytes = authority_state_wire::encode(&state, plan, workload)?;
         let target = (state.generation % 2) as usize;
         self.remove_slot(target)?;
+        self.hooks.hit(P::TargetRemoved)?;
         sync_directory(&self.root)?;
+        self.hooks.hit(P::RemovalDirectorySynced)?;
         let path = self.root.join(SLOT_NAMES[target]);
-        write_new_synced(&path, &bytes)?;
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+            .map_err(|error| io("create soak authority state slot", error))?;
+        self.hooks.hit(P::SlotCreated)?;
+        file.write_all(&bytes)
+            .map_err(|error| io("write soak authority state slot", error))?;
+        self.hooks.hit(P::SlotWritten)?;
+        file.sync_all()
+            .map_err(|error| io("sync soak authority state slot", error))?;
+        self.hooks.hit(P::SlotSynced)?;
+        drop(file);
         let readback = read_exact_state(&path)?;
         if readback.as_slice() != bytes {
             return Err(corrupt("soak authority state readback changed"));
@@ -172,7 +194,9 @@ impl AuthorityStateStore {
         if verified.state != state {
             return Err(corrupt("soak authority state readback differs"));
         }
+        self.hooks.hit(P::SlotReadbackVerified)?;
         sync_directory(&self.root)?;
+        self.hooks.hit(P::StateDirectorySynced)?;
         self.current = Some(verified);
         Ok(self.current.as_ref().expect("published authority state"))
     }
@@ -288,19 +312,6 @@ fn read_exact_state(path: &Path) -> Result<[u8; AUTHORITY_STATE_BYTES]> {
         return Err(corrupt("soak authority state slot grew while read"));
     }
     Ok(output)
-}
-
-fn write_new_synced(path: &Path, bytes: &[u8]) -> Result<()> {
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)
-        .map_err(|error| io("create soak authority state slot", error))?;
-    file.write_all(bytes)
-        .map_err(|error| io("write soak authority state slot", error))?;
-    file.sync_all()
-        .map_err(|error| io("sync soak authority state slot", error))
 }
 
 fn sync_directory(path: &Path) -> Result<()> {

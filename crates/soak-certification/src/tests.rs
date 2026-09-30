@@ -23,6 +23,8 @@ use crate::{
     WorkloadRegistry,
 };
 
+mod authority_state_fault_matrix;
+
 #[derive(Debug)]
 struct TestWorkloadProvider {
     key: WorkloadKey,

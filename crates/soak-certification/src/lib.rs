@@ -7,6 +7,7 @@
 //! injected by a higher-level supervisor and never enters the database core.
 
 mod aggregate;
+mod authority_faults;
 mod authority_progress;
 mod authority_replay;
 mod authority_state;
@@ -35,6 +36,10 @@ mod workload;
 mod workload_wire;
 
 pub use aggregate::{CertificationDecision, SoakAggregate};
+#[cfg(any(test, feature = "fault-injection"))]
+pub use authority_faults::{
+    AuthorityStateFaultAction, AuthorityStateFaultController, AuthorityStateFaultPoint,
+};
 pub use authority_state_wire::AUTHORITY_STATE_BYTES as WINDOW_AUTHORITY_STATE_BYTES;
 pub use diagnostic::{AttemptDiagnostic, FailureStage, VerifiedDiagnostic};
 pub use diagnostic_wire::DIAGNOSTIC_BYTES as WINDOW_DIAGNOSTIC_BYTES;

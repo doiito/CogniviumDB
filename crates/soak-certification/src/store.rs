@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use cognivium_common::Result;
 
+use crate::authority_faults::AuthorityStateHooks;
 use crate::authority_progress::{AuthorityProgress, expected_gap_ns};
 use crate::authority_state::DirectoryStamp;
 use crate::authority_state_store::AuthorityStateStore;
@@ -82,6 +83,18 @@ impl SoakStore {
     }
 
     pub fn open(root: impl AsRef<Path>) -> Result<Self> {
+        Self::open_inner(root, AuthorityStateHooks::default())
+    }
+
+    #[cfg(any(test, feature = "fault-injection"))]
+    pub fn open_with_faults(
+        root: impl AsRef<Path>,
+        controller: crate::AuthorityStateFaultController,
+    ) -> Result<Self> {
+        Self::open_inner(root, AuthorityStateHooks { controller })
+    }
+
+    fn open_inner(root: impl AsRef<Path>, hooks: AuthorityStateHooks) -> Result<Self> {
         let root = root.as_ref().to_path_buf();
         require_real_directory(&root, "soak root")?;
         validate_root_namespace(&root)?;
@@ -105,7 +118,7 @@ impl SoakStore {
 
         let (plan, workload, plan_digest) = load_control_identity(&root)?;
         let mut authority_state =
-            AuthorityStateStore::open(&root.join(STATE_DIRECTORY), &plan, &workload)?;
+            AuthorityStateStore::open(&root.join(STATE_DIRECTORY), &plan, &workload, hooks)?;
 
         let (progress, trusted_state_prefix, recovery_mode) = if let Some(progress) =
             crate::authority_replay::resume_unchanged(

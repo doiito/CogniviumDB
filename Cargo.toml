@@ -148,6 +148,11 @@ path = "src/bin/cognivium-replication-download-probe.rs"
 required-features = ["fault-injection"]
 
 [[bin]]
+name = "cognivium-soak-authority-probe"
+path = "src/bin/cognivium-soak-authority-probe.rs"
+required-features = ["fault-injection"]
+
+[[bin]]
 name = "cognivium-bench"
 path = "src/bin/cognivium-bench.rs"
 
@@ -200,7 +205,7 @@ required-features = ["hdd-benchmark"]
 
 [features]
 default = []
-fault-injection = ["cognivium-external-sort/fault-injection", "cognivium-storage-local/fault-injection", "cognivium-wal/fault-injection", "cognivium-backup-local/fault-injection", "cognivium-recovery-pack-local/fault-injection", "cognivium-replication-local/fault-injection"]
+fault-injection = ["cognivium-external-sort/fault-injection", "cognivium-storage-local/fault-injection", "cognivium-wal/fault-injection", "cognivium-backup-local/fault-injection", "cognivium-recovery-pack-local/fault-injection", "cognivium-replication-local/fault-injection", "cognivium-soak-certification/fault-injection"]
 hdd-benchmark = ["cognivium-replication-local/fault-injection", "dep:cognivium-testkit"]
 
 [dependencies]
