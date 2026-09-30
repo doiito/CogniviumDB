@@ -1,6 +1,6 @@
 # ADR 0348：长稳Authority状态发布故障与独立进程退出矩阵
 
-- 状态：Accepted；设计冻结，尚未实现
+- 状态：Implemented；10个边界的Error、panic与独立进程exit矩阵已完成
 - 日期：2026-10-01
 - 关联：ADR-0341、ADR-0347
 
@@ -93,6 +93,21 @@ diagnostic，得到generation 0/1两个相邻且完整的状态槽。后7点再�
 - 默认feature构建不链接测试控制依赖，探针无feature时不可构建；
 - strict Clippy、全workspace all-target/all-feature测试、production build、正式文档、架构与固定GCC 14.2.0 ARM64交叉门禁通过；
 - 更新ADR-0347专项验证与需求追踪，但不因此关闭物理HDD、原生双架构、near-full/ENOSPC或完整业务profile门禁。
+
+## 实现与验证结果（2026-10-01）
+
+- 实现提交`5d5c35a`将3个重建清理点和7个后继发布点接入真实状态发布器；组合写入已拆为create、write、file sync、
+  readback验证和directory sync，动作顺序及原有持久强度不变。
+- fixture先提交一条diagnostic形成generation 0/1双槽。后继矩阵提交第二条diagnostic并真实删除已有slot 0；重建矩阵同时
+  损坏两个已有槽，从包含一条diagnostic的原始authority执行`FullScan`，没有用空authority或不存在目标槽弱化覆盖。
+- crate矩阵完成10个Error和10个panic case：指定hook恰好触发，Error稳定返回`SOAK_IO`，panic被边界捕获；7个后继case
+  的原句柄全部poison；恢复后的计数/终端摘要与完整`inspect`相同，并能在同一根继续提交和再次重开。
+- 根集成矩阵完成10个独立进程`Exit(86)` case；父进程只通过正常生产打开路径恢复，逐个验证固定512字节diagnostic authority、
+  完整`inspect`、继续提交及再次重开。该证据不等同于硬件断电。
+- `fault-injection`关闭时，`cargo tree -e normal -p cognivium-soak-certification --no-default-features`不包含
+  `cognivium-testkit`；探针由根feature的`required-features`隔离。控制crate结果为61 passed、0 failed、2 ignored显式性能入口。
+- 全workspace all-target/all-feature strict Clippy与测试、production all-target/all-feature构建、正式文档、架构/3,000行及
+  固定`/base-devp/rust-builder-linux-musl-14.2.0`中GCC 14.2.0的ARM64交叉门禁全部通过。
 
 ## 不采用
 

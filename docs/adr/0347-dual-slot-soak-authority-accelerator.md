@@ -1,8 +1,8 @@
 # ADR 0347：长稳Authority双槽加速状态与有界全链复核
 
-- 状态：Partially Implemented；软件加速路径已实现并验证，独立进程退出矩阵与双原生物理介质认证仍开放
+- 状态：Implemented；软件加速与状态发布故障矩阵已完成，双原生物理介质认证仍开放
 - 日期：2026-10-01
-- 关联：ADR-0341～0346
+- 关联：ADR-0341～0346、ADR-0348
 
 ## 背景与问题
 
@@ -140,13 +140,16 @@ Merkle Tree适合随机范围证明和两份已知树之间的差异定位，本
 - 状态目录严格限制为0700，slot限制为0600、固定1,024字节；unknown、symlink、错误权限、缺槽、双损坏槽、错误槽位奇偶、
   非相邻generation、错误前驱摘要与generation溢出均有失败关闭或回退测试。监督器输出低基数`authority_recovery`字段。
 - x86-64全workspace strict Clippy、全目标/全feature测试、production构建、正式文档和架构门禁通过；固定GCC 14.2.0的
-  ARM64全workspace交叉检查通过。控制crate为59项普通测试、2项显式持久盘性能测试。
+  ARM64全workspace交叉检查通过。控制crate为61项普通测试、2项显式持久盘性能测试。
+- ADR-0348已把3个损坏双槽清理动作和7个后继状态发布动作逐点接入仅测试/显式feature可用的controller；10个Error、
+  10个panic及10个独立进程`Exit(86)` case全部证明已提交authority不丢失、恢复与完整`inspect`一致且同一根可继续写入。
+  后继case先形成generation 0/1双槽并真实删除已有目标槽；默认生产依赖图不链接测试controller。
 - [持久ext4原始报告](../performance-reports/2026-10-01-soak-authority-accelerator-x86-64-persistent-ext4.json)绑定实现提交
   `dfc56c4`，使用128个event和30对交替样本。快速重开P50/P95为65.2/112.0 µs，完整inspect为
   3.534/6.042 ms；运行期aggregate为1.4/1.8 µs，完整扫描oracle为3.489/3.536 ms。对应P50约54.2×与
   2,492×，中位read syscall分别从266降到16、从260降到4，所有聚合逐次相同。
 - 性能主机为共享`ROTA=1 Virtual Disk`，报告物理读取均为0。该结果关闭持久文件/热缓存的软件因果门禁，不关闭物理HDD
-  cold/warm、独占主机、原生x86-64/ARM64或长期SLO门禁。状态发布每个持久边界的Error/panic/独立进程退出矩阵也仍开放。
+  cold/warm、独占主机、原生x86-64/ARM64或长期SLO门禁。状态发布软件故障矩阵已经关闭，但独立进程exit不冒充硬件掉电。
 
 ## 实施顺序
 

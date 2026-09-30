@@ -24,7 +24,7 @@
 
 ```text
 cargo test -p cognivium-soak-certification
-59 passed; 0 failed; 2 ignored performance profiles
+61 passed; 0 failed; 2 ignored performance profiles
 
 cargo test -p cognivium-soak-process
 14 passed; 0 failed
@@ -86,4 +86,4 @@ hard-link no-replace、目录sync及pending清理。P50/P95/P99分别为50.42590
 
 - `core-durable@1.0`仍只允许Smoke；Memory、Graph、index、retention、capacity、credential和fault完整production profile未交付。
 - leaf-device物理计数、独占物理HDD/NVMe、cold/warm/mixed干扰、原生ARM64实跑和24小时/7天/30天证据仍需执行。
-- 双槽加速状态的软件路径已由ADR-0347交付；状态发布/逐业务持久kill矩阵、真实near-full/ENOSPC、报告签名/SBOM和跨架构报告聚合仍开放。
+- 双槽加速状态及状态发布故障矩阵已由ADR-0347/0348交付；逐业务持久kill矩阵、真实near-full/ENOSPC、报告签名/SBOM和跨架构报告聚合仍开放。

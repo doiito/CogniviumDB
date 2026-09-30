@@ -5,7 +5,7 @@
 ADR-0341第2步实现了独立`soak-certification`控制面基础；后续ADR-0342/0343增量增加了工作负载/进程收据合同、
 失败attempt链、单attempt runner、只读inspect和独立有界Process executor；ADR-0344进一步接通根命令和真实Database
 Core Durable worker，ADR-0345/0346交付不可变最终报告与可合并逐操作延迟证据，ADR-0347交付非权威双槽checkpoint、
-有界尾部重放和周期完整复核。它能持久保存冻结计划、工作负载和不可变窗口事件，在普通重开时恢复已验证前缀、在门槛到期及
+有界尾部重放和周期完整复核，ADR-0348关闭10个状态清理/发布边界的Error、panic和独立进程exit矩阵。它能持久保存冻结计划、工作负载和不可变窗口事件，在普通重开时恢复已验证前缀、在门槛到期及
 认证读取时顺序重算原始authority，并严格区分`smoke`、24小时、7天和30天等级。它不是一次长稳运行证书，
 也没有把尚不存在的上一正式版本兼容标记为通过；项目整体“长稳和升级”状态由`Planned`提升为`Partial`。
 
@@ -63,6 +63,8 @@ Core Durable worker，ADR-0345/0346交付不可变最终报告与可合并逐操
   可丢弃派生进度；run/plan/workload、相邻generation、前驱摘要、目录stamp、终端锚点和规范下一成员均验证后才能走快路。
 - event/diagnostic提交后才发布状态；缺槽、坏槽、落后、错误奇偶/代际/前驱均回退有界后缀或完整authority。普通
   `aggregate()`为O(1)目录检查和内存快照，`inspect`、最终`report`及到期复核仍完整扫描，不能从状态签发证书。
+- 状态发布的3个损坏集合清理点和7个后继发布点均有Error、panic及独立进程`Exit(86)`恢复。后继case从真实双槽覆盖旧目标，
+  每个case均复核authority、完整`inspect`、同根继续提交和再次重开；默认feature不链接测试controller。
 
 ## 自动验证
 
@@ -70,7 +72,7 @@ Core Durable worker，ADR-0345/0346交付不可变最终报告与可合并逐操
 
 ```text
 cargo test -p cognivium-soak-certification
-59 passed; 0 failed; 2 ignored performance profiles
+61 passed; 0 failed; 2 ignored performance profiles
 
 cargo test -p cognivium-soak-process
 14 passed; 0 failed
@@ -113,12 +115,13 @@ receipt和diagnostic完整字节；专项负例覆盖损坏、未知版本、截
 未知成员及符号链接。根进程E2E另在workspace持久ext4上覆盖三次独立worker重启、backup/restore，以及完整业务提交后丢失
 收据、下一attempt按相同业务身份重放并收敛；直方图负例和随机排序oracle见ADR-0346专项验证。ADR-0347另以128个event、
 30对production样本验证快速重开与O(1)聚合，P50相对完整路径约54.2×和2,492×，详见
-[双槽加速验证](SOAK_AUTHORITY_ACCELERATOR_VERIFICATION.md)。设备型号为Virtual Disk且物理读取为0，因此不构成物理HDD证据。
+[双槽加速验证](SOAK_AUTHORITY_ACCELERATOR_VERIFICATION.md)。ADR-0348的10×Error、10×panic和10×独立进程exit矩阵也已通过；
+它证明用户态进程终止恢复，不冒充硬件断电。设备型号为Virtual Disk且物理读取为0，因此不构成物理HDD证据。
 
 ## 尚未完成，不能据此宣称
 
 - 完整production profile仍缺Memory、GraphRAG、索引build/activate/catch-up/reclaim、retention、容量拒绝、credential轮换和受控fault；
-- 状态slot发布及每个业务持久边界的注入Error/panic/独立进程kill矩阵；
+- 每个业务持久边界的注入Error/panic/独立进程kill矩阵；
 - 真实near-full/ENOSPC、daemon credential轮换、静态数据密钥/KMS、24小时/7天/30天运行；
 - 当前提交原生x86-64和ARM64、物理HDD/NVMe介质与长期资源/SLO认证；
 - 首次正式发布后的真实N-1 producer/consumer、前进迁移和回滚门禁。首次正式发布前该项是

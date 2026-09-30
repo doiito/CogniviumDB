@@ -1,7 +1,7 @@
 # 长稳Authority双槽加速验证记录
 
 日期：2026-10-01
-状态：软件路径完成；独立进程退出矩阵、物理HDD与双原生长期认证仍开放
+状态：软件路径及状态发布故障矩阵完成；物理HDD与双原生长期认证仍开放
 
 ## 已关闭合同
 
@@ -20,7 +20,7 @@
 
 ## 功能与故障验证
 
-`cognivium-soak-certification`当前结果为59 passed、0 failed、2 ignored performance profiles；
+`cognivium-soak-certification`当前结果为61 passed、0 failed、2 ignored performance profiles；
 `cognivium-soak-process`为14 passed、0 failed；根进程E2E为2 passed。专项覆盖：
 
 - PLAN策略零值/越界与旧minor拒绝，plan/event/state跨架构固定golden；
@@ -28,6 +28,10 @@
 - 槽位奇偶错误、非相邻generation、错误前驱摘要、generation溢出；
 - 旧event损坏可由完整`inspect`发现，状态不能令认证读取成功；
 - 记录数到期触发完整扫描并刷新复核水位；
+- ADR-0348的3个损坏双槽清理点和7个后继发布点均通过Error、panic和独立进程`Exit(86)`，共30个case；
+  后继矩阵先形成generation 0/1双槽并真实删除已有目标槽，重建case则损坏两槽后从原始authority全扫；
+- 每个故障case都验证authority计数/终端摘要、完整`inspect`、同根继续提交及再次重开；7个后继case
+  另验证原句柄poison；
 - 根监督器三窗口真实进程E2E输出`unchanged_state`且最终authority结果不变。
 
 全workspace执行结果：
@@ -83,7 +87,7 @@ cargo test --locked --profile production -p cognivium-soak-certification \
 
 ## 保持开放
 
-- 状态slot删除、目录sync、create、write、文件sync、readback和最终目录sync每一边界的Error/panic/独立进程退出矩阵；
 - 原生x86-64与ARM64上的相同golden、尾部恢复及长时运行；
 - 独占物理HDD/NVMe的cold/warm/mixed、前台/维护干扰、P95/P99与真实leaf计数；
-- 完整production业务profile、near-full/ENOSPC、24小时/7天/30天认证。
+- 完整production业务profile、业务持久边界kill矩阵、near-full/ENOSPC、24小时/7天/30天认证；
+- 真实断电、设备写缓存丢失与文件系统崩溃注入；已通过的独立进程exit不具备这些语义。

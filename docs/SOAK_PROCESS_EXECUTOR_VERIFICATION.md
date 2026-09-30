@@ -25,7 +25,7 @@ ADR-0343定义的通用进程执行边界已经由独立safe Rust `cognivium-soa
 
 ```text
 cargo test -p cognivium-soak-certification
-59 passed; 0 failed; 2 ignored performance profiles
+61 passed; 0 failed; 2 ignored performance profiles
 
 cargo test -p cognivium-soak-process
 14 passed; 0 failed
@@ -74,5 +74,5 @@ NEON运行时差分、RSS或性能执行。
 - 最终只读`report`及可合并逐操作延迟已由ADR-0345/0346交付；现有`core-durable@1.0`真实Database适配器仍有意只允许Smoke；
 - 完整production profile的Memory/Graph/index/retention/capacity/credential/fault工作负载及其收据oracle；
 - worker在业务提交前后及checkpoint/backup/restore/收据发布各边界的独立进程kill矩阵；
-- 双槽加速状态和控制目录长期扫描成本已由ADR-0347关闭软件路径；状态发布逐边界独立进程退出矩阵仍开放；
+- 双槽加速状态和控制目录长期扫描成本已由ADR-0347关闭，状态发布逐边界Error/panic/独立进程退出矩阵已由ADR-0348关闭；
 - 原生x86-64/ARM64、物理HDD/NVMe、near-full/ENOSPC、资源漂移、24小时/7天/30天认证。
