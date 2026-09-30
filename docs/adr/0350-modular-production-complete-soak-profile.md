@@ -1,6 +1,6 @@
 # ADR 0350：模块化 Production Complete 长稳工作负载
 
-- 状态：Accepted；设计冻结，分阶段实现中
+- 状态：Implemented foundation；注册表与确定性窗口程序完成，完整业务执行仍为 Partial
 - 日期：2026-10-01
 - 关联：ADR-0341～0349、ADR-0085、ADR-0103、ADR-0206、ADR-0330～0337
 
@@ -192,6 +192,22 @@ Smoke 证明功能和恢复语义但永远 `certified=false`。非 Smoke plan �
 
 每一步都必须在实现前保持对应设计可审计，在实现后更新本 ADR 与需求矩阵；未完成后续步骤时继续标记 `Partial`，不得为了让 profile 可运行而
 删减完整目标。
+
+## 实施进展（2026-10-01）
+
+提交 `0ca9e56` 已完成实施顺序第2步：
+
+- 双 profile 产品注册表与底层 `WorkloadRegistry` 共同校验 selector、持久 key 和 shape；
+- CLI workload 参数使用 profile 专属默认值，Core Durable 旧默认 wire shape 保持不变；
+- Production Complete 的六类直接操作、八类周期操作、Smoke cadence 与非 Smoke coverage 计算已经冻结；
+- `WindowProgram` 为 Core 真实 ingest，以及完整 profile 规划中的 Knowledge/Resource/Provenance/ExecutionReceipt、Memory/TTL 和
+  index build/activate/reclaim 生成 domain-separated identity 与精确 commit sequence；
+- Core worker 已消费该账本，真实三窗口、收据丢失重放及660场故障恢复矩阵全部无回归；
+- 未完成 profile 在控制目录发布前失败关闭，不能产生不可执行的认证 authority。
+
+全 workspace/all-target/all-feature 测试、strict Clippy、production build、正式文档、架构及固定 GCC 14.2.0 ARM64 交叉门禁通过。
+精确命令、结果和开放项见[专项验证记录](../SOAK_PRODUCTION_PROFILE_FOUNDATION_VERIFICATION.md)。实施顺序第3～8步继续开放，
+因此本 ADR 和“长稳和升级”保持 `Partial`。
 
 ## 不采用
 
