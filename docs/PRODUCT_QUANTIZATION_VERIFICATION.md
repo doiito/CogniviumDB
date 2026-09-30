@@ -90,6 +90,8 @@ cargo test --locked --offline --release \
 - 指定物理HDD/NVMe上的cold/warm、随机/顺序读取、query+rebuild干扰、尾延迟和进程RSS；
 - format 1.3备份恢复与故障注入虽由算法无关公共路径覆盖，仍需为本组provider保存独立矩阵收据；
 - 若profile确认ADC或Binary扫描为热点，再以独立kernel或转置码provider评估AVX2/AVX-512/NEON FastScan；
-- 热层ANN如需使用本组三种算法，应新增segmented-to-whole adapter，不复制wire或在图实现中按provider ID分支。
+- 热层ANN已由[ADR-0340](adr/0340-segmented-whole-quantizer-adapter.md)及其
+  [验证记录](HOT_VECTOR_QUANTIZER_ADAPTER_VERIFICATION.md)接入算法无关segmented-to-whole adapter，并完成三个
+  显式图的Engine生命周期；独立热图领域质量、总RSS和CPU/尾延迟报告仍开放，现有候选全扫描profile不能替代该证据。
 
 这些门禁关闭前，该需求状态保持`Partial`，三个provider只能显式启用，不能称为已完成生产认证。

@@ -1,6 +1,6 @@
 # ADR 0340：分段量化到热层整库量化的通用适配器
 
-- 状态：Accepted；实现待开始
+- 状态：Accepted；软件实现完成，生产非功能认证保持Partial
 - 日期：2026-09-30
 - 关联：ADR-0278、ADR-0290、ADR-0296、ADR-0309、ADR-0339
 
@@ -105,3 +105,11 @@ Engine把三个整库adapter注册进`VectorQuantizerRegistry`，再用既有`Qu
 - 不把typed prepared state序列化或暴露为网络协议；
 - 不把热层artifact的候选码比例称为完整ANN内存比例；图拓扑、目录和FP32精排表必须分别计量；
 - 不因适配完成而切换默认ANN算法或绕过Recall激活门禁。
+
+## 实现快照
+
+提交`05bfaaee0e650a2809d809072bff3c31de7c5145`已交付独立适配器crate、typed prepared state、固定宽码
+语义验证端口、PQ/OPQ/Binary三个整库provider、三个热图algorithm及Engine构建/激活/查询/重启/备份恢复E2E。
+全工作区all-targets/all-features测试、strict Clippy、架构与正式文档门禁通过，ARM64交叉检查通过。原生双架构、
+领域质量、独立热图CPU/RSS分布和物理介质矩阵仍开放；完整证据与边界见
+[热层向量量化通用适配器验证](../HOT_VECTOR_QUANTIZER_ADAPTER_VERIFICATION.md)。
