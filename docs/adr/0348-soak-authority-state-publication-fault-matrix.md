@@ -27,24 +27,31 @@ ADR-0347已经实现非权威双槽状态，但其最后一个软件恢复门禁
 
 不把controller加入PLAN、状态wire或任何持久文件，不让测试能力改变正常摘要。
 
-### 七个精确边界
+### 十个精确边界
 
-状态发布器把原来组合的写函数拆为仍然顺序执行的显式步骤，并在每一步成功后命中一次hook：
+状态发布器把原来组合的写函数拆为仍然顺序执行的显式步骤，并在每一步成功后命中一次hook。双槽集合已被判定不可用时，重建前先覆盖：
 
-1. `TargetRemoved`：目标奇偶槽的旧文件已删除，或已证明原本不存在；
-2. `RemovalDirectorySynced`：上述删除/不存在事实后的状态目录已同步；
-3. `SlotCreated`：以0600、create-new创建目标槽，内容可能仍为空；
-4. `SlotWritten`：固定1,024字节已完整写入，但尚未完成文件sync；
-5. `SlotSynced`：目标槽文件sync成功；
-6. `SlotReadbackVerified`：从路径重新读取、完整解码并与待发布状态逐字段相同；
-7. `StateDirectorySynced`：包含新槽的目录最终sync成功。
+1. `ResetSlotZeroRemoved`：slot 0已删除，或已证明原本不存在；
+2. `ResetSlotOneRemoved`：slot 1已删除，或已证明原本不存在；
+3. `ResetDirectorySynced`：清除不可用槽集合后的目录已同步。
+
+随后每次新状态发布覆盖：
+
+4. `TargetRemoved`：目标奇偶槽的旧文件已删除，或已证明原本不存在；
+5. `RemovalDirectorySynced`：上述删除/不存在事实后的状态目录已同步；
+6. `SlotCreated`：以0600、create-new创建目标槽，内容可能仍为空；
+7. `SlotWritten`：固定1,024字节已完整写入，但尚未完成文件sync；
+8. `SlotSynced`：目标槽文件sync成功；
+9. `SlotReadbackVerified`：从路径重新读取、完整解码并与待发布状态逐字段相同；
+10. `StateDirectorySynced`：包含新槽的目录最终sync成功。
 
 hook只能位于成功动作之后，名称不能含糊表示“动作前或后”。状态发布继续发生在authority final安装、authority目录sync和pending删除
 之后；任何hook错误/退出都不能撤销authority。
 
 ### Error与panic矩阵
 
-crate内测试对7个边界分别执行`Error`和`Panic`，共14个case。每个case从完整generation 0开始提交一个diagnostic authority：
+crate内测试对10个边界分别执行`Error`和`Panic`，共20个case。后7点从完整generation 0开始提交一个diagnostic authority；
+前三点先损坏已有状态槽，迫使正常打开路径从空authority完整扫描并重建：
 
 - hook必须恰好触发，Error返回稳定`SOAK_IO`，panic必须被测试边界捕获；
 - `SoakStore`在进入状态发布前已经poison，原句柄不能继续提供聚合或写入；
@@ -56,16 +63,16 @@ crate内测试对7个边界分别执行`Error`和`Panic`，共14个case。每个
 
 ### 独立进程退出矩阵
 
-根集成测试为每个边界创建独立控制根，使用探针在实际`SoakStore::append_diagnostic`路径上将controller设为`Exit`。子进程必须以
-固定86退出；父进程不得复用子进程内存状态。父进程随后：
+根集成测试为每个边界创建独立控制根并将controller设为`Exit`。后7点在实际`SoakStore::append_diagnostic`路径触发；前三点先
+损坏状态槽并在`SoakStore::open_with_faults`的重建路径触发。子进程必须以固定86退出；父进程不得复用子进程内存状态。父进程随后：
 
 1. 以正常生产打开路径获取独占锁；
 2. 验证diagnostic count、摘要和原始authority完整；
 3. 执行完整只读`inspect`；
 4. 在同一根继续发布下一条diagnostic并再次重开。
 
-退出矩阵覆盖“仅旧槽”“空/部分新槽”“文件已同步但目录未同步”和“完整新槽”可见分支。进程退出测试只代表exec后的用户态进程
-终止，不宣称模拟掉电、磁盘写缓存丢失或文件系统崩溃。
+退出矩阵覆盖“损坏槽集合清理一半/全部”“仅旧槽”“空/部分新槽”“文件已同步但目录未同步”和“完整新槽”可见分支。进程退出测试
+只代表exec后的用户态进程终止，不宣称模拟掉电、磁盘写缓存丢失或文件系统崩溃。
 
 ### 模块与文件上限
 
@@ -76,7 +83,7 @@ crate内测试对7个边界分别执行`Error`和`Panic`，共14个case。每个
 
 ## 验收门禁
 
-- 7×Error、7×panic、7×独立exit全部触发指定边界并恢复；
+- 10×Error、10×panic、10×独立exit全部触发指定边界并恢复；
 - 每个case恢复后的authority计数/摘要与完整`inspect`一致，同一根可继续写入并再次重开；
 - 默认feature构建不链接测试控制依赖，探针无feature时不可构建；
 - strict Clippy、全workspace all-target/all-feature测试、production build、正式文档、架构与固定GCC 14.2.0 ARM64交叉门禁通过；

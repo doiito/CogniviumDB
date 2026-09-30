@@ -26,7 +26,7 @@
 
 - [ADR-0347](adr/0347-dual-slot-soak-authority-accelerator.md)，`Partial`：[专项验证](SOAK_AUTHORITY_ACCELERATOR_VERIFICATION.md)已交付非权威双槽状态、PLAN v1.1绑定的尾部重放/全链复核上限、固定1,024字节CRC+BLAKE3 wire、相邻generation选择、终端锚定与下一成员探测、共享typed状态转换、运行期O(1)聚合及final-first/state-after持久顺序。状态损坏、缺失、落后、奇偶/前驱/代际错误均回退合法旧槽或原始authority；`inspect`、最终`report`和到期全链复核仍读取原始authority。Merkle不能在不读历史leaf时证明旧文件健康，因此不作为本场景替代方案。绑定提交`dfc56c4`的128-event、30对持久ext4报告显示快速重开和aggregate P50相对完整路径约54.2×和2,492×，逐次输出一致；物理读取为0，设备为Virtual Disk。状态发布逐边界独立进程退出矩阵、原生双架构和物理HDD cold/warm认证仍开放，因此不是`Complete`。
 
-- [ADR-0348](adr/0348-soak-authority-state-publication-fault-matrix.md)，`Planned`：已冻结双槽状态发布的7个动作后故障点、仅test/显式feature存在的controller、7×Error/7×panic crate矩阵和7×独立进程exit矩阵。每个case必须证明已提交diagnostic authority不丢失、原句柄poison、正常重开与完整inspect一致且同一根可继续写入；独立exit不冒充硬件掉电。实现和全量门禁完成前，ADR-0347的状态发布恢复仍为开放项。
+- [ADR-0348](adr/0348-soak-authority-state-publication-fault-matrix.md)，`Planned`：已冻结双槽损坏集合清理与后继状态发布的10个动作后故障点、仅test/显式feature存在的controller、10×Error/10×panic crate矩阵和10×独立进程exit矩阵。每个case必须证明已提交authority不丢失、正常重开与完整inspect一致且同一根可继续写入；后继发布case还必须证明原句柄poison。独立exit不冒充硬件掉电。实现和全量门禁完成前，ADR-0347的状态发布恢复仍为开放项。
 
 - [ADR-0340](adr/0340-segmented-whole-quantizer-adapter.md)，`Partial`：[热层向量量化通用适配器验证](HOT_VECTOR_QUANTIZER_ADAPTER_VERIFICATION.md)已交付算法无关的segmented-to-whole量化适配器、256字节强校验container、仅限进程内且Debug脱敏的typed prepared query、默认失败关闭的固定码语义验证端口及显式资源合同。PQ/OPQ/Binary三个整库provider和热图algorithm已通过build、Recall激活、FP32精排查询、重启与备份恢复E2E；全工作区测试、strict Clippy、架构/正式文档门禁及ARM64交叉检查通过。默认ANN不变。独立热图领域Recall/NDCG、总RSS分解、物理介质、长期fuzz及原生双架构互产互读仍开放，不得标记Complete。
 
