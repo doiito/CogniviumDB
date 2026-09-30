@@ -1,6 +1,6 @@
 # ADR 0349：Core Durable 业务持久边界故障恢复矩阵
 
-- 状态：Accepted；实现与认证待完成
+- 状态：Complete（软件故障恢复矩阵）
 - 日期：2026-10-01
 - 关联：ADR-0341～0344、ADR-0348、ADR-0054、ADR-0105
 
@@ -108,9 +108,25 @@ staging 中的 publisher 已经同步自己的文件、子目录、根和父目�
 
 任何生产 Rust 文件继续保持 3,000 行以内；矩阵数据和进程驱动不得堆入 `worker.rs`。
 
+## 实现与验证
+
+实现提交 `8a842ea` 已按上述模块边界交付：
+
+- 业务完成边界 5 个 case、下层首 occurrence 93 个 case、可重复边界中间/末次 34 个 case，全部分别覆盖
+  Error、panic、独立 `Exit(86)`、SIGTERM 和 SIGKILL，共 660 个真实 supervisor/worker 进程恢复场景；
+- 7 个外层代际点另以 Error/panic 覆盖 14 个模块级用例；真实进程矩阵同时覆盖这 7 个点；
+- 故障 attempt 只形成 diagnostic，恢复 attempt 形成唯一成功 event，并复核 head、操作计数、backup/restore 摘要和
+  staging 清理；
+- 信号路径验证 PID 为 supervisor 直接子进程及进程组首领；错误 PID 负例与 RAII 回收路径通过；
+- 默认 feature 的普通依赖图不包含 testkit，默认 worker help 不包含 fault 参数；
+- strict Clippy、全 workspace/all-target/all-feature 测试、production 构建、架构/正式文档门禁以及固定 GCC 14.2.0
+  的 ARM64 交叉门禁全部通过。
+
+精确覆盖、命令和仍开放边界见[专项验证记录](../SOAK_BUSINESS_BOUNDARY_VERIFICATION.md)。
+
 ## 验收门禁
 
-实现完成前，本 ADR 保持非 Complete，且“长稳和升级”继续为 Partial。完成至少要求：
+本 ADR 的软件故障恢复范围已经 Complete，但“长稳和升级”继续为 Partial。验收项如下：
 
 1. staging 状态机的全部 Error/panic 与独立 Exit 恢复矩阵；
 2. ingest/checkpoint/backup/restore 业务完成边界的 Error/panic/Exit/TERM/KILL；

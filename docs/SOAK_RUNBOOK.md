@@ -112,8 +112,9 @@ Database。重点检查`event_count`、`diagnostic_count`、`database_head`、`p
 
 ## 当前发布阻断项
 
-完整production profile、所有业务持久边界kill矩阵、真实near-full/ENOSPC、原生x86-64与
+业务持久边界的软件Error/panic/Exit/SIGTERM/SIGKILL矩阵已由ADR-0349关闭；其验证不等价于硬件断电。
+完整production profile、真实near-full/ENOSPC、硬件断电、原生x86-64与
 ARM64长时运行、独占物理HDD/NVMe及leaf物理计数、报告签名以及真实24小时/7天/30天证据尚未关闭。详见
 [根长稳Worker验证记录](SOAK_PRODUCT_WORKER_VERIFICATION.md)和
 [长稳认证控制面验证记录](SOAK_CERTIFICATION_VERIFICATION.md)、[双槽加速验证记录](SOAK_AUTHORITY_ACCELERATOR_VERIFICATION.md)、
-[最终报告验证记录](SOAK_FINAL_REPORT_VERIFICATION.md)。
+[业务持久边界验证记录](SOAK_BUSINESS_BOUNDARY_VERIFICATION.md)、[最终报告验证记录](SOAK_FINAL_REPORT_VERIFICATION.md)。

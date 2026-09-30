@@ -5,7 +5,8 @@
 ADR-0341第2步实现了独立`soak-certification`控制面基础；后续ADR-0342/0343增量增加了工作负载/进程收据合同、
 失败attempt链、单attempt runner、只读inspect和独立有界Process executor；ADR-0344进一步接通根命令和真实Database
 Core Durable worker，ADR-0345/0346交付不可变最终报告与可合并逐操作延迟证据，ADR-0347交付非权威双槽checkpoint、
-有界尾部重放和周期完整复核，ADR-0348关闭10个状态清理/发布边界的Error、panic和独立进程exit矩阵。它能持久保存冻结计划、工作负载和不可变窗口事件，在普通重开时恢复已验证前缀、在门槛到期及
+有界尾部重放和周期完整复核，ADR-0348关闭10个状态清理/发布边界的Error、panic和独立进程exit矩阵，ADR-0349又关闭
+业务完成与下层持久边界的Error、panic、独立exit、SIGTERM和SIGKILL矩阵。它能持久保存冻结计划、工作负载和不可变窗口事件，在普通重开时恢复已验证前缀、在门槛到期及
 认证读取时顺序重算原始authority，并严格区分`smoke`、24小时、7天和30天等级。它不是一次长稳运行证书，
 也没有把尚不存在的上一正式版本兼容标记为通过；项目整体“长稳和升级”状态由`Planned`提升为`Partial`。
 
@@ -65,6 +66,9 @@ Core Durable worker，ADR-0345/0346交付不可变最终报告与可合并逐操
   `aggregate()`为O(1)目录检查和内存快照，`inspect`、最终`report`及到期复核仍完整扫描，不能从状态签发证书。
 - 状态发布的3个损坏集合清理点和7个后继发布点均有Error、panic及独立进程`Exit(86)`恢复。后继case从真实双槽覆盖旧目标，
   每个case均复核authority、完整`inspect`、同根继续提交和再次重开；默认feature不链接测试controller。
+- 真实worker的5个业务完成case、93个下层首occurrence和34个可重复中间/末次case分别覆盖五种故障动作，共660个
+  进程恢复场景；每次均证明失败diagnostic、唯一恢复event、精确head/操作计数、backup/restore摘要和无staging残留。
+  完整覆盖见[业务持久边界验证](SOAK_BUSINESS_BOUNDARY_VERIFICATION.md)。
 
 ## 自动验证
 
@@ -78,10 +82,13 @@ cargo test -p cognivium-soak-process
 14 passed; 0 failed
 
 cargo test --bin cognivium-soak
-8 passed; 0 failed; 1 ignored performance profile
+12 passed; 0 failed; 1 ignored performance profile
 
 cargo test --test soak_product_process -- --nocapture
 2 passed; 0 failed
+
+cargo test --locked --test soak_business_fault_process --features fault-injection -- --test-threads=1
+13 passed; 0 failed; 660 formal process recovery cases
 
 cargo clippy -p cognivium-soak-certification --all-targets --all-features -- -D warnings
 passed
@@ -116,12 +123,12 @@ receipt和diagnostic完整字节；专项负例覆盖损坏、未知版本、截
 收据、下一attempt按相同业务身份重放并收敛；直方图负例和随机排序oracle见ADR-0346专项验证。ADR-0347另以128个event、
 30对production样本验证快速重开与O(1)聚合，P50相对完整路径约54.2×和2,492×，详见
 [双槽加速验证](SOAK_AUTHORITY_ACCELERATOR_VERIFICATION.md)。ADR-0348的10×Error、10×panic和10×独立进程exit矩阵也已通过；
-它证明用户态进程终止恢复，不冒充硬件断电。设备型号为Virtual Disk且物理读取为0，因此不构成物理HDD证据。
+ADR-0349的660-case业务/下层Error、panic、独立exit、SIGTERM、SIGKILL矩阵也已通过。它们证明用户态进程终止恢复，
+不冒充硬件断电。设备型号为Virtual Disk且物理读取为0，因此不构成物理HDD证据。
 
 ## 尚未完成，不能据此宣称
 
 - 完整production profile仍缺Memory、GraphRAG、索引build/activate/catch-up/reclaim、retention、容量拒绝、credential轮换和受控fault；
-- 每个业务持久边界的注入Error/panic/Exit/SIGTERM/SIGKILL矩阵；ADR-0349已冻结设计但尚未实现；
 - 真实near-full/ENOSPC、daemon credential轮换、静态数据密钥/KMS、24小时/7天/30天运行；
 - 当前提交原生x86-64和ARM64、物理HDD/NVMe介质与长期资源/SLO认证；
 - 首次正式发布后的真实N-1 producer/consumer、前进迁移和回滚门禁。首次正式发布前该项是

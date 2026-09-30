@@ -1,14 +1,14 @@
 # 根长稳命令与 Core Durable Worker 验证记录
 
-日期：2026-09-30
-状态：首个真实纵向切片完成；完整production长稳认证仍为Partial
+日期：2026-10-01
+状态：Core Durable纵向切片及软件故障恢复矩阵完成；完整production长稳认证仍为Partial
 
 ## 已关闭的合同
 
 - 根`cognivium-soak`提供`init/run/inspect/worker/report`；supervisor持有唯一控制写锁但不打开Database，每窗口由独立worker进程
   打开、恢复、执行并退出。
-- CLI、路径与介质、运行时配置摘要、profile、稳定身份、oracle、资源、backup/restore、worker和supervisor分属独立模块；
-  最大生产文件为worker约500行，远低于3000行门禁。
+- CLI、路径与介质、运行时配置摘要、profile、稳定身份、oracle、资源、backup/restore、可恢复代际、故障适配、worker和
+  supervisor分属独立模块；所有生产文件与测试驱动均低于3000行门禁。
 - 控制/Database/backup/restore四根要求绝对规范、逐段无symlink且两两不重叠。非Smoke拒绝`/tmp`、`/dev/shm`、tmpfs/ramfs；
   Smoke明确输出`volatile_test_only`且永不认证。
 - worker在supervisor持锁时通过`WorkerControlIdentity`无锁双读不可变plan/workload/owner；请求再由
@@ -33,10 +33,13 @@ cargo test -p cognivium-soak-process
 14 passed; 0 failed
 
 cargo test --bin cognivium-soak
-8 passed; 0 failed; 1 ignored performance profile
+12 passed; 0 failed; 1 ignored performance profile
 
 cargo test --test soak_product_process -- --nocapture
 2 passed; 0 failed
+
+cargo test --locked --test soak_business_fault_process --features fault-injection -- --test-threads=1
+13 passed; 0 failed; 660 formal process recovery cases
 
 cargo clippy --bin cognivium-soak --test soak_product_process -- -D warnings
 passed
@@ -61,15 +64,18 @@ decision: SmokeOnly; certified=false
 
 第二项进程E2E用规范可执行包装器运行真实worker、丢弃其完整收据并以exit 23退出。supervisor提交attempt 1诊断；恢复运行的
 attempt 2重放两个已提交稳定ingest，形成一个成功事件，最终head为2、observation/claim不重复。该路径证明的是“完整业务提交后
-收据丢失”恢复；部分ingest、checkpoint、backup和restore各持久边界的精确kill矩阵仍开放。
+收据丢失”恢复。
+
+ADR-0349随后以真实supervisor/worker关闭部分ingest、checkpoint、backup和restore的业务完成边界与全部下层持久边界：
+25个业务、465个首occurrence下层及170个中间/末次重复边界场景分别覆盖Error、panic、独立`Exit(86)`、SIGTERM和
+SIGKILL，共660个进程恢复场景。backup/restore现使用确定性私有staging、受限清理、完整验证、no-replace rename、
+父目录sync和最终路径复核；最终代际永不覆盖或删除。精确证据见[业务持久边界验证记录](SOAK_BUSINESS_BOUNDARY_VERIFICATION.md)。
 
 ## 未关闭门禁
 
 - `core-durable@1.0`有意只允许Smoke。Memory、GraphRAG、index build/activate/catch-up/reclaim、retention、容量拒绝、
   credential轮换和受控fault必须进入后续完整production profile；
-- 最终只读`report`、环境证据与封存已由ADR-0345交付，三类逐操作延迟由ADR-0346交付，双槽加速状态及其发布退出矩阵由ADR-0347/0348交付；制品签名和跨报告正式认证发布流程仍开放；
-- 部分ingest及checkpoint/backup/restore每个持久边界的Error/panic/TERM/KILL/独立exit矩阵；
-  具体状态机、测试隔离和验收门禁已由ADR-0349冻结，当前尚未实现，不得据设计提升完成状态；
+- 最终只读`report`、环境证据与封存已由ADR-0345交付，三类逐操作延迟由ADR-0346交付，双槽加速状态及其发布退出矩阵由ADR-0347/0348交付，业务持久边界软件矩阵由ADR-0349交付；制品签名和跨报告正式认证发布流程仍开放；
 - 原生x86-64与ARM64长时间运行和相同计划的互操作；
 - 可证明为真实旋转介质的独占物理HDD cold/warm/mixed与前台/维护干扰分布；
 - 真实24小时、7天和30天运行。短Smoke、交叉编译或Virtual Disk不得升级为这些等级。

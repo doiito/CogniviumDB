@@ -89,5 +89,5 @@ cargo test --locked --profile production -p cognivium-soak-certification \
 
 - 原生x86-64与ARM64上的相同golden、尾部恢复及长时运行；
 - 独占物理HDD/NVMe的cold/warm/mixed、前台/维护干扰、P95/P99与真实leaf计数；
-- 完整production业务profile、业务持久边界kill矩阵、near-full/ENOSPC、24小时/7天/30天认证；
+- 完整production业务profile、near-full/ENOSPC、24小时/7天/30天认证；业务持久边界软件矩阵已由ADR-0349关闭；
 - 真实断电、设备写缓存丢失与文件系统崩溃注入；已通过的独立进程exit不具备这些语义。
