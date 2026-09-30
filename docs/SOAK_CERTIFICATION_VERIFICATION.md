@@ -121,7 +121,7 @@ receipt和diagnostic完整字节；专项负例覆盖损坏、未知版本、截
 ## 尚未完成，不能据此宣称
 
 - 完整production profile仍缺Memory、GraphRAG、索引build/activate/catch-up/reclaim、retention、容量拒绝、credential轮换和受控fault；
-- 每个业务持久边界的注入Error/panic/独立进程kill矩阵；
+- 每个业务持久边界的注入Error/panic/Exit/SIGTERM/SIGKILL矩阵；ADR-0349已冻结设计但尚未实现；
 - 真实near-full/ENOSPC、daemon credential轮换、静态数据密钥/KMS、24小时/7天/30天运行；
 - 当前提交原生x86-64和ARM64、物理HDD/NVMe介质与长期资源/SLO认证；
 - 首次正式发布后的真实N-1 producer/consumer、前进迁移和回滚门禁。首次正式发布前该项是

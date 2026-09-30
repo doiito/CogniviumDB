@@ -69,6 +69,7 @@ attempt 2重放两个已提交稳定ingest，形成一个成功事件，最终he
   credential轮换和受控fault必须进入后续完整production profile；
 - 最终只读`report`、环境证据与封存已由ADR-0345交付，三类逐操作延迟由ADR-0346交付，双槽加速状态及其发布退出矩阵由ADR-0347/0348交付；制品签名和跨报告正式认证发布流程仍开放；
 - 部分ingest及checkpoint/backup/restore每个持久边界的Error/panic/TERM/KILL/独立exit矩阵；
+  具体状态机、测试隔离和验收门禁已由ADR-0349冻结，当前尚未实现，不得据设计提升完成状态；
 - 原生x86-64与ARM64长时间运行和相同计划的互操作；
 - 可证明为真实旋转介质的独占物理HDD cold/warm/mixed与前台/维护干扰分布；
 - 真实24小时、7天和30天运行。短Smoke、交叉编译或Virtual Disk不得升级为这些等级。
