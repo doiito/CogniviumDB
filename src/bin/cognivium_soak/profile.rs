@@ -1,6 +1,6 @@
 use cognivium_soak_certification::{
-    Architecture, CertificationTier, ControlLimits, CoverageMinimums, SoakPlan, WINDOW_EVENT_BYTES,
-    WINDOW_REQUEST_BYTES, WorkloadKey, WorkloadPlan,
+    Architecture, AuthorityStatePolicy, CertificationTier, ControlLimits, CoverageMinimums,
+    SoakPlan, WINDOW_EVENT_BYTES, WINDOW_REQUEST_BYTES, WorkloadKey, WorkloadPlan,
 };
 
 use crate::cli::{InitArgs, TierArg};
@@ -96,6 +96,11 @@ pub fn build_plan(
         .and_then(|bytes| bytes.checked_add(request_bytes))
         .and_then(|bytes| bytes.checked_add(512 + 512 + 64 + 1024 * 1024))
         .ok_or_else(|| AppError::limit("control capacity overflows"))?;
+    let max_authority_records = max_events
+        .checked_add(
+            diagnostic_bytes / cognivium_soak_certification::WINDOW_DIAGNOSTIC_BYTES as u64,
+        )
+        .ok_or_else(|| AppError::limit("authority record capacity overflows"))?;
     let (revision, revision_bytes) = SoakPlan::parse_revision(&args.revision)?;
     let window_target_ns = args
         .window_target_ms
@@ -105,6 +110,10 @@ pub fn build_plan(
         .max_window_gap_ms
         .checked_mul(1_000_000)
         .ok_or_else(|| AppError::limit("window gap overflows"))?;
+    let full_rescan_active_ns = args
+        .authority_full_rescan_ms
+        .checked_mul(1_000_000)
+        .ok_or_else(|| AppError::limit("authority full rescan interval overflows"))?;
     let plan = SoakPlan {
         run_id,
         revision,
@@ -125,6 +134,13 @@ pub fn build_plan(
             max_attempts_per_event: args.max_attempts_per_event,
             max_control_bytes,
             max_diagnostic_bytes: diagnostic_bytes,
+        },
+        authority_state: AuthorityStatePolicy {
+            max_tail_records: args.authority_max_tail_records.min(max_authority_records),
+            full_rescan_records: args
+                .authority_full_rescan_records
+                .min(max_authority_records),
+            full_rescan_active_ns,
         },
         coverage: CoverageMinimums::default(),
     };

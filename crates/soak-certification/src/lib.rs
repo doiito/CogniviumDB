@@ -7,6 +7,11 @@
 //! injected by a higher-level supervisor and never enters the database core.
 
 mod aggregate;
+mod authority_progress;
+mod authority_replay;
+mod authority_state;
+mod authority_state_store;
+mod authority_state_wire;
 mod diagnostic;
 mod diagnostic_wire;
 mod error;
@@ -30,14 +35,19 @@ mod workload;
 mod workload_wire;
 
 pub use aggregate::{CertificationDecision, SoakAggregate};
+pub use authority_state_wire::AUTHORITY_STATE_BYTES as WINDOW_AUTHORITY_STATE_BYTES;
 pub use diagnostic::{AttemptDiagnostic, FailureStage, VerifiedDiagnostic};
+pub use diagnostic_wire::DIAGNOSTIC_BYTES as WINDOW_DIAGNOSTIC_BYTES;
 pub use event::{Coverage, OperationCounts, ResourceObservation, SoakEvent, VerifiedEvent};
-pub use inspection::{PendingPublication, SoakInspection};
+pub use inspection::{AuthorityRecoveryMode, PendingPublication, SoakInspection};
 pub use latency::{
     LATENCY_ALGORITHM, LATENCY_BUCKETS, LATENCY_MAXIMUM_RELATIVE_BUCKET_WIDTH_PPM,
     LatencyHistogram, OperationLatencyClass, OperationLatencySet,
 };
-pub use plan::{Architecture, CertificationTier, ControlLimits, CoverageMinimums, SoakPlan};
+pub use plan::{
+    Architecture, AuthorityStatePolicy, CertificationTier, ControlLimits, CoverageMinimums,
+    SoakPlan,
+};
 pub use protocol::{WindowReceipt, WindowRequest};
 pub use protocol_wire::{
     RECEIPT_BYTES as WINDOW_RECEIPT_BYTES, REQUEST_BYTES as WINDOW_REQUEST_BYTES,

@@ -4,8 +4,8 @@ use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use cognivium_soak_certification::{
-    Architecture, CertificationDecision, CertificationTier, FailureStage, RunnerStep, SoakRunner,
-    SoakStore,
+    Architecture, AuthorityRecoveryMode, CertificationDecision, CertificationTier, FailureStage,
+    RunnerStep, SoakRunner, SoakStore,
 };
 use cognivium_soak_process::{ProcessExecutor, ProcessExecutorConfig, ProcessLimits};
 
@@ -19,6 +19,7 @@ use crate::runtime_config::{RuntimeConfig, expected_formats_digest};
 pub fn run(args: &RunArgs) -> Result<()> {
     let roots = RuntimeRoots::existing(&args.roots)?;
     let mut store = SoakStore::open(&roots.control)?;
+    let authority_recovery = store.recovery_mode();
     profile::validate_for_plan(store.plan(), store.workload())?;
     if roots.volatile_test_only && store.plan().tier != CertificationTier::Smoke {
         roots.reject_volatile()?;
@@ -52,7 +53,7 @@ pub fn run(args: &RunArgs) -> Result<()> {
     loop {
         let aggregate = store.aggregate()?;
         if complete(store.plan().tier, store.plan().min_windows, &aggregate) {
-            print_summary(&aggregate, roots.volatile_test_only)?;
+            print_summary(&aggregate, roots.volatile_test_only, authority_recovery)?;
             return Ok(());
         }
         if args
@@ -68,7 +69,7 @@ pub fn run(args: &RunArgs) -> Result<()> {
         invocation_attempts = invocation_attempts
             .checked_add(1)
             .ok_or_else(|| AppError::limit("supervisor attempt count overflows"))?;
-        print_step(&step)?;
+        print_step(&step, authority_recovery)?;
     }
 }
 
@@ -121,7 +122,7 @@ fn worker_arguments(roots: &RuntimeRoots) -> Vec<OsString> {
     ]
 }
 
-fn print_step(step: &RunnerStep) -> Result<()> {
+fn print_step(step: &RunnerStep, authority_recovery: AuthorityRecoveryMode) -> Result<()> {
     let value = match step {
         RunnerStep::EventCommitted { request, event } => serde_json::json!({
             "status":"event_committed",
@@ -130,6 +131,7 @@ fn print_step(step: &RunnerStep) -> Result<()> {
             "event_digest":hex(&event.digest()),
             "database_head":event.event().database_head_after,
             "active_ns":event.event().active_ns,
+            "authority_recovery":recovery_mode_name(authority_recovery),
         }),
         RunnerStep::AttemptFailed {
             request,
@@ -146,6 +148,7 @@ fn print_step(step: &RunnerStep) -> Result<()> {
                 "terminating_signal":diagnostic.terminating_signal,
                 "timed_out":diagnostic.timed_out,
                 "stderr_bytes":diagnostic.stderr_observed_bytes,
+                "authority_recovery":recovery_mode_name(authority_recovery),
             })
         }
     };
@@ -156,6 +159,7 @@ fn print_step(step: &RunnerStep) -> Result<()> {
 fn print_summary(
     aggregate: &cognivium_soak_certification::SoakAggregate,
     volatile_test_only: bool,
+    authority_recovery: AuthorityRecoveryMode,
 ) -> Result<()> {
     let value = serde_json::json!({
         "status":"complete",
@@ -167,9 +171,18 @@ fn print_summary(
         "certified":false,
         "volatile_test_only":volatile_test_only,
         "final_event_digest":hex(&aggregate.final_event_digest),
+        "authority_recovery":recovery_mode_name(authority_recovery),
     });
     println!("{}", serde_json::to_string(&value)?);
     Ok(())
+}
+
+const fn recovery_mode_name(mode: AuthorityRecoveryMode) -> &'static str {
+    match mode {
+        AuthorityRecoveryMode::FullScan => "full_scan",
+        AuthorityRecoveryMode::TailReplay => "tail_replay",
+        AuthorityRecoveryMode::UnchangedState => "unchanged_state",
+    }
 }
 
 fn unix_ms() -> Result<u64> {

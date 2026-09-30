@@ -4,7 +4,7 @@ use crate::error::{invalid, limit};
 use crate::wire;
 
 pub const PLAN_FORMAT_MAJOR: u16 = 1;
-pub const PLAN_FORMAT_MINOR: u16 = 0;
+pub const PLAN_FORMAT_MINOR: u16 = 1;
 pub const NANOS_PER_HOUR: u64 = 3_600_000_000_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,6 +78,14 @@ pub struct ControlLimits {
 }
 
 impl ControlLimits {
+    pub fn max_authority_records(self) -> Result<u64> {
+        self.max_events
+            .checked_add(
+                self.max_diagnostic_bytes / crate::diagnostic_wire::DIAGNOSTIC_BYTES as u64,
+            )
+            .ok_or_else(|| limit("soak authority record bound overflows"))
+    }
+
     pub fn max_request_bytes(self) -> Result<u64> {
         self.max_events
             .checked_mul(crate::protocol_wire::REQUEST_BYTES as u64)
@@ -105,7 +113,10 @@ impl ControlLimits {
             .and_then(|bytes| bytes.checked_add(self.max_request_bytes().ok()?))
             .and_then(|bytes| {
                 bytes.checked_add(
-                    wire::PLAN_BYTES as u64 + crate::workload_wire::WORKLOAD_BYTES as u64 + 64,
+                    wire::PLAN_BYTES as u64
+                        + crate::workload_wire::WORKLOAD_BYTES as u64
+                        + crate::authority_state_wire::AUTHORITY_STATE_BYTES as u64 * 2
+                        + 64,
                 )
             })
             .ok_or_else(|| limit("soak event byte bound overflows"))?;
@@ -124,6 +135,30 @@ impl ControlLimits {
         {
             return Err(limit(
                 "soak diagnostic byte limit is not a bounded whole-record capacity",
+            ));
+        }
+        Ok(self)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AuthorityStatePolicy {
+    pub max_tail_records: u64,
+    pub full_rescan_records: u64,
+    pub full_rescan_active_ns: u64,
+}
+
+impl AuthorityStatePolicy {
+    pub fn validate(self, limits: ControlLimits) -> Result<Self> {
+        let maximum = limits.max_authority_records()?;
+        if self.max_tail_records == 0
+            || self.max_tail_records > maximum
+            || self.full_rescan_records == 0
+            || self.full_rescan_records > maximum
+            || self.full_rescan_active_ns == 0
+        {
+            return Err(limit(
+                "soak authority state policy is zero or exceeds the plan",
             ));
         }
         Ok(self)
@@ -202,6 +237,7 @@ pub struct SoakPlan {
     pub workload_digest: [u8; 32],
     pub database_config_digest: [u8; 32],
     pub limits: ControlLimits,
+    pub authority_state: AuthorityStatePolicy,
     pub coverage: CoverageMinimums,
 }
 
@@ -239,6 +275,7 @@ impl SoakPlan {
             return Err(invalid("soak minimum window count is invalid"));
         }
         self.limits.validate()?;
+        self.authority_state.validate(self.limits)?;
         if self.tier != CertificationTier::Smoke {
             if self.dirty {
                 return Err(invalid(

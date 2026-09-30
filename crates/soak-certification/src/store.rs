@@ -4,14 +4,16 @@ use std::path::{Path, PathBuf};
 
 use cognivium_common::Result;
 
-use crate::aggregate::AggregateBuilder;
+use crate::authority_progress::{AuthorityProgress, expected_gap_ns};
+use crate::authority_state::DirectoryStamp;
+use crate::authority_state_store::AuthorityStateStore;
 use crate::diagnostic_wire::DIAGNOSTIC_BYTES;
 use crate::error::{conflict, corrupt, io, limit};
 use crate::report_aggregate::{AuthorityReportAccumulator, AuthorityReportFacts};
 use crate::wire::{EVENT_BYTES, PLAN_BYTES};
 use crate::{
-    AttemptDiagnostic, PendingPublication, SoakAggregate, SoakEvent, SoakInspection, SoakPlan,
-    VerifiedDiagnostic, VerifiedEvent, WorkloadPlan,
+    AttemptDiagnostic, AuthorityRecoveryMode, PendingPublication, SoakAggregate, SoakEvent,
+    SoakInspection, SoakPlan, VerifiedDiagnostic, VerifiedEvent, WorkloadPlan,
 };
 
 const OWNER_BYTES: usize = 64;
@@ -21,8 +23,8 @@ const OWNER_FILE: &str = "OWNER.bin";
 const PLAN_FILE: &str = "PLAN.bin";
 const WORKLOAD_FILE: &str = "WORKLOAD.bin";
 pub(crate) const LOCK_FILE: &str = "LOCK";
-const EVENTS_DIRECTORY: &str = "events";
-const DIAGNOSTICS_DIRECTORY: &str = "diagnostics";
+pub(crate) const EVENTS_DIRECTORY: &str = "events";
+pub(crate) const DIAGNOSTICS_DIRECTORY: &str = "diagnostics";
 const STATE_DIRECTORY: &str = "state";
 pub(crate) const REPORT_DIRECTORY: &str = "report";
 
@@ -32,14 +34,9 @@ pub struct SoakStore {
     plan: SoakPlan,
     workload: WorkloadPlan,
     plan_digest: [u8; 32],
-    event_count: u64,
-    last_event_digest: [u8; 32],
-    last_database_head: Option<u64>,
-    last_database_identity_digest: Option<[u8; 32]>,
-    last_finished_unix_ms: Option<u64>,
-    diagnostic_count: u64,
-    current_failed_attempts: u32,
-    last_diagnostic_digest: [u8; 32],
+    progress: AuthorityProgress,
+    authority_state: AuthorityStateStore,
+    recovery_mode: AuthorityRecoveryMode,
     poisoned: bool,
     _lock: File,
 }
@@ -67,6 +64,7 @@ impl SoakStore {
             .map_err(|error| io("create soak diagnostics directory", error))?;
         fs::create_dir(root.join(STATE_DIRECTORY))
             .map_err(|error| io("create soak state directory", error))?;
+        AuthorityStateStore::initialize(&root.join(STATE_DIRECTORY))?;
         fs::create_dir(root.join(REPORT_DIRECTORY))
             .map_err(|error| io("create soak report directory", error))?;
 
@@ -106,38 +104,120 @@ impl SoakStore {
         crate::report_store::require_unsealed_for_writer(&root)?;
 
         let (plan, workload, plan_digest) = load_control_identity(&root)?;
+        let mut authority_state =
+            AuthorityStateStore::open(&root.join(STATE_DIRECTORY), &plan, &workload)?;
 
-        let event_inventory = inventory_events(&root.join(EVENTS_DIRECTORY), &plan)?;
-        let diagnostic_inventory = inventory_diagnostics(&root.join(DIAGNOSTICS_DIRECTORY), &plan)?;
-        if event_inventory.pending.is_some() && diagnostic_inventory.pending.is_some() {
-            return Err(corrupt(
-                "soak store contains simultaneous event and diagnostic pending files",
-            ));
-        }
-        let mut scan = scan_authority(
-            &root,
-            &plan,
-            &workload,
-            event_inventory.final_count,
-            diagnostic_inventory.final_count,
+        let (progress, trusted_state_prefix, recovery_mode) = if let Some(progress) =
+            crate::authority_replay::resume_unchanged(
+                &root,
+                &plan,
+                &workload,
+                authority_state.current(),
+            )? {
+            (progress, true, AuthorityRecoveryMode::UnchangedState)
+        } else {
+            let event_inventory = inventory_events(&root.join(EVENTS_DIRECTORY), &plan)?;
+            let diagnostic_inventory =
+                inventory_diagnostics(&root.join(DIAGNOSTICS_DIRECTORY), &plan)?;
+            if event_inventory.pending.is_some() && diagnostic_inventory.pending.is_some() {
+                return Err(corrupt(
+                    "soak store contains simultaneous event and diagnostic pending files",
+                ));
+            }
+            let accelerated = authority_state.current().map(|state| {
+                crate::authority_replay::replay_suffix(
+                    &root,
+                    &plan,
+                    &workload,
+                    &state.state.progress,
+                    event_inventory.final_count,
+                    diagnostic_inventory.final_count,
+                )
+            });
+            let (mut progress, trusted_state_prefix, mut recovery_mode) = match accelerated {
+                Some(result) => match result? {
+                    Some(progress) => (progress, true, AuthorityRecoveryMode::TailReplay),
+                    None => (
+                        scan_authority(
+                            &root,
+                            &plan,
+                            &workload,
+                            event_inventory.final_count,
+                            diagnostic_inventory.final_count,
+                        )?
+                        .progress,
+                        false,
+                        AuthorityRecoveryMode::FullScan,
+                    ),
+                },
+                None => (
+                    scan_authority(
+                        &root,
+                        &plan,
+                        &workload,
+                        event_inventory.final_count,
+                        diagnostic_inventory.final_count,
+                    )?
+                    .progress,
+                    false,
+                    AuthorityRecoveryMode::FullScan,
+                ),
+            };
+            if let Some(pending) = diagnostic_inventory.pending {
+                let scan = scan_result_from_progress(progress.clone(), None);
+                let published = reconcile_pending_diagnostic(&root, &plan, &pending, &scan)?;
+                let (replayed, used_full_scan) = replay_required_suffix(
+                    &root,
+                    &plan,
+                    &workload,
+                    &progress,
+                    event_inventory.final_count,
+                    diagnostic_inventory.final_count + published,
+                )?;
+                progress = replayed;
+                if used_full_scan {
+                    recovery_mode = AuthorityRecoveryMode::FullScan;
+                }
+            } else if let Some(pending) = event_inventory.pending {
+                let scan = scan_result_from_progress(progress.clone(), None);
+                reconcile_pending_event(&root, &plan, &workload, &pending, &scan)?;
+                let (replayed, used_full_scan) = replay_required_suffix(
+                    &root,
+                    &plan,
+                    &workload,
+                    &progress,
+                    event_inventory.final_count + pending.publishes_one,
+                    diagnostic_inventory.final_count,
+                )?;
+                progress = replayed;
+                if used_full_scan {
+                    recovery_mode = AuthorityRecoveryMode::FullScan;
+                }
+            }
+            (progress, trusted_state_prefix, recovery_mode)
+        };
+        let events_stamp = DirectoryStamp::capture(
+            &root.join(EVENTS_DIRECTORY),
+            "inspect soak events directory stamp",
         )?;
-        if let Some(pending) = diagnostic_inventory.pending {
-            let published = reconcile_pending_diagnostic(&root, &plan, &pending, &scan)?;
-            scan = scan_authority(
-                &root,
+        let diagnostics_stamp = DirectoryStamp::capture(
+            &root.join(DIAGNOSTICS_DIRECTORY),
+            "inspect soak diagnostics directory stamp",
+        )?;
+        if authority_state.current().is_none_or(|current| {
+            current.state.progress != progress
+                || current.state.events_stamp != events_stamp
+                || current.state.diagnostics_stamp != diagnostics_stamp
+        }) {
+            if !trusted_state_prefix {
+                authority_state.require_rebuild();
+            }
+            authority_state.publish(
                 &plan,
                 &workload,
-                event_inventory.final_count,
-                diagnostic_inventory.final_count + published,
-            )?;
-        } else if let Some(pending) = event_inventory.pending {
-            reconcile_pending_event(&root, &plan, &workload, &pending, &scan)?;
-            scan = scan_authority(
-                &root,
-                &plan,
-                &workload,
-                event_inventory.final_count + pending.publishes_one,
-                diagnostic_inventory.final_count,
+                progress.clone(),
+                events_stamp,
+                diagnostics_stamp,
             )?;
         }
         Ok(Self {
@@ -145,14 +225,9 @@ impl SoakStore {
             plan,
             workload,
             plan_digest,
-            event_count: scan.aggregate.event_count,
-            last_event_digest: scan.aggregate.final_event_digest,
-            last_database_head: scan.last_database_head,
-            last_database_identity_digest: scan.last_database_identity_digest,
-            last_finished_unix_ms: scan.last_finished_unix_ms,
-            diagnostic_count: scan.diagnostic_count,
-            current_failed_attempts: scan.current_failed_attempts,
-            last_diagnostic_digest: scan.last_diagnostic_digest,
+            progress,
+            authority_state,
+            recovery_mode,
             poisoned: false,
             _lock: lock,
         })
@@ -227,54 +302,63 @@ impl SoakStore {
     }
 
     pub const fn event_count(&self) -> u64 {
-        self.event_count
+        self.progress.aggregate.event_count
     }
 
     pub const fn next_sequence(&self) -> u64 {
-        self.event_count
+        self.progress.aggregate.event_count
     }
 
     pub const fn previous_event_digest(&self) -> [u8; 32] {
-        self.last_event_digest
+        self.progress.aggregate.final_event_digest
     }
 
     pub const fn last_database_head(&self) -> Option<u64> {
-        self.last_database_head
+        if self.progress.aggregate.event_count == 0 {
+            None
+        } else {
+            Some(self.progress.aggregate.final_database_head)
+        }
     }
 
     pub const fn last_database_identity_digest(&self) -> Option<[u8; 32]> {
-        self.last_database_identity_digest
+        self.progress.last_database_identity_digest
     }
 
     pub const fn last_finished_unix_ms(&self) -> Option<u64> {
-        self.last_finished_unix_ms
+        self.progress.last_finished_unix_ms
     }
 
     pub const fn diagnostic_count(&self) -> u64 {
-        self.diagnostic_count
+        self.progress.diagnostic_count
     }
 
     pub const fn current_failed_attempts(&self) -> u32 {
-        self.current_failed_attempts
+        self.progress.current_failed_attempts
     }
 
     pub const fn previous_diagnostic_digest(&self) -> [u8; 32] {
-        self.last_diagnostic_digest
+        self.progress.last_diagnostic_digest
+    }
+
+    pub const fn recovery_mode(&self) -> AuthorityRecoveryMode {
+        self.recovery_mode
     }
 
     pub fn append(&mut self, event: &SoakEvent) -> Result<VerifiedEvent> {
         self.require_healthy()?;
         event.validate_for_workload(&self.plan, &self.workload)?;
         let encoded = event.encode(&self.plan)?;
-        if event.sequence < self.event_count {
+        if event.sequence < self.progress.aggregate.event_count {
             return self.verify_idempotent_retry(event, &encoded);
         }
-        if event.sequence != self.event_count
-            || event.previous_event_digest != self.last_event_digest
+        if event.sequence != self.progress.aggregate.event_count
+            || event.previous_event_digest != self.progress.aggregate.final_event_digest
         {
             return Err(conflict("soak event is not the next chain member"));
         }
         let expected_attempt = self
+            .progress
             .current_failed_attempts
             .checked_add(1)
             .ok_or_else(|| limit("soak event attempt count overflows"))?;
@@ -283,33 +367,40 @@ impl SoakStore {
                 "soak event attempt does not follow its diagnostic attempts",
             ));
         }
-        if let Some(head) = self.last_database_head
+        if let Some(head) = self.last_database_head()
             && event.database_head_before != head
         {
             return Err(conflict("soak event database head is not contiguous"));
         }
-        if let Some(identity) = self.last_database_identity_digest
+        if let Some(identity) = self.progress.last_database_identity_digest
             && event.database_identity_digest != identity
         {
             return Err(conflict("soak event database identity changed"));
         }
         if event.preceding_gap_ns
-            != expected_gap_ns(self.last_finished_unix_ms, event.started_unix_ms)?
+            != expected_gap_ns(self.progress.last_finished_unix_ms, event.started_unix_ms)?
         {
             return Err(conflict("soak event preceding gap is not exact"));
         }
+        let fixed_control_bytes = self
+            .plan
+            .limits
+            .max_request_bytes()?
+            .checked_add(PLAN_BYTES as u64)
+            .and_then(|bytes| bytes.checked_add(crate::workload_wire::WORKLOAD_BYTES as u64))
+            .and_then(|bytes| {
+                bytes.checked_add(crate::authority_state_wire::AUTHORITY_STATE_BYTES as u64 * 2)
+            })
+            .and_then(|bytes| bytes.checked_add(OWNER_BYTES as u64))
+            .ok_or_else(|| limit("soak fixed control byte count overflows"))?;
         let projected = self
+            .progress
+            .aggregate
             .event_count
             .checked_add(1)
             .and_then(|count| count.checked_mul(EVENT_BYTES as u64))
             .and_then(|bytes| bytes.checked_add(self.plan.limits.max_diagnostic_bytes))
-            .and_then(|bytes| {
-                bytes.checked_add(
-                    PLAN_BYTES as u64
-                        + crate::workload_wire::WORKLOAD_BYTES as u64
-                        + OWNER_BYTES as u64,
-                )
-            })
+            .and_then(|bytes| bytes.checked_add(fixed_control_bytes))
             .ok_or_else(|| limit("soak control byte count overflows"))?;
         if projected > self.plan.limits.max_control_bytes {
             return Err(limit("soak control store reached its byte limit"));
@@ -324,18 +415,14 @@ impl SoakStore {
             return Err(corrupt("soak pending event readback changed"));
         }
         let verified = decode_event_for_workload(&self.plan, &self.workload, &readback)?;
+        let mut next = self.progress.clone();
+        next.apply_event(&self.plan, &self.workload, &verified)?;
         fs::hard_link(&pending, &final_path).map_err(|error| io("publish soak event", error))?;
         self.poisoned = true;
         sync_directory(&events)?;
-        self.event_count += 1;
-        self.last_event_digest = verified.digest();
-        self.last_database_head = Some(event.database_head_after);
-        self.last_database_identity_digest = Some(event.database_identity_digest);
-        self.last_finished_unix_ms = Some(event.finished_unix_ms);
-        self.current_failed_attempts = 0;
-
         fs::remove_file(&pending).map_err(|error| io("remove soak pending event", error))?;
         sync_directory(&events)?;
+        self.publish_authority_progress(next)?;
         self.poisoned = false;
         Ok(verified)
     }
@@ -347,23 +434,25 @@ impl SoakStore {
         self.require_healthy()?;
         diagnostic.validate(&self.plan)?;
         let encoded = diagnostic.encode(&self.plan)?;
-        if diagnostic.sequence < self.event_count
-            || (diagnostic.sequence == self.event_count
-                && diagnostic.attempt <= self.current_failed_attempts)
+        if diagnostic.sequence < self.progress.aggregate.event_count
+            || (diagnostic.sequence == self.progress.aggregate.event_count
+                && diagnostic.attempt <= self.progress.current_failed_attempts)
         {
             return self.verify_idempotent_diagnostic_retry(diagnostic, &encoded);
         }
         let expected_attempt = self
+            .progress
             .current_failed_attempts
             .checked_add(1)
             .ok_or_else(|| limit("soak diagnostic attempt count overflows"))?;
-        if diagnostic.sequence != self.event_count
+        if diagnostic.sequence != self.progress.aggregate.event_count
             || diagnostic.attempt != expected_attempt
-            || diagnostic.previous_diagnostic_digest != self.last_diagnostic_digest
+            || diagnostic.previous_diagnostic_digest != self.progress.last_diagnostic_digest
         {
             return Err(conflict("soak diagnostic is not the next chain member"));
         }
         let projected_diagnostic_bytes = self
+            .progress
             .diagnostic_count
             .checked_add(1)
             .and_then(|count| count.checked_mul(DIAGNOSTIC_BYTES as u64))
@@ -384,44 +473,37 @@ impl SoakStore {
             return Err(corrupt("soak pending diagnostic readback changed"));
         }
         let verified = AttemptDiagnostic::decode(&self.plan, &readback)?;
+        let mut next = self.progress.clone();
+        next.apply_diagnostic(&self.plan, &verified)?;
         fs::hard_link(&pending, &final_path)
             .map_err(|error| io("publish soak diagnostic", error))?;
         self.poisoned = true;
         sync_directory(&directory)?;
-        self.diagnostic_count += 1;
-        self.current_failed_attempts = expected_attempt;
-        self.last_diagnostic_digest = verified.digest();
-
         fs::remove_file(&pending).map_err(|error| io("remove soak pending diagnostic", error))?;
         sync_directory(&directory)?;
+        self.publish_authority_progress(next)?;
         self.poisoned = false;
         Ok(verified)
     }
 
-    pub fn aggregate(&self) -> Result<SoakAggregate> {
+    pub fn aggregate(&mut self) -> Result<SoakAggregate> {
         self.require_healthy()?;
-        let event_inventory = inventory_events(&self.root.join(EVENTS_DIRECTORY), &self.plan)?;
-        let diagnostic_inventory =
-            inventory_diagnostics(&self.root.join(DIAGNOSTICS_DIRECTORY), &self.plan)?;
-        if event_inventory.pending.is_some()
-            || event_inventory.final_count != self.event_count
-            || diagnostic_inventory.pending.is_some()
-            || diagnostic_inventory.final_count != self.diagnostic_count
+        let (events_stamp, diagnostics_stamp) = self.capture_authority_stamps()?;
+        let state = self
+            .authority_state
+            .current()
+            .ok_or_else(|| corrupt("soak authority accelerator has no current state"))?;
+        if events_stamp != state.state.events_stamp
+            || diagnostics_stamp != state.state.diagnostics_stamp
+            || self.progress.full_rescan_due(&self.plan)?
         {
-            return Err(conflict("soak namespace changed while the store is open"));
+            self.full_rescan_open_store()?;
         }
-        Ok(scan_authority(
-            &self.root,
-            &self.plan,
-            &self.workload,
-            event_inventory.final_count,
-            diagnostic_inventory.final_count,
-        )?
-        .aggregate)
+        Ok(self.progress.aggregate.clone())
     }
 
     fn verify_idempotent_retry(&self, event: &SoakEvent, encoded: &[u8]) -> Result<VerifiedEvent> {
-        if event.sequence.checked_add(1) != Some(self.event_count) {
+        if event.sequence.checked_add(1) != Some(self.progress.aggregate.event_count) {
             return Err(conflict("soak retry is not the most recent event"));
         }
         let persisted = read_exact_file::<EVENT_BYTES>(
@@ -442,8 +524,8 @@ impl SoakStore {
         diagnostic: &AttemptDiagnostic,
         encoded: &[u8],
     ) -> Result<VerifiedDiagnostic> {
-        if diagnostic.sequence != self.event_count
-            || diagnostic.attempt != self.current_failed_attempts
+        if diagnostic.sequence != self.progress.aggregate.event_count
+            || diagnostic.attempt != self.progress.current_failed_attempts
         {
             return Err(conflict("soak diagnostic retry is not the latest attempt"));
         }
@@ -460,6 +542,60 @@ impl SoakStore {
             ));
         }
         AttemptDiagnostic::decode(&self.plan, &persisted)
+    }
+
+    fn capture_authority_stamps(&self) -> Result<(DirectoryStamp, DirectoryStamp)> {
+        Ok((
+            DirectoryStamp::capture(
+                &self.root.join(EVENTS_DIRECTORY),
+                "inspect soak events directory stamp",
+            )?,
+            DirectoryStamp::capture(
+                &self.root.join(DIAGNOSTICS_DIRECTORY),
+                "inspect soak diagnostics directory stamp",
+            )?,
+        ))
+    }
+
+    fn publish_authority_progress(&mut self, progress: AuthorityProgress) -> Result<()> {
+        let (events_stamp, diagnostics_stamp) = self.capture_authority_stamps()?;
+        self.authority_state.publish(
+            &self.plan,
+            &self.workload,
+            progress.clone(),
+            events_stamp,
+            diagnostics_stamp,
+        )?;
+        self.progress = progress;
+        Ok(())
+    }
+
+    fn full_rescan_open_store(&mut self) -> Result<()> {
+        let event_inventory = inventory_events(&self.root.join(EVENTS_DIRECTORY), &self.plan)?;
+        let diagnostic_inventory =
+            inventory_diagnostics(&self.root.join(DIAGNOSTICS_DIRECTORY), &self.plan)?;
+        if event_inventory.pending.is_some()
+            || event_inventory.final_count != self.progress.aggregate.event_count
+            || diagnostic_inventory.pending.is_some()
+            || diagnostic_inventory.final_count != self.progress.diagnostic_count
+        {
+            return Err(conflict("soak namespace changed while the store is open"));
+        }
+        let scan = scan_authority(
+            &self.root,
+            &self.plan,
+            &self.workload,
+            event_inventory.final_count,
+            diagnostic_inventory.final_count,
+        )?;
+        let mut expected = self.progress.clone();
+        expected.mark_full_rescan();
+        if scan.progress != expected {
+            return Err(corrupt(
+                "soak authority accelerator differs from the complete chain",
+            ));
+        }
+        self.publish_authority_progress(scan.progress)
     }
 
     fn require_healthy(&self) -> Result<()> {
@@ -500,6 +636,7 @@ pub(crate) struct PendingDiagnostic {
 
 #[derive(Debug)]
 pub(crate) struct ScanResult {
+    pub(crate) progress: AuthorityProgress,
     pub(crate) aggregate: SoakAggregate,
     pub(crate) last_database_head: Option<u64>,
     pub(crate) last_database_identity_digest: Option<[u8; 32]>,
@@ -509,6 +646,49 @@ pub(crate) struct ScanResult {
     pub(crate) last_diagnostic_digest: [u8; 32],
     pub(crate) last_diagnostic_identity: Option<(u64, u32)>,
     pub(crate) report_facts: Option<AuthorityReportFacts>,
+}
+
+fn scan_result_from_progress(
+    progress: AuthorityProgress,
+    report_facts: Option<AuthorityReportFacts>,
+) -> ScanResult {
+    ScanResult {
+        aggregate: progress.aggregate.clone(),
+        last_database_head: (progress.aggregate.event_count != 0)
+            .then_some(progress.aggregate.final_database_head),
+        last_database_identity_digest: progress.last_database_identity_digest,
+        last_finished_unix_ms: progress.last_finished_unix_ms,
+        diagnostic_count: progress.diagnostic_count,
+        current_failed_attempts: progress.current_failed_attempts,
+        last_diagnostic_digest: progress.last_diagnostic_digest,
+        last_diagnostic_identity: progress.last_diagnostic_identity,
+        report_facts,
+        progress,
+    }
+}
+
+fn replay_required_suffix(
+    root: &Path,
+    plan: &SoakPlan,
+    workload: &WorkloadPlan,
+    base: &AuthorityProgress,
+    event_count: u64,
+    diagnostic_count: u64,
+) -> Result<(AuthorityProgress, bool)> {
+    match crate::authority_replay::replay_suffix(
+        root,
+        plan,
+        workload,
+        base,
+        event_count,
+        diagnostic_count,
+    )? {
+        Some(progress) => Ok((progress, false)),
+        None => Ok((
+            scan_authority(root, plan, workload, event_count, diagnostic_count)?.progress,
+            true,
+        )),
+    }
 }
 
 pub(crate) fn inventory_events(directory: &Path, plan: &SoakPlan) -> Result<EventInventory> {
@@ -672,16 +852,11 @@ pub(crate) fn scan_authority(
     event_count: u64,
     diagnostic_count: u64,
 ) -> Result<ScanResult> {
-    let mut builder = AggregateBuilder::new(plan);
+    let mut progress = AuthorityProgress::genesis(plan)?;
     let mut report = AuthorityReportAccumulator::new();
     let events = root.join(EVENTS_DIRECTORY);
     let diagnostics = root.join(DIAGNOSTICS_DIRECTORY);
-    let mut last_database_head = None;
-    let mut last_database_identity_digest = None;
-    let mut last_finished_unix_ms = None;
     let mut consumed_diagnostics = 0_u64;
-    let mut last_diagnostic_digest = [0; 32];
-    let mut last_diagnostic_identity = None;
     for sequence in 0..event_count {
         let bytes = read_exact_file::<EVENT_BYTES>(
             &events.join(event_name(sequence)),
@@ -702,36 +877,16 @@ pub(crate) fn scan_authority(
                 plan,
                 sequence,
                 attempt,
-                last_diagnostic_digest,
+                progress.last_diagnostic_digest,
             )?;
             report.push_diagnostic(verified.diagnostic())?;
-            last_diagnostic_digest = verified.digest();
-            last_diagnostic_identity = Some((sequence, attempt));
+            progress.apply_diagnostic(plan, &verified)?;
             consumed_diagnostics = consumed_diagnostics
                 .checked_add(1)
                 .ok_or_else(|| limit("soak diagnostic scan count overflows"))?;
         }
-        if let Some(head) = last_database_head
-            && event.event().database_head_before != head
-        {
-            return Err(corrupt("soak event database head chain is not contiguous"));
-        }
-        if let Some(identity) = last_database_identity_digest
-            && event.event().database_identity_digest != identity
-        {
-            return Err(corrupt("soak event database identity chain changed"));
-        }
-        if event.event().preceding_gap_ns
-            != expected_gap_ns(last_finished_unix_ms, event.event().started_unix_ms)
-                .map_err(|_| corrupt("soak event time chain is invalid"))?
-        {
-            return Err(corrupt("soak event preceding gap chain is not exact"));
-        }
-        last_database_head = Some(event.event().database_head_after);
-        last_database_identity_digest = Some(event.event().database_identity_digest);
-        last_finished_unix_ms = Some(event.event().finished_unix_ms);
         report.push_event(event.event())?;
-        builder.push(&event)?;
+        progress.apply_event(plan, workload, &event)?;
     }
     let remaining = diagnostic_count
         .checked_sub(consumed_diagnostics)
@@ -749,11 +904,10 @@ pub(crate) fn scan_authority(
             plan,
             event_count,
             attempt,
-            last_diagnostic_digest,
+            progress.last_diagnostic_digest,
         )?;
         report.push_diagnostic(verified.diagnostic())?;
-        last_diagnostic_digest = verified.digest();
-        last_diagnostic_identity = Some((event_count, attempt));
+        progress.apply_diagnostic(plan, &verified)?;
         consumed_diagnostics = consumed_diagnostics
             .checked_add(1)
             .ok_or_else(|| limit("soak diagnostic scan count overflows"))?;
@@ -766,17 +920,9 @@ pub(crate) fn scan_authority(
     } else {
         Some(report.finish()?)
     };
-    Ok(ScanResult {
-        aggregate: builder.finish()?,
-        last_database_head,
-        last_database_identity_digest,
-        last_finished_unix_ms,
-        diagnostic_count,
-        current_failed_attempts,
-        last_diagnostic_digest,
-        last_diagnostic_identity,
-        report_facts,
-    })
+    progress.mark_full_rescan();
+    progress.validate(plan)?;
+    Ok(scan_result_from_progress(progress, report_facts))
 }
 
 fn read_diagnostic(
@@ -810,7 +956,7 @@ fn read_diagnostic(
     Ok(verified)
 }
 
-fn decode_event_for_workload(
+pub(crate) fn decode_event_for_workload(
     plan: &SoakPlan,
     workload: &WorkloadPlan,
     bytes: &[u8],
@@ -1069,19 +1215,19 @@ fn decode_owner(bytes: &[u8; OWNER_BYTES], run_id: [u8; 16], plan_digest: [u8; 3
     Ok(())
 }
 
-fn event_name(sequence: u64) -> String {
+pub(crate) fn event_name(sequence: u64) -> String {
     format!("{sequence:020}.event")
 }
 
-fn pending_name(sequence: u64) -> String {
+pub(crate) fn pending_name(sequence: u64) -> String {
     format!(".{sequence:020}.pending")
 }
 
-fn diagnostic_name(sequence: u64, attempt: u32) -> String {
+pub(crate) fn diagnostic_name(sequence: u64, attempt: u32) -> String {
     format!("{sequence:020}-{attempt:010}.diagnostic")
 }
 
-fn pending_diagnostic_name(sequence: u64, attempt: u32) -> String {
+pub(crate) fn pending_diagnostic_name(sequence: u64, attempt: u32) -> String {
     format!(".{sequence:020}-{attempt:010}.pending")
 }
 
@@ -1148,7 +1294,7 @@ pub(crate) fn require_real_file(path: &Path, context: &str) -> Result<()> {
     Ok(())
 }
 
-fn read_exact_file<const N: usize>(path: &Path, context: &str) -> Result<[u8; N]> {
+pub(crate) fn read_exact_file<const N: usize>(path: &Path, context: &str) -> Result<[u8; N]> {
     require_real_file(path, context)?;
     let mut file = File::open(path).map_err(|error| io(context, error))?;
     let metadata = file.metadata().map_err(|error| io(context, error))?;
@@ -1185,14 +1331,4 @@ pub(crate) fn sync_directory(path: &Path) -> Result<()> {
     File::open(path)
         .and_then(|directory| directory.sync_all())
         .map_err(|error| io("sync soak directory", error))
-}
-
-fn expected_gap_ns(previous_finished_unix_ms: Option<u64>, started_unix_ms: u64) -> Result<u64> {
-    match previous_finished_unix_ms {
-        None => Ok(0),
-        Some(previous) => started_unix_ms
-            .checked_sub(previous)
-            .and_then(|milliseconds| milliseconds.checked_mul(1_000_000))
-            .ok_or_else(|| corrupt("soak event clock regressed or gap overflowed")),
-    }
 }

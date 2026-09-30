@@ -1,20 +1,26 @@
 use std::collections::VecDeque;
 use std::fs;
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use cognivium_common::Result;
 use tempfile::tempdir;
 
+use crate::authority_progress::AuthorityProgress;
+use crate::authority_state::{AuthorityState, DirectoryStamp};
+use crate::authority_state_wire;
 use crate::{
-    Architecture, AttemptDiagnostic, AttemptProcessFacts, BuildEvidence, CertificationDecision,
-    CertificationTier, CompletedWindow, ControlLimits, Coverage, CoverageMinimums, FailureStage,
-    FinalReportEnvironment, Hex32, OperationCounts, OperationLatencyClass, OperationLatencySet,
-    PendingPublication, ReportBlocker, ReportStatus, ResourceObservation, RootRole,
-    RootStorageEvidence, RunnerStep, RuntimeEvidence, SoakEvent, SoakPlan, SoakRunner, SoakStore,
-    StderrEvidence, StorageTopologyStatus, VerifiedFinalReport, WINDOW_EVENT_BYTES,
-    WINDOW_RECEIPT_BYTES, WINDOW_REQUEST_BYTES, WindowExecution, WindowExecutor, WindowFailure,
-    WindowReceipt, WindowRequest, WorkerControlIdentity, WorkloadKey, WorkloadPlan,
-    WorkloadProvider, WorkloadRegistry,
+    Architecture, AttemptDiagnostic, AttemptProcessFacts, AuthorityRecoveryMode,
+    AuthorityStatePolicy, BuildEvidence, CertificationDecision, CertificationTier, CompletedWindow,
+    ControlLimits, Coverage, CoverageMinimums, FailureStage, FinalReportEnvironment, Hex32,
+    OperationCounts, OperationLatencyClass, OperationLatencySet, PendingPublication, ReportBlocker,
+    ReportStatus, ResourceObservation, RootRole, RootStorageEvidence, RunnerStep, RuntimeEvidence,
+    SoakEvent, SoakPlan, SoakRunner, SoakStore, StderrEvidence, StorageTopologyStatus,
+    VerifiedFinalReport, WINDOW_AUTHORITY_STATE_BYTES, WINDOW_EVENT_BYTES, WINDOW_RECEIPT_BYTES,
+    WINDOW_REQUEST_BYTES, WindowExecution, WindowExecutor, WindowFailure, WindowReceipt,
+    WindowRequest, WorkerControlIdentity, WorkloadKey, WorkloadPlan, WorkloadProvider,
+    WorkloadRegistry,
 };
 
 #[derive(Debug)]
@@ -178,8 +184,14 @@ fn plan(tier: CertificationTier) -> SoakPlan {
                 + 512
                 + 512
                 + 64
-                + 2 * 1_024,
+                + 2 * 1_024
+                + 2 * WINDOW_AUTHORITY_STATE_BYTES as u64,
             max_diagnostic_bytes: 1_024,
+        },
+        authority_state: AuthorityStatePolicy {
+            max_tail_records: 8,
+            full_rescan_records: 8,
+            full_rescan_active_ns: u64::MAX,
         },
         coverage: if tier == CertificationTier::Smoke {
             CoverageMinimums::default()
@@ -306,6 +318,25 @@ fn bound_plan(tier: CertificationTier) -> (SoakPlan, WorkloadPlan) {
     let mut plan = plan(tier);
     plan.workload_digest = workload.digest().unwrap();
     (plan, workload)
+}
+
+fn authority_states(
+    root: &Path,
+    plan: &SoakPlan,
+    workload: &WorkloadPlan,
+) -> Vec<(PathBuf, crate::authority_state::VerifiedAuthorityState)> {
+    let directory = root.join("state/authority");
+    let mut states = fs::read_dir(directory)
+        .unwrap()
+        .map(|entry| {
+            let path = entry.unwrap().path();
+            let bytes = fs::read(&path).unwrap();
+            let state = authority_state_wire::decode(&bytes, plan, workload).unwrap();
+            (path, state)
+        })
+        .collect::<Vec<_>>();
+    states.sort_unstable_by_key(|(_, state)| state.state.generation);
+    states
 }
 
 fn workload_event(
@@ -472,16 +503,104 @@ fn wire_is_a_fixed_cross_architecture_golden() {
     assert_eq!(
         *blake3::hash(&encoded_plan).as_bytes(),
         [
-            40, 246, 107, 98, 184, 204, 77, 58, 150, 143, 201, 55, 114, 85, 23, 251, 127, 232, 165,
-            160, 236, 193, 154, 59, 189, 79, 165, 7, 245, 99, 11, 112,
+            255, 216, 183, 60, 36, 155, 96, 43, 97, 45, 2, 136, 248, 157, 17, 10, 118, 236, 96, 80,
+            76, 182, 97, 51, 44, 50, 147, 209, 173, 214, 12, 209,
         ]
     );
     assert_eq!(
         *blake3::hash(&encoded_event).as_bytes(),
         [
-            133, 169, 225, 239, 53, 163, 27, 25, 95, 100, 39, 240, 9, 3, 81, 223, 24, 179, 183,
-            196, 199, 221, 160, 203, 157, 102, 170, 205, 136, 234, 51, 119,
+            210, 88, 234, 137, 143, 97, 221, 125, 167, 157, 96, 18, 44, 247, 143, 92, 125, 117,
+            248, 68, 127, 226, 103, 178, 95, 56, 116, 65, 127, 240, 126, 20,
         ]
+    );
+}
+
+#[test]
+fn authority_state_wire_is_fixed_strict_and_architecture_stable() {
+    let (plan, workload) = bound_plan(CertificationTier::Smoke);
+    let stamp = DirectoryStamp {
+        device: 11,
+        inode: 12,
+        length: 13,
+        modified_seconds: 14,
+        modified_nanoseconds: 15,
+        changed_seconds: 16,
+        changed_nanoseconds: 17,
+    };
+    let state = AuthorityState::new(
+        &plan,
+        &workload,
+        0,
+        [0; 32],
+        AuthorityProgress::genesis(&plan).unwrap(),
+        stamp,
+        stamp,
+    )
+    .unwrap();
+    let encoded = authority_state_wire::encode(&state, &plan, &workload).unwrap();
+    assert_eq!(encoded.len(), WINDOW_AUTHORITY_STATE_BYTES);
+    assert_eq!(
+        authority_state_wire::decode(&encoded, &plan, &workload)
+            .unwrap()
+            .state,
+        state
+    );
+    assert_eq!(
+        *blake3::hash(&encoded).as_bytes(),
+        [
+            180, 68, 183, 214, 140, 70, 13, 118, 33, 102, 196, 130, 176, 71, 255, 242, 76, 126,
+            180, 146, 187, 237, 228, 105, 2, 175, 224, 69, 167, 47, 22, 219,
+        ]
+    );
+
+    for offset in [10, 216, 600] {
+        let mut damaged = encoded.clone();
+        damaged[offset] ^= 1;
+        assert_eq!(
+            authority_state_wire::decode(&damaged, &plan, &workload)
+                .unwrap_err()
+                .code,
+            "SOAK_CORRUPT"
+        );
+    }
+    assert_eq!(
+        authority_state_wire::decode(&encoded[..encoded.len() - 1], &plan, &workload)
+            .unwrap_err()
+            .code,
+        "SOAK_CORRUPT"
+    );
+}
+
+#[test]
+fn authority_state_policy_and_plan_minor_are_strict() {
+    let baseline = plan(CertificationTier::Smoke);
+    let maximum = baseline.limits.max_authority_records().unwrap();
+    let mut zero_tail = baseline.clone();
+    zero_tail.authority_state.max_tail_records = 0;
+    let mut excessive_tail = baseline.clone();
+    excessive_tail.authority_state.max_tail_records = maximum + 1;
+    let mut zero_records = baseline.clone();
+    zero_records.authority_state.full_rescan_records = 0;
+    let mut excessive_records = baseline.clone();
+    excessive_records.authority_state.full_rescan_records = maximum + 1;
+    let mut zero_active = baseline.clone();
+    zero_active.authority_state.full_rescan_active_ns = 0;
+    for invalid in [
+        zero_tail,
+        excessive_tail,
+        zero_records,
+        excessive_records,
+        zero_active,
+    ] {
+        assert_eq!(invalid.validate().unwrap_err().code, "SOAK_LIMIT");
+    }
+
+    let mut old_minor = baseline.encode().unwrap();
+    old_minor[10..12].copy_from_slice(&0_u16.to_le_bytes());
+    assert_eq!(
+        SoakPlan::decode(&old_minor).unwrap_err().code,
+        "SOAK_CORRUPT"
     );
 }
 
@@ -658,8 +777,8 @@ fn process_request_and_receipt_wire_are_fixed_bound_and_strict() {
     assert_eq!(
         *blake3::hash(&request_bytes).as_bytes(),
         [
-            166, 61, 15, 198, 14, 144, 111, 42, 96, 104, 196, 98, 235, 108, 238, 0, 236, 158, 238,
-            140, 137, 255, 224, 33, 17, 169, 152, 55, 193, 152, 238, 170,
+            210, 195, 155, 206, 32, 234, 154, 69, 157, 168, 7, 165, 79, 127, 96, 32, 204, 180, 247,
+            65, 121, 244, 85, 0, 234, 132, 230, 50, 45, 168, 132, 125,
         ]
     );
 
@@ -695,8 +814,8 @@ fn process_request_and_receipt_wire_are_fixed_bound_and_strict() {
     assert_eq!(
         *blake3::hash(&receipt_bytes).as_bytes(),
         [
-            22, 132, 136, 50, 60, 53, 2, 229, 70, 92, 233, 154, 230, 48, 221, 104, 200, 228, 227,
-            126, 63, 196, 98, 251, 36, 35, 247, 240, 105, 224, 213, 198,
+            62, 23, 43, 146, 161, 248, 162, 166, 72, 221, 248, 68, 45, 10, 105, 25, 120, 241, 180,
+            76, 220, 121, 132, 162, 192, 5, 250, 48, 221, 243, 203, 34,
         ]
     );
 
@@ -815,8 +934,8 @@ fn diagnostic_wire_is_fixed_strict_and_architecture_stable() {
     assert_eq!(
         *blake3::hash(&encoded).as_bytes(),
         [
-            192, 191, 97, 22, 36, 215, 143, 16, 168, 198, 102, 170, 128, 0, 164, 153, 211, 211, 0,
-            222, 79, 82, 58, 204, 2, 9, 216, 26, 40, 195, 254, 59,
+            168, 244, 96, 182, 241, 235, 107, 205, 5, 144, 199, 217, 168, 122, 35, 123, 12, 13,
+            135, 164, 232, 35, 105, 89, 108, 161, 152, 81, 126, 0, 152, 112,
         ]
     );
 
@@ -901,9 +1020,239 @@ fn durable_append_reopen_and_idempotent_retry() {
         assert_eq!(aggregate.decision, CertificationDecision::SmokeOnly);
     }
     let store = SoakStore::open(&root).unwrap();
+    assert_eq!(store.recovery_mode(), AuthorityRecoveryMode::UnchangedState);
     assert_eq!(store.event_count(), 2);
     assert_eq!(store.last_database_head(), Some(120));
     assert_ne!(store.previous_event_digest(), first_digest);
+}
+
+#[test]
+fn authority_state_recovers_a_missing_or_corrupt_latest_slot_from_the_tail() {
+    let temporary = tempdir().unwrap();
+    let root = temporary.path().join("soak");
+    let (plan, workload) = bound_plan(CertificationTier::Smoke);
+    let mut store = SoakStore::initialize(&root, plan.clone(), workload.clone()).unwrap();
+    store
+        .append(&workload_event(&plan, &workload, 0, [0; 32], 100))
+        .unwrap();
+    drop(store);
+
+    let states = authority_states(&root, &plan, &workload);
+    assert_eq!(states.len(), 2);
+    fs::remove_file(&states[1].0).unwrap();
+    let reopened = SoakStore::open(&root).unwrap();
+    assert_eq!(reopened.recovery_mode(), AuthorityRecoveryMode::TailReplay);
+    assert_eq!(reopened.event_count(), 1);
+    drop(reopened);
+    let repaired = authority_states(&root, &plan, &workload);
+    assert_eq!(repaired.len(), 2);
+    assert_eq!(repaired[1].1.state.progress.aggregate.event_count, 1);
+
+    let mut damaged = fs::read(&repaired[1].0).unwrap();
+    damaged[700] ^= 1;
+    fs::write(&repaired[1].0, damaged).unwrap();
+    let reopened = SoakStore::open(&root).unwrap();
+    assert_eq!(reopened.recovery_mode(), AuthorityRecoveryMode::TailReplay);
+    assert_eq!(reopened.event_count(), 1);
+    drop(reopened);
+    let repaired_again = authority_states(&root, &plan, &workload);
+    assert_eq!(repaired_again.len(), 2);
+    assert_eq!(repaired_again[1].1.state.progress.aggregate.event_count, 1);
+}
+
+#[test]
+fn authority_state_unknown_member_and_both_corrupt_slots_are_distinct() {
+    let temporary = tempdir().unwrap();
+    let root = temporary.path().join("soak");
+    let (plan, workload) = bound_plan(CertificationTier::Smoke);
+    let mut store = SoakStore::initialize(&root, plan.clone(), workload.clone()).unwrap();
+    store
+        .append(&workload_event(&plan, &workload, 0, [0; 32], 100))
+        .unwrap();
+    drop(store);
+    let unknown = root.join("state/authority/operator-note");
+    fs::write(&unknown, b"preserve").unwrap();
+    assert_eq!(SoakStore::open(&root).unwrap_err().code, "SOAK_CORRUPT");
+    assert_eq!(fs::read(&unknown).unwrap(), b"preserve");
+    fs::remove_file(unknown).unwrap();
+
+    for (path, _) in authority_states(&root, &plan, &workload) {
+        let mut bytes = fs::read(&path).unwrap();
+        bytes[700] ^= 1;
+        fs::write(path, bytes).unwrap();
+    }
+    let rebuilt = SoakStore::open(&root).unwrap();
+    assert_eq!(rebuilt.recovery_mode(), AuthorityRecoveryMode::FullScan);
+    assert_eq!(rebuilt.event_count(), 1);
+    drop(rebuilt);
+    let states = authority_states(&root, &plan, &workload);
+    assert_eq!(states.len(), 1);
+    assert_eq!(states[0].1.state.generation, 0);
+    assert_eq!(states[0].1.state.progress.aggregate.event_count, 1);
+}
+
+#[test]
+fn authority_state_slot_chain_and_parity_fail_back_to_authority() {
+    let temporary = tempdir().unwrap();
+    let nonadjacent_root = temporary.path().join("nonadjacent");
+    let (plan, workload) = bound_plan(CertificationTier::Smoke);
+    let mut store =
+        SoakStore::initialize(&nonadjacent_root, plan.clone(), workload.clone()).unwrap();
+    store
+        .append(&workload_event(&plan, &workload, 0, [0; 32], 100))
+        .unwrap();
+    drop(store);
+    let states = authority_states(&nonadjacent_root, &plan, &workload);
+    let mut nonadjacent = states[1].1.state.clone();
+    nonadjacent.generation = 3;
+    nonadjacent.previous_state_digest = states[0].1.digest;
+    fs::write(
+        &states[1].0,
+        authority_state_wire::encode(&nonadjacent, &plan, &workload).unwrap(),
+    )
+    .unwrap();
+    let rebuilt = SoakStore::open(&nonadjacent_root).unwrap();
+    assert_eq!(rebuilt.recovery_mode(), AuthorityRecoveryMode::FullScan);
+    assert_eq!(rebuilt.event_count(), 1);
+    drop(rebuilt);
+
+    let predecessor_root = temporary.path().join("predecessor");
+    let mut store =
+        SoakStore::initialize(&predecessor_root, plan.clone(), workload.clone()).unwrap();
+    store
+        .append(&workload_event(&plan, &workload, 0, [0; 32], 100))
+        .unwrap();
+    drop(store);
+    let states = authority_states(&predecessor_root, &plan, &workload);
+    let mut wrong_predecessor = states[1].1.state.clone();
+    wrong_predecessor.previous_state_digest = [0x55; 32];
+    fs::write(
+        &states[1].0,
+        authority_state_wire::encode(&wrong_predecessor, &plan, &workload).unwrap(),
+    )
+    .unwrap();
+    let rebuilt = SoakStore::open(&predecessor_root).unwrap();
+    assert_eq!(rebuilt.recovery_mode(), AuthorityRecoveryMode::FullScan);
+    drop(rebuilt);
+
+    let parity_root = temporary.path().join("parity");
+    let mut store = SoakStore::initialize(&parity_root, plan.clone(), workload.clone()).unwrap();
+    store
+        .append(&workload_event(&plan, &workload, 0, [0; 32], 100))
+        .unwrap();
+    drop(store);
+    let states = authority_states(&parity_root, &plan, &workload);
+    let mut wrong_parity = states[1].1.state.clone();
+    wrong_parity.generation = 2;
+    fs::write(
+        &states[1].0,
+        authority_state_wire::encode(&wrong_parity, &plan, &workload).unwrap(),
+    )
+    .unwrap();
+    let replayed = SoakStore::open(&parity_root).unwrap();
+    assert_eq!(replayed.recovery_mode(), AuthorityRecoveryMode::TailReplay);
+    assert_eq!(replayed.event_count(), 1);
+}
+
+#[test]
+fn authority_state_permissions_symlinks_and_generation_overflow_fail_closed() {
+    let temporary = tempdir().unwrap();
+    let root = temporary.path().join("soak");
+    let (plan, workload) = bound_plan(CertificationTier::Smoke);
+    let store = SoakStore::initialize(&root, plan.clone(), workload.clone()).unwrap();
+    drop(store);
+    let states = authority_states(&root, &plan, &workload);
+    let slot = &states[0].0;
+    let mut permissions = fs::metadata(slot).unwrap().permissions();
+    permissions.set_mode(0o644);
+    fs::set_permissions(slot, permissions).unwrap();
+    assert_eq!(SoakStore::open(&root).unwrap_err().code, "SOAK_INVALID");
+    let mut permissions = fs::metadata(slot).unwrap().permissions();
+    permissions.set_mode(0o600);
+    fs::set_permissions(slot, permissions).unwrap();
+
+    fs::remove_file(slot).unwrap();
+    symlink(root.join("PLAN.bin"), slot).unwrap();
+    assert_eq!(SoakStore::open(&root).unwrap_err().code, "SOAK_CORRUPT");
+
+    let stamp = DirectoryStamp {
+        device: 1,
+        inode: 2,
+        length: 3,
+        modified_seconds: 4,
+        modified_nanoseconds: 5,
+        changed_seconds: 6,
+        changed_nanoseconds: 7,
+    };
+    let terminal = AuthorityState::new(
+        &plan,
+        &workload,
+        u64::MAX,
+        [1; 32],
+        AuthorityProgress::genesis(&plan).unwrap(),
+        stamp,
+        stamp,
+    )
+    .unwrap();
+    assert_eq!(
+        terminal
+            .successor(
+                &plan,
+                &workload,
+                [2; 32],
+                AuthorityProgress::genesis(&plan).unwrap(),
+                stamp,
+                stamp,
+            )
+            .unwrap_err()
+            .code,
+        "SOAK_LIMIT"
+    );
+}
+
+#[test]
+fn accelerator_never_hides_old_event_damage_from_inspect() {
+    let temporary = tempdir().unwrap();
+    let root = temporary.path().join("soak");
+    let (plan, workload) = bound_plan(CertificationTier::Smoke);
+    let mut store = SoakStore::initialize(&root, plan.clone(), workload.clone()).unwrap();
+    let first = store
+        .append(&workload_event(&plan, &workload, 0, [0; 32], 100))
+        .unwrap();
+    store
+        .append(&workload_event(&plan, &workload, 1, first.digest(), 110))
+        .unwrap();
+    drop(store);
+    let first_path = root.join("events/00000000000000000000.event");
+    let mut damaged = fs::read(&first_path).unwrap();
+    damaged[500] ^= 1;
+    fs::write(&first_path, damaged).unwrap();
+
+    let accelerated = SoakStore::open(&root).unwrap();
+    assert_eq!(accelerated.event_count(), 2);
+    drop(accelerated);
+    assert_eq!(SoakStore::inspect(&root).unwrap_err().code, "SOAK_CORRUPT");
+}
+
+#[test]
+fn aggregate_performs_the_plan_bound_full_rescan() {
+    let temporary = tempdir().unwrap();
+    let root = temporary.path().join("soak");
+    let (mut plan, workload) = bound_plan(CertificationTier::Smoke);
+    plan.authority_state.full_rescan_records = 1;
+    let mut store = SoakStore::initialize(&root, plan.clone(), workload.clone()).unwrap();
+    store
+        .append(&workload_event(&plan, &workload, 0, [0; 32], 100))
+        .unwrap();
+    assert_eq!(store.aggregate().unwrap().event_count, 1);
+    drop(store);
+    let states = authority_states(&root, &plan, &workload);
+    let latest = &states.last().unwrap().1.state.progress;
+    assert_eq!(latest.full_rescan.event_count, 1);
+    assert_eq!(
+        latest.full_rescan.final_event_digest,
+        latest.aggregate.final_event_digest
+    );
 }
 
 #[test]
@@ -1832,6 +2181,250 @@ fn persistent_latency_event_publication_profile() {
         "p95_ns":p95,
         "p99_ns":p99,
         "gate_maximum_p95_ns":MAXIMUM_P95_NS,
+    });
+    fs::write(report, serde_json::to_vec_pretty(&document).unwrap()).unwrap();
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ProcessIoCounters {
+    read_syscalls: u64,
+    physical_read_bytes: u64,
+}
+
+impl ProcessIoCounters {
+    fn delta(self, before: Self) -> Self {
+        Self {
+            read_syscalls: self
+                .read_syscalls
+                .checked_sub(before.read_syscalls)
+                .unwrap(),
+            physical_read_bytes: self
+                .physical_read_bytes
+                .checked_sub(before.physical_read_bytes)
+                .unwrap(),
+        }
+    }
+}
+
+fn process_io_counters() -> ProcessIoCounters {
+    let contents = fs::read_to_string("/proc/self/io").unwrap();
+    let value = |name: &str| {
+        contents
+            .lines()
+            .find_map(|line| line.strip_prefix(name))
+            .unwrap()
+            .trim()
+            .parse::<u64>()
+            .unwrap()
+    };
+    ProcessIoCounters {
+        read_syscalls: value("syscr:"),
+        physical_read_bytes: value("read_bytes:"),
+    }
+}
+
+#[test]
+#[ignore = "requires persistent COGNIVIUM_SOAK_AUTHORITY_PERFORMANCE_ROOT and report path"]
+fn persistent_authority_accelerator_profile() {
+    use std::hint::black_box;
+    use std::time::Instant;
+
+    const EVENTS: u64 = 128;
+    const SAMPLES: usize = 30;
+    assert_eq!(
+        std::env::var("COGNIVIUM_SOAK_AUTHORITY_PROFILE").as_deref(),
+        Ok("production"),
+        "performance test requires an explicit production profile"
+    );
+    let root = std::env::var_os("COGNIVIUM_SOAK_AUTHORITY_PERFORMANCE_ROOT")
+        .map(PathBuf::from)
+        .expect("COGNIVIUM_SOAK_AUTHORITY_PERFORMANCE_ROOT is required");
+    let report = std::env::var_os("COGNIVIUM_SOAK_AUTHORITY_PERFORMANCE_REPORT")
+        .map(PathBuf::from)
+        .expect("COGNIVIUM_SOAK_AUTHORITY_PERFORMANCE_REPORT is required");
+    let implementation = std::env::var("COGNIVIUM_SOAK_AUTHORITY_IMPLEMENTATION")
+        .expect("COGNIVIUM_SOAK_AUTHORITY_IMPLEMENTATION is required");
+    assert!(root.is_absolute() && root.is_dir());
+    assert!(!root.starts_with("/tmp"));
+    assert!(report.is_absolute());
+    assert!(report.parent().is_some_and(Path::is_dir));
+
+    let temporary = tempfile::Builder::new()
+        .prefix("authority-accelerator.")
+        .tempdir_in(&root)
+        .unwrap();
+    let control = temporary.path().join("control");
+    let (mut plan, workload) = bound_plan(CertificationTier::Smoke);
+    plan.limits.max_events = 256;
+    plan.limits.max_control_bytes = 128 * 1_024 * 1_024;
+    let maximum_records = plan.limits.max_authority_records().unwrap();
+    plan.authority_state.max_tail_records = maximum_records;
+    plan.authority_state.full_rescan_records = maximum_records;
+    plan.authority_state.full_rescan_active_ns = u64::MAX;
+    plan.validate().unwrap();
+    workload.validate_for_plan(&plan).unwrap();
+
+    let mut store = SoakStore::initialize(&control, plan.clone(), workload.clone()).unwrap();
+    let mut previous = [0_u8; 32];
+    let mut head = 0_u64;
+    for sequence in 0..EVENTS {
+        let event = workload_event(&plan, &workload, sequence, previous, head);
+        let verified = store.append(&event).unwrap();
+        previous = verified.digest();
+        head = event.database_head_after;
+    }
+    drop(store);
+    let expected = SoakStore::inspect(&control).unwrap().aggregate;
+    let warm = SoakStore::open(&control).unwrap();
+    assert_eq!(warm.recovery_mode(), AuthorityRecoveryMode::UnchangedState);
+    drop(warm);
+
+    let mut accelerated_open_ns = Vec::with_capacity(SAMPLES);
+    let mut accelerated_open_reads = Vec::with_capacity(SAMPLES);
+    let mut accelerated_open_physical = Vec::with_capacity(SAMPLES);
+    let mut full_inspect_ns = Vec::with_capacity(SAMPLES);
+    let mut full_inspect_reads = Vec::with_capacity(SAMPLES);
+    let mut full_inspect_physical = Vec::with_capacity(SAMPLES);
+
+    let mut measure_open = || {
+        let io_before = process_io_counters();
+        let started = Instant::now();
+        let mut opened = SoakStore::open(&control).unwrap();
+        let elapsed = u64::try_from(started.elapsed().as_nanos()).unwrap();
+        let io = process_io_counters().delta(io_before);
+        assert_eq!(
+            opened.recovery_mode(),
+            AuthorityRecoveryMode::UnchangedState
+        );
+        assert_eq!(opened.aggregate().unwrap(), expected);
+        black_box(&opened);
+        accelerated_open_ns.push(elapsed);
+        accelerated_open_reads.push(io.read_syscalls);
+        accelerated_open_physical.push(io.physical_read_bytes);
+    };
+    let mut measure_inspect = || {
+        let io_before = process_io_counters();
+        let started = Instant::now();
+        let inspected = SoakStore::inspect(&control).unwrap();
+        let elapsed = u64::try_from(started.elapsed().as_nanos()).unwrap();
+        let io = process_io_counters().delta(io_before);
+        assert_eq!(inspected.aggregate, expected);
+        black_box(&inspected);
+        full_inspect_ns.push(elapsed);
+        full_inspect_reads.push(io.read_syscalls);
+        full_inspect_physical.push(io.physical_read_bytes);
+    };
+    for sample in 0..SAMPLES {
+        if sample.is_multiple_of(2) {
+            measure_open();
+            measure_inspect();
+        } else {
+            measure_inspect();
+            measure_open();
+        }
+    }
+
+    let mut store = SoakStore::open(&control).unwrap();
+    let mut aggregate_ns = Vec::with_capacity(SAMPLES);
+    let mut aggregate_reads = Vec::with_capacity(SAMPLES);
+    let mut aggregate_physical = Vec::with_capacity(SAMPLES);
+    let mut full_scan_ns = Vec::with_capacity(SAMPLES);
+    let mut full_scan_reads = Vec::with_capacity(SAMPLES);
+    let mut full_scan_physical = Vec::with_capacity(SAMPLES);
+    let mut measure_aggregate = || {
+        let io_before = process_io_counters();
+        let started = Instant::now();
+        let aggregate = store.aggregate().unwrap();
+        let elapsed = u64::try_from(started.elapsed().as_nanos()).unwrap();
+        let io = process_io_counters().delta(io_before);
+        assert_eq!(aggregate, expected);
+        black_box(aggregate);
+        aggregate_ns.push(elapsed);
+        aggregate_reads.push(io.read_syscalls);
+        aggregate_physical.push(io.physical_read_bytes);
+    };
+    let mut measure_full_scan = || {
+        let io_before = process_io_counters();
+        let started = Instant::now();
+        let events = crate::store::inventory_events(&control.join("events"), &plan).unwrap();
+        let diagnostics =
+            crate::store::inventory_diagnostics(&control.join("diagnostics"), &plan).unwrap();
+        let scan = crate::store::scan_authority(
+            &control,
+            &plan,
+            &workload,
+            events.final_count,
+            diagnostics.final_count,
+        )
+        .unwrap();
+        let elapsed = u64::try_from(started.elapsed().as_nanos()).unwrap();
+        let io = process_io_counters().delta(io_before);
+        assert_eq!(scan.aggregate, expected);
+        black_box(scan);
+        full_scan_ns.push(elapsed);
+        full_scan_reads.push(io.read_syscalls);
+        full_scan_physical.push(io.physical_read_bytes);
+    };
+    for sample in 0..SAMPLES {
+        if sample.is_multiple_of(2) {
+            measure_aggregate();
+            measure_full_scan();
+        } else {
+            measure_full_scan();
+            measure_aggregate();
+        }
+    }
+
+    let accelerated_open_p50 = integer_percentile(&accelerated_open_ns, 50);
+    let full_inspect_p50 = integer_percentile(&full_inspect_ns, 50);
+    let aggregate_p50 = integer_percentile(&aggregate_ns, 50);
+    let full_scan_p50 = integer_percentile(&full_scan_ns, 50);
+    assert!(accelerated_open_p50 < full_inspect_p50);
+    assert!(aggregate_p50 < full_scan_p50);
+    assert!(
+        integer_percentile(&accelerated_open_reads, 50)
+            < integer_percentile(&full_inspect_reads, 50)
+    );
+    assert!(integer_percentile(&aggregate_reads, 50) < integer_percentile(&full_scan_reads, 50));
+
+    let document = serde_json::json!({
+        "schema":"cognivium-soak-authority-accelerator-v1",
+        "implementation":implementation,
+        "architecture":std::env::consts::ARCH,
+        "profile":"production",
+        "filesystem_root":root,
+        "samples":SAMPLES,
+        "event_count":EVENTS,
+        "event_bytes":WINDOW_EVENT_BYTES,
+        "expected_event_digest":expected.final_event_digest,
+        "accelerated_open":{
+            "wall_ns":accelerated_open_ns,
+            "read_syscalls":accelerated_open_reads,
+            "physical_read_bytes":accelerated_open_physical,
+            "p50_ns":accelerated_open_p50,
+            "p95_ns":integer_percentile(&accelerated_open_ns, 95),
+        },
+        "full_inspect":{
+            "wall_ns":full_inspect_ns,
+            "read_syscalls":full_inspect_reads,
+            "physical_read_bytes":full_inspect_physical,
+            "p50_ns":full_inspect_p50,
+            "p95_ns":integer_percentile(&full_inspect_ns, 95),
+        },
+        "aggregate":{
+            "wall_ns":aggregate_ns,
+            "read_syscalls":aggregate_reads,
+            "physical_read_bytes":aggregate_physical,
+            "p50_ns":aggregate_p50,
+            "p95_ns":integer_percentile(&aggregate_ns, 95),
+        },
+        "full_scan_oracle":{
+            "wall_ns":full_scan_ns,
+            "read_syscalls":full_scan_reads,
+            "physical_read_bytes":full_scan_physical,
+            "p50_ns":full_scan_p50,
+            "p95_ns":integer_percentile(&full_scan_ns, 95),
+        },
     });
     fs::write(report, serde_json::to_vec_pretty(&document).unwrap()).unwrap();
 }

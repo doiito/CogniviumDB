@@ -7,8 +7,8 @@ use crate::fixed_wire::{
     read_u32, read_u64,
 };
 use crate::plan::{
-    Architecture, CertificationTier, ControlLimits, CoverageMinimums, PLAN_FORMAT_MAJOR,
-    PLAN_FORMAT_MINOR, SoakPlan,
+    Architecture, AuthorityStatePolicy, CertificationTier, ControlLimits, CoverageMinimums,
+    PLAN_FORMAT_MAJOR, PLAN_FORMAT_MINOR, SoakPlan,
 };
 
 pub(crate) const PLAN_BYTES: usize = 512;
@@ -72,6 +72,9 @@ pub(crate) fn encode_plan(plan: &SoakPlan) -> Result<Vec<u8>> {
     put_array_u64(payload, 152, plan.coverage.as_array());
     payload[248..280].copy_from_slice(&plan.workload_digest);
     payload[280..312].copy_from_slice(&plan.database_config_digest);
+    put_u64(payload, 312, plan.authority_state.max_tail_records);
+    put_u64(payload, 320, plan.authority_state.full_rescan_records);
+    put_u64(payload, 328, plan.authority_state.full_rescan_active_ns);
     crate::fixed_wire::seal(&mut output, &plan_integrity())?;
     Ok(output)
 }
@@ -94,7 +97,7 @@ pub(crate) fn decode_plan(bytes: &[u8]) -> Result<SoakPlan> {
     let payload = &bytes[PLAN_HEADER_BYTES..];
     if payload[52..56].iter().any(|value| *value != 0)
         || payload[132..136].iter().any(|value| *value != 0)
-        || payload[312..].iter().any(|value| *value != 0)
+        || payload[336..].iter().any(|value| *value != 0)
     {
         return Err(corrupt("soak plan payload reserved bytes are nonzero"));
     }
@@ -123,6 +126,11 @@ pub(crate) fn decode_plan(bytes: &[u8]) -> Result<SoakPlan> {
             max_attempts_per_event: read_u32(payload, 128)?,
             max_control_bytes: read_u64(payload, 136)?,
             max_diagnostic_bytes: read_u64(payload, 144)?,
+        },
+        authority_state: AuthorityStatePolicy {
+            max_tail_records: read_u64(payload, 312)?,
+            full_rescan_records: read_u64(payload, 320)?,
+            full_rescan_active_ns: read_u64(payload, 328)?,
         },
         coverage: CoverageMinimums::from_array(read_array_u64(payload, 152)?),
     };

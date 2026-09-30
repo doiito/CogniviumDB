@@ -33,17 +33,17 @@ impl SoakAggregate {
         events: &[VerifiedEvent],
     ) -> Result<Self> {
         workload.validate_for_plan(plan)?;
-        let mut builder = AggregateBuilder::new(plan);
+        let mut builder = AggregateBuilder::new();
         for event in events {
             event.event().validate_for_workload(plan, workload)?;
-            builder.push(event)?;
+            builder.push(plan, event)?;
         }
-        builder.finish()
+        builder.finish(plan)
     }
 }
 
-pub(crate) struct AggregateBuilder<'a> {
-    plan: &'a SoakPlan,
+#[derive(Clone)]
+pub(crate) struct AggregateBuilder {
     event_count: u64,
     previous_digest: [u8; 32],
     previous_head: Option<u64>,
@@ -57,10 +57,9 @@ pub(crate) struct AggregateBuilder<'a> {
     peak_debt: u64,
 }
 
-impl<'a> AggregateBuilder<'a> {
-    pub(crate) const fn new(plan: &'a SoakPlan) -> Self {
+impl AggregateBuilder {
+    pub(crate) const fn new() -> Self {
         Self {
-            plan,
             event_count: 0,
             previous_digest: [0; 32],
             previous_head: None,
@@ -75,9 +74,46 @@ impl<'a> AggregateBuilder<'a> {
         }
     }
 
-    pub(crate) fn push(&mut self, verified: &VerifiedEvent) -> Result<()> {
+    pub(crate) fn resume(plan: &SoakPlan, aggregate: &SoakAggregate) -> Result<Self> {
+        if aggregate.event_count > plan.limits.max_events
+            || aggregate.coverage != Coverage::from_counts(aggregate.operations)
+            || (aggregate.event_count == 0
+                && (aggregate.active_ns != 0
+                    || aggregate.maximum_gap_ns != 0
+                    || aggregate.operations.any()
+                    || aggregate.coverage.0 != 0
+                    || aggregate.peak_rss_bytes != 0
+                    || aggregate.peak_database_bytes != 0
+                    || aggregate.peak_control_bytes != 0
+                    || aggregate.peak_maintenance_debt_bytes != 0
+                    || aggregate.final_database_head != 0
+                    || aggregate.final_event_digest != [0; 32]))
+            || (aggregate.event_count != 0 && aggregate.final_event_digest == [0; 32])
+        {
+            return Err(corrupt("soak aggregate snapshot is noncanonical"));
+        }
+        let builder = Self {
+            event_count: aggregate.event_count,
+            previous_digest: aggregate.final_event_digest,
+            previous_head: (aggregate.event_count != 0).then_some(aggregate.final_database_head),
+            active_ns: aggregate.active_ns,
+            maximum_gap_ns: aggregate.maximum_gap_ns,
+            counts: aggregate.operations.as_array(),
+            coverage: aggregate.coverage.0,
+            peak_rss: aggregate.peak_rss_bytes,
+            peak_database: aggregate.peak_database_bytes,
+            peak_control: aggregate.peak_control_bytes,
+            peak_debt: aggregate.peak_maintenance_debt_bytes,
+        };
+        if builder.finish(plan)? != *aggregate {
+            return Err(corrupt("soak aggregate snapshot decision is inconsistent"));
+        }
+        Ok(builder)
+    }
+
+    pub(crate) fn push(&mut self, plan: &SoakPlan, verified: &VerifiedEvent) -> Result<()> {
         let event = verified.event();
-        event.validate(self.plan)?;
+        event.validate(plan)?;
         if event.sequence != self.event_count || event.previous_event_digest != self.previous_digest
         {
             return Err(corrupt("soak event chain is not contiguous"));
@@ -111,25 +147,16 @@ impl<'a> AggregateBuilder<'a> {
         Ok(())
     }
 
-    pub(crate) fn finish(self) -> Result<SoakAggregate> {
+    pub(crate) fn finish(&self, plan: &SoakPlan) -> Result<SoakAggregate> {
         let operations = OperationCounts::from_array(self.counts);
         let coverage = Coverage(self.coverage);
-        let coverage_met = operations
-            .as_array()
-            .into_iter()
-            .zip(self.plan.coverage.as_array())
-            .all(|(actual, minimum)| actual >= minimum);
-        let complete = self.event_count >= self.plan.min_windows
-            && self.active_ns >= self.plan.tier.required_active_ns()
-            && coverage_met
-            && self.maximum_gap_ns <= self.plan.max_window_gap_ns;
-        let decision = if self.plan.tier == CertificationTier::Smoke {
-            CertificationDecision::SmokeOnly
-        } else if complete {
-            CertificationDecision::Eligible
-        } else {
-            CertificationDecision::Incomplete
-        };
+        let decision = derive_decision(
+            plan,
+            self.event_count,
+            self.active_ns,
+            self.maximum_gap_ns,
+            operations,
+        );
         Ok(SoakAggregate {
             event_count: self.event_count,
             active_ns: self.active_ns,
@@ -144,5 +171,30 @@ impl<'a> AggregateBuilder<'a> {
             final_event_digest: self.previous_digest,
             decision,
         })
+    }
+}
+
+pub(crate) fn derive_decision(
+    plan: &SoakPlan,
+    event_count: u64,
+    active_ns: u64,
+    maximum_gap_ns: u64,
+    operations: OperationCounts,
+) -> CertificationDecision {
+    let coverage_met = operations
+        .as_array()
+        .into_iter()
+        .zip(plan.coverage.as_array())
+        .all(|(actual, minimum)| actual >= minimum);
+    let complete = event_count >= plan.min_windows
+        && active_ns >= plan.tier.required_active_ns()
+        && coverage_met
+        && maximum_gap_ns <= plan.max_window_gap_ns;
+    if plan.tier == CertificationTier::Smoke {
+        CertificationDecision::SmokeOnly
+    } else if complete {
+        CertificationDecision::Eligible
+    } else {
+        CertificationDecision::Incomplete
     }
 }

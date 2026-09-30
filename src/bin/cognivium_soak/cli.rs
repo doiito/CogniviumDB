@@ -73,6 +73,15 @@ pub struct InitArgs {
     pub max_window_gap_ms: u64,
     #[arg(long, default_value_t = 300_000)]
     pub window_deadline_ms: u64,
+    /// Maximum authority suffix records replayed from a durable accelerator.
+    #[arg(long, default_value_t = 4_096)]
+    pub authority_max_tail_records: u64,
+    /// Maximum authority mutations between complete chain rescans.
+    #[arg(long, default_value_t = 32_768)]
+    pub authority_full_rescan_records: u64,
+    /// Maximum accumulated active time between complete chain rescans.
+    #[arg(long, default_value_t = 86_400_000)]
+    pub authority_full_rescan_ms: u64,
     #[arg(long, default_value_t = 2)]
     pub tenant_count: u16,
     #[arg(long, default_value_t = 64)]

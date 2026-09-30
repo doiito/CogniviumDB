@@ -8,7 +8,7 @@ use crate::fixed_wire::{
 };
 use crate::{AttemptDiagnostic, FailureStage};
 
-pub(crate) const DIAGNOSTIC_BYTES: usize = 512;
+pub const DIAGNOSTIC_BYTES: usize = 512;
 const HEADER_BYTES: usize = 128;
 const MAGIC: [u8; 8] = *b"CVSOAKD1";
 const EXIT_CODE_PRESENT: u16 = 1 << 0;

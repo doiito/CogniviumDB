@@ -85,12 +85,13 @@ fn root_soak_runs_three_real_process_windows_on_the_workspace_filesystem() {
         .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
         .collect::<Vec<_>>();
     assert_eq!(records.len(), 4);
-    assert!(
-        records[..3]
-            .iter()
-            .all(|value| { value["status"] == "event_committed" && value["attempt"] == 1 })
-    );
+    assert!(records[..3].iter().all(|value| {
+        value["status"] == "event_committed"
+            && value["attempt"] == 1
+            && value["authority_recovery"] == "unchanged_state"
+    }));
     assert_eq!(records[3]["status"], "complete");
+    assert_eq!(records[3]["authority_recovery"], "unchanged_state");
     assert_eq!(records[3]["decision"], "smoke_only");
     assert_eq!(records[3]["certified"], false);
 

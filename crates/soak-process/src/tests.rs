@@ -5,10 +5,11 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use cognivium_soak_certification::{
-    Architecture, CertificationTier, ControlLimits, CoverageMinimums, FailureStage,
-    OperationCounts, OperationLatencyClass, OperationLatencySet, ResourceObservation, SoakPlan,
-    SoakStore, WINDOW_EVENT_BYTES, WINDOW_RECEIPT_BYTES, WINDOW_REQUEST_BYTES, WindowExecutor,
-    WindowOutcome, WindowReceipt, WindowRequest, WorkloadKey, WorkloadPlan,
+    Architecture, AuthorityStatePolicy, CertificationTier, ControlLimits, CoverageMinimums,
+    FailureStage, OperationCounts, OperationLatencyClass, OperationLatencySet, ResourceObservation,
+    SoakPlan, SoakStore, WINDOW_AUTHORITY_STATE_BYTES, WINDOW_EVENT_BYTES, WINDOW_RECEIPT_BYTES,
+    WINDOW_REQUEST_BYTES, WindowExecutor, WindowOutcome, WindowReceipt, WindowRequest, WorkloadKey,
+    WorkloadPlan,
 };
 use tempfile::tempdir;
 
@@ -75,8 +76,14 @@ fn plan(workload: &WorkloadPlan) -> SoakPlan {
                 + 512
                 + 512
                 + 64
-                + 2 * 1_024,
+                + 2 * 1_024
+                + 2 * WINDOW_AUTHORITY_STATE_BYTES as u64,
             max_diagnostic_bytes: 1_024,
+        },
+        authority_state: AuthorityStatePolicy {
+            max_tail_records: 4,
+            full_rescan_records: 4,
+            full_rescan_active_ns: 1,
         },
         coverage: CoverageMinimums::default(),
     }
