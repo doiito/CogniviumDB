@@ -38,6 +38,8 @@ mod worker;
 mod worker_fault;
 #[path = "cognivium_soak/worker_latency.rs"]
 mod worker_latency;
+#[path = "cognivium_soak/workload/mod.rs"]
+mod workload;
 
 use clap::Parser;
 
