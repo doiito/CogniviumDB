@@ -21,6 +21,8 @@ pub enum Command {
     Run(RunArgs),
     /// Verify and print the committed control-chain state without mutation.
     Inspect(InspectArgs),
+    /// Seal and publish the immutable final report for a completed run.
+    Report(ReportArgs),
     /// Internal single-window process entrypoint.
     #[command(hide = true)]
     Worker(WorkerArgs),
@@ -130,6 +132,12 @@ pub struct RunArgs {
 pub struct InspectArgs {
     #[arg(long, value_name = "ABSOLUTE_PATH")]
     pub control_root: PathBuf,
+}
+
+#[derive(Debug, Args)]
+pub struct ReportArgs {
+    #[command(flatten)]
+    pub roots: RuntimeRootsArgs,
 }
 
 #[derive(Debug, Args)]

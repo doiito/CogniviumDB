@@ -1,7 +1,7 @@
 use std::io::Write;
 
 use cognivium_soak_certification::{
-    CertificationDecision, CertificationTier, PendingPublication, SoakStore,
+    CertificationDecision, CertificationTier, PendingPublication, ReportStatus, SoakStore,
 };
 
 use crate::cli::{Cli, Command, InitArgs, InspectArgs, TierArg};
@@ -16,6 +16,7 @@ pub fn execute(cli: Cli) -> Result<()> {
         Command::Init(args) => initialize(&args),
         Command::Run(args) => crate::supervisor::run(&args),
         Command::Inspect(args) => inspect(&args),
+        Command::Report(args) => crate::report::run(&args),
         Command::Worker(args) => run_worker(&args),
     }
 }
@@ -81,6 +82,31 @@ fn inspect(args: &InspectArgs) -> Result<()> {
             "already_committed":already_committed,
         }),
     };
+    let report = match &inspection.report {
+        ReportStatus::Unsealed => serde_json::json!({"status":"unsealed"}),
+        ReportStatus::Pending { digest, complete } => serde_json::json!({
+            "status":"pending",
+            "digest":hex(digest),
+            "complete":complete,
+        }),
+        ReportStatus::Sealed {
+            digest,
+            cleanup_pending,
+            certified,
+        } => serde_json::json!({
+            "status":"sealed",
+            "digest":hex(digest),
+            "cleanup_pending":cleanup_pending,
+            "certified":certified,
+        }),
+    };
+    let certified = matches!(
+        &inspection.report,
+        ReportStatus::Sealed {
+            certified: true,
+            ..
+        }
+    );
     write_json(&serde_json::json!({
         "status":"inspected",
         "run_id":hex(&inspection.plan.run_id),
@@ -99,12 +125,14 @@ fn inspect(args: &InspectArgs) -> Result<()> {
         "coverage":inspection.aggregate.coverage.0,
         "database_head":inspection.aggregate.final_database_head,
         "decision":decision_name(inspection.aggregate.decision),
-        "certified":inspection.aggregate.decision == CertificationDecision::Eligible,
+        "eligible":inspection.aggregate.decision == CertificationDecision::Eligible,
+        "certified":certified,
         "diagnostic_count":inspection.diagnostic_count,
         "current_failed_attempts":inspection.current_failed_attempts,
         "final_event_digest":hex(&inspection.aggregate.final_event_digest),
         "final_diagnostic_digest":hex(&inspection.final_diagnostic_digest),
         "pending":pending,
+        "report":report,
     }))
 }
 
@@ -116,7 +144,7 @@ fn run_worker(args: &crate::cli::WorkerArgs) -> Result<()> {
     Ok(())
 }
 
-fn write_json(value: &serde_json::Value) -> Result<()> {
+pub(crate) fn write_json(value: &serde_json::Value) -> Result<()> {
     let mut stdout = std::io::stdout().lock();
     serde_json::to_writer(&mut stdout, value)?;
     stdout.write_all(b"\n")?;

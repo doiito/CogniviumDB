@@ -1,4 +1,4 @@
-use crate::{SoakAggregate, SoakPlan, WorkloadPlan};
+use crate::{ReportStatus, SoakAggregate, SoakPlan, WorkloadPlan};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PendingPublication {
@@ -28,4 +28,5 @@ pub struct SoakInspection {
     pub last_database_identity_digest: Option<[u8; 32]>,
     pub last_finished_unix_ms: Option<u64>,
     pub pending: Option<PendingPublication>,
+    pub report: ReportStatus,
 }

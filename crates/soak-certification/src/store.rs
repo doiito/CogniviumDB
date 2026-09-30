@@ -7,6 +7,7 @@ use cognivium_common::Result;
 use crate::aggregate::AggregateBuilder;
 use crate::diagnostic_wire::DIAGNOSTIC_BYTES;
 use crate::error::{conflict, corrupt, io, limit};
+use crate::report_aggregate::{AuthorityReportAccumulator, AuthorityReportFacts};
 use crate::wire::{EVENT_BYTES, PLAN_BYTES};
 use crate::{
     AttemptDiagnostic, PendingPublication, SoakAggregate, SoakEvent, SoakInspection, SoakPlan,
@@ -19,11 +20,11 @@ const OWNER_VERSION: u16 = 1;
 const OWNER_FILE: &str = "OWNER.bin";
 const PLAN_FILE: &str = "PLAN.bin";
 const WORKLOAD_FILE: &str = "WORKLOAD.bin";
-const LOCK_FILE: &str = "LOCK";
+pub(crate) const LOCK_FILE: &str = "LOCK";
 const EVENTS_DIRECTORY: &str = "events";
 const DIAGNOSTICS_DIRECTORY: &str = "diagnostics";
 const STATE_DIRECTORY: &str = "state";
-const REPORT_DIRECTORY: &str = "report";
+pub(crate) const REPORT_DIRECTORY: &str = "report";
 
 #[derive(Debug)]
 pub struct SoakStore {
@@ -86,6 +87,7 @@ impl SoakStore {
         let root = root.as_ref().to_path_buf();
         require_real_directory(&root, "soak root")?;
         validate_root_namespace(&root)?;
+        crate::report_store::require_unsealed_for_writer(&root)?;
         let lock_path = root.join(LOCK_FILE);
         require_real_file(&lock_path, "soak lock")?;
         let lock = OpenOptions::new()
@@ -101,6 +103,7 @@ impl SoakStore {
             return Err(io("lock soak store", error));
         }
         validate_root_namespace(&root)?;
+        crate::report_store::require_unsealed_for_writer(&root)?;
 
         let (plan, workload, plan_digest) = load_control_identity(&root)?;
 
@@ -195,6 +198,7 @@ impl SoakStore {
         } else {
             None
         };
+        let report = crate::report_store::inspect_status(&root, &plan, &workload, &scan)?;
         Ok(SoakInspection {
             plan,
             workload,
@@ -206,6 +210,7 @@ impl SoakStore {
             last_database_identity_digest: scan.last_database_identity_digest,
             last_finished_unix_ms: scan.last_finished_unix_ms,
             pending,
+            report,
         })
     }
 
@@ -468,44 +473,45 @@ impl SoakStore {
 }
 
 #[derive(Debug)]
-struct EventInventory {
-    final_count: u64,
-    pending: Option<PendingEvent>,
+pub(crate) struct EventInventory {
+    pub(crate) final_count: u64,
+    pub(crate) pending: Option<PendingEvent>,
 }
 
 #[derive(Debug)]
-struct PendingEvent {
+pub(crate) struct PendingEvent {
     sequence: u64,
     path: PathBuf,
     publishes_one: u64,
 }
 
 #[derive(Debug)]
-struct DiagnosticInventory {
-    final_count: u64,
-    pending: Option<PendingDiagnostic>,
+pub(crate) struct DiagnosticInventory {
+    pub(crate) final_count: u64,
+    pub(crate) pending: Option<PendingDiagnostic>,
 }
 
 #[derive(Debug)]
-struct PendingDiagnostic {
+pub(crate) struct PendingDiagnostic {
     sequence: u64,
     attempt: u32,
     path: PathBuf,
 }
 
 #[derive(Debug)]
-struct ScanResult {
-    aggregate: SoakAggregate,
-    last_database_head: Option<u64>,
-    last_database_identity_digest: Option<[u8; 32]>,
-    last_finished_unix_ms: Option<u64>,
-    diagnostic_count: u64,
-    current_failed_attempts: u32,
-    last_diagnostic_digest: [u8; 32],
-    last_diagnostic_identity: Option<(u64, u32)>,
+pub(crate) struct ScanResult {
+    pub(crate) aggregate: SoakAggregate,
+    pub(crate) last_database_head: Option<u64>,
+    pub(crate) last_database_identity_digest: Option<[u8; 32]>,
+    pub(crate) last_finished_unix_ms: Option<u64>,
+    pub(crate) diagnostic_count: u64,
+    pub(crate) current_failed_attempts: u32,
+    pub(crate) last_diagnostic_digest: [u8; 32],
+    pub(crate) last_diagnostic_identity: Option<(u64, u32)>,
+    pub(crate) report_facts: Option<AuthorityReportFacts>,
 }
 
-fn inventory_events(directory: &Path, plan: &SoakPlan) -> Result<EventInventory> {
+pub(crate) fn inventory_events(directory: &Path, plan: &SoakPlan) -> Result<EventInventory> {
     require_real_directory(directory, "soak events directory")?;
     let mut count = 0_u64;
     let mut sum = 0_u128;
@@ -585,7 +591,10 @@ fn inventory_events(directory: &Path, plan: &SoakPlan) -> Result<EventInventory>
     })
 }
 
-fn inventory_diagnostics(directory: &Path, plan: &SoakPlan) -> Result<DiagnosticInventory> {
+pub(crate) fn inventory_diagnostics(
+    directory: &Path,
+    plan: &SoakPlan,
+) -> Result<DiagnosticInventory> {
     require_real_directory(directory, "soak diagnostics directory")?;
     let mut final_count = 0_u64;
     let mut pending = None;
@@ -656,7 +665,7 @@ fn inventory_diagnostics(directory: &Path, plan: &SoakPlan) -> Result<Diagnostic
     })
 }
 
-fn scan_authority(
+pub(crate) fn scan_authority(
     root: &Path,
     plan: &SoakPlan,
     workload: &WorkloadPlan,
@@ -664,6 +673,7 @@ fn scan_authority(
     diagnostic_count: u64,
 ) -> Result<ScanResult> {
     let mut builder = AggregateBuilder::new(plan);
+    let mut report = AuthorityReportAccumulator::new();
     let events = root.join(EVENTS_DIRECTORY);
     let diagnostics = root.join(DIAGNOSTICS_DIRECTORY);
     let mut last_database_head = None;
@@ -694,6 +704,7 @@ fn scan_authority(
                 attempt,
                 last_diagnostic_digest,
             )?;
+            report.push_diagnostic(verified.diagnostic())?;
             last_diagnostic_digest = verified.digest();
             last_diagnostic_identity = Some((sequence, attempt));
             consumed_diagnostics = consumed_diagnostics
@@ -719,6 +730,7 @@ fn scan_authority(
         last_database_head = Some(event.event().database_head_after);
         last_database_identity_digest = Some(event.event().database_identity_digest);
         last_finished_unix_ms = Some(event.event().finished_unix_ms);
+        report.push_event(event.event())?;
         builder.push(&event)?;
     }
     let remaining = diagnostic_count
@@ -739,6 +751,7 @@ fn scan_authority(
             attempt,
             last_diagnostic_digest,
         )?;
+        report.push_diagnostic(verified.diagnostic())?;
         last_diagnostic_digest = verified.digest();
         last_diagnostic_identity = Some((event_count, attempt));
         consumed_diagnostics = consumed_diagnostics
@@ -748,6 +761,11 @@ fn scan_authority(
     if consumed_diagnostics != diagnostic_count {
         return Err(corrupt("soak diagnostic inventory is not contiguous"));
     }
+    let report_facts = if event_count == 0 {
+        None
+    } else {
+        Some(report.finish()?)
+    };
     Ok(ScanResult {
         aggregate: builder.finish()?,
         last_database_head,
@@ -757,6 +775,7 @@ fn scan_authority(
         current_failed_attempts,
         last_diagnostic_digest,
         last_diagnostic_identity,
+        report_facts,
     })
 }
 
@@ -1113,7 +1132,7 @@ fn reject_existing_path(path: &Path) -> Result<()> {
     }
 }
 
-fn require_real_directory(path: &Path, context: &str) -> Result<()> {
+pub(crate) fn require_real_directory(path: &Path, context: &str) -> Result<()> {
     let metadata = fs::symlink_metadata(path).map_err(|error| io(context, error))?;
     if metadata.file_type().is_symlink() || !metadata.is_dir() {
         return Err(corrupt(format!("{context} is not a real directory")));
@@ -1121,7 +1140,7 @@ fn require_real_directory(path: &Path, context: &str) -> Result<()> {
     Ok(())
 }
 
-fn require_real_file(path: &Path, context: &str) -> Result<()> {
+pub(crate) fn require_real_file(path: &Path, context: &str) -> Result<()> {
     let metadata = fs::symlink_metadata(path).map_err(|error| io(context, error))?;
     if metadata.file_type().is_symlink() || !metadata.is_file() {
         return Err(corrupt(format!("{context} is not a real file")));
@@ -1162,7 +1181,7 @@ fn write_new_synced(path: &Path, bytes: &[u8]) -> Result<()> {
         .map_err(|error| io("sync soak control file", error))
 }
 
-fn sync_directory(path: &Path) -> Result<()> {
+pub(crate) fn sync_directory(path: &Path) -> Result<()> {
     File::open(path)
         .and_then(|directory| directory.sync_all())
         .map_err(|error| io("sync soak directory", error))

@@ -33,8 +33,10 @@ impl WorkerControlIdentity {
             ));
         }
         validate_root_namespace(root)?;
+        crate::report_store::require_unsealed_for_writer(root)?;
         let first = load_control_identity(root)?;
         validate_root_namespace(root)?;
+        crate::report_store::require_unsealed_for_writer(root)?;
         let second = load_control_identity(root)?;
         if first != second {
             return Err(corrupt(

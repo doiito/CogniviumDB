@@ -110,7 +110,7 @@ receipt和diagnostic完整字节；专项负例覆盖损坏、未知版本、截
 ## 尚未完成，不能据此宣称
 
 - 完整production profile仍缺Memory、GraphRAG、索引build/activate/catch-up/reclaim、retention、容量拒绝、credential轮换和受控fault；
-- 双槽加速state、只读最终报告及主机/内核/文件系统/leaf-device/延迟分布证据；
+- 双槽加速state；最终报告及主机/内核/文件系统/leaf-device证据已由ADR-0345交付，但逐操作延迟分布仍因event v1.1不可用而保持开放；
 - 每个持久边界的注入Error/panic/独立进程kill矩阵，以及非tmpfs持久盘上的多窗口重启smoke；
 - 真实near-full/ENOSPC、daemon credential轮换、静态数据密钥/KMS、24小时/7天/30天运行；
 - 当前提交原生x86-64和ARM64、物理HDD/NVMe介质与长期资源/SLO认证；

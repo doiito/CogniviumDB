@@ -69,6 +69,27 @@ target/production/cognivium-soak run \
 默认清空worker环境。只有确实需要的非secret变量才可用`--inherit-env NAME1,NAME2`显式传递；凭证不得进入命令行、控制文件、
 stdout或可提交报告。worker成功stdout是固定二进制收据，不是面向运维的文本接口。
 
+## 最终报告与封存
+
+达到冻结窗口数并确保最后窗口执行Full verify后，使用完全相同的四根生成最终报告：
+
+```bash
+target/production/cognivium-soak report \
+  --control-root /srv/cognivium-soak/control \
+  --database-root /srv/cognivium-soak/database \
+  --backup-root /srv/cognivium-soak/backups \
+  --restore-root /srv/cognivium-soak/restores
+```
+
+命令不打开Database；它与监督器争用同一个非阻塞独占锁，在锁内重新验证完整event/diagnostic authority，写入
+`control/report/FINAL.json`并封存run。发布使用content-addressed pending、文件sync、精确回读、hard-link no-replace和目录sync；
+重复执行返回同一报告，不覆盖原字节。封存后`run`和内部worker会在Database I/O前拒绝；需要增加窗口时必须在report前完成，不能
+删除`FINAL.json`继续原run。
+
+当前普通构建没有注入可验证源码revision，报告会包含`build_revision_unverified`。正式构建必须由受控发布流程显式设置
+`COGNIVIUM_BUILD_REVISION`和`COGNIVIUM_BUILD_DIRTY=false`后构建，并确保与`init --revision`一致。BLAKE3 seal只提供完整性，当前不
+冒充制品签名。Virtual Disk、rotational位、交叉编译和进程backend字节都不会被解释为物理介质证据。
+
 ## 只读检查
 
 监督器未持有写锁时，可执行：
@@ -79,12 +100,13 @@ target/production/cognivium-soak inspect \
 ```
 
 `inspect`会重新验证不可变身份、全部event/diagnostic摘要链、head连续性、操作覆盖和唯一尾部pending，不发布、不清理、不打开
-Database。重点检查`event_count`、`diagnostic_count`、`database_head`、`pending`、`decision`和`certified`。当前profile的合法完成
-结果仍为`decision="smoke_only"`与`certified=false`。
+Database。重点检查`event_count`、`diagnostic_count`、`database_head`、`pending`、`report`、`decision`、`eligible`和
+`certified`。`eligible`只表示事件聚合达到计划门槛；`certified`只在合法sealed报告的全部证据门禁通过后为true。当前profile的合法
+完成结果仍为`decision="smoke_only"`、sealed report与`certified=false`。
 
 ## 当前发布阻断项
 
-完整production profile、最终只读`report`、双槽加速state、所有业务持久边界kill矩阵、真实near-full/ENOSPC、原生x86-64与
-ARM64长时运行、独占物理HDD/NVMe介质以及真实24小时/7天/30天证据尚未关闭。详见
+完整production profile、逐操作延迟直方图、双槽加速state、所有业务持久边界kill矩阵、真实near-full/ENOSPC、原生x86-64与
+ARM64长时运行、独占物理HDD/NVMe及leaf物理计数、报告签名以及真实24小时/7天/30天证据尚未关闭。详见
 [根长稳Worker验证记录](SOAK_PRODUCT_WORKER_VERIFICATION.md)和
-[长稳认证控制面验证记录](SOAK_CERTIFICATION_VERIFICATION.md)。
+[长稳认证控制面验证记录](SOAK_CERTIFICATION_VERIFICATION.md)、[最终报告验证记录](SOAK_FINAL_REPORT_VERIFICATION.md)。

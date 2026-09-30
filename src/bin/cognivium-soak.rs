@@ -6,16 +6,22 @@ mod backup_restore;
 mod cli;
 #[path = "cognivium_soak/command.rs"]
 mod command;
+#[path = "cognivium_soak/environment.rs"]
+mod environment;
 #[path = "cognivium_soak/error.rs"]
 mod error;
 #[path = "cognivium_soak/identity.rs"]
 mod identity;
+#[path = "cognivium_soak/mounts.rs"]
+mod mounts;
 #[path = "cognivium_soak/oracle.rs"]
 mod oracle;
 #[path = "cognivium_soak/paths.rs"]
 mod paths;
 #[path = "cognivium_soak/profile.rs"]
 mod profile;
+#[path = "cognivium_soak/report.rs"]
+mod report;
 #[path = "cognivium_soak/resources.rs"]
 mod resources;
 #[path = "cognivium_soak/runtime_config.rs"]

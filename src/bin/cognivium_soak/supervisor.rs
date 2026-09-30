@@ -163,7 +163,8 @@ fn print_summary(
         "active_ns":aggregate.active_ns,
         "database_head":aggregate.final_database_head,
         "decision":decision_name(aggregate.decision),
-        "certified":aggregate.decision == CertificationDecision::Eligible,
+        "eligible":aggregate.decision == CertificationDecision::Eligible,
+        "certified":false,
         "volatile_test_only":volatile_test_only,
         "final_event_digest":hex(&aggregate.final_event_digest),
     });

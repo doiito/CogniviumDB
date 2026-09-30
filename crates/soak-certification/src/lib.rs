@@ -16,6 +16,10 @@ mod inspection;
 mod plan;
 mod protocol;
 mod protocol_wire;
+mod report_aggregate;
+mod report_namespace;
+mod report_schema;
+mod report_store;
 mod runner;
 mod store;
 mod wire;
@@ -31,6 +35,11 @@ pub use plan::{Architecture, CertificationTier, ControlLimits, CoverageMinimums,
 pub use protocol::{WindowReceipt, WindowRequest};
 pub use protocol_wire::{
     RECEIPT_BYTES as WINDOW_RECEIPT_BYTES, REQUEST_BYTES as WINDOW_REQUEST_BYTES,
+};
+pub use report_schema::{
+    BuildEvidence, FinalReportBody, FinalReportEnvironment, Hex16, Hex32, LeafDeviceEvidence,
+    OperationLatencyStatus, ReportBlocker, ReportStatus, RootRole, RootStorageEvidence,
+    RuntimeEvidence, StorageTopologyStatus, VerifiedFinalReport,
 };
 pub use runner::{
     AttemptProcessFacts, CompletedWindow, RunnerStep, SoakRunner, StderrEvidence, WindowExecution,

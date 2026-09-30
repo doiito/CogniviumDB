@@ -3,7 +3,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Output};
 
-use cognivium_soak_certification::{CertificationDecision, SoakStore};
+use cognivium_soak_certification::{CertificationDecision, ReportStatus, SoakStore};
 
 fn run(binary: &Path, arguments: &[&str]) -> Output {
     let output = Command::new(binary).args(arguments).output().unwrap();
@@ -120,6 +120,70 @@ fn root_soak_runs_three_real_process_windows_on_the_workspace_filesystem() {
             .join("window-00000000000000000001/BACKUP-MANIFEST.json")
             .is_file()
     );
+
+    let sealed = run(
+        &binary,
+        &[
+            "report",
+            "--control-root",
+            text(&control),
+            "--database-root",
+            text(&database),
+            "--backup-root",
+            text(&backups),
+            "--restore-root",
+            text(&restores),
+        ],
+    );
+    let sealed: serde_json::Value = serde_json::from_slice(&sealed.stdout).unwrap();
+    assert_eq!(sealed["status"], "sealed");
+    assert_eq!(sealed["event_count"], 3);
+    assert_eq!(sealed["certified"], false);
+    assert!(control.join("report/FINAL.json").is_file());
+
+    let sealed_inspection = SoakStore::inspect(&control).unwrap();
+    assert!(matches!(
+        sealed_inspection.report,
+        ReportStatus::Sealed {
+            cleanup_pending: false,
+            certified: false,
+            ..
+        }
+    ));
+    let rejected = run_failure(
+        &binary,
+        &[
+            "run",
+            "--control-root",
+            text(&control),
+            "--database-root",
+            text(&database),
+            "--backup-root",
+            text(&backups),
+            "--restore-root",
+            text(&restores),
+            "--max-attempts",
+            "1",
+        ],
+    );
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("SOAK_CONFLICT"));
+
+    let repeated = run(
+        &binary,
+        &[
+            "report",
+            "--control-root",
+            text(&control),
+            "--database-root",
+            text(&database),
+            "--backup-root",
+            text(&backups),
+            "--restore-root",
+            text(&restores),
+        ],
+    );
+    let repeated: serde_json::Value = serde_json::from_slice(&repeated.stdout).unwrap();
+    assert_eq!(repeated["report_digest"], sealed["report_digest"]);
 }
 
 #[test]

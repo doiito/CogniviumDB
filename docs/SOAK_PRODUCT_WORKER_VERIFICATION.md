@@ -66,7 +66,7 @@ attempt 2重放两个已提交稳定ingest，形成一个成功事件，最终he
 
 - `core-durable@1.0`有意只允许Smoke。Memory、GraphRAG、index build/activate/catch-up/reclaim、retention、容量拒绝、
   credential轮换和受控fault必须进入后续完整production profile；
-- 最终只读`report`、双槽加速状态、制品签名和正式认证发布流程；
+- 最终只读`report`、环境证据与封存已由ADR-0345交付；双槽加速状态、制品签名和跨报告正式认证发布流程仍开放；
 - 部分ingest及checkpoint/backup/restore每个持久边界的Error/panic/TERM/KILL/独立exit矩阵；
 - 原生x86-64与ARM64长时间运行和相同计划的互操作；
 - 可证明为真实旋转介质的独占物理HDD cold/warm/mixed与前台/维护干扰分布；

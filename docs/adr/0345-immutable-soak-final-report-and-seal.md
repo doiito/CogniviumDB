@@ -1,6 +1,6 @@
 # ADR 0345：不可变长稳最终报告、环境证据与封存协议
 
-- 状态：Accepted；设计冻结，按本文顺序实现
+- 状态：Accepted；最终报告、环境证据与封存协议已实现，production profile延迟wire及真实介质认证仍为Partial
 - 日期：2026-09-30
 - 关联：ADR-0031、ADR-0341～0344
 
@@ -175,6 +175,27 @@ event和diagnostic当前是线性强摘要链。最终封存是一次性authorit
 - x86-64与ARM64源码门禁通过；原生machine不匹配、tmpfs、虚拟盘、无leaf和无物理计数均产生明确blocker；
 - Smoke真实持久盘E2E生成`FINAL.json`且`certified=false`，随后run/worker拒绝，重复report返回相同digest；
 - 所有新增生产源码低于3000行，strict Clippy、全workspace测试、production build、正式文档和ARM64固定工具链门禁通过。
+
+## 实施结果
+
+独立`report_schema`、`report_aggregate`、`report_namespace`和`report_store`模块已按本文依赖方向交付。`FINAL.json`使用typed
+canonical JSON、body digest和domain-separated seal；`report/`只接受唯一final与content-addressed pending。发布在与监督器相同的
+独占锁内完成完整authority单遍扫描、完成判定、create-new写入、sync、精确回读、hard-link no-replace、目录sync和pending清理。
+完整/截断pending、final已安装但pending未清理及幂等重复report均已覆盖；unknown成员、symlink、损坏final、不同内容和活跃writer
+失败关闭。final存在或pending未决时，监督器open及worker身份读取在Database I/O前拒绝，`inspect`仍能只读返回unsealed/pending/sealed
+typed状态。
+
+根命令已增加`report`，并把mountinfo解析抽成`mounts`共通模块供路径准入和报告复用。构建脚本记录Cargo实际rustc的release/host/commit，
+运行时通过safe uname、受限`/etc/os-release`、mountinfo和最多64设备/16层的sysfs遍历记录四根证据。源码revision未由正式构建流程注入、
+Virtual Disk、leaf物理计数不可用和event v1.1无逐操作直方图都会形成稳定blocker；本机结果不会被升级为物理HDD或生产证书。
+
+控制crate现有46项测试，新增覆盖规范/unknown/duplicate/pretty JSON、tamper、完成条件、最终verify、未决attempt、锁竞争、完整/截断
+pending恢复、final+pending清理、封存后拒写和symlink。真实workspace ext4多进程E2E已执行`init -> 三个worker窗口 -> report ->
+inspect -> 拒绝run -> 重复report`，报告保持`certified=false`且重复摘要相同。具体证据见
+[最终报告验证记录](../SOAK_FINAL_REPORT_VERIFICATION.md)。
+
+当前event/receipt仍是唯一开发期v1.1，逐操作query/write/maintenance延迟只保存不可逆摘要，首版报告按设计输出
+`unavailable_in_event_1_1`。production profile wire、外部物理设备attestation/leaf计数、双原生真实时长与制品签名仍须后续切片关闭。
 
 ## 不采用
 

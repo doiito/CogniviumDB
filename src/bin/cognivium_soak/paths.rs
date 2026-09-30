@@ -54,7 +54,7 @@ impl RuntimeRoots {
             }
         }
         let volatile_test_only = values.iter().try_fold(false, |found, (_, path)| {
-            is_volatile(path).map(|v| found || v)
+            crate::mounts::is_volatile(path).map(|value| found || value)
         })?;
         Ok(Self {
             control,
@@ -155,80 +155,9 @@ fn overlaps(left: &Path, right: &Path) -> bool {
     left == right || left.starts_with(right) || right.starts_with(left)
 }
 
-fn is_volatile(path: &Path) -> Result<bool> {
-    if path.starts_with("/tmp") || path.starts_with("/dev/shm") {
-        return Ok(true);
-    }
-    let mountinfo = fs::read_to_string("/proc/self/mountinfo")
-        .map_err(|error| AppError::new("SOAK_COMMAND_IO", format!("read mountinfo: {error}")))?;
-    let mut selected: Option<(usize, &str)> = None;
-    for line in mountinfo.lines() {
-        let Some((left, right)) = line.split_once(" - ") else {
-            return Err(AppError::corrupt("mountinfo line has no separator"));
-        };
-        let mut fields = left.split_ascii_whitespace();
-        let mount = fields
-            .nth(4)
-            .ok_or_else(|| AppError::corrupt("mountinfo line has no mount point"))?;
-        let mount = decode_mount_path(mount)?;
-        if path.starts_with(&mount) {
-            let fstype = right
-                .split_ascii_whitespace()
-                .next()
-                .ok_or_else(|| AppError::corrupt("mountinfo line has no filesystem type"))?;
-            let length = mount.as_os_str().len();
-            if selected.is_none_or(|(current, _)| length > current) {
-                selected = Some((length, fstype));
-            }
-        }
-    }
-    let (_, fstype) = selected.ok_or_else(|| AppError::corrupt("path has no mountinfo entry"))?;
-    Ok(matches!(fstype, "tmpfs" | "ramfs"))
-}
-
-fn decode_mount_path(value: &str) -> Result<PathBuf> {
-    let bytes = value.as_bytes();
-    let mut output = Vec::with_capacity(bytes.len());
-    let mut index = 0;
-    while index < bytes.len() {
-        if bytes[index] == b'\\' {
-            if index + 3 >= bytes.len()
-                || !bytes[index + 1..=index + 3]
-                    .iter()
-                    .all(|value| matches!(value, b'0'..=b'7'))
-            {
-                return Err(AppError::corrupt("mountinfo path escape is invalid"));
-            }
-            let decoded = (bytes[index + 1] - b'0') * 64
-                + (bytes[index + 2] - b'0') * 8
-                + (bytes[index + 3] - b'0');
-            output.push(decoded);
-            index += 4;
-        } else {
-            output.push(bytes[index]);
-            index += 1;
-        }
-    }
-    use std::os::unix::ffi::OsStringExt;
-    Ok(PathBuf::from(std::ffi::OsString::from_vec(output)))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn mount_path_decoder_handles_kernel_octal_escapes() {
-        use std::os::unix::ffi::OsStrExt;
-        assert_eq!(
-            decode_mount_path("/data\\040disk\\134root")
-                .unwrap()
-                .as_os_str()
-                .as_bytes(),
-            b"/data disk\\root"
-        );
-        assert!(decode_mount_path("/bad\\09x").is_err());
-    }
 
     #[test]
     fn overlap_is_symmetric_and_component_aware() {

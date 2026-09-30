@@ -6,12 +6,14 @@ use cognivium_common::Result;
 use tempfile::tempdir;
 
 use crate::{
-    Architecture, AttemptDiagnostic, AttemptProcessFacts, CertificationDecision, CertificationTier,
-    CompletedWindow, ControlLimits, Coverage, CoverageMinimums, FailureStage, OperationCounts,
-    PendingPublication, ResourceObservation, RunnerStep, SoakEvent, SoakPlan, SoakRunner,
-    SoakStore, StderrEvidence, WindowExecution, WindowExecutor, WindowFailure, WindowReceipt,
-    WindowRequest, WorkerControlIdentity, WorkloadKey, WorkloadPlan, WorkloadProvider,
-    WorkloadRegistry,
+    Architecture, AttemptDiagnostic, AttemptProcessFacts, BuildEvidence, CertificationDecision,
+    CertificationTier, CompletedWindow, ControlLimits, Coverage, CoverageMinimums, FailureStage,
+    FinalReportEnvironment, Hex32, OperationCounts, OperationLatencyStatus, PendingPublication,
+    ReportBlocker, ReportStatus, ResourceObservation, RootRole, RootStorageEvidence, RunnerStep,
+    RuntimeEvidence, SoakEvent, SoakPlan, SoakRunner, SoakStore, StderrEvidence,
+    StorageTopologyStatus, VerifiedFinalReport, WindowExecution, WindowExecutor, WindowFailure,
+    WindowReceipt, WindowRequest, WorkerControlIdentity, WorkloadKey, WorkloadPlan,
+    WorkloadProvider, WorkloadRegistry,
 };
 
 #[derive(Debug)]
@@ -1426,5 +1428,309 @@ fn symlink_in_events_namespace_is_rejected() {
         root.join("events/00000000000000000000.event"),
     )
     .unwrap();
+    assert_eq!(SoakStore::open(&root).unwrap_err().code, "SOAK_CORRUPT");
+}
+
+fn report_environment(plan: &SoakPlan) -> FinalReportEnvironment {
+    let revision = plan.revision[..usize::from(plan.revision_bytes)]
+        .iter()
+        .map(|value| format!("{value:02x}"))
+        .collect::<String>();
+    let architecture = match plan.architecture {
+        Architecture::X86_64 => "x86_64",
+        Architecture::Aarch64 => "aarch64",
+    };
+    let roles = [
+        RootRole::Control,
+        RootRole::Database,
+        RootRole::Backup,
+        RootRole::Restore,
+    ];
+    FinalReportEnvironment {
+        build: BuildEvidence {
+            package_rust_version: "1.98.1".into(),
+            rustc_release: "1.98.1".into(),
+            rustc_host: format!("{architecture}-unknown-linux-gnu"),
+            rustc_commit: Some("0123456789abcdef".into()),
+            source_revision: Some(revision),
+            source_dirty: Some(plan.dirty),
+        },
+        runtime: RuntimeEvidence {
+            os_id: "test".into(),
+            os_version_id: "1".into(),
+            kernel_release: "6.1.0".into(),
+            kernel_machine: architecture.into(),
+            compile_target_arch: architecture.into(),
+            native_execution: true,
+        },
+        roots: roles
+            .into_iter()
+            .enumerate()
+            .map(|(index, role)| RootStorageEvidence {
+                role,
+                canonical_path_digest: Hex32::new([index as u8 + 1; 32]),
+                filesystem: "overlay".into(),
+                mount_source: "overlay".into(),
+                mount_major_minor: format!("0:{}", index + 1),
+                read_only: false,
+                volatile: false,
+                topology_status: StorageTopologyStatus::NotBlockDevice,
+                leaf_devices: Vec::new(),
+                physical_media_verified: false,
+                physical_io_available: false,
+            })
+            .collect(),
+        profile_production_ready: false,
+        operation_latency_status: OperationLatencyStatus::UnavailableInEvent1_1,
+    }
+}
+
+fn completed_report_store(
+    root: &std::path::Path,
+) -> (SoakPlan, WorkloadPlan, FinalReportEnvironment) {
+    let (plan, workload) = bound_plan(CertificationTier::Smoke);
+    let environment = report_environment(&plan);
+    let mut store = SoakStore::initialize(root, plan.clone(), workload.clone()).unwrap();
+    let event = workload_event(&plan, &workload, 0, [0; 32], 0);
+    store.append(&event).unwrap();
+    drop(store);
+    (plan, workload, environment)
+}
+
+#[test]
+fn final_report_is_canonical_idempotent_and_fences_all_writers() {
+    let temporary = tempdir().unwrap();
+    let root = temporary.path().join("soak");
+    let (_plan, _workload, environment) = completed_report_store(&root);
+
+    let report = SoakStore::publish_final_report(&root, environment.clone()).unwrap();
+    assert!(!report.body().verdict.certified);
+    assert!(
+        report
+            .body()
+            .verdict
+            .blockers
+            .contains(&ReportBlocker::SmokeTier)
+    );
+    assert!(
+        report
+            .body()
+            .verdict
+            .blockers
+            .contains(&ReportBlocker::OperationLatencyMissing)
+    );
+    assert_eq!(
+        VerifiedFinalReport::decode(report.bytes())
+            .unwrap()
+            .digest(),
+        report.digest()
+    );
+    let persisted = fs::read(root.join("report/FINAL.json")).unwrap();
+    assert_eq!(persisted, report.bytes());
+
+    let mut changed_environment = environment;
+    changed_environment.build.rustc_release = "9.9.9".into();
+    let repeated = SoakStore::publish_final_report(&root, changed_environment).unwrap();
+    assert_eq!(repeated.bytes(), report.bytes());
+    assert_eq!(SoakStore::open(&root).unwrap_err().code, "SOAK_CONFLICT");
+    assert_eq!(
+        WorkerControlIdentity::load(&root).unwrap_err().code,
+        "SOAK_CONFLICT"
+    );
+    let inspection = SoakStore::inspect(&root).unwrap();
+    assert!(matches!(
+        inspection.report,
+        ReportStatus::Sealed {
+            digest,
+            cleanup_pending: false,
+            certified: false,
+        } if digest == report.digest()
+    ));
+}
+
+#[test]
+fn final_report_requires_completion_final_verify_and_no_unresolved_attempt() {
+    let temporary = tempdir().unwrap();
+    let empty_root = temporary.path().join("empty");
+    let (empty_plan, empty_workload) = bound_plan(CertificationTier::Smoke);
+    let environment = report_environment(&empty_plan);
+    drop(SoakStore::initialize(&empty_root, empty_plan, empty_workload).unwrap());
+    assert_eq!(
+        SoakStore::publish_final_report(&empty_root, environment)
+            .unwrap_err()
+            .code,
+        "SOAK_CONFLICT"
+    );
+
+    let no_verify_root = temporary.path().join("no-verify");
+    let mut workload = workload();
+    workload.verify_every_windows = 0;
+    let mut plan = plan(CertificationTier::Smoke);
+    plan.workload_digest = workload.digest().unwrap();
+    let environment = report_environment(&plan);
+    let mut store = SoakStore::initialize(&no_verify_root, plan.clone(), workload.clone()).unwrap();
+    store
+        .append(&workload_event(&plan, &workload, 0, [0; 32], 0))
+        .unwrap();
+    drop(store);
+    assert_eq!(
+        SoakStore::publish_final_report(&no_verify_root, environment)
+            .unwrap_err()
+            .code,
+        "SOAK_CONFLICT"
+    );
+
+    let failed_root = temporary.path().join("failed");
+    let (plan, workload, environment) = completed_report_store(&failed_root);
+    let mut store = SoakStore::open(&failed_root).unwrap();
+    store
+        .append_diagnostic(&diagnostic(&plan, 1, 1, [0; 32]))
+        .unwrap();
+    drop(store);
+    assert_eq!(
+        SoakStore::publish_final_report(&failed_root, environment)
+            .unwrap_err()
+            .code,
+        "SOAK_CONFLICT"
+    );
+    assert_eq!(workload.key.id, "builtin.production");
+}
+
+#[test]
+fn final_report_recovers_complete_and_truncated_owned_pending() {
+    let temporary = tempdir().unwrap();
+    let root = temporary.path().join("soak");
+    let (plan, _workload, environment) = completed_report_store(&root);
+    let report = SoakStore::publish_final_report(&root, environment.clone()).unwrap();
+    let final_path = root.join("report/FINAL.json");
+    let digest = Hex32::new(report.digest());
+    let pending = root.join(format!("report/FINAL-{digest:?}.pending"));
+
+    fs::rename(&final_path, &pending).unwrap();
+    let recovered = SoakStore::publish_final_report(&root, environment.clone()).unwrap();
+    assert_eq!(recovered.digest(), report.digest());
+    assert!(final_path.exists());
+    assert!(!pending.exists());
+
+    fs::rename(&final_path, &pending).unwrap();
+    fs::write(&pending, b"{\n").unwrap();
+    let rebuilt = SoakStore::publish_final_report(&root, environment).unwrap();
+    assert_eq!(rebuilt.digest(), report.digest());
+    assert!(final_path.exists());
+    assert!(!pending.exists());
+
+    fs::hard_link(&final_path, &pending).unwrap();
+    let cleaned = SoakStore::publish_final_report(&root, report_environment(&plan)).unwrap();
+    assert_eq!(cleaned.digest(), report.digest());
+    assert!(!pending.exists());
+}
+
+#[test]
+fn final_report_reader_rejects_unknown_duplicate_and_noncanonical_json() {
+    let temporary = tempdir().unwrap();
+    let root = temporary.path().join("soak");
+    let (_plan, _workload, environment) = completed_report_store(&root);
+    let report = SoakStore::publish_final_report(&root, environment).unwrap();
+
+    let mut value: serde_json::Value =
+        serde_json::from_slice(&report.bytes()[..report.bytes().len() - 1]).unwrap();
+    value
+        .as_object_mut()
+        .unwrap()
+        .insert("unknown".into(), serde_json::json!(1));
+    let mut unknown = serde_json::to_vec(&value).unwrap();
+    unknown.push(b'\n');
+    assert_eq!(
+        VerifiedFinalReport::decode(&unknown).unwrap_err().code,
+        "SOAK_CORRUPT"
+    );
+
+    let canonical = std::str::from_utf8(report.bytes()).unwrap();
+    let duplicate = canonical.replacen("{\"schema\":", "{\"schema\":\"duplicate\",\"schema\":", 1);
+    assert_eq!(
+        VerifiedFinalReport::decode(duplicate.as_bytes())
+            .unwrap_err()
+            .code,
+        "SOAK_CORRUPT"
+    );
+
+    let mut pretty = serde_json::to_vec_pretty(
+        &serde_json::from_slice::<serde_json::Value>(&report.bytes()[..report.bytes().len() - 1])
+            .unwrap(),
+    )
+    .unwrap();
+    pretty.push(b'\n');
+    assert_eq!(
+        VerifiedFinalReport::decode(&pretty).unwrap_err().code,
+        "SOAK_CORRUPT"
+    );
+}
+
+#[test]
+fn incomplete_report_pending_is_visible_but_fences_writers() {
+    let temporary = tempdir().unwrap();
+    let root = temporary.path().join("soak");
+    let (_plan, _workload, _environment) = completed_report_store(&root);
+    let expected = Hex32::new([0x55; 32]);
+    let pending = root.join(format!("report/FINAL-{expected:?}.pending"));
+    fs::write(&pending, b"{\n").unwrap();
+
+    let inspection = SoakStore::inspect(&root).unwrap();
+    assert!(matches!(
+        inspection.report,
+        ReportStatus::Pending {
+            digest,
+            complete: false,
+        } if digest == [0x55; 32]
+    ));
+    assert_eq!(SoakStore::open(&root).unwrap_err().code, "SOAK_CONFLICT");
+    assert!(pending.exists());
+}
+
+#[test]
+fn final_report_rejects_tamper_unknown_members_and_active_writer() {
+    let temporary = tempdir().unwrap();
+    let locked_root = temporary.path().join("locked");
+    let (plan, workload) = bound_plan(CertificationTier::Smoke);
+    let environment = report_environment(&plan);
+    let store = SoakStore::initialize(&locked_root, plan, workload).unwrap();
+    assert_eq!(
+        SoakStore::publish_final_report(&locked_root, environment)
+            .unwrap_err()
+            .code,
+        "SOAK_CONFLICT"
+    );
+    drop(store);
+
+    let root = temporary.path().join("tamper");
+    let (_plan, _workload, environment) = completed_report_store(&root);
+    SoakStore::publish_final_report(&root, environment).unwrap();
+    let path = root.join("report/FINAL.json");
+    let mut bytes = fs::read(&path).unwrap();
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 1;
+    fs::write(&path, &bytes).unwrap();
+    assert_eq!(SoakStore::inspect(&root).unwrap_err().code, "SOAK_CORRUPT");
+    assert_eq!(SoakStore::open(&root).unwrap_err().code, "SOAK_CORRUPT");
+
+    let unknown_root = temporary.path().join("unknown");
+    let (_plan, _workload, _environment) = completed_report_store(&unknown_root);
+    fs::write(unknown_root.join("report/other.json"), b"{}\n").unwrap();
+    assert_eq!(
+        SoakStore::open(&unknown_root).unwrap_err().code,
+        "SOAK_CORRUPT"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn symlink_in_report_namespace_is_rejected_without_following_it() {
+    use std::os::unix::fs::symlink;
+
+    let temporary = tempdir().unwrap();
+    let root = temporary.path().join("soak");
+    let (_plan, _workload, _environment) = completed_report_store(&root);
+    symlink(root.join("PLAN.bin"), root.join("report/FINAL.json")).unwrap();
+    assert_eq!(SoakStore::inspect(&root).unwrap_err().code, "SOAK_CORRUPT");
     assert_eq!(SoakStore::open(&root).unwrap_err().code, "SOAK_CORRUPT");
 }
