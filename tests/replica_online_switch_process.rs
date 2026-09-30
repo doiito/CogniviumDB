@@ -89,6 +89,8 @@ fn start_scrub_server(
                 "65536",
                 "--replica-scrub-leaves",
                 "1",
+                "--replica-scrub-deadline-ms",
+                "5000",
                 "--replica-scrub-interval-ms",
                 &scrub_interval_millis.to_string(),
                 "--replica-scrub-failure-backoff-ms",
@@ -168,7 +170,11 @@ fn request(
 }
 
 fn wait_for_head(address: &str, expected: u64) {
-    let deadline = Instant::now() + Duration::from_secs(45);
+    wait_for_head_with_timeout(address, expected, Duration::from_secs(45));
+}
+
+fn wait_for_head_with_timeout(address: &str, expected: u64, timeout: Duration) {
+    let deadline = Instant::now() + timeout;
     loop {
         if let Some((200, body)) = request(address, "GET", "/health/ready", "", "")
             && body["commit_seq"] == expected
@@ -227,7 +233,7 @@ fn cursor_revision(cursor: &serde_json::Value) -> u64 {
 }
 
 fn wait_for_ready_status(address: &str, expected: u16) {
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         if request(address, "GET", "/health/ready", "", "")
             .is_some_and(|(status, _)| status == expected)
@@ -485,7 +491,7 @@ fn real_server_scrub_resumes_detects_damage_and_recovers_on_verified_refresh() {
         cursor_revision(cursor) > before_restart_revision
     });
     assert!(cursor_revision(&resumed) > before_restart_revision);
-    let vulnerable = wait_for_cursor(&replica_path, "unverified Merkle leaf", |cursor| {
+    let _ = wait_for_cursor(&replica_path, "unverified Merkle leaf", |cursor| {
         let mode = &cursor["file_mode"];
         mode["mode"] == "merkle"
             && mode["leaf_count"]
@@ -494,10 +500,11 @@ fn real_server_scrub_resumes_detects_damage_and_recovers_on_verified_refresh() {
     });
     drop(server);
 
-    // A longer first scrub interval makes the ordering deterministic: the
-    // daemon opens the old active generation, the installer publishes a fully
-    // verified successor, and only then is the old generation damaged.
-    let mut server = start_scrub_server(&replica_path, &address, 10_000, 20_000);
+    // Refresh is deliberately later than the bounded startup, installation,
+    // scrub interval and scrub batch deadlines. Re-reading the live cursor
+    // after installation avoids corrupting a leaf already covered while the
+    // successor was built.
+    let mut server = start_scrub_server(&replica_path, &address, 10_000, 120_000);
     wait_for_head(&address, 1);
     let packages = LocalPackageStore::open(
         source_path.join("replication"),
@@ -515,10 +522,18 @@ fn real_server_scrub_resumes_detects_damage_and_recovers_on_verified_refresh() {
     )
     .unwrap();
     assert_eq!(installed.installed_head, 2);
-    corrupt_cursor_file(&first_generation, &vulnerable);
 
+    let vulnerable = wait_for_cursor(&replica_path, "current unverified Merkle leaf", |cursor| {
+        let mode = &cursor["file_mode"];
+        mode["mode"] == "merkle"
+            && mode["leaf_count"]
+                .as_u64()
+                .is_some_and(|count| count > cursor["next_leaf"].as_u64().unwrap_or(count))
+    });
+    corrupt_cursor_file(&first_generation, &vulnerable);
     wait_for_ready_status(&address, 503);
-    wait_for_head(&address, 2);
+
+    wait_for_head_with_timeout(&address, 2, Duration::from_secs(150));
     let installed_digest = serde_json::to_value(&installed.generation_digest).unwrap();
     wait_for_cursor(&replica_path, "new generation binding", |cursor| {
         cursor["generation_digest"] == installed_digest
