@@ -136,8 +136,8 @@ P50/P95/P99、RSS/磁盘/债务首末峰值、错误与重试、故障/恢复、
 发布、目录同步、单写者锁、尾部pending协调、O(1)聚合内存和等级不升级判定均已进入独立safe Rust crate。ADR-0342/0343
 补齐工作负载/请求/收据/诊断合同与有界进程执行器；ADR-0344已完成第3步的Core Durable纵向切片：根监督器不打开Database，
 每窗口独立worker执行稳定幂等写入、current/historical/Strict查询、checkpoint、Full verify、backup和恢复验证，并通过持久ext4
-三窗口及“业务提交后收据丢失”进程E2E。双槽加速状态、最终只读report、第4步完整production工作负载、逐持久边界kill矩阵
-及第5步真实时长/双原生/物理介质仍未完成，因此整体状态仍为`Partial`。详细证据及开放门禁见
+三窗口及“业务提交后收据丢失”进程E2E。双槽加速状态、最终只读report和逐持久边界kill矩阵已经交付；第4步完整production
+工作负载现由ADR-0350冻结模块化细节设计，其实现以及第5步真实时长/双原生/物理介质仍未完成，因此整体状态仍为`Partial`。详细证据及开放门禁见
 [长稳认证控制面验证记录](../SOAK_CERTIFICATION_VERIFICATION.md)与
 [根长稳Worker验证记录](../SOAK_PRODUCT_WORKER_VERIFICATION.md)。
 
