@@ -1,6 +1,7 @@
 use cogniviumdb::engine::MetricsSnapshot;
 use cogniviumdb::model::{
-    EvidenceBundle, IngestResponse, ManagedWriteResponse, ObservationStatus, QueryResponse,
+    EvidenceBundle, IngestResponse, ManagedWriteResponse, MemorySearchResponse, ObservationStatus,
+    QueryResponse,
 };
 
 use crate::error::Result;
@@ -69,6 +70,19 @@ impl WindowOracle {
         self.count(kind, 1);
     }
 
+    pub fn memory_search(&mut self, kind: &[u8], response: &MemorySearchResponse) -> Result<()> {
+        self.oracle.update(b"memory-search");
+        put_bytes(&mut self.oracle, kind);
+        self.oracle.update(&response.snapshot_seq.to_le_bytes());
+        self.oracle.update(&response.effective_at.to_le_bytes());
+        for record in &response.records {
+            let bytes = serde_json::to_vec(record)?;
+            put_bytes(&mut self.oracle, &bytes);
+        }
+        self.count(kind, response.records.len() as u64);
+        Ok(())
+    }
+
     pub fn query(&mut self, kind: &[u8], response: &QueryResponse) -> Result<()> {
         self.oracle.update(b"query");
         put_bytes(&mut self.oracle, kind);
@@ -83,7 +97,15 @@ impl WindowOracle {
     }
 
     pub fn retrieval(&mut self, response: &EvidenceBundle) {
-        self.oracle.update(b"retrieval");
+        self.retrieval_kind(b"retrieval", response);
+    }
+
+    pub fn graph_retrieval(&mut self, response: &EvidenceBundle) {
+        self.retrieval_kind(b"graph-retrieval", response);
+    }
+
+    fn retrieval_kind(&mut self, kind: &[u8], response: &EvidenceBundle) {
+        self.oracle.update(kind);
         self.oracle.update(&response.snapshot_seq.to_le_bytes());
         let mut facts = response
             .facts
@@ -102,7 +124,7 @@ impl WindowOracle {
                 put_bytes(&mut self.oracle, channel.as_bytes());
             }
         }
-        self.count(b"retrieval_facts", facts.len() as u64);
+        self.count(kind, facts.len() as u64);
         self.count(b"retrieval_evidence", response.evidence.len() as u64);
     }
 

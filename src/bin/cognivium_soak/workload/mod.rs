@@ -4,6 +4,7 @@ use cogniviumdb::model::ManagedWriteResponse;
 use crate::error::{AppError, Result};
 use crate::window_program::PlannedMutation;
 
+mod graph;
 mod knowledge;
 mod maintenance;
 mod memory;
@@ -11,6 +12,7 @@ mod planned_identity;
 mod resources;
 mod retrieval;
 
+pub(crate) use graph::execute as execute_graph;
 pub(crate) use knowledge::execute as execute_business;
 pub(crate) use maintenance::execute as execute_maintenance;
 pub(crate) use memory::execute_writes as execute_memory_writes;
@@ -142,6 +144,8 @@ mod tests {
         execute_memory_once(&database, &workload, &request, &program);
         assert_eq!(database.metrics().unwrap().commit_seq, 20);
         let first_memories = memory_ids(&database, &workload);
+        execute_retrieval_once(&database, &workload, &first);
+        execute_graph_once(&database, &workload, &first);
         let replay = execute_once(&database, &plan, &workload, &request, &program);
         execute_memory_once(&database, &workload, &request, &program);
         assert_eq!(database.metrics().unwrap().commit_seq, 20);
@@ -229,5 +233,61 @@ mod tests {
         }
         ids.sort();
         ids
+    }
+
+    fn execute_retrieval_once(
+        database: &Database,
+        workload: &cognivium_soak_certification::WorkloadPlan,
+        witnesses: &[BusinessWitness],
+    ) {
+        let mut oracle = WindowOracle::new([8; 32]);
+        let mut operations = OperationCounts::default();
+        let mut latency = OperationLatencyRecorder::default();
+        retrieval::execute(
+            database,
+            workload,
+            20,
+            witnesses,
+            &mut oracle,
+            &mut operations,
+            &mut latency,
+        )
+        .unwrap();
+        assert_eq!(
+            operations.query,
+            u64::from(workload.current_queries_per_window + workload.retrieval_queries_per_window)
+        );
+        assert_eq!(
+            operations.historical_query,
+            u64::from(workload.historical_queries_per_window)
+        );
+        latency.finish(operations, u64::MAX).unwrap();
+        let _ = oracle.finish();
+    }
+
+    fn execute_graph_once(
+        database: &Database,
+        workload: &cognivium_soak_certification::WorkloadPlan,
+        witnesses: &[BusinessWitness],
+    ) {
+        let mut oracle = WindowOracle::new([9; 32]);
+        let mut operations = OperationCounts::default();
+        let mut latency = OperationLatencyRecorder::default();
+        graph::execute(
+            database,
+            workload,
+            20,
+            witnesses,
+            &mut oracle,
+            &mut operations,
+            &mut latency,
+        )
+        .unwrap();
+        assert_eq!(
+            operations.graph_query,
+            u64::from(workload.graph_queries_per_window)
+        );
+        latency.finish(operations, u64::MAX).unwrap();
+        let _ = oracle.finish();
     }
 }

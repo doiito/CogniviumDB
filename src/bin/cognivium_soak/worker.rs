@@ -117,6 +117,15 @@ pub fn execute(args: &WorkerArgs) -> Result<Vec<u8>> {
         &mut operations,
         &mut operation_latency,
     )?;
+    crate::workload::execute_graph(
+        &database,
+        workload,
+        database_head_after,
+        &ingests,
+        &mut oracle,
+        &mut operations,
+        &mut operation_latency,
+    )?;
     crate::workload::execute_maintenance(
         &database,
         &runtime,

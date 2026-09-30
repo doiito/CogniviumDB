@@ -214,6 +214,7 @@ fn planned_observation(
     identity: PlannedIdentity<'_>,
     workload: &WorkloadPlan,
 ) -> Result<ObservationInput> {
+    let tenant = identity.tenant()?;
     let token = identity.token();
     let text = format!("{token} 生产知识与服务器恢复验证 agent knowledge");
     if text.len() > workload.max_text_bytes as usize {
@@ -229,7 +230,7 @@ fn planned_observation(
     Ok(ObservationInput {
         subject: identity.urn("entity"),
         predicate: "records".into(),
-        object: TypedValue::String(format!("durable-object-{token}")),
+        object: TypedValue::Resource(format!("urn:cognivium:soak:graph-hub:{tenant}")),
         valid_from: 1,
         valid_to: None,
         confidence: 0.99,

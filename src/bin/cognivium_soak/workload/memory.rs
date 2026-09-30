@@ -2,7 +2,10 @@ use cognivium_soak_certification::{
     OperationCounts, OperationLatencyClass, WindowRequest, WorkloadPlan,
 };
 use cogniviumdb::Database;
-use cogniviumdb::model::{MemoryKind, MemoryRecord, MemoryWriteRequest};
+use cogniviumdb::model::{
+    MemoryKind, MemoryRecord, MemorySearchRequest, MemorySearchResponse, MemoryTextMode,
+    MemoryWriteRequest,
+};
 
 use super::execute_managed_write;
 use super::planned_identity::PlannedIdentity;
@@ -60,23 +63,24 @@ fn execute_bundle(
     }
 
     let durable_id = durable_identity.stable_id("memory-durable");
+    let durable_token = durable_identity.token();
+    let event_time = logical_event_time(program.execution_sequence(), ordinal)?;
+    let memory_kind = durable_kind(program.execution_sequence(), ordinal, workload)?;
+    let agent_id = format!("soak-agent-{tenant}");
     let durable_request = MemoryWriteRequest {
         id: Some(durable_id.clone()),
-        kind: durable_kind(program.execution_sequence(), ordinal, workload)?,
-        agent_id: format!("soak-agent-{tenant}"),
+        kind: memory_kind,
+        agent_id: agent_id.clone(),
         content: serde_json::json!({
             "identity": durable_identity.digest(),
             "sequence": program.execution_sequence(),
             "ordinal": ordinal,
             "state": "durable"
         }),
-        text: format!(
-            "{} 持久记忆 production durable memory",
-            durable_identity.token()
-        ),
+        text: format!("{} 持久记忆 production durable memory", durable_token),
         source_digest: Some(durable_identity.digest()),
         provenance_ids: Vec::new(),
-        event_time: Some(logical_event_time(program.execution_sequence(), ordinal)?),
+        event_time: Some(event_time),
         expires_at: None,
         expected_version: None,
     };
@@ -100,7 +104,7 @@ fn execute_bundle(
     let expiring_request = MemoryWriteRequest {
         id: Some(expiring_id.clone()),
         kind: MemoryKind::Working,
-        agent_id: format!("soak-agent-{tenant}"),
+        agent_id: agent_id.clone(),
         content: serde_json::json!({
             "identity": expiring_identity.digest(),
             "sequence": program.execution_sequence(),
@@ -113,7 +117,7 @@ fn execute_bundle(
         ),
         source_digest: None,
         provenance_ids: Vec::new(),
-        event_time: Some(logical_event_time(program.execution_sequence(), ordinal)?),
+        event_time: Some(event_time),
         expires_at: Some(expires_at),
         expected_version: None,
     };
@@ -127,6 +131,35 @@ fn execute_bundle(
         expiring.expected_commit_seq,
     )?;
     oracle.managed_write(b"memory-expiring", expiring, &expiring_response);
+
+    let search = MemorySearchRequest {
+        agent_id: Some(agent_id),
+        kinds: vec![memory_kind],
+        text: Some(format!("{durable_token} 持久记忆")),
+        text_mode: MemoryTextMode::All,
+        event_from: Some(event_time),
+        event_to: Some(
+            event_time
+                .checked_add(1)
+                .ok_or_else(|| AppError::limit("memory event range overflows"))?,
+        ),
+        snapshot_seq: Some(expiring.expected_commit_seq),
+        effective_at: Some(
+            i64::try_from(request.issued_unix_ms)
+                .map_err(|_| AppError::limit("memory effective time exceeds i64"))?,
+        ),
+        limit: usize::try_from(workload.max_results_per_operation)
+            .map_err(|_| AppError::limit("memory result limit exceeds usize"))?
+            .min(1_000),
+        max_candidates: usize::try_from(workload.max_query_scan_rows)
+            .unwrap_or(100_000)
+            .min(100_000),
+        deadline_ms: workload.window_deadline_ms.min(30_000),
+        trace: true,
+    };
+    let response = database.search_memories(&tenant, &search)?;
+    validate_search(&response, &durable_id, expiring.expected_commit_seq)?;
+    oracle.memory_search(b"memory-joint", &response)?;
 
     Ok(())
 }
@@ -181,6 +214,25 @@ fn validate_memory(
     {
         return Err(AppError::corrupt(
             "memory readback differs from its planned business mutation",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_search(
+    response: &MemorySearchResponse,
+    expected_id: &str,
+    expected_snapshot: u64,
+) -> Result<()> {
+    if response.snapshot_seq != expected_snapshot
+        || response.records.len() != 1
+        || response.records[0].id != expected_id
+        || response.records[0].tenant_id.is_empty()
+        || response.records[0].deleted
+        || response.trace.is_none()
+    {
+        return Err(AppError::corrupt(
+            "memory joint query differs from its fixed-snapshot oracle",
         ));
     }
     Ok(())
