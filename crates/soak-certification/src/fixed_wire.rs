@@ -136,6 +136,10 @@ pub(crate) fn put_u64(output: &mut [u8], offset: usize, value: u64) {
     output[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
 }
 
+pub(crate) fn put_i32(output: &mut [u8], offset: usize, value: i32) {
+    output[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+}
+
 pub(crate) fn read_u16(input: &[u8], offset: usize) -> Result<u16> {
     input
         .get(offset..offset + 2)
@@ -158,4 +162,12 @@ pub(crate) fn read_u64(input: &[u8], offset: usize) -> Result<u64> {
         .and_then(|value| value.try_into().ok())
         .map(u64::from_le_bytes)
         .ok_or_else(|| corrupt("fixed wire u64 field is truncated"))
+}
+
+pub(crate) fn read_i32(input: &[u8], offset: usize) -> Result<i32> {
+    input
+        .get(offset..offset + 4)
+        .and_then(|value| value.try_into().ok())
+        .map(i32::from_le_bytes)
+        .ok_or_else(|| corrupt("fixed wire i32 field is truncated"))
 }

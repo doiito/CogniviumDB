@@ -7,6 +7,8 @@
 //! injected by a higher-level supervisor and never enters the database core.
 
 mod aggregate;
+mod diagnostic;
+mod diagnostic_wire;
 mod error;
 mod event;
 mod fixed_wire;
@@ -19,6 +21,7 @@ mod workload;
 mod workload_wire;
 
 pub use aggregate::{CertificationDecision, SoakAggregate};
+pub use diagnostic::{AttemptDiagnostic, FailureStage, VerifiedDiagnostic};
 pub use event::{Coverage, OperationCounts, ResourceObservation, SoakEvent, VerifiedEvent};
 pub use plan::{Architecture, CertificationTier, ControlLimits, CoverageMinimums, SoakPlan};
 pub use protocol::{WindowReceipt, WindowRequest};

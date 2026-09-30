@@ -5,9 +5,10 @@ use cognivium_common::Result;
 use tempfile::tempdir;
 
 use crate::{
-    Architecture, CertificationDecision, CertificationTier, ControlLimits, Coverage,
-    CoverageMinimums, OperationCounts, ResourceObservation, SoakEvent, SoakPlan, SoakStore,
-    WindowReceipt, WindowRequest, WorkloadKey, WorkloadPlan, WorkloadProvider, WorkloadRegistry,
+    Architecture, AttemptDiagnostic, CertificationDecision, CertificationTier, ControlLimits,
+    Coverage, CoverageMinimums, FailureStage, OperationCounts, ResourceObservation, SoakEvent,
+    SoakPlan, SoakStore, WindowReceipt, WindowRequest, WorkloadKey, WorkloadPlan, WorkloadProvider,
+    WorkloadRegistry,
 };
 
 #[derive(Debug)]
@@ -145,6 +146,32 @@ fn bound_plan(tier: CertificationTier) -> (SoakPlan, WorkloadPlan) {
     let mut plan = plan(tier);
     plan.workload_digest = workload.digest().unwrap();
     (plan, workload)
+}
+
+fn diagnostic(
+    plan: &SoakPlan,
+    sequence: u64,
+    attempt: u32,
+    previous_diagnostic_digest: [u8; 32],
+) -> AttemptDiagnostic {
+    AttemptDiagnostic {
+        run_id: plan.run_id,
+        plan_digest: plan.digest().unwrap(),
+        request_digest: [17; 32],
+        previous_diagnostic_digest,
+        sequence,
+        attempt,
+        stage: FailureStage::WorkerExit,
+        error_code: "SOAK_WORKER_EXIT".into(),
+        exit_code: Some(7),
+        terminating_signal: None,
+        timed_out: false,
+        started_unix_ms: 1_000,
+        finished_unix_ms: 2_000,
+        stderr_observed_bytes: 3,
+        stderr_digest: *blake3::hash(b"bad").as_bytes(),
+        stderr_truncated: false,
+    }
 }
 
 fn event(
@@ -486,6 +513,68 @@ fn process_receipt_rejects_count_head_identity_and_time_drift() {
 }
 
 #[test]
+fn diagnostic_wire_is_fixed_strict_and_architecture_stable() {
+    let (plan, _) = bound_plan(CertificationTier::Smoke);
+    let diagnostic = diagnostic(&plan, 0, 1, [0; 32]);
+    let encoded = diagnostic.encode(&plan).unwrap();
+    assert_eq!(encoded.len(), 512);
+    let verified = AttemptDiagnostic::decode(&plan, &encoded).unwrap();
+    assert_eq!(verified.diagnostic(), &diagnostic);
+    assert_ne!(verified.digest(), [0; 32]);
+    assert_eq!(
+        *blake3::hash(&encoded).as_bytes(),
+        [
+            81, 78, 103, 148, 67, 113, 164, 95, 77, 126, 120, 252, 110, 233, 24, 98, 4, 62, 244,
+            44, 249, 231, 116, 32, 242, 5, 227, 237, 239, 195, 210, 154,
+        ]
+    );
+
+    let mut damaged = encoded.clone();
+    damaged[300] ^= 1;
+    assert_eq!(
+        AttemptDiagnostic::decode(&plan, &damaged).unwrap_err().code,
+        "SOAK_CORRUPT"
+    );
+    let mut reserved = encoded.clone();
+    reserved[400] = 1;
+    assert_eq!(
+        AttemptDiagnostic::decode(&plan, &reserved)
+            .unwrap_err()
+            .code,
+        "SOAK_CORRUPT"
+    );
+    let mut unknown = encoded.clone();
+    unknown[8..10].copy_from_slice(&2_u16.to_le_bytes());
+    assert_eq!(
+        AttemptDiagnostic::decode(&plan, &unknown).unwrap_err().code,
+        "SOAK_CORRUPT"
+    );
+    let mut trailing = encoded;
+    trailing.push(0);
+    assert_eq!(
+        AttemptDiagnostic::decode(&plan, &trailing)
+            .unwrap_err()
+            .code,
+        "SOAK_CORRUPT"
+    );
+}
+
+#[test]
+fn diagnostic_semantics_reject_secret_shaped_codes_and_inconsistent_exit_facts() {
+    let (plan, _) = bound_plan(CertificationTier::Smoke);
+    let mut value = diagnostic(&plan, 0, 1, [0; 32]);
+    value.error_code = "contains-secret-value".into();
+    assert_eq!(value.validate(&plan).unwrap_err().code, "SOAK_INVALID");
+    value.error_code = "SOAK_TIMEOUT".into();
+    value.stage = FailureStage::WorkerTimeout;
+    assert_eq!(value.validate(&plan).unwrap_err().code, "SOAK_INVALID");
+    value.timed_out = true;
+    value.exit_code = Some(1);
+    value.terminating_signal = Some(9);
+    assert_eq!(value.validate(&plan).unwrap_err().code, "SOAK_INVALID");
+}
+
+#[test]
 fn revision_parser_is_canonical() {
     let revision = "ab".repeat(20);
     let (bytes, length) = SoakPlan::parse_revision(&revision).unwrap();
@@ -524,6 +613,174 @@ fn durable_append_reopen_and_idempotent_retry() {
     assert_eq!(store.event_count(), 2);
     assert_eq!(store.last_database_head(), Some(120));
     assert_ne!(store.previous_event_digest(), first_digest);
+}
+
+#[test]
+fn diagnostic_attempts_chain_into_the_exact_success_attempt_and_reopen() {
+    let temporary = tempdir().unwrap();
+    let root = temporary.path().join("soak");
+    let (mut plan, workload) = bound_plan(CertificationTier::Smoke);
+    plan.limits.max_diagnostic_bytes += 512;
+    plan.limits.max_control_bytes += 512;
+    let mut store = SoakStore::initialize(&root, plan.clone(), workload).unwrap();
+
+    let first = diagnostic(&plan, 0, 1, [0; 32]);
+    let first_verified = store.append_diagnostic(&first).unwrap();
+    assert_eq!(
+        store.append_diagnostic(&first).unwrap().digest(),
+        first_verified.digest()
+    );
+    let second = diagnostic(&plan, 0, 2, first_verified.digest());
+    let second_digest = store.append_diagnostic(&second).unwrap().digest();
+    assert_eq!(store.diagnostic_count(), 2);
+    assert_eq!(store.current_failed_attempts(), 2);
+
+    let mut success = event(&plan, 0, [0; 32], 100, false);
+    success.attempt = 3;
+    let success_digest = store.append(&success).unwrap().digest();
+    assert_eq!(store.current_failed_attempts(), 0);
+    let next_failure = diagnostic(&plan, 1, 1, second_digest);
+    store.append_diagnostic(&next_failure).unwrap();
+    drop(store);
+
+    let store = SoakStore::open(&root).unwrap();
+    assert_eq!(store.event_count(), 1);
+    assert_eq!(store.previous_event_digest(), success_digest);
+    assert_eq!(store.diagnostic_count(), 3);
+    assert_eq!(store.current_failed_attempts(), 1);
+    assert_eq!(store.last_database_head(), Some(110));
+}
+
+#[test]
+fn diagnostic_and_event_attempt_gaps_or_forks_fail_without_mutation() {
+    let temporary = tempdir().unwrap();
+    let root = temporary.path().join("soak");
+    let (plan, workload) = bound_plan(CertificationTier::Smoke);
+    let mut store = SoakStore::initialize(&root, plan.clone(), workload).unwrap();
+    let first = diagnostic(&plan, 0, 1, [0; 32]);
+    let first_digest = store.append_diagnostic(&first).unwrap().digest();
+
+    let mut skipped = diagnostic(&plan, 0, 3, first_digest);
+    assert_eq!(
+        store.append_diagnostic(&skipped).unwrap_err().code,
+        "SOAK_CONFLICT"
+    );
+    skipped.attempt = 2;
+    skipped.previous_diagnostic_digest = [99; 32];
+    assert_eq!(
+        store.append_diagnostic(&skipped).unwrap_err().code,
+        "SOAK_CONFLICT"
+    );
+    let wrong_attempt = event(&plan, 0, [0; 32], 100, false);
+    assert_eq!(
+        store.append(&wrong_attempt).unwrap_err().code,
+        "SOAK_CONFLICT"
+    );
+    assert_eq!(store.diagnostic_count(), 1);
+    assert_eq!(store.event_count(), 0);
+}
+
+#[test]
+fn startup_publishes_and_cleans_diagnostic_pending_tails() {
+    let temporary = tempdir().unwrap();
+    let root = temporary.path().join("soak");
+    let (plan, workload) = bound_plan(CertificationTier::Smoke);
+    drop(SoakStore::initialize(&root, plan.clone(), workload).unwrap());
+    let pending = root.join("diagnostics/.00000000000000000000-0000000001.pending");
+    fs::write(
+        &pending,
+        diagnostic(&plan, 0, 1, [0; 32]).encode(&plan).unwrap(),
+    )
+    .unwrap();
+
+    let store = SoakStore::open(&root).unwrap();
+    assert_eq!(store.diagnostic_count(), 1);
+    assert_eq!(store.current_failed_attempts(), 1);
+    assert!(!pending.exists());
+    let committed = root.join("diagnostics/00000000000000000000-0000000001.diagnostic");
+    assert!(committed.exists());
+    drop(store);
+
+    fs::hard_link(&committed, &pending).unwrap();
+    let store = SoakStore::open(&root).unwrap();
+    assert_eq!(store.diagnostic_count(), 1);
+    assert!(!pending.exists());
+}
+
+#[test]
+fn pending_success_event_requires_and_consumes_the_diagnostic_attempt_prefix() {
+    let temporary = tempdir().unwrap();
+    let root = temporary.path().join("soak");
+    let (plan, workload) = bound_plan(CertificationTier::Smoke);
+    let mut store = SoakStore::initialize(&root, plan.clone(), workload).unwrap();
+    store
+        .append_diagnostic(&diagnostic(&plan, 0, 1, [0; 32]))
+        .unwrap();
+    drop(store);
+
+    let mut success = event(&plan, 0, [0; 32], 50, false);
+    success.attempt = 2;
+    let pending = root.join("events/.00000000000000000000.pending");
+    fs::write(&pending, success.encode(&plan).unwrap()).unwrap();
+    let store = SoakStore::open(&root).unwrap();
+    assert_eq!(store.event_count(), 1);
+    assert_eq!(store.current_failed_attempts(), 0);
+    assert_eq!(store.diagnostic_count(), 1);
+    assert!(!pending.exists());
+}
+
+#[test]
+fn committed_success_without_its_diagnostic_prefix_is_corrupt() {
+    let temporary = tempdir().unwrap();
+    let root = temporary.path().join("soak");
+    let (plan, workload) = bound_plan(CertificationTier::Smoke);
+    drop(SoakStore::initialize(&root, plan.clone(), workload).unwrap());
+    let mut success = event(&plan, 0, [0; 32], 50, false);
+    success.attempt = 2;
+    fs::write(
+        root.join("events/00000000000000000000.event"),
+        success.encode(&plan).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(SoakStore::open(&root).unwrap_err().code, "SOAK_CORRUPT");
+}
+
+#[test]
+fn corrupt_pending_diagnostic_is_preserved_and_fails_closed() {
+    let temporary = tempdir().unwrap();
+    let root = temporary.path().join("soak");
+    let (plan, workload) = bound_plan(CertificationTier::Smoke);
+    drop(SoakStore::initialize(&root, plan.clone(), workload).unwrap());
+    let pending = root.join("diagnostics/.00000000000000000000-0000000001.pending");
+    let mut bytes = diagnostic(&plan, 0, 1, [0; 32]).encode(&plan).unwrap();
+    bytes[300] ^= 1;
+    fs::write(&pending, bytes).unwrap();
+
+    assert_eq!(SoakStore::open(&root).unwrap_err().code, "SOAK_CORRUPT");
+    assert!(pending.exists());
+    assert!(
+        !root
+            .join("diagnostics/00000000000000000000-0000000001.diagnostic")
+            .exists()
+    );
+}
+
+#[test]
+fn diagnostic_byte_limit_is_exact_and_retryable() {
+    let temporary = tempdir().unwrap();
+    let root = temporary.path().join("soak");
+    let (mut plan, workload) = bound_plan(CertificationTier::Smoke);
+    plan.limits.max_diagnostic_bytes = 512;
+    let mut store = SoakStore::initialize(&root, plan.clone(), workload).unwrap();
+    let first = diagnostic(&plan, 0, 1, [0; 32]);
+    let digest = store.append_diagnostic(&first).unwrap().digest();
+    let second = diagnostic(&plan, 0, 2, digest);
+    assert_eq!(
+        store.append_diagnostic(&second).unwrap_err().code,
+        "SOAK_LIMIT"
+    );
+    assert_eq!(store.diagnostic_count(), 1);
+    assert_eq!(store.current_failed_attempts(), 1);
 }
 
 #[test]
@@ -632,6 +889,28 @@ fn event_chain_and_plan_limits_are_enforced() {
     let mut insufficient = plan;
     insufficient.limits.max_control_bytes -= 1;
     assert_eq!(insufficient.validate().unwrap_err().code, "SOAK_LIMIT");
+
+    insufficient.limits.max_control_bytes += 1;
+    insufficient.limits.max_diagnostic_bytes = 511;
+    assert_eq!(insufficient.validate().unwrap_err().code, "SOAK_LIMIT");
+}
+
+#[test]
+fn renamed_diagnostic_gap_is_corrupt_and_preserved() {
+    let temporary = tempdir().unwrap();
+    let root = temporary.path().join("soak");
+    let (plan, workload) = bound_plan(CertificationTier::Smoke);
+    let mut store = SoakStore::initialize(&root, plan.clone(), workload).unwrap();
+    store
+        .append_diagnostic(&diagnostic(&plan, 0, 1, [0; 32]))
+        .unwrap();
+    drop(store);
+    let original = root.join("diagnostics/00000000000000000000-0000000001.diagnostic");
+    let renamed = root.join("diagnostics/00000000000000000001-0000000001.diagnostic");
+    fs::rename(&original, &renamed).unwrap();
+    assert_eq!(SoakStore::open(&root).unwrap_err().code, "SOAK_CORRUPT");
+    assert!(!original.exists());
+    assert!(renamed.exists());
 }
 
 #[cfg(unix)]

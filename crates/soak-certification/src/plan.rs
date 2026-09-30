@@ -102,9 +102,14 @@ impl ControlLimits {
                 "soak max_control_bytes does not cover events or exceeds 128 GiB",
             ));
         }
-        if self.max_diagnostic_bytes > self.max_control_bytes {
+        if self.max_diagnostic_bytes < crate::diagnostic_wire::DIAGNOSTIC_BYTES as u64
+            || !self
+                .max_diagnostic_bytes
+                .is_multiple_of(crate::diagnostic_wire::DIAGNOSTIC_BYTES as u64)
+            || self.max_diagnostic_bytes > self.max_control_bytes
+        {
             return Err(limit(
-                "soak diagnostic byte limit exceeds the control byte limit",
+                "soak diagnostic byte limit is not a bounded whole-record capacity",
             ));
         }
         Ok(self)

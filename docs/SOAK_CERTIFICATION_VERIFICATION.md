@@ -19,6 +19,8 @@
 - `WindowRequest`和`WindowReceipt`分别为固定512/768字节wire；请求绑定run/plan/workload/config、sequence/attempt、前一事件、
   期望Database head/identity、确定seed和绝对deadline；收据绑定请求、head、精确操作计数、资源、单调有效时间及四类语义摘要。
   两者共享有界固定wire完整性内核并具有独立domain。
+- `AttemptDiagnostic`为固定512字节wire，只保存稳定错误码、失败阶段、exit/signal/timeout事实、时间及有界stderr摘要，
+  不保存message、secret或业务正文。全局前一诊断摘要防止删除/插入，文件名再绑定sequence与attempt。
 - plan为512字节、event为640字节固定小端wire；magic、major/minor、精确长度、reserved全零、payload CRC、
   payload BLAKE3、规范全文件BLAKE3和header CRC逐层失败关闭。golden绑定完整文件字节而非宿主内存布局。
 - event绑定run/plan、连续序号、前一event摘要、attempt、数据库head前后值、单调有效时间、墙钟、十二类操作计数、
@@ -31,7 +33,10 @@
 - 权威重开和聚合按固定序号顺序读取，常驻状态与事件数无关；计数与时间全部checked累加。smoke无论运行多久都只能得到
   `SmokeOnly`，生产等级只有事件数、有效时长、覆盖和最大间隙同时满足才得到`Eligible`。
 - Store以create-new+sync持久发布`WORKLOAD.bin`，每次重开重新验证其完整wire及与plan的摘要关系；磁盘篡改零删除失败关闭。
-- crate禁止`unsafe`，不依赖Engine、HTTP、索引或存储实现；所有源码文件均低于617行。
+- 失败attempt使用与event相同的create-new、完整回读、hard-link no-replace和目录sync合同。每序列只接受连续attempt；成功event
+  的attempt必须精确等于已验证失败诊断数加一。重开联合顺序扫描event与diagnostic，尾部pending只恢复到完整旧或完整新事实，
+  总诊断字节和单序列attempt均由plan前置约束。
+- crate禁止`unsafe`，不依赖Engine、HTTP、索引或存储实现；所有源码文件均低于983行。
 
 ## 自动验证
 
@@ -39,7 +44,7 @@
 
 ```text
 cargo test -p cognivium-soak-certification
-20 passed; 0 failed
+30 passed; 0 failed
 
 cargo clippy -p cognivium-soak-certification --all-targets -- -D warnings
 passed
@@ -66,8 +71,7 @@ receipt完整字节；专项负例覆盖损坏、未知版本、截断、尾随�
 ## 尚未完成，不能据此宣称
 
 - `cognivium-soak`监督器、每窗口独立Database worker、稳定业务幂等键和真实Knowledge/query/verify/checkpoint/backup/restore负载；
-- diagnostic固定wire与失败attempt持久链、runner状态机、双槽加速state、只读最终报告及主机/内核/文件系统/leaf-device/
-  延迟分布证据；
+- runner状态机、只读inspect、双槽加速state、只读最终报告及主机/内核/文件系统/leaf-device/延迟分布证据；
 - 每个持久边界的注入Error/panic/独立进程kill矩阵，以及非tmpfs持久盘上的多窗口重启smoke；
 - 真实near-full/ENOSPC、daemon credential轮换、静态数据密钥/KMS、24小时/7天/30天运行；
 - 当前提交原生x86-64和ARM64、物理HDD/NVMe介质与长期资源/SLO认证；

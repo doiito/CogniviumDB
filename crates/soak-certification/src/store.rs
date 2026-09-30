@@ -5,9 +5,13 @@ use std::path::{Path, PathBuf};
 use cognivium_common::Result;
 
 use crate::aggregate::AggregateBuilder;
+use crate::diagnostic_wire::DIAGNOSTIC_BYTES;
 use crate::error::{conflict, corrupt, io, limit};
 use crate::wire::{EVENT_BYTES, PLAN_BYTES};
-use crate::{SoakAggregate, SoakEvent, SoakPlan, VerifiedEvent, WorkloadPlan};
+use crate::{
+    AttemptDiagnostic, SoakAggregate, SoakEvent, SoakPlan, VerifiedDiagnostic, VerifiedEvent,
+    WorkloadPlan,
+};
 
 const OWNER_BYTES: usize = 64;
 const OWNER_MAGIC: [u8; 8] = *b"CVSOAKO1";
@@ -30,6 +34,9 @@ pub struct SoakStore {
     event_count: u64,
     last_event_digest: [u8; 32],
     last_database_head: Option<u64>,
+    diagnostic_count: u64,
+    current_failed_attempts: u32,
+    last_diagnostic_digest: [u8; 32],
     poisoned: bool,
     _lock: File,
 }
@@ -107,11 +114,35 @@ impl SoakStore {
         let owner = read_exact_file::<OWNER_BYTES>(&root.join(OWNER_FILE), "soak owner")?;
         decode_owner(&owner, plan.run_id, plan_digest)?;
 
-        let inventory = inventory_events(&root.join(EVENTS_DIRECTORY), &plan)?;
-        let mut scan = scan_committed(&root, &plan, inventory.final_count)?;
-        if let Some(pending) = inventory.pending {
-            reconcile_pending(&root, &plan, &pending, &scan)?;
-            scan = scan_committed(&root, &plan, inventory.final_count + pending.publishes_one)?;
+        let event_inventory = inventory_events(&root.join(EVENTS_DIRECTORY), &plan)?;
+        let diagnostic_inventory = inventory_diagnostics(&root.join(DIAGNOSTICS_DIRECTORY), &plan)?;
+        if event_inventory.pending.is_some() && diagnostic_inventory.pending.is_some() {
+            return Err(corrupt(
+                "soak store contains simultaneous event and diagnostic pending files",
+            ));
+        }
+        let mut scan = scan_authority(
+            &root,
+            &plan,
+            event_inventory.final_count,
+            diagnostic_inventory.final_count,
+        )?;
+        if let Some(pending) = diagnostic_inventory.pending {
+            let published = reconcile_pending_diagnostic(&root, &plan, &pending, &scan)?;
+            scan = scan_authority(
+                &root,
+                &plan,
+                event_inventory.final_count,
+                diagnostic_inventory.final_count + published,
+            )?;
+        } else if let Some(pending) = event_inventory.pending {
+            reconcile_pending_event(&root, &plan, &pending, &scan)?;
+            scan = scan_authority(
+                &root,
+                &plan,
+                event_inventory.final_count + pending.publishes_one,
+                diagnostic_inventory.final_count,
+            )?;
         }
         Ok(Self {
             root,
@@ -121,6 +152,9 @@ impl SoakStore {
             event_count: scan.aggregate.event_count,
             last_event_digest: scan.aggregate.final_event_digest,
             last_database_head: scan.last_database_head,
+            diagnostic_count: scan.diagnostic_count,
+            current_failed_attempts: scan.current_failed_attempts,
+            last_diagnostic_digest: scan.last_diagnostic_digest,
             poisoned: false,
             _lock: lock,
         })
@@ -154,6 +188,18 @@ impl SoakStore {
         self.last_database_head
     }
 
+    pub const fn diagnostic_count(&self) -> u64 {
+        self.diagnostic_count
+    }
+
+    pub const fn current_failed_attempts(&self) -> u32 {
+        self.current_failed_attempts
+    }
+
+    pub const fn previous_diagnostic_digest(&self) -> [u8; 32] {
+        self.last_diagnostic_digest
+    }
+
     pub fn append(&mut self, event: &SoakEvent) -> Result<VerifiedEvent> {
         self.require_healthy()?;
         event.validate(&self.plan)?;
@@ -165,6 +211,15 @@ impl SoakStore {
             || event.previous_event_digest != self.last_event_digest
         {
             return Err(conflict("soak event is not the next chain member"));
+        }
+        let expected_attempt = self
+            .current_failed_attempts
+            .checked_add(1)
+            .ok_or_else(|| limit("soak event attempt count overflows"))?;
+        if event.attempt != expected_attempt {
+            return Err(conflict(
+                "soak event attempt does not follow its diagnostic attempts",
+            ));
         }
         if let Some(head) = self.last_database_head
             && event.database_head_before != head
@@ -203,6 +258,7 @@ impl SoakStore {
         self.event_count += 1;
         self.last_event_digest = verified.digest();
         self.last_database_head = Some(event.database_head_after);
+        self.current_failed_attempts = 0;
 
         fs::remove_file(&pending).map_err(|error| io("remove soak pending event", error))?;
         sync_directory(&events)?;
@@ -210,13 +266,83 @@ impl SoakStore {
         Ok(verified)
     }
 
+    pub fn append_diagnostic(
+        &mut self,
+        diagnostic: &AttemptDiagnostic,
+    ) -> Result<VerifiedDiagnostic> {
+        self.require_healthy()?;
+        diagnostic.validate(&self.plan)?;
+        let encoded = diagnostic.encode(&self.plan)?;
+        if diagnostic.sequence < self.event_count
+            || (diagnostic.sequence == self.event_count
+                && diagnostic.attempt <= self.current_failed_attempts)
+        {
+            return self.verify_idempotent_diagnostic_retry(diagnostic, &encoded);
+        }
+        let expected_attempt = self
+            .current_failed_attempts
+            .checked_add(1)
+            .ok_or_else(|| limit("soak diagnostic attempt count overflows"))?;
+        if diagnostic.sequence != self.event_count
+            || diagnostic.attempt != expected_attempt
+            || diagnostic.previous_diagnostic_digest != self.last_diagnostic_digest
+        {
+            return Err(conflict("soak diagnostic is not the next chain member"));
+        }
+        let projected_diagnostic_bytes = self
+            .diagnostic_count
+            .checked_add(1)
+            .and_then(|count| count.checked_mul(DIAGNOSTIC_BYTES as u64))
+            .ok_or_else(|| limit("soak diagnostic byte count overflows"))?;
+        if projected_diagnostic_bytes > self.plan.limits.max_diagnostic_bytes {
+            return Err(limit("soak diagnostic store reached its byte limit"));
+        }
+
+        let directory = self.root.join(DIAGNOSTICS_DIRECTORY);
+        let pending = directory.join(pending_diagnostic_name(
+            diagnostic.sequence,
+            diagnostic.attempt,
+        ));
+        let final_path = directory.join(diagnostic_name(diagnostic.sequence, diagnostic.attempt));
+        write_new_synced(&pending, &encoded)?;
+        let readback = read_exact_file::<DIAGNOSTIC_BYTES>(&pending, "soak pending diagnostic")?;
+        if readback.as_slice() != encoded {
+            return Err(corrupt("soak pending diagnostic readback changed"));
+        }
+        let verified = AttemptDiagnostic::decode(&self.plan, &readback)?;
+        fs::hard_link(&pending, &final_path)
+            .map_err(|error| io("publish soak diagnostic", error))?;
+        self.poisoned = true;
+        sync_directory(&directory)?;
+        self.diagnostic_count += 1;
+        self.current_failed_attempts = expected_attempt;
+        self.last_diagnostic_digest = verified.digest();
+
+        fs::remove_file(&pending).map_err(|error| io("remove soak pending diagnostic", error))?;
+        sync_directory(&directory)?;
+        self.poisoned = false;
+        Ok(verified)
+    }
+
     pub fn aggregate(&self) -> Result<SoakAggregate> {
         self.require_healthy()?;
-        let inventory = inventory_events(&self.root.join(EVENTS_DIRECTORY), &self.plan)?;
-        if inventory.pending.is_some() || inventory.final_count != self.event_count {
+        let event_inventory = inventory_events(&self.root.join(EVENTS_DIRECTORY), &self.plan)?;
+        let diagnostic_inventory =
+            inventory_diagnostics(&self.root.join(DIAGNOSTICS_DIRECTORY), &self.plan)?;
+        if event_inventory.pending.is_some()
+            || event_inventory.final_count != self.event_count
+            || diagnostic_inventory.pending.is_some()
+            || diagnostic_inventory.final_count != self.diagnostic_count
+        {
             return Err(conflict("soak namespace changed while the store is open"));
         }
-        Ok(scan_committed(&self.root, &self.plan, inventory.final_count)?.aggregate)
+        Ok(scan_authority(
+            &self.root,
+            &self.plan,
+            event_inventory.final_count,
+            diagnostic_inventory.final_count,
+        )?
+        .aggregate)
     }
 
     fn verify_idempotent_retry(&self, event: &SoakEvent, encoded: &[u8]) -> Result<VerifiedEvent> {
@@ -234,6 +360,31 @@ impl SoakStore {
             return Err(conflict("soak retry differs from the committed event"));
         }
         SoakEvent::decode(&self.plan, &persisted)
+    }
+
+    fn verify_idempotent_diagnostic_retry(
+        &self,
+        diagnostic: &AttemptDiagnostic,
+        encoded: &[u8],
+    ) -> Result<VerifiedDiagnostic> {
+        if diagnostic.sequence != self.event_count
+            || diagnostic.attempt != self.current_failed_attempts
+        {
+            return Err(conflict("soak diagnostic retry is not the latest attempt"));
+        }
+        let persisted = read_exact_file::<DIAGNOSTIC_BYTES>(
+            &self
+                .root
+                .join(DIAGNOSTICS_DIRECTORY)
+                .join(diagnostic_name(diagnostic.sequence, diagnostic.attempt)),
+            "soak committed diagnostic",
+        )?;
+        if persisted.as_slice() != encoded {
+            return Err(conflict(
+                "soak diagnostic retry differs from the committed attempt",
+            ));
+        }
+        AttemptDiagnostic::decode(&self.plan, &persisted)
     }
 
     fn require_healthy(&self) -> Result<()> {
@@ -260,9 +411,26 @@ struct PendingEvent {
 }
 
 #[derive(Debug)]
+struct DiagnosticInventory {
+    final_count: u64,
+    pending: Option<PendingDiagnostic>,
+}
+
+#[derive(Debug)]
+struct PendingDiagnostic {
+    sequence: u64,
+    attempt: u32,
+    path: PathBuf,
+}
+
+#[derive(Debug)]
 struct ScanResult {
     aggregate: SoakAggregate,
     last_database_head: Option<u64>,
+    diagnostic_count: u64,
+    current_failed_attempts: u32,
+    last_diagnostic_digest: [u8; 32],
+    last_diagnostic_identity: Option<(u64, u32)>,
 }
 
 fn inventory_events(directory: &Path, plan: &SoakPlan) -> Result<EventInventory> {
@@ -345,29 +513,190 @@ fn inventory_events(directory: &Path, plan: &SoakPlan) -> Result<EventInventory>
     })
 }
 
-fn scan_committed(root: &Path, plan: &SoakPlan, count: u64) -> Result<ScanResult> {
+fn inventory_diagnostics(directory: &Path, plan: &SoakPlan) -> Result<DiagnosticInventory> {
+    require_real_directory(directory, "soak diagnostics directory")?;
+    let mut final_count = 0_u64;
+    let mut pending = None;
+    let entries = fs::read_dir(directory).map_err(|error| io("read soak diagnostics", error))?;
+    for entry in entries {
+        let entry = entry.map_err(|error| io("read soak diagnostic entry", error))?;
+        let file_type = entry
+            .file_type()
+            .map_err(|error| io("inspect soak diagnostic entry", error))?;
+        if !file_type.is_file() || file_type.is_symlink() {
+            return Err(corrupt("soak diagnostics namespace contains a non-file"));
+        }
+        let name = entry
+            .file_name()
+            .into_string()
+            .map_err(|_| corrupt("soak diagnostic filename is not UTF-8"))?;
+        let (sequence, attempt, is_pending) = if let Some(identity) = parse_diagnostic_name(&name) {
+            (identity.0, identity.1, false)
+        } else if let Some(identity) = parse_pending_diagnostic_name(&name) {
+            (identity.0, identity.1, true)
+        } else {
+            return Err(corrupt(
+                "soak diagnostics namespace contains an unknown entry",
+            ));
+        };
+        if sequence >= plan.limits.max_events
+            || attempt == 0
+            || attempt > plan.limits.max_attempts_per_event
+        {
+            return Err(limit("soak diagnostic filename exceeds the plan"));
+        }
+        let length = entry
+            .metadata()
+            .map_err(|error| io("inspect soak diagnostic length", error))?
+            .len();
+        if length != DIAGNOSTIC_BYTES as u64 {
+            return Err(corrupt("soak diagnostic length is not exact"));
+        }
+        if is_pending {
+            if pending.is_some() {
+                return Err(corrupt(
+                    "soak namespace contains multiple pending diagnostics",
+                ));
+            }
+            pending = Some(PendingDiagnostic {
+                sequence,
+                attempt,
+                path: entry.path(),
+            });
+        } else {
+            final_count = final_count
+                .checked_add(1)
+                .ok_or_else(|| limit("soak diagnostic inventory overflows"))?;
+            if final_count > plan.limits.max_diagnostic_bytes / DIAGNOSTIC_BYTES as u64 {
+                return Err(limit("soak diagnostic inventory exceeds the plan"));
+            }
+        }
+    }
+    let diagnostic_bytes = final_count
+        .checked_mul(DIAGNOSTIC_BYTES as u64)
+        .ok_or_else(|| limit("soak diagnostic inventory bytes overflow"))?;
+    if diagnostic_bytes > plan.limits.max_diagnostic_bytes {
+        return Err(limit("soak diagnostic inventory exceeds the plan"));
+    }
+    Ok(DiagnosticInventory {
+        final_count,
+        pending,
+    })
+}
+
+fn scan_authority(
+    root: &Path,
+    plan: &SoakPlan,
+    event_count: u64,
+    diagnostic_count: u64,
+) -> Result<ScanResult> {
     let mut builder = AggregateBuilder::new(plan);
-    let directory = root.join(EVENTS_DIRECTORY);
+    let events = root.join(EVENTS_DIRECTORY);
+    let diagnostics = root.join(DIAGNOSTICS_DIRECTORY);
     let mut last_database_head = None;
-    for sequence in 0..count {
+    let mut consumed_diagnostics = 0_u64;
+    let mut last_diagnostic_digest = [0; 32];
+    let mut last_diagnostic_identity = None;
+    for sequence in 0..event_count {
         let bytes = read_exact_file::<EVENT_BYTES>(
-            &directory.join(event_name(sequence)),
+            &events.join(event_name(sequence)),
             "soak committed event",
         )?;
         let event = SoakEvent::decode(plan, &bytes)?;
         if event.event().sequence != sequence {
             return Err(corrupt("soak event filename and payload sequence differ"));
         }
+        let failed_attempts = event
+            .event()
+            .attempt
+            .checked_sub(1)
+            .ok_or_else(|| corrupt("soak event attempt is zero"))?;
+        for attempt in 1..=failed_attempts {
+            let verified = read_diagnostic(
+                &diagnostics,
+                plan,
+                sequence,
+                attempt,
+                last_diagnostic_digest,
+            )?;
+            last_diagnostic_digest = verified.digest();
+            last_diagnostic_identity = Some((sequence, attempt));
+            consumed_diagnostics = consumed_diagnostics
+                .checked_add(1)
+                .ok_or_else(|| limit("soak diagnostic scan count overflows"))?;
+        }
         last_database_head = Some(event.event().database_head_after);
         builder.push(&event)?;
+    }
+    let remaining = diagnostic_count
+        .checked_sub(consumed_diagnostics)
+        .ok_or_else(|| corrupt("soak diagnostics do not cover committed event attempts"))?;
+    if remaining > u64::from(plan.limits.max_attempts_per_event) {
+        return Err(corrupt(
+            "soak diagnostics exceed the next sequence attempt limit",
+        ));
+    }
+    let current_failed_attempts = u32::try_from(remaining)
+        .map_err(|_| limit("soak current diagnostic attempt count overflows"))?;
+    for attempt in 1..=current_failed_attempts {
+        let verified = read_diagnostic(
+            &diagnostics,
+            plan,
+            event_count,
+            attempt,
+            last_diagnostic_digest,
+        )?;
+        last_diagnostic_digest = verified.digest();
+        last_diagnostic_identity = Some((event_count, attempt));
+        consumed_diagnostics = consumed_diagnostics
+            .checked_add(1)
+            .ok_or_else(|| limit("soak diagnostic scan count overflows"))?;
+    }
+    if consumed_diagnostics != diagnostic_count {
+        return Err(corrupt("soak diagnostic inventory is not contiguous"));
     }
     Ok(ScanResult {
         aggregate: builder.finish()?,
         last_database_head,
+        diagnostic_count,
+        current_failed_attempts,
+        last_diagnostic_digest,
+        last_diagnostic_identity,
     })
 }
 
-fn reconcile_pending(
+fn read_diagnostic(
+    directory: &Path,
+    plan: &SoakPlan,
+    sequence: u64,
+    attempt: u32,
+    previous_digest: [u8; 32],
+) -> Result<VerifiedDiagnostic> {
+    let path = directory.join(diagnostic_name(sequence, attempt));
+    match fs::symlink_metadata(&path) {
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            return Err(corrupt("soak diagnostic chain has a missing member"));
+        }
+        Err(error) => return Err(io("inspect expected soak diagnostic", error)),
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
+            return Err(corrupt("soak diagnostic chain member is not a real file"));
+        }
+        Ok(_) => {}
+    }
+    let bytes = read_exact_file::<DIAGNOSTIC_BYTES>(&path, "soak committed diagnostic")?;
+    let verified = AttemptDiagnostic::decode(plan, &bytes)?;
+    if verified.diagnostic().sequence != sequence
+        || verified.diagnostic().attempt != attempt
+        || verified.diagnostic().previous_diagnostic_digest != previous_digest
+    {
+        return Err(corrupt(
+            "soak diagnostic filename or digest chain is inconsistent",
+        ));
+    }
+    Ok(verified)
+}
+
+fn reconcile_pending_event(
     root: &Path,
     plan: &SoakPlan,
     pending: &PendingEvent,
@@ -386,7 +715,12 @@ fn reconcile_pending(
             return Err(corrupt("soak pending and committed tail events differ"));
         }
     } else {
+        let expected_attempt = scan
+            .current_failed_attempts
+            .checked_add(1)
+            .ok_or_else(|| limit("soak pending event attempt overflows"))?;
         if event.event().previous_event_digest != scan.aggregate.final_event_digest
+            || event.event().attempt != expected_attempt
             || event.event().database_head_before
                 != scan
                     .last_database_head
@@ -402,6 +736,66 @@ fn reconcile_pending(
     }
     fs::remove_file(&pending.path).map_err(|error| io("remove recovered pending event", error))?;
     sync_directory(&events)
+}
+
+fn reconcile_pending_diagnostic(
+    root: &Path,
+    plan: &SoakPlan,
+    pending: &PendingDiagnostic,
+    scan: &ScanResult,
+) -> Result<u64> {
+    let bytes = read_exact_file::<DIAGNOSTIC_BYTES>(&pending.path, "soak pending diagnostic")?;
+    let verified = AttemptDiagnostic::decode(plan, &bytes)?;
+    if verified.diagnostic().sequence != pending.sequence
+        || verified.diagnostic().attempt != pending.attempt
+    {
+        return Err(corrupt(
+            "soak pending diagnostic filename and payload differ",
+        ));
+    }
+    let directory = root.join(DIAGNOSTICS_DIRECTORY);
+    let final_path = directory.join(diagnostic_name(pending.sequence, pending.attempt));
+    let publishes_one = pending.sequence == scan.aggregate.event_count
+        && pending.attempt
+            == scan
+                .current_failed_attempts
+                .checked_add(1)
+                .ok_or_else(|| limit("soak pending diagnostic attempt overflows"))?;
+    if publishes_one {
+        if verified.diagnostic().previous_diagnostic_digest != scan.last_diagnostic_digest {
+            return Err(corrupt(
+                "soak pending diagnostic does not extend the diagnostic chain",
+            ));
+        }
+        let projected = scan
+            .diagnostic_count
+            .checked_add(1)
+            .and_then(|count| count.checked_mul(DIAGNOSTIC_BYTES as u64))
+            .ok_or_else(|| limit("soak pending diagnostic byte count overflows"))?;
+        if projected > plan.limits.max_diagnostic_bytes {
+            return Err(limit("soak pending diagnostic exceeds the plan"));
+        }
+        fs::hard_link(&pending.path, &final_path)
+            .map_err(|error| io("recover soak pending diagnostic", error))?;
+        sync_directory(&directory)?;
+    } else {
+        if scan.last_diagnostic_identity != Some((pending.sequence, pending.attempt)) {
+            return Err(corrupt(
+                "soak pending diagnostic is not at the diagnostic chain tail",
+            ));
+        }
+        let committed =
+            read_exact_file::<DIAGNOSTIC_BYTES>(&final_path, "soak committed diagnostic")?;
+        if committed != bytes {
+            return Err(corrupt(
+                "soak pending and committed tail diagnostics differ",
+            ));
+        }
+    }
+    fs::remove_file(&pending.path)
+        .map_err(|error| io("remove recovered pending diagnostic", error))?;
+    sync_directory(&directory)?;
+    Ok(u64::from(publishes_one))
 }
 
 fn validate_root_namespace(root: &Path) -> Result<()> {
@@ -478,6 +872,14 @@ fn pending_name(sequence: u64) -> String {
     format!(".{sequence:020}.pending")
 }
 
+fn diagnostic_name(sequence: u64, attempt: u32) -> String {
+    format!("{sequence:020}-{attempt:010}.diagnostic")
+}
+
+fn pending_diagnostic_name(sequence: u64, attempt: u32) -> String {
+    format!(".{sequence:020}-{attempt:010}.pending")
+}
+
 fn parse_event_name(name: &str) -> Option<u64> {
     parse_sequence_name(name, "", ".event")
 }
@@ -486,12 +888,35 @@ fn parse_pending_name(name: &str) -> Option<u64> {
     parse_sequence_name(name, ".", ".pending")
 }
 
+fn parse_diagnostic_name(name: &str) -> Option<(u64, u32)> {
+    parse_diagnostic_identity(name, "", ".diagnostic")
+}
+
+fn parse_pending_diagnostic_name(name: &str) -> Option<(u64, u32)> {
+    parse_diagnostic_identity(name, ".", ".pending")
+}
+
 fn parse_sequence_name(name: &str, prefix: &str, suffix: &str) -> Option<u64> {
     let digits = name.strip_prefix(prefix)?.strip_suffix(suffix)?;
     if digits.len() != 20 || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }
     digits.parse().ok()
+}
+
+fn parse_diagnostic_identity(name: &str, prefix: &str, suffix: &str) -> Option<(u64, u32)> {
+    let body = name.strip_prefix(prefix)?.strip_suffix(suffix)?;
+    if body.len() != 31 || body.as_bytes().get(20) != Some(&b'-') {
+        return None;
+    }
+    let sequence = &body[..20];
+    let attempt = &body[21..];
+    if !sequence.bytes().all(|byte| byte.is_ascii_digit())
+        || !attempt.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    Some((sequence.parse().ok()?, attempt.parse().ok()?))
 }
 
 fn reject_existing_path(path: &Path) -> Result<()> {
