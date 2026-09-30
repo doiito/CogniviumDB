@@ -1,6 +1,6 @@
 # ADR 0342：进程隔离的长稳监督器、Worker 与工作负载合同
 
-- 状态：Accepted；实现待开始
+- 状态：Accepted；协议与工作负载基础已实现，监督器/worker待完成
 - 日期：2026-09-30
 - 关联：ADR-0172、ADR-0175、ADR-0253、ADR-0328、ADR-0341
 
@@ -106,6 +106,10 @@ allowlist环境，关闭无关stdin，并不通过shell启动子进程。
 4. 接入真实Database最小窗口、稳定幂等键、backup/restore重入和多窗口持久盘smoke；
 5. 扩展完整production profile、最终报告、资源/SLO判定和双原生/介质执行；
 6. 首次正式发布后才增加真实N-1 producer/consumer，不恢复开发期分页向量旧reader。
+
+截至当前实现，第1步中plan的`workload_digest`/`database_config_digest`绑定、固定512字节`WORKLOAD.bin`、
+固定512字节`WindowRequest`、固定768字节`WindowReceipt`、有界不可替换`WorkloadRegistry`及Store重开绑定验证已经完成。
+四类wire中的diagnostic、失败attempt持久链、runner状态机和根产品进程适配器仍未完成，因此本ADR整体仍为`Partial`。
 
 ## 验收
 

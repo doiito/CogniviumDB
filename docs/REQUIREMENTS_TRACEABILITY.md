@@ -12,9 +12,9 @@
 
 以下项目已完成设计冻结，不得从 ADR 或 SPI 的存在推断完整实现：
 
-- [ADR-0341](adr/0341-resumable-production-soak-certification.md)，`Partial`：[长稳认证控制面验证](SOAK_CERTIFICATION_VERIFICATION.md)已交付独立safe Rust控制crate：不可变计划、固定小端CRC+BLAKE3事件wire、摘要/head链、单写者锁、create-new+hard-link no-replace发布、目录sync、尾部pending恢复、最新事件幂等重试、O(1)内存重算聚合，以及smoke永不升级和24h/7d/30d精确门槛。13项专项测试、全工作区all-targets/all-features回归、strict Clippy、架构/正式文档和ARM64交叉检查通过。监督器/真实Database worker、双槽加速状态、只读最终报告、独立进程kill矩阵、持久盘smoke与真实时长尚未实现；首次正式发布前真实N-1升级/回滚仍是不适用而非通过，分页向量长稳只使用format 1.3。
+- [ADR-0341](adr/0341-resumable-production-soak-certification.md)，`Partial`：[长稳认证控制面验证](SOAK_CERTIFICATION_VERIFICATION.md)已交付独立safe Rust控制crate：不可变计划与工作负载、固定小端CRC+BLAKE3 plan/workload/request/receipt/event wire、摘要/head链、单写者锁、create-new+hard-link no-replace发布、目录sync、尾部pending恢复、最新事件幂等重试、O(1)内存重算聚合，以及smoke永不升级和24h/7d/30d精确门槛。20项专项测试、全工作区all-targets/all-features回归、strict Clippy、架构/正式文档和ARM64交叉检查通过。监督器/真实Database worker、失败attempt诊断、双槽加速状态、只读最终报告、独立进程kill矩阵、持久盘smoke与真实时长尚未实现；首次正式发布前真实N-1升级/回滚仍是不适用而非通过，分页向量长稳只使用format 1.3。
 
-- [ADR-0342](adr/0342-process-isolated-soak-supervisor-and-worker.md)，`Planned`：已冻结`cognivium-soak`监督器/单窗口worker边界、可扩展工作负载注册表、plan对workload与Database配置的强摘要绑定、稳定业务幂等身份、固定请求/收据/失败诊断wire、有界stdout/stderr、TERM/KILL/wait状态机和真实Database首个纵向切片。worker不能写认证authority；监督器不打开Database。实现、进程故障矩阵和持久盘多窗口smoke待开始。
+- [ADR-0342](adr/0342-process-isolated-soak-supervisor-and-worker.md)，`Partial`：plan对workload与Database配置的强摘要绑定、固定`WORKLOAD.bin`、对象安全且有界不可替换的工作负载注册表、固定请求/收据wire及Store持久绑定重开已经实现。`cognivium-soak`监督器/单窗口worker边界、稳定业务幂等身份、固定失败诊断wire、有界stdout/stderr、TERM/KILL/wait状态机和真实Database首个纵向切片已经冻结但尚未实现；worker不能写认证authority，监督器不打开Database。
 
 - [ADR-0340](adr/0340-segmented-whole-quantizer-adapter.md)，`Partial`：[热层向量量化通用适配器验证](HOT_VECTOR_QUANTIZER_ADAPTER_VERIFICATION.md)已交付算法无关的segmented-to-whole量化适配器、256字节强校验container、仅限进程内且Debug脱敏的typed prepared query、默认失败关闭的固定码语义验证端口及显式资源合同。PQ/OPQ/Binary三个整库provider和热图algorithm已通过build、Recall激活、FP32精排查询、重启与备份恢复E2E；全工作区测试、strict Clippy、架构/正式文档门禁及ARM64交叉检查通过。默认ANN不变。独立热图领域Recall/NDCG、总RSS分解、物理介质、长期fuzz及原生双架构互产互读仍开放，不得标记Complete。
 

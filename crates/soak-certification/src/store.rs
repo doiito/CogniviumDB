@@ -7,15 +7,17 @@ use cognivium_common::Result;
 use crate::aggregate::AggregateBuilder;
 use crate::error::{conflict, corrupt, io, limit};
 use crate::wire::{EVENT_BYTES, PLAN_BYTES};
-use crate::{SoakAggregate, SoakEvent, SoakPlan, VerifiedEvent};
+use crate::{SoakAggregate, SoakEvent, SoakPlan, VerifiedEvent, WorkloadPlan};
 
 const OWNER_BYTES: usize = 64;
 const OWNER_MAGIC: [u8; 8] = *b"CVSOAKO1";
 const OWNER_VERSION: u16 = 1;
 const OWNER_FILE: &str = "OWNER.bin";
 const PLAN_FILE: &str = "PLAN.bin";
+const WORKLOAD_FILE: &str = "WORKLOAD.bin";
 const LOCK_FILE: &str = "LOCK";
 const EVENTS_DIRECTORY: &str = "events";
+const DIAGNOSTICS_DIRECTORY: &str = "diagnostics";
 const STATE_DIRECTORY: &str = "state";
 const REPORT_DIRECTORY: &str = "report";
 
@@ -23,6 +25,7 @@ const REPORT_DIRECTORY: &str = "report";
 pub struct SoakStore {
     root: PathBuf,
     plan: SoakPlan,
+    workload: WorkloadPlan,
     plan_digest: [u8; 32],
     event_count: u64,
     last_event_digest: [u8; 32],
@@ -32,8 +35,12 @@ pub struct SoakStore {
 }
 
 impl SoakStore {
-    pub fn initialize(root: impl AsRef<Path>, plan: SoakPlan) -> Result<Self> {
-        plan.validate()?;
+    pub fn initialize(
+        root: impl AsRef<Path>,
+        plan: SoakPlan,
+        workload: WorkloadPlan,
+    ) -> Result<Self> {
+        workload.validate_for_plan(&plan)?;
         let root = root.as_ref();
         reject_existing_path(root)?;
         let parent = root
@@ -46,16 +53,20 @@ impl SoakStore {
 
         fs::create_dir(root.join(EVENTS_DIRECTORY))
             .map_err(|error| io("create soak events directory", error))?;
+        fs::create_dir(root.join(DIAGNOSTICS_DIRECTORY))
+            .map_err(|error| io("create soak diagnostics directory", error))?;
         fs::create_dir(root.join(STATE_DIRECTORY))
             .map_err(|error| io("create soak state directory", error))?;
         fs::create_dir(root.join(REPORT_DIRECTORY))
             .map_err(|error| io("create soak report directory", error))?;
 
         write_new_synced(&root.join(PLAN_FILE), &plan.encode()?)?;
+        write_new_synced(&root.join(WORKLOAD_FILE), &workload.encode()?)?;
         write_new_synced(&root.join(LOCK_FILE), &[])?;
         let owner = encode_owner(plan.run_id, plan.digest()?);
         write_new_synced(&root.join(OWNER_FILE), &owner)?;
         sync_directory(&root.join(EVENTS_DIRECTORY))?;
+        sync_directory(&root.join(DIAGNOSTICS_DIRECTORY))?;
         sync_directory(&root.join(STATE_DIRECTORY))?;
         sync_directory(&root.join(REPORT_DIRECTORY))?;
         sync_directory(root)?;
@@ -85,6 +96,14 @@ impl SoakStore {
         let plan_bytes = read_exact_file::<PLAN_BYTES>(&root.join(PLAN_FILE), "soak plan")?;
         let plan = SoakPlan::decode(&plan_bytes)?;
         let plan_digest = plan.digest()?;
+        let workload_bytes = read_exact_file::<{ crate::workload_wire::WORKLOAD_BYTES }>(
+            &root.join(WORKLOAD_FILE),
+            "soak workload",
+        )?;
+        let workload = WorkloadPlan::decode(&workload_bytes)?;
+        workload
+            .validate_for_plan(&plan)
+            .map_err(|_| corrupt("persisted soak workload does not match the plan"))?;
         let owner = read_exact_file::<OWNER_BYTES>(&root.join(OWNER_FILE), "soak owner")?;
         decode_owner(&owner, plan.run_id, plan_digest)?;
 
@@ -97,6 +116,7 @@ impl SoakStore {
         Ok(Self {
             root,
             plan,
+            workload,
             plan_digest,
             event_count: scan.aggregate.event_count,
             last_event_digest: scan.aggregate.final_event_digest,
@@ -112,6 +132,10 @@ impl SoakStore {
 
     pub const fn plan_digest(&self) -> [u8; 32] {
         self.plan_digest
+    }
+
+    pub const fn workload(&self) -> &WorkloadPlan {
+        &self.workload
     }
 
     pub const fn event_count(&self) -> u64 {
@@ -151,7 +175,14 @@ impl SoakStore {
             .event_count
             .checked_add(1)
             .and_then(|count| count.checked_mul(EVENT_BYTES as u64))
-            .and_then(|bytes| bytes.checked_add(PLAN_BYTES as u64 + OWNER_BYTES as u64))
+            .and_then(|bytes| bytes.checked_add(self.plan.limits.max_diagnostic_bytes))
+            .and_then(|bytes| {
+                bytes.checked_add(
+                    PLAN_BYTES as u64
+                        + crate::workload_wire::WORKLOAD_BYTES as u64
+                        + OWNER_BYTES as u64,
+                )
+            })
             .ok_or_else(|| limit("soak control byte count overflows"))?;
         if projected > self.plan.limits.max_control_bytes {
             return Err(limit("soak control store reached its byte limit"));
@@ -374,7 +405,7 @@ fn reconcile_pending(
 }
 
 fn validate_root_namespace(root: &Path) -> Result<()> {
-    let mut seen = [false; 6];
+    let mut seen = [false; 8];
     let entries = fs::read_dir(root).map_err(|error| io("read soak root", error))?;
     for entry in entries {
         let entry = entry.map_err(|error| io("read soak root entry", error))?;
@@ -382,10 +413,12 @@ fn validate_root_namespace(root: &Path) -> Result<()> {
         let index = match name.to_str() {
             Some(OWNER_FILE) => 0,
             Some(PLAN_FILE) => 1,
-            Some(LOCK_FILE) => 2,
-            Some(EVENTS_DIRECTORY) => 3,
-            Some(STATE_DIRECTORY) => 4,
-            Some(REPORT_DIRECTORY) => 5,
+            Some(WORKLOAD_FILE) => 2,
+            Some(LOCK_FILE) => 3,
+            Some(EVENTS_DIRECTORY) => 4,
+            Some(DIAGNOSTICS_DIRECTORY) => 5,
+            Some(STATE_DIRECTORY) => 6,
+            Some(REPORT_DIRECTORY) => 7,
             _ => return Err(corrupt("soak root contains an unknown entry")),
         };
         if seen[index] {
@@ -395,7 +428,7 @@ fn validate_root_namespace(root: &Path) -> Result<()> {
         let kind = entry
             .file_type()
             .map_err(|error| io("inspect soak root entry", error))?;
-        let expected_file = index <= 2;
+        let expected_file = index <= 3;
         if kind.is_symlink()
             || (expected_file && !kind.is_file())
             || (!expected_file && !kind.is_dir())

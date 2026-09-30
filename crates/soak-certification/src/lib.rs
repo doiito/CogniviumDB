@@ -9,14 +9,21 @@
 mod aggregate;
 mod error;
 mod event;
+mod fixed_wire;
 mod plan;
+mod protocol;
+mod protocol_wire;
 mod store;
 mod wire;
+mod workload;
+mod workload_wire;
 
 pub use aggregate::{CertificationDecision, SoakAggregate};
 pub use event::{Coverage, OperationCounts, ResourceObservation, SoakEvent, VerifiedEvent};
 pub use plan::{Architecture, CertificationTier, ControlLimits, CoverageMinimums, SoakPlan};
+pub use protocol::{WindowReceipt, WindowRequest};
 pub use store::SoakStore;
+pub use workload::{WorkloadKey, WorkloadPlan, WorkloadProvider, WorkloadRegistry};
 
 #[cfg(test)]
 mod tests;

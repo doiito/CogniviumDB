@@ -88,7 +88,12 @@ impl ControlLimits {
         let event_bytes = self
             .max_events
             .checked_mul(wire::EVENT_BYTES as u64)
-            .and_then(|bytes| bytes.checked_add(wire::PLAN_BYTES as u64 + 64))
+            .and_then(|bytes| bytes.checked_add(self.max_diagnostic_bytes))
+            .and_then(|bytes| {
+                bytes.checked_add(
+                    wire::PLAN_BYTES as u64 + crate::workload_wire::WORKLOAD_BYTES as u64 + 64,
+                )
+            })
             .ok_or_else(|| limit("soak event byte bound overflows"))?;
         if self.max_control_bytes < event_bytes
             || self.max_control_bytes > 128 * 1_024 * 1_024 * 1_024
@@ -175,6 +180,8 @@ pub struct SoakPlan {
     pub max_window_gap_ns: u64,
     pub min_windows: u64,
     pub expected_formats_digest: [u8; 32],
+    pub workload_digest: [u8; 32],
+    pub database_config_digest: [u8; 32],
     pub limits: ControlLimits,
     pub coverage: CoverageMinimums,
 }
@@ -200,6 +207,11 @@ impl SoakPlan {
         }
         if self.expected_formats_digest == [0; 32] {
             return Err(invalid("soak expected format set digest is zero"));
+        }
+        if self.workload_digest == [0; 32] || self.database_config_digest == [0; 32] {
+            return Err(invalid(
+                "soak workload or database configuration digest is zero",
+            ));
         }
         if self.window_target_ns == 0 || self.max_window_gap_ns < self.window_target_ns {
             return Err(invalid("soak window duration or maximum gap is invalid"));
