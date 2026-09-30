@@ -28,9 +28,12 @@ pub use event::{Coverage, OperationCounts, ResourceObservation, SoakEvent, Verif
 pub use inspection::{PendingPublication, SoakInspection};
 pub use plan::{Architecture, CertificationTier, ControlLimits, CoverageMinimums, SoakPlan};
 pub use protocol::{WindowReceipt, WindowRequest};
+pub use protocol_wire::{
+    RECEIPT_BYTES as WINDOW_RECEIPT_BYTES, REQUEST_BYTES as WINDOW_REQUEST_BYTES,
+};
 pub use runner::{
     AttemptProcessFacts, CompletedWindow, RunnerStep, SoakRunner, StderrEvidence, WindowExecution,
-    WindowExecutor, WindowFailure,
+    WindowExecutor, WindowFailure, WindowOutcome,
 };
 pub use store::SoakStore;
 pub use workload::{WorkloadKey, WorkloadPlan, WorkloadProvider, WorkloadRegistry};

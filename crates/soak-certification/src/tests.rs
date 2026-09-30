@@ -26,6 +26,11 @@ struct ScriptedExecutor {
 }
 
 #[derive(Debug)]
+struct PersistedRequestExecutor {
+    request: WindowRequest,
+}
+
+#[derive(Debug)]
 enum ScriptedAction {
     RequestFailure,
     InvalidReceipt {
@@ -46,55 +51,81 @@ impl WindowExecutor for ScriptedExecutor {
         plan: &SoakPlan,
         workload: &WorkloadPlan,
         request: &WindowRequest,
-    ) -> WindowExecution {
+    ) -> Result<WindowExecution> {
         self.requests.push(request.clone());
-        match self.actions.pop_front().expect("scripted execution") {
-            ScriptedAction::RequestFailure => WindowExecution::Failed(
-                WindowFailure::new(
-                    FailureStage::RequestPublication,
-                    "SOAK_REQUEST_WRITE",
-                    AttemptProcessFacts::new(
-                        request.issued_unix_ms,
-                        request.issued_unix_ms + 1,
-                        None,
+        Ok(
+            match self.actions.pop_front().expect("scripted execution") {
+                ScriptedAction::RequestFailure => WindowExecution::failed(
+                    request.clone(),
+                    WindowFailure::new(
+                        FailureStage::RequestPublication,
+                        "SOAK_REQUEST_WRITE",
+                        AttemptProcessFacts::new(
+                            request.issued_unix_ms,
+                            request.issued_unix_ms + 1,
+                            None,
+                            None,
+                            false,
+                            StderrEvidence::empty(),
+                        )
+                        .unwrap(),
+                    )
+                    .unwrap(),
+                ),
+                ScriptedAction::InvalidReceipt {
+                    head_before,
+                    head_after,
+                    identity,
+                } => {
+                    let receipt =
+                        receipt_for(plan, workload, request, head_before, head_after, identity);
+                    let process = AttemptProcessFacts::new(
+                        request.issued_unix_ms + 2,
+                        request.issued_unix_ms + 3,
+                        Some(0),
                         None,
                         false,
                         StderrEvidence::empty(),
                     )
+                    .unwrap();
+                    WindowExecution::completed(
+                        request.clone(),
+                        CompletedWindow::new(receipt, process).unwrap(),
+                    )
+                }
+                ScriptedAction::Success {
+                    head_before,
+                    head_after,
+                    identity,
+                } => WindowExecution::completed(
+                    request.clone(),
+                    CompletedWindow::new(
+                        receipt_for(plan, workload, request, head_before, head_after, identity),
+                        clean_process(request.issued_unix_ms),
+                    )
                     .unwrap(),
-                )
-                .unwrap(),
-            ),
-            ScriptedAction::InvalidReceipt {
-                head_before,
-                head_after,
-                identity,
-            } => {
-                let receipt =
-                    receipt_for(plan, workload, request, head_before, head_after, identity);
-                let process = AttemptProcessFacts::new(
-                    request.issued_unix_ms + 2,
-                    request.issued_unix_ms + 3,
-                    Some(0),
-                    None,
-                    false,
-                    StderrEvidence::empty(),
-                )
-                .unwrap();
-                WindowExecution::Completed(CompletedWindow::new(receipt, process).unwrap())
-            }
-            ScriptedAction::Success {
-                head_before,
-                head_after,
-                identity,
-            } => WindowExecution::Completed(
-                CompletedWindow::new(
-                    receipt_for(plan, workload, request, head_before, head_after, identity),
-                    clean_process(request.issued_unix_ms),
-                )
-                .unwrap(),
-            ),
-        }
+                ),
+            },
+        )
+    }
+}
+
+impl WindowExecutor for PersistedRequestExecutor {
+    fn execute(
+        &mut self,
+        plan: &SoakPlan,
+        workload: &WorkloadPlan,
+        _proposed: &WindowRequest,
+    ) -> Result<WindowExecution> {
+        let request = self.request.clone();
+        Ok(WindowExecution::completed(
+            request.clone(),
+            CompletedWindow::new(
+                receipt_for(plan, workload, &request, 41, 43, [13; 32]),
+                clean_process(request.issued_unix_ms),
+            )
+            .unwrap(),
+        ))
     }
 }
 
@@ -138,7 +169,7 @@ fn plan(tier: CertificationTier) -> SoakPlan {
         limits: ControlLimits {
             max_events,
             max_attempts_per_event: 3,
-            max_control_bytes: max_events * 640 + 512 + 512 + 64 + 1_024,
+            max_control_bytes: max_events * (640 + 512) + 512 + 512 + 64 + 2 * 1_024,
             max_diagnostic_bytes: 1_024,
         },
         coverage: if tier == CertificationTier::Smoke {
@@ -396,15 +427,15 @@ fn wire_is_a_fixed_cross_architecture_golden() {
     assert_eq!(
         *blake3::hash(&encoded_plan).as_bytes(),
         [
-            33, 5, 21, 16, 178, 114, 25, 194, 134, 133, 231, 76, 190, 162, 176, 45, 219, 242, 181,
-            171, 53, 34, 108, 193, 108, 59, 230, 22, 4, 151, 99, 119,
+            154, 127, 55, 23, 38, 234, 130, 24, 80, 170, 91, 107, 52, 180, 77, 63, 234, 105, 189,
+            3, 253, 184, 178, 43, 119, 143, 95, 252, 255, 113, 87, 10,
         ]
     );
     assert_eq!(
         *blake3::hash(&encoded_event).as_bytes(),
         [
-            87, 202, 136, 156, 113, 198, 120, 145, 212, 232, 25, 73, 101, 56, 79, 173, 30, 211,
-            162, 125, 62, 129, 155, 223, 237, 205, 241, 88, 195, 34, 143, 125,
+            82, 148, 202, 201, 219, 21, 192, 118, 7, 166, 242, 60, 65, 17, 226, 81, 225, 4, 207,
+            78, 48, 178, 209, 152, 191, 244, 238, 128, 39, 33, 99, 44,
         ]
     );
 }
@@ -582,8 +613,8 @@ fn process_request_and_receipt_wire_are_fixed_bound_and_strict() {
     assert_eq!(
         *blake3::hash(&request_bytes).as_bytes(),
         [
-            187, 242, 100, 179, 201, 13, 240, 203, 7, 140, 65, 28, 14, 8, 210, 190, 113, 124, 137,
-            99, 72, 115, 190, 18, 72, 53, 42, 24, 177, 64, 38, 51,
+            8, 100, 73, 57, 41, 241, 196, 90, 206, 37, 30, 202, 202, 204, 168, 16, 138, 2, 208,
+            255, 92, 145, 180, 159, 237, 54, 142, 143, 105, 11, 164, 1,
         ]
     );
 
@@ -618,8 +649,8 @@ fn process_request_and_receipt_wire_are_fixed_bound_and_strict() {
     assert_eq!(
         *blake3::hash(&receipt_bytes).as_bytes(),
         [
-            195, 71, 52, 119, 180, 165, 118, 212, 161, 38, 13, 220, 154, 65, 145, 105, 244, 128,
-            227, 69, 247, 137, 202, 3, 56, 159, 100, 107, 189, 199, 9, 133,
+            130, 115, 78, 52, 240, 10, 96, 108, 200, 117, 153, 113, 226, 137, 67, 124, 66, 252, 15,
+            187, 176, 220, 163, 137, 170, 138, 166, 230, 127, 8, 166, 220,
         ]
     );
 
@@ -685,6 +716,21 @@ fn process_receipt_rejects_count_head_identity_and_time_drift() {
 }
 
 #[test]
+fn process_request_identity_excludes_only_its_wall_clock_window() {
+    let mut workload = workload();
+    workload.window_deadline_ms = 86_400_000;
+    let mut plan = plan(CertificationTier::Initial24h);
+    plan.workload_digest = workload.digest().unwrap();
+    let first = WindowRequest::new(&plan, &workload, 0, 1, [0; 32], None, None, 1_000).unwrap();
+    let later = WindowRequest::new(&plan, &workload, 0, 1, [0; 32], None, None, 2_000).unwrap();
+    assert!(first.has_same_execution_identity(&later));
+
+    let mut changed = later;
+    changed.window_seed ^= 1;
+    assert!(!first.has_same_execution_identity(&changed));
+}
+
+#[test]
 fn diagnostic_wire_is_fixed_strict_and_architecture_stable() {
     let (plan, _) = bound_plan(CertificationTier::Smoke);
     let diagnostic = diagnostic(&plan, 0, 1, [0; 32]);
@@ -696,8 +742,8 @@ fn diagnostic_wire_is_fixed_strict_and_architecture_stable() {
     assert_eq!(
         *blake3::hash(&encoded).as_bytes(),
         [
-            81, 78, 103, 148, 67, 113, 164, 95, 77, 126, 120, 252, 110, 233, 24, 98, 4, 62, 244,
-            44, 249, 231, 116, 32, 242, 5, 227, 237, 239, 195, 210, 154,
+            199, 98, 64, 154, 41, 125, 22, 53, 244, 74, 13, 78, 231, 21, 207, 42, 11, 206, 90, 185,
+            9, 36, 207, 130, 227, 42, 109, 235, 98, 218, 240, 17,
         ]
     );
 
@@ -793,7 +839,7 @@ fn diagnostic_attempts_chain_into_the_exact_success_attempt_and_reopen() {
     let root = temporary.path().join("soak");
     let (mut plan, workload) = bound_plan(CertificationTier::Smoke);
     plan.limits.max_diagnostic_bytes += 512;
-    plan.limits.max_control_bytes += 512;
+    plan.limits.max_control_bytes += 1_024;
     let mut store = SoakStore::initialize(&root, plan.clone(), workload.clone()).unwrap();
 
     let first = diagnostic(&plan, 0, 1, [0; 32]);
@@ -1063,6 +1109,8 @@ fn event_chain_and_plan_limits_are_enforced() {
     );
 
     let mut insufficient = plan;
+    assert_eq!(insufficient.limits.max_request_records().unwrap(), 18);
+    assert_eq!(insufficient.limits.max_request_bytes().unwrap(), 9_216);
     insufficient.limits.max_control_bytes -= 1;
     assert_eq!(insufficient.validate().unwrap_err().code, "SOAK_LIMIT");
 
@@ -1096,7 +1144,7 @@ fn runner_chains_failures_receipt_validation_and_successful_windows() {
     let (mut plan, workload) = bound_plan(CertificationTier::Smoke);
     plan.max_window_gap_ns = 2_000_000_000;
     plan.limits.max_diagnostic_bytes = 4_096;
-    plan.limits.max_control_bytes += 3_072;
+    plan.limits.max_control_bytes += 6_144;
     let mut store = SoakStore::initialize(&root, plan.clone(), workload.clone()).unwrap();
     let mut executor = ScriptedExecutor {
         actions: VecDeque::from([
@@ -1173,6 +1221,39 @@ fn runner_chains_failures_receipt_validation_and_successful_windows() {
     let reopened = SoakStore::open(&root).unwrap();
     assert_eq!(reopened.event_count(), 2);
     assert_eq!(reopened.last_finished_unix_ms(), Some(4_002));
+}
+
+#[test]
+fn runner_reuses_an_older_durable_request_but_rejects_forward_time() {
+    let temporary = tempdir().unwrap();
+    let root = temporary.path().join("soak");
+    let (plan, workload) = bound_plan(CertificationTier::Smoke);
+    let older = WindowRequest::new(&plan, &workload, 0, 1, [0; 32], None, None, 1_000).unwrap();
+    let mut store = SoakStore::initialize(&root, plan.clone(), workload.clone()).unwrap();
+    let mut executor = PersistedRequestExecutor { request: older };
+    let RunnerStep::EventCommitted { request, .. } = SoakRunner::new(&mut store)
+        .run_next(&mut executor, 2_000)
+        .unwrap()
+    else {
+        panic!("the durable request must commit")
+    };
+    assert_eq!(request.issued_unix_ms, 1_000);
+    assert_eq!(store.event_count(), 1);
+    drop(store);
+
+    let future_root = temporary.path().join("future");
+    let future = WindowRequest::new(&plan, &workload, 0, 1, [0; 32], None, None, 3_000).unwrap();
+    let mut store = SoakStore::initialize(&future_root, plan, workload).unwrap();
+    let mut executor = PersistedRequestExecutor { request: future };
+    assert_eq!(
+        SoakRunner::new(&mut store)
+            .run_next(&mut executor, 2_000)
+            .unwrap_err()
+            .code,
+        "SOAK_INVALID"
+    );
+    assert_eq!(store.event_count(), 0);
+    assert_eq!(store.diagnostic_count(), 0);
 }
 
 #[test]

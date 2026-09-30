@@ -78,6 +78,19 @@ pub struct ControlLimits {
 }
 
 impl ControlLimits {
+    pub fn max_request_bytes(self) -> Result<u64> {
+        self.max_events
+            .checked_mul(crate::protocol_wire::REQUEST_BYTES as u64)
+            .and_then(|bytes| bytes.checked_add(self.max_diagnostic_bytes))
+            .ok_or_else(|| limit("soak request byte bound overflows"))
+    }
+
+    pub fn max_request_records(self) -> Result<u64> {
+        self.max_request_bytes()?
+            .checked_div(crate::protocol_wire::REQUEST_BYTES as u64)
+            .ok_or_else(|| limit("soak request record bound is invalid"))
+    }
+
     pub fn validate(self) -> Result<Self> {
         if self.max_events == 0 || self.max_events > 10_000_000 {
             return Err(limit("soak max_events must be in 1..=10,000,000"));
@@ -89,6 +102,7 @@ impl ControlLimits {
             .max_events
             .checked_mul(wire::EVENT_BYTES as u64)
             .and_then(|bytes| bytes.checked_add(self.max_diagnostic_bytes))
+            .and_then(|bytes| bytes.checked_add(self.max_request_bytes().ok()?))
             .and_then(|bytes| {
                 bytes.checked_add(
                     wire::PLAN_BYTES as u64 + crate::workload_wire::WORKLOAD_BYTES as u64 + 64,
@@ -99,7 +113,7 @@ impl ControlLimits {
             || self.max_control_bytes > 128 * 1_024 * 1_024 * 1_024
         {
             return Err(limit(
-                "soak max_control_bytes does not cover events or exceeds 128 GiB",
+                "soak max_control_bytes does not cover events, requests, diagnostics, or exceeds 128 GiB",
             ));
         }
         if self.max_diagnostic_bytes < crate::diagnostic_wire::DIAGNOSTIC_BYTES as u64

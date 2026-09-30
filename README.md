@@ -90,6 +90,8 @@ learned-sparse External run reader现使用纳入merge峰值计划的配置化�
 零failure artifact；独立workflow已配置默认LSan开启的x86-64/ARM64原生每周campaign。远程job尚未形成实际
 成功记录，因此不会由本场有限运行关闭长期、LSan或ARM64门禁。
 
+[ADR-0341](docs/adr/0341-resumable-production-soak-certification.md)至[ADR-0343](docs/adr/0343-bounded-soak-process-executor.md)已交付可恢复长稳控制面和独立有界Process executor：固定plan/workload/request/receipt/diagnostic/event wire、event与失败attempt摘要链、单写者/只读inspect、耐久请求原字节复用、常量内存非阻塞stdout/stderr、环境清除、独立进程组及单调deadline下的TERM/KILL/wait均已进入safe Rust模块和独立进程故障矩阵。当前仍没有把短测试冒充长稳证书：根`cognivium-soak`命令、真实Database worker、业务幂等重放、非tmpfs多窗口smoke、业务kill点、双原生及24小时/7天/30天运行仍开放。边界与证据见[长稳控制面验证](docs/SOAK_CERTIFICATION_VERIFICATION.md)和[Process Executor验证](docs/SOAK_PROCESS_EXECUTOR_VERIFICATION.md)。
+
 [ADR-0331](docs/adr/0331-governed-memory-consolidation-plan.md)进一步把显式Memory巩固接入process retained-memory父池：
 两遍计划先验证完整feedback权威，再按借用ID去重和唯一输出形状准入；proof摘要流式计算，完整DurableRecord在任何
 authority mutation或WAL写入前检查64 MiB payload硬上限。默认子池512 MiB，可通过CLI/env配置并由metrics观测。

@@ -116,6 +116,33 @@ impl AttemptProcessFacts {
         self.stderr
     }
 
+    /// Produces canonical facts for a failure which happened before spawn.
+    /// The caller must have validated the request first.
+    pub fn not_started(request: &WindowRequest) -> Self {
+        Self {
+            started_unix_ms: request.issued_unix_ms,
+            finished_unix_ms: request.issued_unix_ms,
+            exit_code: None,
+            terminating_signal: None,
+            timed_out: false,
+            stderr: StderrEvidence::empty(),
+        }
+    }
+
+    /// Produces canonical timeout facts when the durable request has already
+    /// exhausted its wall-clock window before a worker can be spawned.
+    /// The caller must have validated the request first.
+    pub fn deadline_elapsed(request: &WindowRequest) -> Self {
+        Self {
+            started_unix_ms: request.deadline_unix_ms,
+            finished_unix_ms: request.deadline_unix_ms,
+            exit_code: None,
+            terminating_signal: None,
+            timed_out: true,
+            stderr: StderrEvidence::empty(),
+        }
+    }
+
     fn validate(self) -> Result<()> {
         self.stderr.validate()?;
         if self.started_unix_ms == 0
@@ -258,9 +285,43 @@ impl WindowFailure {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum WindowExecution {
+pub enum WindowOutcome {
     Completed(CompletedWindow),
     Failed(WindowFailure),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowExecution {
+    request: WindowRequest,
+    outcome: WindowOutcome,
+}
+
+impl WindowExecution {
+    pub fn completed(request: WindowRequest, completed: CompletedWindow) -> Self {
+        Self {
+            request,
+            outcome: WindowOutcome::Completed(completed),
+        }
+    }
+
+    pub fn failed(request: WindowRequest, failure: WindowFailure) -> Self {
+        Self {
+            request,
+            outcome: WindowOutcome::Failed(failure),
+        }
+    }
+
+    pub const fn request(&self) -> &WindowRequest {
+        &self.request
+    }
+
+    pub const fn outcome(&self) -> &WindowOutcome {
+        &self.outcome
+    }
+
+    fn into_parts(self) -> (WindowRequest, WindowOutcome) {
+        (self.request, self.outcome)
+    }
 }
 
 pub trait WindowExecutor: Debug + Send {
@@ -269,7 +330,7 @@ pub trait WindowExecutor: Debug + Send {
         plan: &SoakPlan,
         workload: &WorkloadPlan,
         request: &WindowRequest,
-    ) -> WindowExecution;
+    ) -> Result<WindowExecution>;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -308,7 +369,7 @@ impl<'a> SoakRunner<'a> {
             .current_failed_attempts()
             .checked_add(1)
             .ok_or_else(|| limit("soak runner attempt count overflows"))?;
-        let request = WindowRequest::new(
+        let proposed_request = WindowRequest::new(
             &plan,
             &workload,
             sequence,
@@ -318,13 +379,17 @@ impl<'a> SoakRunner<'a> {
             self.store.last_database_identity_digest(),
             issued_unix_ms,
         )?;
-        match executor.execute(&plan, &workload, &request) {
-            WindowExecution::Failed(failure) => {
+        let execution = executor.execute(&plan, &workload, &proposed_request)?;
+        execution.request().validate(&plan, &workload)?;
+        validate_execution_request(&proposed_request, execution.request())?;
+        let (request, outcome) = execution.into_parts();
+        match outcome {
+            WindowOutcome::Failed(failure) => {
                 failure.validate()?;
                 failure.process.validate_for_request(&request)?;
                 self.commit_failure(&plan, &workload, request, failure)
             }
-            WindowExecution::Completed(completed) => {
+            WindowOutcome::Completed(completed) => {
                 completed.process.validate_for_request(&request)?;
                 match build_event(
                     self.store,
@@ -397,6 +462,17 @@ impl<'a> SoakRunner<'a> {
             diagnostic: Box::new(verified),
         })
     }
+}
+
+fn validate_execution_request(proposed: &WindowRequest, actual: &WindowRequest) -> Result<()> {
+    if !actual.has_same_execution_identity(proposed)
+        || actual.issued_unix_ms > proposed.issued_unix_ms
+    {
+        return Err(invalid(
+            "soak executor changed the stable request identity or moved time forward",
+        ));
+    }
+    Ok(())
 }
 
 fn preflight(store: &SoakStore) -> Result<()> {

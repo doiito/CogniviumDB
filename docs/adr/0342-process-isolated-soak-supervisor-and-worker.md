@@ -126,8 +126,9 @@ allowlist环境，关闭无关stdin，并不通过shell启动子进程。
 固定512字节`WindowRequest`、固定768字节`WindowReceipt`、固定512字节`AttemptDiagnostic`及有界不可替换
 `WorkloadRegistry`已经完成。第2步的失败attempt持久摘要链、总字节/每序列attempt上限、create-new+hard-link发布、
 尾部pending协调、成功event attempt与失败前缀的精确绑定、对象安全单attempt runner、成功event v1.1证据投影，
-以及共享锁保护且零协调的只读inspect也已完成。Process executor、根产品命令和真实Database worker仍未完成，
-因此本ADR整体仍为`Partial`。
+以及共享锁保护且零协调的只读inspect也已完成。ADR-0343又交付独立`cognivium-soak-process`：耐久请求发布/恢复与重启
+复用、非阻塞固定stdout/stderr、环境清除、独立进程组、单调deadline、TERM/KILL/wait及独立进程故障矩阵已经实现。
+根产品命令、真实Database worker、业务稳定幂等键和非tmpfs多窗口E2E仍未完成，因此本ADR整体仍为`Partial`。
 
 ## 验收
 

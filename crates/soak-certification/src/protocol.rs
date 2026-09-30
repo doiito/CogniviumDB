@@ -93,6 +93,25 @@ impl WindowRequest {
         Ok(())
     }
 
+    /// Returns whether two attempts identify the same durable unit of work.
+    ///
+    /// Wall-clock issue/deadline fields are deliberately excluded so a process
+    /// executor can reuse the exact request that it durably published before a
+    /// supervisor restart. Both requests still need independent semantic
+    /// validation before this comparison is authoritative.
+    pub fn has_same_execution_identity(&self, other: &Self) -> bool {
+        self.run_id == other.run_id
+            && self.plan_digest == other.plan_digest
+            && self.workload_digest == other.workload_digest
+            && self.database_config_digest == other.database_config_digest
+            && self.sequence == other.sequence
+            && self.attempt == other.attempt
+            && self.previous_event_digest == other.previous_event_digest
+            && self.expected_database_head == other.expected_database_head
+            && self.expected_database_identity_digest == other.expected_database_identity_digest
+            && self.window_seed == other.window_seed
+    }
+
     pub fn digest(&self, plan: &SoakPlan, workload: &WorkloadPlan) -> Result<[u8; 32]> {
         self.validate(plan, workload)?;
         Ok(*blake3::hash(&self.encode(plan, workload)?).as_bytes())
