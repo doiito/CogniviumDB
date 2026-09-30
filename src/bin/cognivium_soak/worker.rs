@@ -39,6 +39,7 @@ pub fn execute(args: &WorkerArgs) -> Result<Vec<u8>> {
     let plan = control.plan();
     let workload = control.workload();
     profile::validate_for_plan(plan, workload)?;
+    profile::ensure_execution_ready(workload)?;
     if plan.architecture
         != Architecture::current()
             .ok_or_else(|| AppError::invalid("worker architecture is unsupported"))?
@@ -85,10 +86,9 @@ pub fn execute(args: &WorkerArgs) -> Result<Vec<u8>> {
             "the first core soak window requires a new empty database",
         ));
     }
-    let maximum_window_head = logical_before
-        .checked_add(u64::from(workload.ingests_per_window))
-        .ok_or_else(|| AppError::limit("window database head bound overflows"))?;
-    if physical_open_head < logical_before || physical_open_head > maximum_window_head {
+    let window_program = profile::window_program(plan, workload, request, logical_before)?;
+    let maximum_window_head = window_program.database_head_after();
+    if !window_program.contains_open_head(physical_open_head) {
         return Err(AppError::corrupt(
             "database head contains writes not provable by this window",
         ));
@@ -101,7 +101,7 @@ pub fn execute(args: &WorkerArgs) -> Result<Vec<u8>> {
         plan,
         workload,
         request,
-        logical_before,
+        &window_program,
         &mut oracle,
         &mut operations,
         &mut operation_latency,
@@ -219,7 +219,7 @@ pub fn execute(args: &WorkerArgs) -> Result<Vec<u8>> {
     }
     operations.process_restart = 1;
 
-    let expected_counts = workload.expected_operation_counts(request.sequence)?;
+    let expected_counts = window_program.operations();
     if operations != expected_counts {
         return Err(AppError::corrupt(
             "executed operation counts differ from the immutable workload",
@@ -277,7 +277,7 @@ fn execute_ingests(
     plan: &cognivium_soak_certification::SoakPlan,
     workload: &WorkloadPlan,
     request: &cognivium_soak_certification::WindowRequest,
-    logical_before: u64,
+    window_program: &crate::window_program::WindowProgram,
     oracle: &mut WindowOracle,
     operations: &mut OperationCounts,
     operation_latency: &mut OperationLatencyRecorder,
@@ -289,10 +289,9 @@ fn execute_ingests(
         let tenant = identity.tenant();
         let key = identity.idempotency_key(run_id);
         let input = observation(&identity, workload)?;
-        let expected_commit = logical_before
-            .checked_add(u64::from(ordinal))
-            .and_then(|value| value.checked_add(1))
-            .ok_or_else(|| AppError::limit("ingest commit sequence overflows"))?;
+        let expected_commit = window_program
+            .knowledge_mutation(ordinal)?
+            .expected_commit_seq;
         let replay = operation_latency.measure(OperationLatencyClass::Write, || {
             let first = database.ingest(&tenant, &key, input.clone())?;
             validate_ingest(&first, expected_commit)?;

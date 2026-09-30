@@ -48,6 +48,12 @@ pub enum TierArg {
     Production30d,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, ValueEnum)]
+pub enum ProfileArg {
+    CoreDurable,
+    ProductionComplete,
+}
+
 #[derive(Debug, Args)]
 pub struct InitArgs {
     #[command(flatten)]
@@ -59,6 +65,8 @@ pub struct InitArgs {
     pub dirty: bool,
     #[arg(long, value_enum, default_value_t = TierArg::Smoke)]
     pub tier: TierArg,
+    #[arg(long, value_enum, default_value_t = ProfileArg::CoreDurable)]
+    pub profile: ProfileArg,
     #[arg(long, default_value_t = 7_649_823_451_u64)]
     pub seed: u64,
     #[arg(long)]
@@ -82,36 +90,50 @@ pub struct InitArgs {
     /// Maximum accumulated active time between complete chain rescans.
     #[arg(long, default_value_t = 86_400_000)]
     pub authority_full_rescan_ms: u64,
-    #[arg(long, default_value_t = 2)]
-    pub tenant_count: u16,
-    #[arg(long, default_value_t = 64)]
-    pub embedding_dimensions: u16,
-    #[arg(long, default_value_t = 2)]
-    pub ingests_per_window: u32,
-    #[arg(long, default_value_t = 1)]
-    pub current_queries_per_window: u32,
-    #[arg(long, default_value_t = 1)]
-    pub historical_queries_per_window: u32,
-    #[arg(long, default_value_t = 1)]
-    pub retrieval_queries_per_window: u32,
-    #[arg(long, default_value_t = 1)]
-    pub verify_every_windows: u32,
-    #[arg(long, default_value_t = 1)]
-    pub checkpoint_every_windows: u32,
-    #[arg(long, default_value_t = 2)]
-    pub backup_every_windows: u32,
-    #[arg(long, default_value_t = 2)]
-    pub restore_every_windows: u32,
-    #[arg(long, default_value_t = 16)]
-    pub max_backup_generations: u16,
-    #[arg(long, default_value_t = 100)]
-    pub max_results_per_operation: u32,
-    #[arg(long, default_value_t = 4_096)]
-    pub max_text_bytes: u32,
-    #[arg(long, default_value_t = 1_000_000)]
-    pub max_query_scan_rows: u64,
-    #[arg(long, default_value_t = 100_000)]
-    pub max_query_join_rows: u64,
+    /// Profile-specific default is used when omitted.
+    #[arg(long)]
+    pub tenant_count: Option<u16>,
+    /// Profile-specific default is used when omitted.
+    #[arg(long)]
+    pub embedding_dimensions: Option<u16>,
+    #[arg(long)]
+    pub ingests_per_window: Option<u32>,
+    #[arg(long)]
+    pub current_queries_per_window: Option<u32>,
+    #[arg(long)]
+    pub historical_queries_per_window: Option<u32>,
+    #[arg(long)]
+    pub retrieval_queries_per_window: Option<u32>,
+    #[arg(long)]
+    pub memory_operations_per_window: Option<u32>,
+    #[arg(long)]
+    pub graph_queries_per_window: Option<u32>,
+    #[arg(long)]
+    pub verify_every_windows: Option<u32>,
+    #[arg(long)]
+    pub checkpoint_every_windows: Option<u32>,
+    #[arg(long)]
+    pub backup_every_windows: Option<u32>,
+    #[arg(long)]
+    pub restore_every_windows: Option<u32>,
+    #[arg(long)]
+    pub index_every_windows: Option<u32>,
+    #[arg(long)]
+    pub memory_maintenance_every_windows: Option<u32>,
+    #[arg(long)]
+    pub graph_maintenance_every_windows: Option<u32>,
+    #[arg(long)]
+    pub fault_every_windows: Option<u32>,
+    #[arg(long)]
+    pub max_backup_generations: Option<u16>,
+    #[arg(long)]
+    pub max_results_per_operation: Option<u32>,
+    #[arg(long)]
+    pub max_text_bytes: Option<u32>,
+    #[arg(long)]
+    pub max_query_scan_rows: Option<u64>,
+    #[arg(long)]
+    pub max_query_join_rows: Option<u64>,
 }
 
 #[derive(Debug, Args)]

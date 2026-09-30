@@ -27,6 +27,7 @@ fn initialize(args: &InitArgs) -> Result<()> {
         roots.reject_volatile()?;
     }
     let workload = profile::build_workload(args)?;
+    profile::ensure_execution_ready(&workload)?;
     let runtime = RuntimeConfig::new(&roots, &workload)?;
     let run_id = *uuid::Uuid::new_v4().as_bytes();
     let plan = profile::build_plan(args, &workload, runtime.digest()?, run_id)?;
@@ -44,7 +45,7 @@ fn initialize(args: &InitArgs) -> Result<()> {
         "workload_digest":hex(&plan.workload_digest),
         "database_config_digest":hex(&plan.database_config_digest),
         "tier":tier_name(plan.tier),
-        "profile":"core-durable@1.0",
+        "profile":profile::display_name(&workload),
         "min_windows":plan.min_windows,
         "max_events":plan.limits.max_events,
         "volatile_test_only":roots.volatile_test_only,

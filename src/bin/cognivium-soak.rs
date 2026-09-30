@@ -20,7 +20,7 @@ mod mounts;
 mod oracle;
 #[path = "cognivium_soak/paths.rs"]
 mod paths;
-#[path = "cognivium_soak/profile.rs"]
+#[path = "cognivium_soak/profile/mod.rs"]
 mod profile;
 #[path = "cognivium_soak/report.rs"]
 mod report;
@@ -30,6 +30,8 @@ mod resources;
 mod runtime_config;
 #[path = "cognivium_soak/supervisor.rs"]
 mod supervisor;
+#[path = "cognivium_soak/window_program/mod.rs"]
+mod window_program;
 #[path = "cognivium_soak/worker.rs"]
 mod worker;
 #[path = "cognivium_soak/worker_fault.rs"]

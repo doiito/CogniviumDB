@@ -21,6 +21,7 @@ pub fn run(args: &RunArgs) -> Result<()> {
     let mut store = SoakStore::open(&roots.control)?;
     let authority_recovery = store.recovery_mode();
     profile::validate_for_plan(store.plan(), store.workload())?;
+    profile::ensure_execution_ready(store.workload())?;
     if roots.volatile_test_only && store.plan().tier != CertificationTier::Smoke {
         roots.reject_volatile()?;
     }

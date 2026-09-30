@@ -26,6 +26,48 @@ fn text(path: &Path) -> &str {
 }
 
 #[test]
+fn incomplete_production_profile_fails_before_control_publication() {
+    let binary = fs::canonicalize(env!("CARGO_BIN_EXE_cognivium-soak")).unwrap();
+    let current = std::env::current_dir().unwrap();
+    let parent = current.join("target/soak-product-e2e");
+    fs::create_dir_all(&parent).unwrap();
+    let temporary = tempfile::Builder::new()
+        .prefix("production-profile-reject.")
+        .tempdir_in(&parent)
+        .unwrap();
+    let control = temporary.path().join("control");
+    let database = temporary.path().join("database");
+    let backups = temporary.path().join("backups");
+    let restores = temporary.path().join("restores");
+    fs::create_dir(&database).unwrap();
+    fs::create_dir(&backups).unwrap();
+    fs::create_dir(&restores).unwrap();
+    let rejected = run_failure(
+        &binary,
+        &[
+            "init",
+            "--control-root",
+            text(&control),
+            "--database-root",
+            text(&database),
+            "--backup-root",
+            text(&backups),
+            "--restore-root",
+            text(&restores),
+            "--revision",
+            "3333333333333333333333333333333333333333",
+            "--profile",
+            "production-complete",
+        ],
+    );
+    assert!(
+        String::from_utf8_lossy(&rejected.stderr)
+            .contains("is not executable until its complete operation modules")
+    );
+    assert!(!control.exists());
+}
+
+#[test]
 fn root_soak_runs_three_real_process_windows_on_the_workspace_filesystem() {
     let binary = fs::canonicalize(env!("CARGO_BIN_EXE_cognivium-soak")).unwrap();
     let current = std::env::current_dir().unwrap();

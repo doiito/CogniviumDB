@@ -19,6 +19,15 @@ impl BusinessIdentity {
         request: &WindowRequest,
         ordinal: u32,
     ) -> Result<Self> {
+        Self::ingest_for_sequence(plan, workload, request.sequence, ordinal)
+    }
+
+    pub(crate) fn ingest_for_sequence(
+        plan: &SoakPlan,
+        workload: &WorkloadPlan,
+        sequence: u64,
+        ordinal: u32,
+    ) -> Result<Self> {
         if ordinal >= workload.ingests_per_window {
             return Err(AppError::invalid(
                 "ingest identity ordinal is outside the plan",
@@ -28,12 +37,12 @@ impl BusinessIdentity {
         hasher.update(IDENTITY_DOMAIN);
         hasher.update(&plan.run_id);
         hasher.update(&plan.seed.to_le_bytes());
-        hasher.update(&request.sequence.to_le_bytes());
+        hasher.update(&sequence.to_le_bytes());
         hasher.update(b"ingest");
         hasher.update(&ordinal.to_le_bytes());
         Ok(Self {
             digest: *hasher.finalize().as_bytes(),
-            sequence: request.sequence,
+            sequence,
             ordinal,
             tenant_ordinal: u16::try_from(ordinal % u32::from(workload.tenant_count))
                 .expect("tenant modulus is u16"),
