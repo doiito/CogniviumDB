@@ -2,12 +2,16 @@ use std::time::Duration;
 
 use cognivium_common::{Deadline, ResourceBudget, Result};
 use cognivium_index_api::VectorMetric;
+use cognivium_index_api::quantization::VectorQuantizerRegistry;
 use cognivium_index_api::quantization::{VectorQuantizationInput, VectorQuantizationSpec};
 use cognivium_index_api::segmented_quantization::{
     ReplayableVectorSource, SegmentedVectorQuantizer, SegmentedVectorQuantizerRegistry,
 };
 
-use super::{SegmentedBinary, SegmentedOpq8D12B48, SegmentedPq8D12, register_builtins};
+use super::{
+    SegmentedBinary, SegmentedOpq8D12B48, SegmentedPq8D12, register_builtins,
+    register_whole_builtins,
+};
 use crate::config::{Algorithm, preprocess_vector_for};
 
 #[derive(Debug, Clone)]
@@ -431,6 +435,39 @@ fn source_and_vector_contracts_fail_closed() {
             .train_model(cosine, &mut Vectors(vec![vec![0.0; 3]]))
             .is_err()
     );
+}
+
+#[test]
+fn whole_adapters_build_open_and_estimate_for_all_product_providers() {
+    let registry = VectorQuantizerRegistry::default();
+    register_whole_builtins(&registry).unwrap();
+    assert_eq!(
+        register_whole_builtins(&registry).unwrap_err().code,
+        "DUPLICATE_VECTOR_QUANTIZER"
+    );
+    let input = vectors(64, 40);
+    for provider_id in [
+        "builtin.vector.pq8-d12",
+        "builtin.vector.opq8-d12-b48",
+        "builtin.vector.binary",
+    ] {
+        let provider = registry
+            .quantizer(&cognivium_types::ProviderId::parse(provider_id).unwrap())
+            .unwrap();
+        let spec = spec(VectorMetric::L2Squared, 64);
+        let input_shape = VectorQuantizationInput::from_vectors(&input).unwrap();
+        let build_memory = provider.build_memory(spec, input_shape).unwrap();
+        let artifact = provider.build(spec, &input).unwrap();
+        assert!(artifact.len() as u64 <= build_memory.retained_bytes);
+        let open_memory = provider.open_memory(spec, &artifact).unwrap();
+        let opened = provider.open(spec, &artifact).unwrap();
+        assert!(opened.resident_memory_bytes().unwrap() <= open_memory.retained_bytes);
+        assert!(opened.resident_memory_bytes().unwrap() <= build_memory.retained_bytes);
+        let prepared = opened.prepare_query(&input[3], &mut budget(0)).unwrap();
+        let estimate = opened.estimate(&prepared, 9, &mut budget(1)).unwrap();
+        assert!(estimate.estimate.is_finite());
+        opened.verify().unwrap();
+    }
 }
 
 fn reconstructed_distance(metric: VectorMetric, query: &[f32], reconstructed: &[f32]) -> f32 {

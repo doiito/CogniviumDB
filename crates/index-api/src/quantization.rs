@@ -4,6 +4,7 @@
 //! Candidate graph algorithms own topology and stable tie-breaking; exact
 //! vectors remain the authority for final reranking.
 
+use std::any::Any;
 use std::collections::BTreeMap;
 use std::sync::{Arc, RwLock};
 
@@ -192,13 +193,43 @@ impl QuantizedDistanceEstimate {
 
 /// Opaque provider-bound query state. Query bytes are transient and never part
 /// of a portable on-disk format.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct PreparedQuantizedQuery {
     pub provider_id: ProviderId,
     pub format: FormatVersion,
     pub dimension: u32,
     pub(crate) state: Vec<u8>,
+    typed_state: Option<Arc<dyn Any + Send + Sync>>,
 }
+
+impl std::fmt::Debug for PreparedQuantizedQuery {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("PreparedQuantizedQuery")
+            .field("provider_id", &self.provider_id)
+            .field("format", &self.format)
+            .field("dimension", &self.dimension)
+            .field("byte_state_len", &self.state.len())
+            .field("has_typed_state", &self.typed_state.is_some())
+            .finish()
+    }
+}
+
+impl PartialEq for PreparedQuantizedQuery {
+    fn eq(&self, other: &Self) -> bool {
+        self.provider_id == other.provider_id
+            && self.format == other.format
+            && self.dimension == other.dimension
+            && self.state == other.state
+            && match (&self.typed_state, &other.typed_state) {
+                (None, None) => true,
+                (Some(left), Some(right)) => Arc::ptr_eq(left, right),
+                _ => false,
+            }
+    }
+}
+
+impl Eq for PreparedQuantizedQuery {}
 
 impl PreparedQuantizedQuery {
     pub fn new(identity: &VectorQuantizerIdentity, dimension: u32, state: Vec<u8>) -> Result<Self> {
@@ -211,11 +242,42 @@ impl PreparedQuantizedQuery {
             format: identity.format,
             dimension,
             state,
+            typed_state: None,
+        })
+    }
+
+    /// Construct a transient query that carries provider-owned typed state.
+    ///
+    /// Typed state is process-local and is never part of an artifact or wire
+    /// protocol. Providers must still validate every public identity field and
+    /// every identity embedded in their state before using it.
+    pub fn new_typed<T>(
+        identity: &VectorQuantizerIdentity,
+        dimension: u32,
+        state: T,
+    ) -> Result<Self>
+    where
+        T: Any + Send + Sync,
+    {
+        identity.validate()?;
+        if dimension == 0 {
+            return Err(contract("prepared quantized query dimension is zero"));
+        }
+        Ok(Self {
+            provider_id: identity.provider_id.clone(),
+            format: identity.format,
+            dimension,
+            state: Vec::new(),
+            typed_state: Some(Arc::new(state)),
         })
     }
 
     pub fn state(&self) -> &[u8] {
         &self.state
+    }
+
+    pub fn typed_state<T: Any + Send + Sync>(&self) -> Option<&T> {
+        self.typed_state.as_ref()?.downcast_ref::<T>()
     }
 }
 
@@ -409,6 +471,25 @@ mod tests {
                 .implementation,
             "original"
         );
+    }
+
+    #[test]
+    fn typed_prepared_query_is_process_local_cloneable_and_redacted() {
+        let identity = fixture("typed").identity.clone();
+        let prepared =
+            PreparedQuantizedQuery::new_typed(&identity, 64, String::from("private-query-state"))
+                .unwrap();
+        assert!(prepared.state().is_empty());
+        assert_eq!(
+            prepared.typed_state::<String>().map(String::as_str),
+            Some("private-query-state")
+        );
+        assert_eq!(prepared, prepared.clone());
+        assert!(!format!("{prepared:?}").contains("private-query-state"));
+        let independent =
+            PreparedQuantizedQuery::new_typed(&identity, 64, String::from("private-query-state"))
+                .unwrap();
+        assert_ne!(prepared, independent);
     }
 
     #[test]

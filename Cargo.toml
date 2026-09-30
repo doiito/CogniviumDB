@@ -40,6 +40,7 @@ members = [
     "crates/vector-rabitq",
     "crates/vector-quantized",
     "crates/vector-product-quantized",
+    "crates/vector-quantizer-adapter",
     "crates/vector-partition-centroid",
     "crates/vector-partition-single",
     "crates/vector-segmented-exact",
@@ -238,6 +239,7 @@ cognivium-vector-rabitq-kernel = { path = "crates/vector-rabitq-kernel" }
 cognivium-vector-rabitq = { path = "crates/vector-rabitq" }
 cognivium-vector-quantized = { path = "crates/vector-quantized" }
 cognivium-vector-product-quantized = { path = "crates/vector-product-quantized" }
+cognivium-vector-quantizer-adapter = { path = "crates/vector-quantizer-adapter" }
 cognivium-vector-partition-centroid = { path = "crates/vector-partition-centroid" }
 cognivium-vector-partition-single = { path = "crates/vector-partition-single" }
 cognivium-vector-segmented-exact = { path = "crates/vector-segmented-exact" }

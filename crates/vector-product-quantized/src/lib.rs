@@ -18,14 +18,15 @@ use cognivium_common::Result;
 use cognivium_index_api::FormatVersion;
 use cognivium_index_api::memory::{IndexMemoryEstimate, MemoryEstimator, checked_add, checked_mul};
 use cognivium_index_api::quantization::{
-    VectorQuantizationInput, VectorQuantizationSpec, VectorQuantizerCapabilities,
-    VectorQuantizerIdentity,
+    VectorQuantizationInput, VectorQuantizationSpec, VectorQuantizer, VectorQuantizerCapabilities,
+    VectorQuantizerIdentity, VectorQuantizerRegistry,
 };
 use cognivium_index_api::segmented_quantization::{
     ReplayableVectorSource, SegmentedQuantizationModelShape, SegmentedVectorQuantizationModel,
     SegmentedVectorQuantizer,
 };
 use cognivium_types::ProviderId;
+use cognivium_vector_quantizer_adapter::SegmentedWholeVectorQuantizer;
 
 use crate::config::{
     Algorithm, CENTROID_COUNT, code_bytes_for, codebook_elements_for, padded_dimension_for,
@@ -277,6 +278,53 @@ pub fn register_builtins(
     registry.register(Arc::new(SegmentedPq8D12::new()))?;
     registry.register(Arc::new(SegmentedOpq8D12B48::new()))?;
     binary::register(registry)
+}
+
+/// Register whole-corpus adapters for resident quantized candidate graphs.
+///
+/// These adapters reuse the segmented model and fixed-code implementations;
+/// they do not introduce a second product-quantization algorithm authority.
+pub fn register_whole_builtins(registry: &VectorQuantizerRegistry) -> Result<()> {
+    for quantizer in whole_builtins()? {
+        registry.register(quantizer)?;
+    }
+    Ok(())
+}
+
+fn whole_builtins() -> Result<[Arc<dyn VectorQuantizer>; 3]> {
+    Ok([
+        whole(
+            "builtin.vector.pq8-d12",
+            "whole-portable-pq8-d12-v1",
+            Arc::new(SegmentedPq8D12::new()),
+        )?,
+        whole(
+            "builtin.vector.opq8-d12-b48",
+            "whole-portable-block-opq8-d12-b48-v1",
+            Arc::new(SegmentedOpq8D12B48::new()),
+        )?,
+        whole(
+            "builtin.vector.binary",
+            "whole-portable-centered-fht-sign-scale-binary-v1",
+            Arc::new(SegmentedBinary::new()),
+        )?,
+    ])
+}
+
+fn whole(
+    provider: &str,
+    implementation: &str,
+    segmented: Arc<dyn SegmentedVectorQuantizer>,
+) -> Result<Arc<dyn VectorQuantizer>> {
+    SegmentedWholeVectorQuantizer::new(
+        VectorQuantizerIdentity {
+            provider_id: ProviderId::parse(provider).expect("static provider ID is valid"),
+            format: FormatVersion { major: 1, minor: 0 },
+            implementation: implementation.into(),
+        },
+        segmented,
+    )
+    .map(|adapter| Arc::new(adapter) as Arc<dyn VectorQuantizer>)
 }
 
 #[cfg(test)]

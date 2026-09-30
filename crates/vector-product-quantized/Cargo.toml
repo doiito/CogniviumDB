@@ -10,6 +10,7 @@ blake3 = "1.8.5"
 cognivium-common = { path = "../common" }
 cognivium-index-api = { path = "../index-api" }
 cognivium-types = { path = "../types" }
+cognivium-vector-quantizer-adapter = { path = "../vector-quantizer-adapter" }
 
 [dev-dependencies]
 serde = { version = "1.0.229", features = ["derive"] }

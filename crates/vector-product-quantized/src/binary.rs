@@ -407,6 +407,10 @@ impl FixedWidthVectorCodeModel for BinaryModel {
         encode_rotated(&prepared, output)
     }
 
+    fn validate_code(&self, code: &[u8]) -> Result<()> {
+        validate_code(self.spec, code)
+    }
+
     fn estimate_code(
         &self,
         query: &PreparedSegmentedQuantizedQuery,

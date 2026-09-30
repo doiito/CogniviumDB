@@ -1081,6 +1081,7 @@ dependencies = [
  "cognivium-common",
  "cognivium-index-api",
  "cognivium-types",
+ "cognivium-vector-quantizer-adapter",
  "serde",
  "serde_json",
 ]
@@ -1096,6 +1097,18 @@ dependencies = [
  "cognivium-vector-rabitq-graph",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "cognivium-vector-quantizer-adapter"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "cognivium-common",
+ "cognivium-index-api",
+ "cognivium-types",
+ "cognivium-vector-segmented-exact",
+ "crc32fast",
 ]
 
 [[package]]
@@ -1210,6 +1223,7 @@ dependencies = [
  "cognivium-vector-partition-single",
  "cognivium-vector-product-quantized",
  "cognivium-vector-quantized",
+ "cognivium-vector-quantizer-adapter",
  "cognivium-vector-rabitq",
  "cognivium-vector-rabitq-graph",
  "cognivium-vector-rabitq-kernel",

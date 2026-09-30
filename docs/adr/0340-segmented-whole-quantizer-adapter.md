@@ -64,9 +64,11 @@ checked；截断、尾随、unknown version、身份/spec漂移、非规范reser
 打开模型→一次分配最终外层artifact→逐向量直接写入最终code section→封装摘要→重新inspect。输入切片通过只读可重放
 source访问，不复制全部向量。
 
-预构建内存上界使用分段训练的`peak/retained`、固定码宽和最终container上界。适配器要求实际model-open与encode峰值
-分别不超过分段训练peak；若provider违反该通用可适配前提，在分配或编码前以稳定合同错误拒绝，而不是低报内存。
-最终retained是外层artifact；open retained是外层artifact副本加打开模型的真实retained。query内存完全复用分段模型合同。
+预构建内存上界使用分段训练的`peak/retained`、固定码宽和最终container上界，并从模型retained与dimension派生
+独立decoded-working envelope。适配器要求实际model-open与encode峰值不超过训练peak和该envelope的较大值；若
+provider违反该通用可适配前提，在分配或编码前以稳定合同错误拒绝，而不是低报内存。预构建retained按打开后的
+外层artifact副本、decoded model envelope和owner overhead计费；`open_memory`再以实际artifact和模型合同收紧。
+query内存完全复用分段模型合同。
 
 ### 打开、验证和热图组合
 

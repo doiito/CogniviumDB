@@ -1256,6 +1256,7 @@ pub(super) fn build_indexes(
     vector_quantizers
         .register(Arc::new(PortableSq8::new()))
         .map_err(index_error)?;
+    register_product_whole_quantizers(&vector_quantizers).map_err(index_error)?;
     for (quantizer_id, algorithm_id) in [
         ("builtin.vector.rabitq1", "builtin.vector.graph-rabitq1"),
         ("builtin.vector.rabitq4", "builtin.vector.graph-rabitq4"),
@@ -1263,6 +1264,12 @@ pub(super) fn build_indexes(
         ("builtin.vector.fp16", "builtin.vector.graph-fp16"),
         ("builtin.vector.bf16", "builtin.vector.graph-bf16"),
         ("builtin.vector.sq8", "builtin.vector.graph-sq8"),
+        ("builtin.vector.pq8-d12", "builtin.vector.graph-pq8-d12"),
+        (
+            "builtin.vector.opq8-d12-b48",
+            "builtin.vector.graph-opq8-d12-b48",
+        ),
+        ("builtin.vector.binary", "builtin.vector.graph-binary"),
     ] {
         vector_algorithms
             .register(Arc::new(QuantizedLayeredGraph::new(

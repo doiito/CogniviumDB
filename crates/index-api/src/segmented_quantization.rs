@@ -199,6 +199,18 @@ pub trait FixedWidthVectorCodeModel: Send + Sync + std::fmt::Debug {
     fn code_shape(&self) -> Result<FixedWidthVectorCodeShape>;
     fn encode_memory(&self) -> Result<IndexMemoryEstimate>;
     fn encode_code(&self, vector: &[f32], output: &mut [u8]) -> Result<()>;
+    /// Validate one opaque code record without preparing a query.
+    ///
+    /// Whole-corpus adapters and semantic scrubbers require this port before
+    /// accepting provider-private records. The default is intentionally
+    /// fail-closed so a new provider cannot silently receive only a width
+    /// check where its private format has stronger canonical rules.
+    fn validate_code(&self, _code: &[u8]) -> Result<()> {
+        Err(StableError::new(
+            "FIXED_WIDTH_VECTOR_CODE_VALIDATION_REQUIRED",
+            "fixed-width vector code provider does not expose semantic validation",
+        ))
+    }
     fn estimate_code(
         &self,
         query: &PreparedSegmentedQuantizedQuery,

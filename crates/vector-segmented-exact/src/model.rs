@@ -222,6 +222,19 @@ impl FixedWidthVectorCodeModel for ExactFp32Model {
         Ok(())
     }
 
+    fn validate_code(&self, code: &[u8]) -> Result<()> {
+        if code.len() != format::code_bytes(self.spec)? as usize {
+            return Err(contract("exact vector code length is invalid"));
+        }
+        for value in code.as_chunks::<4>().0 {
+            let value = f32::from_bits(u32::from_le_bytes(*value));
+            if !value.is_finite() {
+                return Err(contract("exact vector code contains a non-finite value"));
+            }
+        }
+        Ok(())
+    }
+
     fn estimate_code(
         &self,
         query: &PreparedSegmentedQuantizedQuery,

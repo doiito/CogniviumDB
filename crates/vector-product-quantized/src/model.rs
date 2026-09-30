@@ -299,6 +299,13 @@ impl FixedWidthVectorCodeModel for ProductQuantizationModel {
         )
     }
 
+    fn validate_code(&self, code: &[u8]) -> Result<()> {
+        if code.len() != code_bytes_for(self.layout.algorithm, self.spec)? as usize {
+            return Err(contract("PQ code byte length is invalid"));
+        }
+        Ok(())
+    }
+
     fn estimate_code(
         &self,
         query: &PreparedSegmentedQuantizedQuery,

@@ -1,0 +1,19 @@
+[package]
+name = "cognivium-vector-quantizer-adapter"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+rust-version = "1.98.1"
+
+[dependencies]
+blake3 = "1.8.5"
+crc32fast = "1.5.1"
+cognivium-common = { path = "../common" }
+cognivium-index-api = { path = "../index-api" }
+cognivium-types = { path = "../types" }
+
+[dev-dependencies]
+cognivium-vector-segmented-exact = { path = "../vector-segmented-exact" }
+
+[lints]
+workspace = true
