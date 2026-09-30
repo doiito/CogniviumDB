@@ -25,7 +25,7 @@
 
 ```text
 cargo test -p cognivium-soak-certification
-51 passed; 0 failed; 1 ignored performance profile
+59 passed; 0 failed; 2 ignored performance profiles
 
 cargo test --bin cognivium-soak
 8 passed; 0 failed; 1 ignored performance profile

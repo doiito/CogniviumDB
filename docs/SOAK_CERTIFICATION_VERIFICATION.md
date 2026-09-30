@@ -4,8 +4,9 @@
 
 ADR-0341第2步实现了独立`soak-certification`控制面基础；后续ADR-0342/0343增量增加了工作负载/进程收据合同、
 失败attempt链、单attempt runner、只读inspect和独立有界Process executor；ADR-0344进一步接通根命令和真实Database
-Core Durable worker，ADR-0345/0346交付不可变最终报告与可合并逐操作延迟证据。它能持久保存冻结计划、工作负载和不可变窗口事件，
-在重开时从事件authority顺序重算链与聚合，并严格区分`smoke`、24小时、7天和30天等级。它不是一次长稳运行证书，
+Core Durable worker，ADR-0345/0346交付不可变最终报告与可合并逐操作延迟证据，ADR-0347交付非权威双槽checkpoint、
+有界尾部重放和周期完整复核。它能持久保存冻结计划、工作负载和不可变窗口事件，在普通重开时恢复已验证前缀、在门槛到期及
+认证读取时顺序重算原始authority，并严格区分`smoke`、24小时、7天和30天等级。它不是一次长稳运行证书，
 也没有把尚不存在的上一正式版本兼容标记为通过；项目整体“长稳和升级”状态由`Planned`提升为`Partial`。
 
 ## 已实现合同
@@ -58,6 +59,10 @@ Core Durable worker，ADR-0345/0346交付不可变最终报告与可合并逐操
   路径逃逸、symlink、权限/长度或业务身份不符均在Database打开前失败关闭。
 - 根`cognivium-soak init/run/inspect/worker/report`已接通真实Database窗口。当前`core-durable@1.0`只允许Smoke，覆盖稳定幂等ingest、
   current/historical/Strict retrieval、checkpoint、Full verify、backup和恢复库独占/只读重开；监督器不打开Database，worker不写控制authority。
+- PLAN唯一v1.1冻结authority尾部重放记录数、完整复核记录数与有效时间上限。`state/authority`以两个固定1,024字节slot保存
+  可丢弃派生进度；run/plan/workload、相邻generation、前驱摘要、目录stamp、终端锚点和规范下一成员均验证后才能走快路。
+- event/diagnostic提交后才发布状态；缺槽、坏槽、落后、错误奇偶/代际/前驱均回退有界后缀或完整authority。普通
+  `aggregate()`为O(1)目录检查和内存快照，`inspect`、最终`report`及到期复核仍完整扫描，不能从状态签发证书。
 
 ## 自动验证
 
@@ -65,7 +70,7 @@ Core Durable worker，ADR-0345/0346交付不可变最终报告与可合并逐操
 
 ```text
 cargo test -p cognivium-soak-certification
-51 passed; 0 failed; 1 ignored performance profile
+59 passed; 0 failed; 2 ignored performance profiles
 
 cargo test -p cognivium-soak-process
 14 passed; 0 failed
@@ -106,14 +111,14 @@ ARM64命令使用固定GCC 14.2.0 AArch64 C工具链且没有关闭NEON编译路
 receipt和diagnostic完整字节；专项负例覆盖损坏、未知版本、截断、尾随、reserved、plan/workload错配、不可达时长、
 请求/收据/进程时间包络漂移、操作数/identity/gap伪造、锁竞争、幂等重试、只读pending检查、尾部pending两种崩溃事实、
 未知成员及符号链接。根进程E2E另在workspace持久ext4上覆盖三次独立worker重启、backup/restore，以及完整业务提交后丢失
-收据、下一attempt按相同业务身份重放并收敛；直方图负例和随机排序oracle见ADR-0346专项验证。设备型号为Virtual Disk，因此不构成
-物理HDD证据。
+收据、下一attempt按相同业务身份重放并收敛；直方图负例和随机排序oracle见ADR-0346专项验证。ADR-0347另以128个event、
+30对production样本验证快速重开与O(1)聚合，P50相对完整路径约54.2×和2,492×，详见
+[双槽加速验证](SOAK_AUTHORITY_ACCELERATOR_VERIFICATION.md)。设备型号为Virtual Disk且物理读取为0，因此不构成物理HDD证据。
 
 ## 尚未完成，不能据此宣称
 
 - 完整production profile仍缺Memory、GraphRAG、索引build/activate/catch-up/reclaim、retention、容量拒绝、credential轮换和受控fault；
-- 双槽加速state；
-- 每个持久边界的注入Error/panic/独立进程kill矩阵；
+- 状态slot发布及每个业务持久边界的注入Error/panic/独立进程kill矩阵；
 - 真实near-full/ENOSPC、daemon credential轮换、静态数据密钥/KMS、24小时/7天/30天运行；
 - 当前提交原生x86-64和ARM64、物理HDD/NVMe介质与长期资源/SLO认证；
 - 首次正式发布后的真实N-1 producer/consumer、前进迁移和回滚门禁。首次正式发布前该项是

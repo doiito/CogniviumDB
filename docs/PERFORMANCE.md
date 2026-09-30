@@ -796,3 +796,15 @@ SHA-256 `5240bb0ec7555faec04bca07f13725b1e73e4005d653c8af757d42741bb731bc`，绑
 主机是非独占WSL2，MCP走stdio pipe，上游是loopback HTTP/1.1 oracle；吞吐只能作为当前提交本机特征曲线，不是
 远程transport、数据库端到端或独占主机SLA。测试未读取CogniviumDB存储，因而也不是HDD结果；长稳、coverage-guided
 fuzz和原生ARM64仍单列为发布门禁。
+
+## 长稳Authority双槽加速消融
+
+日期：2026-10-01。原始报告：
+[soak authority accelerator](performance-reports/2026-10-01-soak-authority-accelerator-x86-64-persistent-ext4.json)，
+SHA-256 `9d2808898a9c39acfbf8c058373cbf0723d979d58d8d9ea5b8064131998e3ffd`，绑定实现提交`dfc56c4`。
+production profile在`/dev-data`持久ext4创建128个13,312字节event并执行30对交替样本；每次加速与全扫输出完全相同。
+
+快速重开P50/P95为65.2/112.0 µs，完整inspect为3.534/6.042 ms；运行期aggregate为1.4/1.8 µs，完整扫描
+oracle为3.489/3.536 ms。P50分别加速约54.2×和2,492×，中位read syscall分别从266降至16、从260降至4。
+设备是`ROTA=1 Virtual Disk`且所有样本物理读取为0，因此结果只证明热缓存下的软件复杂度和syscall缩减；物理HDD
+cold/warm、独占主机、原生双架构与长期SLO仍开放。完整边界见[专项验证](SOAK_AUTHORITY_ACCELERATOR_VERIFICATION.md)。

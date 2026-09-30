@@ -1,6 +1,6 @@
 # CogniviumDB 长稳运行手册
 
-日期：2026-09-30
+日期：2026-10-01
 适用范围：`cognivium-soak`的`core-durable@1.0` Smoke 纵向切片
 
 ## 能力边界
@@ -48,7 +48,9 @@ target/production/cognivium-soak init \
 ```
 
 初始化在打开Database前冻结plan、workload、运行时配置摘要和当前格式集合；这些输入之后不可原地修改。失败时应保留控制根供
-调查，不要手工删除pending、event、diagnostic或request文件来“修复”证据。
+调查，不要手工删除pending、event、diagnostic、request或`state/authority`文件来“修复”证据。PLAN v1.1还冻结
+`--authority-max-tail-records`、`--authority-full-rescan-records`和`--authority-full-rescan-ms`；默认分别为4,096条、
+32,768条和24小时。它们限制加速状态落后时的重放量及强制完整复核周期，初始化后不能放宽。
 
 ## 运行、限步与恢复
 
@@ -68,6 +70,10 @@ target/production/cognivium-soak run \
 
 默认清空worker环境。只有确实需要的非secret变量才可用`--inherit-env NAME1,NAME2`显式传递；凭证不得进入命令行、控制文件、
 stdout或可提交报告。worker成功stdout是固定二进制收据，不是面向运维的文本接口。
+
+每条监督器JSON包含`authority_recovery`：`unchanged_state`表示双槽状态、终端锚点和下一成员边界一致；`tail_replay`表示从合法
+旧槽重放了有界后缀；`full_scan`表示从原始authority重建。后两者不是自动故障，但若频繁出现应检查异常退出、介质和控制根变更。
+状态只是可丢弃加速数据，禁止根据它跳过`inspect`或最终`report`。
 
 ## 最终报告与封存
 
@@ -106,7 +112,8 @@ Database。重点检查`event_count`、`diagnostic_count`、`database_head`、`p
 
 ## 当前发布阻断项
 
-完整production profile、双槽加速state、所有业务持久边界kill矩阵、真实near-full/ENOSPC、原生x86-64与
+完整production profile、状态发布及所有业务持久边界kill矩阵、真实near-full/ENOSPC、原生x86-64与
 ARM64长时运行、独占物理HDD/NVMe及leaf物理计数、报告签名以及真实24小时/7天/30天证据尚未关闭。详见
 [根长稳Worker验证记录](SOAK_PRODUCT_WORKER_VERIFICATION.md)和
-[长稳认证控制面验证记录](SOAK_CERTIFICATION_VERIFICATION.md)、[最终报告验证记录](SOAK_FINAL_REPORT_VERIFICATION.md)。
+[长稳认证控制面验证记录](SOAK_CERTIFICATION_VERIFICATION.md)、[双槽加速验证记录](SOAK_AUTHORITY_ACCELERATOR_VERIFICATION.md)、
+[最终报告验证记录](SOAK_FINAL_REPORT_VERIFICATION.md)。

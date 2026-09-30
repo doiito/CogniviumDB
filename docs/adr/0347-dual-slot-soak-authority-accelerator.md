@@ -1,6 +1,6 @@
 # ADR 0347：长稳Authority双槽加速状态与有界全链复核
 
-- 状态：Accepted；设计冻结，尚未实现
+- 状态：Partially Implemented；软件加速路径已实现并验证，独立进程退出矩阵与双原生物理介质认证仍开放
 - 日期：2026-10-01
 - 关联：ADR-0341～0346
 
@@ -131,6 +131,22 @@ Merkle Tree适合随机范围证明和两份已知树之间的差异定位，本
 
 因此本设计复用线性摘要链和双槽checkpoint。将来只有出现“远程范围证明/稀疏差异修复”的真实需求且在物理HDD上证明收益后，才独立
 引入分块Merkle sidecar；它仍不能替代最终authority扫描。
+
+## 实现与验证结果（2026-10-01）
+
+- PLAN已升级为唯一v1.1并冻结三个策略字段；开发期v1.0直接拒绝，不维护双reader。
+- `AuthorityProgress`、状态wire、双槽store、快速重开、尾部重放与完整回退已按上述依赖方向拆分实现。普通运行期
+  `aggregate()`只读取两个目录stamp并克隆内存快照；`inspect`、最终`report`和到期复核仍扫描完整authority。
+- 状态目录严格限制为0700，slot限制为0600、固定1,024字节；unknown、symlink、错误权限、缺槽、双损坏槽、错误槽位奇偶、
+  非相邻generation、错误前驱摘要与generation溢出均有失败关闭或回退测试。监督器输出低基数`authority_recovery`字段。
+- x86-64全workspace strict Clippy、全目标/全feature测试、production构建、正式文档和架构门禁通过；固定GCC 14.2.0的
+  ARM64全workspace交叉检查通过。控制crate为59项普通测试、2项显式持久盘性能测试。
+- [持久ext4原始报告](../performance-reports/2026-10-01-soak-authority-accelerator-x86-64-persistent-ext4.json)绑定实现提交
+  `dfc56c4`，使用128个event和30对交替样本。快速重开P50/P95为65.2/112.0 µs，完整inspect为
+  3.534/6.042 ms；运行期aggregate为1.4/1.8 µs，完整扫描oracle为3.489/3.536 ms。对应P50约54.2×与
+  2,492×，中位read syscall分别从266降到16、从260降到4，所有聚合逐次相同。
+- 性能主机为共享`ROTA=1 Virtual Disk`，报告物理读取均为0。该结果关闭持久文件/热缓存的软件因果门禁，不关闭物理HDD
+  cold/warm、独占主机、原生x86-64/ARM64或长期SLO门禁。状态发布每个持久边界的Error/panic/独立进程退出矩阵也仍开放。
 
 ## 实施顺序
 
