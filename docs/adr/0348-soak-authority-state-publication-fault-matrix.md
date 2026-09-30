@@ -50,12 +50,16 @@ hook只能位于成功动作之后，名称不能含糊表示“动作前或后�
 
 ### Error与panic矩阵
 
-crate内测试对10个边界分别执行`Error`和`Panic`，共20个case。后7点从完整generation 0开始提交一个diagnostic authority；
-前三点先损坏已有状态槽，迫使正常打开路径从空authority完整扫描并重建：
+crate内测试对10个边界分别执行`Error`和`Panic`，共20个case。所有case都先正常提交第一条
+diagnostic，得到generation 0/1两个相邻且完整的状态槽。后7点再提交第二条diagnostic，使generation 2
+必须真实删除已存在的slot 0，不用“目标原本不存在”退化fixture代替覆盖发布。前3点则同时损坏这两个
+已有槽，迫使打开路径从包含一条diagnostic的authority完整扫描并重建：
 
 - hook必须恰好触发，Error返回稳定`SOAK_IO`，panic必须被测试边界捕获；
-- `SoakStore`在进入状态发布前已经poison，原句柄不能继续提供聚合或写入；
-- drop原句柄并重开后，恢复结果必须包含已提交diagnostic，且只能是`TailReplay`或`UnchangedState`，不能因派生状态故障丢失事实；
+- 后继发布case的`SoakStore`在进入状态发布前已经poison，原句柄不能继续提供聚合或写入；重建case在
+  `open_with_faults`返回句柄前命中故障，因而不伪造不存在的句柄中毒断言；
+- drop原句柄并重开后，恢复结果必须包含故障前已提交的全部diagnostic：重建case必须是`FullScan`，
+  后继发布case只能是`TailReplay`或`UnchangedState`，不能因派生状态故障丢失事实；
 - 完整`inspect`必须与恢复后的计数和终端摘要相同；
 - 同一控制根随后能正常提交下一条diagnostic，证明锁、槽和状态发布器没有永久中毒。
 
@@ -63,8 +67,9 @@ crate内测试对10个边界分别执行`Error`和`Panic`，共20个case。后7�
 
 ### 独立进程退出矩阵
 
-根集成测试为每个边界创建独立控制根并将controller设为`Exit`。后7点在实际`SoakStore::append_diagnostic`路径触发；前三点先
-损坏状态槽并在`SoakStore::open_with_faults`的重建路径触发。子进程必须以固定86退出；父进程不得复用子进程内存状态。父进程随后：
+根集成测试为每个边界创建独立控制根，正常提交第一条diagnostic形成两个已有槽，再将controller设为
+`Exit`。后7点在实际`SoakStore::append_diagnostic`第二条diagnostic的路径触发；前3点先同时损坏两个状态槽，并在
+`SoakStore::open_with_faults`的重建路径触发。子进程必须以固定86退出；父进程不得复用子进程内存状态。父进程随后：
 
 1. 以正常生产打开路径获取独占锁；
 2. 验证diagnostic count、摘要和原始authority完整；
@@ -77,7 +82,7 @@ crate内测试对10个边界分别执行`Error`和`Panic`，共20个case。后7�
 ### 模块与文件上限
 
 - `authority_faults.rs`只拥有枚举、controller别名和零成本hook；
-- `authority_state_store.rs`只编排七个持久动作，不包含测试fixture；
+- `authority_state_store.rs`只编排三个重建清理动作和七个后继发布动作，不包含测试fixture；
 - crate单元矩阵保留在既有测试模块；根独立进程矩阵单独放置，探针只构造一条有界diagnostic；
 - 所有生产文件继续低于3,000行，测试文件接近上限时必须先拆分，不能继续堆入单文件。
 
