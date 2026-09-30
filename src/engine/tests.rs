@@ -804,6 +804,7 @@ fn memory_provenance_receipt_and_cdc_cursor_are_durable() {
             "tenant-a",
             "prov-1",
             &ProvenanceWriteRequest {
+                id: Some("cv:tenant-a:provenance:stable".into()),
                 kind: "tool".into(),
                 external_id: "extractor".into(),
                 version: "1".into(),
@@ -836,6 +837,7 @@ fn memory_provenance_receipt_and_cdc_cursor_are_durable() {
             "tenant-a",
             "receipt-1",
             &ExecutionReceiptWriteRequest {
+                id: Some("cv:tenant-a:execution:stable".into()),
                 invocation_id: "invocation-1".into(),
                 producer_system: "runtime-a".into(),
                 started_at: 10,
@@ -849,6 +851,7 @@ fn memory_provenance_receipt_and_cdc_cursor_are_durable() {
             },
         )
         .unwrap();
+    assert_eq!(receipt.id, "cv:tenant-a:execution:stable");
     assert_eq!(db.memories("tenant-a", Some("agent-a")).unwrap().len(), 1);
     assert!(db.execution_receipt("tenant-b", &receipt.id).is_err());
     assert_eq!(

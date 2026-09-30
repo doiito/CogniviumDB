@@ -1,22 +1,34 @@
 use cogniviumdb::Database;
+use cogniviumdb::model::ManagedWriteResponse;
 
 use crate::error::{AppError, Result};
+use crate::window_program::PlannedMutation;
 
 mod knowledge;
 mod maintenance;
+mod memory;
+mod planned_identity;
+mod resources;
 mod retrieval;
 
-pub(crate) use knowledge::execute as execute_knowledge;
+pub(crate) use knowledge::execute as execute_business;
 pub(crate) use maintenance::execute as execute_maintenance;
+pub(crate) use memory::execute_writes as execute_memory_writes;
 pub(crate) use retrieval::execute as execute_retrieval;
 
 #[derive(Debug, Clone)]
-pub(crate) struct KnowledgeWitness {
+pub(crate) struct BusinessWitness {
     pub(super) tenant: String,
     pub(super) claim_id: String,
     pub(super) token: String,
     pub(super) embedding: Vec<f32>,
     pub(super) commit_seq: u64,
+    pub(super) source_sequence: u64,
+    pub(super) ordinal: u32,
+    pub(super) identity_digest: [u8; 32],
+    pub(super) resource_id: Option<String>,
+    pub(super) provenance_id: Option<String>,
+    pub(super) execution_id: Option<String>,
 }
 
 pub(super) fn require_head(database: &Database, expected: u64, operation: &str) -> Result<()> {
@@ -33,4 +45,189 @@ pub(super) fn due(sequence: u64, period: u32) -> Result<bool> {
         .checked_add(1)
         .map(|ordinal| period != 0 && ordinal.is_multiple_of(u64::from(period)))
         .ok_or_else(|| AppError::limit("workload sequence overflows"))
+}
+
+pub(super) fn execute_managed_write(
+    mutation: &PlannedMutation,
+    expected_id: &str,
+    mut operation: impl FnMut() -> cogniviumdb::Result<ManagedWriteResponse>,
+) -> Result<ManagedWriteResponse> {
+    let first = operation()?;
+    let replay = operation()?;
+    if first.id != expected_id
+        || first.version != 1
+        || first.commit_seq != mutation.expected_commit_seq
+        || replay.id != first.id
+        || replay.version != first.version
+        || replay.commit_seq != first.commit_seq
+        || replay.trace_id != first.trace_id
+        || !replay.idempotent_replay
+    {
+        return Err(AppError::corrupt(format!(
+            "managed {:?} write differs from the window program: expected id={expected_id} commit={}, first={first:?}, replay={replay:?}",
+            mutation.kind, mutation.expected_commit_seq
+        )));
+    }
+    Ok(replay)
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser;
+    use cognivium_soak_certification::{OperationCounts, WindowRequest};
+    use cogniviumdb::{Database, DatabaseConfig};
+
+    use super::*;
+    use crate::cli::{Cli, Command};
+    use crate::oracle::WindowOracle;
+    use crate::profile;
+    use crate::window_program::{ProgramKind, WindowProgram};
+    use crate::worker_fault::WorkerFaultRuntime;
+    use crate::worker_latency::OperationLatencyRecorder;
+
+    #[test]
+    fn production_business_bundle_is_deterministic_and_replay_exact() {
+        let cli = Cli::try_parse_from([
+            "cognivium-soak",
+            "init",
+            "--control-root",
+            "/control",
+            "--database-root",
+            "/database",
+            "--backup-root",
+            "/backup",
+            "--restore-root",
+            "/restore",
+            "--revision",
+            "0123456789012345678901234567890123456789",
+            "--profile",
+            "production-complete",
+        ])
+        .unwrap();
+        let Command::Init(args) = cli.command else {
+            panic!("expected init command");
+        };
+        let workload = profile::build_workload(&args).unwrap();
+        let plan = profile::build_plan(&args, &workload, [7; 32], [9; 16]).unwrap();
+        let request = WindowRequest::new(
+            &plan,
+            &workload,
+            0,
+            1,
+            [0; 32],
+            None,
+            None,
+            1_800_000_000_000,
+        )
+        .unwrap();
+        let program = WindowProgram::build(
+            ProgramKind::ProductionComplete,
+            &plan,
+            &workload,
+            &request,
+            0,
+        )
+        .unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let database = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+
+        let first = execute_once(&database, &plan, &workload, &request, &program);
+        assert_eq!(first.len(), workload.ingests_per_window as usize);
+        assert_eq!(database.metrics().unwrap().commit_seq, 16);
+        assert!(first.iter().all(|item| {
+            item.resource_id.is_some()
+                && item.provenance_id.is_some()
+                && item.execution_id.is_some()
+        }));
+        execute_memory_once(&database, &workload, &request, &program);
+        assert_eq!(database.metrics().unwrap().commit_seq, 20);
+        let first_memories = memory_ids(&database, &workload);
+        let replay = execute_once(&database, &plan, &workload, &request, &program);
+        execute_memory_once(&database, &workload, &request, &program);
+        assert_eq!(database.metrics().unwrap().commit_seq, 20);
+        for (first, replay) in first.iter().zip(replay) {
+            assert_eq!(first.tenant, replay.tenant);
+            assert_eq!(first.claim_id, replay.claim_id);
+            assert_eq!(first.commit_seq, replay.commit_seq);
+            assert_eq!(first.resource_id, replay.resource_id);
+            assert_eq!(first.provenance_id, replay.provenance_id);
+            assert_eq!(first.execution_id, replay.execution_id);
+        }
+        assert_eq!(first_memories, memory_ids(&database, &workload));
+        assert!(database.verify().unwrap().valid);
+    }
+
+    fn execute_once(
+        database: &Database,
+        plan: &cognivium_soak_certification::SoakPlan,
+        workload: &cognivium_soak_certification::WorkloadPlan,
+        request: &WindowRequest,
+        program: &WindowProgram,
+    ) -> Vec<BusinessWitness> {
+        let mut oracle = WindowOracle::new([5; 32]);
+        let mut operations = OperationCounts::default();
+        let mut latency = OperationLatencyRecorder::default();
+        let faults = WorkerFaultRuntime::default();
+        let output = knowledge::execute(
+            database,
+            plan,
+            workload,
+            request,
+            program,
+            &mut oracle,
+            &mut operations,
+            &mut latency,
+            &faults,
+        )
+        .unwrap();
+        assert_eq!(operations.ingest, u64::from(workload.ingests_per_window));
+        latency.finish(operations, u64::MAX).unwrap();
+        let _ = oracle.finish();
+        output
+    }
+
+    fn execute_memory_once(
+        database: &Database,
+        workload: &cognivium_soak_certification::WorkloadPlan,
+        request: &WindowRequest,
+        program: &WindowProgram,
+    ) {
+        let mut oracle = WindowOracle::new([6; 32]);
+        let mut operations = OperationCounts::default();
+        let mut latency = OperationLatencyRecorder::default();
+        memory::execute_writes(
+            database,
+            workload,
+            request,
+            program,
+            &mut oracle,
+            &mut operations,
+            &mut latency,
+        )
+        .unwrap();
+        assert_eq!(
+            operations.memory_operation,
+            u64::from(workload.memory_operations_per_window)
+        );
+        latency.finish(operations, u64::MAX).unwrap();
+        let _ = oracle.finish();
+    }
+
+    fn memory_ids(
+        database: &Database,
+        workload: &cognivium_soak_certification::WorkloadPlan,
+    ) -> Vec<String> {
+        let mut ids = Vec::new();
+        for ordinal in 0..workload.tenant_count {
+            ids.extend(
+                database
+                    .memories(&format!("soak-tenant-{ordinal:04}"), None)
+                    .unwrap()
+                    .into_iter()
+                    .map(|record| record.id),
+            );
+        }
+        ids.sort();
+        ids
+    }
 }

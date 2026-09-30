@@ -220,9 +220,15 @@ impl Database {
                 "provenance kind/external_id/version already exists".into(),
             ));
         }
+        let id = request
+            .id
+            .clone()
+            .unwrap_or_else(|| resource_id(tenant, "provenance"));
+        if state.resource.provenance.contains_key(&id) {
+            return Err(Error::Conflict("provenance ID already exists".into()));
+        }
         let seq = next_sequence(&state)?;
         drop(state);
-        let id = resource_id(tenant, "provenance");
         let reference = ExternalProvenanceRef {
             id: id.clone(),
             tenant_id: tenant.to_owned(),
@@ -286,9 +292,17 @@ impl Database {
         {
             return Err(Error::Conflict("invocation ID already exists".into()));
         }
+        let id = request
+            .id
+            .clone()
+            .unwrap_or_else(|| resource_id(tenant, "execution"));
+        if state.resource.receipts.contains_key(&id) {
+            return Err(Error::Conflict(
+                "execution receipt ID already exists".into(),
+            ));
+        }
         let seq = next_sequence(&state)?;
         drop(state);
-        let id = resource_id(tenant, "execution");
         let receipt = ExecutionReceipt {
             id: id.clone(),
             tenant_id: tenant.to_owned(),

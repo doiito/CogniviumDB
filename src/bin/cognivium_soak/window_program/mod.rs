@@ -87,6 +87,8 @@ pub struct PlannedMutation {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WindowProgram {
+    kind: ProgramKind,
+    execution_sequence: u64,
     database_head_before: u64,
     database_head_after: u64,
     operations: OperationCounts,
@@ -121,6 +123,8 @@ impl WindowProgram {
             ProgramKind::ProductionComplete => builder.production_complete()?,
         }
         Ok(Self {
+            kind,
+            execution_sequence: request.sequence,
             database_head_before,
             database_head_after: builder.next_commit_seq,
             operations,
@@ -132,6 +136,18 @@ impl WindowProgram {
         self.database_head_after
     }
 
+    pub const fn kind(&self) -> ProgramKind {
+        self.kind
+    }
+
+    pub const fn database_head_before(&self) -> u64 {
+        self.database_head_before
+    }
+
+    pub const fn execution_sequence(&self) -> u64 {
+        self.execution_sequence
+    }
+
     pub const fn operations(&self) -> OperationCounts {
         self.operations
     }
@@ -141,12 +157,23 @@ impl WindowProgram {
     }
 
     pub fn knowledge_mutation(&self, ordinal: u32) -> Result<&PlannedMutation> {
+        self.mutation(MutationKind::Knowledge, self.execution_sequence, ordinal)
+    }
+
+    pub fn mutation(
+        &self,
+        kind: MutationKind,
+        source_sequence: u64,
+        ordinal: u32,
+    ) -> Result<&PlannedMutation> {
         self.mutations
             .iter()
             .find(|mutation| {
-                mutation.kind == MutationKind::Knowledge && mutation.ordinal == ordinal
+                mutation.kind == kind
+                    && mutation.source_sequence == source_sequence
+                    && mutation.ordinal == ordinal
             })
-            .ok_or_else(|| AppError::corrupt("window program has no knowledge mutation ordinal"))
+            .ok_or_else(|| AppError::corrupt("window program has no requested mutation"))
     }
 }
 

@@ -98,6 +98,7 @@ fn succeeded_receipt(db: &Database) -> String {
         "tenant-a",
         "procedure-execution",
         &ExecutionReceiptWriteRequest {
+            id: None,
             invocation_id: "procedure-invocation".into(),
             producer_system: "test-runner".into(),
             started_at: 10,

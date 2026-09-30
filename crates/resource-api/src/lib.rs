@@ -906,6 +906,8 @@ pub struct ArtifactRetentionReapResponse {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ProvenanceWriteRequest {
+    #[serde(default)]
+    pub id: Option<String>,
     pub kind: String,
     pub external_id: String,
     pub version: String,
@@ -917,6 +919,9 @@ pub struct ProvenanceWriteRequest {
 
 impl ProvenanceWriteRequest {
     pub fn validate(&self) -> Result<()> {
+        if let Some(id) = &self.id {
+            non_empty(id, "provenance ID")?;
+        }
         non_empty(&self.kind, "provenance kind")?;
         non_empty(&self.external_id, "external ID")?;
         non_empty(&self.version, "provenance version")?;
@@ -940,6 +945,8 @@ pub struct ExternalProvenanceRef {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ExecutionReceiptWriteRequest {
+    #[serde(default)]
+    pub id: Option<String>,
     pub invocation_id: String,
     pub producer_system: String,
     pub started_at: TimestampMillis,
@@ -957,6 +964,9 @@ pub struct ExecutionReceiptWriteRequest {
 
 impl ExecutionReceiptWriteRequest {
     pub fn validate(&self) -> Result<()> {
+        if let Some(id) = &self.id {
+            non_empty(id, "execution receipt ID")?;
+        }
         non_empty(&self.invocation_id, "invocation ID")?;
         non_empty(&self.producer_system, "producer system")?;
         non_empty(&self.status, "execution status")?;
@@ -1317,6 +1327,7 @@ mod tests {
     #[test]
     fn receipt_rejects_reversed_time() {
         let request = ExecutionReceiptWriteRequest {
+            id: None,
             invocation_id: "inv-1".into(),
             producer_system: "runtime".into(),
             started_at: 2,

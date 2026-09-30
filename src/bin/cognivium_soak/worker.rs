@@ -70,6 +70,7 @@ pub fn execute(args: &WorkerArgs) -> Result<Vec<u8>> {
         ));
     }
     let window_program = profile::window_program(plan, workload, request, logical_before)?;
+    let database_head_before = window_program.database_head_before();
     let maximum_window_head = window_program.database_head_after();
     if !window_program.contains_open_head(physical_open_head) {
         return Err(AppError::corrupt(
@@ -78,7 +79,7 @@ pub fn execute(args: &WorkerArgs) -> Result<Vec<u8>> {
     }
 
     let mut operations = OperationCounts::default();
-    let ingests = crate::workload::execute_knowledge(
+    let ingests = crate::workload::execute_business(
         &database,
         plan,
         workload,
@@ -89,6 +90,17 @@ pub fn execute(args: &WorkerArgs) -> Result<Vec<u8>> {
         &mut operation_latency,
         &faults,
     )?;
+    if window_program.kind() == crate::window_program::ProgramKind::ProductionComplete {
+        crate::workload::execute_memory_writes(
+            &database,
+            workload,
+            request,
+            &window_program,
+            &mut oracle,
+            &mut operations,
+            &mut operation_latency,
+        )?;
+    }
     let database_head_after = database.metrics()?.commit_seq;
     if database_head_after != maximum_window_head {
         return Err(AppError::corrupt(
@@ -153,7 +165,7 @@ pub fn execute(args: &WorkerArgs) -> Result<Vec<u8>> {
     let operation_latency = operation_latency.finish(operations, active_ns)?;
     let receipt = WindowReceipt {
         request_digest,
-        database_head_before: logical_before,
+        database_head_before,
         database_head_after,
         started_unix_ms,
         finished_unix_ms,

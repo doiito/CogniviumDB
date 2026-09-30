@@ -202,6 +202,7 @@ fn feedback_target_and_task_receipt_are_tenant_and_status_bound() {
             "tenant-a",
             "failed-execution",
             &ExecutionReceiptWriteRequest {
+                id: None,
                 invocation_id: "invoke-failed".into(),
                 producer_system: "test-runner".into(),
                 started_at: 10,
@@ -225,6 +226,7 @@ fn feedback_target_and_task_receipt_are_tenant_and_status_bound() {
             "tenant-a",
             "successful-execution",
             &ExecutionReceiptWriteRequest {
+                id: None,
                 invocation_id: "invoke-success".into(),
                 producer_system: "test-runner".into(),
                 started_at: 30,

@@ -1,8 +1,11 @@
 use cogniviumdb::engine::MetricsSnapshot;
-use cogniviumdb::model::{EvidenceBundle, IngestResponse, ObservationStatus, QueryResponse};
+use cogniviumdb::model::{
+    EvidenceBundle, IngestResponse, ManagedWriteResponse, ObservationStatus, QueryResponse,
+};
 
 use crate::error::Result;
 use crate::identity::BusinessIdentity;
+use crate::window_program::PlannedMutation;
 
 #[derive(Debug)]
 pub struct WindowOracle {
@@ -35,6 +38,35 @@ impl WindowOracle {
             put_bytes(&mut self.oracle, claim.as_bytes());
         }
         self.count(b"ingest_claims", response.claim_ids.len() as u64);
+    }
+
+    pub fn planned_ingest(&mut self, mutation: &PlannedMutation, response: &IngestResponse) {
+        self.oracle.update(b"planned-ingest");
+        self.oracle.update(&mutation.identity_digest);
+        self.oracle.update(&response.commit_seq.to_le_bytes());
+        self.oracle.update(&[status_tag(response.status)]);
+        self.oracle
+            .update(&(response.claim_ids.len() as u64).to_le_bytes());
+        for claim in &response.claim_ids {
+            put_bytes(&mut self.oracle, claim.as_bytes());
+        }
+        self.count(b"planned_ingest_claims", response.claim_ids.len() as u64);
+    }
+
+    pub fn managed_write(
+        &mut self,
+        kind: &[u8],
+        mutation: &PlannedMutation,
+        response: &ManagedWriteResponse,
+    ) {
+        self.oracle.update(b"managed-write");
+        put_bytes(&mut self.oracle, kind);
+        self.oracle.update(&mutation.identity_digest);
+        put_bytes(&mut self.oracle, response.id.as_bytes());
+        self.oracle.update(&response.version.to_le_bytes());
+        self.oracle.update(&response.commit_seq.to_le_bytes());
+        self.oracle.update(&[u8::from(response.idempotent_replay)]);
+        self.count(kind, 1);
     }
 
     pub fn query(&mut self, kind: &[u8], response: &QueryResponse) -> Result<()> {

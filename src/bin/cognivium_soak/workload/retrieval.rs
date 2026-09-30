@@ -4,7 +4,7 @@ use cognivium_soak_certification::{OperationCounts, OperationLatencyClass, Workl
 use cogniviumdb::Database;
 use cogniviumdb::model::{EvidenceBundle, QueryRequest, RetrievalMode, RetrievalRequest};
 
-use super::KnowledgeWitness;
+use super::BusinessWitness;
 use crate::error::{AppError, Result};
 use crate::oracle::WindowOracle;
 use crate::worker_latency::OperationLatencyRecorder;
@@ -13,7 +13,7 @@ pub(crate) fn execute(
     database: &Database,
     workload: &WorkloadPlan,
     expected_head: u64,
-    ingests: &[KnowledgeWitness],
+    ingests: &[BusinessWitness],
     oracle: &mut WindowOracle,
     operations: &mut OperationCounts,
     operation_latency: &mut OperationLatencyRecorder,
@@ -50,7 +50,7 @@ fn execute_current_queries(
     database: &Database,
     workload: &WorkloadPlan,
     expected_head: u64,
-    ingests: &[KnowledgeWitness],
+    ingests: &[BusinessWitness],
     oracle: &mut WindowOracle,
     operations: &mut OperationCounts,
     operation_latency: &mut OperationLatencyRecorder,
@@ -86,7 +86,7 @@ fn execute_current_queries(
 fn execute_historical_queries(
     database: &Database,
     workload: &WorkloadPlan,
-    ingests: &[KnowledgeWitness],
+    ingests: &[BusinessWitness],
     oracle: &mut WindowOracle,
     operations: &mut OperationCounts,
     operation_latency: &mut OperationLatencyRecorder,
@@ -124,7 +124,7 @@ fn execute_historical_queries(
 fn execute_retrieval_queries(
     database: &Database,
     workload: &WorkloadPlan,
-    ingests: &[KnowledgeWitness],
+    ingests: &[BusinessWitness],
     oracle: &mut WindowOracle,
     operations: &mut OperationCounts,
     operation_latency: &mut OperationLatencyRecorder,
@@ -170,7 +170,7 @@ fn query_request(workload: &WorkloadPlan, cypher: String) -> Result<QueryRequest
 
 pub(super) fn retrieval_request(
     workload: &WorkloadPlan,
-    item: &KnowledgeWitness,
+    item: &BusinessWitness,
 ) -> Result<RetrievalRequest> {
     let maximum = usize::try_from(workload.max_results_per_operation)
         .map_err(|_| AppError::limit("retrieval result limit exceeds this platform"))?;

@@ -4,7 +4,7 @@ use cognivium_soak_certification::{
 use cogniviumdb::Database;
 
 use super::retrieval::{retrieval_request, validate_retrieval};
-use super::{KnowledgeWitness, due, require_head};
+use super::{BusinessWitness, due, require_head};
 use crate::backup_restore::{ensure_backup, ensure_restore};
 use crate::error::{AppError, Result};
 use crate::oracle::WindowOracle;
@@ -20,7 +20,7 @@ pub(crate) fn execute(
     request: &WindowRequest,
     workload: &WorkloadPlan,
     database_head_after: u64,
-    ingests: &[KnowledgeWitness],
+    ingests: &[BusinessWitness],
     oracle: &mut WindowOracle,
     operations: &mut OperationCounts,
     operation_latency: &mut OperationLatencyRecorder,
