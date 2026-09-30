@@ -1,0 +1,525 @@
+use std::fs::{self, File, OpenOptions};
+use std::io::{ErrorKind, Read, Write};
+use std::path::{Path, PathBuf};
+
+use cognivium_common::Result;
+
+use crate::aggregate::AggregateBuilder;
+use crate::error::{conflict, corrupt, io, limit};
+use crate::wire::{EVENT_BYTES, PLAN_BYTES};
+use crate::{SoakAggregate, SoakEvent, SoakPlan, VerifiedEvent};
+
+const OWNER_BYTES: usize = 64;
+const OWNER_MAGIC: [u8; 8] = *b"CVSOAKO1";
+const OWNER_VERSION: u16 = 1;
+const OWNER_FILE: &str = "OWNER.bin";
+const PLAN_FILE: &str = "PLAN.bin";
+const LOCK_FILE: &str = "LOCK";
+const EVENTS_DIRECTORY: &str = "events";
+const STATE_DIRECTORY: &str = "state";
+const REPORT_DIRECTORY: &str = "report";
+
+#[derive(Debug)]
+pub struct SoakStore {
+    root: PathBuf,
+    plan: SoakPlan,
+    plan_digest: [u8; 32],
+    event_count: u64,
+    last_event_digest: [u8; 32],
+    last_database_head: Option<u64>,
+    poisoned: bool,
+    _lock: File,
+}
+
+impl SoakStore {
+    pub fn initialize(root: impl AsRef<Path>, plan: SoakPlan) -> Result<Self> {
+        plan.validate()?;
+        let root = root.as_ref();
+        reject_existing_path(root)?;
+        let parent = root
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+            .ok_or_else(|| corrupt("soak root has no usable parent"))?;
+        require_real_directory(parent, "soak parent")?;
+        fs::create_dir(root).map_err(|error| io("create soak root", error))?;
+        sync_directory(parent)?;
+
+        fs::create_dir(root.join(EVENTS_DIRECTORY))
+            .map_err(|error| io("create soak events directory", error))?;
+        fs::create_dir(root.join(STATE_DIRECTORY))
+            .map_err(|error| io("create soak state directory", error))?;
+        fs::create_dir(root.join(REPORT_DIRECTORY))
+            .map_err(|error| io("create soak report directory", error))?;
+
+        write_new_synced(&root.join(PLAN_FILE), &plan.encode()?)?;
+        write_new_synced(&root.join(LOCK_FILE), &[])?;
+        let owner = encode_owner(plan.run_id, plan.digest()?);
+        write_new_synced(&root.join(OWNER_FILE), &owner)?;
+        sync_directory(&root.join(EVENTS_DIRECTORY))?;
+        sync_directory(&root.join(STATE_DIRECTORY))?;
+        sync_directory(&root.join(REPORT_DIRECTORY))?;
+        sync_directory(root)?;
+        Self::open(root)
+    }
+
+    pub fn open(root: impl AsRef<Path>) -> Result<Self> {
+        let root = root.as_ref().to_path_buf();
+        require_real_directory(&root, "soak root")?;
+        validate_root_namespace(&root)?;
+        let lock_path = root.join(LOCK_FILE);
+        require_real_file(&lock_path, "soak lock")?;
+        let lock = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&lock_path)
+            .map_err(|error| io("open soak lock", error))?;
+        if let Err(error) = lock.try_lock() {
+            let error: std::io::Error = error.into();
+            if error.kind() == ErrorKind::WouldBlock {
+                return Err(conflict("soak store already has a writer"));
+            }
+            return Err(io("lock soak store", error));
+        }
+        validate_root_namespace(&root)?;
+
+        let plan_bytes = read_exact_file::<PLAN_BYTES>(&root.join(PLAN_FILE), "soak plan")?;
+        let plan = SoakPlan::decode(&plan_bytes)?;
+        let plan_digest = plan.digest()?;
+        let owner = read_exact_file::<OWNER_BYTES>(&root.join(OWNER_FILE), "soak owner")?;
+        decode_owner(&owner, plan.run_id, plan_digest)?;
+
+        let inventory = inventory_events(&root.join(EVENTS_DIRECTORY), &plan)?;
+        let mut scan = scan_committed(&root, &plan, inventory.final_count)?;
+        if let Some(pending) = inventory.pending {
+            reconcile_pending(&root, &plan, &pending, &scan)?;
+            scan = scan_committed(&root, &plan, inventory.final_count + pending.publishes_one)?;
+        }
+        Ok(Self {
+            root,
+            plan,
+            plan_digest,
+            event_count: scan.aggregate.event_count,
+            last_event_digest: scan.aggregate.final_event_digest,
+            last_database_head: scan.last_database_head,
+            poisoned: false,
+            _lock: lock,
+        })
+    }
+
+    pub const fn plan(&self) -> &SoakPlan {
+        &self.plan
+    }
+
+    pub const fn plan_digest(&self) -> [u8; 32] {
+        self.plan_digest
+    }
+
+    pub const fn event_count(&self) -> u64 {
+        self.event_count
+    }
+
+    pub const fn next_sequence(&self) -> u64 {
+        self.event_count
+    }
+
+    pub const fn previous_event_digest(&self) -> [u8; 32] {
+        self.last_event_digest
+    }
+
+    pub const fn last_database_head(&self) -> Option<u64> {
+        self.last_database_head
+    }
+
+    pub fn append(&mut self, event: &SoakEvent) -> Result<VerifiedEvent> {
+        self.require_healthy()?;
+        event.validate(&self.plan)?;
+        let encoded = event.encode(&self.plan)?;
+        if event.sequence < self.event_count {
+            return self.verify_idempotent_retry(event, &encoded);
+        }
+        if event.sequence != self.event_count
+            || event.previous_event_digest != self.last_event_digest
+        {
+            return Err(conflict("soak event is not the next chain member"));
+        }
+        if let Some(head) = self.last_database_head
+            && event.database_head_before != head
+        {
+            return Err(conflict("soak event database head is not contiguous"));
+        }
+        let projected = self
+            .event_count
+            .checked_add(1)
+            .and_then(|count| count.checked_mul(EVENT_BYTES as u64))
+            .and_then(|bytes| bytes.checked_add(PLAN_BYTES as u64 + OWNER_BYTES as u64))
+            .ok_or_else(|| limit("soak control byte count overflows"))?;
+        if projected > self.plan.limits.max_control_bytes {
+            return Err(limit("soak control store reached its byte limit"));
+        }
+
+        let events = self.root.join(EVENTS_DIRECTORY);
+        let pending = events.join(pending_name(event.sequence));
+        let final_path = events.join(event_name(event.sequence));
+        write_new_synced(&pending, &encoded)?;
+        let readback = read_exact_file::<EVENT_BYTES>(&pending, "soak pending event")?;
+        if readback.as_slice() != encoded {
+            return Err(corrupt("soak pending event readback changed"));
+        }
+        let verified = SoakEvent::decode(&self.plan, &readback)?;
+        fs::hard_link(&pending, &final_path).map_err(|error| io("publish soak event", error))?;
+        self.poisoned = true;
+        sync_directory(&events)?;
+        self.event_count += 1;
+        self.last_event_digest = verified.digest();
+        self.last_database_head = Some(event.database_head_after);
+
+        fs::remove_file(&pending).map_err(|error| io("remove soak pending event", error))?;
+        sync_directory(&events)?;
+        self.poisoned = false;
+        Ok(verified)
+    }
+
+    pub fn aggregate(&self) -> Result<SoakAggregate> {
+        self.require_healthy()?;
+        let inventory = inventory_events(&self.root.join(EVENTS_DIRECTORY), &self.plan)?;
+        if inventory.pending.is_some() || inventory.final_count != self.event_count {
+            return Err(conflict("soak namespace changed while the store is open"));
+        }
+        Ok(scan_committed(&self.root, &self.plan, inventory.final_count)?.aggregate)
+    }
+
+    fn verify_idempotent_retry(&self, event: &SoakEvent, encoded: &[u8]) -> Result<VerifiedEvent> {
+        if event.sequence.checked_add(1) != Some(self.event_count) {
+            return Err(conflict("soak retry is not the most recent event"));
+        }
+        let persisted = read_exact_file::<EVENT_BYTES>(
+            &self
+                .root
+                .join(EVENTS_DIRECTORY)
+                .join(event_name(event.sequence)),
+            "soak committed event",
+        )?;
+        if persisted.as_slice() != encoded {
+            return Err(conflict("soak retry differs from the committed event"));
+        }
+        SoakEvent::decode(&self.plan, &persisted)
+    }
+
+    fn require_healthy(&self) -> Result<()> {
+        if self.poisoned {
+            return Err(conflict(
+                "soak store has an uncertain publication and must be reopened",
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug)]
+struct EventInventory {
+    final_count: u64,
+    pending: Option<PendingEvent>,
+}
+
+#[derive(Debug)]
+struct PendingEvent {
+    sequence: u64,
+    path: PathBuf,
+    publishes_one: u64,
+}
+
+#[derive(Debug)]
+struct ScanResult {
+    aggregate: SoakAggregate,
+    last_database_head: Option<u64>,
+}
+
+fn inventory_events(directory: &Path, plan: &SoakPlan) -> Result<EventInventory> {
+    require_real_directory(directory, "soak events directory")?;
+    let mut count = 0_u64;
+    let mut sum = 0_u128;
+    let mut minimum = u64::MAX;
+    let mut maximum = 0_u64;
+    let mut pending = None;
+    let entries = fs::read_dir(directory).map_err(|error| io("read soak events", error))?;
+    for entry in entries {
+        let entry = entry.map_err(|error| io("read soak event entry", error))?;
+        let file_type = entry
+            .file_type()
+            .map_err(|error| io("inspect soak event entry", error))?;
+        if !file_type.is_file() || file_type.is_symlink() {
+            return Err(corrupt("soak events namespace contains a non-file"));
+        }
+        let name = entry
+            .file_name()
+            .into_string()
+            .map_err(|_| corrupt("soak event filename is not UTF-8"))?;
+        if let Some(sequence) = parse_event_name(&name) {
+            if sequence >= plan.limits.max_events {
+                return Err(limit("soak event filename exceeds the plan"));
+            }
+            let length = entry
+                .metadata()
+                .map_err(|error| io("inspect soak event length", error))?
+                .len();
+            if length != EVENT_BYTES as u64 {
+                return Err(corrupt("soak committed event length is not exact"));
+            }
+            count = count
+                .checked_add(1)
+                .ok_or_else(|| limit("soak event inventory overflows"))?;
+            sum = sum
+                .checked_add(u128::from(sequence))
+                .ok_or_else(|| limit("soak event sequence sum overflows"))?;
+            minimum = minimum.min(sequence);
+            maximum = maximum.max(sequence);
+        } else if let Some(sequence) = parse_pending_name(&name) {
+            if pending.is_some() {
+                return Err(corrupt("soak namespace contains multiple pending events"));
+            }
+            if sequence >= plan.limits.max_events {
+                return Err(limit("soak pending event exceeds the plan"));
+            }
+            let length = entry
+                .metadata()
+                .map_err(|error| io("inspect soak pending length", error))?
+                .len();
+            if length != EVENT_BYTES as u64 {
+                return Err(corrupt("soak pending event length is not exact"));
+            }
+            pending = Some(PendingEvent {
+                sequence,
+                path: entry.path(),
+                publishes_one: u64::from(sequence == count),
+            });
+        } else {
+            return Err(corrupt("soak events namespace contains an unknown entry"));
+        }
+    }
+    if count != 0 {
+        let expected_sum = u128::from(count) * u128::from(count - 1) / 2;
+        if minimum != 0 || maximum != count - 1 || sum != expected_sum {
+            return Err(corrupt("soak committed event filenames are not contiguous"));
+        }
+    }
+    if let Some(value) = pending.as_mut() {
+        value.publishes_one = u64::from(value.sequence == count);
+        if value.sequence != count && value.sequence.checked_add(1) != Some(count) {
+            return Err(corrupt("soak pending event is not at the chain tail"));
+        }
+    }
+    Ok(EventInventory {
+        final_count: count,
+        pending,
+    })
+}
+
+fn scan_committed(root: &Path, plan: &SoakPlan, count: u64) -> Result<ScanResult> {
+    let mut builder = AggregateBuilder::new(plan);
+    let directory = root.join(EVENTS_DIRECTORY);
+    let mut last_database_head = None;
+    for sequence in 0..count {
+        let bytes = read_exact_file::<EVENT_BYTES>(
+            &directory.join(event_name(sequence)),
+            "soak committed event",
+        )?;
+        let event = SoakEvent::decode(plan, &bytes)?;
+        if event.event().sequence != sequence {
+            return Err(corrupt("soak event filename and payload sequence differ"));
+        }
+        last_database_head = Some(event.event().database_head_after);
+        builder.push(&event)?;
+    }
+    Ok(ScanResult {
+        aggregate: builder.finish()?,
+        last_database_head,
+    })
+}
+
+fn reconcile_pending(
+    root: &Path,
+    plan: &SoakPlan,
+    pending: &PendingEvent,
+    scan: &ScanResult,
+) -> Result<()> {
+    let bytes = read_exact_file::<EVENT_BYTES>(&pending.path, "soak pending event")?;
+    let event = SoakEvent::decode(plan, &bytes)?;
+    if event.event().sequence != pending.sequence {
+        return Err(corrupt("soak pending filename and payload sequence differ"));
+    }
+    let events = root.join(EVENTS_DIRECTORY);
+    let final_path = events.join(event_name(pending.sequence));
+    if pending.publishes_one == 0 {
+        let committed = read_exact_file::<EVENT_BYTES>(&final_path, "soak committed event")?;
+        if committed != bytes {
+            return Err(corrupt("soak pending and committed tail events differ"));
+        }
+    } else {
+        if event.event().previous_event_digest != scan.aggregate.final_event_digest
+            || event.event().database_head_before
+                != scan
+                    .last_database_head
+                    .unwrap_or(event.event().database_head_before)
+        {
+            return Err(corrupt(
+                "soak pending event does not extend the committed chain",
+            ));
+        }
+        fs::hard_link(&pending.path, &final_path)
+            .map_err(|error| io("recover soak pending event", error))?;
+        sync_directory(&events)?;
+    }
+    fs::remove_file(&pending.path).map_err(|error| io("remove recovered pending event", error))?;
+    sync_directory(&events)
+}
+
+fn validate_root_namespace(root: &Path) -> Result<()> {
+    let mut seen = [false; 6];
+    let entries = fs::read_dir(root).map_err(|error| io("read soak root", error))?;
+    for entry in entries {
+        let entry = entry.map_err(|error| io("read soak root entry", error))?;
+        let name = entry.file_name();
+        let index = match name.to_str() {
+            Some(OWNER_FILE) => 0,
+            Some(PLAN_FILE) => 1,
+            Some(LOCK_FILE) => 2,
+            Some(EVENTS_DIRECTORY) => 3,
+            Some(STATE_DIRECTORY) => 4,
+            Some(REPORT_DIRECTORY) => 5,
+            _ => return Err(corrupt("soak root contains an unknown entry")),
+        };
+        if seen[index] {
+            return Err(corrupt("soak root contains a duplicate entry"));
+        }
+        seen[index] = true;
+        let kind = entry
+            .file_type()
+            .map_err(|error| io("inspect soak root entry", error))?;
+        let expected_file = index <= 2;
+        if kind.is_symlink()
+            || (expected_file && !kind.is_file())
+            || (!expected_file && !kind.is_dir())
+        {
+            return Err(corrupt("soak root entry has an invalid type"));
+        }
+    }
+    if seen.iter().any(|value| !value) {
+        return Err(corrupt("soak root is incomplete"));
+    }
+    Ok(())
+}
+
+fn encode_owner(run_id: [u8; 16], plan_digest: [u8; 32]) -> [u8; OWNER_BYTES] {
+    let mut output = [0_u8; OWNER_BYTES];
+    output[..8].copy_from_slice(&OWNER_MAGIC);
+    output[8..10].copy_from_slice(&OWNER_VERSION.to_le_bytes());
+    output[10..12].copy_from_slice(&(OWNER_BYTES as u16).to_le_bytes());
+    output[12..28].copy_from_slice(&run_id);
+    output[28..60].copy_from_slice(&plan_digest);
+    let crc = crc32fast::hash(&output[..60]);
+    output[60..64].copy_from_slice(&crc.to_le_bytes());
+    output
+}
+
+fn decode_owner(bytes: &[u8; OWNER_BYTES], run_id: [u8; 16], plan_digest: [u8; 32]) -> Result<()> {
+    let version = u16::from_le_bytes([bytes[8], bytes[9]]);
+    let length = u16::from_le_bytes([bytes[10], bytes[11]]);
+    let crc = u32::from_le_bytes(bytes[60..64].try_into().expect("fixed owner CRC"));
+    if bytes[..8] != OWNER_MAGIC
+        || version != OWNER_VERSION
+        || length != OWNER_BYTES as u16
+        || bytes[12..28] != run_id
+        || bytes[28..60] != plan_digest
+        || crc != crc32fast::hash(&bytes[..60])
+    {
+        return Err(corrupt("soak ownership marker is invalid"));
+    }
+    Ok(())
+}
+
+fn event_name(sequence: u64) -> String {
+    format!("{sequence:020}.event")
+}
+
+fn pending_name(sequence: u64) -> String {
+    format!(".{sequence:020}.pending")
+}
+
+fn parse_event_name(name: &str) -> Option<u64> {
+    parse_sequence_name(name, "", ".event")
+}
+
+fn parse_pending_name(name: &str) -> Option<u64> {
+    parse_sequence_name(name, ".", ".pending")
+}
+
+fn parse_sequence_name(name: &str, prefix: &str, suffix: &str) -> Option<u64> {
+    let digits = name.strip_prefix(prefix)?.strip_suffix(suffix)?;
+    if digits.len() != 20 || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok()
+}
+
+fn reject_existing_path(path: &Path) -> Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Err(conflict("soak root already exists")),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(io("inspect soak root", error)),
+    }
+}
+
+fn require_real_directory(path: &Path, context: &str) -> Result<()> {
+    let metadata = fs::symlink_metadata(path).map_err(|error| io(context, error))?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Err(corrupt(format!("{context} is not a real directory")));
+    }
+    Ok(())
+}
+
+fn require_real_file(path: &Path, context: &str) -> Result<()> {
+    let metadata = fs::symlink_metadata(path).map_err(|error| io(context, error))?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err(corrupt(format!("{context} is not a real file")));
+    }
+    Ok(())
+}
+
+fn read_exact_file<const N: usize>(path: &Path, context: &str) -> Result<[u8; N]> {
+    require_real_file(path, context)?;
+    let mut file = File::open(path).map_err(|error| io(context, error))?;
+    let metadata = file.metadata().map_err(|error| io(context, error))?;
+    if !metadata.is_file() || metadata.len() != N as u64 {
+        return Err(corrupt(format!("{context} length is not exact")));
+    }
+    let mut output = [0_u8; N];
+    file.read_exact(&mut output)
+        .map_err(|error| io(context, error))?;
+    let mut trailing = [0_u8; 1];
+    if file
+        .read(&mut trailing)
+        .map_err(|error| io(context, error))?
+        != 0
+    {
+        return Err(corrupt(format!("{context} grew while it was read")));
+    }
+    Ok(output)
+}
+
+fn write_new_synced(path: &Path, bytes: &[u8]) -> Result<()> {
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|error| io("create soak control file", error))?;
+    file.write_all(bytes)
+        .map_err(|error| io("write soak control file", error))?;
+    file.sync_all()
+        .map_err(|error| io("sync soak control file", error))
+}
+
+fn sync_directory(path: &Path) -> Result<()> {
+    File::open(path)
+        .and_then(|directory| directory.sync_all())
+        .map_err(|error| io("sync soak directory", error))
+}

@@ -60,6 +60,7 @@ members = [
     "crates/index-ordered",
     "crates/query",
     "crates/semantic",
+    "crates/soak-certification",
     "crates/testkit",
     "crates/wal",
     "crates/backup-local",

@@ -965,6 +965,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "cognivium-soak-certification"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "cognivium-common",
+ "crc32fast",
+ "tempfile",
+]
+
+[[package]]
 name = "cognivium-storage-api"
 version = "0.1.0"
 dependencies = [
