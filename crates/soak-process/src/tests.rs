@@ -6,8 +6,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use cognivium_soak_certification::{
     Architecture, CertificationTier, ControlLimits, CoverageMinimums, FailureStage,
-    OperationCounts, ResourceObservation, SoakPlan, SoakStore, WindowExecutor, WindowOutcome,
-    WindowReceipt, WindowRequest, WorkloadKey, WorkloadPlan,
+    OperationCounts, OperationLatencyClass, OperationLatencySet, ResourceObservation, SoakPlan,
+    SoakStore, WINDOW_EVENT_BYTES, WINDOW_RECEIPT_BYTES, WINDOW_REQUEST_BYTES, WindowExecutor,
+    WindowOutcome, WindowReceipt, WindowRequest, WorkloadKey, WorkloadPlan,
 };
 use tempfile::tempdir;
 
@@ -69,7 +70,12 @@ fn plan(workload: &WorkloadPlan) -> SoakPlan {
         limits: ControlLimits {
             max_events,
             max_attempts_per_event: 3,
-            max_control_bytes: max_events * (640 + 512) + 512 + 512 + 64 + 2 * 1_024,
+            max_control_bytes: max_events
+                * (WINDOW_EVENT_BYTES as u64 + WINDOW_REQUEST_BYTES as u64)
+                + 512
+                + 512
+                + 64
+                + 2 * 1_024,
             max_diagnostic_bytes: 1_024,
         },
         coverage: CoverageMinimums::default(),
@@ -102,6 +108,9 @@ fn request_at(
 }
 
 fn receipt(plan: &SoakPlan, workload: &WorkloadPlan, request: &WindowRequest) -> WindowReceipt {
+    let operations = workload
+        .expected_operation_counts(request.sequence)
+        .unwrap();
     WindowReceipt {
         request_digest: request.digest(plan, workload).unwrap(),
         database_head_before: 41,
@@ -109,9 +118,8 @@ fn receipt(plan: &SoakPlan, workload: &WorkloadPlan, request: &WindowRequest) ->
         started_unix_ms: request.issued_unix_ms + 1,
         finished_unix_ms: request.issued_unix_ms + 2,
         active_ns: 1_000_000,
-        operations: workload
-            .expected_operation_counts(request.sequence)
-            .unwrap(),
+        operations,
+        operation_latency: operation_latency(operations),
         resources: ResourceObservation {
             control_bytes: 1_024,
             ..ResourceObservation::default()
@@ -122,6 +130,28 @@ fn receipt(plan: &SoakPlan, workload: &WorkloadPlan, request: &WindowRequest) ->
         result_distribution_digest: [14; 32],
         degradation_mask: 0,
     }
+}
+
+fn operation_latency(counts: OperationCounts) -> OperationLatencySet {
+    let mut output = OperationLatencySet::default();
+    for _ in 0..counts.query + counts.historical_query + counts.graph_query {
+        output.record_ns(OperationLatencyClass::Query, 101).unwrap();
+    }
+    for _ in 0..counts.ingest + counts.memory_operation {
+        output.record_ns(OperationLatencyClass::Write, 201).unwrap();
+    }
+    let maintenance = counts.checkpoint
+        + counts.verify
+        + counts.backup
+        + counts.restore
+        + counts.index_operation
+        + counts.fault_recovery;
+    for _ in 0..maintenance {
+        output
+            .record_ns(OperationLatencyClass::Maintenance, 301)
+            .unwrap();
+    }
+    output
 }
 
 fn unix_ms() -> u64 {
@@ -434,7 +464,7 @@ fn corrupt_receipt_is_a_decode_failure() {
     let plan = plan(&workload);
     let proposed = request(&plan, &workload, unix_ms());
     let receipt_path = temporary.path().join("corrupt-receipt.bin");
-    fs::write(&receipt_path, [0_u8; 768]).unwrap();
+    fs::write(&receipt_path, [0_u8; WINDOW_RECEIPT_BYTES]).unwrap();
     let (root, _store) = initialized_root(temporary.path(), &plan, &workload);
     let config = shell_config("exec /bin/cat \"$1\"", &[&receipt_path], limits());
     let mut executor = ProcessExecutor::open(&root, config).unwrap();
@@ -511,35 +541,35 @@ fn output_lengths_exit_and_stderr_limits_are_typed_failures() {
     let cases = [
         (
             "exec /bin/cat \"$1\"",
-            767_usize,
+            WINDOW_RECEIPT_BYTES - 1,
             FailureStage::ReceiptRead,
             "SOAK_RECEIPT_LENGTH",
             limits(),
         ),
         (
             "/bin/cat \"$1\"; printf x",
-            768,
+            WINDOW_RECEIPT_BYTES,
             FailureStage::ReceiptRead,
             "SOAK_RECEIPT_LENGTH",
             limits(),
         ),
         (
             "exit 7",
-            768,
+            WINDOW_RECEIPT_BYTES,
             FailureStage::WorkerExit,
             "SOAK_WORKER_EXIT",
             limits(),
         ),
         (
             "kill -TERM $$",
-            768,
+            WINDOW_RECEIPT_BYTES,
             FailureStage::WorkerExit,
             "SOAK_WORKER_EXIT",
             limits(),
         ),
         (
             "printf 123456789 >&2; exec /bin/cat \"$1\"",
-            768,
+            WINDOW_RECEIPT_BYTES,
             FailureStage::ReceiptRead,
             "SOAK_STDERR_LIMIT",
             ProcessLimits {

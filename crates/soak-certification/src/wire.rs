@@ -12,7 +12,7 @@ use crate::plan::{
 };
 
 pub(crate) const PLAN_BYTES: usize = 512;
-pub(crate) const EVENT_BYTES: usize = 640;
+pub const EVENT_BYTES: usize = 13 * 1_024;
 const PLAN_HEADER_BYTES: usize = 128;
 const EVENT_HEADER_BYTES: usize = 256;
 const PLAN_MAGIC: [u8; 8] = *b"CVSOAKP1";
@@ -21,7 +21,8 @@ const PLAN_FILE_DIGEST: std::ops::Range<usize> = 52..84;
 const PLAN_HEADER_CRC: usize = 88;
 const EVENT_FILE_DIGEST: std::ops::Range<usize> = 120..152;
 const EVENT_HEADER_CRC: usize = 188;
-const WIRE_DOMAIN: &[u8] = b"cognivium-soak-wire-v1";
+const PLAN_WIRE_DOMAIN: &[u8] = b"cognivium-soak-wire-v1";
+const EVENT_WIRE_DOMAIN: &[u8] = b"cognivium-soak-event-v1-2";
 
 fn plan_integrity() -> IntegrityLayout {
     IntegrityLayout {
@@ -30,7 +31,7 @@ fn plan_integrity() -> IntegrityLayout {
         payload_crc: 84,
         file_digest: PLAN_FILE_DIGEST.clone(),
         header_crc: PLAN_HEADER_CRC,
-        domain: WIRE_DOMAIN,
+        domain: PLAN_WIRE_DOMAIN,
     }
 }
 
@@ -41,7 +42,7 @@ fn event_integrity() -> IntegrityLayout {
         payload_crc: 184,
         file_digest: EVENT_FILE_DIGEST.clone(),
         header_crc: EVENT_HEADER_CRC,
-        domain: WIRE_DOMAIN,
+        domain: EVENT_WIRE_DOMAIN,
     }
 }
 
@@ -134,7 +135,7 @@ pub(crate) fn encode_event(event: &SoakEvent) -> Result<Vec<u8>> {
     let mut output = vec![0_u8; EVENT_BYTES];
     output[..8].copy_from_slice(&EVENT_MAGIC);
     put_u16(&mut output, 8, 1);
-    put_u16(&mut output, 10, 1);
+    put_u16(&mut output, 10, 2);
     put_u32(&mut output, 12, EVENT_HEADER_BYTES as u32);
     put_u32(&mut output, 16, EVENT_BYTES as u32);
     output[24..40].copy_from_slice(&event.run_id);
@@ -158,6 +159,7 @@ pub(crate) fn encode_event(event: &SoakEvent) -> Result<Vec<u8>> {
     payload[288..320].copy_from_slice(&event.metrics_digest);
     payload[320..352].copy_from_slice(&event.database_identity_digest);
     payload[352..384].copy_from_slice(&event.result_distribution_digest);
+    crate::latency_wire::encode(payload, 384, &event.operation_latency);
     crate::fixed_wire::seal(&mut output, &event_integrity())?;
     Ok(output)
 }
@@ -168,7 +170,7 @@ pub(crate) fn decode_event(bytes: &[u8]) -> Result<(SoakEvent, [u8; 32])> {
     }
     if bytes[..8] != EVENT_MAGIC
         || read_u16(bytes, 8)? != 1
-        || read_u16(bytes, 10)? != 1
+        || read_u16(bytes, 10)? != 2
         || read_u32(bytes, 12)? != EVENT_HEADER_BYTES as u32
         || read_u32(bytes, 16)? != EVENT_BYTES as u32
     {
@@ -183,7 +185,10 @@ pub(crate) fn decode_event(bytes: &[u8]) -> Result<(SoakEvent, [u8; 32])> {
         return Err(corrupt("soak event header reserved bytes are nonzero"));
     }
     let payload = &bytes[EVENT_HEADER_BYTES..];
-    if payload[248..256].iter().any(|value| *value != 0) {
+    let reserved_offset = 384 + crate::latency_wire::LATENCY_SET_BYTES;
+    if payload[248..256].iter().any(|value| *value != 0)
+        || payload[reserved_offset..].iter().any(|value| *value != 0)
+    {
         return Err(corrupt("soak event payload reserved bytes are nonzero"));
     }
     crate::fixed_wire::verify(bytes, &event_integrity())?;
@@ -206,6 +211,7 @@ pub(crate) fn decode_event(bytes: &[u8]) -> Result<(SoakEvent, [u8; 32])> {
             active_ns: read_u64(payload, 32)?,
             preceding_gap_ns: read_u64(payload, 40)?,
             operations,
+            operation_latency: crate::latency_wire::decode(payload, 384)?,
             resources,
             coverage: Coverage(read_u64(payload, 240)?),
             oracle_digest: array::<32>(payload, 256)?,

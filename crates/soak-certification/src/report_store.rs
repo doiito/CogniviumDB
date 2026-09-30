@@ -8,8 +8,8 @@ use crate::error::{conflict, corrupt, io};
 use crate::report_namespace::{self, ReportInventory};
 use crate::report_schema::{
     FinalReportBody, FinalReportEnvironment, Hex16, Hex32, IntegrityEvidence, LifecycleEvidence,
-    OperationEvidence, OperationLatencyStatus, ReportBlocker, ReportStatus, ReportVerdict,
-    RunEvidence, TimingEvidence, VerifiedFinalReport,
+    OperationEvidence, ReportBlocker, ReportStatus, ReportVerdict, RunEvidence, TimingEvidence,
+    VerifiedFinalReport,
 };
 use crate::store::{
     LOCK_FILE, REPORT_DIRECTORY, ScanResult, inventory_diagnostics, inventory_events,
@@ -249,7 +249,7 @@ fn build_body(
             active_ns: scan.aggregate.active_ns,
             maximum_gap_ns: scan.aggregate.maximum_gap_ns,
             window_active_ns: facts.window_active.clone(),
-            operation_latency_status: environment.operation_latency_status,
+            operation_latency: facts.operation_latency.clone(),
         },
         operations: OperationEvidence::from_counts(scan.aggregate.operations),
         coverage_minimums: OperationEvidence::from_minimums(plan.coverage),
@@ -357,9 +357,6 @@ fn blockers(
         .any(|root| !root.physical_io_available)
     {
         values.push(ReportBlocker::PhysicalIoUnavailable);
-    }
-    if environment.operation_latency_status != OperationLatencyStatus::Available {
-        values.push(ReportBlocker::OperationLatencyMissing);
     }
     if !environment.profile_production_ready {
         values.push(ReportBlocker::ProfileNotProduction);

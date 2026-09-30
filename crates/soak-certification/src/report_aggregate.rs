@@ -1,8 +1,12 @@
 use cognivium_common::Result;
 
 use crate::error::{corrupt, limit};
+use crate::latency::{
+    LatencyDistribution, OperationLatencyAccumulator, OperationLatencyDistributions,
+};
 use crate::report_schema::{
-    DistributionEvidence, FailureEvidence, Hex32, OperationEvidence, ResourceEvidence,
+    DistributionEvidence, FailureEvidence, Hex32, OperationEvidence, OperationLatencyEvidence,
+    ResourceEvidence,
 };
 use crate::{AttemptDiagnostic, CoverageMinimums, OperationCounts, ResourceObservation, SoakEvent};
 
@@ -15,6 +19,7 @@ pub(crate) struct AuthorityReportFacts {
     pub started_unix_ms: u64,
     pub finished_unix_ms: u64,
     pub window_active: DistributionEvidence,
+    pub operation_latency: OperationLatencyEvidence,
     pub resources: ResourceEvidence,
     pub failures: FailureEvidence,
     pub result_distribution_chain_digest: [u8; 32],
@@ -26,6 +31,7 @@ pub(crate) struct AuthorityReportAccumulator {
     first_started_unix_ms: Option<u64>,
     last_finished_unix_ms: Option<u64>,
     active_histogram: IntegerHistogram,
+    operation_latency: OperationLatencyAccumulator,
     resources: ResourceAccumulator,
     failures: FailureAccumulator,
     result_chain: blake3::Hasher,
@@ -41,6 +47,7 @@ impl AuthorityReportAccumulator {
             first_started_unix_ms: None,
             last_finished_unix_ms: None,
             active_histogram: IntegerHistogram::new(),
+            operation_latency: OperationLatencyAccumulator::default(),
             resources: ResourceAccumulator::default(),
             failures: FailureAccumulator::new(),
             result_chain,
@@ -55,6 +62,7 @@ impl AuthorityReportAccumulator {
         }
         self.last_finished_unix_ms = Some(event.finished_unix_ms);
         self.active_histogram.push(event.active_ns)?;
+        self.operation_latency.merge(&event.operation_latency)?;
         self.resources.push(event.resources)?;
         self.result_chain.update(&event.sequence.to_le_bytes());
         self.result_chain.update(&event.result_distribution_digest);
@@ -76,12 +84,37 @@ impl AuthorityReportAccumulator {
                 .last_finished_unix_ms
                 .ok_or_else(|| corrupt("soak report has no final event"))?,
             window_active: self.active_histogram.finish()?,
+            operation_latency: operation_latency_evidence(self.operation_latency.finish()?),
             resources: self.resources.finish()?,
             failures: self.failures.finish(),
             result_distribution_chain_digest: *self.result_chain.finalize().as_bytes(),
             degradation_mask: self.degradation_mask,
             final_window_full_verify: self.final_window_full_verify,
         })
+    }
+}
+
+fn operation_latency_evidence(value: OperationLatencyDistributions) -> OperationLatencyEvidence {
+    OperationLatencyEvidence {
+        algorithm: crate::LATENCY_ALGORITHM.to_owned(),
+        maximum_relative_bucket_width_ppm: crate::LATENCY_MAXIMUM_RELATIVE_BUCKET_WIDTH_PPM,
+        query: value.query.map(distribution_evidence),
+        write: value.write.map(distribution_evidence),
+        maintenance: value.maintenance.map(distribution_evidence),
+    }
+}
+
+fn distribution_evidence(value: LatencyDistribution) -> DistributionEvidence {
+    DistributionEvidence {
+        algorithm: crate::LATENCY_ALGORITHM.to_owned(),
+        maximum_relative_bucket_width_ppm: crate::LATENCY_MAXIMUM_RELATIVE_BUCKET_WIDTH_PPM,
+        count: value.count,
+        minimum_ns: value.minimum_ns,
+        maximum_ns: value.maximum_ns,
+        sum_ns: value.sum_ns,
+        p50_upper_ns: value.p50_upper_ns,
+        p95_upper_ns: value.p95_upper_ns,
+        p99_upper_ns: value.p99_upper_ns,
     }
 }
 

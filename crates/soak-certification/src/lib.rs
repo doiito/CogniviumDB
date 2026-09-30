@@ -13,6 +13,8 @@ mod error;
 mod event;
 mod fixed_wire;
 mod inspection;
+mod latency;
+mod latency_wire;
 mod plan;
 mod protocol;
 mod protocol_wire;
@@ -31,6 +33,10 @@ pub use aggregate::{CertificationDecision, SoakAggregate};
 pub use diagnostic::{AttemptDiagnostic, FailureStage, VerifiedDiagnostic};
 pub use event::{Coverage, OperationCounts, ResourceObservation, SoakEvent, VerifiedEvent};
 pub use inspection::{PendingPublication, SoakInspection};
+pub use latency::{
+    LATENCY_ALGORITHM, LATENCY_BUCKETS, LATENCY_MAXIMUM_RELATIVE_BUCKET_WIDTH_PPM,
+    LatencyHistogram, OperationLatencyClass, OperationLatencySet,
+};
 pub use plan::{Architecture, CertificationTier, ControlLimits, CoverageMinimums, SoakPlan};
 pub use protocol::{WindowReceipt, WindowRequest};
 pub use protocol_wire::{
@@ -38,14 +44,15 @@ pub use protocol_wire::{
 };
 pub use report_schema::{
     BuildEvidence, FinalReportBody, FinalReportEnvironment, Hex16, Hex32, LeafDeviceEvidence,
-    OperationLatencyStatus, ReportBlocker, ReportStatus, RootRole, RootStorageEvidence,
-    RuntimeEvidence, StorageTopologyStatus, VerifiedFinalReport,
+    ReportBlocker, ReportStatus, RootRole, RootStorageEvidence, RuntimeEvidence,
+    StorageTopologyStatus, VerifiedFinalReport,
 };
 pub use runner::{
     AttemptProcessFacts, CompletedWindow, RunnerStep, SoakRunner, StderrEvidence, WindowExecution,
     WindowExecutor, WindowFailure, WindowOutcome,
 };
 pub use store::SoakStore;
+pub use wire::EVENT_BYTES as WINDOW_EVENT_BYTES;
 pub use worker_identity::WorkerControlIdentity;
 pub use workload::{WorkloadKey, WorkloadPlan, WorkloadProvider, WorkloadRegistry};
 

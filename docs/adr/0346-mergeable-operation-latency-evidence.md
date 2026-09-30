@@ -1,6 +1,6 @@
 # ADR 0346：可合并逐操作延迟证据与开发期最新控制格式
 
-- 状态：Accepted；设计冻结，按本文顺序实现
+- 状态：Accepted；软件合同已实现并验证，production profile与真实介质/双原生长时认证仍开放
 - 日期：2026-09-30
 - 关联：ADR-0341～0345
 
@@ -134,3 +134,17 @@ production仍会被profile未完成、物理介质/I/O、构建、架构或时�
 - 不使用浮点DDSketch/t-digest作为首版authority；跨架构舍入和merge次序会扩大验证面；
 - 不让环境采集器或CLI声明latency available；availability必须来自已验证event；
 - 不兼容未发布的旧receipt/event/report；双格式链会增加恢复、容量和封存复杂度而没有用户数据收益。
+
+## 实施结果
+
+`latency`、`latency_wire`和`worker_latency`已按本文依赖方向交付；receipt v1.1、event v1.2和report v1.1成为开发期唯一格式。
+三类样本从worker成功逻辑操作进入receipt，经runner不变投影到event，再由最终报告同一次authority扫描逐桶merge；环境输入不再能声明
+availability。控制容量统一引用公开wire常量。
+
+控制crate 51项普通测试和1项显式性能测试、Process executor 14项测试、根命令8项普通测试和1项显式性能测试，以及两个真实多进程E2E通过。确定性随机样本与独立排序oracle验证
+merge/百分位误差；旧minor/长度、不可达桶、错类count、摘要损坏均失败关闭。三窗口报告得到query=9、write=6、maintenance=8，收据
+丢失重放的封存报告只计最终成功attempt的3/2/2个样本。
+
+production CPU profile的30×100,000次空操作记录P95为36 ns/op；workspace持久ext4上的30次13,312字节event耐久发布P50/P95/P99为
+50.425901/75.626203/117.263203 ms。设备为`ROTA=1 Virtual Disk`，不关闭物理介质门禁。完整命令、报告摘要与剩余边界见
+[逐操作延迟验证记录](../SOAK_OPERATION_LATENCY_VERIFICATION.md)。

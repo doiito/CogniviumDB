@@ -14,7 +14,7 @@ ADR-0343定义的通用进程执行边界已经由独立safe Rust `cognivium-soa
 - 发布执行create-new pending、完整写入、文件sync、精确回读、hard-link no-replace、目录sync、pending删除和再次目录sync。
 - 重启复用同sequence/attempt的原始请求时间与digest；完整pending完成发布，截断/坏校验的未发布pending可重建，损坏final、
   未知成员及符号链接零删除失败关闭。
-- stdout/stderr都设置为非阻塞，单一监督循环交替排空；收据只占固定768字节，stderr只hash有界前缀并记录总观察量和截断位。
+- stdout/stderr都设置为非阻塞，单一监督循环交替排空；当前收据只占固定13,312字节且容量来自共享协议常量，stderr只hash有界前缀并记录总观察量和截断位。
 - worker创建独立进程组；绝对deadline转换一次为单调deadline，先TERM、grace后KILL，退出后后代持pipe也受独立drain grace限制，
   最终执行wait并投影exit/signal/timeout事实。
 - runner再次验证executor实际返回的耐久请求；除issue/deadline外的身份必须相同，实际issue不得晚于提议。
@@ -25,13 +25,13 @@ ADR-0343定义的通用进程执行边界已经由独立safe Rust `cognivium-soa
 
 ```text
 cargo test -p cognivium-soak-certification
-39 passed; 0 failed
+51 passed; 0 failed; 1 ignored performance profile
 
 cargo test -p cognivium-soak-process
 14 passed; 0 failed
 
 cargo test --bin cognivium-soak
-6 passed; 0 failed
+8 passed; 0 failed; 1 ignored performance profile
 
 cargo test --test soak_product_process -- --nocapture
 2 passed; 0 failed
@@ -71,8 +71,8 @@ NEON运行时差分、RSS或性能执行。
 
 ## 开放门禁
 
-- 根命令仍缺最终只读`report`；现有`core-durable@1.0`真实Database适配器有意只允许Smoke；
+- 最终只读`report`及可合并逐操作延迟已由ADR-0345/0346交付；现有`core-durable@1.0`真实Database适配器仍有意只允许Smoke；
 - 完整production profile的Memory/Graph/index/retention/capacity/credential/fault工作负载及其收据oracle；
 - worker在业务提交前后及checkpoint/backup/restore/收据发布各边界的独立进程kill矩阵；
-- 非tmpfs持久盘至少三个重启窗口、最终只读报告、双槽加速状态和控制目录长期扫描成本；
+- 双槽加速状态和控制目录长期扫描成本；
 - 原生x86-64/ARM64、物理HDD/NVMe、near-full/ENOSPC、资源漂移、24小时/7天/30天认证。

@@ -2,7 +2,8 @@ use std::collections::BTreeMap;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use cognivium_soak_certification::{
-    Architecture, OperationCounts, WindowReceipt, WorkerControlIdentity, WorkloadPlan,
+    Architecture, OperationCounts, OperationLatencyClass, WindowReceipt, WorkerControlIdentity,
+    WorkloadPlan,
 };
 use cognivium_soak_process::PublishedWorkerRequest;
 use cogniviumdb::Database;
@@ -20,6 +21,7 @@ use crate::paths::RuntimeRoots;
 use crate::profile;
 use crate::resources::{self, ProcessIo};
 use crate::runtime_config::{RuntimeConfig, expected_formats_digest};
+use crate::worker_latency::OperationLatencyRecorder;
 
 #[derive(Debug, Clone)]
 struct IngestOracle {
@@ -65,6 +67,7 @@ pub fn execute(args: &WorkerArgs) -> Result<Vec<u8>> {
     let active_started = Instant::now();
     let process_io = ProcessIo::capture()?;
     let mut oracle = WindowOracle::new(request_digest);
+    let mut operation_latency = OperationLatencyRecorder::default();
     let database_identity_digest = runtime.database_identity(plan.run_id)?;
 
     let database = Database::open(runtime.database_config()?)?;
@@ -97,6 +100,7 @@ pub fn execute(args: &WorkerArgs) -> Result<Vec<u8>> {
         logical_before,
         &mut oracle,
         &mut operations,
+        &mut operation_latency,
     )?;
     let database_head_after = database.metrics()?.commit_seq;
     if database_head_after != maximum_window_head {
@@ -112,38 +116,63 @@ pub fn execute(args: &WorkerArgs) -> Result<Vec<u8>> {
         &ingests,
         &mut oracle,
         &mut operations,
+        &mut operation_latency,
     )?;
-    execute_historical_queries(&database, workload, &ingests, &mut oracle, &mut operations)?;
-    execute_retrieval_queries(&database, workload, &ingests, &mut oracle, &mut operations)?;
+    execute_historical_queries(
+        &database,
+        workload,
+        &ingests,
+        &mut oracle,
+        &mut operations,
+        &mut operation_latency,
+    )?;
+    execute_retrieval_queries(
+        &database,
+        workload,
+        &ingests,
+        &mut oracle,
+        &mut operations,
+        &mut operation_latency,
+    )?;
 
     if due(request.sequence, workload.checkpoint_every_windows)? {
-        database.checkpoint()?;
-        require_head(&database, database_head_after, "checkpoint")?;
+        operation_latency.measure(OperationLatencyClass::Maintenance, || {
+            database.checkpoint()?;
+            require_head(&database, database_head_after, "checkpoint")?;
+            oracle.maintenance(b"checkpoint", database_head_after, 1);
+            Ok(())
+        })?;
         operations.checkpoint = 1;
-        oracle.maintenance(b"checkpoint", database_head_after, 1);
     }
     if due(request.sequence, workload.verify_every_windows)? {
-        let report = database.verify()?;
-        if !report.valid || report.commit_seq != database_head_after {
-            return Err(AppError::corrupt(
-                "full verification does not match the database head",
-            ));
-        }
+        operation_latency.measure(OperationLatencyClass::Maintenance, || {
+            let report = database.verify()?;
+            if !report.valid || report.commit_seq != database_head_after {
+                return Err(AppError::corrupt(
+                    "full verification does not match the database head",
+                ));
+            }
+            oracle.maintenance(
+                b"verify",
+                report.commit_seq,
+                u64::try_from(report.transaction_count)
+                    .map_err(|_| AppError::limit("verification transaction count exceeds u64"))?,
+            );
+            Ok(())
+        })?;
         operations.verify = 1;
-        oracle.maintenance(
-            b"verify",
-            report.commit_seq,
-            u64::try_from(report.transaction_count)
-                .map_err(|_| AppError::limit("verification transaction count exceeds u64"))?,
-        );
     }
 
     let mut backup = None;
     if due(request.sequence, workload.backup_every_windows)? {
-        let evidence = ensure_backup(&database, &runtime, request.sequence, database_head_after)?;
+        let evidence = operation_latency.measure(OperationLatencyClass::Maintenance, || {
+            let evidence =
+                ensure_backup(&database, &runtime, request.sequence, database_head_after)?;
+            oracle.maintenance(b"backup", database_head_after, evidence.files);
+            oracle.maintenance(b"backup_bytes", database_head_after, evidence.bytes);
+            Ok(evidence)
+        })?;
         operations.backup = 1;
-        oracle.maintenance(b"backup", database_head_after, evidence.files);
-        oracle.maintenance(b"backup_bytes", database_head_after, evidence.bytes);
         backup = Some(evidence);
     }
     if due(request.sequence, workload.restore_every_windows)? {
@@ -156,19 +185,22 @@ pub fn execute(args: &WorkerArgs) -> Result<Vec<u8>> {
         let retrieval = retrieval_request(workload, representative)?;
         let claim_id = representative.claim_id.clone();
         let tenant = representative.tenant.clone();
-        let restored = ensure_restore(
-            &runtime,
-            &evidence.path,
-            request.sequence,
-            database_head_after,
-            |restored_database| {
-                let result = restored_database.retrieve(&tenant, &retrieval)?;
-                validate_retrieval(&result, &claim_id, database_head_after)
-            },
-        )?;
+        operation_latency.measure(OperationLatencyClass::Maintenance, || {
+            let restored = ensure_restore(
+                &runtime,
+                &evidence.path,
+                request.sequence,
+                database_head_after,
+                |restored_database| {
+                    let result = restored_database.retrieve(&tenant, &retrieval)?;
+                    validate_retrieval(&result, &claim_id, database_head_after)
+                },
+            )?;
+            oracle.maintenance(b"restore", database_head_after, restored.files);
+            oracle.maintenance(b"restore_bytes", database_head_after, restored.bytes);
+            Ok(())
+        })?;
         operations.restore = 1;
-        oracle.maintenance(b"restore", database_head_after, restored.files);
-        oracle.maintenance(b"restore_bytes", database_head_after, restored.bytes);
     }
     operations.process_restart = 1;
 
@@ -203,6 +235,7 @@ pub fn execute(args: &WorkerArgs) -> Result<Vec<u8>> {
             "worker completion time is outside its durable request",
         ));
     }
+    let operation_latency = operation_latency.finish(operations, active_ns)?;
     let receipt = WindowReceipt {
         request_digest,
         database_head_before: logical_before,
@@ -211,6 +244,7 @@ pub fn execute(args: &WorkerArgs) -> Result<Vec<u8>> {
         finished_unix_ms,
         active_ns,
         operations,
+        operation_latency,
         resources,
         oracle_digest,
         metrics_digest: stable_metrics_digest,
@@ -231,6 +265,7 @@ fn execute_ingests(
     logical_before: u64,
     oracle: &mut WindowOracle,
     operations: &mut OperationCounts,
+    operation_latency: &mut OperationLatencyRecorder,
 ) -> Result<Vec<IngestOracle>> {
     let mut output = Vec::with_capacity(workload.ingests_per_window as usize);
     for ordinal in 0..workload.ingests_per_window {
@@ -242,11 +277,14 @@ fn execute_ingests(
             .checked_add(u64::from(ordinal))
             .and_then(|value| value.checked_add(1))
             .ok_or_else(|| AppError::limit("ingest commit sequence overflows"))?;
-        let first = database.ingest(&tenant, &key, input.clone())?;
-        validate_ingest(&first, expected_commit)?;
-        let replay = database.ingest(&tenant, &key, input)?;
-        validate_replay(&first, &replay, expected_commit)?;
-        oracle.ingest(&identity, &replay);
+        let replay = operation_latency.measure(OperationLatencyClass::Write, || {
+            let first = database.ingest(&tenant, &key, input.clone())?;
+            validate_ingest(&first, expected_commit)?;
+            let replay = database.ingest(&tenant, &key, input)?;
+            validate_replay(&first, &replay, expected_commit)?;
+            oracle.ingest(&identity, &replay);
+            Ok(replay)
+        })?;
         operations.ingest = operations
             .ingest
             .checked_add(1)
@@ -269,6 +307,7 @@ fn execute_current_queries(
     ingests: &[IngestOracle],
     oracle: &mut WindowOracle,
     operations: &mut OperationCounts,
+    operation_latency: &mut OperationLatencyRecorder,
 ) -> Result<()> {
     for ordinal in 0..workload.current_queries_per_window {
         let item = &ingests[ordinal as usize % ingests.len()];
@@ -276,16 +315,19 @@ fn execute_current_queries(
             "MATCH (c:Claim) RETURN c.id ORDER BY c.id LIMIT {}",
             workload.max_results_per_operation
         );
-        let response = database.query(&item.tenant, &query_request(workload, query)?)?;
-        if response.snapshot_seq != expected_head
-            || response.rows.is_empty()
-            || response.plan.degraded
-        {
-            return Err(AppError::corrupt(
-                "current query did not return an undegraded current snapshot",
-            ));
-        }
-        oracle.query(b"current", &response)?;
+        operation_latency.measure(OperationLatencyClass::Query, || {
+            let response = database.query(&item.tenant, &query_request(workload, query)?)?;
+            if response.snapshot_seq != expected_head
+                || response.rows.is_empty()
+                || response.plan.degraded
+            {
+                return Err(AppError::corrupt(
+                    "current query did not return an undegraded current snapshot",
+                ));
+            }
+            oracle.query(b"current", &response)?;
+            Ok(())
+        })?;
         operations.query = operations
             .query
             .checked_add(1)
@@ -300,6 +342,7 @@ fn execute_historical_queries(
     ingests: &[IngestOracle],
     oracle: &mut WindowOracle,
     operations: &mut OperationCounts,
+    operation_latency: &mut OperationLatencyRecorder,
 ) -> Result<()> {
     let first = ingests
         .first()
@@ -309,16 +352,19 @@ fn execute_historical_queries(
             "MATCH (c:Claim) AS OF SYSTEM TIME {} RETURN c.id ORDER BY c.id LIMIT {}",
             first.commit_seq, workload.max_results_per_operation
         );
-        let response = database.query(&first.tenant, &query_request(workload, query)?)?;
-        if response.snapshot_seq != first.commit_seq
-            || response.rows.is_empty()
-            || response.plan.degraded
-        {
-            return Err(AppError::corrupt(
-                "historical query did not preserve its fixed old snapshot",
-            ));
-        }
-        oracle.query(b"historical", &response)?;
+        operation_latency.measure(OperationLatencyClass::Query, || {
+            let response = database.query(&first.tenant, &query_request(workload, query)?)?;
+            if response.snapshot_seq != first.commit_seq
+                || response.rows.is_empty()
+                || response.plan.degraded
+            {
+                return Err(AppError::corrupt(
+                    "historical query did not preserve its fixed old snapshot",
+                ));
+            }
+            oracle.query(b"historical", &response)?;
+            Ok(())
+        })?;
         operations.historical_query = operations
             .historical_query
             .checked_add(1)
@@ -333,13 +379,17 @@ fn execute_retrieval_queries(
     ingests: &[IngestOracle],
     oracle: &mut WindowOracle,
     operations: &mut OperationCounts,
+    operation_latency: &mut OperationLatencyRecorder,
 ) -> Result<()> {
     let expected_head = database.metrics()?.commit_seq;
     for ordinal in 0..workload.retrieval_queries_per_window {
         let item = &ingests[ordinal as usize % ingests.len()];
-        let response = database.retrieve(&item.tenant, &retrieval_request(workload, item)?)?;
-        validate_retrieval(&response, &item.claim_id, expected_head)?;
-        oracle.retrieval(&response);
+        operation_latency.measure(OperationLatencyClass::Query, || {
+            let response = database.retrieve(&item.tenant, &retrieval_request(workload, item)?)?;
+            validate_retrieval(&response, &item.claim_id, expected_head)?;
+            oracle.retrieval(&response);
+            Ok(())
+        })?;
         operations.query = operations
             .query
             .checked_add(1)

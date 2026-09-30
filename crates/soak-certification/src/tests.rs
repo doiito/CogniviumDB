@@ -8,10 +8,11 @@ use tempfile::tempdir;
 use crate::{
     Architecture, AttemptDiagnostic, AttemptProcessFacts, BuildEvidence, CertificationDecision,
     CertificationTier, CompletedWindow, ControlLimits, Coverage, CoverageMinimums, FailureStage,
-    FinalReportEnvironment, Hex32, OperationCounts, OperationLatencyStatus, PendingPublication,
-    ReportBlocker, ReportStatus, ResourceObservation, RootRole, RootStorageEvidence, RunnerStep,
-    RuntimeEvidence, SoakEvent, SoakPlan, SoakRunner, SoakStore, StderrEvidence,
-    StorageTopologyStatus, VerifiedFinalReport, WindowExecution, WindowExecutor, WindowFailure,
+    FinalReportEnvironment, Hex32, OperationCounts, OperationLatencyClass, OperationLatencySet,
+    PendingPublication, ReportBlocker, ReportStatus, ResourceObservation, RootRole,
+    RootStorageEvidence, RunnerStep, RuntimeEvidence, SoakEvent, SoakPlan, SoakRunner, SoakStore,
+    StderrEvidence, StorageTopologyStatus, VerifiedFinalReport, WINDOW_EVENT_BYTES,
+    WINDOW_RECEIPT_BYTES, WINDOW_REQUEST_BYTES, WindowExecution, WindowExecutor, WindowFailure,
     WindowReceipt, WindowRequest, WorkerControlIdentity, WorkloadKey, WorkloadPlan,
     WorkloadProvider, WorkloadRegistry,
 };
@@ -172,7 +173,12 @@ fn plan(tier: CertificationTier) -> SoakPlan {
         limits: ControlLimits {
             max_events,
             max_attempts_per_event: 3,
-            max_control_bytes: max_events * (640 + 512) + 512 + 512 + 64 + 2 * 1_024,
+            max_control_bytes: max_events
+                * (WINDOW_EVENT_BYTES as u64 + WINDOW_REQUEST_BYTES as u64)
+                + 512
+                + 512
+                + 64
+                + 2 * 1_024,
             max_diagnostic_bytes: 1_024,
         },
         coverage: if tier == CertificationTier::Smoke {
@@ -220,6 +226,35 @@ fn counts(all: bool) -> OperationCounts {
             ..OperationCounts::default()
         }
     }
+}
+
+fn operation_latency(counts: OperationCounts) -> OperationLatencySet {
+    let mut latency = OperationLatencySet::default();
+    let query = counts.query + counts.historical_query + counts.graph_query;
+    let write = counts.ingest + counts.memory_operation;
+    let maintenance = counts.checkpoint
+        + counts.verify
+        + counts.backup
+        + counts.restore
+        + counts.index_operation
+        + counts.fault_recovery;
+    for ordinal in 0..query {
+        latency
+            .record_ns(OperationLatencyClass::Query, 101 + ordinal)
+            .unwrap();
+    }
+    for ordinal in 0..write {
+        latency
+            .record_ns(OperationLatencyClass::Write, 201 + ordinal)
+            .unwrap();
+    }
+    for ordinal in 0..maintenance {
+        latency
+            .record_ns(OperationLatencyClass::Maintenance, 301 + ordinal)
+            .unwrap();
+    }
+    latency.validate_against(counts).unwrap();
+    latency
 }
 
 fn workload() -> WorkloadPlan {
@@ -282,6 +317,7 @@ fn workload_event(
 ) -> SoakEvent {
     let mut value = event(plan, sequence, previous, head_before, false);
     value.operations = workload.expected_operation_counts(sequence).unwrap();
+    value.operation_latency = operation_latency(value.operations);
     value.coverage = Coverage::from_counts(value.operations);
     value
 }
@@ -333,6 +369,7 @@ fn event(
         active_ns: plan.tier.required_active_ns().max(500_000_000),
         preceding_gap_ns: 0,
         operations,
+        operation_latency: operation_latency(operations),
         resources: ResourceObservation {
             peak_rss_bytes: 10_000 + sequence,
             database_bytes: 20_000 + sequence,
@@ -382,6 +419,11 @@ fn receipt_for(
         operations: workload
             .expected_operation_counts(request.sequence)
             .unwrap(),
+        operation_latency: operation_latency(
+            workload
+                .expected_operation_counts(request.sequence)
+                .unwrap(),
+        ),
         resources: ResourceObservation {
             control_bytes: 1_024,
             ..ResourceObservation::default()
@@ -426,19 +468,19 @@ fn wire_is_a_fixed_cross_architecture_golden() {
     let encoded_plan = plan.encode().unwrap();
     let encoded_event = event(&plan, 0, [0; 32], 42, false).encode(&plan).unwrap();
     assert_eq!(encoded_plan.len(), 512);
-    assert_eq!(encoded_event.len(), 640);
+    assert_eq!(encoded_event.len(), WINDOW_EVENT_BYTES);
     assert_eq!(
         *blake3::hash(&encoded_plan).as_bytes(),
         [
-            154, 127, 55, 23, 38, 234, 130, 24, 80, 170, 91, 107, 52, 180, 77, 63, 234, 105, 189,
-            3, 253, 184, 178, 43, 119, 143, 95, 252, 255, 113, 87, 10,
+            40, 246, 107, 98, 184, 204, 77, 58, 150, 143, 201, 55, 114, 85, 23, 251, 127, 232, 165,
+            160, 236, 193, 154, 59, 189, 79, 165, 7, 245, 99, 11, 112,
         ]
     );
     assert_eq!(
         *blake3::hash(&encoded_event).as_bytes(),
         [
-            82, 148, 202, 201, 219, 21, 192, 118, 7, 166, 242, 60, 65, 17, 226, 81, 225, 4, 207,
-            78, 48, 178, 209, 152, 191, 244, 238, 128, 39, 33, 99, 44,
+            133, 169, 225, 239, 53, 163, 27, 25, 95, 100, 39, 240, 9, 3, 81, 223, 24, 179, 183,
+            196, 199, 221, 160, 203, 157, 102, 170, 205, 136, 234, 51, 119,
         ]
     );
 }
@@ -470,7 +512,7 @@ fn wire_rejects_unknown_versions_lengths_and_reserved_bytes() {
     );
 
     let mut old_event = event(&plan, 0, [0; 32], 42, false).encode(&plan).unwrap();
-    old_event[10..12].copy_from_slice(&0_u16.to_le_bytes());
+    old_event[10..12].copy_from_slice(&1_u16.to_le_bytes());
     assert_eq!(
         SoakEvent::decode(&plan, &old_event).unwrap_err().code,
         "SOAK_CORRUPT"
@@ -616,8 +658,8 @@ fn process_request_and_receipt_wire_are_fixed_bound_and_strict() {
     assert_eq!(
         *blake3::hash(&request_bytes).as_bytes(),
         [
-            8, 100, 73, 57, 41, 241, 196, 90, 206, 37, 30, 202, 202, 204, 168, 16, 138, 2, 208,
-            255, 92, 145, 180, 159, 237, 54, 142, 143, 105, 11, 164, 1,
+            166, 61, 15, 198, 14, 144, 111, 42, 96, 104, 196, 98, 235, 108, 238, 0, 236, 158, 238,
+            140, 137, 255, 224, 33, 17, 169, 152, 55, 193, 152, 238, 170,
         ]
     );
 
@@ -629,6 +671,7 @@ fn process_request_and_receipt_wire_are_fixed_bound_and_strict() {
         finished_unix_ms: 2_000,
         active_ns: 500_000_000,
         operations: workload.expected_operation_counts(0).unwrap(),
+        operation_latency: operation_latency(workload.expected_operation_counts(0).unwrap()),
         resources: ResourceObservation {
             peak_rss_bytes: 10_000,
             database_bytes: 20_000,
@@ -644,7 +687,7 @@ fn process_request_and_receipt_wire_are_fixed_bound_and_strict() {
         degradation_mask: 0,
     };
     let receipt_bytes = receipt.encode(&plan, &workload, &request).unwrap();
-    assert_eq!(receipt_bytes.len(), 768);
+    assert_eq!(receipt_bytes.len(), WINDOW_RECEIPT_BYTES);
     assert_eq!(
         WindowReceipt::decode(&plan, &workload, &request, &receipt_bytes).unwrap(),
         receipt
@@ -652,8 +695,8 @@ fn process_request_and_receipt_wire_are_fixed_bound_and_strict() {
     assert_eq!(
         *blake3::hash(&receipt_bytes).as_bytes(),
         [
-            130, 115, 78, 52, 240, 10, 96, 108, 200, 117, 153, 113, 226, 137, 67, 124, 66, 252, 15,
-            187, 176, 220, 163, 137, 170, 138, 166, 230, 127, 8, 166, 220,
+            22, 132, 136, 50, 60, 53, 2, 229, 70, 92, 233, 154, 230, 48, 221, 104, 200, 228, 227,
+            126, 63, 196, 98, 251, 36, 35, 247, 240, 105, 224, 213, 198,
         ]
     );
 
@@ -661,6 +704,20 @@ fn process_request_and_receipt_wire_are_fixed_bound_and_strict() {
     damaged[700] ^= 1;
     assert_eq!(
         WindowReceipt::decode(&plan, &workload, &request, &damaged)
+            .unwrap_err()
+            .code,
+        "SOAK_CORRUPT"
+    );
+    let mut old_receipt = receipt.encode(&plan, &workload, &request).unwrap();
+    old_receipt[10..12].copy_from_slice(&0_u16.to_le_bytes());
+    assert_eq!(
+        WindowReceipt::decode(&plan, &workload, &request, &old_receipt)
+            .unwrap_err()
+            .code,
+        "SOAK_CORRUPT"
+    );
+    assert_eq!(
+        WindowReceipt::decode(&plan, &workload, &request, &old_receipt[..768])
             .unwrap_err()
             .code,
         "SOAK_CORRUPT"
@@ -692,6 +749,7 @@ fn process_receipt_rejects_count_head_identity_and_time_drift() {
         finished_unix_ms: 2_000,
         active_ns: 500_000_000,
         operations: workload.expected_operation_counts(1).unwrap(),
+        operation_latency: operation_latency(workload.expected_operation_counts(1).unwrap()),
         resources: ResourceObservation::default(),
         oracle_digest: [11; 32],
         metrics_digest: [12; 32],
@@ -708,6 +766,18 @@ fn process_receipt_rejects_count_head_identity_and_time_drift() {
         "SOAK_INVALID"
     );
     receipt.operations = workload.expected_operation_counts(1).unwrap();
+    receipt
+        .operation_latency
+        .record_ns(OperationLatencyClass::Query, 9)
+        .unwrap();
+    assert_eq!(
+        receipt
+            .validate(&plan, &workload, &request)
+            .unwrap_err()
+            .code,
+        "SOAK_INVALID"
+    );
+    receipt.operation_latency = operation_latency(receipt.operations);
     receipt.database_head_before = 39;
     assert_eq!(
         receipt
@@ -745,8 +815,8 @@ fn diagnostic_wire_is_fixed_strict_and_architecture_stable() {
     assert_eq!(
         *blake3::hash(&encoded).as_bytes(),
         [
-            199, 98, 64, 154, 41, 125, 22, 53, 244, 74, 13, 78, 231, 21, 207, 42, 11, 206, 90, 185,
-            9, 36, 207, 130, 227, 42, 109, 235, 98, 218, 240, 17,
+            192, 191, 97, 22, 36, 215, 143, 16, 168, 198, 102, 170, 128, 0, 164, 153, 211, 211, 0,
+            222, 79, 82, 58, 204, 2, 9, 216, 26, 40, 195, 254, 59,
         ]
     );
 
@@ -1481,7 +1551,6 @@ fn report_environment(plan: &SoakPlan) -> FinalReportEnvironment {
             })
             .collect(),
         profile_production_ready: false,
-        operation_latency_status: OperationLatencyStatus::UnavailableInEvent1_1,
     }
 }
 
@@ -1512,12 +1581,38 @@ fn final_report_is_canonical_idempotent_and_fences_all_writers() {
             .blockers
             .contains(&ReportBlocker::SmokeTier)
     );
-    assert!(
+    assert_eq!(
         report
             .body()
-            .verdict
-            .blockers
-            .contains(&ReportBlocker::OperationLatencyMissing)
+            .timing
+            .operation_latency
+            .query
+            .as_ref()
+            .unwrap()
+            .count,
+        4
+    );
+    assert_eq!(
+        report
+            .body()
+            .timing
+            .operation_latency
+            .write
+            .as_ref()
+            .unwrap()
+            .count,
+        3
+    );
+    assert_eq!(
+        report
+            .body()
+            .timing
+            .operation_latency
+            .maintenance
+            .as_ref()
+            .unwrap()
+            .count,
+        2
     );
     assert_eq!(
         VerifiedFinalReport::decode(report.bytes())
@@ -1634,6 +1729,14 @@ fn final_report_reader_rejects_unknown_duplicate_and_noncanonical_json() {
 
     let mut value: serde_json::Value =
         serde_json::from_slice(&report.bytes()[..report.bytes().len() - 1]).unwrap();
+    let mut old_minor = value.clone();
+    old_minor["minor"] = serde_json::json!(0);
+    let mut old_minor = serde_json::to_vec(&old_minor).unwrap();
+    old_minor.push(b'\n');
+    assert_eq!(
+        VerifiedFinalReport::decode(&old_minor).unwrap_err().code,
+        "SOAK_CORRUPT"
+    );
     value
         .as_object_mut()
         .unwrap()
@@ -1664,6 +1767,80 @@ fn final_report_reader_rejects_unknown_duplicate_and_noncanonical_json() {
         VerifiedFinalReport::decode(&pretty).unwrap_err().code,
         "SOAK_CORRUPT"
     );
+}
+
+#[test]
+#[ignore = "requires persistent COGNIVIUM_SOAK_EVENT_PERFORMANCE_ROOT and report path"]
+fn persistent_latency_event_publication_profile() {
+    use std::path::PathBuf;
+    use std::time::Instant;
+
+    const SAMPLES: u64 = 30;
+    const MAXIMUM_P95_NS: u64 = 250_000_000;
+    let root = std::env::var_os("COGNIVIUM_SOAK_EVENT_PERFORMANCE_ROOT")
+        .map(PathBuf::from)
+        .expect("COGNIVIUM_SOAK_EVENT_PERFORMANCE_ROOT is required");
+    let report = std::env::var_os("COGNIVIUM_SOAK_EVENT_PERFORMANCE_REPORT")
+        .map(PathBuf::from)
+        .expect("COGNIVIUM_SOAK_EVENT_PERFORMANCE_REPORT is required");
+    assert!(root.is_absolute() && root.is_dir());
+    assert!(report.is_absolute());
+    assert!(report.parent().is_some_and(std::path::Path::is_dir));
+
+    let temporary = tempfile::Builder::new()
+        .prefix("latency-event.")
+        .tempdir_in(&root)
+        .unwrap();
+    let (mut plan, workload) = bound_plan(CertificationTier::Smoke);
+    plan.limits.max_events = 64;
+    plan.limits.max_control_bytes = 64 * (WINDOW_EVENT_BYTES as u64 + WINDOW_REQUEST_BYTES as u64)
+        + plan.limits.max_diagnostic_bytes * 2
+        + 512
+        + 512
+        + 64;
+    let control = temporary.path().join("control");
+    let mut store = SoakStore::initialize(&control, plan.clone(), workload.clone()).unwrap();
+    let mut previous = [0_u8; 32];
+    let mut head = 0_u64;
+    let mut samples = Vec::with_capacity(SAMPLES as usize);
+    for sequence in 0..SAMPLES {
+        let event = workload_event(&plan, &workload, sequence, previous, head);
+        let started = Instant::now();
+        let verified = store.append(&event).unwrap();
+        samples.push(u64::try_from(started.elapsed().as_nanos()).unwrap());
+        previous = verified.digest();
+        head = event.database_head_after;
+    }
+    drop(store);
+    assert_eq!(
+        SoakStore::inspect(&control).unwrap().aggregate.event_count,
+        SAMPLES
+    );
+    let p50 = integer_percentile(&samples, 50);
+    let p95 = integer_percentile(&samples, 95);
+    let p99 = integer_percentile(&samples, 99);
+    assert!(p95 <= MAXIMUM_P95_NS, "durable event P95 exceeds 250 ms");
+    let document = serde_json::json!({
+        "schema":"cognivium-soak-latency-event-publication-v1",
+        "architecture":std::env::consts::ARCH,
+        "profile":"production",
+        "filesystem_root":root,
+        "samples":SAMPLES,
+        "event_bytes":WINDOW_EVENT_BYTES,
+        "durable_publication_ns":samples,
+        "p50_ns":p50,
+        "p95_ns":p95,
+        "p99_ns":p99,
+        "gate_maximum_p95_ns":MAXIMUM_P95_NS,
+    });
+    fs::write(report, serde_json::to_vec_pretty(&document).unwrap()).unwrap();
+}
+
+fn integer_percentile(values: &[u64], percent: usize) -> u64 {
+    let mut ordered = values.to_vec();
+    ordered.sort_unstable();
+    let rank = (ordered.len() * percent).div_ceil(100);
+    ordered[rank - 1]
 }
 
 #[test]

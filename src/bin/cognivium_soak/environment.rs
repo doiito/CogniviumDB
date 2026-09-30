@@ -4,8 +4,8 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 use cognivium_soak_certification::{
-    BuildEvidence, FinalReportEnvironment, Hex32, LeafDeviceEvidence, OperationLatencyStatus,
-    RootRole, RootStorageEvidence, RuntimeEvidence, StorageTopologyStatus,
+    BuildEvidence, FinalReportEnvironment, Hex32, LeafDeviceEvidence, RootRole,
+    RootStorageEvidence, RuntimeEvidence, StorageTopologyStatus,
 };
 
 use crate::error::{AppError, Result};
@@ -53,7 +53,6 @@ pub fn capture(roots: &RuntimeRoots) -> Result<FinalReportEnvironment> {
         },
         roots: root_evidence,
         profile_production_ready: false,
-        operation_latency_status: OperationLatencyStatus::UnavailableInEvent1_1,
     })
 }
 

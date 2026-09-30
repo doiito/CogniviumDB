@@ -106,7 +106,7 @@ Database。重点检查`event_count`、`diagnostic_count`、`database_head`、`p
 
 ## 当前发布阻断项
 
-完整production profile、逐操作延迟直方图、双槽加速state、所有业务持久边界kill矩阵、真实near-full/ENOSPC、原生x86-64与
+完整production profile、双槽加速state、所有业务持久边界kill矩阵、真实near-full/ENOSPC、原生x86-64与
 ARM64长时运行、独占物理HDD/NVMe及leaf物理计数、报告签名以及真实24小时/7天/30天证据尚未关闭。详见
 [根长稳Worker验证记录](SOAK_PRODUCT_WORKER_VERIFICATION.md)和
 [长稳认证控制面验证记录](SOAK_CERTIFICATION_VERIFICATION.md)、[最终报告验证记录](SOAK_FINAL_REPORT_VERIFICATION.md)。

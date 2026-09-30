@@ -30,6 +30,8 @@ mod runtime_config;
 mod supervisor;
 #[path = "cognivium_soak/worker.rs"]
 mod worker;
+#[path = "cognivium_soak/worker_latency.rs"]
+mod worker_latency;
 
 use clap::Parser;
 

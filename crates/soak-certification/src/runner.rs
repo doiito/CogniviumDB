@@ -530,6 +530,7 @@ fn build_event(
         active_ns: receipt.active_ns,
         preceding_gap_ns,
         operations: receipt.operations,
+        operation_latency: receipt.operation_latency.clone(),
         resources: receipt.resources,
         coverage: Coverage::from_counts(receipt.operations),
         request_digest: receipt.request_digest,

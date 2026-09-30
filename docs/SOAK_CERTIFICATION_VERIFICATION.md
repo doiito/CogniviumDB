@@ -4,7 +4,7 @@
 
 ADR-0341第2步实现了独立`soak-certification`控制面基础；后续ADR-0342/0343增量增加了工作负载/进程收据合同、
 失败attempt链、单attempt runner、只读inspect和独立有界Process executor；ADR-0344进一步接通根命令和真实Database
-Core Durable worker。它能持久保存冻结计划、工作负载和不可变窗口事件，
+Core Durable worker，ADR-0345/0346交付不可变最终报告与可合并逐操作延迟证据。它能持久保存冻结计划、工作负载和不可变窗口事件，
 在重开时从事件authority顺序重算链与聚合，并严格区分`smoke`、24小时、7天和30天等级。它不是一次长稳运行证书，
 也没有把尚不存在的上一正式版本兼容标记为通过；项目整体“长稳和升级”状态由`Planned`提升为`Partial`。
 
@@ -18,12 +18,13 @@ Core Durable worker。它能持久保存冻结计划、工作负载和不可变�
   在创建控制根前验证。
 - 对象安全`WorkloadProvider`和最多256项的不可替换完整key注册表允许增加领域profile而不修改控制store。未知或重复provider、
   provider私有配置超限及无法满足plan覆盖的配置均失败关闭。
-- `WindowRequest`和`WindowReceipt`分别为固定512/768字节wire；请求绑定run/plan/workload/config、sequence/attempt、前一事件、
-  期望Database head/identity、确定seed和绝对deadline；收据绑定请求、head、精确操作计数、资源、单调有效时间及四类语义摘要。
+- `WindowRequest`和`WindowReceipt`分别为固定512/13,312字节wire；请求绑定run/plan/workload/config、sequence/attempt、前一事件、
+  期望Database head/identity、确定seed和绝对deadline；收据绑定请求、head、精确操作计数、资源、单调有效时间、四类语义摘要及
+  query/write/maintenance三类固定直方图。
   两者共享有界固定wire完整性内核并具有独立domain。
 - `AttemptDiagnostic`为固定512字节wire，只保存稳定错误码、失败阶段、exit/signal/timeout事实、时间及有界stderr摘要，
   不保存message、secret或业务正文。全局前一诊断摘要防止删除/插入，文件名再绑定sequence与attempt。
-- plan为512字节、当前唯一event v1.1为640字节固定小端wire；magic、major/minor、精确长度、reserved全零、payload CRC、
+- plan为512字节、当前唯一event v1.2为13,312字节固定小端wire；magic、major/minor、精确长度、reserved全零、payload CRC、
   payload BLAKE3、规范全文件BLAKE3和header CRC逐层失败关闭。golden绑定完整文件字节而非宿主内存布局。
 - event绑定run/plan、连续序号、前一event摘要、attempt、数据库head前后值、单调有效时间、墙钟、十二类操作计数、
   十二类资源观察、覆盖位图、精确请求、oracle/metrics/database identity、结果分布摘要及实际降级位。早期开发期event v1.0
@@ -50,12 +51,12 @@ Core Durable worker。它能持久保存冻结计划、工作负载和不可变�
   no-replace和双目录sync发布；已发布同身份请求在监督器重启后复用原字节，不完整未发布pending可安全重建，损坏final、未知成员、
   符号链接和容量少一失败关闭。
 - Process executor直接执行规范绝对程序，不经过shell，清空环境后只继承显式allowlist，stdin固定null。stdout/stderr设为非阻塞并由
-  单一循环以固定buffer交替排空；stdout只保留768字节和尾随状态，stderr只摘要有界前缀。worker位于独立进程组，deadline/
+  单一循环以固定buffer交替排空；stdout只保留13,312字节和尾随状态，stderr只摘要有界前缀。worker位于独立进程组，deadline/
   输出越界按TERM→grace→KILL推进，后代持管道也受drain grace约束，所有路径wait回收。
 - 两个crate均禁止`unsafe`且不依赖Engine、HTTP、索引或存储实现；所有生产源码文件均满足3000行硬上限。
 - worker可在监督器持有写锁时无锁双读不可变plan/workload/owner，并只接受精确位于控制根`state/requests`内的规范最终请求；
   路径逃逸、symlink、权限/长度或业务身份不符均在Database打开前失败关闭。
-- 根`cognivium-soak init/run/inspect/worker`已接通真实Database窗口。当前`core-durable@1.0`只允许Smoke，覆盖稳定幂等ingest、
+- 根`cognivium-soak init/run/inspect/worker/report`已接通真实Database窗口。当前`core-durable@1.0`只允许Smoke，覆盖稳定幂等ingest、
   current/historical/Strict retrieval、checkpoint、Full verify、backup和恢复库独占/只读重开；监督器不打开Database，worker不写控制authority。
 
 ## 自动验证
@@ -64,13 +65,13 @@ Core Durable worker。它能持久保存冻结计划、工作负载和不可变�
 
 ```text
 cargo test -p cognivium-soak-certification
-39 passed; 0 failed
+51 passed; 0 failed; 1 ignored performance profile
 
 cargo test -p cognivium-soak-process
 14 passed; 0 failed
 
 cargo test --bin cognivium-soak
-6 passed; 0 failed
+8 passed; 0 failed; 1 ignored performance profile
 
 cargo test --test soak_product_process -- --nocapture
 2 passed; 0 failed
@@ -105,13 +106,14 @@ ARM64命令使用固定GCC 14.2.0 AArch64 C工具链且没有关闭NEON编译路
 receipt和diagnostic完整字节；专项负例覆盖损坏、未知版本、截断、尾随、reserved、plan/workload错配、不可达时长、
 请求/收据/进程时间包络漂移、操作数/identity/gap伪造、锁竞争、幂等重试、只读pending检查、尾部pending两种崩溃事实、
 未知成员及符号链接。根进程E2E另在workspace持久ext4上覆盖三次独立worker重启、backup/restore，以及完整业务提交后丢失
-收据、下一attempt按相同业务身份重放并收敛；设备型号为Virtual Disk，因此不构成物理HDD证据。
+收据、下一attempt按相同业务身份重放并收敛；直方图负例和随机排序oracle见ADR-0346专项验证。设备型号为Virtual Disk，因此不构成
+物理HDD证据。
 
 ## 尚未完成，不能据此宣称
 
 - 完整production profile仍缺Memory、GraphRAG、索引build/activate/catch-up/reclaim、retention、容量拒绝、credential轮换和受控fault；
-- 双槽加速state；最终报告及主机/内核/文件系统/leaf-device证据已由ADR-0345交付，但逐操作延迟分布仍因event v1.1不可用而保持开放；
-- 每个持久边界的注入Error/panic/独立进程kill矩阵，以及非tmpfs持久盘上的多窗口重启smoke；
+- 双槽加速state；
+- 每个持久边界的注入Error/panic/独立进程kill矩阵；
 - 真实near-full/ENOSPC、daemon credential轮换、静态数据密钥/KMS、24小时/7天/30天运行；
 - 当前提交原生x86-64和ARM64、物理HDD/NVMe介质与长期资源/SLO认证；
 - 首次正式发布后的真实N-1 producer/consumer、前进迁移和回滚门禁。首次正式发布前该项是

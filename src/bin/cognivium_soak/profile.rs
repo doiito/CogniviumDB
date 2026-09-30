@@ -1,6 +1,6 @@
 use cognivium_soak_certification::{
-    Architecture, CertificationTier, ControlLimits, CoverageMinimums, SoakPlan, WorkloadKey,
-    WorkloadPlan,
+    Architecture, CertificationTier, ControlLimits, CoverageMinimums, SoakPlan, WINDOW_EVENT_BYTES,
+    WINDOW_REQUEST_BYTES, WorkloadKey, WorkloadPlan,
 };
 
 use crate::cli::{InitArgs, TierArg};
@@ -87,11 +87,11 @@ pub fn build_plan(
         .and_then(|records| records.checked_mul(512))
         .ok_or_else(|| AppError::limit("diagnostic capacity overflows"))?;
     let request_bytes = max_events
-        .checked_mul(512)
+        .checked_mul(WINDOW_REQUEST_BYTES as u64)
         .and_then(|bytes| bytes.checked_add(diagnostic_bytes))
         .ok_or_else(|| AppError::limit("request capacity overflows"))?;
     let max_control_bytes = max_events
-        .checked_mul(640)
+        .checked_mul(WINDOW_EVENT_BYTES as u64)
         .and_then(|bytes| bytes.checked_add(diagnostic_bytes))
         .and_then(|bytes| bytes.checked_add(request_bytes))
         .and_then(|bytes| bytes.checked_add(512 + 512 + 64 + 1024 * 1024))

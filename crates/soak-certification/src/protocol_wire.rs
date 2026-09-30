@@ -8,7 +8,7 @@ use crate::fixed_wire::{
 use crate::{OperationCounts, ResourceObservation, WindowReceipt, WindowRequest};
 
 pub const REQUEST_BYTES: usize = 512;
-pub const RECEIPT_BYTES: usize = 768;
+pub const RECEIPT_BYTES: usize = 13 * 1_024;
 const HEADER_BYTES: usize = 128;
 const REQUEST_MAGIC: [u8; 8] = *b"CVSOAKQ1";
 const RECEIPT_MAGIC: [u8; 8] = *b"CVSOAKR1";
@@ -96,17 +96,19 @@ pub(crate) fn encode_receipt(receipt: &WindowReceipt) -> Result<Vec<u8>> {
     payload[328..360].copy_from_slice(&receipt.database_identity_digest);
     payload[360..392].copy_from_slice(&receipt.result_distribution_digest);
     put_u64(payload, 392, receipt.degradation_mask);
-    crate::fixed_wire::seal(&mut output, &integrity(b"cognivium-soak-receipt-v1"))?;
+    crate::latency_wire::encode(payload, 400, &receipt.operation_latency);
+    crate::fixed_wire::seal(&mut output, &integrity(b"cognivium-soak-receipt-v1-1"))?;
     Ok(output)
 }
 
 pub(crate) fn decode_receipt(bytes: &[u8]) -> Result<WindowReceipt> {
     validate_header(bytes, RECEIPT_BYTES, RECEIPT_MAGIC)?;
     let payload = &bytes[HEADER_BYTES..];
-    if payload[400..].iter().any(|value| *value != 0) {
+    let reserved_offset = 400 + crate::latency_wire::LATENCY_SET_BYTES;
+    if payload[reserved_offset..].iter().any(|value| *value != 0) {
         return Err(corrupt("soak window receipt reserved bytes are nonzero"));
     }
-    crate::fixed_wire::verify(bytes, &integrity(b"cognivium-soak-receipt-v1"))?;
+    crate::fixed_wire::verify(bytes, &integrity(b"cognivium-soak-receipt-v1-1"))?;
     Ok(WindowReceipt {
         request_digest: array::<32>(payload, 0)?,
         database_head_before: read_u64(payload, 32)?,
@@ -115,6 +117,7 @@ pub(crate) fn decode_receipt(bytes: &[u8]) -> Result<WindowReceipt> {
         finished_unix_ms: read_u64(payload, 56)?,
         active_ns: read_u64(payload, 64)?,
         operations: OperationCounts::from_array(read_array_u64(payload, 72)?),
+        operation_latency: crate::latency_wire::decode(payload, 400)?,
         resources: ResourceObservation::from_array(read_array_u64(payload, 168)?),
         oracle_digest: array::<32>(payload, 264)?,
         metrics_digest: array::<32>(payload, 296)?,
@@ -128,7 +131,7 @@ fn header(bytes: usize, magic: [u8; 8]) -> Vec<u8> {
     let mut output = vec![0_u8; bytes];
     output[..8].copy_from_slice(&magic);
     put_u16(&mut output, 8, 1);
-    put_u16(&mut output, 10, 0);
+    put_u16(&mut output, 10, if magic == RECEIPT_MAGIC { 1 } else { 0 });
     put_u32(&mut output, 12, HEADER_BYTES as u32);
     put_u32(&mut output, 16, bytes as u32);
     output
@@ -138,7 +141,7 @@ fn validate_header(bytes: &[u8], expected: usize, magic: [u8; 8]) -> Result<()> 
     if bytes.len() != expected
         || bytes[..8] != magic
         || read_u16(bytes, 8)? != 1
-        || read_u16(bytes, 10)? != 0
+        || read_u16(bytes, 10)? != if magic == RECEIPT_MAGIC { 1 } else { 0 }
         || read_u32(bytes, 12)? != HEADER_BYTES as u32
         || read_u32(bytes, 16)? != expected as u32
         || bytes[92..HEADER_BYTES].iter().any(|value| *value != 0)

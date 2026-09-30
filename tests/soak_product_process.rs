@@ -140,6 +140,20 @@ fn root_soak_runs_three_real_process_windows_on_the_workspace_filesystem() {
     assert_eq!(sealed["event_count"], 3);
     assert_eq!(sealed["certified"], false);
     assert!(control.join("report/FINAL.json").is_file());
+    let final_report: serde_json::Value =
+        serde_json::from_slice(&fs::read(control.join("report/FINAL.json")).unwrap()).unwrap();
+    let latency = &final_report["body"]["timing"]["operation_latency"];
+    assert_eq!(latency["algorithm"], "binary_significand_4_v1");
+    assert_eq!(latency["query"]["count"], 9);
+    assert_eq!(latency["write"]["count"], 6);
+    assert_eq!(latency["maintenance"]["count"], 8);
+    assert!(
+        final_report["body"]["verdict"]["blockers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|blocker| blocker != "operation_latency_missing")
+    );
 
     let sealed_inspection = SoakStore::inspect(&control).unwrap();
     assert!(matches!(
@@ -288,4 +302,25 @@ fn committed_business_work_replays_after_worker_receipt_is_lost() {
     assert_eq!(inspection.aggregate.final_database_head, 2);
     assert_eq!(inspection.diagnostic_count, 1);
     assert_eq!(inspection.current_failed_attempts, 0);
+
+    run(
+        &binary,
+        &[
+            "report",
+            "--control-root",
+            text(&control),
+            "--database-root",
+            text(&database),
+            "--backup-root",
+            text(&backups),
+            "--restore-root",
+            text(&restores),
+        ],
+    );
+    let final_report: serde_json::Value =
+        serde_json::from_slice(&fs::read(control.join("report/FINAL.json")).unwrap()).unwrap();
+    let latency = &final_report["body"]["timing"]["operation_latency"];
+    assert_eq!(latency["query"]["count"], 3);
+    assert_eq!(latency["write"]["count"], 2);
+    assert_eq!(latency["maintenance"]["count"], 2);
 }

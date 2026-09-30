@@ -1,7 +1,9 @@
 use cognivium_common::Result;
 
 use crate::error::{corrupt, invalid, limit};
-use crate::{Coverage, OperationCounts, ResourceObservation, SoakPlan, WorkloadPlan};
+use crate::{
+    Coverage, OperationCounts, OperationLatencySet, ResourceObservation, SoakPlan, WorkloadPlan,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WindowRequest {
@@ -140,6 +142,7 @@ pub struct WindowReceipt {
     pub finished_unix_ms: u64,
     pub active_ns: u64,
     pub operations: OperationCounts,
+    pub operation_latency: OperationLatencySet,
     pub resources: ResourceObservation,
     pub oracle_digest: [u8; 32],
     pub metrics_digest: [u8; 32],
@@ -186,6 +189,8 @@ impl WindowReceipt {
         {
             return Err(invalid("soak window receipt operation counts are invalid"));
         }
+        self.operation_latency.validate_against(self.operations)?;
+        self.operation_latency.validate_maximum(maximum_active_ns)?;
         if self.resources.control_bytes > plan.limits.max_control_bytes
             || self.oracle_digest == [0; 32]
             || self.metrics_digest == [0; 32]

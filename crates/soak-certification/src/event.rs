@@ -1,6 +1,7 @@
 use cognivium_common::Result;
 
 use crate::error::{corrupt, invalid};
+use crate::latency::OperationLatencySet;
 use crate::plan::SoakPlan;
 use crate::wire;
 use crate::workload::{KNOWN_DEGRADATION_MASK, WorkloadPlan};
@@ -165,6 +166,7 @@ pub struct SoakEvent {
     pub active_ns: u64,
     pub preceding_gap_ns: u64,
     pub operations: OperationCounts,
+    pub operation_latency: OperationLatencySet,
     pub resources: ResourceObservation,
     pub coverage: Coverage,
     pub request_digest: [u8; 32],
@@ -206,6 +208,7 @@ impl SoakEvent {
             return Err(invalid("soak event contains no operations"));
         }
         self.coverage.validate(self.operations)?;
+        self.operation_latency.validate_against(self.operations)?;
         if self.request_digest == [0; 32]
             || self.oracle_digest == [0; 32]
             || self.metrics_digest == [0; 32]
@@ -235,6 +238,7 @@ impl SoakEvent {
                 "soak event operations or duration disagree with the workload",
             ));
         }
+        self.operation_latency.validate_maximum(maximum_active_ns)?;
         if self.degradation_mask & !workload.allowed_degradation_mask != 0 {
             return Err(invalid(
                 "soak event reports a degradation forbidden by the workload",

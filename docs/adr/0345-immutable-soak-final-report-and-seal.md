@@ -1,10 +1,13 @@
 # ADR 0345：不可变长稳最终报告、环境证据与封存协议
 
-- 状态：Accepted；最终报告、环境证据与封存协议已实现，production profile延迟wire及真实介质认证仍为Partial
+- 状态：Accepted；最终报告、环境证据与封存协议已实现，逐操作延迟wire已由ADR-0346交付，完整production profile及真实介质认证仍为Partial
 - 日期：2026-09-30
 - 关联：ADR-0031、ADR-0341～0344
 
 ## 背景
+
+后续格式状态：ADR-0346已用receipt v1.1、event v1.2和report v1.1替代本ADR设计时的开发期格式，并交付三类可合并直方图。
+下文关于event v1.1缺失延迟的段落保留为本决策当时的约束，不表示当前实现状态。
 
 ADR-0341～0344已经交付不可变计划、事件/失败attempt摘要链、单写者监督器、有界进程执行器和首个真实Database
 worker，但`report/`仍为空，`cognivium-soak`也没有最终报告入口。现有`inspect`在共享锁内扫描后立即释放锁；若调用方在
@@ -187,15 +190,16 @@ typed状态。
 
 根命令已增加`report`，并把mountinfo解析抽成`mounts`共通模块供路径准入和报告复用。构建脚本记录Cargo实际rustc的release/host/commit，
 运行时通过safe uname、受限`/etc/os-release`、mountinfo和最多64设备/16层的sysfs遍历记录四根证据。源码revision未由正式构建流程注入、
-Virtual Disk、leaf物理计数不可用和event v1.1无逐操作直方图都会形成稳定blocker；本机结果不会被升级为物理HDD或生产证书。
+Virtual Disk和leaf物理计数不可用都会形成稳定blocker；本机结果不会被升级为物理HDD或生产证书。ADR-0346已删除由旧event格式导致的
+逐操作延迟blocker。
 
-控制crate现有46项测试，新增覆盖规范/unknown/duplicate/pretty JSON、tamper、完成条件、最终verify、未决attempt、锁竞争、完整/截断
+控制crate现有51项普通测试和1项显式性能测试，覆盖规范/unknown/duplicate/pretty JSON、tamper、完成条件、最终verify、未决attempt、锁竞争、完整/截断
 pending恢复、final+pending清理、封存后拒写和symlink。真实workspace ext4多进程E2E已执行`init -> 三个worker窗口 -> report ->
 inspect -> 拒绝run -> 重复report`，报告保持`certified=false`且重复摘要相同。具体证据见
 [最终报告验证记录](../SOAK_FINAL_REPORT_VERIFICATION.md)。
 
-当前event/receipt仍是唯一开发期v1.1，逐操作query/write/maintenance延迟只保存不可逆摘要，首版报告按设计输出
-`unavailable_in_event_1_1`。production profile wire、外部物理设备attestation/leaf计数、双原生真实时长与制品签名仍须后续切片关闭。
+当前唯一开发期格式为receipt v1.1、event v1.2和report v1.1；query/write/maintenance直方图及authority聚合已由ADR-0346交付。
+完整production业务profile、外部物理设备attestation/leaf计数、双原生真实时长与制品签名仍须后续切片关闭。
 
 ## 不采用
 

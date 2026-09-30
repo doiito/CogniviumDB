@@ -9,8 +9,8 @@ use crate::error::{corrupt, invalid, limit};
 pub const MAX_REPORT_BYTES: usize = 128 * 1024;
 const REPORT_SCHEMA: &str = "cognivium-soak-final-report";
 const REPORT_MAJOR: u16 = 1;
-const REPORT_MINOR: u16 = 0;
-const REPORT_SEAL_DOMAIN: &[u8] = b"cognivium-soak-final-report-v1";
+const REPORT_MINOR: u16 = 1;
+const REPORT_SEAL_DOMAIN: &[u8] = b"cognivium-soak-final-report-v1-1";
 const MAX_EVIDENCE_STRING_BYTES: usize = 512;
 const MAX_LEAF_DEVICES: usize = 64;
 
@@ -175,13 +175,6 @@ pub struct RuntimeEvidence {
     pub native_execution: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum OperationLatencyStatus {
-    UnavailableInEvent1_1,
-    Available,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FinalReportEnvironment {
@@ -189,7 +182,6 @@ pub struct FinalReportEnvironment {
     pub runtime: RuntimeEvidence,
     pub roots: Vec<RootStorageEvidence>,
     pub profile_production_ready: bool,
-    pub operation_latency_status: OperationLatencyStatus,
 }
 
 impl FinalReportEnvironment {
@@ -287,7 +279,6 @@ pub enum ReportBlocker {
     StorageTopologyUnverified,
     PhysicalMediaUnverified,
     PhysicalIoUnavailable,
-    OperationLatencyMissing,
     ProfileNotProduction,
 }
 
@@ -324,13 +315,23 @@ pub struct DistributionEvidence {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct OperationLatencyEvidence {
+    pub algorithm: String,
+    pub maximum_relative_bucket_width_ppm: u32,
+    pub query: Option<DistributionEvidence>,
+    pub write: Option<DistributionEvidence>,
+    pub maintenance: Option<DistributionEvidence>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TimingEvidence {
     pub started_unix_ms: u64,
     pub finished_unix_ms: u64,
     pub active_ns: u64,
     pub maximum_gap_ns: u64,
     pub window_active_ns: DistributionEvidence,
-    pub operation_latency_status: OperationLatencyStatus,
+    pub operation_latency: OperationLatencyEvidence,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -553,6 +554,7 @@ fn validate_body(body: &FinalReportBody) -> Result<()> {
         &body.verdict.aggregate_decision,
         &body.verdict.scope,
         &body.timing.window_active_ns.algorithm,
+        &body.timing.operation_latency.algorithm,
     ] {
         validate_string(value, false)?;
     }
@@ -573,19 +575,10 @@ fn validate_body(body: &FinalReportBody) -> Result<()> {
         return Err(invalid("soak final report has an invalid required fact"));
     }
     let distribution = &body.timing.window_active_ns;
-    if distribution.count != body.integrity.event_count
-        || distribution.count == 0
-        || distribution.minimum_ns == 0
-        || distribution.maximum_ns < distribution.minimum_ns
-        || !(distribution.minimum_ns..=distribution.maximum_ns).contains(&distribution.p50_upper_ns)
-        || !(distribution.p50_upper_ns..=distribution.maximum_ns)
-            .contains(&distribution.p95_upper_ns)
-        || !(distribution.p95_upper_ns..=distribution.maximum_ns)
-            .contains(&distribution.p99_upper_ns)
-        || distribution.maximum_relative_bucket_width_ppm == 0
-    {
+    if distribution.count != body.integrity.event_count || !valid_distribution(distribution) {
         return Err(invalid("soak final report distribution is invalid"));
     }
+    validate_operation_latency(&body.timing.operation_latency, &body.operations)?;
     if body.failures.diagnostic_count != body.integrity.diagnostic_count
         || body.verdict.certified != body.verdict.blockers.is_empty()
         || !strictly_sorted(&body.verdict.blockers)
@@ -593,6 +586,72 @@ fn validate_body(body: &FinalReportBody) -> Result<()> {
         return Err(invalid("soak final report verdict is noncanonical"));
     }
     Ok(())
+}
+
+fn validate_operation_latency(
+    latency: &OperationLatencyEvidence,
+    operations: &OperationEvidence,
+) -> Result<()> {
+    if latency.algorithm != crate::LATENCY_ALGORITHM
+        || latency.maximum_relative_bucket_width_ppm
+            != crate::LATENCY_MAXIMUM_RELATIVE_BUCKET_WIDTH_PPM
+    {
+        return Err(invalid("soak operation latency algorithm is invalid"));
+    }
+    let query = operations
+        .query
+        .checked_add(operations.historical_query)
+        .and_then(|count| count.checked_add(operations.graph_query))
+        .ok_or_else(|| limit("soak report query latency count overflows"))?;
+    let write = operations
+        .ingest
+        .checked_add(operations.memory_operation)
+        .ok_or_else(|| limit("soak report write latency count overflows"))?;
+    let maintenance = [
+        operations.checkpoint,
+        operations.verify,
+        operations.backup,
+        operations.restore,
+        operations.index_operation,
+        operations.fault_recovery,
+    ]
+    .into_iter()
+    .try_fold(0_u64, |total, count| total.checked_add(count))
+    .ok_or_else(|| limit("soak report maintenance latency count overflows"))?;
+    for (distribution, expected) in [
+        (&latency.query, query),
+        (&latency.write, write),
+        (&latency.maintenance, maintenance),
+    ] {
+        match (distribution, expected) {
+            (None, 0) => {}
+            (Some(value), count)
+                if count != 0
+                    && value.count == count
+                    && value.algorithm == latency.algorithm
+                    && value.maximum_relative_bucket_width_ppm
+                        == latency.maximum_relative_bucket_width_ppm
+                    && valid_distribution(value) => {}
+            _ => {
+                return Err(invalid(
+                    "soak operation latency distribution is noncanonical",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn valid_distribution(value: &DistributionEvidence) -> bool {
+    value.count != 0
+        && value.minimum_ns != 0
+        && value.maximum_ns >= value.minimum_ns
+        && u128::from(value.sum_ns) >= u128::from(value.count) * u128::from(value.minimum_ns)
+        && u128::from(value.sum_ns) <= u128::from(value.count) * u128::from(value.maximum_ns)
+        && (value.minimum_ns..=value.maximum_ns).contains(&value.p50_upper_ns)
+        && (value.p50_upper_ns..=value.maximum_ns).contains(&value.p95_upper_ns)
+        && (value.p95_upper_ns..=value.maximum_ns).contains(&value.p99_upper_ns)
+        && value.maximum_relative_bucket_width_ppm != 0
 }
 
 fn encode_envelope(envelope: &FinalReportEnvelope) -> Result<Vec<u8>> {
