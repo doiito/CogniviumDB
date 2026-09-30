@@ -6,6 +6,8 @@ mod backup_restore;
 mod cli;
 #[path = "cognivium_soak/command.rs"]
 mod command;
+#[path = "cognivium_soak/durable_generation.rs"]
+mod durable_generation;
 #[path = "cognivium_soak/environment.rs"]
 mod environment;
 #[path = "cognivium_soak/error.rs"]
@@ -30,6 +32,8 @@ mod runtime_config;
 mod supervisor;
 #[path = "cognivium_soak/worker.rs"]
 mod worker;
+#[path = "cognivium_soak/worker_fault.rs"]
+mod worker_fault;
 #[path = "cognivium_soak/worker_latency.rs"]
 mod worker_latency;
 

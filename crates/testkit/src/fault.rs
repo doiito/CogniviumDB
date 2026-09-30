@@ -1,7 +1,10 @@
 //! Test-only control plumbing; production owners must compile their hooks out.
 use std::{
+    ffi::OsString,
     fmt::Debug,
-    io,
+    fs::{File, OpenOptions},
+    io::{self, Write},
+    path::{Component, Path, PathBuf},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -19,7 +22,19 @@ pub enum FaultAction {
 struct Injection<P> {
     point: P,
     remaining: usize,
-    action: FaultAction,
+    action: InjectionAction,
+}
+
+#[derive(Debug)]
+enum InjectionAction {
+    Fault(FaultAction),
+    Pause(PauseAction),
+}
+
+#[derive(Debug)]
+struct PauseAction {
+    marker: PathBuf,
+    payload: Vec<u8>,
 }
 
 #[derive(Debug, Clone)]
@@ -58,11 +73,45 @@ impl<P: Copy + Eq + Debug> FaultController<P> {
         *injection = Some(Injection {
             point,
             remaining: occurrence,
-            action,
+            action: InjectionAction::Fault(action),
         });
         self.triggered.store(false, Ordering::Release);
         Ok(())
     }
+
+    pub fn arm_pause(
+        &self,
+        point: P,
+        occurrence: usize,
+        marker: PathBuf,
+        payload: Vec<u8>,
+    ) -> io::Result<()> {
+        if occurrence == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "fault occurrence must be positive",
+            ));
+        }
+        validate_marker(&marker, &payload)?;
+        let mut injection = self
+            .injection
+            .lock()
+            .map_err(|_| io::Error::other("fault controller poisoned"))?;
+        if injection.is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "a fault is already armed",
+            ));
+        }
+        *injection = Some(Injection {
+            point,
+            remaining: occurrence,
+            action: InjectionAction::Pause(PauseAction { marker, payload }),
+        });
+        self.triggered.store(false, Ordering::Release);
+        Ok(())
+    }
+
     pub fn was_triggered(&self) -> bool {
         self.triggered.load(Ordering::Acquire)
     }
@@ -83,10 +132,86 @@ impl<P: Copy + Eq + Debug> FaultController<P> {
         };
         self.triggered.store(true, Ordering::Release);
         match action {
-            FaultAction::Error => Err(io::Error::other(format!("injected I/O error at {point:?}"))),
-            FaultAction::Panic => panic!("injected unwind at {point:?}"),
-            FaultAction::Exit => std::process::exit(86),
+            InjectionAction::Fault(FaultAction::Error) => {
+                Err(io::Error::other(format!("injected I/O error at {point:?}")))
+            }
+            InjectionAction::Fault(FaultAction::Panic) => panic!("injected unwind at {point:?}"),
+            InjectionAction::Fault(FaultAction::Exit) => std::process::exit(86),
+            InjectionAction::Pause(action) => pause(action),
         }
+    }
+}
+
+fn validate_marker(marker: &Path, payload: &[u8]) -> io::Result<()> {
+    if payload.is_empty() || payload.len() > 4_096 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "pause marker payload is outside its bound",
+        ));
+    }
+    if !marker.is_absolute()
+        || marker
+            .components()
+            .any(|component| !matches!(component, Component::RootDir | Component::Normal(_)))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "pause marker path must be absolute and normalized",
+        ));
+    }
+    let parent = marker
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "pause marker has no parent"))?;
+    let canonical_parent = std::fs::canonicalize(parent)?;
+    let file_name = marker
+        .file_name()
+        .filter(|name| !name.is_empty())
+        .ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "pause marker has no file name")
+        })?;
+    if canonical_parent.join(file_name) != marker {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "pause marker parent must be canonical",
+        ));
+    }
+    Ok(())
+}
+
+fn pause(action: PauseAction) -> io::Result<()> {
+    let file_name = action
+        .marker
+        .file_name()
+        .ok_or_else(|| io::Error::other("pause marker lost its file name"))?;
+    let mut pending_name = OsString::from(".");
+    pending_name.push(file_name);
+    pending_name.push(".pending");
+    let pending = action
+        .marker
+        .parent()
+        .ok_or_else(|| io::Error::other("pause marker lost its parent"))?
+        .join(pending_name);
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut marker = options.open(&pending)?;
+    marker.write_all(&action.payload)?;
+    marker.sync_all()?;
+    std::fs::hard_link(&pending, &action.marker)?;
+    let parent = action
+        .marker
+        .parent()
+        .ok_or_else(|| io::Error::other("pause marker lost its parent"))?;
+    File::open(parent)?.sync_all()?;
+    std::fs::remove_file(pending)?;
+    File::open(parent)?.sync_all()?;
+    loop {
+        std::thread::park();
     }
 }
 
@@ -120,5 +245,26 @@ mod tests {
         controller.arm(3, 1, FaultAction::Error).unwrap();
         assert!(controller.hit(3).is_err());
         assert!(controller.hit(3).is_ok());
+    }
+
+    #[test]
+    fn pause_configuration_is_bounded_canonical_and_exclusive() {
+        let temporary = tempfile::tempdir().unwrap();
+        let marker = temporary.path().join("ready");
+        let controller = FaultController::<u8>::default();
+        assert!(
+            controller
+                .arm_pause(1, 0, marker.clone(), b"ready".to_vec())
+                .is_err()
+        );
+        assert!(
+            controller
+                .arm_pause(1, 1, marker.clone(), Vec::new())
+                .is_err()
+        );
+        controller
+            .arm_pause(1, 1, marker, b"ready".to_vec())
+            .unwrap();
+        assert!(controller.arm(1, 1, FaultAction::Error).is_err());
     }
 }

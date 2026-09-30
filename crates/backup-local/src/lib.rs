@@ -16,6 +16,8 @@ pub use model::{BackupFile, BackupIo, BackupLimits, BackupManifest, BackupPlan, 
 pub use publisher::{publish, publish_with_io};
 #[cfg(any(test, feature = "fault-injection"))]
 pub use publisher::{publish_with_faults, publish_with_faults_and_io};
+#[cfg(any(test, feature = "fault-injection"))]
+pub use seed::seed_verified_snapshot_with_faults;
 pub use seed::{seed_verified_snapshot, seed_verified_snapshot_with_io};
 pub use verifier::{
     BackupVerification, verify, verify_with_governor, verify_with_manifest_and_governor,

@@ -155,4 +155,7 @@ pub struct WorkerArgs {
     pub roots: RuntimeRootsArgs,
     #[arg(long, value_name = "ABSOLUTE_PATH")]
     pub soak_request: PathBuf,
+    #[cfg(feature = "fault-injection")]
+    #[command(flatten)]
+    pub faults: crate::worker_fault::WorkerFaultArgs,
 }

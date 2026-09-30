@@ -21,6 +21,7 @@ use crate::paths::RuntimeRoots;
 use crate::profile;
 use crate::resources::{self, ProcessIo};
 use crate::runtime_config::{RuntimeConfig, expected_formats_digest};
+use crate::worker_fault::WorkerFaultRuntime;
 use crate::worker_latency::OperationLatencyRecorder;
 
 #[derive(Debug, Clone)]
@@ -70,7 +71,10 @@ pub fn execute(args: &WorkerArgs) -> Result<Vec<u8>> {
     let mut operation_latency = OperationLatencyRecorder::default();
     let database_identity_digest = runtime.database_identity(plan.run_id)?;
 
-    let database = Database::open(runtime.database_config()?)?;
+    let faults = WorkerFaultRuntime::from_args(args)?;
+    let mut database_config = runtime.database_config()?;
+    faults.configure_database(&mut database_config);
+    let database = Database::open(database_config)?;
     let physical_open_head = database.metrics()?.commit_seq;
     let logical_before = request.expected_database_head.unwrap_or(0);
     if request.sequence == 0
@@ -101,6 +105,7 @@ pub fn execute(args: &WorkerArgs) -> Result<Vec<u8>> {
         &mut oracle,
         &mut operations,
         &mut operation_latency,
+        &faults,
     )?;
     let database_head_after = database.metrics()?.commit_seq;
     if database_head_after != maximum_window_head {
@@ -136,9 +141,11 @@ pub fn execute(args: &WorkerArgs) -> Result<Vec<u8>> {
     )?;
 
     if due(request.sequence, workload.checkpoint_every_windows)? {
+        faults.before_checkpoint(&database)?;
         operation_latency.measure(OperationLatencyClass::Maintenance, || {
             database.checkpoint()?;
             require_head(&database, database_head_after, "checkpoint")?;
+            faults.checkpoint_completed()?;
             oracle.maintenance(b"checkpoint", database_head_after, 1);
             Ok(())
         })?;
@@ -166,8 +173,14 @@ pub fn execute(args: &WorkerArgs) -> Result<Vec<u8>> {
     let mut backup = None;
     if due(request.sequence, workload.backup_every_windows)? {
         let evidence = operation_latency.measure(OperationLatencyClass::Maintenance, || {
-            let evidence =
-                ensure_backup(&database, &runtime, request.sequence, database_head_after)?;
+            let evidence = ensure_backup(
+                &database,
+                &runtime,
+                &faults,
+                request.sequence,
+                database_head_after,
+            )?;
+            faults.backup_completed()?;
             oracle.maintenance(b"backup", database_head_after, evidence.files);
             oracle.maintenance(b"backup_bytes", database_head_after, evidence.bytes);
             Ok(evidence)
@@ -188,6 +201,7 @@ pub fn execute(args: &WorkerArgs) -> Result<Vec<u8>> {
         operation_latency.measure(OperationLatencyClass::Maintenance, || {
             let restored = ensure_restore(
                 &runtime,
+                &faults,
                 &evidence.path,
                 request.sequence,
                 database_head_after,
@@ -196,6 +210,7 @@ pub fn execute(args: &WorkerArgs) -> Result<Vec<u8>> {
                     validate_retrieval(&result, &claim_id, database_head_after)
                 },
             )?;
+            faults.restore_completed()?;
             oracle.maintenance(b"restore", database_head_after, restored.files);
             oracle.maintenance(b"restore_bytes", database_head_after, restored.bytes);
             Ok(())
@@ -266,6 +281,7 @@ fn execute_ingests(
     oracle: &mut WindowOracle,
     operations: &mut OperationCounts,
     operation_latency: &mut OperationLatencyRecorder,
+    faults: &WorkerFaultRuntime,
 ) -> Result<Vec<IngestOracle>> {
     let mut output = Vec::with_capacity(workload.ingests_per_window as usize);
     for ordinal in 0..workload.ingests_per_window {
@@ -280,6 +296,7 @@ fn execute_ingests(
         let replay = operation_latency.measure(OperationLatencyClass::Write, || {
             let first = database.ingest(&tenant, &key, input.clone())?;
             validate_ingest(&first, expected_commit)?;
+            faults.ingest_committed()?;
             let replay = database.ingest(&tenant, &key, input)?;
             validate_replay(&first, &replay, expected_commit)?;
             oracle.ingest(&identity, &replay);

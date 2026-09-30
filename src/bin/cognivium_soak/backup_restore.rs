@@ -1,12 +1,13 @@
-use std::fs;
 use std::path::{Path, PathBuf};
 
-use cognivium_backup_local::{BackupLimits, seed_verified_snapshot, verify};
+use cognivium_backup_local::{BackupLimits, verify};
 use cogniviumdb::{Database, DatabaseAccessMode};
 
+use crate::durable_generation;
 use crate::error::{AppError, Result};
 use crate::identity::generation_name;
 use crate::runtime_config::RuntimeConfig;
+use crate::worker_fault::WorkerFaultRuntime;
 
 #[derive(Debug, Clone)]
 pub struct BackupEvidence {
@@ -24,34 +25,37 @@ pub struct RestoreEvidence {
 pub fn ensure_backup(
     database: &Database,
     runtime: &RuntimeConfig,
+    faults: &WorkerFaultRuntime,
     sequence: u64,
     expected_head: u64,
 ) -> Result<BackupEvidence> {
-    let path = runtime.backup_root().join(generation_name(sequence));
-    match fs::symlink_metadata(&path) {
-        Ok(metadata) => {
-            if metadata.file_type().is_symlink() || !metadata.is_dir() {
-                return Err(AppError::corrupt(
-                    "stable backup generation is not a real directory",
-                ));
-            }
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            let manifest = database.backup(&path)?;
+    let name = generation_name(sequence);
+    let limits = BackupLimits::default();
+    let verification = durable_generation::ensure(
+        runtime.backup_root(),
+        &name,
+        &limits,
+        &faults.backup_generation_hooks(),
+        |staging| {
+            let manifest = faults.backup(database, staging)?;
             if manifest.commit_seq != expected_head {
                 return Err(AppError::corrupt(
                     "new backup commit sequence differs from the database head",
                 ));
             }
-        }
-        Err(error) => return Err(error.into()),
-    }
-    let verification = verify(&path, &BackupLimits::default())?;
-    if !verification.valid || verification.commit_seq != expected_head {
-        return Err(AppError::corrupt(
-            "stable backup generation does not match the expected database head",
-        ));
-    }
+            Ok(())
+        },
+        |candidate| {
+            let verification = verify(candidate, &limits)?;
+            if !verification.valid || verification.commit_seq != expected_head {
+                return Err(AppError::corrupt(
+                    "stable backup generation does not match the expected database head",
+                ));
+            }
+            Ok(verification)
+        },
+    )?;
+    let path = runtime.backup_root().join(name);
     Ok(BackupEvidence {
         path,
         files: u64::try_from(verification.files)
@@ -62,6 +66,7 @@ pub fn ensure_backup(
 
 pub fn ensure_restore<F>(
     runtime: &RuntimeConfig,
+    faults: &WorkerFaultRuntime,
     backup: &Path,
     sequence: u64,
     expected_head: u64,
@@ -77,31 +82,32 @@ where
             "restore source is not the expected verified backup",
         ));
     }
-    let target = runtime.restore_root().join(generation_name(sequence));
-    match fs::symlink_metadata(&target) {
-        Ok(metadata) => {
-            if metadata.file_type().is_symlink() || !metadata.is_dir() {
+    let name = generation_name(sequence);
+    let restored = durable_generation::ensure(
+        runtime.restore_root(),
+        &name,
+        &limits,
+        &faults.restore_generation_hooks(),
+        |staging| {
+            faults.seed(backup, staging, &limits)?;
+            Ok(())
+        },
+        |candidate| {
+            let restored = verify(candidate, &limits)?;
+            if !restored.valid
+                || restored.commit_seq != expected_head
+                || restored.manifest_digest != source.manifest_digest
+                || restored.files != source.files
+                || restored.bytes != source.bytes
+            {
                 return Err(AppError::corrupt(
-                    "stable restore generation is not a real directory",
+                    "restored generation differs from its verified source",
                 ));
             }
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            seed_verified_snapshot(backup, &target, &limits)?;
-        }
-        Err(error) => return Err(error.into()),
-    }
-    let restored = verify(&target, &limits)?;
-    if !restored.valid
-        || restored.commit_seq != expected_head
-        || restored.manifest_digest != source.manifest_digest
-        || restored.files != source.files
-        || restored.bytes != source.bytes
-    {
-        return Err(AppError::corrupt(
-            "restored generation differs from its verified source",
-        ));
-    }
+            Ok(restored)
+        },
+    )?;
+    let target = runtime.restore_root().join(name);
 
     let exclusive = Database::open(runtime.restored_database_config(&target)?)?;
     validate_open(&exclusive, expected_head, &validate)?;

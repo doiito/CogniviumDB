@@ -2,6 +2,8 @@ use crate::{
     BackupIo, BackupLimits, BackupManifest, BackupPlan, BackupSource, corrupt, paths,
     publish_with_io, verify_with_manifest_and_governor,
 };
+#[cfg(any(test, feature = "fault-injection"))]
+use crate::{FaultController, publish_with_faults_and_io};
 use cognivium_common::{Digest, Result};
 use cognivium_resource_governor::IoContext;
 use std::{fs, path::Path};
@@ -24,6 +26,29 @@ pub fn seed_verified_snapshot_with_io(
     limits: &BackupLimits,
     io: &BackupIo,
 ) -> Result<BackupManifest> {
+    seed_verified_snapshot_inner(source, output, limits, io, None)
+}
+
+#[cfg(any(test, feature = "fault-injection"))]
+pub fn seed_verified_snapshot_with_faults(
+    source: &Path,
+    output: &Path,
+    limits: &BackupLimits,
+    controller: FaultController,
+) -> Result<BackupManifest> {
+    let governor = crate::default_governor()?;
+    let io = BackupIo::shared(governor, IoContext::bulk());
+    seed_verified_snapshot_inner(source, output, limits, &io, Some(controller))
+}
+
+fn seed_verified_snapshot_inner(
+    source: &Path,
+    output: &Path,
+    limits: &BackupLimits,
+    io: &BackupIo,
+    #[cfg(any(test, feature = "fault-injection"))] controller: Option<FaultController>,
+    #[cfg(not(any(test, feature = "fault-injection")))] _controller: Option<()>,
+) -> Result<BackupManifest> {
     validate_disjoint_roots(source, output)?;
     let (source_manifest, _) =
         verify_with_manifest_and_governor(source, limits, io.source(), io.context())?;
@@ -41,6 +66,27 @@ pub fn seed_verified_snapshot_with_io(
             },
         )?;
     }
+    #[cfg(any(test, feature = "fault-injection"))]
+    let published = match controller {
+        Some(controller) => publish_with_faults_and_io(
+            plan,
+            output,
+            source_manifest.commit_seq,
+            source_manifest.created_at,
+            io,
+            |_| Ok(()),
+            controller,
+        )?,
+        None => publish_with_io(
+            plan,
+            output,
+            source_manifest.commit_seq,
+            source_manifest.created_at,
+            io,
+            |_| Ok(()),
+        )?,
+    };
+    #[cfg(not(any(test, feature = "fault-injection")))]
     let published = publish_with_io(
         plan,
         output,
