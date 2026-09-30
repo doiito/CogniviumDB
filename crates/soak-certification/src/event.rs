@@ -3,6 +3,7 @@ use cognivium_common::Result;
 use crate::error::{corrupt, invalid};
 use crate::plan::SoakPlan;
 use crate::wire;
+use crate::workload::{KNOWN_DEGRADATION_MASK, WorkloadPlan};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct OperationCounts {
@@ -166,9 +167,12 @@ pub struct SoakEvent {
     pub operations: OperationCounts,
     pub resources: ResourceObservation,
     pub coverage: Coverage,
+    pub request_digest: [u8; 32],
     pub oracle_digest: [u8; 32],
     pub metrics_digest: [u8; 32],
     pub database_identity_digest: [u8; 32],
+    pub result_distribution_digest: [u8; 32],
+    pub degradation_mask: u64,
 }
 
 impl SoakEvent {
@@ -191,7 +195,8 @@ impl SoakEvent {
         if self.database_head_after < self.database_head_before {
             return Err(invalid("soak database head regressed"));
         }
-        if self.finished_unix_ms < self.started_unix_ms
+        if self.started_unix_ms == 0
+            || self.finished_unix_ms < self.started_unix_ms
             || self.active_ns == 0
             || self.preceding_gap_ns > plan.max_window_gap_ns
         {
@@ -201,14 +206,39 @@ impl SoakEvent {
             return Err(invalid("soak event contains no operations"));
         }
         self.coverage.validate(self.operations)?;
-        if self.oracle_digest == [0; 32]
+        if self.request_digest == [0; 32]
+            || self.oracle_digest == [0; 32]
             || self.metrics_digest == [0; 32]
             || self.database_identity_digest == [0; 32]
+            || self.result_distribution_digest == [0; 32]
+            || self.degradation_mask & !KNOWN_DEGRADATION_MASK != 0
         {
-            return Err(invalid("soak event has a zero semantic digest"));
+            return Err(invalid("soak event semantic evidence is invalid"));
         }
         if self.resources.control_bytes > plan.limits.max_control_bytes {
             return Err(invalid("soak event reports excessive control bytes"));
+        }
+        Ok(())
+    }
+
+    pub fn validate_for_workload(&self, plan: &SoakPlan, workload: &WorkloadPlan) -> Result<()> {
+        self.validate(plan)?;
+        workload.validate_for_plan(plan)?;
+        let maximum_active_ns = workload
+            .window_deadline_ms
+            .checked_mul(1_000_000)
+            .ok_or_else(|| invalid("soak workload window duration overflows"))?;
+        if self.operations != workload.expected_operation_counts(self.sequence)?
+            || self.active_ns > maximum_active_ns
+        {
+            return Err(invalid(
+                "soak event operations or duration disagree with the workload",
+            ));
+        }
+        if self.degradation_mask & !workload.allowed_degradation_mask != 0 {
+            return Err(invalid(
+                "soak event reports a degradation forbidden by the workload",
+            ));
         }
         Ok(())
     }

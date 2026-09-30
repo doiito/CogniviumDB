@@ -1,7 +1,7 @@
 use cognivium_common::Result;
 
 use crate::error::{corrupt, limit};
-use crate::{CertificationTier, Coverage, OperationCounts, SoakPlan, VerifiedEvent};
+use crate::{CertificationTier, Coverage, OperationCounts, SoakPlan, VerifiedEvent, WorkloadPlan};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CertificationDecision {
@@ -27,10 +27,15 @@ pub struct SoakAggregate {
 }
 
 impl SoakAggregate {
-    pub fn from_events(plan: &SoakPlan, events: &[VerifiedEvent]) -> Result<Self> {
-        plan.validate()?;
+    pub fn from_events(
+        plan: &SoakPlan,
+        workload: &WorkloadPlan,
+        events: &[VerifiedEvent],
+    ) -> Result<Self> {
+        workload.validate_for_plan(plan)?;
         let mut builder = AggregateBuilder::new(plan);
         for event in events {
+            event.event().validate_for_workload(plan, workload)?;
             builder.push(event)?;
         }
         builder.finish()

@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::fs;
 use std::sync::Arc;
 
@@ -5,16 +6,96 @@ use cognivium_common::Result;
 use tempfile::tempdir;
 
 use crate::{
-    Architecture, AttemptDiagnostic, CertificationDecision, CertificationTier, ControlLimits,
-    Coverage, CoverageMinimums, FailureStage, OperationCounts, ResourceObservation, SoakEvent,
-    SoakPlan, SoakStore, WindowReceipt, WindowRequest, WorkloadKey, WorkloadPlan, WorkloadProvider,
-    WorkloadRegistry,
+    Architecture, AttemptDiagnostic, AttemptProcessFacts, CertificationDecision, CertificationTier,
+    CompletedWindow, ControlLimits, Coverage, CoverageMinimums, FailureStage, OperationCounts,
+    PendingPublication, ResourceObservation, RunnerStep, SoakEvent, SoakPlan, SoakRunner,
+    SoakStore, StderrEvidence, WindowExecution, WindowExecutor, WindowFailure, WindowReceipt,
+    WindowRequest, WorkloadKey, WorkloadPlan, WorkloadProvider, WorkloadRegistry,
 };
 
 #[derive(Debug)]
 struct TestWorkloadProvider {
     key: WorkloadKey,
     maximum_results: u32,
+}
+
+#[derive(Debug)]
+struct ScriptedExecutor {
+    actions: VecDeque<ScriptedAction>,
+    requests: Vec<WindowRequest>,
+}
+
+#[derive(Debug)]
+enum ScriptedAction {
+    RequestFailure,
+    InvalidReceipt {
+        head_before: u64,
+        head_after: u64,
+        identity: [u8; 32],
+    },
+    Success {
+        head_before: u64,
+        head_after: u64,
+        identity: [u8; 32],
+    },
+}
+
+impl WindowExecutor for ScriptedExecutor {
+    fn execute(
+        &mut self,
+        plan: &SoakPlan,
+        workload: &WorkloadPlan,
+        request: &WindowRequest,
+    ) -> WindowExecution {
+        self.requests.push(request.clone());
+        match self.actions.pop_front().expect("scripted execution") {
+            ScriptedAction::RequestFailure => WindowExecution::Failed(
+                WindowFailure::new(
+                    FailureStage::RequestPublication,
+                    "SOAK_REQUEST_WRITE",
+                    AttemptProcessFacts::new(
+                        request.issued_unix_ms,
+                        request.issued_unix_ms + 1,
+                        None,
+                        None,
+                        false,
+                        StderrEvidence::empty(),
+                    )
+                    .unwrap(),
+                )
+                .unwrap(),
+            ),
+            ScriptedAction::InvalidReceipt {
+                head_before,
+                head_after,
+                identity,
+            } => {
+                let receipt =
+                    receipt_for(plan, workload, request, head_before, head_after, identity);
+                let process = AttemptProcessFacts::new(
+                    request.issued_unix_ms + 2,
+                    request.issued_unix_ms + 3,
+                    Some(0),
+                    None,
+                    false,
+                    StderrEvidence::empty(),
+                )
+                .unwrap();
+                WindowExecution::Completed(CompletedWindow::new(receipt, process).unwrap())
+            }
+            ScriptedAction::Success {
+                head_before,
+                head_after,
+                identity,
+            } => WindowExecution::Completed(
+                CompletedWindow::new(
+                    receipt_for(plan, workload, request, head_before, head_after, identity),
+                    clean_process(request.issued_unix_ms),
+                )
+                .unwrap(),
+            ),
+        }
+    }
 }
 
 impl WorkloadProvider for TestWorkloadProvider {
@@ -142,10 +223,33 @@ fn workload() -> WorkloadPlan {
 }
 
 fn bound_plan(tier: CertificationTier) -> (SoakPlan, WorkloadPlan) {
-    let workload = workload();
+    let mut workload = workload();
+    if tier != CertificationTier::Smoke {
+        workload.window_deadline_ms = 86_400_000;
+        workload.backup_every_windows = 1;
+        workload.restore_every_windows = 1;
+        workload.index_every_windows = 1;
+        workload.memory_maintenance_every_windows = 1;
+        workload.graph_maintenance_every_windows = 1;
+        workload.fault_every_windows = 1;
+        workload.max_window_operations = 32;
+    }
     let mut plan = plan(tier);
     plan.workload_digest = workload.digest().unwrap();
     (plan, workload)
+}
+
+fn workload_event(
+    plan: &SoakPlan,
+    workload: &WorkloadPlan,
+    sequence: u64,
+    previous: [u8; 32],
+    head_before: u64,
+) -> SoakEvent {
+    let mut value = event(plan, sequence, previous, head_before, false);
+    value.operations = workload.expected_operation_counts(sequence).unwrap();
+    value.coverage = Coverage::from_counts(value.operations);
+    value
 }
 
 fn diagnostic(
@@ -190,8 +294,8 @@ fn event(
         attempt: 1,
         database_head_before: head_before,
         database_head_after: head_before + 10,
-        started_unix_ms: 1_700_000_000_000 + sequence * 1_000,
-        finished_unix_ms: 1_700_000_000_500 + sequence * 1_000,
+        started_unix_ms: 1_700_000_000_000 + sequence * 500,
+        finished_unix_ms: 1_700_000_000_500 + sequence * 500,
         active_ns: plan.tier.required_active_ns().max(500_000_000),
         preceding_gap_ns: 0,
         operations,
@@ -205,9 +309,54 @@ fn event(
             ..ResourceObservation::default()
         },
         coverage: Coverage::from_counts(operations),
+        request_digest: [10; 32],
         oracle_digest: [4; 32],
         metrics_digest: [5; 32],
         database_identity_digest: [6; 32],
+        result_distribution_digest: [11; 32],
+        degradation_mask: 0,
+    }
+}
+
+fn clean_process(issued_unix_ms: u64) -> AttemptProcessFacts {
+    AttemptProcessFacts::new(
+        issued_unix_ms,
+        issued_unix_ms + 3,
+        Some(0),
+        None,
+        false,
+        StderrEvidence::empty(),
+    )
+    .unwrap()
+}
+
+fn receipt_for(
+    plan: &SoakPlan,
+    workload: &WorkloadPlan,
+    request: &WindowRequest,
+    head_before: u64,
+    head_after: u64,
+    identity: [u8; 32],
+) -> WindowReceipt {
+    WindowReceipt {
+        request_digest: request.digest(plan, workload).unwrap(),
+        database_head_before: head_before,
+        database_head_after: head_after,
+        started_unix_ms: request.issued_unix_ms + 1,
+        finished_unix_ms: request.issued_unix_ms + 2,
+        active_ns: 1_000_000,
+        operations: workload
+            .expected_operation_counts(request.sequence)
+            .unwrap(),
+        resources: ResourceObservation {
+            control_bytes: 1_024,
+            ..ResourceObservation::default()
+        },
+        oracle_digest: [21; 32],
+        metrics_digest: [22; 32],
+        database_identity_digest: identity,
+        result_distribution_digest: [23; 32],
+        degradation_mask: 0,
     }
 }
 
@@ -254,8 +403,8 @@ fn wire_is_a_fixed_cross_architecture_golden() {
     assert_eq!(
         *blake3::hash(&encoded_event).as_bytes(),
         [
-            58, 95, 159, 106, 212, 111, 145, 29, 16, 87, 217, 83, 196, 222, 1, 64, 208, 23, 229,
-            55, 51, 18, 149, 224, 181, 110, 177, 59, 214, 246, 212, 72,
+            87, 202, 136, 156, 113, 198, 120, 145, 212, 232, 25, 73, 101, 56, 79, 173, 30, 211,
+            162, 125, 62, 129, 155, 223, 237, 205, 241, 88, 195, 34, 143, 125,
         ]
     );
 }
@@ -285,6 +434,13 @@ fn wire_rejects_unknown_versions_lengths_and_reserved_bytes() {
         SoakPlan::decode(&reserved).unwrap_err().code,
         "SOAK_CORRUPT"
     );
+
+    let mut old_event = event(&plan, 0, [0; 32], 42, false).encode(&plan).unwrap();
+    old_event[10..12].copy_from_slice(&0_u16.to_le_bytes());
+    assert_eq!(
+        SoakEvent::decode(&plan, &old_event).unwrap_err().code,
+        "SOAK_CORRUPT"
+    );
 }
 
 #[test]
@@ -300,9 +456,11 @@ fn workload_wire_is_fixed_strict_and_plan_bound() {
         ]
     );
     assert_eq!(WorkloadPlan::decode(&encoded).unwrap(), workload);
+    let mut qualifying = workload.clone();
+    qualifying.window_deadline_ms = 86_400_000;
     let mut plan = plan(CertificationTier::Initial24h);
-    plan.workload_digest = workload.digest().unwrap();
-    workload.validate_for_plan(&plan).unwrap();
+    plan.workload_digest = qualifying.digest().unwrap();
+    qualifying.validate_for_plan(&plan).unwrap();
 
     let mut damaged = encoded.clone();
     damaged[300] ^= 1;
@@ -354,12 +512,24 @@ fn workload_cadence_and_coverage_limits_fail_closed() {
         "SOAK_INVALID"
     );
 
-    let workload = workload();
-    let mut plan = plan(CertificationTier::Initial24h);
-    plan.workload_digest = workload.digest().unwrap();
-    plan.coverage.fault_recovery = 5;
+    let mut qualifying_workload = workload();
+    qualifying_workload.window_deadline_ms = 86_400_000;
+    let mut coverage_plan = plan(CertificationTier::Initial24h);
+    coverage_plan.workload_digest = qualifying_workload.digest().unwrap();
+    coverage_plan.coverage.fault_recovery = 5;
     assert_eq!(
-        workload.validate_for_plan(&plan).unwrap_err().code,
+        qualifying_workload
+            .validate_for_plan(&coverage_plan)
+            .unwrap_err()
+            .code,
+        "SOAK_INVALID"
+    );
+
+    let short = workload();
+    let mut impossible = plan(CertificationTier::Initial24h);
+    impossible.workload_digest = short.digest().unwrap();
+    assert_eq!(
+        short.validate_for_plan(&impossible).unwrap_err().code,
         "SOAK_INVALID"
     );
 }
@@ -398,7 +568,8 @@ fn initialize_rejects_an_unbound_workload_without_creating_a_root() {
 
 #[test]
 fn process_request_and_receipt_wire_are_fixed_bound_and_strict() {
-    let workload = workload();
+    let mut workload = workload();
+    workload.window_deadline_ms = 86_400_000;
     let mut plan = plan(CertificationTier::Initial24h);
     plan.workload_digest = workload.digest().unwrap();
     let request = WindowRequest::new(&plan, &workload, 0, 1, [0; 32], None, None, 1_000).unwrap();
@@ -411,8 +582,8 @@ fn process_request_and_receipt_wire_are_fixed_bound_and_strict() {
     assert_eq!(
         *blake3::hash(&request_bytes).as_bytes(),
         [
-            184, 65, 62, 253, 105, 233, 98, 225, 68, 167, 184, 144, 104, 36, 103, 217, 55, 148,
-            191, 157, 41, 241, 88, 230, 11, 58, 70, 227, 236, 190, 120, 62,
+            187, 242, 100, 179, 201, 13, 240, 203, 7, 140, 65, 28, 14, 8, 210, 190, 113, 124, 137,
+            99, 72, 115, 190, 18, 72, 53, 42, 24, 177, 64, 38, 51,
         ]
     );
 
@@ -447,8 +618,8 @@ fn process_request_and_receipt_wire_are_fixed_bound_and_strict() {
     assert_eq!(
         *blake3::hash(&receipt_bytes).as_bytes(),
         [
-            32, 95, 187, 169, 36, 62, 144, 60, 31, 1, 188, 196, 67, 162, 112, 211, 34, 109, 146,
-            124, 97, 118, 37, 248, 226, 7, 218, 232, 9, 94, 17, 24,
+            195, 71, 52, 119, 180, 165, 118, 212, 161, 38, 13, 220, 154, 65, 145, 105, 244, 128,
+            227, 69, 247, 137, 202, 3, 56, 159, 100, 107, 189, 199, 9, 133,
         ]
     );
 
@@ -464,7 +635,8 @@ fn process_request_and_receipt_wire_are_fixed_bound_and_strict() {
 
 #[test]
 fn process_receipt_rejects_count_head_identity_and_time_drift() {
-    let workload = workload();
+    let mut workload = workload();
+    workload.window_deadline_ms = 86_400_000;
     let mut plan = plan(CertificationTier::Initial24h);
     plan.workload_digest = workload.digest().unwrap();
     let request = WindowRequest::new(
@@ -593,19 +765,19 @@ fn durable_append_reopen_and_idempotent_retry() {
     let temporary = tempdir().unwrap();
     let root = temporary.path().join("soak");
     let (plan, workload) = bound_plan(CertificationTier::Smoke);
-    let first = event(&plan, 0, [0; 32], 100, false);
+    let first = workload_event(&plan, &workload, 0, [0; 32], 100);
     let first_digest;
     {
-        let mut store = SoakStore::initialize(&root, plan.clone(), workload).unwrap();
+        let mut store = SoakStore::initialize(&root, plan.clone(), workload.clone()).unwrap();
         let verified = store.append(&first).unwrap();
         first_digest = verified.digest();
         assert_eq!(store.append(&first).unwrap().digest(), first_digest);
-        let second = event(&plan, 1, first_digest, 110, false);
+        let second = workload_event(&plan, &workload, 1, first_digest, 110);
         store.append(&second).unwrap();
         assert_eq!(store.event_count(), 2);
         let aggregate = store.aggregate().unwrap();
-        assert_eq!(aggregate.operations.ingest, 6);
-        assert_eq!(aggregate.operations.query, 10);
+        assert_eq!(aggregate.operations.ingest, 4);
+        assert_eq!(aggregate.operations.query, 4);
         assert_eq!(aggregate.final_database_head, 120);
         assert_eq!(aggregate.decision, CertificationDecision::SmokeOnly);
     }
@@ -622,7 +794,7 @@ fn diagnostic_attempts_chain_into_the_exact_success_attempt_and_reopen() {
     let (mut plan, workload) = bound_plan(CertificationTier::Smoke);
     plan.limits.max_diagnostic_bytes += 512;
     plan.limits.max_control_bytes += 512;
-    let mut store = SoakStore::initialize(&root, plan.clone(), workload).unwrap();
+    let mut store = SoakStore::initialize(&root, plan.clone(), workload.clone()).unwrap();
 
     let first = diagnostic(&plan, 0, 1, [0; 32]);
     let first_verified = store.append_diagnostic(&first).unwrap();
@@ -635,7 +807,7 @@ fn diagnostic_attempts_chain_into_the_exact_success_attempt_and_reopen() {
     assert_eq!(store.diagnostic_count(), 2);
     assert_eq!(store.current_failed_attempts(), 2);
 
-    let mut success = event(&plan, 0, [0; 32], 100, false);
+    let mut success = workload_event(&plan, &workload, 0, [0; 32], 100);
     success.attempt = 3;
     let success_digest = store.append(&success).unwrap().digest();
     assert_eq!(store.current_failed_attempts(), 0);
@@ -656,7 +828,7 @@ fn diagnostic_and_event_attempt_gaps_or_forks_fail_without_mutation() {
     let temporary = tempdir().unwrap();
     let root = temporary.path().join("soak");
     let (plan, workload) = bound_plan(CertificationTier::Smoke);
-    let mut store = SoakStore::initialize(&root, plan.clone(), workload).unwrap();
+    let mut store = SoakStore::initialize(&root, plan.clone(), workload.clone()).unwrap();
     let first = diagnostic(&plan, 0, 1, [0; 32]);
     let first_digest = store.append_diagnostic(&first).unwrap().digest();
 
@@ -671,7 +843,7 @@ fn diagnostic_and_event_attempt_gaps_or_forks_fail_without_mutation() {
         store.append_diagnostic(&skipped).unwrap_err().code,
         "SOAK_CONFLICT"
     );
-    let wrong_attempt = event(&plan, 0, [0; 32], 100, false);
+    let wrong_attempt = workload_event(&plan, &workload, 0, [0; 32], 100);
     assert_eq!(
         store.append(&wrong_attempt).unwrap_err().code,
         "SOAK_CONFLICT"
@@ -685,7 +857,7 @@ fn startup_publishes_and_cleans_diagnostic_pending_tails() {
     let temporary = tempdir().unwrap();
     let root = temporary.path().join("soak");
     let (plan, workload) = bound_plan(CertificationTier::Smoke);
-    drop(SoakStore::initialize(&root, plan.clone(), workload).unwrap());
+    drop(SoakStore::initialize(&root, plan.clone(), workload.clone()).unwrap());
     let pending = root.join("diagnostics/.00000000000000000000-0000000001.pending");
     fs::write(
         &pending,
@@ -712,13 +884,13 @@ fn pending_success_event_requires_and_consumes_the_diagnostic_attempt_prefix() {
     let temporary = tempdir().unwrap();
     let root = temporary.path().join("soak");
     let (plan, workload) = bound_plan(CertificationTier::Smoke);
-    let mut store = SoakStore::initialize(&root, plan.clone(), workload).unwrap();
+    let mut store = SoakStore::initialize(&root, plan.clone(), workload.clone()).unwrap();
     store
         .append_diagnostic(&diagnostic(&plan, 0, 1, [0; 32]))
         .unwrap();
     drop(store);
 
-    let mut success = event(&plan, 0, [0; 32], 50, false);
+    let mut success = workload_event(&plan, &workload, 0, [0; 32], 50);
     success.attempt = 2;
     let pending = root.join("events/.00000000000000000000.pending");
     fs::write(&pending, success.encode(&plan).unwrap()).unwrap();
@@ -734,8 +906,8 @@ fn committed_success_without_its_diagnostic_prefix_is_corrupt() {
     let temporary = tempdir().unwrap();
     let root = temporary.path().join("soak");
     let (plan, workload) = bound_plan(CertificationTier::Smoke);
-    drop(SoakStore::initialize(&root, plan.clone(), workload).unwrap());
-    let mut success = event(&plan, 0, [0; 32], 50, false);
+    drop(SoakStore::initialize(&root, plan.clone(), workload.clone()).unwrap());
+    let mut success = workload_event(&plan, &workload, 0, [0; 32], 50);
     success.attempt = 2;
     fs::write(
         root.join("events/00000000000000000000.event"),
@@ -750,7 +922,7 @@ fn corrupt_pending_diagnostic_is_preserved_and_fails_closed() {
     let temporary = tempdir().unwrap();
     let root = temporary.path().join("soak");
     let (plan, workload) = bound_plan(CertificationTier::Smoke);
-    drop(SoakStore::initialize(&root, plan.clone(), workload).unwrap());
+    drop(SoakStore::initialize(&root, plan.clone(), workload.clone()).unwrap());
     let pending = root.join("diagnostics/.00000000000000000000-0000000001.pending");
     let mut bytes = diagnostic(&plan, 0, 1, [0; 32]).encode(&plan).unwrap();
     bytes[300] ^= 1;
@@ -771,7 +943,7 @@ fn diagnostic_byte_limit_is_exact_and_retryable() {
     let root = temporary.path().join("soak");
     let (mut plan, workload) = bound_plan(CertificationTier::Smoke);
     plan.limits.max_diagnostic_bytes = 512;
-    let mut store = SoakStore::initialize(&root, plan.clone(), workload).unwrap();
+    let mut store = SoakStore::initialize(&root, plan.clone(), workload.clone()).unwrap();
     let first = diagnostic(&plan, 0, 1, [0; 32]);
     let digest = store.append_diagnostic(&first).unwrap().digest();
     let second = diagnostic(&plan, 0, 2, digest);
@@ -800,11 +972,13 @@ fn startup_publishes_a_complete_pending_tail() {
     let temporary = tempdir().unwrap();
     let root = temporary.path().join("soak");
     let (plan, workload) = bound_plan(CertificationTier::Smoke);
-    drop(SoakStore::initialize(&root, plan.clone(), workload).unwrap());
+    drop(SoakStore::initialize(&root, plan.clone(), workload.clone()).unwrap());
     let pending = root.join("events/.00000000000000000000.pending");
     fs::write(
         &pending,
-        event(&plan, 0, [0; 32], 9, false).encode(&plan).unwrap(),
+        workload_event(&plan, &workload, 0, [0; 32], 9)
+            .encode(&plan)
+            .unwrap(),
     )
     .unwrap();
 
@@ -819,8 +993,8 @@ fn startup_removes_a_matching_post_publish_pending_tail() {
     let temporary = tempdir().unwrap();
     let root = temporary.path().join("soak");
     let (plan, workload) = bound_plan(CertificationTier::Smoke);
-    let mut store = SoakStore::initialize(&root, plan.clone(), workload).unwrap();
-    let event = event(&plan, 0, [0; 32], 9, false);
+    let mut store = SoakStore::initialize(&root, plan.clone(), workload.clone()).unwrap();
+    let event = workload_event(&plan, &workload, 0, [0; 32], 9);
     store.append(&event).unwrap();
     drop(store);
     let final_path = root.join("events/00000000000000000000.event");
@@ -837,9 +1011,11 @@ fn corrupt_pending_is_fail_closed_and_preserved() {
     let temporary = tempdir().unwrap();
     let root = temporary.path().join("soak");
     let (plan, workload) = bound_plan(CertificationTier::Smoke);
-    drop(SoakStore::initialize(&root, plan.clone(), workload).unwrap());
+    drop(SoakStore::initialize(&root, plan.clone(), workload.clone()).unwrap());
     let pending = root.join("events/.00000000000000000000.pending");
-    let mut bytes = event(&plan, 0, [0; 32], 9, false).encode(&plan).unwrap();
+    let mut bytes = workload_event(&plan, &workload, 0, [0; 32], 9)
+        .encode(&plan)
+        .unwrap();
     bytes[300] ^= 1;
     fs::write(&pending, bytes).unwrap();
 
@@ -864,9 +1040,9 @@ fn non_smoke_tier_requires_and_aggregates_full_coverage() {
     let temporary = tempdir().unwrap();
     let root = temporary.path().join("soak");
     let (plan, workload) = bound_plan(CertificationTier::Initial24h);
-    let mut store = SoakStore::initialize(&root, plan.clone(), workload).unwrap();
+    let mut store = SoakStore::initialize(&root, plan.clone(), workload.clone()).unwrap();
     store
-        .append(&event(&plan, 0, [0; 32], 1_000, true))
+        .append(&workload_event(&plan, &workload, 0, [0; 32], 1_000))
         .unwrap();
     assert_eq!(
         store.aggregate().unwrap().decision,
@@ -879,8 +1055,8 @@ fn event_chain_and_plan_limits_are_enforced() {
     let temporary = tempdir().unwrap();
     let root = temporary.path().join("soak");
     let (plan, workload) = bound_plan(CertificationTier::Smoke);
-    let mut store = SoakStore::initialize(&root, plan.clone(), workload).unwrap();
-    let wrong_sequence = event(&plan, 1, [7; 32], 0, false);
+    let mut store = SoakStore::initialize(&root, plan.clone(), workload.clone()).unwrap();
+    let wrong_sequence = workload_event(&plan, &workload, 1, [7; 32], 0);
     assert_eq!(
         store.append(&wrong_sequence).unwrap_err().code,
         "SOAK_CONFLICT"
@@ -900,7 +1076,7 @@ fn renamed_diagnostic_gap_is_corrupt_and_preserved() {
     let temporary = tempdir().unwrap();
     let root = temporary.path().join("soak");
     let (plan, workload) = bound_plan(CertificationTier::Smoke);
-    let mut store = SoakStore::initialize(&root, plan.clone(), workload).unwrap();
+    let mut store = SoakStore::initialize(&root, plan.clone(), workload.clone()).unwrap();
     store
         .append_diagnostic(&diagnostic(&plan, 0, 1, [0; 32]))
         .unwrap();
@@ -911,6 +1087,212 @@ fn renamed_diagnostic_gap_is_corrupt_and_preserved() {
     assert_eq!(SoakStore::open(&root).unwrap_err().code, "SOAK_CORRUPT");
     assert!(!original.exists());
     assert!(renamed.exists());
+}
+
+#[test]
+fn runner_chains_failures_receipt_validation_and_successful_windows() {
+    let temporary = tempdir().unwrap();
+    let root = temporary.path().join("soak");
+    let (mut plan, workload) = bound_plan(CertificationTier::Smoke);
+    plan.max_window_gap_ns = 2_000_000_000;
+    plan.limits.max_diagnostic_bytes = 4_096;
+    plan.limits.max_control_bytes += 3_072;
+    let mut store = SoakStore::initialize(&root, plan.clone(), workload.clone()).unwrap();
+    let mut executor = ScriptedExecutor {
+        actions: VecDeque::from([
+            ScriptedAction::RequestFailure,
+            ScriptedAction::InvalidReceipt {
+                head_before: 41,
+                head_after: 43,
+                identity: [13; 32],
+            },
+            ScriptedAction::Success {
+                head_before: 41,
+                head_after: 43,
+                identity: [13; 32],
+            },
+            ScriptedAction::Success {
+                head_before: 43,
+                head_after: 44,
+                identity: [13; 32],
+            },
+        ]),
+        requests: Vec::new(),
+    };
+
+    {
+        let mut runner = SoakRunner::new(&mut store);
+        let RunnerStep::AttemptFailed { diagnostic, .. } =
+            runner.run_next(&mut executor, 1_000).unwrap()
+        else {
+            panic!("first attempt must fail")
+        };
+        assert_eq!(
+            diagnostic.diagnostic().stage,
+            FailureStage::RequestPublication
+        );
+        let RunnerStep::AttemptFailed { diagnostic, .. } =
+            runner.run_next(&mut executor, 2_000).unwrap()
+        else {
+            panic!("invalid receipt must fail")
+        };
+        assert_eq!(
+            diagnostic.diagnostic().stage,
+            FailureStage::ReceiptValidation
+        );
+        let RunnerStep::EventCommitted { request, event } =
+            runner.run_next(&mut executor, 3_000).unwrap()
+        else {
+            panic!("third attempt must commit")
+        };
+        assert_eq!(request.attempt, 3);
+        assert_eq!(event.event().attempt, 3);
+        assert_eq!(
+            event.event().request_digest,
+            request.digest(&plan, &workload).unwrap()
+        );
+        assert_eq!(event.event().result_distribution_digest, [23; 32]);
+        let RunnerStep::EventCommitted { request, event } =
+            runner.run_next(&mut executor, 4_000).unwrap()
+        else {
+            panic!("next window must commit")
+        };
+        assert_eq!(request.sequence, 1);
+        assert_eq!(request.attempt, 1);
+        assert_eq!(request.expected_database_head, Some(43));
+        assert_eq!(request.expected_database_identity_digest, Some([13; 32]));
+        assert_eq!(event.event().preceding_gap_ns, 999_000_000);
+    }
+
+    assert_eq!(store.event_count(), 2);
+    assert_eq!(store.diagnostic_count(), 2);
+    assert_eq!(store.current_failed_attempts(), 0);
+    assert_eq!(store.last_database_head(), Some(44));
+    assert_eq!(store.last_database_identity_digest(), Some([13; 32]));
+    drop(store);
+    let reopened = SoakStore::open(&root).unwrap();
+    assert_eq!(reopened.event_count(), 2);
+    assert_eq!(reopened.last_finished_unix_ms(), Some(4_002));
+}
+
+#[test]
+fn runner_checks_failure_capacity_before_calling_the_executor() {
+    let temporary = tempdir().unwrap();
+    let root = temporary.path().join("soak");
+    let (mut plan, workload) = bound_plan(CertificationTier::Smoke);
+    plan.limits.max_diagnostic_bytes = 512;
+    let mut store = SoakStore::initialize(&root, plan, workload).unwrap();
+    let mut executor = ScriptedExecutor {
+        actions: VecDeque::from([
+            ScriptedAction::RequestFailure,
+            ScriptedAction::RequestFailure,
+        ]),
+        requests: Vec::new(),
+    };
+    let mut runner = SoakRunner::new(&mut store);
+    assert!(matches!(
+        runner.run_next(&mut executor, 1_000).unwrap(),
+        RunnerStep::AttemptFailed { .. }
+    ));
+    assert_eq!(
+        runner.run_next(&mut executor, 2_000).unwrap_err().code,
+        "SOAK_LIMIT"
+    );
+    assert_eq!(executor.requests.len(), 1);
+}
+
+#[test]
+fn read_only_inspection_uses_a_shared_lock_and_never_reconciles_pending() {
+    let temporary = tempdir().unwrap();
+    let root = temporary.path().join("soak");
+    let (plan, workload) = bound_plan(CertificationTier::Smoke);
+    let store = SoakStore::initialize(&root, plan.clone(), workload.clone()).unwrap();
+    assert_eq!(SoakStore::inspect(&root).unwrap_err().code, "SOAK_CONFLICT");
+    drop(store);
+
+    let pending = root.join("events/.00000000000000000000.pending");
+    fs::write(
+        &pending,
+        workload_event(&plan, &workload, 0, [0; 32], 9)
+            .encode(&plan)
+            .unwrap(),
+    )
+    .unwrap();
+    let inspection = SoakStore::inspect(&root).unwrap();
+    assert_eq!(inspection.aggregate.event_count, 0);
+    assert!(matches!(
+        inspection.pending,
+        Some(PendingPublication::Event {
+            sequence: 0,
+            attempt: 1,
+            already_committed: false,
+            ..
+        })
+    ));
+    assert!(pending.exists());
+    assert!(!root.join("events/00000000000000000000.event").exists());
+
+    let reopened = SoakStore::open(&root).unwrap();
+    assert_eq!(reopened.event_count(), 1);
+    assert!(!pending.exists());
+}
+
+#[test]
+fn read_only_inspection_validates_a_pending_diagnostic_without_publishing_it() {
+    let temporary = tempdir().unwrap();
+    let root = temporary.path().join("soak");
+    let (plan, workload) = bound_plan(CertificationTier::Smoke);
+    drop(SoakStore::initialize(&root, plan.clone(), workload.clone()).unwrap());
+    let pending = root.join("diagnostics/.00000000000000000000-0000000001.pending");
+    fs::write(
+        &pending,
+        diagnostic(&plan, 0, 1, [0; 32]).encode(&plan).unwrap(),
+    )
+    .unwrap();
+
+    let inspection = SoakStore::inspect(&root).unwrap();
+    assert_eq!(inspection.diagnostic_count, 0);
+    assert_eq!(inspection.current_failed_attempts, 0);
+    assert!(matches!(
+        inspection.pending,
+        Some(PendingPublication::Diagnostic {
+            sequence: 0,
+            attempt: 1,
+            already_committed: false,
+            ..
+        })
+    ));
+    assert!(pending.exists());
+    assert!(
+        !root
+            .join("diagnostics/00000000000000000000-0000000001.diagnostic")
+            .exists()
+    );
+}
+
+#[test]
+fn store_enforces_database_identity_and_exact_gap_at_the_authority_boundary() {
+    let temporary = tempdir().unwrap();
+    let root = temporary.path().join("soak");
+    let (plan, workload) = bound_plan(CertificationTier::Smoke);
+    let mut store = SoakStore::initialize(&root, plan.clone(), workload.clone()).unwrap();
+    let first = workload_event(&plan, &workload, 0, [0; 32], 100);
+    let first_digest = store.append(&first).unwrap().digest();
+
+    let mut second = workload_event(&plan, &workload, 1, first_digest, 110);
+    second.operations.ingest += 1;
+    second.coverage = Coverage::from_counts(second.operations);
+    assert_eq!(store.append(&second).unwrap_err().code, "SOAK_INVALID");
+    second = workload_event(&plan, &workload, 1, first_digest, 110);
+    second.active_ns = workload.window_deadline_ms * 1_000_000 + 1;
+    assert_eq!(store.append(&second).unwrap_err().code, "SOAK_INVALID");
+    second = workload_event(&plan, &workload, 1, first_digest, 110);
+    second.database_identity_digest = [99; 32];
+    assert_eq!(store.append(&second).unwrap_err().code, "SOAK_CONFLICT");
+    second.database_identity_digest = first.database_identity_digest;
+    second.preceding_gap_ns = 1;
+    assert_eq!(store.append(&second).unwrap_err().code, "SOAK_CONFLICT");
+    assert_eq!(store.event_count(), 1);
 }
 
 #[cfg(unix)]

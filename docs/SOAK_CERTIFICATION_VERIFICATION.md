@@ -2,8 +2,8 @@
 
 ## 结论
 
-提交`9bd347a`实现了ADR-0341第2步的独立`soak-certification`控制面基础；ADR-0342的首个协议增量又增加了
-工作负载与进程收据合同。它能持久保存冻结计划、工作负载和不可变窗口事件，
+提交`9bd347a`实现了ADR-0341第2步的独立`soak-certification`控制面基础；后续ADR-0342增量增加了
+工作负载/进程收据合同、失败attempt链、单attempt runner和只读inspect。它能持久保存冻结计划、工作负载和不可变窗口事件，
 在重开时从事件authority顺序重算链与聚合，并严格区分`smoke`、24小时、7天和30天等级。它不是一次长稳运行证书，
 也没有把尚不存在的上一正式版本兼容标记为通过；项目整体“长稳和升级”状态由`Planned`提升为`Partial`。
 
@@ -13,7 +13,8 @@
   工作负载摘要、Database配置摘要、认证等级和十二类覆盖最小值。非smoke计划拒绝dirty revision、空覆盖或不足以达到
   等级时长的窗口计划。
 - `WORKLOAD.bin`以固定512字节小端wire冻结完整provider key、六类每窗口操作、八类周期、tenant/维度、结果/文本/扫描/
-  join/窗口操作/deadline/备份保留及允许降级上限；plan摘要绑定、最大可达覆盖和周期关系在创建控制根前验证。
+  join/窗口操作/deadline/备份保留及允许降级上限；plan摘要绑定、最大可达覆盖、周期关系、单窗口目标和总认证时长可达性
+  在创建控制根前验证。
 - 对象安全`WorkloadProvider`和最多256项的不可替换完整key注册表允许增加领域profile而不修改控制store。未知或重复provider、
   provider私有配置超限及无法满足plan覆盖的配置均失败关闭。
 - `WindowRequest`和`WindowReceipt`分别为固定512/768字节wire；请求绑定run/plan/workload/config、sequence/attempt、前一事件、
@@ -21,10 +22,11 @@
   两者共享有界固定wire完整性内核并具有独立domain。
 - `AttemptDiagnostic`为固定512字节wire，只保存稳定错误码、失败阶段、exit/signal/timeout事实、时间及有界stderr摘要，
   不保存message、secret或业务正文。全局前一诊断摘要防止删除/插入，文件名再绑定sequence与attempt。
-- plan为512字节、event为640字节固定小端wire；magic、major/minor、精确长度、reserved全零、payload CRC、
+- plan为512字节、当前唯一event v1.1为640字节固定小端wire；magic、major/minor、精确长度、reserved全零、payload CRC、
   payload BLAKE3、规范全文件BLAKE3和header CRC逐层失败关闭。golden绑定完整文件字节而非宿主内存布局。
 - event绑定run/plan、连续序号、前一event摘要、attempt、数据库head前后值、单调有效时间、墙钟、十二类操作计数、
-  十二类资源观察、覆盖位图、oracle/metrics/database identity摘要。语义验证失败不能通过重签外层完整性绕过。
+  十二类资源观察、覆盖位图、精确请求、oracle/metrics/database identity、结果分布摘要及实际降级位。早期开发期event v1.0
+  直接拒绝，不增加兼容reader；该控制格式与分页向量format 1.3相互独立。
 - store只接受固定私有namespace和普通文件/目录；未知成员、符号链接、gap、fork、损坏、尾随、计划/owner漂移均零删除失败关闭。
   每个事件先create-new写入同目录pending、文件sync、完整回读，再用hard link no-replace发布并同步目录。
 - 内核文件锁限制单写者。重开只协调一个可证明的尾部pending：未安装的完整下一事件完成发布；已安装且逐字节相同的
@@ -36,7 +38,12 @@
 - 失败attempt使用与event相同的create-new、完整回读、hard-link no-replace和目录sync合同。每序列只接受连续attempt；成功event
   的attempt必须精确等于已验证失败诊断数加一。重开联合顺序扫描event与diagnostic，尾部pending只恢复到完整旧或完整新事实，
   总诊断字节和单序列attempt均由plan前置约束。
-- crate禁止`unsafe`，不依赖Engine、HTTP、索引或存储实现；所有源码文件均低于983行。
+- Store本身重新验证每窗口精确操作计数/时长、Database identity连续性及由相邻墙钟推导的精确gap，不能由runner调用方伪造。
+- 对象安全`WindowExecutor`只返回有界typed成功/失败事实；`SoakRunner`每次只推进一个attempt，在启动executor前检查event、attempt
+  和diagnostic容量，二次验证收据及其进程时间包络，成功发布event，失败或坏收据发布diagnostic，不隐藏自动重试循环。
+- `SoakStore::inspect`使用共享非阻塞锁重验plan/workload/owner及全部authority，并验证唯一尾部pending但绝不发布或清理；
+  写监督器活跃时返回冲突，pending不计入已提交聚合。
+- crate禁止`unsafe`，不依赖Engine、HTTP、索引或存储实现；所有源码文件均不超过1313行并满足3000行硬上限。
 
 ## 自动验证
 
@@ -44,9 +51,9 @@
 
 ```text
 cargo test -p cognivium-soak-certification
-30 passed; 0 failed
+35 passed; 0 failed
 
-cargo clippy -p cognivium-soak-certification --all-targets -- -D warnings
+cargo clippy -p cognivium-soak-certification --all-targets --all-features -- -D warnings
 passed
 
 cargo test --workspace --all-targets --all-features
@@ -64,14 +71,16 @@ passed
 ```
 
 ARM64命令只证明Rust源码和依赖图可为该target编译；`CARGO_FEATURE_NO_NEON=1`用于没有ARM C sysroot的本机交叉环境，
-不能替代原生ARM64上的NEON构建、golden执行、进程恢复或性能认证。固定wire golden现覆盖plan、event、workload、request和
-receipt完整字节；专项负例覆盖损坏、未知版本、截断、尾随、reserved、plan/workload错配、请求/收据语义漂移、锁竞争、
-幂等重试、尾部pending两种崩溃事实、未知成员及符号链接。
+不能替代原生ARM64上的NEON构建、golden执行、进程恢复或性能认证。固定wire golden现覆盖plan、event、workload、request、
+receipt和diagnostic完整字节；专项负例覆盖损坏、未知版本、截断、尾随、reserved、plan/workload错配、不可达时长、
+请求/收据/进程时间包络漂移、操作数/identity/gap伪造、锁竞争、幂等重试、只读pending检查、尾部pending两种崩溃事实、
+未知成员及符号链接。
 
 ## 尚未完成，不能据此宣称
 
 - `cognivium-soak`监督器、每窗口独立Database worker、稳定业务幂等键和真实Knowledge/query/verify/checkpoint/backup/restore负载；
-- runner状态机、只读inspect、双槽加速state、只读最终报告及主机/内核/文件系统/leaf-device/延迟分布证据；
+- Process executor的请求文件、固定stdout、stderr流式摘要、deadline/TERM/KILL/wait状态机，双槽加速state、只读最终报告及
+  主机/内核/文件系统/leaf-device/延迟分布证据；
 - 每个持久边界的注入Error/panic/独立进程kill矩阵，以及非tmpfs持久盘上的多窗口重启smoke；
 - 真实near-full/ENOSPC、daemon credential轮换、静态数据密钥/KMS、24小时/7天/30天运行；
 - 当前提交原生x86-64和ARM64、物理HDD/NVMe介质与长期资源/SLO认证；

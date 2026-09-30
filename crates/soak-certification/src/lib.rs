@@ -12,9 +12,11 @@ mod diagnostic_wire;
 mod error;
 mod event;
 mod fixed_wire;
+mod inspection;
 mod plan;
 mod protocol;
 mod protocol_wire;
+mod runner;
 mod store;
 mod wire;
 mod workload;
@@ -23,8 +25,13 @@ mod workload_wire;
 pub use aggregate::{CertificationDecision, SoakAggregate};
 pub use diagnostic::{AttemptDiagnostic, FailureStage, VerifiedDiagnostic};
 pub use event::{Coverage, OperationCounts, ResourceObservation, SoakEvent, VerifiedEvent};
+pub use inspection::{PendingPublication, SoakInspection};
 pub use plan::{Architecture, CertificationTier, ControlLimits, CoverageMinimums, SoakPlan};
 pub use protocol::{WindowReceipt, WindowRequest};
+pub use runner::{
+    AttemptProcessFacts, CompletedWindow, RunnerStep, SoakRunner, StderrEvidence, WindowExecution,
+    WindowExecutor, WindowFailure,
+};
 pub use store::SoakStore;
 pub use workload::{WorkloadKey, WorkloadPlan, WorkloadProvider, WorkloadRegistry};
 

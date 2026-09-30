@@ -134,7 +134,7 @@ pub(crate) fn encode_event(event: &SoakEvent) -> Result<Vec<u8>> {
     let mut output = vec![0_u8; EVENT_BYTES];
     output[..8].copy_from_slice(&EVENT_MAGIC);
     put_u16(&mut output, 8, 1);
-    put_u16(&mut output, 10, 0);
+    put_u16(&mut output, 10, 1);
     put_u32(&mut output, 12, EVENT_HEADER_BYTES as u32);
     put_u32(&mut output, 16, EVENT_BYTES as u32);
     output[24..40].copy_from_slice(&event.run_id);
@@ -142,6 +142,8 @@ pub(crate) fn encode_event(event: &SoakEvent) -> Result<Vec<u8>> {
     put_u64(&mut output, 72, event.sequence);
     output[80..112].copy_from_slice(&event.previous_event_digest);
     put_u32(&mut output, 112, event.attempt);
+    output[192..224].copy_from_slice(&event.request_digest);
+    put_u64(&mut output, 224, event.degradation_mask);
     let payload = &mut output[EVENT_HEADER_BYTES..];
     put_u64(payload, 0, event.database_head_before);
     put_u64(payload, 8, event.database_head_after);
@@ -155,6 +157,7 @@ pub(crate) fn encode_event(event: &SoakEvent) -> Result<Vec<u8>> {
     payload[256..288].copy_from_slice(&event.oracle_digest);
     payload[288..320].copy_from_slice(&event.metrics_digest);
     payload[320..352].copy_from_slice(&event.database_identity_digest);
+    payload[352..384].copy_from_slice(&event.result_distribution_digest);
     crate::fixed_wire::seal(&mut output, &event_integrity())?;
     Ok(output)
 }
@@ -165,7 +168,7 @@ pub(crate) fn decode_event(bytes: &[u8]) -> Result<(SoakEvent, [u8; 32])> {
     }
     if bytes[..8] != EVENT_MAGIC
         || read_u16(bytes, 8)? != 1
-        || read_u16(bytes, 10)? != 0
+        || read_u16(bytes, 10)? != 1
         || read_u32(bytes, 12)? != EVENT_HEADER_BYTES as u32
         || read_u32(bytes, 16)? != EVENT_BYTES as u32
     {
@@ -173,16 +176,14 @@ pub(crate) fn decode_event(bytes: &[u8]) -> Result<(SoakEvent, [u8; 32])> {
     }
     if bytes[20..24].iter().any(|value| *value != 0)
         || bytes[116..120].iter().any(|value| *value != 0)
-        || bytes[192..EVENT_HEADER_BYTES]
+        || bytes[232..EVENT_HEADER_BYTES]
             .iter()
             .any(|value| *value != 0)
     {
         return Err(corrupt("soak event header reserved bytes are nonzero"));
     }
     let payload = &bytes[EVENT_HEADER_BYTES..];
-    if payload[248..256].iter().any(|value| *value != 0)
-        || payload[352..].iter().any(|value| *value != 0)
-    {
+    if payload[248..256].iter().any(|value| *value != 0) {
         return Err(corrupt("soak event payload reserved bytes are nonzero"));
     }
     crate::fixed_wire::verify(bytes, &event_integrity())?;
@@ -196,6 +197,8 @@ pub(crate) fn decode_event(bytes: &[u8]) -> Result<(SoakEvent, [u8; 32])> {
             sequence: read_u64(bytes, 72)?,
             previous_event_digest: array::<32>(bytes, 80)?,
             attempt: read_u32(bytes, 112)?,
+            request_digest: array::<32>(bytes, 192)?,
+            degradation_mask: read_u64(bytes, 224)?,
             database_head_before: read_u64(payload, 0)?,
             database_head_after: read_u64(payload, 8)?,
             started_unix_ms: read_u64(payload, 16)?,
@@ -208,6 +211,7 @@ pub(crate) fn decode_event(bytes: &[u8]) -> Result<(SoakEvent, [u8; 32])> {
             oracle_digest: array::<32>(payload, 256)?,
             metrics_digest: array::<32>(payload, 288)?,
             database_identity_digest: array::<32>(payload, 320)?,
+            result_distribution_digest: array::<32>(payload, 352)?,
         },
         digest,
     ))

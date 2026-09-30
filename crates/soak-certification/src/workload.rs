@@ -176,6 +176,20 @@ impl WorkloadPlan {
         if self.digest()? != plan.workload_digest {
             return Err(invalid("soak workload digest does not match the plan"));
         }
+        let maximum_window_ns = self
+            .window_deadline_ms
+            .checked_mul(1_000_000)
+            .ok_or_else(|| limit("soak workload window duration overflows"))?;
+        let maximum_run_ns = maximum_window_ns
+            .checked_mul(plan.limits.max_events)
+            .ok_or_else(|| limit("soak workload run duration overflows"))?;
+        if plan.window_target_ns > maximum_window_ns
+            || maximum_run_ns < plan.tier.required_active_ns()
+        {
+            return Err(invalid(
+                "soak workload deadlines cannot satisfy the plan duration",
+            ));
+        }
         let maximum = self.maximum_coverage(plan.limits.max_events)?;
         if maximum
             .into_iter()

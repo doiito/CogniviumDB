@@ -1,6 +1,6 @@
 # ADR 0342：进程隔离的长稳监督器、Worker 与工作负载合同
 
-- 状态：Accepted；协议、工作负载与失败attempt链已实现，监督器/worker待完成
+- 状态：Accepted；通用协议、工作负载、失败attempt链、runner与只读inspect已实现，Process executor/worker待完成
 - 日期：2026-09-30
 - 关联：ADR-0172、ADR-0175、ADR-0253、ADR-0328、ADR-0341
 
@@ -68,6 +68,21 @@ worker唯一成功输出是固定宽度`WindowReceipt`到stdout：magic/version/
 监督器独立验证收据和Database head链，再构造`SoakEvent`并调用控制store发布；worker没有plan等级判定能力。超时先TERM并给有界
 grace，仍存活再KILL，必须wait回收；退出码、signal、超时和协议错误全部是失败attempt，不产生成功事件。
 
+成功事件采用当前唯一支持的event wire v1.1，并显式保存`request_digest`、`result_distribution_digest`和
+`degradation_mask`。这样最终报告无需保留worker stdout也能证明成功事件对应的精确请求、结果分布和实际降级集合。
+项目尚未正式发布，不读取早期开发期event v1.0，也不提供迁移器；这与分页向量format 1.3是两个独立格式域。
+
+### Runner状态机与只读检查
+
+通用runner每次调用只推进一个attempt，不在库内隐藏重试循环。它先从Store的连续authority状态构造下一个请求，再调用对象安全
+`WindowExecutor`。executor只能返回两种有界typed结果：携带进程时间/退出/stderr事实的成功收据，或携带稳定阶段和错误码的失败事实。
+runner对成功收据执行第二次语义验证并构造event；executor失败或收据语义失败只追加diagnostic。达到event、attempt或诊断预算时，
+在启动worker前失败关闭。调用方提供非零`issued_unix_ms`，runner使用前一成功窗口结束时间计算gap并拒绝时钟回退和超限gap。
+
+`inspect`不复用会协调pending的写打开路径。它获取控制锁的共享非阻塞锁，重新验证根命名空间、plan/workload/owner、所有event和
+diagnostic链以及唯一尾部pending，但不发布、不删除、不重命名文件。写监督器活跃时返回冲突，避免把瞬时目录视图误报为认证状态。
+返回值显式包含pending种类/身份、连续成功数、当前失败attempt数、最终摘要和聚合判定；pending永远不计入已提交聚合。
+
 ### 失败attempt与恢复
 
 控制根增加`diagnostics/`。每个失败attempt形成固定小端不可变记录，绑定run/plan/request、sequence/attempt、失败阶段、稳定错误码、
@@ -110,12 +125,13 @@ allowlist环境，关闭无关stdin，并不通过shell启动子进程。
 截至当前实现，第1步中plan的`workload_digest`/`database_config_digest`绑定、固定512字节`WORKLOAD.bin`、
 固定512字节`WindowRequest`、固定768字节`WindowReceipt`、固定512字节`AttemptDiagnostic`及有界不可替换
 `WorkloadRegistry`已经完成。第2步的失败attempt持久摘要链、总字节/每序列attempt上限、create-new+hard-link发布、
-尾部pending协调，以及成功event attempt与失败前缀的精确绑定也已完成；只读inspect和runner状态机仍未完成，
+尾部pending协调、成功event attempt与失败前缀的精确绑定、对象安全单attempt runner、成功event v1.1证据投影，
+以及共享锁保护且零协调的只读inspect也已完成。Process executor、根产品命令和真实Database worker仍未完成，
 因此本ADR整体仍为`Partial`。
 
 ## 验收
 
-- 四种wire有完整字节golden、逐字段/逐bit损坏、unknown version、截断、尾随、reserved、长度和资源少一负例；
+- 六种控制wire有完整字节golden、逐字段/逐bit损坏、unknown version、截断、尾随、reserved、长度和资源少一负例；
 - worker输出、stderr、请求、诊断数、事件数、目录项和扫描内存均有硬上限，任何算术使用checked运算；
 - 每个请求/诊断/事件持久边界的Error、panic和独立进程exit只恢复到完整旧或完整新事实；
 - kill发生在业务提交前后、checkpoint、backup、restore、receipt写入和事件发布各点时，同sequence收敛且逻辑对象不重复；

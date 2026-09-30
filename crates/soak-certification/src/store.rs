@@ -9,8 +9,8 @@ use crate::diagnostic_wire::DIAGNOSTIC_BYTES;
 use crate::error::{conflict, corrupt, io, limit};
 use crate::wire::{EVENT_BYTES, PLAN_BYTES};
 use crate::{
-    AttemptDiagnostic, SoakAggregate, SoakEvent, SoakPlan, VerifiedDiagnostic, VerifiedEvent,
-    WorkloadPlan,
+    AttemptDiagnostic, PendingPublication, SoakAggregate, SoakEvent, SoakInspection, SoakPlan,
+    VerifiedDiagnostic, VerifiedEvent, WorkloadPlan,
 };
 
 const OWNER_BYTES: usize = 64;
@@ -34,6 +34,8 @@ pub struct SoakStore {
     event_count: u64,
     last_event_digest: [u8; 32],
     last_database_head: Option<u64>,
+    last_database_identity_digest: Option<[u8; 32]>,
+    last_finished_unix_ms: Option<u64>,
     diagnostic_count: u64,
     current_failed_attempts: u32,
     last_diagnostic_digest: [u8; 32],
@@ -100,19 +102,7 @@ impl SoakStore {
         }
         validate_root_namespace(&root)?;
 
-        let plan_bytes = read_exact_file::<PLAN_BYTES>(&root.join(PLAN_FILE), "soak plan")?;
-        let plan = SoakPlan::decode(&plan_bytes)?;
-        let plan_digest = plan.digest()?;
-        let workload_bytes = read_exact_file::<{ crate::workload_wire::WORKLOAD_BYTES }>(
-            &root.join(WORKLOAD_FILE),
-            "soak workload",
-        )?;
-        let workload = WorkloadPlan::decode(&workload_bytes)?;
-        workload
-            .validate_for_plan(&plan)
-            .map_err(|_| corrupt("persisted soak workload does not match the plan"))?;
-        let owner = read_exact_file::<OWNER_BYTES>(&root.join(OWNER_FILE), "soak owner")?;
-        decode_owner(&owner, plan.run_id, plan_digest)?;
+        let (plan, workload, plan_digest) = load_control_identity(&root)?;
 
         let event_inventory = inventory_events(&root.join(EVENTS_DIRECTORY), &plan)?;
         let diagnostic_inventory = inventory_diagnostics(&root.join(DIAGNOSTICS_DIRECTORY), &plan)?;
@@ -124,6 +114,7 @@ impl SoakStore {
         let mut scan = scan_authority(
             &root,
             &plan,
+            &workload,
             event_inventory.final_count,
             diagnostic_inventory.final_count,
         )?;
@@ -132,14 +123,16 @@ impl SoakStore {
             scan = scan_authority(
                 &root,
                 &plan,
+                &workload,
                 event_inventory.final_count,
                 diagnostic_inventory.final_count + published,
             )?;
         } else if let Some(pending) = event_inventory.pending {
-            reconcile_pending_event(&root, &plan, &pending, &scan)?;
+            reconcile_pending_event(&root, &plan, &workload, &pending, &scan)?;
             scan = scan_authority(
                 &root,
                 &plan,
+                &workload,
                 event_inventory.final_count + pending.publishes_one,
                 diagnostic_inventory.final_count,
             )?;
@@ -152,11 +145,67 @@ impl SoakStore {
             event_count: scan.aggregate.event_count,
             last_event_digest: scan.aggregate.final_event_digest,
             last_database_head: scan.last_database_head,
+            last_database_identity_digest: scan.last_database_identity_digest,
+            last_finished_unix_ms: scan.last_finished_unix_ms,
             diagnostic_count: scan.diagnostic_count,
             current_failed_attempts: scan.current_failed_attempts,
             last_diagnostic_digest: scan.last_diagnostic_digest,
             poisoned: false,
             _lock: lock,
+        })
+    }
+
+    pub fn inspect(root: impl AsRef<Path>) -> Result<SoakInspection> {
+        let root = root.as_ref().to_path_buf();
+        require_real_directory(&root, "soak root")?;
+        validate_root_namespace(&root)?;
+        let lock_path = root.join(LOCK_FILE);
+        require_real_file(&lock_path, "soak lock")?;
+        let lock =
+            File::open(&lock_path).map_err(|error| io("open soak inspection lock", error))?;
+        if let Err(error) = lock.try_lock_shared() {
+            let error: std::io::Error = error.into();
+            if error.kind() == ErrorKind::WouldBlock {
+                return Err(conflict("soak store has an active writer"));
+            }
+            return Err(io("lock soak store for inspection", error));
+        }
+        validate_root_namespace(&root)?;
+        let (plan, workload, _) = load_control_identity(&root)?;
+        let event_inventory = inventory_events(&root.join(EVENTS_DIRECTORY), &plan)?;
+        let diagnostic_inventory = inventory_diagnostics(&root.join(DIAGNOSTICS_DIRECTORY), &plan)?;
+        if event_inventory.pending.is_some() && diagnostic_inventory.pending.is_some() {
+            return Err(corrupt(
+                "soak store contains simultaneous event and diagnostic pending files",
+            ));
+        }
+        let scan = scan_authority(
+            &root,
+            &plan,
+            &workload,
+            event_inventory.final_count,
+            diagnostic_inventory.final_count,
+        )?;
+        let pending = if let Some(value) = event_inventory.pending {
+            Some(inspect_pending_event(
+                &root, &plan, &workload, &value, &scan,
+            )?)
+        } else if let Some(value) = diagnostic_inventory.pending {
+            Some(inspect_pending_diagnostic(&root, &plan, &value, &scan)?)
+        } else {
+            None
+        };
+        Ok(SoakInspection {
+            plan,
+            workload,
+            aggregate: scan.aggregate,
+            diagnostic_count: scan.diagnostic_count,
+            current_failed_attempts: scan.current_failed_attempts,
+            final_diagnostic_digest: scan.last_diagnostic_digest,
+            last_database_head: scan.last_database_head,
+            last_database_identity_digest: scan.last_database_identity_digest,
+            last_finished_unix_ms: scan.last_finished_unix_ms,
+            pending,
         })
     }
 
@@ -188,6 +237,14 @@ impl SoakStore {
         self.last_database_head
     }
 
+    pub const fn last_database_identity_digest(&self) -> Option<[u8; 32]> {
+        self.last_database_identity_digest
+    }
+
+    pub const fn last_finished_unix_ms(&self) -> Option<u64> {
+        self.last_finished_unix_ms
+    }
+
     pub const fn diagnostic_count(&self) -> u64 {
         self.diagnostic_count
     }
@@ -202,7 +259,7 @@ impl SoakStore {
 
     pub fn append(&mut self, event: &SoakEvent) -> Result<VerifiedEvent> {
         self.require_healthy()?;
-        event.validate(&self.plan)?;
+        event.validate_for_workload(&self.plan, &self.workload)?;
         let encoded = event.encode(&self.plan)?;
         if event.sequence < self.event_count {
             return self.verify_idempotent_retry(event, &encoded);
@@ -225,6 +282,16 @@ impl SoakStore {
             && event.database_head_before != head
         {
             return Err(conflict("soak event database head is not contiguous"));
+        }
+        if let Some(identity) = self.last_database_identity_digest
+            && event.database_identity_digest != identity
+        {
+            return Err(conflict("soak event database identity changed"));
+        }
+        if event.preceding_gap_ns
+            != expected_gap_ns(self.last_finished_unix_ms, event.started_unix_ms)?
+        {
+            return Err(conflict("soak event preceding gap is not exact"));
         }
         let projected = self
             .event_count
@@ -251,13 +318,15 @@ impl SoakStore {
         if readback.as_slice() != encoded {
             return Err(corrupt("soak pending event readback changed"));
         }
-        let verified = SoakEvent::decode(&self.plan, &readback)?;
+        let verified = decode_event_for_workload(&self.plan, &self.workload, &readback)?;
         fs::hard_link(&pending, &final_path).map_err(|error| io("publish soak event", error))?;
         self.poisoned = true;
         sync_directory(&events)?;
         self.event_count += 1;
         self.last_event_digest = verified.digest();
         self.last_database_head = Some(event.database_head_after);
+        self.last_database_identity_digest = Some(event.database_identity_digest);
+        self.last_finished_unix_ms = Some(event.finished_unix_ms);
         self.current_failed_attempts = 0;
 
         fs::remove_file(&pending).map_err(|error| io("remove soak pending event", error))?;
@@ -339,6 +408,7 @@ impl SoakStore {
         Ok(scan_authority(
             &self.root,
             &self.plan,
+            &self.workload,
             event_inventory.final_count,
             diagnostic_inventory.final_count,
         )?
@@ -359,7 +429,7 @@ impl SoakStore {
         if persisted.as_slice() != encoded {
             return Err(conflict("soak retry differs from the committed event"));
         }
-        SoakEvent::decode(&self.plan, &persisted)
+        decode_event_for_workload(&self.plan, &self.workload, &persisted)
     }
 
     fn verify_idempotent_diagnostic_retry(
@@ -427,6 +497,8 @@ struct PendingDiagnostic {
 struct ScanResult {
     aggregate: SoakAggregate,
     last_database_head: Option<u64>,
+    last_database_identity_digest: Option<[u8; 32]>,
+    last_finished_unix_ms: Option<u64>,
     diagnostic_count: u64,
     current_failed_attempts: u32,
     last_diagnostic_digest: [u8; 32],
@@ -587,6 +659,7 @@ fn inventory_diagnostics(directory: &Path, plan: &SoakPlan) -> Result<Diagnostic
 fn scan_authority(
     root: &Path,
     plan: &SoakPlan,
+    workload: &WorkloadPlan,
     event_count: u64,
     diagnostic_count: u64,
 ) -> Result<ScanResult> {
@@ -594,6 +667,8 @@ fn scan_authority(
     let events = root.join(EVENTS_DIRECTORY);
     let diagnostics = root.join(DIAGNOSTICS_DIRECTORY);
     let mut last_database_head = None;
+    let mut last_database_identity_digest = None;
+    let mut last_finished_unix_ms = None;
     let mut consumed_diagnostics = 0_u64;
     let mut last_diagnostic_digest = [0; 32];
     let mut last_diagnostic_identity = None;
@@ -602,7 +677,7 @@ fn scan_authority(
             &events.join(event_name(sequence)),
             "soak committed event",
         )?;
-        let event = SoakEvent::decode(plan, &bytes)?;
+        let event = decode_event_for_workload(plan, workload, &bytes)?;
         if event.event().sequence != sequence {
             return Err(corrupt("soak event filename and payload sequence differ"));
         }
@@ -625,7 +700,25 @@ fn scan_authority(
                 .checked_add(1)
                 .ok_or_else(|| limit("soak diagnostic scan count overflows"))?;
         }
+        if let Some(head) = last_database_head
+            && event.event().database_head_before != head
+        {
+            return Err(corrupt("soak event database head chain is not contiguous"));
+        }
+        if let Some(identity) = last_database_identity_digest
+            && event.event().database_identity_digest != identity
+        {
+            return Err(corrupt("soak event database identity chain changed"));
+        }
+        if event.event().preceding_gap_ns
+            != expected_gap_ns(last_finished_unix_ms, event.event().started_unix_ms)
+                .map_err(|_| corrupt("soak event time chain is invalid"))?
+        {
+            return Err(corrupt("soak event preceding gap chain is not exact"));
+        }
         last_database_head = Some(event.event().database_head_after);
+        last_database_identity_digest = Some(event.event().database_identity_digest);
+        last_finished_unix_ms = Some(event.event().finished_unix_ms);
         builder.push(&event)?;
     }
     let remaining = diagnostic_count
@@ -658,6 +751,8 @@ fn scan_authority(
     Ok(ScanResult {
         aggregate: builder.finish()?,
         last_database_head,
+        last_database_identity_digest,
+        last_finished_unix_ms,
         diagnostic_count,
         current_failed_attempts,
         last_diagnostic_digest,
@@ -696,20 +791,36 @@ fn read_diagnostic(
     Ok(verified)
 }
 
-fn reconcile_pending_event(
+fn decode_event_for_workload(
+    plan: &SoakPlan,
+    workload: &WorkloadPlan,
+    bytes: &[u8],
+) -> Result<VerifiedEvent> {
+    let verified = SoakEvent::decode(plan, bytes)?;
+    verified
+        .event()
+        .validate_for_workload(plan, workload)
+        .map_err(|_| corrupt("soak event workload contract is invalid"))?;
+    Ok(verified)
+}
+
+fn inspect_pending_event(
     root: &Path,
     plan: &SoakPlan,
+    workload: &WorkloadPlan,
     pending: &PendingEvent,
     scan: &ScanResult,
-) -> Result<()> {
+) -> Result<PendingPublication> {
     let bytes = read_exact_file::<EVENT_BYTES>(&pending.path, "soak pending event")?;
-    let event = SoakEvent::decode(plan, &bytes)?;
+    let event = decode_event_for_workload(plan, workload, &bytes)?;
     if event.event().sequence != pending.sequence {
         return Err(corrupt("soak pending filename and payload sequence differ"));
     }
-    let events = root.join(EVENTS_DIRECTORY);
-    let final_path = events.join(event_name(pending.sequence));
-    if pending.publishes_one == 0 {
+    let final_path = root
+        .join(EVENTS_DIRECTORY)
+        .join(event_name(pending.sequence));
+    let already_committed = pending.publishes_one == 0;
+    if already_committed {
         let committed = read_exact_file::<EVENT_BYTES>(&final_path, "soak committed event")?;
         if committed != bytes {
             return Err(corrupt("soak pending and committed tail events differ"));
@@ -725,11 +836,43 @@ fn reconcile_pending_event(
                 != scan
                     .last_database_head
                     .unwrap_or(event.event().database_head_before)
+            || scan
+                .last_database_identity_digest
+                .is_some_and(|identity| identity != event.event().database_identity_digest)
+            || event.event().preceding_gap_ns
+                != expected_gap_ns(scan.last_finished_unix_ms, event.event().started_unix_ms)
+                    .map_err(|_| corrupt("soak pending event time chain is invalid"))?
         {
             return Err(corrupt(
                 "soak pending event does not extend the committed chain",
             ));
         }
+    }
+    Ok(PendingPublication::Event {
+        sequence: pending.sequence,
+        attempt: event.event().attempt,
+        digest: event.digest(),
+        already_committed,
+    })
+}
+
+fn reconcile_pending_event(
+    root: &Path,
+    plan: &SoakPlan,
+    workload: &WorkloadPlan,
+    pending: &PendingEvent,
+    scan: &ScanResult,
+) -> Result<()> {
+    let inspected = inspect_pending_event(root, plan, workload, pending, scan)?;
+    let already_committed = match inspected {
+        PendingPublication::Event {
+            already_committed, ..
+        } => already_committed,
+        PendingPublication::Diagnostic { .. } => unreachable!("event inspection type"),
+    };
+    let events = root.join(EVENTS_DIRECTORY);
+    if !already_committed {
+        let final_path = events.join(event_name(pending.sequence));
         fs::hard_link(&pending.path, &final_path)
             .map_err(|error| io("recover soak pending event", error))?;
         sync_directory(&events)?;
@@ -738,12 +881,12 @@ fn reconcile_pending_event(
     sync_directory(&events)
 }
 
-fn reconcile_pending_diagnostic(
+fn inspect_pending_diagnostic(
     root: &Path,
     plan: &SoakPlan,
     pending: &PendingDiagnostic,
     scan: &ScanResult,
-) -> Result<u64> {
+) -> Result<PendingPublication> {
     let bytes = read_exact_file::<DIAGNOSTIC_BYTES>(&pending.path, "soak pending diagnostic")?;
     let verified = AttemptDiagnostic::decode(plan, &bytes)?;
     if verified.diagnostic().sequence != pending.sequence
@@ -753,8 +896,9 @@ fn reconcile_pending_diagnostic(
             "soak pending diagnostic filename and payload differ",
         ));
     }
-    let directory = root.join(DIAGNOSTICS_DIRECTORY);
-    let final_path = directory.join(diagnostic_name(pending.sequence, pending.attempt));
+    let final_path = root
+        .join(DIAGNOSTICS_DIRECTORY)
+        .join(diagnostic_name(pending.sequence, pending.attempt));
     let publishes_one = pending.sequence == scan.aggregate.event_count
         && pending.attempt
             == scan
@@ -775,9 +919,6 @@ fn reconcile_pending_diagnostic(
         if projected > plan.limits.max_diagnostic_bytes {
             return Err(limit("soak pending diagnostic exceeds the plan"));
         }
-        fs::hard_link(&pending.path, &final_path)
-            .map_err(|error| io("recover soak pending diagnostic", error))?;
-        sync_directory(&directory)?;
     } else {
         if scan.last_diagnostic_identity != Some((pending.sequence, pending.attempt)) {
             return Err(corrupt(
@@ -792,10 +933,55 @@ fn reconcile_pending_diagnostic(
             ));
         }
     }
+    Ok(PendingPublication::Diagnostic {
+        sequence: pending.sequence,
+        attempt: pending.attempt,
+        digest: verified.digest(),
+        already_committed: !publishes_one,
+    })
+}
+
+fn reconcile_pending_diagnostic(
+    root: &Path,
+    plan: &SoakPlan,
+    pending: &PendingDiagnostic,
+    scan: &ScanResult,
+) -> Result<u64> {
+    let inspected = inspect_pending_diagnostic(root, plan, pending, scan)?;
+    let already_committed = match inspected {
+        PendingPublication::Diagnostic {
+            already_committed, ..
+        } => already_committed,
+        PendingPublication::Event { .. } => unreachable!("diagnostic inspection type"),
+    };
+    let directory = root.join(DIAGNOSTICS_DIRECTORY);
+    let final_path = directory.join(diagnostic_name(pending.sequence, pending.attempt));
+    if !already_committed {
+        fs::hard_link(&pending.path, &final_path)
+            .map_err(|error| io("recover soak pending diagnostic", error))?;
+        sync_directory(&directory)?;
+    }
     fs::remove_file(&pending.path)
         .map_err(|error| io("remove recovered pending diagnostic", error))?;
     sync_directory(&directory)?;
-    Ok(u64::from(publishes_one))
+    Ok(u64::from(!already_committed))
+}
+
+fn load_control_identity(root: &Path) -> Result<(SoakPlan, WorkloadPlan, [u8; 32])> {
+    let plan_bytes = read_exact_file::<PLAN_BYTES>(&root.join(PLAN_FILE), "soak plan")?;
+    let plan = SoakPlan::decode(&plan_bytes)?;
+    let plan_digest = plan.digest()?;
+    let workload_bytes = read_exact_file::<{ crate::workload_wire::WORKLOAD_BYTES }>(
+        &root.join(WORKLOAD_FILE),
+        "soak workload",
+    )?;
+    let workload = WorkloadPlan::decode(&workload_bytes)?;
+    workload
+        .validate_for_plan(&plan)
+        .map_err(|_| corrupt("persisted soak workload does not match the plan"))?;
+    let owner = read_exact_file::<OWNER_BYTES>(&root.join(OWNER_FILE), "soak owner")?;
+    decode_owner(&owner, plan.run_id, plan_digest)?;
+    Ok((plan, workload, plan_digest))
 }
 
 fn validate_root_namespace(root: &Path) -> Result<()> {
@@ -980,4 +1166,14 @@ fn sync_directory(path: &Path) -> Result<()> {
     File::open(path)
         .and_then(|directory| directory.sync_all())
         .map_err(|error| io("sync soak directory", error))
+}
+
+fn expected_gap_ns(previous_finished_unix_ms: Option<u64>, started_unix_ms: u64) -> Result<u64> {
+    match previous_finished_unix_ms {
+        None => Ok(0),
+        Some(previous) => started_unix_ms
+            .checked_sub(previous)
+            .and_then(|milliseconds| milliseconds.checked_mul(1_000_000))
+            .ok_or_else(|| corrupt("soak event clock regressed or gap overflowed")),
+    }
 }

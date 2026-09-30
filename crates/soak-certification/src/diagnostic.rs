@@ -132,7 +132,7 @@ impl VerifiedDiagnostic {
     }
 }
 
-fn validate_error_code(value: &str) -> Result<()> {
+pub(crate) fn validate_error_code(value: &str) -> Result<()> {
     if value.is_empty()
         || value.len() > MAX_DIAGNOSTIC_ERROR_CODE_BYTES
         || !value.as_bytes()[0].is_ascii_uppercase()
