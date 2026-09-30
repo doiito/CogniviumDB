@@ -1,6 +1,6 @@
 # ADR 0341：可恢复的生产长稳认证框架
 
-- 状态：Accepted；实现待开始
+- 状态：Accepted；控制面基础实现完成，监督器与真实长稳执行待完成
 - 日期：2026-09-30
 - 关联：ADR-0048、ADR-0053～0058、ADR-0059、ADR-0080～0083、ADR-0172、ADR-0175、ADR-0253、ADR-0328
 
@@ -131,6 +131,11 @@ P50/P95/P99、RSS/磁盘/债务首末峰值、错误与重试、故障/恢复、
 4. 扩展Memory、索引、GraphRAG、retention、容量拒绝、真实daemon credential轮换与kill恢复；
 5. 增加24h/7d/30d、双原生和物理介质运行器，保存不可覆盖原始证据；
 6. 首次正式发布后建立真实N-1 producer/consumer及回滚门禁。
+
+截至提交`9bd347a`，第2步的plan/event/wire/store/aggregate基础已经实现：固定小端wire、CRC+BLAKE3事件链、
+create-new与hard-link no-replace发布、目录同步、单写者锁、尾部pending协调、O(1)聚合内存和等级不升级判定均已进入
+独立safe Rust crate。该结果不包含监督器、真实Database worker、双槽加速状态、最终报告、进程kill矩阵或任何实际时长认证，
+因此整体状态仍为`Partial`，详细证据及开放门禁见[长稳认证控制面验证记录](../SOAK_CERTIFICATION_VERIFICATION.md)。
 
 ## 验收
 
