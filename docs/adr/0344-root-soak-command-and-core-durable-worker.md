@@ -1,6 +1,6 @@
 # ADR 0344：根级长稳命令与 Core Durable 单窗口 Worker
 
-- 状态：Accepted；按本文实施中
+- 状态：Accepted；Core Durable纵向切片已实现，完整production profile仍为Partial
 - 日期：2026-09-30
 - 关联：ADR-0341～0343、ADR-0328
 
@@ -116,6 +116,22 @@ head 与代表性 Strict retrieval oracle 后关闭。无法证明归属或不�
 
 该切片不生成最终发布证书，也不声称已经覆盖完整 production profile。Memory、GraphRAG、索引 generation 生命周期、retention、容量拒绝、
 kill 点矩阵、credential 轮换、最终只读 report、原生 ARM64 和物理 HDD 长期 SLO 仍按 ADR-0342 的完整目标继续推进。
+
+## 实施结果
+
+根`cognivium-soak`已经按本文模块边界交付`init/run/inspect/worker`。`init`在Database I/O前完成四根规范、空目录、
+两两不重叠和易失介质检查；`run`只持有控制写锁并调用通用Process executor；worker使用无锁双读的
+`WorkerControlIdentity`和严格归属验证的`PublishedWorkerRequest`，一次打开Database并只向stdout写固定768字节收据。
+
+`core-durable@1.0`已执行多tenant稳定ingest及同key精确重放、current/固定旧snapshot查询、Strict retrieval、checkpoint、
+Full verify、固定代际backup、verified seed，以及恢复库的独占和ReadOnlyReplica重开验证。该profile明确只接受Smoke；24h/7d/30d
+在完整操作集合和时长证据完成前失败关闭。资源收据记录进程HWM、目录字节和`/proc/self/io`差分，physical字段保持零而不冒充设备证据。
+
+持久workspace ext4上的三窗口进程E2E累计6次ingest、6次current/retrieval、3次历史查询、3次checkpoint/verify和一次
+backup/restore，head连续为0→2→4→6，零失败诊断。另一项E2E让包装进程在真实worker完成业务后丢弃收据并退出23，下一attempt
+逐项重放同一稳定身份并以attempt 2发布唯一事件，最终head仍为2。设备型号为Virtual Disk，故该结果只关闭非tmpfs功能门禁，
+不关闭物理HDD性能、部分ingest/backup/restore精确kill点或双原生门禁。证据见
+[根长稳Worker验证](../SOAK_PRODUCT_WORKER_VERIFICATION.md)。
 
 ## 不采用
 

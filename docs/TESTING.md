@@ -17,6 +17,17 @@ Typed 候选续扫门禁设置持久非 tmpfs 的 `COGNIVIUM_TYPED_CONTINUATION_
 
 本地 x86-64 必须通过 `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`、`cargo test --locked --workspace --all-targets --all-features`、production all-target/all-features build、architecture/formal-doc、SDK/ABI 和完整 E2E。CI 的 `ubuntu-24.04` x86-64 与 `ubuntu-24.04-arm` 原生 ARM64 job 执行同一组阻断门禁，并在编译前同时核对 kernel machine 与 Rust host；两个跨架构backup consumer也执行相同自证。缺少 ARM64 sysroot 的本地 cross compile 失败不能算产品失败，也不能算 ARM64 通过。100k默认配额30对性能报告已完成；1m、物理 HDD cold/warm或其他矩阵未执行时，功能可用不等于对应性能验收完成。详见 [Memory 检索验证记录](MEMORY_RETRIEVAL_VERIFICATION.md)与[双原生架构门禁验证记录](NATIVE_ARCHITECTURE_GATE_VERIFICATION.md)。
 
+本机固定编译工具链位置如下，禁止凭`PATH`或通用`CC`猜测：
+
+- 原生x86-64 GCC根：`/usr/local/gcc-14.2.0`；其中`bin/gcc`不是ARM64编译器；
+- Rust musl builder根：`/base-devp/rust-builder-linux-musl-14.2.0`；
+- ARM64 C/C++/archive工具：builder根下`aarch64-linux-musl/bin/aarch64-linux-musl-gcc`、`g++`和`ar`。
+
+本地ARM64源码/依赖图诊断统一运行`./scripts/check-arm64-cross.sh`。脚本先验证原生和交叉编译器的machine，再把目标专用
+`CC`/`CXX`/`AR`/linker显式传给Cargo并执行locked、offline、全workspace/target/feature检查。不要直接把
+`/usr/local/gcc-14.2.0/bin/gcc`设置成`CC_aarch64_unknown_linux_gnu`；那会让x86汇编器错误处理ARM64汇编。该脚本成功仍只是
+交叉编译诊断，不能替代原生ARM64测试、NEON运行时差分、跨架构互换或性能门禁。
+
 MCP 门禁使用 `./scripts/check-mcp-server.sh` 执行locked/offline测试、strict Clippy、production build、配置失败关闭、secret脱敏及stdio协议互操作；`./scripts/test-mcp-server-e2e.sh`在仓库`target/mcp-e2e/`持久路径启动真实production daemon，并验证discover、乱序JSON-RPC响应关联、工具清单、query转发、stdout纯净、stderr审计与停机verify。该E2E不是性能测试，不得外推HDD或吞吐结论。
 
 MCP真实进程资源门禁设置尚不存在、非tmpfs的`COGNIVIUM_MCP_PROCESS_ROOT`和

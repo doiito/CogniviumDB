@@ -100,6 +100,10 @@ name = "cogniviumd"
 path = "src/bin/cogniviumd.rs"
 
 [[bin]]
+name = "cognivium-soak"
+path = "src/bin/cognivium-soak.rs"
+
+[[bin]]
 name = "cognivium-replication-mirror"
 path = "src/bin/cognivium-replication-mirror.rs"
 
@@ -261,6 +265,8 @@ cognivium-index-scalar = { path = "crates/index-scalar" }
 cognivium-index-ordered = { path = "crates/index-ordered" }
 cognivium-query = { path = "crates/query" }
 cognivium-semantic = { path = "crates/semantic" }
+cognivium-soak-certification = { path = "crates/soak-certification" }
+cognivium-soak-process = { path = "crates/soak-process" }
 cognivium-storage-api = { path = "crates/storage-api" }
 cognivium-storage-columnar = { path = "crates/storage-columnar" }
 cognivium-page-codec = { path = "crates/page-codec" }

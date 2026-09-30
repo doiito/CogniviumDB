@@ -1,6 +1,6 @@
 # ADR 0341：可恢复的生产长稳认证框架
 
-- 状态：Accepted；控制面基础实现完成，监督器与真实长稳执行待完成
+- 状态：Accepted；控制面与 Core Durable 监督器/worker 已实现，完整 production profile 与真实时长认证待完成
 - 日期：2026-09-30
 - 关联：ADR-0048、ADR-0053～0058、ADR-0059、ADR-0080～0083、ADR-0172、ADR-0175、ADR-0253、ADR-0328
 
@@ -132,10 +132,14 @@ P50/P95/P99、RSS/磁盘/债务首末峰值、错误与重试、故障/恢复、
 5. 增加24h/7d/30d、双原生和物理介质运行器，保存不可覆盖原始证据；
 6. 首次正式发布后建立真实N-1 producer/consumer及回滚门禁。
 
-截至提交`9bd347a`，第2步的plan/event/wire/store/aggregate基础已经实现：固定小端wire、CRC+BLAKE3事件链、
-create-new与hard-link no-replace发布、目录同步、单写者锁、尾部pending协调、O(1)聚合内存和等级不升级判定均已进入
-独立safe Rust crate。该结果不包含监督器、真实Database worker、双槽加速状态、最终报告、进程kill矩阵或任何实际时长认证，
-因此整体状态仍为`Partial`，详细证据及开放门禁见[长稳认证控制面验证记录](../SOAK_CERTIFICATION_VERIFICATION.md)。
+第2步的plan/event/wire/store/aggregate基础已经实现：固定小端wire、CRC+BLAKE3事件链、create-new与hard-link no-replace
+发布、目录同步、单写者锁、尾部pending协调、O(1)聚合内存和等级不升级判定均已进入独立safe Rust crate。ADR-0342/0343
+补齐工作负载/请求/收据/诊断合同与有界进程执行器；ADR-0344已完成第3步的Core Durable纵向切片：根监督器不打开Database，
+每窗口独立worker执行稳定幂等写入、current/historical/Strict查询、checkpoint、Full verify、backup和恢复验证，并通过持久ext4
+三窗口及“业务提交后收据丢失”进程E2E。双槽加速状态、最终只读report、第4步完整production工作负载、逐持久边界kill矩阵
+及第5步真实时长/双原生/物理介质仍未完成，因此整体状态仍为`Partial`。详细证据及开放门禁见
+[长稳认证控制面验证记录](../SOAK_CERTIFICATION_VERIFICATION.md)与
+[根长稳Worker验证记录](../SOAK_PRODUCT_WORKER_VERIFICATION.md)。
 
 ## 验收
 

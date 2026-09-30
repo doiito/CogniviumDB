@@ -1,0 +1,136 @@
+use cogniviumdb::engine::MetricsSnapshot;
+use cogniviumdb::model::{EvidenceBundle, IngestResponse, ObservationStatus, QueryResponse};
+
+use crate::error::Result;
+use crate::identity::BusinessIdentity;
+
+#[derive(Debug)]
+pub struct WindowOracle {
+    oracle: blake3::Hasher,
+    distribution: blake3::Hasher,
+}
+
+impl WindowOracle {
+    pub fn new(request_digest: [u8; 32]) -> Self {
+        let mut oracle = blake3::Hasher::new();
+        oracle.update(b"cognivium-soak-window-oracle-v1");
+        oracle.update(&request_digest);
+        let mut distribution = blake3::Hasher::new();
+        distribution.update(b"cognivium-soak-result-distribution-v1");
+        distribution.update(&request_digest);
+        Self {
+            oracle,
+            distribution,
+        }
+    }
+
+    pub fn ingest(&mut self, identity: &BusinessIdentity, response: &IngestResponse) {
+        self.oracle.update(b"ingest");
+        self.oracle.update(&identity.digest());
+        self.oracle.update(&response.commit_seq.to_le_bytes());
+        self.oracle.update(&[status_tag(response.status)]);
+        self.oracle
+            .update(&(response.claim_ids.len() as u64).to_le_bytes());
+        for claim in &response.claim_ids {
+            put_bytes(&mut self.oracle, claim.as_bytes());
+        }
+        self.count(b"ingest_claims", response.claim_ids.len() as u64);
+    }
+
+    pub fn query(&mut self, kind: &[u8], response: &QueryResponse) -> Result<()> {
+        self.oracle.update(b"query");
+        put_bytes(&mut self.oracle, kind);
+        self.oracle.update(&response.snapshot_seq.to_le_bytes());
+        self.oracle.update(&response.valid_time.to_le_bytes());
+        for row in &response.rows {
+            let bytes = serde_json::to_vec(row)?;
+            put_bytes(&mut self.oracle, &bytes);
+        }
+        self.count(kind, response.rows.len() as u64);
+        Ok(())
+    }
+
+    pub fn retrieval(&mut self, response: &EvidenceBundle) {
+        self.oracle.update(b"retrieval");
+        self.oracle.update(&response.snapshot_seq.to_le_bytes());
+        let mut facts = response
+            .facts
+            .iter()
+            .map(|fact| {
+                let mut channels = fact.channels.clone();
+                channels.sort();
+                (fact.claim.id.clone(), fact.score.to_bits(), channels)
+            })
+            .collect::<Vec<_>>();
+        facts.sort();
+        for (claim, score, channels) in &facts {
+            put_bytes(&mut self.oracle, claim.as_bytes());
+            self.oracle.update(&score.to_le_bytes());
+            for channel in channels {
+                put_bytes(&mut self.oracle, channel.as_bytes());
+            }
+        }
+        self.count(b"retrieval_facts", facts.len() as u64);
+        self.count(b"retrieval_evidence", response.evidence.len() as u64);
+    }
+
+    pub fn maintenance(&mut self, kind: &[u8], commit_seq: u64, cardinality: u64) {
+        self.oracle.update(b"maintenance");
+        put_bytes(&mut self.oracle, kind);
+        self.oracle.update(&commit_seq.to_le_bytes());
+        self.oracle.update(&cardinality.to_le_bytes());
+        self.count(kind, cardinality);
+    }
+
+    pub fn finish(self) -> ([u8; 32], [u8; 32]) {
+        (
+            *self.oracle.finalize().as_bytes(),
+            *self.distribution.finalize().as_bytes(),
+        )
+    }
+
+    fn count(&mut self, kind: &[u8], value: u64) {
+        put_bytes(&mut self.distribution, kind);
+        self.distribution.update(&value.to_le_bytes());
+    }
+}
+
+pub fn metrics_digest(metrics: &MetricsSnapshot) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"cognivium-soak-stable-metrics-v1");
+    for value in [
+        metrics.commit_seq,
+        metrics.observations as u64,
+        metrics.claims as u64,
+        metrics.evidence as u64,
+        metrics.storage_head,
+        metrics.storage_base_watermark,
+        metrics.storage_durable_delta_watermark,
+        metrics.index_delta_seq,
+        metrics.claim_index_generation,
+        metrics.claim_vector_index_delta_seq,
+        metrics.claim_vector_index_generation,
+        metrics.claim_graph_index_delta_seq,
+        metrics.claim_graph_index_generation,
+        metrics.resource_index_delta_seq,
+        metrics.resource_index_generation,
+    ] {
+        hasher.update(&value.to_le_bytes());
+    }
+    hasher.update(&[u8::from(metrics.ready), u8::from(metrics.writable)]);
+    *hasher.finalize().as_bytes()
+}
+
+fn status_tag(status: ObservationStatus) -> u8 {
+    match status {
+        ObservationStatus::Committed => 1,
+        ObservationStatus::ReviewRequired => 2,
+        ObservationStatus::Rejected => 3,
+        ObservationStatus::Expired => 4,
+    }
+}
+
+fn put_bytes(hasher: &mut blake3::Hasher, bytes: &[u8]) {
+    hasher.update(&(bytes.len() as u64).to_le_bytes());
+    hasher.update(bytes);
+}

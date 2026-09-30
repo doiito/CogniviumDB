@@ -1,0 +1,37 @@
+#![forbid(unsafe_code)]
+
+#[path = "cognivium_soak/backup_restore.rs"]
+mod backup_restore;
+#[path = "cognivium_soak/cli.rs"]
+mod cli;
+#[path = "cognivium_soak/command.rs"]
+mod command;
+#[path = "cognivium_soak/error.rs"]
+mod error;
+#[path = "cognivium_soak/identity.rs"]
+mod identity;
+#[path = "cognivium_soak/oracle.rs"]
+mod oracle;
+#[path = "cognivium_soak/paths.rs"]
+mod paths;
+#[path = "cognivium_soak/profile.rs"]
+mod profile;
+#[path = "cognivium_soak/resources.rs"]
+mod resources;
+#[path = "cognivium_soak/runtime_config.rs"]
+mod runtime_config;
+#[path = "cognivium_soak/supervisor.rs"]
+mod supervisor;
+#[path = "cognivium_soak/worker.rs"]
+mod worker;
+
+use clap::Parser;
+
+use crate::cli::Cli;
+
+fn main() {
+    if let Err(error) = command::execute(Cli::parse()) {
+        eprintln!("{error}");
+        std::process::exit(1);
+    }
+}

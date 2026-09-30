@@ -967,7 +967,7 @@ fn reconcile_pending_diagnostic(
     Ok(u64::from(!already_committed))
 }
 
-fn load_control_identity(root: &Path) -> Result<(SoakPlan, WorkloadPlan, [u8; 32])> {
+pub(crate) fn load_control_identity(root: &Path) -> Result<(SoakPlan, WorkloadPlan, [u8; 32])> {
     let plan_bytes = read_exact_file::<PLAN_BYTES>(&root.join(PLAN_FILE), "soak plan")?;
     let plan = SoakPlan::decode(&plan_bytes)?;
     let plan_digest = plan.digest()?;
@@ -984,7 +984,7 @@ fn load_control_identity(root: &Path) -> Result<(SoakPlan, WorkloadPlan, [u8; 32
     Ok((plan, workload, plan_digest))
 }
 
-fn validate_root_namespace(root: &Path) -> Result<()> {
+pub(crate) fn validate_root_namespace(root: &Path) -> Result<()> {
     let mut seen = [false; 8];
     let entries = fs::read_dir(root).map_err(|error| io("read soak root", error))?;
     for entry in entries {

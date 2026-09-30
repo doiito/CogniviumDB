@@ -19,6 +19,7 @@ mod protocol_wire;
 mod runner;
 mod store;
 mod wire;
+mod worker_identity;
 mod workload;
 mod workload_wire;
 
@@ -36,6 +37,7 @@ pub use runner::{
     WindowExecutor, WindowFailure, WindowOutcome,
 };
 pub use store::SoakStore;
+pub use worker_identity::WorkerControlIdentity;
 pub use workload::{WorkloadKey, WorkloadPlan, WorkloadProvider, WorkloadRegistry};
 
 #[cfg(test)]

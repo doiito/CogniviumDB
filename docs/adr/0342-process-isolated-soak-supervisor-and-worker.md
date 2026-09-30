@@ -1,6 +1,6 @@
 # ADR 0342：进程隔离的长稳监督器、Worker 与工作负载合同
 
-- 状态：Accepted；通用协议、工作负载、失败attempt链、runner与只读inspect已实现，Process executor/worker待完成
+- 状态：Accepted；通用控制面、Process executor与Core Durable真实worker已实现，完整production profile仍为Partial
 - 日期：2026-09-30
 - 关联：ADR-0172、ADR-0175、ADR-0253、ADR-0328、ADR-0341
 
@@ -128,7 +128,10 @@ allowlist环境，关闭无关stdin，并不通过shell启动子进程。
 尾部pending协调、成功event attempt与失败前缀的精确绑定、对象安全单attempt runner、成功event v1.1证据投影，
 以及共享锁保护且零协调的只读inspect也已完成。ADR-0343又交付独立`cognivium-soak-process`：耐久请求发布/恢复与重启
 复用、非阻塞固定stdout/stderr、环境清除、独立进程组、单调deadline、TERM/KILL/wait及独立进程故障矩阵已经实现。
-根产品命令、真实Database worker、业务稳定幂等键和非tmpfs多窗口E2E仍未完成，因此本ADR整体仍为`Partial`。
+ADR-0344又交付根`cognivium-soak`命令、无锁不可变worker身份读取、严格请求归属、稳定业务身份及Core Durable真实
+Database窗口；非tmpfs ext4的三窗口E2E已经覆盖同key重放、current/历史/Strict retrieval、checkpoint、verify和一次
+backup/restore，收据丢失后的下一attempt也已收敛。本ADR仍为`Partial`，因为完整production profile、部分提交及
+backup/restore逐边界kill矩阵、最终report、真实24h/7d/30d、物理HDD和双原生仍未关闭。
 
 ## 验收
 

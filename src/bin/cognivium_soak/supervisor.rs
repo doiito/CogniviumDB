@@ -1,0 +1,204 @@
+use std::ffi::OsString;
+use std::fs;
+use std::path::Path;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use cognivium_soak_certification::{
+    Architecture, CertificationDecision, CertificationTier, FailureStage, RunnerStep, SoakRunner,
+    SoakStore,
+};
+use cognivium_soak_process::{ProcessExecutor, ProcessExecutorConfig, ProcessLimits};
+
+use crate::cli::RunArgs;
+use crate::error::{AppError, Result};
+use crate::identity::hex;
+use crate::paths::RuntimeRoots;
+use crate::profile;
+use crate::runtime_config::{RuntimeConfig, expected_formats_digest};
+
+pub fn run(args: &RunArgs) -> Result<()> {
+    let roots = RuntimeRoots::existing(&args.roots)?;
+    let mut store = SoakStore::open(&roots.control)?;
+    profile::validate_for_plan(store.plan(), store.workload())?;
+    if roots.volatile_test_only && store.plan().tier != CertificationTier::Smoke {
+        roots.reject_volatile()?;
+    }
+    if store.plan().architecture
+        != Architecture::current()
+            .ok_or_else(|| AppError::invalid("supervisor architecture is unsupported"))?
+        || store.plan().expected_formats_digest != expected_formats_digest()
+    {
+        return Err(AppError::invalid(
+            "supervisor architecture or expected format set differs from the plan",
+        ));
+    }
+    RuntimeConfig::new(&roots, store.workload())?.validate_plan(store.plan())?;
+    let program = worker_program(args.worker_program.as_deref())?;
+    let fixed_arguments = worker_arguments(&roots);
+    let process_config = ProcessExecutorConfig::new(
+        program,
+        fixed_arguments,
+        args.inherit_env.clone(),
+        ProcessLimits {
+            poll_interval: Duration::from_millis(args.poll_interval_ms),
+            terminate_grace: Duration::from_millis(args.terminate_grace_ms),
+            pipe_drain_grace: Duration::from_millis(args.pipe_drain_grace_ms),
+            max_stderr_bytes: args.max_stderr_bytes,
+        },
+    )?;
+    let mut executor = ProcessExecutor::open(&roots.control, process_config)?;
+    let mut invocation_attempts = 0_u64;
+
+    loop {
+        let aggregate = store.aggregate()?;
+        if complete(store.plan().tier, store.plan().min_windows, &aggregate) {
+            print_summary(&aggregate, roots.volatile_test_only)?;
+            return Ok(());
+        }
+        if args
+            .max_attempts
+            .is_some_and(|maximum| invocation_attempts >= maximum)
+        {
+            return Err(AppError::limit(
+                "this supervisor invocation reached --max-attempts before completion",
+            ));
+        }
+        let issued = unix_ms()?;
+        let step = SoakRunner::new(&mut store).run_next(&mut executor, issued)?;
+        invocation_attempts = invocation_attempts
+            .checked_add(1)
+            .ok_or_else(|| AppError::limit("supervisor attempt count overflows"))?;
+        print_step(&step)?;
+    }
+}
+
+fn complete(
+    tier: CertificationTier,
+    min_windows: u64,
+    aggregate: &cognivium_soak_certification::SoakAggregate,
+) -> bool {
+    match tier {
+        CertificationTier::Smoke => aggregate.event_count >= min_windows,
+        _ => aggregate.decision == CertificationDecision::Eligible,
+    }
+}
+
+fn worker_program(override_path: Option<&Path>) -> Result<std::path::PathBuf> {
+    let path = match override_path {
+        Some(path) => path.to_path_buf(),
+        None => std::env::current_exe().map_err(|error| {
+            AppError::new(
+                "SOAK_COMMAND_IO",
+                format!("resolve current executable: {error}"),
+            )
+        })?,
+    };
+    let canonical = fs::canonicalize(&path).map_err(|error| {
+        AppError::new(
+            "SOAK_COMMAND_IO",
+            format!("resolve worker executable: {error}"),
+        )
+    })?;
+    if canonical != path {
+        return Err(AppError::invalid(
+            "worker executable path must be canonical and contain no symlink",
+        ));
+    }
+    Ok(canonical)
+}
+
+fn worker_arguments(roots: &RuntimeRoots) -> Vec<OsString> {
+    vec![
+        OsString::from("worker"),
+        OsString::from("--control-root"),
+        roots.control.as_os_str().to_owned(),
+        OsString::from("--database-root"),
+        roots.database.as_os_str().to_owned(),
+        OsString::from("--backup-root"),
+        roots.backups.as_os_str().to_owned(),
+        OsString::from("--restore-root"),
+        roots.restores.as_os_str().to_owned(),
+    ]
+}
+
+fn print_step(step: &RunnerStep) -> Result<()> {
+    let value = match step {
+        RunnerStep::EventCommitted { request, event } => serde_json::json!({
+            "status":"event_committed",
+            "sequence":request.sequence,
+            "attempt":request.attempt,
+            "event_digest":hex(&event.digest()),
+            "database_head":event.event().database_head_after,
+            "active_ns":event.event().active_ns,
+        }),
+        RunnerStep::AttemptFailed {
+            request,
+            diagnostic,
+        } => {
+            let diagnostic = diagnostic.diagnostic();
+            serde_json::json!({
+                "status":"attempt_failed",
+                "sequence":request.sequence,
+                "attempt":request.attempt,
+                "stage":failure_stage_name(diagnostic.stage),
+                "error_code":diagnostic.error_code,
+                "exit_code":diagnostic.exit_code,
+                "terminating_signal":diagnostic.terminating_signal,
+                "timed_out":diagnostic.timed_out,
+                "stderr_bytes":diagnostic.stderr_observed_bytes,
+            })
+        }
+    };
+    println!("{}", serde_json::to_string(&value)?);
+    Ok(())
+}
+
+fn print_summary(
+    aggregate: &cognivium_soak_certification::SoakAggregate,
+    volatile_test_only: bool,
+) -> Result<()> {
+    let value = serde_json::json!({
+        "status":"complete",
+        "event_count":aggregate.event_count,
+        "active_ns":aggregate.active_ns,
+        "database_head":aggregate.final_database_head,
+        "decision":decision_name(aggregate.decision),
+        "certified":aggregate.decision == CertificationDecision::Eligible,
+        "volatile_test_only":volatile_test_only,
+        "final_event_digest":hex(&aggregate.final_event_digest),
+    });
+    println!("{}", serde_json::to_string(&value)?);
+    Ok(())
+}
+
+fn unix_ms() -> Result<u64> {
+    u64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| AppError::invalid("system clock is before the Unix epoch"))?
+            .as_millis(),
+    )
+    .map_err(|_| AppError::limit("Unix time exceeds u64 milliseconds"))
+}
+
+const fn failure_stage_name(stage: FailureStage) -> &'static str {
+    match stage {
+        FailureStage::RequestPublication => "request_publication",
+        FailureStage::WorkerSpawn => "worker_spawn",
+        FailureStage::WorkerWait => "worker_wait",
+        FailureStage::WorkerTimeout => "worker_timeout",
+        FailureStage::WorkerExit => "worker_exit",
+        FailureStage::ReceiptRead => "receipt_read",
+        FailureStage::ReceiptDecode => "receipt_decode",
+        FailureStage::ReceiptValidation => "receipt_validation",
+        FailureStage::EventPublication => "event_publication",
+    }
+}
+
+const fn decision_name(decision: CertificationDecision) -> &'static str {
+    match decision {
+        CertificationDecision::SmokeOnly => "smoke_only",
+        CertificationDecision::Incomplete => "incomplete",
+        CertificationDecision::Eligible => "eligible",
+    }
+}

@@ -1234,6 +1234,8 @@ dependencies = [
  "cognivium-retention-paged",
  "cognivium-scalar",
  "cognivium-semantic",
+ "cognivium-soak-certification",
+ "cognivium-soak-process",
  "cognivium-storage-api",
  "cognivium-storage-columnar",
  "cognivium-storage-local",

@@ -12,7 +12,7 @@ use cognivium_soak_certification::{
 use tempfile::tempdir;
 
 use crate::request_store::RequestStore;
-use crate::{ProcessExecutor, ProcessExecutorConfig, ProcessLimits};
+use crate::{ProcessExecutor, ProcessExecutorConfig, ProcessLimits, PublishedWorkerRequest};
 
 fn workload(deadline_ms: u64) -> WorkloadPlan {
     WorkloadPlan {
@@ -238,6 +238,41 @@ fn request_store_reuses_original_time_and_recovers_pending() {
         requests
             .join("00000000000000000000-0000000002.request")
             .exists()
+    );
+}
+
+#[test]
+fn worker_request_is_bound_to_the_canonical_control_namespace() {
+    let temporary = tempdir().unwrap();
+    let workload = workload(5_000);
+    let plan = plan(&workload);
+    let proposed = request(&plan, &workload, unix_ms());
+    let (root, _store) = initialized_root(temporary.path(), &plan, &workload);
+    let published = RequestStore::open(&root)
+        .unwrap()
+        .publish_or_reuse(&plan, &workload, &proposed)
+        .unwrap();
+
+    let opened = PublishedWorkerRequest::open(&root, &published.path, &plan, &workload).unwrap();
+    assert_eq!(opened.control_root(), root);
+    assert_eq!(opened.path(), published.path);
+    assert_eq!(opened.request(), &proposed);
+
+    let escaped = temporary.path().join("escaped.request");
+    fs::copy(opened.path(), &escaped).unwrap();
+    assert_eq!(
+        PublishedWorkerRequest::open(&root, &escaped, &plan, &workload)
+            .unwrap_err()
+            .code,
+        "SOAK_PROCESS_INVALID"
+    );
+    let link = root.join("state/requests/00000000000000000001-0000000001.request");
+    symlink(opened.path(), &link).unwrap();
+    assert_eq!(
+        PublishedWorkerRequest::open(&root, &link, &plan, &workload)
+            .unwrap_err()
+            .code,
+        "SOAK_PROCESS_INVALID"
     );
 }
 

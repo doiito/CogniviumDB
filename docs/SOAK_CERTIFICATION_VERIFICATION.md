@@ -2,8 +2,9 @@
 
 ## 结论
 
-提交`9bd347a`实现了ADR-0341第2步的独立`soak-certification`控制面基础；后续ADR-0342/0343增量增加了
-工作负载/进程收据合同、失败attempt链、单attempt runner、只读inspect和独立有界Process executor。它能持久保存冻结计划、工作负载和不可变窗口事件，
+ADR-0341第2步实现了独立`soak-certification`控制面基础；后续ADR-0342/0343增量增加了工作负载/进程收据合同、
+失败attempt链、单attempt runner、只读inspect和独立有界Process executor；ADR-0344进一步接通根命令和真实Database
+Core Durable worker。它能持久保存冻结计划、工作负载和不可变窗口事件，
 在重开时从事件authority顺序重算链与聚合，并严格区分`smoke`、24小时、7天和30天等级。它不是一次长稳运行证书，
 也没有把尚不存在的上一正式版本兼容标记为通过；项目整体“长稳和升级”状态由`Planned`提升为`Partial`。
 
@@ -52,6 +53,10 @@
   单一循环以固定buffer交替排空；stdout只保留768字节和尾随状态，stderr只摘要有界前缀。worker位于独立进程组，deadline/
   输出越界按TERM→grace→KILL推进，后代持管道也受drain grace约束，所有路径wait回收。
 - 两个crate均禁止`unsafe`且不依赖Engine、HTTP、索引或存储实现；所有生产源码文件均满足3000行硬上限。
+- worker可在监督器持有写锁时无锁双读不可变plan/workload/owner，并只接受精确位于控制根`state/requests`内的规范最终请求；
+  路径逃逸、symlink、权限/长度或业务身份不符均在Database打开前失败关闭。
+- 根`cognivium-soak init/run/inspect/worker`已接通真实Database窗口。当前`core-durable@1.0`只允许Smoke，覆盖稳定幂等ingest、
+  current/historical/Strict retrieval、checkpoint、Full verify、backup和恢复库独占/只读重开；监督器不打开Database，worker不写控制authority。
 
 ## 自动验证
 
@@ -59,10 +64,16 @@
 
 ```text
 cargo test -p cognivium-soak-certification
-37 passed; 0 failed
+39 passed; 0 failed
 
 cargo test -p cognivium-soak-process
-13 passed; 0 failed
+14 passed; 0 failed
+
+cargo test --bin cognivium-soak
+6 passed; 0 failed
+
+cargo test --test soak_product_process -- --nocapture
+2 passed; 0 failed
 
 cargo clippy -p cognivium-soak-certification --all-targets --all-features -- -D warnings
 passed
@@ -73,7 +84,7 @@ passed
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 passed
 
-cargo build --workspace --all-targets --all-features --profile production
+cargo build --locked --workspace --all-targets --all-features --profile production
 passed
 
 cargo test --workspace --all-targets --all-features
@@ -85,21 +96,21 @@ ARCHITECTURE PASS
 ./scripts/check-formal-docs.sh
 FORMAL REFERENCE PASS
 
-cargo check -p cognivium-soak-process --all-targets \
-  --target aarch64-unknown-linux-gnu --features blake3/no_neon
-passed
+./scripts/check-arm64-cross.sh
+passed; full workspace/all targets/all features
 ```
 
-ARM64命令只证明Rust源码和依赖图可为该target编译；`blake3/no_neon`只用于没有ARM C sysroot的本机交叉环境，
-不能替代原生ARM64上的NEON构建、golden执行、进程恢复或性能认证。固定wire golden现覆盖plan、event、workload、request、
+ARM64命令使用固定GCC 14.2.0 AArch64 C工具链且没有关闭NEON编译路径，但仍只证明源码和依赖图可为该target编译，
+不能替代原生ARM64上的NEON执行、golden执行、进程恢复或性能认证。固定wire golden现覆盖plan、event、workload、request、
 receipt和diagnostic完整字节；专项负例覆盖损坏、未知版本、截断、尾随、reserved、plan/workload错配、不可达时长、
 请求/收据/进程时间包络漂移、操作数/identity/gap伪造、锁竞争、幂等重试、只读pending检查、尾部pending两种崩溃事实、
-未知成员及符号链接。
+未知成员及符号链接。根进程E2E另在workspace持久ext4上覆盖三次独立worker重启、backup/restore，以及完整业务提交后丢失
+收据、下一attempt按相同业务身份重放并收敛；设备型号为Virtual Disk，因此不构成物理HDD证据。
 
 ## 尚未完成，不能据此宣称
 
-- `cognivium-soak`监督器、每窗口独立Database worker、稳定业务幂等键和真实Knowledge/query/verify/checkpoint/backup/restore负载；
-- Process executor已经完成；仍缺根命令集成、双槽加速state、只读最终报告及主机/内核/文件系统/leaf-device/延迟分布证据；
+- 完整production profile仍缺Memory、GraphRAG、索引build/activate/catch-up/reclaim、retention、容量拒绝、credential轮换和受控fault；
+- 双槽加速state、只读最终报告及主机/内核/文件系统/leaf-device/延迟分布证据；
 - 每个持久边界的注入Error/panic/独立进程kill矩阵，以及非tmpfs持久盘上的多窗口重启smoke；
 - 真实near-full/ENOSPC、daemon credential轮换、静态数据密钥/KMS、24小时/7天/30天运行；
 - 当前提交原生x86-64和ARM64、物理HDD/NVMe介质与长期资源/SLO认证；

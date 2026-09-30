@@ -273,7 +273,7 @@ fn require_identity(existing: &WindowRequest, proposed: &WindowRequest) -> Resul
     Ok(())
 }
 
-fn canonical_directory(path: &Path, context: &str) -> Result<PathBuf> {
+pub(crate) fn canonical_directory(path: &Path, context: &str) -> Result<PathBuf> {
     if !path.is_absolute() {
         return Err(invalid(format!("{context} path must be absolute")));
     }
@@ -290,7 +290,7 @@ fn canonical_directory(path: &Path, context: &str) -> Result<PathBuf> {
     Ok(canonical)
 }
 
-fn read_request(
+pub(crate) fn read_request(
     path: &Path,
     plan: &SoakPlan,
     workload: &WorkloadPlan,
@@ -365,7 +365,7 @@ fn pending_name(sequence: u64, attempt: u32) -> String {
     format!(".{sequence:020}-{attempt:010}.pending")
 }
 
-fn parse_request_name(name: &str) -> Option<(u64, u32)> {
+pub(crate) fn parse_request_name(name: &str) -> Option<(u64, u32)> {
     parse_name(name, "", ".request")
 }
 

@@ -1,6 +1,6 @@
 # ADR 0343：有界长稳进程执行器与耐久请求恢复
 
-- 状态：Accepted；通用Process executor已实现，根产品worker接入与真实持久盘E2E待完成
+- 状态：Accepted；通用Process executor与Core Durable产品接入已实现，完整长期认证仍为Partial
 - 日期：2026-09-30
 - 关联：ADR-0341、ADR-0342
 
@@ -126,8 +126,9 @@ TERM后KILL并wait。13项独立进程/持久状态测试覆盖精确、短、�
 allowlist、stdin EOF及argv请求路径。x86-64测试与strict Clippy通过；无ARM C sysroot的本机使用`blake3/no_neon`只完成ARM64
 Rust依赖图交叉检查，原生NEON执行仍保持开放。
 
-该结果关闭通用Process executor软件合同，但没有实现`cognivium-soak`命令或真实Database worker，也没有完成非tmpfs多窗口
-业务smoke、每个Database提交/backup/restore kill点、原生双架构执行和物理HDD长稳，因此整体长稳认证仍为`Partial`。
+ADR-0344已经在不改变本crate依赖方向的前提下接入根`cognivium-soak`和真实Database worker；非tmpfs ext4三窗口E2E及
+“业务完成后丢失收据→下一attempt稳定重放”进程测试通过。该结果关闭通用Process executor及首个产品接入软件合同，但尚未完成
+每个Database提交/backup/restore kill点、原生双架构执行、物理HDD长稳和完整production profile，因此整体长稳认证仍为`Partial`。
 
 ## 不采用
 

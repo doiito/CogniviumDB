@@ -10,7 +10,8 @@ use crate::{
     CompletedWindow, ControlLimits, Coverage, CoverageMinimums, FailureStage, OperationCounts,
     PendingPublication, ResourceObservation, RunnerStep, SoakEvent, SoakPlan, SoakRunner,
     SoakStore, StderrEvidence, WindowExecution, WindowExecutor, WindowFailure, WindowReceipt,
-    WindowRequest, WorkloadKey, WorkloadPlan, WorkloadProvider, WorkloadRegistry,
+    WindowRequest, WorkerControlIdentity, WorkloadKey, WorkloadPlan, WorkloadProvider,
+    WorkloadRegistry,
 };
 
 #[derive(Debug)]
@@ -1316,6 +1317,41 @@ fn read_only_inspection_uses_a_shared_lock_and_never_reconciles_pending() {
     let reopened = SoakStore::open(&root).unwrap();
     assert_eq!(reopened.event_count(), 1);
     assert!(!pending.exists());
+}
+
+#[test]
+fn worker_identity_reads_immutable_control_files_while_writer_is_locked() {
+    let temporary = tempdir().unwrap();
+    let root = temporary.path().join("soak");
+    let (plan, workload) = bound_plan(CertificationTier::Smoke);
+    let store = SoakStore::initialize(&root, plan.clone(), workload.clone()).unwrap();
+
+    let identity = WorkerControlIdentity::load(&root).unwrap();
+    assert_eq!(identity.plan(), &plan);
+    assert_eq!(identity.workload(), &workload);
+    assert_eq!(identity.plan_digest(), plan.digest().unwrap());
+    assert_eq!(store.event_count(), 0);
+}
+
+#[test]
+fn worker_identity_rejects_noncanonical_root_and_damaged_owner() {
+    let temporary = tempdir().unwrap();
+    let root = temporary.path().join("soak");
+    let (plan, workload) = bound_plan(CertificationTier::Smoke);
+    drop(SoakStore::initialize(&root, plan, workload).unwrap());
+
+    let noncanonical = root.join("events/..");
+    assert_eq!(
+        WorkerControlIdentity::load(&noncanonical).unwrap_err().code,
+        "SOAK_INVALID"
+    );
+    let mut owner = fs::read(root.join("OWNER.bin")).unwrap();
+    owner[31] ^= 1;
+    fs::write(root.join("OWNER.bin"), owner).unwrap();
+    assert_eq!(
+        WorkerControlIdentity::load(&root).unwrap_err().code,
+        "SOAK_CORRUPT"
+    );
 }
 
 #[test]
