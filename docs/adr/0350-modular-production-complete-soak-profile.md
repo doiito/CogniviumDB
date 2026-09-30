@@ -1,6 +1,6 @@
 # ADR 0350：模块化 Production Complete 长稳工作负载
 
-- 状态：Implemented foundation；注册表与确定性窗口程序完成，完整业务执行仍为 Partial
+- 状态：Implemented foundation and business bundle slice；完整业务执行仍为 Partial
 - 日期：2026-10-01
 - 关联：ADR-0341～0349、ADR-0085、ADR-0103、ADR-0206、ADR-0330～0337
 
@@ -67,7 +67,11 @@ worker 打开后的物理 head 只能位于窗口程序允许的提交序位集�
 
 批量维护不得让实际提交数成为不可证明的随机量：
 
-- Memory profile 写入带固定过期时间的非 Working memory；TTL 周期按计划覆盖自上次周期以来的确切候选，逐项内部幂等提交必须与账本一致；
+- Memory profile写入带固定过期时间的Working memory。TTL不能按窗口数猜测哪些记录已经到期：每个到期cadence必须按tenant执行一次
+  有界、原子、幂等的batch。首次调用在同一commit guard下以耐久request的`issued_unix_ms`为cutoff冻结候选ID/version/expiry，
+  在一个WAL事务内写入全部tombstone、候选摘要、数量和batch幂等响应；零候选同样形成一个确定性维护提交。重试返回完全相同的
+  batch响应，不能因墙钟继续前进而选择另一集合。每tenant batch分别占一个已规划提交序位，输入速率、`max_items`和债务上限必须证明
+  backlog有界；
 - retention 只消费由本 profile 创建、已进入当前 active retention generation 的到期 Artifact，候选和依赖数必须与 authority 预计算一致；
 - index build、activate、catch-up、rollback/reclaim 的每次 catalog 提交分别占用稳定序位；即使回收集合为空也不能模糊计数；
 - no-op 维护仍可形成一个逻辑操作和延迟样本，但不得虚报数据回收或 head 增长。
@@ -205,9 +209,15 @@ Smoke 证明功能和恢复语义但永远 `certified=false`。非 Smoke plan �
 - Core worker 已消费该账本，真实三窗口、收据丢失重放及660场故障恢复矩阵全部无回归；
 - 未完成 profile 在控制目录发布前失败关闭，不能产生不可执行的认证 authority。
 
-全 workspace/all-target/all-feature 测试、strict Clippy、production build、正式文档、架构及固定 GCC 14.2.0 ARM64 交叉门禁通过。
-精确命令、结果和开放项见[专项验证记录](../SOAK_PRODUCTION_PROFILE_FOUNDATION_VERIFICATION.md)。实施顺序第3～8步继续开放，
-因此本 ADR 和“长稳和升级”保持 `Partial`。
+提交`d6bbff8`完成第3步，将worker收敛为181行调度器，并拆出knowledge/retrieval/maintenance模块，Core三窗口和收据丢失重放
+无回归。提交`2f1bf83`与`be5cc26`部分完成第4步：公开API支持可选确定性Provenance/ExecutionReceipt ID；首窗口真实执行并重放
+Knowledge/Resource/Provenance/ExecutionReceipt与持久/到期Memory，完成固定snapshot的Memory联合查询、current/historical/strict
+hybrid retrieval和非零邻接GraphRAG。默认首窗口首次执行与整窗重放均精确收敛head 20并通过full verify。
+
+全库462项常规测试、soak binary 18项常规测试、Core真实进程E2E、workspace strict Clippy、production build、正式文档、架构及
+固定GCC 14.2.0 ARM64交叉门禁通过。精确命令、结果和边界见[基础验证](../SOAK_PRODUCTION_PROFILE_FOUNDATION_VERIFICATION.md)和
+[业务Bundle验证](../SOAK_PRODUCTION_BUSINESS_BUNDLE_VERIFICATION.md)。TTL原子batch、learned-sparse、graph analytics、索引、
+retention和恢复证明仍开放，profile继续在控制目录发布前失败关闭，因此本ADR和“长稳和升级”保持`Partial`。
 
 ## 不采用
 
