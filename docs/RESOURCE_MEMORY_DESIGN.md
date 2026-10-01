@@ -10,7 +10,7 @@
 
 - `resource-ledger`：Resource、Entity、Artifact、Chunk 的类型化 envelope、不可变 version 和 tenant/scope 不变量。
 - `memory`：Working、Episodic、Procedural、Reflective 记忆；Semantic 记忆始终引用 Claim，不复制真相。
-- `memory_ttl`：current Working到期目录、有界游标选择、锁内版本复核和逐项持久tombstone；不承担调度线程或物理擦除。
+- `memory_ttl`：current Working到期目录、有界游标选择，以及每tenant请求一个原子幂等批次的全量预验证、tombstone与typed replay；不承担调度线程或物理擦除。
 - `provenance`：不透明 ExternalProvenanceRef 和 ExecutionReceipt，只验证 ID、digest、时间和租户关系。
 - `cdc`：按 `(tenant, consumer, commit_seq, event_id)` 管理 cursor。ack 为单调幂等的 durable management transaction。
 - `engine`：仍是唯一提交协调者，所有对象与 outbox/audit 共享 commit sequence。
@@ -40,7 +40,7 @@
 - `DELETE /v1/resources/{kind}/{id}`
 - `POST /v1/memories` / `GET /v1/memories` / `DELETE /v1/memories/{id}`
 - `POST /v1/memories/search`
-- `POST /v1/memories/maintenance/reap-expired`（要求`memory.manage`）
+- `POST /v1/memories/maintenance/reap-expired`（要求`memory.manage`和`Idempotency-Key`）
 - `POST /v1/provenance/refs`
 - `POST /v1/execution-receipts` / `GET /v1/execution-receipts/{id}`
 - `GET /v1/events/outbox?consumer=...&after_seq=...`
@@ -52,6 +52,6 @@
 
 - 每类对象的校验、幂等、expected-version、tombstone 和恢复测试。
 - Chunk/Receipt/provenance 跨租户引用测试。
-- Working memory TTL边界、目录投影、稳定分页、续期/删除竞争、双worker、WAL不确定性、checkpoint/backup/restart与审计/Outbox测试。
+- Working memory TTL边界、目录投影、稳定分页、空/多候选单提交、后部坏候选零修改、并发同key、请求漂移冲突、WAL不确定性、checkpoint/backup/restart typed replay与单批审计/Outbox测试。
 - CDC cursor 单调性、重放、ack 幂等、多消费者隔离和恢复测试。
 - 权威读路径在派生索引过期时仍不泄露 tombstone/TTL 对象。

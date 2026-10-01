@@ -1,6 +1,6 @@
 # ADR 0351：Memory TTL 原子幂等批处理
 
-- 状态：Accepted；实现与验证进行中
+- 状态：Implemented；软件合同门禁完成，物理HDD/原生ARM64/长期性能门禁开放
 - 日期：2026-10-01
 - 关联：ADR-0103、ADR-0350
 
@@ -85,7 +85,9 @@ profile 的 `max_items`、Memory 输入速率和 cadence 必须证明每租户 b
 - Production Complete 首窗口及整窗重放精确 head、Core profile 无回归；
 - workspace test、strict Clippy、production build、正式文档/架构和 x86-64/ARM64 编译门禁。
 
-在上述实现和证据全部完成前，本 ADR 与 Production Complete profile 均保持未完成状态。
+上述软件实现和自动化证据已经完成，详见
+[Memory TTL原子批处理验证](../MEMORY_TTL_ATOMIC_BATCH_VERIFICATION.md)。本ADR的事务合同标记为Implemented；
+指定物理HDD、原生ARM64执行和长期性能仍是上层非功能门禁，Production Complete profile也因其他开放业务域继续保持`Partial`。
 
 ## 不采用
 

@@ -1284,9 +1284,18 @@ paths:
     post:
       security: [{ bearerAuth: [] }]
       description: >-
-        Runs a tenant-scoped bounded TTL maintenance batch. Requires memory.manage.
-        Each tombstone is an independent durable transaction; retry from the returned
-        cursor or from the beginning to converge after interruption.
+        Runs one tenant-scoped bounded, atomic and idempotent TTL maintenance batch.
+        Requires memory.manage. The first request freezes its effective cutoff and ordered
+        candidates under the commit guard, then durably commits every tombstone with one
+        shared commit sequence; an empty candidate set is also one durable commit. An exact
+        retry returns the original typed receipt, while reuse of the key with a different
+        request fails with conflict. A pre-WAL deadline or validation failure has no effect;
+        the operation never returns partial batch success.
+      parameters:
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 512 }
       requestBody:
         required: true
         content:
@@ -1316,26 +1325,46 @@ paths:
               schema:
                 type: object
                 required:
+                  - batch_id
+                  - request_digest
+                  - candidate_digest
                   - cutoff
                   - scanned
                   - reaped
                   - concurrent_skips
+                  - commit_seq
+                  - last_commit_seq
                   - deadline_exhausted
+                  - idempotent_replay
                 properties:
+                  batch_id:
+                    type: string
+                    pattern: '^memory-expiry-batch:[0-9a-f]{64}$'
+                  request_digest: { type: string, pattern: '^[0-9a-f]{64}$' }
+                  candidate_digest: { type: string, pattern: '^[0-9a-f]{64}$' }
                   cutoff: { type: integer, format: int64 }
                   scanned: { type: integer, minimum: 0 }
                   reaped: { type: integer, minimum: 0 }
                   concurrent_skips: { type: integer, minimum: 0 }
-                  last_commit_seq: { type: integer, format: int64, minimum: 0 }
+                  commit_seq: { type: integer, format: int64, minimum: 1 }
+                  last_commit_seq:
+                    type: [integer, 'null']
+                    format: int64
+                    minimum: 1
                   next_after:
                     type: object
+                    additionalProperties: false
                     required: [expires_at, memory_id]
                     properties:
                       expires_at: { type: integer, format: int64 }
-                      memory_id: { type: string }
+                      memory_id: { type: string, minLength: 1, maxLength: 4096 }
                   deadline_exhausted: { type: boolean }
-        "400": { description: Invalid cutoff, cursor, batch size or deadline }
+                  idempotent_replay: { type: boolean }
+        "400": { description: Missing idempotency key or invalid cutoff, cursor, batch size or deadline }
         "403": { description: memory.manage capability denied before body extraction }
+        "408": { description: Deadline expired before the WAL append; no batch committed }
+        "409": { description: Idempotency key was used by a different request or operation }
+        "503": { description: Candidate metadata, WAL or storage resource admission rejected before commit }
   /v1/memories/{id}:
     delete:
       security: [{ bearerAuth: [] }]

@@ -1,6 +1,6 @@
 # ADR 0350：模块化 Production Complete 长稳工作负载
 
-- 状态：Implemented foundation and business bundle slice；完整业务执行仍为 Partial
+- 状态：Implemented foundation, business bundle and Memory TTL batch slices；完整业务执行仍为 Partial
 - 日期：2026-10-01
 - 关联：ADR-0341～0349、ADR-0085、ADR-0103、ADR-0206、ADR-0330～0337
 
@@ -214,10 +214,16 @@ Smoke 证明功能和恢复语义但永远 `certified=false`。非 Smoke plan �
 Knowledge/Resource/Provenance/ExecutionReceipt与持久/到期Memory，完成固定snapshot的Memory联合查询、current/historical/strict
 hybrid retrieval和非零邻接GraphRAG。默认首窗口首次执行与整窗重放均精确收敛head 20并通过full verify。
 
-全库462项常规测试、soak binary 18项常规测试、Core真实进程E2E、workspace strict Clippy、production build、正式文档、架构及
-固定GCC 14.2.0 ARM64交叉门禁通过。精确命令、结果和边界见[基础验证](../SOAK_PRODUCTION_PROFILE_FOUNDATION_VERIFICATION.md)和
-[业务Bundle验证](../SOAK_PRODUCTION_BUSINESS_BUNDLE_VERIFICATION.md)。TTL原子batch、learned-sparse、graph analytics、索引、
-retention和恢复证明仍开放，profile继续在控制目录发布前失败关闭，因此本ADR和“长稳和升级”保持`Partial`。
+ADR-0351进一步完成第4步中的Memory TTL切片：TTL cadence为每tenant规划一个原子幂等batch；默认第二窗口在head 20上执行
+16个业务提交、4个Memory写入和4个tenant batch后精确到head 44，整窗重放保持head 44。worker核对计划序位、batch ID、
+request/candidate摘要、零部分成功和typed replay；空候选仍占一个计划提交。并发同key、请求漂移、后部坏候选WAL前拒绝、WAL不确定性、
+重启/backup恢复和production HTTP E2E均通过。
+
+全工作区all-target/all-feature测试、soak binary 18项常规测试、660场Core业务持久边界矩阵、Core真实进程E2E、strict Clippy、
+GCC 14.2.0 production build、正式文档、架构及固定GCC 14.2.0 ARM64交叉门禁通过。精确命令、结果和边界见
+[基础验证](../SOAK_PRODUCTION_PROFILE_FOUNDATION_VERIFICATION.md)、[业务Bundle验证](../SOAK_PRODUCTION_BUSINESS_BUNDLE_VERIFICATION.md)和
+[TTL原子批处理验证](../MEMORY_TTL_ATOMIC_BATCH_VERIFICATION.md)。learned-sparse、graph analytics、索引/retention、typed恢复、
+容量/daemon及长期物理证据仍开放，profile继续在控制目录发布前失败关闭，因此本ADR和“长稳和升级”保持`Partial`。
 
 ## 不采用
 

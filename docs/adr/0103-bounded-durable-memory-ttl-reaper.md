@@ -1,8 +1,14 @@
 # ADR-0103：有界、持久且可审计的 Agent Memory TTL Reaper
 
-- 状态：Implemented；resident选择算法门禁通过，物理HDD/ARM64与扩大矩阵开放
+- 状态：Superseded in transaction contract by ADR-0351；expiry目录与历史性能证据继续有效
 - 日期：2026-09-13
 - 关联：ADR-0012、0054、0058、0085、0086；持久记忆、WAL/恢复、授权、HDD 与跨架构门禁
+
+> 2026-10-01说明：本ADR记录首版逐对象提交设计，仅作为历史决策和候选选择性能基线。
+> 当前生产合同由[ADR-0351](0351-atomic-idempotent-memory-ttl-batch.md)取代：显式幂等key、
+> 每tenant请求一个原子WAL提交、零候选耐久提交、全量WAL前预验证、typed恢复重放，以及
+> `memory.ttl_batch_reap`/`memory.expiry_batch_committed`单批事件。下文“逐项提交”、内部key和旧事件名
+> 不表示当前API行为。
 
 ## 背景与问题
 
