@@ -14,6 +14,7 @@ from .endpoint import (
     INGEST,
     QUERY,
     QUERY_PAGE,
+    REAP_EXPIRED_MEMORIES,
     RECORD_MEMORY_FEEDBACK,
     RECORD_REVIEWED_MEMORY_FEEDBACK,
     REGISTER_CONTEXT,
@@ -219,6 +220,19 @@ class AsyncClient:
         self, request: Mapping[str, Any], *, timeout: float | None = None
     ) -> Any:
         return await self._json(SEARCH_MEMORIES, request, RequestOptions(timeout=timeout))
+
+    async def reap_expired_memories(
+        self,
+        request: Mapping[str, Any],
+        *,
+        idempotency_key: str,
+        timeout: float | None = None,
+    ) -> Any:
+        return await self._json(
+            REAP_EXPIRED_MEMORIES,
+            request,
+            RequestOptions(idempotency_key=idempotency_key, timeout=timeout),
+        )
 
     async def delete_memory(
         self,

@@ -159,7 +159,7 @@ func SearchMemoriesEndpoint() Endpoint {
 }
 
 func ReapExpiredMemoriesEndpoint() Endpoint {
-	return fixed(http.MethodPost, "/v1/memories/maintenance/reap-expired", false, bodyRequired)
+	return fixed(http.MethodPost, "/v1/memories/maintenance/reap-expired", true, bodyRequired)
 }
 
 func ListMemoriesEndpoint(agentID string) (Endpoint, error) {

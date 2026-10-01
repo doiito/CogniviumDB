@@ -37,6 +37,13 @@ export const UPSERT_SEMANTIC_DOCUMENT = endpoint(
 );
 export const UPSERT_MEMORY = endpoint("upsert_memory", "POST", "/v1/memories", "required", true);
 export const SEARCH_MEMORIES = endpoint("search_memories", "POST", "/v1/memories/search", "required", false);
+export const REAP_EXPIRED_MEMORIES = endpoint(
+  "reap_expired_memories",
+  "POST",
+  "/v1/memories/maintenance/reap-expired",
+  "required",
+  true,
+);
 export const RECORD_MEMORY_FEEDBACK = endpoint(
   "record_memory_feedback",
   "POST",

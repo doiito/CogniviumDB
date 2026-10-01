@@ -33,6 +33,13 @@ UPSERT_SEMANTIC_DOCUMENT = Endpoint(
 )
 UPSERT_MEMORY = Endpoint("upsert_memory", "POST", "/v1/memories", "required", True)
 SEARCH_MEMORIES = Endpoint("search_memories", "POST", "/v1/memories/search", "required", False)
+REAP_EXPIRED_MEMORIES = Endpoint(
+    "reap_expired_memories",
+    "POST",
+    "/v1/memories/maintenance/reap-expired",
+    "required",
+    True,
+)
 RECORD_MEMORY_FEEDBACK = Endpoint(
     "record_memory_feedback", "POST", "/v1/memory-feedback", "required", True
 )

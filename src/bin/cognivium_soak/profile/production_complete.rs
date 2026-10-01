@@ -57,9 +57,20 @@ impl ProductionCompleteProfile {
                 "production-complete@1.0 requires every direct and periodic operation class, multi-tenant ingest and at least two backup generations",
             ));
         }
-        let maximum_memory_reaps = u64::from(workload.memory_operations_per_window)
+        let tenant_count = u64::from(workload.tenant_count);
+        let memory_per_tenant = u64::from(workload.memory_operations_per_window)
+            .checked_add(tenant_count - 1)
+            .map(|value| value / tenant_count)
+            .ok_or_else(|| invalid_workload("production memory tenant bound overflows"))?;
+        let maximum_memory_candidates = memory_per_tenant
             .checked_mul(u64::from(workload.memory_maintenance_every_windows))
             .ok_or_else(|| invalid_workload("production memory maintenance bound overflows"))?;
+        if maximum_memory_candidates > 1_000 {
+            return Err(invalid_workload(
+                "production Memory TTL cadence can exceed the atomic per-tenant batch bound",
+            ));
+        }
+        let maximum_memory_reaps = tenant_count;
         let maximum_mutations = u64::from(workload.ingests_per_window)
             .checked_mul(4)
             .and_then(|value| {

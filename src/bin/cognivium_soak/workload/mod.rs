@@ -111,17 +111,16 @@ mod tests {
         };
         let workload = profile::build_workload(&args).unwrap();
         let plan = profile::build_plan(&args, &workload, [7; 32], [9; 16]).unwrap();
-        let request = WindowRequest::new(
-            &plan,
-            &workload,
-            0,
-            1,
-            [0; 32],
-            None,
-            None,
-            1_800_000_000_000,
+        let issued_unix_ms = u64::try_from(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis(),
         )
         .unwrap();
+        let request =
+            WindowRequest::new(&plan, &workload, 0, 1, [0; 32], None, None, issued_unix_ms)
+                .unwrap();
         let program = WindowProgram::build(
             ProgramKind::ProductionComplete,
             &plan,
@@ -144,8 +143,8 @@ mod tests {
         execute_memory_once(&database, &workload, &request, &program);
         assert_eq!(database.metrics().unwrap().commit_seq, 20);
         let first_memories = memory_ids(&database, &workload);
-        execute_retrieval_once(&database, &workload, &first);
-        execute_graph_once(&database, &workload, &first);
+        execute_retrieval_once(&database, &workload, 20, &first);
+        execute_graph_once(&database, &workload, 20, &first);
         let replay = execute_once(&database, &plan, &workload, &request, &program);
         execute_memory_once(&database, &workload, &request, &program);
         assert_eq!(database.metrics().unwrap().commit_seq, 20);
@@ -158,6 +157,62 @@ mod tests {
             assert_eq!(first.execution_id, replay.execution_id);
         }
         assert_eq!(first_memories, memory_ids(&database, &workload));
+
+        let second_request = WindowRequest::new(
+            &plan,
+            &workload,
+            1,
+            1,
+            [3; 32],
+            Some(20),
+            Some([4; 32]),
+            u64::try_from(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_millis(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let second_program = WindowProgram::build(
+            ProgramKind::ProductionComplete,
+            &plan,
+            &workload,
+            &second_request,
+            20,
+        )
+        .unwrap();
+        let second = execute_once(
+            &database,
+            &plan,
+            &workload,
+            &second_request,
+            &second_program,
+        );
+        execute_memory_once(&database, &workload, &second_request, &second_program);
+        assert_eq!(database.metrics().unwrap().commit_seq, 44);
+        execute_retrieval_once(&database, &workload, 44, &second);
+        execute_graph_once(&database, &workload, 44, &second);
+        let second_replay = execute_once(
+            &database,
+            &plan,
+            &workload,
+            &second_request,
+            &second_program,
+        );
+        execute_memory_once(&database, &workload, &second_request, &second_program);
+        assert_eq!(database.metrics().unwrap().commit_seq, 44);
+        assert_eq!(
+            second
+                .iter()
+                .map(|item| item.commit_seq)
+                .collect::<Vec<_>>(),
+            second_replay
+                .iter()
+                .map(|item| item.commit_seq)
+                .collect::<Vec<_>>()
+        );
         assert!(database.verify().unwrap().valid);
     }
 
@@ -211,7 +266,10 @@ mod tests {
         .unwrap();
         assert_eq!(
             operations.memory_operation,
-            u64::from(workload.memory_operations_per_window)
+            workload
+                .expected_operation_counts(request.sequence)
+                .unwrap()
+                .memory_operation
         );
         latency.finish(operations, u64::MAX).unwrap();
         let _ = oracle.finish();
@@ -238,6 +296,7 @@ mod tests {
     fn execute_retrieval_once(
         database: &Database,
         workload: &cognivium_soak_certification::WorkloadPlan,
+        expected_head: u64,
         witnesses: &[BusinessWitness],
     ) {
         let mut oracle = WindowOracle::new([8; 32]);
@@ -246,7 +305,7 @@ mod tests {
         retrieval::execute(
             database,
             workload,
-            20,
+            expected_head,
             witnesses,
             &mut oracle,
             &mut operations,
@@ -268,6 +327,7 @@ mod tests {
     fn execute_graph_once(
         database: &Database,
         workload: &cognivium_soak_certification::WorkloadPlan,
+        expected_head: u64,
         witnesses: &[BusinessWitness],
     ) {
         let mut oracle = WindowOracle::new([9; 32]);
@@ -276,7 +336,7 @@ mod tests {
         graph::execute(
             database,
             workload,
-            20,
+            expected_head,
             witnesses,
             &mut oracle,
             &mut operations,

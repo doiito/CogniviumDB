@@ -36,7 +36,7 @@ pub enum MutationKind {
     ExecutionReceipt,
     MemoryDurable,
     MemoryExpiring,
-    MemoryExpiry,
+    MemoryExpiryBatch,
     IndexBuild,
     IndexActivate,
     IndexReclaim,
@@ -51,7 +51,7 @@ impl MutationKind {
             Self::ExecutionReceipt => 4,
             Self::MemoryDurable => 5,
             Self::MemoryExpiring => 6,
-            Self::MemoryExpiry => 7,
+            Self::MemoryExpiryBatch => 7,
             Self::IndexBuild => 8,
             Self::IndexActivate => 9,
             Self::IndexReclaim => 10,
@@ -66,7 +66,7 @@ impl MutationKind {
             Self::ExecutionReceipt => "execution",
             Self::MemoryDurable => "memory-durable",
             Self::MemoryExpiring => "memory-expiring",
-            Self::MemoryExpiry => "memory-expiry",
+            Self::MemoryExpiryBatch => "memory-expiry-batch",
             Self::IndexBuild => "index-build",
             Self::IndexActivate => "index-activate",
             Self::IndexReclaim => "index-reclaim",
@@ -259,23 +259,13 @@ impl<'a> ProgramBuilder<'a> {
             self.execution_sequence,
             self.workload.memory_maintenance_every_windows,
         )? {
-            let period = u64::from(self.workload.memory_maintenance_every_windows);
-            let end = self
-                .execution_sequence
-                .checked_add(1)
-                .ok_or_else(|| AppError::limit("memory expiry sequence overflows"))?;
-            let start = end
-                .checked_sub(period)
-                .ok_or_else(|| AppError::corrupt("memory expiry cadence precedes genesis"))?;
-            for source_sequence in start..end {
-                for ordinal in 0..self.workload.memory_operations_per_window {
-                    self.push(
-                        MutationKind::MemoryExpiry,
-                        source_sequence,
-                        ordinal,
-                        self.business_tenant(ordinal),
-                    )?;
-                }
+            for tenant in 0..self.workload.tenant_count {
+                self.push(
+                    MutationKind::MemoryExpiryBatch,
+                    self.execution_sequence,
+                    u32::from(tenant),
+                    TenantScope::Business(tenant),
+                )?;
             }
         }
         if due(self.execution_sequence, self.workload.index_every_windows)? {
@@ -366,9 +356,7 @@ fn mutation_capacity(kind: ProgramKind, workload: &WorkloadPlan, sequence: u64) 
                 .checked_mul(2)
                 .ok_or_else(|| AppError::limit("memory bundle count overflows"))?;
             let expiry = if due(sequence, workload.memory_maintenance_every_windows)? {
-                u64::from(workload.memory_operations_per_window)
-                    .checked_mul(u64::from(workload.memory_maintenance_every_windows))
-                    .ok_or_else(|| AppError::limit("memory expiry count overflows"))?
+                u64::from(workload.tenant_count)
             } else {
                 0
             };
@@ -492,9 +480,15 @@ mod tests {
         assert_eq!(
             ttl.mutations
                 .iter()
-                .filter(|item| item.kind == MutationKind::MemoryExpiry)
+                .filter(|item| item.kind == MutationKind::MemoryExpiryBatch)
                 .count(),
             4
+        );
+        assert!(
+            ttl.mutations
+                .iter()
+                .filter(|item| { item.kind == MutationKind::MemoryExpiryBatch })
+                .all(|item| item.source_sequence == 1)
         );
 
         let fourth = request(&plan, &workload, 3, 200);

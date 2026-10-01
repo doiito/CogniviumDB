@@ -952,11 +952,15 @@ async fn search_memories(
 async fn reap_expired_memories(
     State(state): State<AppState>,
     auth: MemoryManage,
+    headers: HeaderMap,
     Json(request): Json<MemoryTtlReapRequest>,
 ) -> Result<Json<MemoryTtlReapResponse>, ApiError> {
-    Ok(Json(
-        state.db.reap_expired_memories(auth.tenant(), &request)?,
-    ))
+    let key = idempotency_key(&headers)?;
+    Ok(Json(state.db.reap_expired_memories(
+        auth.tenant(),
+        key,
+        &request,
+    )?))
 }
 
 async fn delete_memory(
@@ -2425,11 +2429,27 @@ mod tests {
             StatusCode::FORBIDDEN
         );
 
+        let missing_key = Request::builder()
+            .method("POST")
+            .uri("/v1/memories/maintenance/reap-expired")
+            .header("content-type", "application/json")
+            .header("authorization", "Bearer manager-key")
+            .body(Body::from(format!(
+                "{{\"cutoff\":{expiry},\"max_items\":1,\"deadline_ms\":1000}}"
+            )))
+            .unwrap();
+        assert_eq!(
+            app.clone().oneshot(missing_key).await.unwrap().status(),
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(db.metrics().unwrap().commit_seq, 1);
+
         let allowed = Request::builder()
             .method("POST")
             .uri("/v1/memories/maintenance/reap-expired")
             .header("content-type", "application/json")
             .header("authorization", "Bearer manager-key")
+            .header("idempotency-key", "memory-ttl-http")
             .body(Body::from(format!(
                 "{{\"cutoff\":{expiry},\"max_items\":1,\"deadline_ms\":1000}}"
             )))

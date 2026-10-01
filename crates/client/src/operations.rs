@@ -291,6 +291,7 @@ impl Client {
 
     pub async fn reap_expired_memories<Request, Response>(
         &self,
+        idempotency_key: &str,
         request: &Request,
     ) -> Result<Response, ClientError>
     where
@@ -300,7 +301,7 @@ impl Client {
         self.send_json(
             Endpoint::reap_expired_memories(),
             request,
-            RequestOptions::default(),
+            keyed(idempotency_key),
         )
         .await
     }

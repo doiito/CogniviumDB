@@ -125,6 +125,34 @@ test("client enforces headers, canonical JSON, redaction and lifecycle", async (
   );
 });
 
+test("memory TTL reaper requires and sends an idempotency key", async () => {
+  const transport = new FakeTransport([jsonResponse({ commit_seq: 7, reaped: 2 })]);
+  const client = new Client(config(), { transport });
+  assert.deepEqual(
+    await client.reapExpiredMemories(
+      { cutoff: 123, max_items: 2, deadline_ms: 1000 },
+      { idempotencyKey: "ttl-batch-7" },
+    ),
+    { commit_seq: 7, reaped: 2 },
+  );
+  const request = transport.requests[0];
+  assert.ok(request);
+  assert.match(request.url, /\/v1\/memories\/maintenance\/reap-expired$/u);
+  assert.equal(request.headers()["idempotency-key"], "ttl-batch-7");
+  const body = request.body();
+  assert.ok(body);
+  assert.deepEqual(JSON.parse(new TextDecoder().decode(body)), {
+    cutoff: 123,
+    max_items: 2,
+    deadline_ms: 1000,
+  });
+
+  await assert.rejects(
+    client.reapExpiredMemories({ max_items: 1 }, { idempotencyKey: "" }),
+    InvalidRequestError,
+  );
+});
+
 test("server error preserves unknown fields without rendering its message", async () => {
   const transport = new FakeTransport([
     jsonResponse(

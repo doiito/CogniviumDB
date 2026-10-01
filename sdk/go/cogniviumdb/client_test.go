@@ -156,6 +156,46 @@ func TestGoldenPathsAndConfiguration(t *testing.T) {
 	}
 }
 
+func TestReapExpiredMemoriesSendsIdempotencyKey(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.Method != http.MethodPost || request.URL.Path != "/v1/memories/maintenance/reap-expired" {
+			t.Errorf("unexpected request target: %s %s", request.Method, request.URL.Path)
+		}
+		if request.Header.Get("Idempotency-Key") != "ttl-batch-7" {
+			t.Errorf("missing memory TTL idempotency key")
+		}
+		writer.Header().Set(ProtocolVersionHeader, ProtocolVersion)
+		writer.Header().Set("Content-Type", "application/json")
+		_, _ = writer.Write([]byte(`{"commit_seq":7,"reaped":2}`))
+	}))
+	defer server.Close()
+	client, err := NewClient(Config{
+		BaseURL:               server.URL,
+		BearerToken:           "secret-token",
+		AllowInsecureLoopback: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var response map[string]any
+	if err := client.ReapExpiredMemories(
+		context.Background(),
+		"ttl-batch-7",
+		map[string]any{"cutoff": 123, "max_items": 2, "deadline_ms": 1000},
+		&response,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if response["commit_seq"] != float64(7) || response["reaped"] != float64(2) {
+		t.Fatalf("unexpected memory TTL response: %#v", response)
+	}
+	if err := client.ReapExpiredMemories(
+		context.Background(), "", map[string]any{"max_items": 1}, &response,
+	); err == nil {
+		t.Fatal("empty memory TTL idempotency key was accepted")
+	}
+}
+
 func TestRequestOptionsStringRedactsApprovalToken(t *testing.T) {
 	options := RequestOptions{ApprovalBearerToken: "approval-secret-token"}
 	for _, rendered := range []string{fmt.Sprint(options), fmt.Sprintf("%+v", options), fmt.Sprintf("%#v", options)} {

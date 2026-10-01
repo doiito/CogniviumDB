@@ -708,6 +708,36 @@ pub struct IntegrationRecord {
     pub outbox: Option<OutboxEvent>,
 }
 
+/// Immutable identity of one Working Memory selected under the commit guard.
+/// The durable batch deliberately stores no user content.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MemoryExpiryTransition {
+    pub memory_id: String,
+    pub expected_version: u64,
+    pub expected_expires_at: TimestampMillis,
+}
+
+/// Canonical, single-commit Memory TTL batch envelope.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MemoryExpiryBatch {
+    pub batch_id: String,
+    pub request_digest: String,
+    pub candidate_digest: String,
+    pub requested_cutoff: Option<TimestampMillis>,
+    pub cutoff: TimestampMillis,
+    pub after: Option<MemoryExpiryCursor>,
+    pub max_items: u32,
+    pub deadline_ms: u64,
+    pub transitions: Vec<MemoryExpiryTransition>,
+    pub next_after: Option<MemoryExpiryCursor>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct MemoryTtlReplayReceipt {
+    pub request_digest: String,
+    pub response: MemoryTtlReapResponse,
+}
+
 /// Immutable concurrency identity of the Artifact selected by the retention
 /// provider.  It is stored in the durable operation so recovery can repeat the
 /// same authority checks without trusting process-local worker state.
@@ -793,6 +823,9 @@ pub enum IntegrationOperation {
     },
     DeleteMemory {
         memory: MemoryRecord,
+    },
+    ExpireMemoryBatch {
+        batch: Box<MemoryExpiryBatch>,
     },
     RecordMemoryFeedback {
         feedback: MemoryFeedbackRecord,

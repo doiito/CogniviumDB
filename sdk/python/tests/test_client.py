@@ -154,6 +154,30 @@ def test_sync_client_headers_bounds_close_and_redaction() -> None:
         Client(_config(), transport=FakeSyncTransport([])).query({"value": float("nan")})
 
 
+def test_memory_ttl_reaper_sends_a_required_idempotency_key() -> None:
+    transport = FakeSyncTransport([_json_response({"commit_seq": 7, "reaped": 2})])
+    client = Client(_config(), transport=transport)
+    result = client.reap_expired_memories(
+        {"cutoff": 123, "max_items": 2, "deadline_ms": 1000},
+        idempotency_key="ttl-batch-7",
+    )
+    assert result == {"commit_seq": 7, "reaped": 2}
+    request = transport.requests[0]
+    assert request.method == "POST"
+    assert request.url.endswith("/v1/memories/maintenance/reap-expired")
+    assert request.headers["idempotency-key"] == "ttl-batch-7"
+    assert json.loads((request.body or b"").decode()) == {
+        "cutoff": 123,
+        "max_items": 2,
+        "deadline_ms": 1000,
+    }
+
+    with pytest.raises(InvalidRequestError, match="idempotency key"):
+        Client(_config(), transport=FakeSyncTransport([])).reap_expired_memories(
+            {"max_items": 1}, idempotency_key=""
+        )
+
+
 def test_server_error_preserves_unknown_fields_without_rendering_message() -> None:
     golden_path = Path(__file__).resolve().parents[2] / "contract" / "v1-golden.json"
     golden: Mapping[str, Any] = json.loads(golden_path.read_text(encoding="utf-8"))
@@ -279,6 +303,11 @@ def test_async_client_uses_the_same_contract_and_closes() -> None:
                 )
             ]
             assert rows == [1, 2]
+
+        ttl = FakeAsyncTransport([_json_response({"commit_seq": 8, "reaped": 0})])
+        async with AsyncClient(_config(), transport=ttl) as client:
+            await client.reap_expired_memories({"max_items": 1}, idempotency_key="ttl-async-8")
+            assert ttl.requests[0].headers["idempotency-key"] == "ttl-async-8"
 
     asyncio.run(scenario())
 

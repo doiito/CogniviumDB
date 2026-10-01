@@ -242,7 +242,11 @@ pub(crate) fn execute(
         }
         Operation::ReapExpiredMemories => {
             let request = request::<MemoryTtlReapRequest>(request_value)?;
-            success(database.reap_expired_memories(&tenant, &request)?)
+            success(database.reap_expired_memories(
+                &tenant,
+                required_key(idempotency_key.as_deref())?,
+                &request,
+            )?)
         }
         Operation::ReapRetainedArtifacts => {
             let request = request::<ArtifactRetentionReapRequest>(request_value)?;
@@ -494,6 +498,7 @@ fn validate_identity(
             | Operation::RecordMemoryFeedback
             | Operation::RecordReviewedMemoryFeedback
             | Operation::ConsolidateMemory
+            | Operation::ReapExpiredMemories
     );
     let requires_dual_approval = matches!(
         operation,
@@ -1020,7 +1025,7 @@ mod tests {
         let ttl_maintenance = call(
             &database,
             Operation::ReapExpiredMemories,
-            None,
+            Some("ffi-all-memory-ttl"),
             serde_json::json!({"cutoff": i64::MIN, "max_items": 1}),
         );
         assert_eq!(ttl_maintenance["result"]["reaped"], 0);

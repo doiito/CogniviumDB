@@ -4,7 +4,7 @@ use cognivium_soak_certification::{
 use cogniviumdb::Database;
 use cogniviumdb::model::{
     MemoryKind, MemoryRecord, MemorySearchRequest, MemorySearchResponse, MemoryTextMode,
-    MemoryWriteRequest,
+    MemoryTtlReapRequest, MemoryTtlReapResponse, MemoryWriteRequest,
 };
 
 use super::execute_managed_write;
@@ -31,6 +31,96 @@ pub(crate) fn execute_writes(
             .memory_operation
             .checked_add(1)
             .ok_or_else(|| AppError::limit("memory operation count overflows"))?;
+    }
+    if super::due(
+        program.execution_sequence(),
+        workload.memory_maintenance_every_windows,
+    )? {
+        operation_latency.measure(OperationLatencyClass::Write, || {
+            execute_expiry_batches(database, workload, request, program, oracle)
+        })?;
+        operations.memory_operation = operations
+            .memory_operation
+            .checked_add(1)
+            .ok_or_else(|| AppError::limit("memory operation count overflows"))?;
+    }
+    Ok(())
+}
+
+fn execute_expiry_batches(
+    database: &Database,
+    workload: &WorkloadPlan,
+    request: &WindowRequest,
+    program: &WindowProgram,
+    oracle: &mut WindowOracle,
+) -> Result<()> {
+    let cutoff = i64::try_from(request.issued_unix_ms)
+        .map_err(|_| AppError::limit("memory TTL cutoff exceeds i64 milliseconds"))?;
+    let max_items = memory_expiry_batch_bound(workload)?;
+    let deadline_ms = workload.window_deadline_ms.clamp(1, 60_000);
+    for tenant_ordinal in 0..workload.tenant_count {
+        let mutation = program.mutation(
+            MutationKind::MemoryExpiryBatch,
+            program.execution_sequence(),
+            u32::from(tenant_ordinal),
+        )?;
+        let identity = PlannedIdentity::new(mutation);
+        let tenant = identity.tenant()?;
+        let ttl_request = MemoryTtlReapRequest {
+            cutoff: Some(cutoff),
+            after: None,
+            max_items,
+            deadline_ms,
+        };
+        let first =
+            database.reap_expired_memories(&tenant, &mutation.idempotency_key, &ttl_request)?;
+        let replay =
+            database.reap_expired_memories(&tenant, &mutation.idempotency_key, &ttl_request)?;
+        validate_expiry_response(mutation.expected_commit_seq, cutoff, &first, &replay)?;
+        oracle.memory_ttl_batch(mutation, &replay);
+    }
+    Ok(())
+}
+
+fn memory_expiry_batch_bound(workload: &WorkloadPlan) -> Result<usize> {
+    let tenants = u64::from(workload.tenant_count);
+    let per_window = u64::from(workload.memory_operations_per_window)
+        .checked_add(tenants - 1)
+        .map(|value| value / tenants)
+        .ok_or_else(|| AppError::limit("memory TTL tenant input bound overflows"))?;
+    let due = per_window
+        .checked_mul(u64::from(workload.memory_maintenance_every_windows))
+        .ok_or_else(|| AppError::limit("memory TTL cadence input bound overflows"))?
+        .max(1);
+    usize::try_from(due).map_err(|_| AppError::limit("memory TTL batch bound exceeds usize"))
+}
+
+fn validate_expiry_response(
+    expected_commit_seq: u64,
+    cutoff: i64,
+    first: &MemoryTtlReapResponse,
+    replay: &MemoryTtlReapResponse,
+) -> Result<()> {
+    let mut expected_replay = first.clone();
+    expected_replay.idempotent_replay = true;
+    if first.commit_seq != expected_commit_seq
+        || first.last_commit_seq != Some(expected_commit_seq)
+        || first.cutoff != cutoff
+        || first.scanned != first.reaped
+        || first.concurrent_skips != 0
+        || first.deadline_exhausted
+        || first.next_after.is_some()
+        || first
+            .batch_id
+            .strip_prefix("memory-expiry-batch:")
+            .is_none()
+        || first.request_digest.len() != 64
+        || first.candidate_digest.len() != 64
+        || replay != &expected_replay
+    {
+        return Err(AppError::corrupt(
+            "Memory TTL batch response differs from the window program or replay",
+        ));
     }
     Ok(())
 }

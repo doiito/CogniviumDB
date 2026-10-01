@@ -972,6 +972,36 @@ fn apply_integration_record_with_replay_memory(
                 .insert(memory.id.clone(), memory.clone());
             (memory.id.clone(), memory.version)
         }
+        IntegrationOperation::ExpireMemoryBatch { batch } => {
+            memory_ttl::validate_batch_envelope(&record)?;
+            let replay_key = (record.tenant_id.clone(), record.idempotency_key.clone());
+            if state
+                .resource
+                .memory_ttl_idempotency
+                .contains_key(&replay_key)
+                || state
+                    .resource
+                    .integration_idempotency
+                    .contains_key(&replay_key)
+            {
+                return Err(corrupt_message(
+                    "memory TTL batch repeats a durable idempotency key",
+                ));
+            }
+            memory_ttl::apply_expiry_batch(state, &record.tenant_id, record.commit_seq, batch)?;
+            let response = memory_ttl::response_from_batch(&record, batch);
+            state.resource.memory_ttl_idempotency.insert(
+                replay_key,
+                MemoryTtlReplayReceipt {
+                    request_digest: batch.request_digest.clone(),
+                    response,
+                },
+            );
+            (
+                batch.batch_id.clone(),
+                u64::try_from(batch.transitions.len()).unwrap_or(u64::MAX),
+            )
+        }
         IntegrationOperation::RecordMemoryFeedback { feedback } => {
             memory_feedback::validate_feedback_transition(
                 state,

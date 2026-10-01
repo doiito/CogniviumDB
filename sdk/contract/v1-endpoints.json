@@ -75,6 +75,14 @@
       "response": "json"
     },
     {
+      "name": "reap_expired_memories",
+      "method": "POST",
+      "path": "/v1/memories/maintenance/reap-expired",
+      "body": "required",
+      "requires_idempotency": true,
+      "response": "json"
+    },
+    {
       "name": "delete_memory",
       "method": "DELETE",
       "path_template": "/v1/memories/{id}",

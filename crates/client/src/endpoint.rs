@@ -290,7 +290,7 @@ impl Endpoint {
         Self::fixed(
             HttpMethod::Post,
             "/v1/memories/maintenance/reap-expired",
-            false,
+            true,
             BodyPolicy::Required,
         )
     }
@@ -575,7 +575,7 @@ mod tests {
             Endpoint::reap_expired_memories().path_and_query(),
             "/v1/memories/maintenance/reap-expired"
         );
-        assert!(!Endpoint::reap_expired_memories().requires_idempotency());
+        assert!(Endpoint::reap_expired_memories().requires_idempotency());
         assert!(!Endpoint::reap_retained_artifacts().requires_idempotency());
     }
 

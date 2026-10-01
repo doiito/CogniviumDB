@@ -7,6 +7,7 @@ import {
   INGEST,
   QUERY,
   QUERY_PAGE,
+  REAP_EXPIRED_MEMORIES,
   RECORD_MEMORY_FEEDBACK,
   RECORD_REVIEWED_MEMORY_FEEDBACK,
   REGISTER_CONTEXT,
@@ -168,6 +169,10 @@ export class Client {
 
   searchMemories(request: JsonObject, options: CallOptions = {}): Promise<JsonValue> {
     return this.#json(SEARCH_MEMORIES, request, call(options));
+  }
+
+  reapExpiredMemories(request: JsonObject, options: MutationOptions): Promise<JsonValue> {
+    return this.#json(REAP_EXPIRED_MEMORIES, request, mutation(options));
   }
 
   deleteMemory(memoryId: string, request: JsonObject, options: MutationOptions): Promise<JsonValue> {

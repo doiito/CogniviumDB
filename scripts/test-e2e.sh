@@ -504,10 +504,25 @@ ttl_expiry=$((ttl_now + 200))
 ttl_created="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/memories" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -H 'idempotency-key: ttl-e2e-create' -d "{\"id\":\"ttl-e2e-memory\",\"kind\":\"working\",\"agent_id\":\"agent-ttl-e2e\",\"content\":{\"temporary\":true},\"text\":\"temporary ttl e2e\",\"expires_at\":${ttl_expiry}}")"
 assert_contains "${ttl_created}" '"version":1' 'TTL create'
 sleep 0.25
-ttl_reaped="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/memories/maintenance/reap-expired" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d "{\"cutoff\":${ttl_expiry},\"max_items\":1,\"deadline_ms\":1000}")"
+ttl_body="{\"cutoff\":${ttl_expiry},\"max_items\":1,\"deadline_ms\":1000}"
+ttl_reaped="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/memories/maintenance/reap-expired" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -H 'idempotency-key: e2e-memory-ttl-batch' -d "${ttl_body}")"
 assert_contains "${ttl_reaped}" '"scanned":1' 'TTL scan'
 assert_contains "${ttl_reaped}" '"reaped":1' 'TTL tombstone'
 assert_contains "${ttl_reaped}" '"concurrent_skips":0' 'TTL concurrency revalidation'
+assert_contains "${ttl_reaped}" '"idempotent_replay":false' 'TTL first commit'
+assert_matches "${ttl_reaped}" '"batch_id":"memory-expiry-batch:[0-9a-f]{64}"' 'TTL batch identity'
+assert_matches "${ttl_reaped}" '"request_digest":"[0-9a-f]{64}"' 'TTL request digest'
+assert_matches "${ttl_reaped}" '"candidate_digest":"[0-9a-f]{64}"' 'TTL candidate digest'
+ttl_batch_id="$(echo "${ttl_reaped}" | sed -n 's/.*"batch_id":"\([^"]*\)".*/\1/p')"
+ttl_commit_seq="$(echo "${ttl_reaped}" | sed -n 's/.*"commit_seq":\([0-9]*\).*/\1/p')"
+test -n "${ttl_batch_id}"
+test -n "${ttl_commit_seq}"
+ttl_replay="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/memories/maintenance/reap-expired" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -H 'idempotency-key: e2e-memory-ttl-batch' -d "${ttl_body}")"
+assert_contains "${ttl_replay}" '"idempotent_replay":true' 'TTL immediate replay'
+assert_contains "${ttl_replay}" "\"batch_id\":\"${ttl_batch_id}\"" 'TTL replay batch identity'
+assert_contains "${ttl_replay}" "\"commit_seq\":${ttl_commit_seq}" 'TTL replay commit sequence'
+ttl_conflict_status="$(curl --silent --output /dev/null --write-out '%{http_code}' -X POST "http://127.0.0.1:${port}/v1/memories/maintenance/reap-expired" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -H 'idempotency-key: e2e-memory-ttl-batch' -d "{\"cutoff\":${ttl_expiry},\"max_items\":2,\"deadline_ms\":1000}")"
+test "${ttl_conflict_status}" = '409'
 ttl_metrics="$(curl --fail --silent "http://127.0.0.1:${port}/metrics" -H 'authorization: Bearer integration-key')"
 assert_contains "${ttl_metrics}" '"memory_expiration_entries":0' 'TTL expiry directory'
 assert_contains "${ttl_metrics}" '"memory_ttl_reaper_reaped_total":1' 'TTL metrics'
@@ -544,13 +559,17 @@ if curl --fail --silent "http://127.0.0.1:${port}/v1/memories?agent_id=agent-ttl
   echo 'E2E TTL tombstone became visible after restart' >&2
   exit 1
 fi
+ttl_restart_replay="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/memories/maintenance/reap-expired" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -H 'idempotency-key: e2e-memory-ttl-batch' -d "${ttl_body}")"
+assert_contains "${ttl_restart_replay}" '"idempotent_replay":true' 'TTL restart replay'
+assert_contains "${ttl_restart_replay}" "\"batch_id\":\"${ttl_batch_id}\"" 'TTL restart batch identity'
+assert_contains "${ttl_restart_replay}" "\"commit_seq\":${ttl_commit_seq}" 'TTL restart commit sequence'
 batch_current="$(curl --fail --silent "http://127.0.0.1:${port}/v1/knowledge/claims/current?valid_time=0&limit=100" -H 'authorization: Bearer integration-key')"
 if echo "${batch_current}" | grep -q "${batch_claim_id_one}\|${batch_claim_id_two}"; then
   echo 'E2E rejected batch Claim became visible after restart' >&2
   exit 1
 fi
-curl --fail --silent "http://127.0.0.1:${port}/v1/events/outbox?after_seq=60" -H 'authorization: Bearer integration-key' | grep -q '"event_type":"memory.expired"'
-curl --fail --silent "http://127.0.0.1:${port}/v1/audit?after_seq=60" -H 'authorization: Bearer integration-key' | grep -q '"action":"memory.ttl_reap"'
+curl --fail --silent "http://127.0.0.1:${port}/v1/events/outbox?after_seq=60" -H 'authorization: Bearer integration-key' | grep -q '"event_type":"memory.expiry_batch_committed"'
+curl --fail --silent "http://127.0.0.1:${port}/v1/audit?after_seq=60" -H 'authorization: Bearer integration-key' | grep -q '"action":"memory.ttl_batch_reap"'
 kill -TERM "${server_pid}"
 wait "${server_pid}"
 server_pid=""

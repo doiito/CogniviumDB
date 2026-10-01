@@ -131,7 +131,7 @@ public final class Endpoint {
     }
 
     public static Endpoint reapExpiredMemories() {
-        return fixed("POST", "/v1/memories/maintenance/reap-expired", false, BodyPolicy.REQUIRED);
+        return fixed("POST", "/v1/memories/maintenance/reap-expired", true, BodyPolicy.REQUIRED);
     }
 
     public static Endpoint listMemories(String agentId) throws ClientException {

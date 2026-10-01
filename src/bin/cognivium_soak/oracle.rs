@@ -1,7 +1,7 @@
 use cogniviumdb::engine::MetricsSnapshot;
 use cogniviumdb::model::{
-    EvidenceBundle, IngestResponse, ManagedWriteResponse, MemorySearchResponse, ObservationStatus,
-    QueryResponse,
+    EvidenceBundle, IngestResponse, ManagedWriteResponse, MemorySearchResponse,
+    MemoryTtlReapResponse, ObservationStatus, QueryResponse,
 };
 
 use crate::error::Result;
@@ -81,6 +81,29 @@ impl WindowOracle {
         }
         self.count(kind, response.records.len() as u64);
         Ok(())
+    }
+
+    pub fn memory_ttl_batch(
+        &mut self,
+        mutation: &PlannedMutation,
+        response: &MemoryTtlReapResponse,
+    ) {
+        self.oracle.update(b"memory-ttl-batch");
+        self.oracle.update(&mutation.identity_digest);
+        put_bytes(&mut self.oracle, response.batch_id.as_bytes());
+        put_bytes(&mut self.oracle, response.request_digest.as_bytes());
+        put_bytes(&mut self.oracle, response.candidate_digest.as_bytes());
+        self.oracle.update(&response.cutoff.to_le_bytes());
+        self.oracle.update(&response.commit_seq.to_le_bytes());
+        self.oracle.update(
+            &u64::try_from(response.reaped)
+                .unwrap_or(u64::MAX)
+                .to_le_bytes(),
+        );
+        self.count(
+            b"memory_ttl_reaped",
+            u64::try_from(response.reaped).unwrap_or(u64::MAX),
+        );
     }
 
     pub fn query(&mut self, kind: &[u8], response: &QueryResponse) -> Result<()> {

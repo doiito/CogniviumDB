@@ -14,7 +14,7 @@
   "memory_ttl_reap_path": {
     "method": "POST",
     "path_and_query": "/v1/memories/maintenance/reap-expired",
-    "requires_idempotency": false
+    "requires_idempotency": true
   },
   "artifact_retention_reap_path": {
     "method": "POST",

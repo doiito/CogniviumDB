@@ -808,14 +808,19 @@ const fn default_memory_ttl_reap_deadline_ms() -> u64 {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct MemoryTtlReapResponse {
+    pub batch_id: String,
+    pub request_digest: String,
+    pub candidate_digest: String,
     pub cutoff: TimestampMillis,
     pub scanned: usize,
     pub reaped: usize,
     pub concurrent_skips: usize,
+    pub commit_seq: u64,
     pub last_commit_seq: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_after: Option<MemoryExpiryCursor>,
     pub deadline_exhausted: bool,
+    pub idempotent_replay: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]

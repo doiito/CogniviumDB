@@ -48,6 +48,7 @@ fn ttl_reaper_pages_in_stable_order_is_tenant_scoped_and_recovers() {
     let first = db
         .reap_expired_memories(
             "tenant-a",
+            "ttl-page-1",
             &MemoryTtlReapRequest {
                 cutoff: Some(expiry),
                 max_items: 2,
@@ -59,6 +60,9 @@ fn ttl_reaper_pages_in_stable_order_is_tenant_scoped_and_recovers() {
         (first.scanned, first.reaped, first.concurrent_skips),
         (2, 2, 0)
     );
+    assert_eq!(first.commit_seq, before_delete + 1);
+    assert_eq!(first.last_commit_seq, Some(first.commit_seq));
+    assert!(!first.idempotent_replay);
     assert_eq!(
         first
             .next_after
@@ -69,15 +73,17 @@ fn ttl_reaper_pages_in_stable_order_is_tenant_scoped_and_recovers() {
     let second = db
         .reap_expired_memories(
             "tenant-a",
+            "ttl-page-2",
             &MemoryTtlReapRequest {
                 cutoff: Some(expiry),
-                after: first.next_after,
+                after: first.next_after.clone(),
                 max_items: 2,
                 ..MemoryTtlReapRequest::default()
             },
         )
         .unwrap();
     assert_eq!((second.scanned, second.reaped), (1, 1));
+    assert_eq!(second.commit_seq, first.commit_seq + 1);
     assert!(second.next_after.is_none());
     assert!(db.memories("tenant-a", None).unwrap().is_empty());
     assert_eq!(db.memories("tenant-b", None).unwrap().len(), 0);
@@ -85,22 +91,34 @@ fn ttl_reaper_pages_in_stable_order_is_tenant_scoped_and_recovers() {
     let state = db.state.read().unwrap();
     assert_eq!(state.resource.memory_expirations.len(), 1);
     assert_eq!(
+        state.resource.memories["memory-a"].system_from,
+        first.commit_seq
+    );
+    assert_eq!(
+        state.resource.memories["memory-b"].system_from,
+        first.commit_seq
+    );
+    assert_eq!(
+        state.resource.memories["memory-c"].system_from,
+        second.commit_seq
+    );
+    assert_eq!(
         state
             .delivery
             .outbox
             .iter()
-            .filter(|event| event.event_type == "memory.expired")
+            .filter(|event| event.event_type == "memory.expiry_batch_committed")
             .count(),
-        3
+        2
     );
     assert_eq!(
         state
             .delivery
             .audits
             .iter()
-            .filter(|event| event.action == "memory.ttl_reap")
+            .filter(|event| event.action == "memory.ttl_batch_reap")
             .count(),
-        3
+        2
     );
     drop(state);
 
@@ -131,6 +149,22 @@ fn ttl_reaper_pages_in_stable_order_is_tenant_scoped_and_recovers() {
     db.backup(&backup).unwrap();
     drop(db);
     let reopened = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+    let replay = reopened
+        .reap_expired_memories(
+            "tenant-a",
+            "ttl-page-2",
+            &MemoryTtlReapRequest {
+                cutoff: Some(expiry),
+                after: first.next_after,
+                max_items: 2,
+                ..MemoryTtlReapRequest::default()
+            },
+        )
+        .unwrap();
+    assert!(replay.idempotent_replay);
+    assert_eq!(replay.commit_seq, second.commit_seq);
+    assert_eq!(replay.batch_id, second.batch_id);
+    assert_eq!(replay.candidate_digest, second.candidate_digest);
     assert!(reopened.memories("tenant-a", None).unwrap().is_empty());
     assert_eq!(reopened.metrics().unwrap().memory_expiration_entries, 1);
     assert!(reopened.verify().is_ok());
@@ -225,7 +259,7 @@ fn expiry_projection_tracks_renew_kind_change_and_explicit_delete() {
 }
 
 #[test]
-fn stale_expiry_candidate_cannot_delete_a_renewed_version() {
+fn a_batch_reselects_under_the_commit_guard_and_cannot_delete_a_renewed_version() {
     let directory = tempfile::tempdir().unwrap();
     let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
     let expiry = now_millis() + EXPIRY_SETUP_MARGIN_MILLIS;
@@ -249,11 +283,19 @@ fn stale_expiry_candidate_cannot_delete_a_renewed_version() {
         &working("memory-race", renewed_expiry, Some(1)),
     )
     .unwrap();
-    assert!(
-        db.reap_expired_memory_candidate("tenant-a", expiry, &candidates[0])
-            .unwrap()
-            .is_none()
-    );
+    let response = db
+        .reap_expired_memories(
+            "tenant-a",
+            "ttl-renewed-empty-batch",
+            &MemoryTtlReapRequest {
+                cutoff: Some(expiry),
+                max_items: 1,
+                ..MemoryTtlReapRequest::default()
+            },
+        )
+        .unwrap();
+    assert_eq!((response.scanned, response.reaped), (0, 0));
+    assert_eq!(response.commit_seq, 3);
     let memories = db.memories("tenant-a", None).unwrap();
     assert_eq!(memories.len(), 1);
     assert_eq!(memories[0].version, 2);
@@ -341,6 +383,7 @@ fn concurrent_ttl_workers_commit_exactly_one_tombstone() {
                 barrier.wait();
                 db.reap_expired_memories(
                     "tenant-a",
+                    "ttl-concurrent-batch",
                     &MemoryTtlReapRequest {
                         cutoff: Some(expiry),
                         max_items: 1,
@@ -356,11 +399,14 @@ fn concurrent_ttl_workers_commit_exactly_one_tombstone() {
         .into_iter()
         .map(|worker| worker.join().unwrap())
         .collect::<Vec<_>>();
+    assert!(responses.iter().all(|response| response.reaped == 1));
+    assert_eq!(responses[0].commit_seq, responses[1].commit_seq);
+    assert_eq!(responses[0].batch_id, responses[1].batch_id);
     assert_eq!(
         responses
             .iter()
-            .map(|response| response.reaped)
-            .sum::<usize>(),
+            .filter(|response| response.idempotent_replay)
+            .count(),
         1
     );
     let state = db.state.read().unwrap();
@@ -369,7 +415,7 @@ fn concurrent_ttl_workers_commit_exactly_one_tombstone() {
             .delivery
             .audits
             .iter()
-            .filter(|event| event.action == "memory.ttl_reap")
+            .filter(|event| event.action == "memory.ttl_batch_reap")
             .count(),
         1
     );
@@ -378,9 +424,183 @@ fn concurrent_ttl_workers_commit_exactly_one_tombstone() {
             .delivery
             .outbox
             .iter()
-            .filter(|event| event.event_type == "memory.expired")
+            .filter(|event| event.event_type == "memory.expiry_batch_committed")
             .count(),
         1
+    );
+}
+
+#[test]
+fn empty_batch_commits_once_replays_exactly_and_rejects_request_drift() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+    let request = MemoryTtlReapRequest {
+        cutoff: Some(i64::MIN),
+        max_items: 7,
+        ..MemoryTtlReapRequest::default()
+    };
+    let first = db
+        .reap_expired_memories("tenant-a", "ttl-empty", &request)
+        .unwrap();
+    assert_eq!((first.scanned, first.reaped), (0, 0));
+    assert_eq!(first.commit_seq, 1);
+    assert_eq!(first.last_commit_seq, Some(1));
+    assert!(first.next_after.is_none());
+    assert!(!first.idempotent_replay);
+
+    let replay = db
+        .reap_expired_memories("tenant-a", "ttl-empty", &request)
+        .unwrap();
+    assert!(replay.idempotent_replay);
+    let mut expected = first.clone();
+    expected.idempotent_replay = true;
+    assert_eq!(replay, expected);
+    assert_eq!(db.metrics().unwrap().commit_seq, 1);
+
+    let changed = MemoryTtlReapRequest {
+        max_items: 8,
+        ..request.clone()
+    };
+    assert!(matches!(
+        db.reap_expired_memories("tenant-a", "ttl-empty", &changed),
+        Err(Error::Conflict(message)) if message.contains("different request")
+    ));
+    assert_eq!(db.metrics().unwrap().commit_seq, 1);
+
+    let state = db.state.read().unwrap();
+    assert_eq!(
+        state
+            .delivery
+            .audits
+            .iter()
+            .filter(|event| event.action == "memory.ttl_batch_reap")
+            .count(),
+        1
+    );
+    assert_eq!(
+        state
+            .delivery
+            .outbox
+            .iter()
+            .filter(|event| event.event_type == "memory.expiry_batch_committed")
+            .count(),
+        1
+    );
+    drop(state);
+    drop(db);
+
+    let reopened = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+    let replay_after_restart = reopened
+        .reap_expired_memories("tenant-a", "ttl-empty", &request)
+        .unwrap();
+    assert_eq!(replay_after_restart, expected);
+    assert_eq!(reopened.metrics().unwrap().commit_seq, 1);
+    assert!(reopened.verify().is_ok());
+}
+
+#[test]
+fn expiry_batch_validation_is_all_or_nothing_when_a_later_target_is_invalid() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+    let expiry = now_millis() + 60_000;
+    for id in ["memory-a", "memory-b"] {
+        db.upsert_memory(
+            "tenant-a",
+            &format!("create-{id}"),
+            &working(id, expiry, None),
+        )
+        .unwrap();
+    }
+
+    let batch = MemoryExpiryBatch {
+        batch_id: "test-invalid-second-target".into(),
+        request_digest: "request".into(),
+        candidate_digest: "candidate".into(),
+        requested_cutoff: Some(expiry),
+        cutoff: expiry,
+        after: None,
+        max_items: 2,
+        deadline_ms: 1_000,
+        transitions: vec![
+            MemoryExpiryTransition {
+                memory_id: "memory-a".into(),
+                expected_version: 1,
+                expected_expires_at: expiry,
+            },
+            MemoryExpiryTransition {
+                memory_id: "memory-b".into(),
+                expected_version: 2,
+                expected_expires_at: expiry,
+            },
+        ],
+        next_after: None,
+    };
+    let mut state = db.state.write().unwrap();
+    let before_memories = state.resource.memories.clone();
+    let before_versions = state.resource.memory_versions.clone();
+    let before_expirations = state.resource.memory_expirations.clone();
+
+    assert!(matches!(
+        memory_ttl::apply_expiry_batch(&mut state, "tenant-a", 3, &batch),
+        Err(Error::Corruption { reason, .. }) if reason.contains("memory-b")
+    ));
+    assert_eq!(state.resource.memories, before_memories);
+    assert_eq!(state.resource.memory_versions, before_versions);
+    assert_eq!(state.resource.memory_expirations, before_expirations);
+}
+
+#[test]
+fn corrupt_later_target_is_rejected_before_wal_append() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+    let expiry = now_millis() + 500;
+    for id in ["memory-a", "memory-b"] {
+        db.upsert_memory(
+            "tenant-a",
+            &format!("create-{id}"),
+            &working(id, expiry, None),
+        )
+        .unwrap();
+    }
+    wait_until(expiry);
+    db.state
+        .write()
+        .unwrap()
+        .resource
+        .memories
+        .get_mut("memory-b")
+        .unwrap()
+        .version = 2;
+
+    assert!(matches!(
+        db.reap_expired_memories(
+            "tenant-a",
+            "ttl-corrupt-later-target",
+            &MemoryTtlReapRequest {
+                cutoff: Some(expiry),
+                max_items: 2,
+                ..MemoryTtlReapRequest::default()
+            },
+        ),
+        Err(Error::Corruption { reason, .. }) if reason.contains("memory-b")
+    ));
+    assert_eq!(db.metrics().unwrap().commit_seq, 2);
+    drop(db);
+
+    let reopened = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+    assert_eq!(reopened.metrics().unwrap().commit_seq, 2);
+    let state = reopened.state.read().unwrap();
+    assert_eq!(state.resource.memories["memory-a"].version, 1);
+    assert_eq!(state.resource.memories["memory-b"].version, 1);
+    assert!(!state.resource.memories["memory-a"].deleted);
+    assert!(!state.resource.memories["memory-b"].deleted);
+    assert!(state.resource.memory_ttl_idempotency.is_empty());
+    assert!(
+        state
+            .delivery
+            .audits
+            .iter()
+            .all(|event| event.action != "memory.ttl_batch_reap")
     );
 }
 
@@ -445,6 +665,7 @@ fn ttl_reaper_wal_uncertainty_recovers_and_retry_converges() {
     assert!(matches!(
         db.reap_expired_memories(
             "tenant-a",
+            "ttl-fault-batch",
             &MemoryTtlReapRequest {
                 cutoff: Some(expiry),
                 max_items: 1,
@@ -461,6 +682,7 @@ fn ttl_reaper_wal_uncertainty_recovers_and_retry_converges() {
     let retry = reopened
         .reap_expired_memories(
             "tenant-a",
+            "ttl-fault-batch",
             &MemoryTtlReapRequest {
                 cutoff: Some(expiry),
                 max_items: 1,

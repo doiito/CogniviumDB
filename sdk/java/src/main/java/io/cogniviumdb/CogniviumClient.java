@@ -176,8 +176,12 @@ public final class CogniviumClient implements AutoCloseable {
         return execute(Endpoint.searchMemories(), jsonBody, RequestOptions.defaults());
     }
 
-    public Response reapExpiredMemories(String jsonBody) throws ClientException, ApiException {
-        return execute(Endpoint.reapExpiredMemories(), jsonBody, RequestOptions.defaults());
+    public Response reapExpiredMemories(String idempotencyKey, String jsonBody)
+            throws ClientException, ApiException {
+        return execute(
+                Endpoint.reapExpiredMemories(),
+                jsonBody,
+                RequestOptions.idempotent(idempotencyKey));
     }
 
     public Response reapRetainedArtifacts(String jsonBody) throws ClientException, ApiException {
