@@ -1,6 +1,6 @@
 # ADR 0350：模块化 Production Complete 长稳工作负载
 
-- 状态：Implemented foundation, business bundle and Memory TTL batch slices；完整业务执行仍为 Partial
+- 状态：Implemented foundation, business, Memory TTL and first index lifecycle slices；完整业务执行仍为 Partial
 - 日期：2026-10-01
 - 关联：ADR-0341～0352、ADR-0085、ADR-0103、ADR-0206、ADR-0330～0337
 
@@ -219,14 +219,17 @@ ADR-0351进一步完成第4步中的Memory TTL切片：TTL cadence为每tenant�
 request/candidate摘要、零部分成功和typed replay；空候选仍占一个计划提交。并发同key、请求漂移、后部坏候选WAL前拒绝、WAL不确定性、
 重启/backup恢复和production HTTP E2E均通过。
 
-全工作区all-target/all-feature测试、soak binary 18项常规测试、660场Core业务持久边界矩阵、Core真实进程E2E、strict Clippy、
+全工作区all-target/all-feature测试、soak binary 23项常规测试、660场Core业务持久边界矩阵、Core真实进程E2E、strict Clippy、
 GCC 14.2.0 production build、正式文档、架构及固定GCC 14.2.0 ARM64交叉门禁通过。精确命令、结果和边界见
 [基础验证](../SOAK_PRODUCTION_PROFILE_FOUNDATION_VERIFICATION.md)、[业务Bundle验证](../SOAK_PRODUCTION_BUSINESS_BUNDLE_VERIFICATION.md)和
 [TTL原子批处理验证](../MEMORY_TTL_ATOMIC_BATCH_VERIFICATION.md)。learned-sparse、graph analytics、索引/retention、typed恢复、
 容量/daemon及长期物理证据仍开放，profile继续在控制目录发布前失败关闭，因此本ADR和“长稳和升级”保持`Partial`。
 
-ADR-0352已经冻结下一切片的八类索引轮转注册表、三提交状态机、部分提交重开、typed oracle与物理债务边界；其存在只表示设计完成，
-首个分页全文slot及后续完整轮转仍必须以实现和自动化证据逐项关闭。
+ADR-0352的提交`127b12d`已经完成八类索引轮转注册表和首个分页全文slot：非Smoke默认至少覆盖32个窗口，第四窗口真实消费
+build/activate/reclaim三个相邻提交并精确收敛head 91；相同请求即时/重启重放、同key请求漂移Conflict、三个已提交前缀恢复、
+strict retrieval和`FullArtifact` verify均通过。Engine、HTTP和OpenAPI共享精确请求幂等合同。证据见
+[索引生命周期首槽验证](../SOAK_PRODUCTION_INDEX_LIFECYCLE_VERIFICATION.md)。其余七槽、真实supervisor完整轮转、索引专属故障矩阵和
+物理/双原生证据仍未完成，因此第5步仅为部分完成，profile继续失败关闭。
 
 ## 不采用
 
