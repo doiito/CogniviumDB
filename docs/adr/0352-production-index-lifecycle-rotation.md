@@ -1,6 +1,6 @@
 # ADR 0352：Production Complete 索引代际轮转
 
-- 状态：Partial；首个分页全文槽已实现并通过软件门禁
+- 状态：Partial；首个分页全文槽已实现并通过软件门禁，第二个分页向量槽设计已冻结
 - 日期：2026-10-01
 - 关联：ADR-0082、0083、0091～0102、0206、0279～0293、0350
 
@@ -114,6 +114,10 @@ graph analytics slot 还必须读取固定 source snapshot 的 PageRank/PPR 等 
 正式文档/架构门禁及固定GCC 14.2.0 ARM64交叉检查通过。精确范围和未关闭门禁见
 [首槽验证记录](../SOAK_PRODUCTION_INDEX_LIFECYCLE_VERIFICATION.md)。其余七槽、真实supervisor完整轮转、索引专属故障矩阵、
 物理介质、双原生与长稳证据仍开放，因此本ADR保持`Partial`，`execution_ready`继续为false。
+
+[ADR-0353](0353-production-paged-vector-rotation.md)已进一步冻结第二个Claim分页向量槽的计划绑定format 1.3配置、
+segmented RaBitQ4候选与FP32最终重排、可扩展typed query oracle、第八窗口精确head 182及重开/backup/restore门禁；
+该条目前仅为设计，不计为已完成槽。
 
 ## 不采用
 
