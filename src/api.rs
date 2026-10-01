@@ -1412,6 +1412,7 @@ mod tests {
     use axum::http::Request;
     use tower::ServiceExt;
 
+    mod index_idempotency_tests;
     mod ttl_authorization_tests;
 
     const EXPLAIN_QUERY: &str =

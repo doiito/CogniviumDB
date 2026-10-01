@@ -88,7 +88,10 @@ impl Database {
     ) -> Result<ManagedWriteResponse> {
         validate_index_admin(tenant, idempotency_key)?;
         let _commit_guard = self.lock_commit()?;
-        if let Some(response) = self.integration_replay(tenant, idempotency_key)? {
+        let request_digest = index_request_digest(b"build", &request.index_id, request)?;
+        if let Some(response) =
+            self.integration_replay_for_request(tenant, idempotency_key, &request_digest)?
+        {
             return Ok(response);
         }
         let index_id = IndexId::parse(&request.index_id).map_err(index_error)?;
@@ -225,9 +228,10 @@ impl Database {
             .lock()
             .map_err(lock_error)?
             .insert((index_id.clone(), Generation(generation)), index);
-        let result = self.commit_integration(
+        let result = self.commit_integration_with_request_digest(
             tenant,
             idempotency_key,
+            request_digest,
             IntegrationOperation::PublishIndexGeneration { generation: record },
             "index.generation.build",
             "index.generation.ready",
@@ -255,7 +259,10 @@ impl Database {
     ) -> Result<ManagedWriteResponse> {
         validate_index_admin(tenant, idempotency_key)?;
         let _commit_guard = self.lock_commit()?;
-        if let Some(response) = self.integration_replay(tenant, idempotency_key)? {
+        let request_digest = index_request_digest(b"activate", index_id, request)?;
+        if let Some(response) =
+            self.integration_replay_for_request(tenant, idempotency_key, &request_digest)?
+        {
             return Ok(response);
         }
         let index_id = IndexId::parse(index_id).map_err(index_error)?;
@@ -296,9 +303,10 @@ impl Database {
             current: generation,
             commit_seq: CommitSeq(commit_seq),
         };
-        let response = self.commit_integration(
+        let response = self.commit_integration_with_request_digest(
             tenant,
             idempotency_key,
+            request_digest,
             IntegrationOperation::ActivateIndexGeneration { activation },
             "index.generation.activate",
             "index.generation.activated",
@@ -330,7 +338,10 @@ impl Database {
     ) -> Result<ManagedWriteResponse> {
         validate_index_admin(tenant, idempotency_key)?;
         let _commit_guard = self.lock_commit()?;
-        if let Some(response) = self.integration_replay(tenant, idempotency_key)? {
+        let request_digest = index_request_digest(b"rollback", index_id, request)?;
+        if let Some(response) =
+            self.integration_replay_for_request(tenant, idempotency_key, &request_digest)?
+        {
             return Ok(response);
         }
         let index_id = IndexId::parse(index_id).map_err(index_error)?;
@@ -367,9 +378,10 @@ impl Database {
             current: target_generation,
             commit_seq: CommitSeq(commit_seq),
         };
-        let response = self.commit_integration(
+        let response = self.commit_integration_with_request_digest(
             tenant,
             idempotency_key,
+            request_digest,
             IntegrationOperation::RollbackIndexGeneration { activation },
             "index.generation.rollback",
             "index.generation.rolled_back",
@@ -420,7 +432,10 @@ impl Database {
             return Err(Error::InvalidInput("unknown logical index".into()));
         }
         let _commit_guard = self.lock_commit()?;
-        if let Some(transaction) = self.integration_replay(tenant, idempotency_key)? {
+        let request_digest = index_request_digest(b"reclaim", index_id.as_str(), request)?;
+        if let Some(transaction) =
+            self.integration_replay_for_request(tenant, idempotency_key, &request_digest)?
+        {
             let reclaimed_generations = self
                 .state
                 .read()
@@ -485,9 +500,10 @@ impl Database {
             generations: eligible.clone(),
             commit_seq: CommitSeq(commit_seq),
         };
-        let transaction = self.commit_integration(
+        let transaction = self.commit_integration_with_request_digest(
             tenant,
             idempotency_key,
+            request_digest,
             IntegrationOperation::ReclaimIndexGenerations { reclamation },
             "index.generation.reclaim",
             "index.generation.reclaimed",
@@ -2323,6 +2339,29 @@ pub(super) fn validate_index_admin(tenant: &str, idempotency_key: &str) -> Resul
         return Err(Error::Forbidden);
     }
     Ok(())
+}
+
+fn index_request_digest<T: Serialize>(
+    domain: &[u8],
+    index_id: &str,
+    request: &T,
+) -> Result<String> {
+    let payload = serde_json::to_vec(request)?;
+    let domain_len = u64::try_from(domain.len())
+        .map_err(|_| Error::InvalidInput("index request digest domain is too large".into()))?;
+    let index_len = u64::try_from(index_id.len())
+        .map_err(|_| Error::InvalidInput("index ID is too large".into()))?;
+    let payload_len = u64::try_from(payload.len())
+        .map_err(|_| Error::InvalidInput("index request is too large".into()))?;
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"cognivium.index.management.request.v1\0");
+    hasher.update(&domain_len.to_le_bytes());
+    hasher.update(domain);
+    hasher.update(&index_len.to_le_bytes());
+    hasher.update(index_id.as_bytes());
+    hasher.update(&payload_len.to_le_bytes());
+    hasher.update(&payload);
+    Ok(hasher.finalize().to_hex().to_string())
 }
 
 pub(super) fn maintenance_error_code(error: &Error) -> &'static str {

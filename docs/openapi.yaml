@@ -1643,15 +1643,15 @@ paths:
               properties:
                 index_id:
                   type: string
-                  enum: [claim-current, claim-fulltext, claim-vector, claim-graph, claim-graph-analytics, resource-current, memory-fulltext, memory-temporal]
+                  enum: [claim-current, claim-fulltext, claim-vector, claim-sparse, claim-graph, claim-graph-analytics, resource-current, memory-fulltext, memory-temporal]
                 provider:
                   type: string
-                  enum: [builtin.memory.hybrid, builtin.bm25, builtin.ann, builtin.vector.paged-exact, builtin.graph.csr-csc, builtin.graph.analytics, builtin.graph.analytics.paged, builtin.scalar]
+                  enum: [builtin.memory.hybrid, builtin.bm25, builtin.bm25.paged, builtin.ann, builtin.vector.paged-exact, builtin.sparse.paged, builtin.graph.csr-csc, builtin.graph.analytics, builtin.graph.analytics.paged, builtin.scalar]
                 config: { type: object, additionalProperties: true }
       responses:
         "201": { description: Generation built at a fixed snapshot, artifact-published when persistent, reopened, verified and published ready }
         "403": { description: System administration identity required }
-        "409": { description: Provider, generation or build conflict }
+        "409": { description: Provider, generation or build conflict, including reuse of an idempotency key with a different request }
   /v1/indexes/health:
     get:
       summary: Report actual runtime and durable catalog index health
@@ -1704,7 +1704,7 @@ paths:
       responses:
         "200": { description: Activation fact committed and the full-text or vector query handle atomically switched }
         "403": { description: System administration identity required }
-        "409": { description: Stale expectation or generation is not ready }
+        "409": { description: Stale expectation, generation is not ready, or reuse of an idempotency key with a different request }
   /v1/indexes/{index_id}/rollback:
     post:
       summary: Atomically reactivate a retained generation
@@ -1731,7 +1731,7 @@ paths:
       responses:
         "200": { description: Retained generation verified and reactivated }
         "403": { description: System administration identity required }
-        "409": { description: Stale expectation or unsafe rollback target }
+        "409": { description: Stale expectation, unsafe rollback target, or reuse of an idempotency key with a different request }
   /v1/indexes/{index_id}/reclaim:
     post:
       summary: Durably reclaim eligible retired generations and quarantine their artifacts
@@ -1759,4 +1759,4 @@ paths:
       responses:
         "200": { description: Logical reclamation, lease skips, physical pending and bounded purge report }
         "403": { description: System administration identity required }
-        "409": { description: Generation lifecycle changed while reclamation was prepared }
+        "409": { description: Generation lifecycle changed while reclamation was prepared, or reuse of an idempotency key with a different request }

@@ -146,6 +146,8 @@ mod graph_tests;
 #[cfg(test)]
 mod index_artifact_memory_tests;
 #[cfg(test)]
+mod index_idempotency_tests;
+#[cfg(test)]
 mod index_provider_memory_tests;
 mod index_resources;
 mod indexes;

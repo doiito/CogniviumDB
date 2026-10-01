@@ -5,6 +5,7 @@ use crate::error::{AppError, Result};
 use crate::window_program::PlannedMutation;
 
 mod graph;
+mod indexes;
 mod knowledge;
 mod maintenance;
 mod memory;
@@ -13,6 +14,7 @@ mod resources;
 mod retrieval;
 
 pub(crate) use graph::execute as execute_graph;
+pub(crate) use indexes::execute as execute_indexes;
 pub(crate) use knowledge::execute as execute_business;
 pub(crate) use maintenance::execute as execute_maintenance;
 pub(crate) use memory::execute_writes as execute_memory_writes;
@@ -349,5 +351,128 @@ mod tests {
         );
         latency.finish(operations, u64::MAX).unwrap();
         let _ = oracle.finish();
+    }
+
+    fn execute_indexes_once(
+        database: &Database,
+        workload: &cognivium_soak_certification::WorkloadPlan,
+        request: &WindowRequest,
+        program: &WindowProgram,
+    ) {
+        let mut oracle = WindowOracle::new([10; 32]);
+        let mut operations = OperationCounts::default();
+        let mut latency = OperationLatencyRecorder::default();
+        indexes::execute(
+            database,
+            workload,
+            request,
+            program,
+            &mut oracle,
+            &mut operations,
+            &mut latency,
+        )
+        .unwrap();
+        assert_eq!(
+            operations.index_operation,
+            workload
+                .expected_operation_counts(request.sequence)
+                .unwrap()
+                .index_operation
+        );
+        latency.finish(operations, u64::MAX).unwrap();
+        let _ = oracle.finish();
+    }
+
+    #[test]
+    fn production_fourth_window_rotates_paged_fulltext_and_reopens() {
+        let cli = Cli::try_parse_from([
+            "cognivium-soak",
+            "init",
+            "--control-root",
+            "/control",
+            "--database-root",
+            "/database",
+            "--backup-root",
+            "/backup",
+            "--restore-root",
+            "/restore",
+            "--revision",
+            "0123456789012345678901234567890123456789",
+            "--profile",
+            "production-complete",
+        ])
+        .unwrap();
+        let Command::Init(args) = cli.command else {
+            panic!("expected init command");
+        };
+        let workload = profile::build_workload(&args).unwrap();
+        let plan = profile::build_plan(&args, &workload, [11; 32], [12; 16]).unwrap();
+        let directory = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+        let database = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+        let issued = u64::try_from(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis(),
+        )
+        .unwrap();
+        let mut head = 0;
+        let mut latest = Vec::new();
+        for sequence in 0..4 {
+            let request = WindowRequest::new(
+                &plan,
+                &workload,
+                sequence,
+                1,
+                [u8::try_from(sequence).unwrap(); 32],
+                (sequence != 0).then_some(head),
+                (sequence != 0).then_some([13; 32]),
+                issued + sequence,
+            )
+            .unwrap();
+            let program = WindowProgram::build(
+                ProgramKind::ProductionComplete,
+                &plan,
+                &workload,
+                &request,
+                head,
+            )
+            .unwrap();
+            latest = execute_once(&database, &plan, &workload, &request, &program);
+            execute_memory_once(&database, &workload, &request, &program);
+            execute_indexes_once(&database, &workload, &request, &program);
+            head = program.database_head_after();
+            assert_eq!(database.metrics().unwrap().commit_seq, head);
+        }
+        assert_eq!(head, 91);
+        let active = database
+            .index_generations("system", "claim-fulltext")
+            .unwrap()
+            .into_iter()
+            .find(|record| record.state == cognivium_index_catalog::LifecycleState::Active)
+            .unwrap();
+        assert_eq!(active.descriptor.generation.0, 2);
+        assert_eq!(active.descriptor.provider.as_str(), "builtin.bm25.paged");
+        assert!(active.artifact.is_some());
+        execute_retrieval_once(&database, &workload, head, &latest);
+        assert!(database.verify().unwrap().valid);
+        drop(database);
+
+        let reopened = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+        assert_eq!(reopened.metrics().unwrap().commit_seq, head);
+        assert_eq!(
+            reopened
+                .index_generations("system", "claim-fulltext")
+                .unwrap()
+                .into_iter()
+                .find(|record| record.state == cognivium_index_catalog::LifecycleState::Active)
+                .unwrap()
+                .descriptor
+                .generation
+                .0,
+            2
+        );
+        execute_retrieval_once(&reopened, &workload, head, &latest);
+        assert!(reopened.verify().unwrap().valid);
     }
 }

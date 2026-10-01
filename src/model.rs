@@ -703,6 +703,11 @@ pub struct IntegrationRecord {
     pub committed_at: TimestampMillis,
     pub tenant_id: String,
     pub idempotency_key: String,
+    /// Optional domain-separated digest for APIs that enforce exact request
+    /// replay. Older records and operations with a domain-owned replay
+    /// envelope leave this absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_digest: Option<String>,
     pub operation: IntegrationOperation,
     pub audit: AuditEvent,
     pub outbox: Option<OutboxEvent>,

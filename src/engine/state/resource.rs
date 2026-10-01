@@ -15,4 +15,5 @@ pub(crate) struct ResourceState {
     pub provenance: HashMap<String, ExternalProvenanceRef>,
     pub receipts: HashMap<String, ExecutionReceipt>,
     pub integration_idempotency: HashMap<(String, String), ManagedWriteResponse>,
+    pub integration_request_digests: HashMap<(String, String), String>,
 }

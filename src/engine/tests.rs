@@ -1092,7 +1092,7 @@ fn index_generation_build_activate_rollback_and_recovery_are_durable() {
             &IndexBuildRequest {
                 index_id: "resource-current".into(),
                 provider: "builtin.scalar".into(),
-                config: serde_json::json!({}),
+                config: serde_json::json!({"mode": "scalar"}),
             },
         )
         .unwrap()

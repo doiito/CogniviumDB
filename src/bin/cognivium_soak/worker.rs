@@ -100,6 +100,15 @@ pub fn execute(args: &WorkerArgs) -> Result<Vec<u8>> {
             &mut operations,
             &mut operation_latency,
         )?;
+        crate::workload::execute_indexes(
+            &database,
+            workload,
+            request,
+            &window_program,
+            &mut oracle,
+            &mut operations,
+            &mut operation_latency,
+        )?;
     }
     let database_head_after = database.metrics()?.commit_seq;
     if database_head_after != maximum_window_head {

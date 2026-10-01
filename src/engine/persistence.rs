@@ -868,6 +868,30 @@ fn apply_integration_record_with_replay_memory(
     replay_memory: Option<&memory_consolidation_memory::MemoryConsolidationMemory>,
 ) -> Result<()> {
     validate_next_sequence(state, record.format_version, record.commit_seq)?;
+    let replay_key = (record.tenant_id.clone(), record.idempotency_key.clone());
+    if state
+        .resource
+        .integration_idempotency
+        .contains_key(&replay_key)
+        || state
+            .resource
+            .integration_request_digests
+            .contains_key(&replay_key)
+    {
+        return Err(corrupt_message(
+            "integration record repeats a durable idempotency key",
+        ));
+    }
+    if record.request_digest.as_deref().is_some_and(|digest| {
+        digest.len() != 64
+            || !digest
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    }) {
+        return Err(corrupt_message(
+            "integration request digest is not canonical lowercase hexadecimal",
+        ));
+    }
     let (id, version) = match &record.operation {
         IntegrationOperation::UpsertSemanticDocument {
             document,
@@ -1259,7 +1283,13 @@ fn apply_integration_record_with_replay_memory(
     state
         .resource
         .integration_idempotency
-        .insert((record.tenant_id.clone(), record.idempotency_key), response);
+        .insert(replay_key.clone(), response);
+    if let Some(request_digest) = record.request_digest {
+        state
+            .resource
+            .integration_request_digests
+            .insert(replay_key, request_digest);
+    }
     state.delivery.audits.push(record.audit);
     if let Some(outbox) = record.outbox {
         state.delivery.outbox.push(outbox);

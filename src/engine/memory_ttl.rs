@@ -156,6 +156,7 @@ impl Database {
             committed_at,
             tenant_id: tenant.to_owned(),
             idempotency_key: idempotency_key.to_owned(),
+            request_digest: None,
             operation: IntegrationOperation::ExpireMemoryBatch {
                 batch: Box::new(batch.clone()),
             },

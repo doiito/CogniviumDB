@@ -443,6 +443,46 @@ impl Database {
             }))
     }
 
+    pub(super) fn integration_replay_for_request(
+        &self,
+        tenant: &str,
+        idempotency_key: &str,
+        request_digest: &str,
+    ) -> Result<Option<ManagedWriteResponse>> {
+        let state = self.state.read().map_err(lock_error)?;
+        let key = (tenant.to_owned(), idempotency_key.to_owned());
+        let Some(response) = state.resource.integration_idempotency.get(&key) else {
+            if state
+                .resource
+                .integration_request_digests
+                .contains_key(&key)
+            {
+                return Err(corrupt_message(
+                    "integration request digest has no idempotency response",
+                ));
+            }
+            return Ok(None);
+        };
+        let stored = state
+            .resource
+            .integration_request_digests
+            .get(&key)
+            .ok_or_else(|| {
+                Error::Conflict(
+                    "idempotency key belongs to an operation without an exact request digest"
+                        .into(),
+                )
+            })?;
+        if stored != request_digest {
+            return Err(Error::Conflict(
+                "idempotency key was used with a different request".into(),
+            ));
+        }
+        let mut response = response.clone();
+        response.idempotent_replay = true;
+        Ok(Some(response))
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn commit_integration(
         &self,
@@ -467,6 +507,31 @@ impl Database {
     }
 
     #[allow(clippy::too_many_arguments)]
+    pub(super) fn commit_integration_with_request_digest(
+        &self,
+        tenant: &str,
+        idempotency_key: &str,
+        request_digest: String,
+        operation: IntegrationOperation,
+        action: &str,
+        event_type: &str,
+        aggregate_id: &str,
+        version: u64,
+    ) -> Result<ManagedWriteResponse> {
+        self.commit_integration_as_with_request_digest(
+            tenant,
+            idempotency_key,
+            operation,
+            action,
+            event_type,
+            aggregate_id,
+            version,
+            tenant,
+            Some(request_digest),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn commit_integration_as(
         &self,
         tenant: &str,
@@ -478,6 +543,32 @@ impl Database {
         version: u64,
         audit_subject: &str,
     ) -> Result<ManagedWriteResponse> {
+        self.commit_integration_as_with_request_digest(
+            tenant,
+            idempotency_key,
+            operation,
+            action,
+            event_type,
+            aggregate_id,
+            version,
+            audit_subject,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn commit_integration_as_with_request_digest(
+        &self,
+        tenant: &str,
+        idempotency_key: &str,
+        operation: IntegrationOperation,
+        action: &str,
+        event_type: &str,
+        aggregate_id: &str,
+        version: u64,
+        audit_subject: &str,
+        request_digest: Option<String>,
+    ) -> Result<ManagedWriteResponse> {
         if audit_subject.trim() != audit_subject
             || audit_subject.is_empty()
             || audit_subject.len() > 512
@@ -485,6 +576,16 @@ impl Database {
         {
             return Err(Error::InvalidInput(
                 "audit subject must contain 1..=512 canonical bytes".into(),
+            ));
+        }
+        if request_digest.as_deref().is_some_and(|digest| {
+            digest.len() != 64
+                || !digest
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        }) {
+            return Err(Error::InvalidInput(
+                "integration request digest must be 64 lowercase hexadecimal characters".into(),
             ));
         }
         let state = self.state.read().map_err(lock_error)?;
@@ -515,6 +616,7 @@ impl Database {
             committed_at: now,
             tenant_id: tenant.to_owned(),
             idempotency_key: idempotency_key.to_owned(),
+            request_digest,
             operation,
             audit: audit.clone(),
             outbox,

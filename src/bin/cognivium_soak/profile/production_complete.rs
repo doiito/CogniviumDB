@@ -10,6 +10,7 @@ use crate::window_program::{MAX_WINDOW_MUTATIONS, ProgramKind};
 const PROFILE_ID: &str = "production-complete";
 const PROFILE_MAJOR: u16 = 1;
 const PROFILE_MINOR: u16 = 0;
+const INDEX_ROTATION_SLOTS: u64 = 8;
 
 #[derive(Debug)]
 pub(super) struct ProductionCompleteProfile {
@@ -151,6 +152,9 @@ impl ProductProfile for ProductionCompleteProfile {
         if selected == CertificationTier::Smoke {
             return Ok(cadence_floor);
         }
+        let index_rotation_floor = u64::from(workload.index_every_windows)
+            .checked_mul(INDEX_ROTATION_SLOTS)
+            .ok_or_else(|| AppError::limit("production index rotation window count overflows"))?;
         let target_ns = args
             .window_target_ms
             .checked_mul(1_000_000)
@@ -160,7 +164,7 @@ impl ProductProfile for ProductionCompleteProfile {
             .checked_add(target_ns - 1)
             .map(|value| value / target_ns)
             .ok_or_else(|| AppError::limit("production minimum window count overflows"))?;
-        Ok(by_duration.max(cadence_floor))
+        Ok(by_duration.max(cadence_floor).max(index_rotation_floor))
     }
 
     fn coverage(
@@ -227,6 +231,18 @@ impl ProductProfile for ProductionCompleteProfile {
                 "production-complete non-smoke plan must require every coverage class",
             ));
         }
+        if plan.tier != CertificationTier::Smoke
+            && plan.min_windows
+                < u64::from(workload.index_every_windows)
+                    .checked_mul(INDEX_ROTATION_SLOTS)
+                    .ok_or_else(|| {
+                        AppError::limit("production index rotation window count overflows")
+                    })?
+        {
+            return Err(AppError::invalid(
+                "production-complete non-smoke plan cannot cover every index rotation slot",
+            ));
+        }
         Ok(())
     }
 
@@ -283,5 +299,9 @@ mod tests {
         );
         assert!(workload.periods().into_iter().all(|value| value > 0));
         assert_eq!(profile.default_min_windows(&args, &workload).unwrap(), 8);
+        assert_eq!(
+            u64::from(workload.index_every_windows) * INDEX_ROTATION_SLOTS,
+            32
+        );
     }
 }
