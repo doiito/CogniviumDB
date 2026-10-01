@@ -90,6 +90,7 @@ pub fn execute(args: &WorkerArgs) -> Result<Vec<u8>> {
         &mut operation_latency,
         &faults,
     )?;
+    let mut index_expectation = None;
     if window_program.kind() == crate::window_program::ProgramKind::ProductionComplete {
         crate::workload::execute_memory_writes(
             &database,
@@ -100,8 +101,9 @@ pub fn execute(args: &WorkerArgs) -> Result<Vec<u8>> {
             &mut operations,
             &mut operation_latency,
         )?;
-        crate::workload::execute_indexes(
+        index_expectation = crate::workload::execute_indexes(
             &database,
+            plan,
             workload,
             request,
             &window_program,
@@ -122,6 +124,7 @@ pub fn execute(args: &WorkerArgs) -> Result<Vec<u8>> {
         workload,
         database_head_after,
         &ingests,
+        index_expectation,
         &mut oracle,
         &mut operations,
         &mut operation_latency,
@@ -131,6 +134,7 @@ pub fn execute(args: &WorkerArgs) -> Result<Vec<u8>> {
         workload,
         database_head_after,
         &ingests,
+        index_expectation,
         &mut oracle,
         &mut operations,
         &mut operation_latency,
@@ -143,6 +147,7 @@ pub fn execute(args: &WorkerArgs) -> Result<Vec<u8>> {
         workload,
         database_head_after,
         &ingests,
+        index_expectation,
         &mut oracle,
         &mut operations,
         &mut operation_latency,

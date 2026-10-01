@@ -12,6 +12,8 @@ mod memory;
 mod planned_identity;
 mod resources;
 mod retrieval;
+#[cfg(test)]
+mod vector_rotation_tests;
 
 pub(crate) use graph::execute as execute_graph;
 pub(crate) use indexes::execute as execute_indexes;
@@ -145,8 +147,8 @@ mod tests {
         execute_memory_once(&database, &workload, &request, &program);
         assert_eq!(database.metrics().unwrap().commit_seq, 20);
         let first_memories = memory_ids(&database, &workload);
-        execute_retrieval_once(&database, &workload, 20, &first);
-        execute_graph_once(&database, &workload, 20, &first);
+        execute_retrieval_once(&database, &workload, 20, &first, None);
+        execute_graph_once(&database, &workload, 20, &first, None);
         let replay = execute_once(&database, &plan, &workload, &request, &program);
         execute_memory_once(&database, &workload, &request, &program);
         assert_eq!(database.metrics().unwrap().commit_seq, 20);
@@ -194,8 +196,8 @@ mod tests {
         );
         execute_memory_once(&database, &workload, &second_request, &second_program);
         assert_eq!(database.metrics().unwrap().commit_seq, 44);
-        execute_retrieval_once(&database, &workload, 44, &second);
-        execute_graph_once(&database, &workload, 44, &second);
+        execute_retrieval_once(&database, &workload, 44, &second, None);
+        execute_graph_once(&database, &workload, 44, &second, None);
         let second_replay = execute_once(
             &database,
             &plan,
@@ -300,6 +302,7 @@ mod tests {
         workload: &cognivium_soak_certification::WorkloadPlan,
         expected_head: u64,
         witnesses: &[BusinessWitness],
+        index_expectation: Option<indexes::ActiveIndexExpectation>,
     ) {
         let mut oracle = WindowOracle::new([8; 32]);
         let mut operations = OperationCounts::default();
@@ -309,6 +312,7 @@ mod tests {
             workload,
             expected_head,
             witnesses,
+            index_expectation,
             &mut oracle,
             &mut operations,
             &mut latency,
@@ -331,6 +335,7 @@ mod tests {
         workload: &cognivium_soak_certification::WorkloadPlan,
         expected_head: u64,
         witnesses: &[BusinessWitness],
+        index_expectation: Option<indexes::ActiveIndexExpectation>,
     ) {
         let mut oracle = WindowOracle::new([9; 32]);
         let mut operations = OperationCounts::default();
@@ -340,6 +345,7 @@ mod tests {
             workload,
             expected_head,
             witnesses,
+            index_expectation,
             &mut oracle,
             &mut operations,
             &mut latency,
@@ -355,15 +361,17 @@ mod tests {
 
     fn execute_indexes_once(
         database: &Database,
+        plan: &cognivium_soak_certification::SoakPlan,
         workload: &cognivium_soak_certification::WorkloadPlan,
         request: &WindowRequest,
         program: &WindowProgram,
-    ) {
+    ) -> Option<indexes::ActiveIndexExpectation> {
         let mut oracle = WindowOracle::new([10; 32]);
         let mut operations = OperationCounts::default();
         let mut latency = OperationLatencyRecorder::default();
-        indexes::execute(
+        let expectation = indexes::execute(
             database,
+            plan,
             workload,
             request,
             program,
@@ -381,6 +389,7 @@ mod tests {
         );
         latency.finish(operations, u64::MAX).unwrap();
         let _ = oracle.finish();
+        expectation
     }
 
     #[test]
@@ -418,6 +427,7 @@ mod tests {
         .unwrap();
         let mut head = 0;
         let mut latest = Vec::new();
+        let mut index_expectation = None;
         for sequence in 0..4 {
             let request = WindowRequest::new(
                 &plan,
@@ -440,7 +450,8 @@ mod tests {
             .unwrap();
             latest = execute_once(&database, &plan, &workload, &request, &program);
             execute_memory_once(&database, &workload, &request, &program);
-            execute_indexes_once(&database, &workload, &request, &program);
+            index_expectation =
+                execute_indexes_once(&database, &plan, &workload, &request, &program);
             head = program.database_head_after();
             assert_eq!(database.metrics().unwrap().commit_seq, head);
         }
@@ -454,7 +465,7 @@ mod tests {
         assert_eq!(active.descriptor.generation.0, 2);
         assert_eq!(active.descriptor.provider.as_str(), "builtin.bm25.paged");
         assert!(active.artifact.is_some());
-        execute_retrieval_once(&database, &workload, head, &latest);
+        execute_retrieval_once(&database, &workload, head, &latest, index_expectation);
         assert!(database.verify().unwrap().valid);
         drop(database);
 
@@ -472,7 +483,7 @@ mod tests {
                 .0,
             2
         );
-        execute_retrieval_once(&reopened, &workload, head, &latest);
+        execute_retrieval_once(&reopened, &workload, head, &latest, index_expectation);
         assert!(reopened.verify().unwrap().valid);
     }
 }

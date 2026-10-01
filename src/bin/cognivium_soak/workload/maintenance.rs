@@ -3,6 +3,7 @@ use cognivium_soak_certification::{
 };
 use cogniviumdb::Database;
 
+use super::indexes::ActiveIndexExpectation;
 use super::retrieval::{retrieval_request, validate_retrieval};
 use super::{BusinessWitness, due, require_head};
 use crate::backup_restore::{ensure_backup, ensure_restore};
@@ -21,6 +22,7 @@ pub(crate) fn execute(
     workload: &WorkloadPlan,
     database_head_after: u64,
     ingests: &[BusinessWitness],
+    index_expectation: Option<ActiveIndexExpectation>,
     oracle: &mut WindowOracle,
     operations: &mut OperationCounts,
     operation_latency: &mut OperationLatencyRecorder,
@@ -91,8 +93,20 @@ pub(crate) fn execute(
                 request.sequence,
                 database_head_after,
                 |restored_database| {
+                    let probe = index_expectation
+                        .map(|expectation| expectation.begin(restored_database))
+                        .transpose()?;
                     let result = restored_database.retrieve(&tenant, &retrieval)?;
-                    validate_retrieval(&result, &claim_id, database_head_after)
+                    validate_retrieval(&result, &claim_id, database_head_after)?;
+                    if let (Some(expectation), Some(probe)) = (index_expectation, probe) {
+                        expectation.validate_retrieval(
+                            restored_database,
+                            probe,
+                            &result,
+                            &claim_id,
+                        )?;
+                    }
+                    Ok(())
                 },
             )?;
             faults.restore_completed()?;

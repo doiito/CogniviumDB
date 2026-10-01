@@ -2,16 +2,19 @@ use cognivium_soak_certification::{OperationCounts, OperationLatencyClass, Workl
 use cogniviumdb::Database;
 
 use super::BusinessWitness;
+use super::indexes::ActiveIndexExpectation;
 use super::retrieval::{retrieval_request, validate_retrieval};
 use crate::error::{AppError, Result};
 use crate::oracle::WindowOracle;
 use crate::worker_latency::OperationLatencyRecorder;
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn execute(
     database: &Database,
     workload: &WorkloadPlan,
     expected_head: u64,
     witnesses: &[BusinessWitness],
+    index_expectation: Option<ActiveIndexExpectation>,
     oracle: &mut WindowOracle,
     operations: &mut OperationCounts,
     operation_latency: &mut OperationLatencyRecorder,
@@ -21,8 +24,14 @@ pub(crate) fn execute(
         let mut request = retrieval_request(workload, witness)?;
         request.max_hops = 2;
         operation_latency.measure(OperationLatencyClass::Query, || {
+            let probe = index_expectation
+                .map(|expectation| expectation.begin(database))
+                .transpose()?;
             let response = database.retrieve(&witness.tenant, &request)?;
             validate_retrieval(&response, &witness.claim_id, expected_head)?;
+            if let (Some(expectation), Some(probe)) = (index_expectation, probe) {
+                expectation.validate_retrieval(database, probe, &response, &witness.claim_id)?;
+            }
             if response.trace.graph_access_operator.is_none()
                 || response
                     .trace

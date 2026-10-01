@@ -5,15 +5,18 @@ use cogniviumdb::Database;
 use cogniviumdb::model::{EvidenceBundle, QueryRequest, RetrievalMode, RetrievalRequest};
 
 use super::BusinessWitness;
+use super::indexes::ActiveIndexExpectation;
 use crate::error::{AppError, Result};
 use crate::oracle::WindowOracle;
 use crate::worker_latency::OperationLatencyRecorder;
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn execute(
     database: &Database,
     workload: &WorkloadPlan,
     expected_head: u64,
     ingests: &[BusinessWitness],
+    index_expectation: Option<ActiveIndexExpectation>,
     oracle: &mut WindowOracle,
     operations: &mut OperationCounts,
     operation_latency: &mut OperationLatencyRecorder,
@@ -39,6 +42,7 @@ pub(crate) fn execute(
         database,
         workload,
         ingests,
+        index_expectation,
         oracle,
         operations,
         operation_latency,
@@ -125,6 +129,7 @@ fn execute_retrieval_queries(
     database: &Database,
     workload: &WorkloadPlan,
     ingests: &[BusinessWitness],
+    index_expectation: Option<ActiveIndexExpectation>,
     oracle: &mut WindowOracle,
     operations: &mut OperationCounts,
     operation_latency: &mut OperationLatencyRecorder,
@@ -133,8 +138,14 @@ fn execute_retrieval_queries(
     for ordinal in 0..workload.retrieval_queries_per_window {
         let item = &ingests[ordinal as usize % ingests.len()];
         operation_latency.measure(OperationLatencyClass::Query, || {
+            let probe = index_expectation
+                .map(|expectation| expectation.begin(database))
+                .transpose()?;
             let response = database.retrieve(&item.tenant, &retrieval_request(workload, item)?)?;
             validate_retrieval(&response, &item.claim_id, expected_head)?;
+            if let (Some(expectation), Some(probe)) = (index_expectation, probe) {
+                expectation.validate_retrieval(database, probe, &response, &item.claim_id)?;
+            }
             oracle.retrieval(&response);
             Ok(())
         })?;

@@ -1,13 +1,14 @@
 use cognivium_index_api::IndexIntegrityDepth;
 use cognivium_index_catalog::{GenerationRecord, LifecycleState};
 use cognivium_soak_certification::{
-    OperationCounts, OperationLatencyClass, WindowRequest, WorkloadPlan,
+    OperationCounts, OperationLatencyClass, SoakPlan, WindowRequest, WorkloadPlan,
 };
 use cogniviumdb::Database;
 use cogniviumdb::model::{
     IndexActivationRequest, IndexBuildRequest, IndexReclaimRequest, ManagedWriteResponse,
 };
 
+use super::oracle::ActiveIndexExpectation;
 use super::registry::{IndexLifecycleSpec, provider_config, select};
 use crate::error::{AppError, Result};
 use crate::oracle::WindowOracle;
@@ -19,42 +20,48 @@ const RECLAIM_QUARANTINE_GRACE_SECONDS: u64 = 3_600;
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn execute(
     database: &Database,
+    plan: &SoakPlan,
     workload: &WorkloadPlan,
     request: &WindowRequest,
     program: &WindowProgram,
     oracle: &mut WindowOracle,
     operations: &mut OperationCounts,
     operation_latency: &mut OperationLatencyRecorder,
-) -> Result<()> {
+) -> Result<Option<ActiveIndexExpectation>> {
     if !super::super::due(request.sequence, workload.index_every_windows)? {
-        return Ok(());
+        return Ok(None);
     }
     let spec = *select(request.sequence, workload.index_every_windows)?;
+    ActiveIndexExpectation::ensure_supported(spec.oracle)?;
     let build = program.mutation(MutationKind::IndexBuild, request.sequence, 0)?;
     let activate = program.mutation(MutationKind::IndexActivate, request.sequence, 0)?;
     let reclaim = program.mutation(MutationKind::IndexReclaim, request.sequence, 0)?;
     validate_planned_sequence(build, activate, reclaim)?;
 
-    operation_latency.measure(OperationLatencyClass::Maintenance, || {
-        execute_lifecycle(database, workload, spec, build, activate, reclaim, oracle)
+    let expectation = operation_latency.measure(OperationLatencyClass::Maintenance, || {
+        execute_lifecycle(
+            database, plan, workload, spec, build, activate, reclaim, oracle,
+        )
     })?;
     operations.index_operation = operations
         .index_operation
         .checked_add(1)
         .ok_or_else(|| AppError::limit("index operation count overflows"))?;
-    Ok(())
+    Ok(Some(expectation))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn execute_lifecycle(
     database: &Database,
+    plan: &SoakPlan,
     workload: &WorkloadPlan,
     spec: IndexLifecycleSpec,
     build: &PlannedMutation,
     activate: &PlannedMutation,
     reclaim: &PlannedMutation,
     oracle: &mut WindowOracle,
-) -> Result<()> {
-    let config = provider_config(&spec, workload)?;
+) -> Result<ActiveIndexExpectation> {
+    let config = provider_config(&spec, plan, workload)?;
     let build_request = IndexBuildRequest {
         index_id: spec.index_id.into(),
         provider: spec.provider.into(),
@@ -209,7 +216,7 @@ fn execute_lifecycle(
         u64::try_from(reclaimed.reclaimed_generations.len())
             .map_err(|_| AppError::limit("reclaimed generation count exceeds u64"))?,
     );
-    Ok(())
+    ActiveIndexExpectation::new(spec.oracle, target_generation)
 }
 
 fn validate_planned_sequence(
@@ -352,7 +359,10 @@ mod tests {
         );
     }
 
-    fn production_program() -> (
+    fn production_program(
+        sequence: u64,
+        database_head_before: u64,
+    ) -> (
         cognivium_soak_certification::SoakPlan,
         WorkloadPlan,
         WindowRequest,
@@ -373,6 +383,8 @@ mod tests {
             "0123456789012345678901234567890123456789",
             "--profile",
             "production-complete",
+            "--max-events",
+            "64",
         ])
         .unwrap();
         let Command::Init(args) = cli.command else {
@@ -383,10 +395,10 @@ mod tests {
         let request = WindowRequest::new(
             &plan,
             &workload,
-            3,
+            sequence,
             2,
             [23; 32],
-            Some(64),
+            Some(database_head_before),
             Some([24; 32]),
             1_800_000_000_000,
         )
@@ -396,7 +408,7 @@ mod tests {
             &plan,
             &workload,
             &request,
-            64,
+            database_head_before,
         )
         .unwrap();
         (plan, workload, request, program)
@@ -434,106 +446,115 @@ mod tests {
     }
 
     #[test]
-    fn every_committed_prefix_reopens_and_converges_exactly() {
-        for committed_prefix in 1..=3 {
-            let (_plan, workload, request, program) = production_program();
-            let directory = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
-            let database = Database::open(DatabaseConfig::new(directory.path())).unwrap();
-            let build = program
-                .mutation(MutationKind::IndexBuild, request.sequence, 0)
-                .unwrap();
-            let activate = program
-                .mutation(MutationKind::IndexActivate, request.sequence, 0)
-                .unwrap();
-            seed_to_head(
-                &database,
-                workload.embedding_dimensions,
-                build.expected_commit_seq - 1,
-            );
-            let spec = *select(request.sequence, workload.index_every_windows).unwrap();
-            let config = provider_config(&spec, &workload).unwrap();
-            let built = database
-                .build_index_generation(
-                    "system",
-                    &build.idempotency_key,
-                    &IndexBuildRequest {
-                        index_id: spec.index_id.into(),
-                        provider: spec.provider.into(),
-                        config,
-                    },
-                )
-                .unwrap();
-            assert_eq!(built.commit_seq, build.expected_commit_seq);
-            if committed_prefix == 2 {
-                let activated = database
-                    .activate_index_generation(
-                        "system",
-                        spec.index_id,
-                        &activate.idempotency_key,
-                        &IndexActivationRequest {
-                            generation: built.version,
-                            expected_active_generation: None,
-                        },
-                    )
+    fn fulltext_and_vector_committed_prefixes_reopen_and_converge_exactly() {
+        for (sequence, database_head_before, expected_index) in
+            [(3, 64, "claim-fulltext"), (7, 155, "claim-vector")]
+        {
+            for committed_prefix in 1..=3 {
+                let (plan, workload, request, program) =
+                    production_program(sequence, database_head_before);
+                let directory = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+                let database = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+                let build = program
+                    .mutation(MutationKind::IndexBuild, request.sequence, 0)
                     .unwrap();
-                assert_eq!(activated.commit_seq, activate.expected_commit_seq);
-            }
-            if committed_prefix == 3 {
-                let activated = database
-                    .activate_index_generation(
-                        "system",
-                        spec.index_id,
-                        &activate.idempotency_key,
-                        &IndexActivationRequest {
-                            generation: built.version,
-                            expected_active_generation: None,
-                        },
-                    )
+                let activate = program
+                    .mutation(MutationKind::IndexActivate, request.sequence, 0)
                     .unwrap();
-                assert_eq!(activated.commit_seq, activate.expected_commit_seq);
-                let reclaim = program
-                    .mutation(MutationKind::IndexReclaim, request.sequence, 0)
-                    .unwrap();
-                let reclaimed = database
-                    .reclaim_index_generations(
-                        "system",
-                        spec.index_id,
-                        &reclaim.idempotency_key,
-                        &IndexReclaimRequest {
-                            retain_retired_generations: 0,
-                            minimum_retired_commits: 0,
-                            max_reclaims: 256,
-                            quarantine_grace_seconds: RECLAIM_QUARANTINE_GRACE_SECONDS,
-                        },
-                    )
-                    .unwrap();
-                assert_eq!(
-                    reclaimed.transaction.commit_seq,
-                    reclaim.expected_commit_seq
+                seed_to_head(
+                    &database,
+                    workload.embedding_dimensions,
+                    build.expected_commit_seq - 1,
                 );
-            }
-            drop(database);
+                let spec = *select(request.sequence, workload.index_every_windows).unwrap();
+                assert_eq!(spec.index_id, expected_index);
+                let config = provider_config(&spec, &plan, &workload).unwrap();
+                let built = database
+                    .build_index_generation(
+                        "system",
+                        &build.idempotency_key,
+                        &IndexBuildRequest {
+                            index_id: spec.index_id.into(),
+                            provider: spec.provider.into(),
+                            config,
+                        },
+                    )
+                    .unwrap();
+                assert_eq!(built.commit_seq, build.expected_commit_seq);
+                if committed_prefix == 2 {
+                    let activated = database
+                        .activate_index_generation(
+                            "system",
+                            spec.index_id,
+                            &activate.idempotency_key,
+                            &IndexActivationRequest {
+                                generation: built.version,
+                                expected_active_generation: None,
+                            },
+                        )
+                        .unwrap();
+                    assert_eq!(activated.commit_seq, activate.expected_commit_seq);
+                }
+                if committed_prefix == 3 {
+                    let activated = database
+                        .activate_index_generation(
+                            "system",
+                            spec.index_id,
+                            &activate.idempotency_key,
+                            &IndexActivationRequest {
+                                generation: built.version,
+                                expected_active_generation: None,
+                            },
+                        )
+                        .unwrap();
+                    assert_eq!(activated.commit_seq, activate.expected_commit_seq);
+                    let reclaim = program
+                        .mutation(MutationKind::IndexReclaim, request.sequence, 0)
+                        .unwrap();
+                    let reclaimed = database
+                        .reclaim_index_generations(
+                            "system",
+                            spec.index_id,
+                            &reclaim.idempotency_key,
+                            &IndexReclaimRequest {
+                                retain_retired_generations: 0,
+                                minimum_retired_commits: 0,
+                                max_reclaims: 256,
+                                quarantine_grace_seconds: RECLAIM_QUARANTINE_GRACE_SECONDS,
+                            },
+                        )
+                        .unwrap();
+                    assert_eq!(
+                        reclaimed.transaction.commit_seq,
+                        reclaim.expected_commit_seq
+                    );
+                }
+                drop(database);
 
-            let reopened = Database::open(DatabaseConfig::new(directory.path())).unwrap();
-            let mut oracle = WindowOracle::new([25; 32]);
-            let mut operations = OperationCounts::default();
-            let mut latency = OperationLatencyRecorder::default();
-            execute(
-                &reopened,
-                &workload,
-                &request,
-                &program,
-                &mut oracle,
-                &mut operations,
-                &mut latency,
-            )
-            .unwrap();
-            assert_eq!(operations.index_operation, 1);
-            assert_eq!(
-                reopened.metrics().unwrap().commit_seq,
-                program.database_head_after()
-            );
-            assert!(reopened.verify().unwrap().valid);
+                let reopened = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+                let mut oracle = WindowOracle::new([25; 32]);
+                let mut operations = OperationCounts::default();
+                let mut latency = OperationLatencyRecorder::default();
+                let expectation = execute(
+                    &reopened,
+                    &plan,
+                    &workload,
+                    &request,
+                    &program,
+                    &mut oracle,
+                    &mut operations,
+                    &mut latency,
+                )
+                .unwrap()
+                .unwrap();
+                assert_eq!(expectation.generation(), 2);
+                assert_eq!(operations.index_operation, 1);
+                assert_eq!(
+                    reopened.metrics().unwrap().commit_seq,
+                    program.database_head_after()
+                );
+                assert!(reopened.verify().unwrap().valid);
+            }
         }
     }
 }

@@ -1,4 +1,4 @@
-use cognivium_soak_certification::WorkloadPlan;
+use cognivium_soak_certification::{SoakPlan, WorkloadPlan};
 use serde_json::{Value, json};
 
 use crate::error::{AppError, Result};
@@ -121,7 +121,11 @@ pub(super) fn select(sequence: u64, period: u32) -> Result<&'static IndexLifecyc
     Ok(&ROTATION[slot])
 }
 
-pub(super) fn provider_config(spec: &IndexLifecycleSpec, workload: &WorkloadPlan) -> Result<Value> {
+pub(super) fn provider_config(
+    spec: &IndexLifecycleSpec,
+    plan: &SoakPlan,
+    workload: &WorkloadPlan,
+) -> Result<Value> {
     let maximum_candidates = workload.max_query_scan_rows.max(1);
     match spec.config {
         IndexConfigProfile::PagedFullText => Ok(json!({
@@ -136,17 +140,93 @@ pub(super) fn provider_config(spec: &IndexLifecycleSpec, workload: &WorkloadPlan
             "max_documents": maximum_candidates,
             "max_positions_per_document": 100_000
         })),
-        IndexConfigProfile::PagedVector => Ok(json!({
-            "dimension": workload.embedding_dimensions,
-            "data_page_bytes": 32 * 1024,
-            "directory_leaf_bytes": 16 * 1024,
-            "compression": "adaptive_lz4_fast"
-        })),
+        IndexConfigProfile::PagedVector => paged_vector_config(plan, workload),
         IndexConfigProfile::Empty => Ok(json!({})),
         IndexConfigProfile::LearnedSparseRuntime => Err(AppError::invalid(
             "learned-sparse lifecycle slot requires a verified runtime-bound provider config",
         )),
     }
+}
+
+fn paged_vector_config(plan: &SoakPlan, workload: &WorkloadPlan) -> Result<Value> {
+    const MEBIBYTE: u64 = 1024 * 1024;
+    const RERANK_FACTOR: u32 = 8;
+    let max_documents = plan
+        .limits
+        .max_events
+        .checked_mul(u64::from(workload.ingests_per_window))
+        .ok_or_else(|| AppError::limit("planned Claim vector capacity overflows"))?;
+    let max_overlay_documents = u64::from(workload.ingests_per_window)
+        .checked_mul(u64::from(workload.index_every_windows))
+        .and_then(|value| value.checked_mul(ROTATION.len() as u64))
+        .ok_or_else(|| AppError::limit("planned Claim vector overlay capacity overflows"))?;
+    if max_documents == 0 || max_overlay_documents == 0 {
+        return Err(AppError::invalid(
+            "planned Claim vector and overlay capacities must be nonzero",
+        ));
+    }
+    let partition_count = u32::try_from(max_documents.min(256))
+        .map_err(|_| AppError::limit("planned vector partition count exceeds u32"))?;
+    let max_query_k = workload.max_results_per_operation;
+    let max_rerank_candidates = max_query_k
+        .checked_mul(RERANK_FACTOR)
+        .ok_or_else(|| AppError::limit("planned vector rerank capacity overflows"))?;
+    let dimension = u64::from(workload.embedding_dimensions);
+    let candidate_model_file_bytes = dimension
+        .checked_mul(32)
+        .and_then(|bytes| bytes.checked_add(MEBIBYTE))
+        .ok_or_else(|| AppError::limit("planned vector candidate model capacity overflows"))?;
+    let candidate_model_resident_bytes = candidate_model_file_bytes
+        .checked_mul(2)
+        .ok_or_else(|| AppError::limit("planned vector candidate resident capacity overflows"))?;
+    let partition_model_file_bytes = dimension
+        .checked_mul(u64::from(partition_count))
+        .and_then(|elements| elements.checked_mul(4))
+        .and_then(|bytes| bytes.checked_add(MEBIBYTE))
+        .ok_or_else(|| AppError::limit("planned vector partition model capacity overflows"))?;
+    let partition_model_resident_bytes = partition_model_file_bytes
+        .checked_mul(2)
+        .ok_or_else(|| AppError::limit("planned vector partition resident capacity overflows"))?;
+
+    Ok(json!({
+        "dimension": workload.embedding_dimensions,
+        "metric": "cosine",
+        "curvature": 1.0,
+        "normalization": "none",
+        "data_page_bytes": 32 * 1024,
+        "directory_leaf_bytes": 16 * 1024,
+        "compression": "adaptive_lz4_fast",
+        "max_page_expansion_ratio": 128,
+        "max_documents": max_documents,
+        "max_tenants": workload.tenant_count,
+        "max_pages": max_documents,
+        "max_overlay_documents": max_overlay_documents,
+        "max_query_k": max_query_k,
+        "max_rerank_candidates": max_rerank_candidates,
+        "candidate_quantization": {
+            "provider_id": "builtin.vector.segmented-rabitq4",
+            "build_seed": 7,
+            "rerank_factor": RERANK_FACTOR,
+            "exact_scan_threshold": 1,
+            "rerank_max_gap_bytes": 0,
+            "maximum_model_file_bytes": candidate_model_file_bytes,
+            "maximum_model_resident_bytes": candidate_model_resident_bytes
+        },
+        "partitioning": {
+            "provider_id": "builtin.vector.partition.centroid",
+            "build_seed": 7,
+            "partition_count": partition_count,
+            "max_training_vectors": max_documents.min(100_000),
+            "training_iterations": 12,
+            "nprobe": partition_count.min(8),
+            "max_partitions_per_tenant": partition_count,
+            "maximum_partition_skew_permille": 8_000,
+            "point_route_node_bytes": 64 * 1024,
+            "partition_directory_node_bytes": 64 * 1024,
+            "maximum_model_file_bytes": partition_model_file_bytes,
+            "maximum_model_resident_bytes": partition_model_resident_bytes
+        }
+    }))
 }
 
 fn validate_registry() -> Result<()> {
@@ -179,7 +259,7 @@ mod tests {
     use crate::cli::{Cli, Command};
     use crate::profile;
 
-    fn workload() -> WorkloadPlan {
+    fn plan_and_workload() -> (SoakPlan, WorkloadPlan) {
         let cli = Cli::try_parse_from([
             "cognivium-soak",
             "init",
@@ -200,7 +280,9 @@ mod tests {
         let Command::Init(args) = cli.command else {
             panic!("expected init command");
         };
-        profile::build_workload(&args).unwrap()
+        let workload = profile::build_workload(&args).unwrap();
+        let plan = profile::build_plan(&args, &workload, [1; 32], [2; 16]).unwrap();
+        (plan, workload)
     }
 
     #[test]
@@ -234,11 +316,26 @@ mod tests {
 
     #[test]
     fn configs_are_workload_bound_and_sparse_fails_closed() {
-        let workload = workload();
-        let fulltext = provider_config(&ROTATION[0], &workload).unwrap();
+        let (plan, workload) = plan_and_workload();
+        let fulltext = provider_config(&ROTATION[0], &plan, &workload).unwrap();
         assert_eq!(fulltext["max_documents"], workload.max_query_scan_rows);
-        let vector = provider_config(&ROTATION[1], &workload).unwrap();
+        let vector = provider_config(&ROTATION[1], &plan, &workload).unwrap();
         assert_eq!(vector["dimension"], workload.embedding_dimensions);
-        assert!(provider_config(&ROTATION[7], &workload).is_err());
+        assert_eq!(
+            vector["max_documents"],
+            plan.limits.max_events * u64::from(workload.ingests_per_window)
+        );
+        assert_eq!(vector["max_tenants"], workload.tenant_count);
+        assert_eq!(vector["max_overlay_documents"], 128);
+        assert_eq!(vector["max_query_k"], workload.max_results_per_operation);
+        assert_eq!(vector["max_rerank_candidates"], 800);
+        assert_eq!(
+            vector["candidate_quantization"]["provider_id"],
+            "builtin.vector.segmented-rabitq4"
+        );
+        assert_eq!(vector["candidate_quantization"]["exact_scan_threshold"], 1);
+        assert_eq!(vector["partitioning"]["partition_count"], 64);
+        assert_eq!(vector["partitioning"]["nprobe"], 8);
+        assert!(provider_config(&ROTATION[7], &plan, &workload).is_err());
     }
 }
