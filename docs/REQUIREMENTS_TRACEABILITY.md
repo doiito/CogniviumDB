@@ -11,6 +11,7 @@ strict Clippy、production build、SDK/E2E、ARM64交叉检查及完整workspace
 上述`c35f7e9d`完整workspace已最终退出0，含660场既有Core故障矩阵。ADR-0361重复时延门禁仍失败，其他通过不能覆盖该失败。
 ADR-0360与0362现已分别以`e5d0cce8`、`eed603a3`合入主线；当前产品及门禁脚本实现基线冻结于`aea9abde`，按[组合验收记录](IDENTITY_INTEGRATION_VERIFICATION.md)重新验证，不沿用合入前基线或分支结果。
 当前组合格式、架构/工具链、正式文档、全workspace strict Clippy及ARM64交叉检查通过；完整workspace正在重检，production及SDK/ABI/E2E尚待后续执行。
+在研分支`feat/sparse-runtime-config`的ADR-0363已完成设计，共用离线稀疏配置库正在实现与验证；尚未合入主线，不计作完成。
 交叉检查不代表原生ARM64执行，SDK合同/打包检查不代表服务端E2E。
 完整项目仍未达到全部需求验收完成。
 
@@ -23,6 +24,8 @@ ADR-0360与0362现已分别以`e5d0cce8`、`eed603a3`合入主线；当前产品
 ## 2026-09-24 新增需求：量化、learned-sparse、SDK 与 MCP
 
 以下项目按当前实现、自动化证据与开放门禁分别标记，不得从 ADR 或 SPI 的存在推断完整实现：
+
+- ADR-0363，`In progress / isolated branch; unverified`：分支`feat/sparse-runtime-config`设计提交`ff6060f6`固定共用离线配置合同、有界无符号链接读取、严格强类型JSON与规范运行摘要、daemon/维护命令/soak共用入口及锁内恢复前准入。共用配置库已有未提交实现，测试与CLI/长稳接入仍在进行；未合入主线，也未完成组合验收。真实模型全生命周期、质量/RSS、learned-sparse第八槽及物理介质/双原生长稳仍开放。
 
 - [ADR-0362](adr/0362-learned-sparse-pipeline-identity.md)，`Partial / merged; combined gates pending`：[完整管线身份验证](SPARSE_PIPELINE_IDENTITY_VERIFICATION.md)记录分支`feat/sparse-pipeline-identity`实现`fcbbf6fa`：必填规范BLAKE3绑定全部模型文件角色、推理limits及ONNX合同，共通identity所有权公式覆盖adapter输出与分页构建/驻留/增量，分页sparse descriptor/meta单一格式为1.1；dense vector 1.3与根格式不变。六个组件127项通过、1项性能测试显式忽略，Engine sparse定向15项通过；包含完整重新封装后的辅助配置/token限制漂移拒绝、父内存释放、新库无authority发布及已有库文件内容不变。全workspace strict Clippy、架构/正式文档及固定GCC ARM64交叉通过；不代表真实模型推理或原生ARM64运行。现已通过`eed603a3`合入主线；当前组合完整门禁、真实模型/质量、共通runtime入口及第八槽轮转仍开放。
 
