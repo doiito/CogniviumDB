@@ -1,7 +1,7 @@
 # 共用离线稀疏运行时配置验证
 
-日期：2026-10-06。状态：隔离分支实现，修复后验证进行中；未合入主线，不计作完整生产验收。
-分支为`feat/sparse-runtime-config`；设计提交`ff6060f6`及准入顺序细化`e5dc4501`先于对应实现。
+日期：2026-10-06。状态：隔离软件门禁通过；未合入主线，组合门禁和真实模型验收仍开放，不计作完整生产验收。
+分支为`feat/sparse-runtime-config`，实现提交`a50536cf`；设计提交`ff6060f6`及准入顺序细化`e5dc4501`先于对应实现。
 本项遵循[ADR-0363](adr/0363-shared-offline-sparse-runtime-configuration.md)，不改变所有技术方案特性完整实现的目标。
 
 ## 实现范围
@@ -24,16 +24,18 @@
 
 | 门禁 | 当前证据 |
 | --- | --- |
-| 初轮配置库 | `config-test.log`：11通过，含新增9项及既有2项；后补非UTF-8负例须随最终代码重检 |
+| 配置库 | 初轮`config-test.log` 11通过；最终`config-test-final.log` 12通过，含新增10项及既有2项，覆盖非UTF-8/超长路径负例 |
 | daemon CLI | `daemon-cli-test.log`：19通过，包括五种开库命令共享配置与父预算拒绝 |
 | soak配置/选项/转发 | `soak-config-test.log` 3通过、`soak-options-test.log` 2通过、`soak-forward-test.log` 1通过 |
-| 初轮报告准入 | `report-admission-test.log`：2通过；后补sealed/open顺序断言须随控制组件重检 |
+| 报告准入与控制组件 | 初轮`report-admission-test.log` 2通过；补充sealed/open顺序断言后的完整`certification-test.log` 68通过/2项性能忽略（97.76秒） |
 | 初轮进程E2E | `process-test.log`：6通过/1失败，日志保留，见下文；不算最终通过 |
 | 修复后进程E2E | `process-test-recheck.log`：全部7项通过（49.10秒），包含完整/截断pending拒绝与正常恢复、真实三窗口及丢失收据重放 |
-| 修复后配置/Engine/控制组件 | 后续顺序执行，日志为`config-test-final.log`、`engine-sparse-test.log`、`certification-test.log` |
+| Engine稀疏定向 | `engine-sparse-test.log` 21通过（13.12秒），含15项Engine回归及6项配置测试，不重复计作独立项目总数 |
+| 六个受影响组件及集成目标 | `components-test.log` 185通过/4项性能忽略；包含common、index API/runtime、模型/推理及分页稀疏的External故障矩阵 |
+| 两个完整binary测试 | `binaries-test.log`最终退出0：soak 40通过/1项性能忽略（190.94秒），daemon 19通过；包含七槽轮转与21个提交前缀恢复 |
 | 格式/架构/正式文档 | `format-final.log`、`architecture-final.log`、`formal-docs-final.log`通过；源码按模块拆分，所有文件低于3,000行 |
 | 全workspace strict Clippy | 初轮`clippy.log`通过；修复后`clippy-final.log`同样通过（含构建锁等待共2分29秒），不沿用旧通过 |
-| 固定GCC ARM64交叉 | 初轮`arm64-cross.log`通过（2分06秒）；修复后`arm64-cross-final.log`待完成，不等于原生ARM64运行 |
+| 固定GCC ARM64交叉 | 修复后`arm64-cross-final.log`通过（含构建锁等待共1分13秒），不等于原生ARM64运行 |
 
 ## 首次失败与修复依据
 
