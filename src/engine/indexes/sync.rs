@@ -4,6 +4,7 @@ use super::*;
 pub(super) struct IndexSyncFailure {
     pub(super) index_id: IndexId,
     pub(super) generation: Generation,
+    pub(super) trigger_seq: u64,
     pub(super) reason_code: String,
 }
 
@@ -41,6 +42,7 @@ pub(super) fn sync_indexes(
             failures.push(IndexSyncFailure {
                 index_id: index_id.clone(),
                 generation: *generation,
+                trigger_seq: seq,
                 reason_code: "INDEX_SYNC_WATERMARK_GAP".into(),
             });
             continue;
@@ -52,6 +54,7 @@ pub(super) fn sync_indexes(
                     failures.push(IndexSyncFailure {
                         index_id: index_id.clone(),
                         generation: *generation,
+                        trigger_seq: seq,
                         reason_code: sync_error_code(error),
                     });
                     continue;
@@ -60,6 +63,7 @@ pub(super) fn sync_indexes(
                     failures.push(IndexSyncFailure {
                         index_id: index_id.clone(),
                         generation: *generation,
+                        trigger_seq: seq,
                         reason_code: "SPARSE_RUNTIME_UNAVAILABLE".into(),
                     });
                     continue;
@@ -69,6 +73,7 @@ pub(super) fn sync_indexes(
                 failures.push(IndexSyncFailure {
                     index_id: index_id.clone(),
                     generation: *generation,
+                    trigger_seq: seq,
                     reason_code: sync_error_code(&error),
                 });
             }
@@ -92,12 +97,14 @@ pub(super) fn sync_indexes(
             failures.push(IndexSyncFailure {
                 index_id: index_id.clone(),
                 generation: *generation,
+                trigger_seq: seq,
                 reason_code: error.code,
             });
         } else if let Some(stale_since) = index.stale_since() {
             failures.push(IndexSyncFailure {
                 index_id: index_id.clone(),
                 generation: *generation,
+                trigger_seq: stale_since.0,
                 reason_code: format!("GRAPH_ANALYTICS_STALE_AT_{}", stale_since.0),
             });
         }

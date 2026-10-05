@@ -46,6 +46,7 @@ struct Data {
 #[derive(Debug)]
 pub struct ScalarIndex {
     descriptor: IndexDescriptor,
+    base_seq: CommitSeq,
     data: RwLock<Data>,
     resident_bytes: AtomicU64,
 }
@@ -56,6 +57,7 @@ impl ScalarIndex {
         let resident_bytes = memory::resident(&data).expect("empty scalar index charge is valid");
         Self {
             descriptor,
+            base_seq: CommitSeq(0),
             data: RwLock::new(data),
             resident_bytes: AtomicU64::new(resident_bytes),
         }
@@ -109,7 +111,7 @@ impl Index for ScalarIndex {
     fn watermark(&self) -> IndexWatermark {
         let delta_seq = self.read().map_or(CommitSeq(0), |data| data.watermark);
         IndexWatermark {
-            base_seq: CommitSeq(0),
+            base_seq: self.base_seq,
             delta_seq,
             schema_generation: Generation(0),
             policy_generation: Generation(0),
@@ -394,8 +396,11 @@ impl IndexBuilder for Builder {
     }
 
     fn finish(self: Box<Self>) -> Result<IndexBuildOutput> {
+        let mut index = self.index;
+        let base_seq = { index.read()?.watermark };
+        index.base_seq = base_seq;
         Ok(IndexBuildOutput {
-            index: Box::new(self.index),
+            index: Box::new(index),
             artifact_files: BTreeMap::new(),
             artifact_producer: None,
             verification: IndexVerificationReport::default(),
@@ -1183,6 +1188,32 @@ mod tests {
         index.apply(&[delete]).unwrap();
         index.verify().unwrap();
         assert_eq!(index.statistics().unwrap().entries, 0);
+    }
+
+    #[test]
+    fn build_freezes_base_snapshot_while_incremental_apply_advances_delta() {
+        let provider_id = ProviderId::parse("scalar").unwrap();
+        let provider = ScalarIndexProvider::new(provider_id.clone());
+        let mut builder = provider.create(descriptor(provider_id), b"{}").unwrap();
+        builder
+            .ingest(&[delta(7, "tenant-a", "resource-1", &[("name", "alpha")])])
+            .unwrap();
+        let index = builder.finish().unwrap().index;
+        assert_eq!(
+            index.watermark(),
+            IndexWatermark {
+                base_seq: CommitSeq(7),
+                delta_seq: CommitSeq(7),
+                schema_generation: Generation(0),
+                policy_generation: Generation(0),
+            }
+        );
+
+        index
+            .apply(&[delta(8, "tenant-a", "resource-2", &[("name", "beta")])])
+            .unwrap();
+        assert_eq!(index.watermark().base_seq, CommitSeq(7));
+        assert_eq!(index.watermark().delta_seq, CommitSeq(8));
     }
 
     #[test]

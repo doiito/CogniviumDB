@@ -1,8 +1,11 @@
+use cognivium_soak_certification::WorkloadPlan;
 use cogniviumdb::Database;
 use cogniviumdb::model::EvidenceBundle;
 
 use super::analytics_oracle::{self, GraphAnalyticsExpectation};
+use super::resource_oracle::{self, ResourceScalarExpectation};
 
+use super::super::BusinessWitness;
 use super::registry::IndexOracle;
 use crate::error::{AppError, Result};
 
@@ -54,7 +57,8 @@ impl ActiveIndexExpectations {
             IndexOracle::ClaimFullText
             | IndexOracle::ClaimVector
             | IndexOracle::ClaimGraph
-            | IndexOracle::GraphAnalytics => Ok(()),
+            | IndexOracle::GraphAnalytics
+            | IndexOracle::Resource => Ok(()),
             _ => Err(AppError::invalid(
                 "selected index lifecycle slot has no production typed query oracle",
             )),
@@ -149,6 +153,13 @@ impl ActiveIndexExpectations {
                     }
                 }
                 IndexOracle::GraphAnalytics => {}
+                IndexOracle::Resource => {
+                    if metrics.resource_index_generation != entry.generation {
+                        return Err(AppError::corrupt(
+                            "Resource Scalar runtime generation differs from the active expectation",
+                        ));
+                    }
+                }
                 _ => {
                     return Err(AppError::corrupt(
                         "unsupported index query oracle reached execution",
@@ -244,6 +255,7 @@ impl ActiveIndexExpectations {
                     }
                 }
                 IndexOracle::GraphAnalytics => {}
+                IndexOracle::Resource => {}
                 _ => {
                     return Err(AppError::corrupt(
                         "unsupported index query oracle reached validation",
@@ -292,6 +304,35 @@ impl ActiveIndexExpectations {
             })
         }
     }
+
+    pub(crate) fn validate_resource_scalar(
+        &self,
+        database: &Database,
+        workload: &WorkloadPlan,
+        authority_head: u64,
+        witnesses: &[BusinessWitness],
+    ) -> Result<Vec<cogniviumdb::model::QueryResponse>> {
+        let Some(resource) = self
+            .entries
+            .iter()
+            .find(|entry| entry.kind == IndexOracle::Resource)
+        else {
+            return Ok(Vec::new());
+        };
+        let witness = witnesses
+            .first()
+            .ok_or_else(|| AppError::corrupt("Resource Scalar oracle has no business witness"))?;
+        resource_oracle::validate(
+            database,
+            workload,
+            authority_head,
+            witness,
+            ResourceScalarExpectation {
+                generation: resource.generation,
+                watermark: resource.delta_watermark,
+            },
+        )
+    }
 }
 
 #[cfg(test)]
@@ -315,7 +356,6 @@ mod tests {
     #[test]
     fn only_typed_lifecycle_oracles_are_admitted_and_the_set_is_bounded() {
         for kind in [
-            IndexOracle::Resource,
             IndexOracle::MemoryFullText,
             IndexOracle::MemoryTemporal,
             IndexOracle::LearnedSparse,
@@ -327,6 +367,7 @@ mod tests {
             IndexOracle::ClaimVector,
             IndexOracle::ClaimGraph,
             IndexOracle::GraphAnalytics,
+            IndexOracle::Resource,
         ] {
             assert!(ActiveIndexExpectations::ensure_supported(kind).is_ok());
         }
@@ -352,8 +393,10 @@ mod tests {
             (IndexOracle::ClaimVector, 2, 1, 3, true),
             (IndexOracle::ClaimGraph, 2, 1, 3, true),
             (IndexOracle::GraphAnalytics, 2, 273, 276, true),
+            (IndexOracle::Resource, 2, 277, 280, true),
         ])
         .unwrap();
         assert_eq!(expectations.generation_for("claim-graph"), Some(2));
+        assert_eq!(expectations.generation_for("resource-current"), Some(2));
     }
 }

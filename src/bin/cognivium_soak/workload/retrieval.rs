@@ -38,6 +38,13 @@ pub(crate) fn execute(
         operations,
         operation_latency,
     )?;
+    if let Some(expectation) = index_expectation {
+        for response in
+            expectation.validate_resource_scalar(database, workload, expected_head, ingests)?
+        {
+            oracle.query(b"resource-scalar", &response)?;
+        }
+    }
     execute_retrieval_queries(
         database,
         workload,

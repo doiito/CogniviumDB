@@ -1068,16 +1068,17 @@ impl Database {
             }
             fallback_indexes.push((failure.index_id.clone(), failure.reason_code.clone()));
             let mut queue = self.rebuild_queue.lock().map_err(lock_error)?;
+            let trigger_seq = failure.trigger_seq;
             queue
                 .entry(failure.index_id)
                 .and_modify(|pending| {
-                    pending.trigger_seq = pending.trigger_seq.max(seq);
+                    pending.trigger_seq = trigger_seq;
                     pending.reason_code.clone_from(&failure.reason_code);
                     pending.status = IndexHealthStatus::RebuildPending;
                     pending.next_retry_at = 0;
                 })
                 .or_insert(PendingRebuild {
-                    trigger_seq: seq,
+                    trigger_seq,
                     reason_code: failure.reason_code,
                     attempts: 0,
                     status: IndexHealthStatus::RebuildPending,

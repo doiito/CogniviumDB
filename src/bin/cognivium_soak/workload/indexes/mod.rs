@@ -2,6 +2,7 @@ mod analytics_oracle;
 mod executor;
 mod oracle;
 mod registry;
+mod resource_oracle;
 
 #[cfg(test)]
 pub(crate) use executor::collect_active_expectations;

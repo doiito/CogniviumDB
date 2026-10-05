@@ -14,6 +14,8 @@ mod knowledge;
 mod maintenance;
 mod memory;
 mod planned_identity;
+#[cfg(test)]
+mod resource_rotation_tests;
 mod resources;
 mod retrieval;
 #[cfg(test)]
@@ -39,6 +41,7 @@ pub(crate) struct BusinessWitness {
     pub(super) ordinal: u32,
     pub(super) identity_digest: [u8; 32],
     pub(super) resource_id: Option<String>,
+    pub(super) resource_commit_seq: Option<u64>,
     pub(super) provenance_id: Option<String>,
     pub(super) execution_id: Option<String>,
 }
@@ -147,6 +150,7 @@ mod tests {
         assert_eq!(database.metrics().unwrap().commit_seq, 16);
         assert!(first.iter().all(|item| {
             item.resource_id.is_some()
+                && item.resource_commit_seq.is_some()
                 && item.provenance_id.is_some()
                 && item.execution_id.is_some()
         }));
@@ -163,6 +167,7 @@ mod tests {
             assert_eq!(first.claim_id, replay.claim_id);
             assert_eq!(first.commit_seq, replay.commit_seq);
             assert_eq!(first.resource_id, replay.resource_id);
+            assert_eq!(first.resource_commit_seq, replay.resource_commit_seq);
             assert_eq!(first.provenance_id, replay.provenance_id);
             assert_eq!(first.execution_id, replay.execution_id);
         }

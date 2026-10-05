@@ -167,27 +167,38 @@ fn execute_lifecycle(
             "index lifecycle did not converge to one active target without retired debt",
         ));
     }
+    if spec.persistent_artifact != target.artifact.is_some() {
+        return Err(AppError::corrupt(
+            "index lifecycle artifact binding differs from its registry contract",
+        ));
+    }
+    let verification = database.verify()?;
+    let scrub = verification
+        .index_scrubs
+        .iter()
+        .find(|scrub| {
+            scrub.index_id.as_str() == spec.index_id && scrub.generation.0 == target_generation
+        })
+        .ok_or_else(|| AppError::corrupt("index lifecycle target lacks scrub evidence"))?;
+    if !verification.valid {
+        return Err(AppError::corrupt(
+            "index lifecycle target failed database verification",
+        ));
+    }
     if spec.persistent_artifact {
-        if target.artifact.is_none() {
-            return Err(AppError::corrupt(
-                "persistent index lifecycle target lacks an artifact binding",
-            ));
-        }
-        let verification = database.verify()?;
-        let scrub = verification
-            .index_scrubs
-            .iter()
-            .find(|scrub| {
-                scrub.index_id.as_str() == spec.index_id && scrub.generation.0 == target_generation
-            })
-            .ok_or_else(|| {
-                AppError::corrupt("persistent index lifecycle target lacks scrub evidence")
-            })?;
-        if !verification.valid || scrub.integrity.depth != IndexIntegrityDepth::FullArtifact {
+        if scrub.integrity.depth != IndexIntegrityDepth::FullArtifact {
             return Err(AppError::corrupt(
                 "persistent index lifecycle target lacks a full artifact scrub",
             ));
         }
+    } else if scrub.integrity.depth != IndexIntegrityDepth::Structural
+        || scrub.integrity.checked_files != 0
+        || scrub.integrity.checked_pages != 0
+        || scrub.integrity.checked_bytes != 0
+    {
+        return Err(AppError::corrupt(
+            "non-persistent index lifecycle target lacks an artifact-free structural scrub",
+        ));
     }
     let health = database.index_health("system")?;
     let runtime = health
@@ -545,6 +556,7 @@ mod tests {
             (7, 155, "claim-vector"),
             (11, 246, "claim-graph"),
             (15, 337, "claim-graph-analytics"),
+            (19, 428, "resource-current"),
         ] {
             for committed_prefix in 1..=3 {
                 let (plan, workload, request, program) =

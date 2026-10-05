@@ -54,9 +54,9 @@ pub(super) fn validate_stale(
         || record.reason_code.as_deref() != Some(expected_reason.as_str())
         || record.attempts != 0
     {
-        return Err(AppError::corrupt(
-            "stale graph analytics health differs from its active expectation",
-        ));
+        return Err(AppError::corrupt(format!(
+            "stale graph analytics health differs from its active expectation: expectation={expectation:?}, authority_head={authority_head}, health={record:?}"
+        )));
     }
     Ok(StaleGraphAnalyticsEvidence {
         generation: expectation.result_generation,

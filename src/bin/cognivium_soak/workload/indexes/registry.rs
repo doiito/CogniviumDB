@@ -11,6 +11,7 @@ pub(super) enum IndexConfigProfile {
     PagedVector,
     ClaimGraph,
     PagedGraphAnalytics,
+    ScalarV1,
     Empty,
     LearnedSparseRuntime,
 }
@@ -74,7 +75,7 @@ const ROTATION: [IndexLifecycleSpec; 8] = [
         slot: 4,
         index_id: "resource-current",
         provider: "builtin.scalar",
-        config: IndexConfigProfile::Empty,
+        config: IndexConfigProfile::ScalarV1,
         oracle: IndexOracle::Resource,
         persistent_artifact: false,
     },
@@ -158,6 +159,7 @@ pub(super) fn provider_config(
         IndexConfigProfile::PagedGraphAnalytics => {
             paged_graph_analytics_config(plan, workload, context)
         }
+        IndexConfigProfile::ScalarV1 => Ok(json!({})),
         IndexConfigProfile::Empty => Ok(json!({})),
         IndexConfigProfile::LearnedSparseRuntime => Err(AppError::invalid(
             "learned-sparse lifecycle slot requires a verified runtime-bound provider config",
@@ -513,6 +515,10 @@ mod tests {
                 .validate(&analytics_bytes)
                 .is_ok()
         );
+        let resource = provider_config(&ROTATION[4], &plan, &workload, empty).unwrap();
+        assert_eq!(ROTATION[4].config, IndexConfigProfile::ScalarV1);
+        assert_eq!(ROTATION[4].provider, "builtin.scalar");
+        assert_eq!(resource, json!({}));
         assert!(provider_config(&ROTATION[3], &plan, &workload, empty).is_err());
         assert!(provider_config(&ROTATION[7], &plan, &workload, empty).is_err());
 

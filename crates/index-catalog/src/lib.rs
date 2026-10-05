@@ -4,7 +4,9 @@ use std::collections::BTreeMap;
 use std::sync::RwLock;
 
 use cognivium_common::{Digest, Result, StableError};
-use cognivium_index_api::{IndexDescriptor, IndexVerificationReport, IndexWatermark};
+use cognivium_index_api::{
+    ConsistencyCapability, IndexDescriptor, IndexVerificationReport, IndexWatermark,
+};
 use cognivium_types::{CommitSeq, Generation, IndexId};
 use serde::{Deserialize, Serialize};
 
@@ -139,21 +141,71 @@ impl IndexCatalog {
     }
 
     pub fn advance_all(&self, delta_seq: CommitSeq) -> Result<()> {
+        self.advance_matching(delta_seq, |_| true)
+    }
+
+    pub fn advance_consistency(
+        &self,
+        delta_seq: CommitSeq,
+        consistency: ConsistencyCapability,
+    ) -> Result<()> {
+        self.advance_matching(delta_seq, |record| {
+            record.descriptor.capabilities.consistency == consistency
+        })
+    }
+
+    fn advance_matching(
+        &self,
+        delta_seq: CommitSeq,
+        selected: impl Fn(&GenerationRecord) -> bool,
+    ) -> Result<()> {
         let mut state = self.write()?;
-        for record in state.entries.values_mut().filter(|record| {
+        let eligible = |record: &&mut GenerationRecord| {
             matches!(
                 record.state,
                 LifecycleState::Ready | LifecycleState::Active | LifecycleState::Retired
-            )
-        }) {
-            if delta_seq < record.watermark.delta_seq {
-                return Err(StableError::new(
-                    "WATERMARK_REGRESSION",
-                    "catalog watermark moved backwards",
-                ));
-            }
+            ) && selected(record)
+        };
+        if state
+            .entries
+            .values_mut()
+            .filter(eligible)
+            .any(|record| delta_seq < record.watermark.delta_seq)
+        {
+            return Err(StableError::new(
+                "WATERMARK_REGRESSION",
+                "catalog watermark moved backwards",
+            ));
+        }
+        for record in state.entries.values_mut().filter(eligible) {
             record.watermark.delta_seq = delta_seq;
         }
+        Ok(())
+    }
+
+    pub fn advance_generation(
+        &self,
+        index_id: &IndexId,
+        generation: Generation,
+        delta_seq: CommitSeq,
+    ) -> Result<()> {
+        let mut state = self.write()?;
+        let record = entry_mut(&mut state, index_id, generation)?;
+        if !matches!(
+            record.state,
+            LifecycleState::Ready | LifecycleState::Active | LifecycleState::Retired
+        ) {
+            return Err(invalid_transition(
+                "only a ready, active or retired generation can advance",
+            ));
+        }
+        if delta_seq < record.watermark.delta_seq {
+            return Err(StableError::new(
+                "WATERMARK_REGRESSION",
+                "catalog watermark moved backwards",
+            ));
+        }
+        record.watermark.delta_seq = delta_seq;
         Ok(())
     }
 
@@ -603,6 +655,57 @@ mod tests {
         );
         let retired = catalog.get(&id, Generation(1)).unwrap().unwrap();
         assert_eq!(retired.retired_at, Some(CommitSeq(12)));
+    }
+
+    #[test]
+    fn consistency_advance_preserves_eventually_consistent_generation() {
+        let catalog = IndexCatalog::default();
+        let synchronous = IndexId::parse("claim-current").unwrap();
+        let derived = IndexId::parse("claim-graph-analytics").unwrap();
+        let mut derived_record = record(1, 0);
+        derived_record.descriptor.id = derived.clone();
+        derived_record.descriptor.capabilities.consistency =
+            ConsistencyCapability::EventuallyConsistent;
+        derived_record.state = LifecycleState::Ready;
+        catalog.publish_ready(derived_record).unwrap();
+        let mut synchronous_record = record(1, 0);
+        synchronous_record.state = LifecycleState::Ready;
+        catalog.publish_ready(synchronous_record).unwrap();
+
+        catalog
+            .advance_consistency(CommitSeq(8), ConsistencyCapability::Synchronous)
+            .unwrap();
+        assert_eq!(
+            catalog
+                .get(&synchronous, Generation(1))
+                .unwrap()
+                .unwrap()
+                .watermark
+                .delta_seq,
+            CommitSeq(8)
+        );
+        assert_eq!(
+            catalog
+                .get(&derived, Generation(1))
+                .unwrap()
+                .unwrap()
+                .watermark
+                .delta_seq,
+            CommitSeq(0)
+        );
+
+        catalog
+            .advance_generation(&derived, Generation(1), CommitSeq(7))
+            .unwrap();
+        assert_eq!(
+            catalog
+                .get(&derived, Generation(1))
+                .unwrap()
+                .unwrap()
+                .watermark
+                .delta_seq,
+            CommitSeq(7)
+        );
     }
 
     #[test]

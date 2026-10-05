@@ -13,23 +13,35 @@ use crate::worker_fault::WorkerFaultRuntime;
 use crate::worker_latency::OperationLatencyRecorder;
 
 pub(super) fn plan_and_workload() -> (SoakPlan, WorkloadPlan) {
-    let cli = Cli::try_parse_from([
-        "cognivium-soak",
-        "init",
-        "--control-root",
-        "/control",
-        "--database-root",
-        "/database",
-        "--backup-root",
-        "/backup",
-        "--restore-root",
-        "/restore",
-        "--revision",
-        "0123456789012345678901234567890123456789",
-        "--profile",
-        "production-complete",
-    ])
-    .unwrap();
+    plan_and_workload_with_max_events(None)
+}
+
+pub(super) fn plan_and_workload_for_windows(max_events: u64) -> (SoakPlan, WorkloadPlan) {
+    plan_and_workload_with_max_events(Some(max_events))
+}
+
+fn plan_and_workload_with_max_events(max_events: Option<u64>) -> (SoakPlan, WorkloadPlan) {
+    let mut arguments = vec![
+        "cognivium-soak".to_owned(),
+        "init".to_owned(),
+        "--control-root".to_owned(),
+        "/control".to_owned(),
+        "--database-root".to_owned(),
+        "/database".to_owned(),
+        "--backup-root".to_owned(),
+        "/backup".to_owned(),
+        "--restore-root".to_owned(),
+        "/restore".to_owned(),
+        "--revision".to_owned(),
+        "0123456789012345678901234567890123456789".to_owned(),
+        "--profile".to_owned(),
+        "production-complete".to_owned(),
+    ];
+    if let Some(max_events) = max_events {
+        arguments.push("--max-events".to_owned());
+        arguments.push(max_events.to_string());
+    }
+    let cli = Cli::try_parse_from(arguments).unwrap();
     let Command::Init(args) = cli.command else {
         panic!("expected init command");
     };

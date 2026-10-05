@@ -35,6 +35,25 @@ pub(super) fn execute_bundle(
         "knowledge_claim_id".into(),
         serde_json::Value::String(witness.claim_id.clone()),
     );
+    attributes.insert(
+        "soak_window".into(),
+        serde_json::Value::from(witness.source_sequence),
+    );
+    attributes.insert(
+        "soak_ordinal".into(),
+        serde_json::Value::from(witness.ordinal),
+    );
+    attributes.insert(
+        "soak_commit_seq".into(),
+        serde_json::Value::from(resource.expected_commit_seq),
+    );
+    let valid_from = i64::try_from(witness.source_sequence)
+        .map_err(|_| AppError::limit("Resource valid_from exceeds i64"))?;
+    let valid_to = valid_from
+        .checked_add(1)
+        .ok_or_else(|| AppError::limit("Resource valid_to overflows"))?;
+    attributes.insert("valid_from".into(), serde_json::Value::from(valid_from));
+    attributes.insert("valid_to".into(), serde_json::Value::from(valid_to));
     let resource_request = ResourceWriteRequest {
         id: Some(resource_id.clone()),
         payload: ResourcePayload::Resource {
@@ -164,6 +183,7 @@ pub(super) fn execute_bundle(
     oracle.managed_write(b"execution", execution, &execution_response);
 
     witness.resource_id = Some(resource_id);
+    witness.resource_commit_seq = Some(resource.expected_commit_seq);
     witness.provenance_id = Some(provenance_id);
     witness.execution_id = Some(execution_id);
     Ok(())

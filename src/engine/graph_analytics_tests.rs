@@ -50,6 +50,119 @@ fn paged_config() -> serde_json::Value {
 }
 
 #[test]
+fn analytics_stale_trigger_remains_the_first_invalidating_commit() {
+    let directory = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let db = Database::open(test_config::bounded_database_fixture(directory.path())).unwrap();
+    db.ingest(
+        "tenant-a",
+        "stable-trigger-a",
+        input("entity:a", "entity:b"),
+    )
+    .unwrap();
+    let built = db
+        .build_index_generation(
+            "system",
+            "stable-trigger-build",
+            &IndexBuildRequest {
+                index_id: "claim-graph-analytics".into(),
+                provider: "builtin.graph.analytics".into(),
+                config: serde_json::json!({}),
+            },
+        )
+        .unwrap();
+    db.activate_index_generation(
+        "system",
+        "claim-graph-analytics",
+        "stable-trigger-activate",
+        &IndexActivationRequest {
+            generation: built.version,
+            expected_active_generation: None,
+        },
+    )
+    .unwrap();
+    let stale_at = db
+        .ingest(
+            "tenant-a",
+            "stable-trigger-b",
+            input("entity:b", "entity:c"),
+        )
+        .unwrap()
+        .commit_seq;
+    assert_eq!(stale_at, 4);
+    let resource_write = db
+        .upsert_resource(
+            "tenant-a",
+            "stable-trigger-resource",
+            &ResourceWriteRequest {
+                id: Some("stable-trigger-resource".into()),
+                payload: ResourcePayload::Resource {
+                    iri: "urn:analytics:stable-trigger".into(),
+                    types: vec!["test".into()],
+                    scope: "test".into(),
+                },
+                attributes: BTreeMap::new(),
+                expected_version: None,
+            },
+        )
+        .unwrap()
+        .commit_seq;
+    assert_eq!(resource_write, 5);
+    let resource_generation = db
+        .build_index_generation(
+            "system",
+            "stable-trigger-resource-build",
+            &IndexBuildRequest {
+                index_id: "resource-current".into(),
+                provider: "builtin.scalar".into(),
+                config: serde_json::json!({}),
+            },
+        )
+        .unwrap();
+    assert_eq!(resource_generation.commit_seq, 6);
+    let resource_activation = db
+        .activate_index_generation(
+            "system",
+            "resource-current",
+            "stable-trigger-resource-activate",
+            &IndexActivationRequest {
+                generation: resource_generation.version,
+                expected_active_generation: Some(1),
+            },
+        )
+        .unwrap();
+    assert_eq!(resource_activation.commit_seq, 7);
+    let later_head = db
+        .reclaim_index_generations(
+            "system",
+            "resource-current",
+            "stable-trigger-resource-reclaim",
+            &IndexReclaimRequest {
+                retain_retired_generations: 0,
+                minimum_retired_commits: 0,
+                max_reclaims: 16,
+                quarantine_grace_seconds: 3_600,
+            },
+        )
+        .unwrap()
+        .transaction
+        .commit_seq;
+    assert_eq!(later_head, 8);
+    let health = db.index_health("system").unwrap();
+    let analytics = health
+        .iter()
+        .find(|record| record.index_id == "claim-graph-analytics")
+        .unwrap();
+    assert_eq!(analytics.status, IndexHealthStatus::RebuildPending);
+    assert_eq!(analytics.runtime_watermark, later_head);
+    assert_eq!(analytics.catalog_watermark, Some(3));
+    assert_eq!(analytics.trigger_seq, Some(stale_at));
+    assert_eq!(
+        analytics.reason_code.as_deref(),
+        Some("GRAPH_ANALYTICS_STALE_AT_4")
+    );
+}
+
+#[test]
 fn analytics_generation_invalidates_rebuilds_recovers_and_never_creates_claims() {
     let directory = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
     let backup_parent = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();

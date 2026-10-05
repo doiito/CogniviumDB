@@ -97,6 +97,7 @@ fn execute_core(
             ordinal,
             identity_digest: identity.digest(),
             resource_id: None,
+            resource_commit_seq: None,
             provenance_id: None,
             execution_id: None,
         });
@@ -169,6 +170,7 @@ fn execute_planned_ingest(
         ordinal: mutation.ordinal,
         identity_digest: mutation.identity_digest,
         resource_id: None,
+        resource_commit_seq: None,
         provenance_id: None,
         execution_id: None,
     })

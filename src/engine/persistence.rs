@@ -256,11 +256,30 @@ pub(super) fn apply_durable_record_with_replay_memory(
             apply_integration_record_with_replay_memory(state, *record, replay_memory)
         }
     }?;
+    advance_synchronous_index_catalog(state, CommitSeq(seq))
+}
+
+fn advance_synchronous_index_catalog(state: &State, commit_seq: CommitSeq) -> Result<()> {
     state
         .catalog
         .index_catalog
-        .advance_all(CommitSeq(seq))
+        .advance_consistency(commit_seq, ConsistencyCapability::Synchronous)
         .map_err(integration_corruption)
+}
+
+fn advance_lifecycle_target(
+    state: &State,
+    index_id: &IndexId,
+    generation: Generation,
+    commit_seq: CommitSeq,
+) -> Result<()> {
+    advance_synchronous_index_catalog(state, commit_seq)?;
+    state
+        .catalog
+        .index_catalog
+        .advance_generation(index_id, generation, commit_seq)
+        .map_err(integration_corruption)?;
+    Ok(())
 }
 
 pub(super) fn validate_next_sequence(
@@ -1155,11 +1174,12 @@ fn apply_integration_record_with_replay_memory(
             )
         }
         IntegrationOperation::ActivateIndexGeneration { activation } => {
-            state
-                .catalog
-                .index_catalog
-                .advance_all(CommitSeq(record.commit_seq))
-                .map_err(integration_corruption)?;
+            advance_lifecycle_target(
+                state,
+                &activation.index_id,
+                activation.current,
+                CommitSeq(record.commit_seq),
+            )?;
             let actual = state
                 .catalog
                 .index_catalog
@@ -1182,11 +1202,12 @@ fn apply_integration_record_with_replay_memory(
             let previous = activation.previous.ok_or_else(|| {
                 corrupt_message("index rollback must declare the previous active generation")
             })?;
-            state
-                .catalog
-                .index_catalog
-                .advance_all(CommitSeq(record.commit_seq))
-                .map_err(integration_corruption)?;
+            advance_lifecycle_target(
+                state,
+                &activation.index_id,
+                activation.current,
+                CommitSeq(record.commit_seq),
+            )?;
             let actual = state
                 .catalog
                 .index_catalog
@@ -1211,11 +1232,23 @@ fn apply_integration_record_with_replay_memory(
                     "index reclamation payload has an invalid commit sequence",
                 ));
             }
-            state
+            advance_synchronous_index_catalog(state, CommitSeq(record.commit_seq))?;
+            if let Some(active) = state
                 .catalog
                 .index_catalog
-                .advance_all(CommitSeq(record.commit_seq))
-                .map_err(integration_corruption)?;
+                .active(&reclamation.index_id)
+                .map_err(integration_corruption)?
+            {
+                state
+                    .catalog
+                    .index_catalog
+                    .advance_generation(
+                        &reclamation.index_id,
+                        active.descriptor.generation,
+                        CommitSeq(record.commit_seq),
+                    )
+                    .map_err(integration_corruption)?;
+            }
             let actual = state
                 .catalog
                 .index_catalog
