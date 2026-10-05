@@ -12,6 +12,7 @@ cognivium-types = { path = "../types" }
 serde = { version = "1.0.229", features = ["derive"] }
 
 [dev-dependencies]
+cognivium-testkit = { path = "../testkit" }
 serde_json = "1.0.151"
 
 [lints]

@@ -60,6 +60,24 @@ pub(super) fn scrub_active_indexes(
     deadline: Option<Deadline>,
 ) -> Result<IndexScrubAggregate> {
     check_deadline(deadline)?;
+    let scrub_deadline = Deadline::after(Duration::from_millis(
+        database.config.index_scrub_timeout_millis,
+    ));
+    let effective_deadline = deadline.map_or(scrub_deadline, |value| value.min(scrub_deadline));
+    database
+        .state
+        .read()
+        .map_err(lock_error)?
+        .catalog
+        .index_catalog
+        .verify(Some(effective_deadline))
+        .map_err(|error| {
+            if error.code == "DEADLINE_EXCEEDED" || effective_deadline.check().is_err() {
+                Error::DeadlineExceeded
+            } else {
+                index_error(error)
+            }
+        })?;
     let mut indexes = freeze_active_indexes(database)?;
     indexes.sort_by(|left, right| {
         left.descriptor()
@@ -76,10 +94,6 @@ pub(super) fn scrub_active_indexes(
             && left.descriptor().generation == right.descriptor().generation
     });
 
-    let scrub_deadline = Deadline::after(Duration::from_millis(
-        database.config.index_scrub_timeout_millis,
-    ));
-    let effective_deadline = deadline.map_or(scrub_deadline, |value| value.min(scrub_deadline));
     let mut budget = ResourceBudget::new(
         usize::MAX,
         database.config.index_scrub_io_budget_bytes,
