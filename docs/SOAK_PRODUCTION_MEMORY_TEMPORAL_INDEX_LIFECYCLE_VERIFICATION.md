@@ -38,9 +38,11 @@
 - 五语言SDK合同、边界及可复现打包检查通过，最终`CLIENT SDK PASS`，进程退出0；
 - production全目标/全特性构建通过（45分20秒），最终退出0；
 - SDK/daemon/MCP三组真实进程E2E均通过，分别最终退出0；
-- 完整workspace/all-target/all-feature回归已启动，仍待最终退出码；不可将旧第六槽结果当作本轮结果。
+- 首次完整workspace/all-target/all-feature回归退出101，失败为旧Process Executor的deadline/spawn测试前提；
+  后续ADR-0361新增管道有界工作修复，当前实现需重新执行完整门禁。不可将旧第六槽或修复前结果当作本轮结果。
 
-本轮完整门禁启动于主线`0bbe2699`，实现仍为`52b1a5a8`加已合入的目录优化；此后只更新文档，不改动该工作树源码。
+首次完整门禁启动于主线`0bbe2699`，该轮结束前保持源码冻结，包含`52b1a5a8`及已合入的目录优化。
+失败终止后才进行ADR-0343测试前提细化与ADR-0361生产修复；修复验证见[管道有界工作验证](SOAK_PIPE_DRAIN_VERIFICATION.md)。
 
 日志位于`target/verification/adr-0358/`。本机Rust 1.98.1、GCC `/usr/local/gcc-14.2.0`，ARM64使用
 `/base-devp/rust-builder-linux-musl-14.2.0`的AArch64 musl GCC 14.2.0。功能数据和报告位于持久工作区，不使用tmpfs性能作为HDD证据。

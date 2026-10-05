@@ -146,6 +146,10 @@ ADR-0344已经在不改变本crate依赖方向的前提下接入根`cognivium-so
 - 三项移入独立测试模块，保留真实文件sync与进程执行入口，复核实际返回的耐久请求、进程事实和规范error code；
 - 保留首次失败日志；进行重复运行、组件全部测试、strict Clippy及完整workspace重检。本次仅改变测试前提，不修改任何生产deadline或性能门槛。
 
+2026-10-05补充：ADR-0361已实现单轮pipe工作量上限，共用内核每条pipe至多8次8 KiB读取，EINTR也计费，
+首次越界提前让出。活跃deadline的启动marker/SIGKILL证明与包含耐久发布的公共timeout合同已独立测试，
+不把启动前合法超时误算为进程回收覆盖。实现与当前门禁见[管道有界工作验证](../SOAK_PIPE_DRAIN_VERIFICATION.md)。
+
 ## 不采用
 
 - 不使用`Command::output`、无界`read_to_end`或每次输出分配增长的`Vec`；
