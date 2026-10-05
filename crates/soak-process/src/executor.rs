@@ -10,6 +10,9 @@ use crate::config::ProcessExecutorConfig;
 use crate::process::{ExitObservation, RunFailureKind, WorkerRun, run_worker};
 use crate::request_store::RequestStore;
 
+#[cfg(test)]
+mod tests;
+
 #[derive(Debug)]
 pub struct ProcessExecutor {
     config: ProcessExecutorConfig,

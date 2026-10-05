@@ -13,6 +13,9 @@ use crate::capture::{StderrCapture, StdoutCapture, set_nonblocking};
 use crate::config::ProcessExecutorConfig;
 use crate::error::{invalid, io, limit};
 
+#[cfg(test)]
+mod tests;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RunFailureKind {
     Clock,

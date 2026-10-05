@@ -16,7 +16,10 @@ use tempfile::tempdir;
 use crate::request_store::RequestStore;
 use crate::{ProcessExecutor, ProcessExecutorConfig, ProcessLimits, PublishedWorkerRequest};
 
-fn workload(deadline_ms: u64) -> WorkloadPlan {
+mod failure_boundaries;
+mod pipe_liveness;
+
+pub(crate) fn workload(deadline_ms: u64) -> WorkloadPlan {
     WorkloadPlan {
         key: WorkloadKey {
             id: "builtin.process-test".into(),
@@ -50,7 +53,7 @@ fn workload(deadline_ms: u64) -> WorkloadPlan {
     }
 }
 
-fn plan(workload: &WorkloadPlan) -> SoakPlan {
+pub(crate) fn plan(workload: &WorkloadPlan) -> SoakPlan {
     let max_events = 4;
     let mut revision = [0; 32];
     revision[..20].fill(17);
@@ -89,7 +92,7 @@ fn plan(workload: &WorkloadPlan) -> SoakPlan {
     }
 }
 
-fn request(plan: &SoakPlan, workload: &WorkloadPlan, issued: u64) -> WindowRequest {
+pub(crate) fn request(plan: &SoakPlan, workload: &WorkloadPlan, issued: u64) -> WindowRequest {
     WindowRequest::new(plan, workload, 0, 1, [0; 32], None, None, issued).unwrap()
 }
 
@@ -114,7 +117,11 @@ fn request_at(
     .unwrap()
 }
 
-fn receipt(plan: &SoakPlan, workload: &WorkloadPlan, request: &WindowRequest) -> WindowReceipt {
+pub(crate) fn receipt(
+    plan: &SoakPlan,
+    workload: &WorkloadPlan,
+    request: &WindowRequest,
+) -> WindowReceipt {
     let operations = workload
         .expected_operation_counts(request.sequence)
         .unwrap();
@@ -403,15 +410,7 @@ fn exact_receipt_completes_and_request_path_is_published() {
     let temporary = tempdir().unwrap();
     let workload = workload(5_000);
     let plan = plan(&workload);
-    let proposed = request(&plan, &workload, unix_ms());
     let receipt_path = temporary.path().join("receipt.bin");
-    fs::write(
-        &receipt_path,
-        receipt(&plan, &workload, &proposed)
-            .encode(&plan, &workload, &proposed)
-            .unwrap(),
-    )
-    .unwrap();
     let (root, _store) = initialized_root(temporary.path(), &plan, &workload);
     let config = shell_config(
         "if [ -n \"${HOME+x}\" ]; then exit 9; fi; \
@@ -421,6 +420,14 @@ fn exact_receipt_completes_and_request_path_is_published() {
         limits(),
     );
     let mut executor = ProcessExecutor::open(&root, config).unwrap();
+    let proposed = request(&plan, &workload, unix_ms());
+    fs::write(
+        &receipt_path,
+        receipt(&plan, &workload, &proposed)
+            .encode(&plan, &workload, &proposed)
+            .unwrap(),
+    )
+    .unwrap();
     let execution = executor.execute(&plan, &workload, &proposed).unwrap();
     assert_eq!(execution.request(), &proposed);
     assert!(matches!(execution.outcome(), WindowOutcome::Completed(_)));
@@ -436,15 +443,7 @@ fn environment_allowlist_can_inherit_an_explicitly_named_value() {
     let temporary = tempdir().unwrap();
     let workload = workload(5_000);
     let plan = plan(&workload);
-    let proposed = request(&plan, &workload, unix_ms());
     let receipt_path = temporary.path().join("receipt.bin");
-    fs::write(
-        &receipt_path,
-        receipt(&plan, &workload, &proposed)
-            .encode(&plan, &workload, &proposed)
-            .unwrap(),
-    )
-    .unwrap();
     let (root, _store) = initialized_root(temporary.path(), &plan, &workload);
     let shell = fs::canonicalize("/bin/sh").unwrap();
     let config = ProcessExecutorConfig::new(
@@ -453,13 +452,21 @@ fn environment_allowlist_can_inherit_an_explicitly_named_value() {
             OsString::from("-c"),
             OsString::from("[ -n \"${HOME+x}\" ] || exit 6; exec /bin/cat \"$1\""),
             OsString::from("soak-worker"),
-            receipt_path.into_os_string(),
+            receipt_path.clone().into_os_string(),
         ],
         vec!["HOME".into()],
         limits(),
     )
     .unwrap();
     let mut executor = ProcessExecutor::open(&root, config).unwrap();
+    let proposed = request(&plan, &workload, unix_ms());
+    fs::write(
+        &receipt_path,
+        receipt(&plan, &workload, &proposed)
+            .encode(&plan, &workload, &proposed)
+            .unwrap(),
+    )
+    .unwrap();
     let execution = executor.execute(&plan, &workload, &proposed).unwrap();
     assert!(matches!(execution.outcome(), WindowOutcome::Completed(_)));
 }
@@ -469,12 +476,12 @@ fn corrupt_receipt_is_a_decode_failure() {
     let temporary = tempdir().unwrap();
     let workload = workload(5_000);
     let plan = plan(&workload);
-    let proposed = request(&plan, &workload, unix_ms());
     let receipt_path = temporary.path().join("corrupt-receipt.bin");
     fs::write(&receipt_path, [0_u8; WINDOW_RECEIPT_BYTES]).unwrap();
     let (root, _store) = initialized_root(temporary.path(), &plan, &workload);
     let config = shell_config("exec /bin/cat \"$1\"", &[&receipt_path], limits());
     let mut executor = ProcessExecutor::open(&root, config).unwrap();
+    let proposed = request(&plan, &workload, unix_ms());
     let execution = executor.execute(&plan, &workload, &proposed).unwrap();
     let WindowOutcome::Failed(failure) = execution.outcome() else {
         panic!("corrupt receipt must fail")
@@ -484,55 +491,14 @@ fn corrupt_receipt_is_a_decode_failure() {
 }
 
 #[test]
-fn missing_program_and_already_expired_request_do_not_escape_typed_failures() {
-    let temporary = tempdir().unwrap();
-    let workload = workload(100);
-    let plan = plan(&workload);
-    let (root, _store) = initialized_root(temporary.path(), &plan, &workload);
-
-    let copied_worker = temporary.path().join("worker");
-    fs::copy(fs::canonicalize("/bin/sh").unwrap(), &copied_worker).unwrap();
-    fs::set_permissions(&copied_worker, fs::Permissions::from_mode(0o700)).unwrap();
-    let spawn_config = ProcessExecutorConfig::new(
-        copied_worker.clone(),
-        vec![OsString::from("-c"), OsString::from("exit 0")],
-        Vec::new(),
-        limits(),
-    )
-    .unwrap();
-    fs::remove_file(&copied_worker).unwrap();
-    let proposed = request(&plan, &workload, unix_ms());
-    let mut executor = ProcessExecutor::open(&root, spawn_config).unwrap();
-    let execution = executor.execute(&plan, &workload, &proposed).unwrap();
-    let WindowOutcome::Failed(failure) = execution.outcome() else {
-        panic!("missing worker must fail")
-    };
-    assert_eq!(failure.stage(), FailureStage::WorkerSpawn);
-    assert_eq!(failure.error_code(), "SOAK_WORKER_SPAWN");
-
-    let second = tempdir().unwrap();
-    let (second_root, _second_store) = initialized_root(second.path(), &plan, &workload);
-    let marker = second.path().join("spawned");
-    let expired = request(&plan, &workload, unix_ms().saturating_sub(200));
-    let config = shell_config(": > \"$1\"", &[&marker], limits());
-    let mut executor = ProcessExecutor::open(&second_root, config).unwrap();
-    let execution = executor.execute(&plan, &workload, &expired).unwrap();
-    let WindowOutcome::Failed(failure) = execution.outcome() else {
-        panic!("expired request must fail")
-    };
-    assert_eq!(failure.stage(), FailureStage::WorkerTimeout);
-    assert!(!marker.exists());
-}
-
-#[test]
 fn inherited_descendant_pipe_is_bounded_and_killed_as_a_group() {
     let temporary = tempdir().unwrap();
     let workload = workload(5_000);
     let plan = plan(&workload);
-    let proposed = request(&plan, &workload, unix_ms());
     let (root, _store) = initialized_root(temporary.path(), &plan, &workload);
     let config = shell_config("(/bin/sleep 5) & exit 0", &[], limits());
     let mut executor = ProcessExecutor::open(&root, config).unwrap();
+    let proposed = request(&plan, &workload, unix_ms());
     let before = std::time::Instant::now();
     let execution = executor.execute(&plan, &workload, &proposed).unwrap();
     assert!(before.elapsed() < Duration::from_secs(1));
@@ -544,18 +510,11 @@ fn inherited_descendant_pipe_is_bounded_and_killed_as_a_group() {
 }
 
 #[test]
-fn output_lengths_exit_and_stderr_limits_are_typed_failures() {
+fn short_output_and_explicit_exit_are_typed_failures() {
     let cases = [
         (
             "exec /bin/cat \"$1\"",
             WINDOW_RECEIPT_BYTES - 1,
-            FailureStage::ReceiptRead,
-            "SOAK_RECEIPT_LENGTH",
-            limits(),
-        ),
-        (
-            "/bin/cat \"$1\"; printf x",
-            WINDOW_RECEIPT_BYTES,
             FailureStage::ReceiptRead,
             "SOAK_RECEIPT_LENGTH",
             limits(),
@@ -574,16 +533,6 @@ fn output_lengths_exit_and_stderr_limits_are_typed_failures() {
             "SOAK_WORKER_EXIT",
             limits(),
         ),
-        (
-            "printf 123456789 >&2; exec /bin/cat \"$1\"",
-            WINDOW_RECEIPT_BYTES,
-            FailureStage::ReceiptRead,
-            "SOAK_STDERR_LIMIT",
-            ProcessLimits {
-                max_stderr_bytes: 4,
-                ..limits()
-            },
-        ),
     ];
     for (ordinal, (script, receipt_len, stage, code, process_limits)) in
         cases.into_iter().enumerate()
@@ -591,15 +540,15 @@ fn output_lengths_exit_and_stderr_limits_are_typed_failures() {
         let temporary = tempdir().unwrap();
         let workload = workload(5_000);
         let plan = plan(&workload);
-        let proposed = request(&plan, &workload, unix_ms());
         let receipt_path = temporary.path().join(format!("receipt-{ordinal}.bin"));
+        let (root, _store) = initialized_root(temporary.path(), &plan, &workload);
+        let config = shell_config(script, &[&receipt_path], process_limits);
+        let mut executor = ProcessExecutor::open(&root, config).unwrap();
+        let proposed = request(&plan, &workload, unix_ms());
         let encoded = receipt(&plan, &workload, &proposed)
             .encode(&plan, &workload, &proposed)
             .unwrap();
         fs::write(&receipt_path, &encoded[..receipt_len]).unwrap();
-        let (root, _store) = initialized_root(temporary.path(), &plan, &workload);
-        let config = shell_config(script, &[&receipt_path], process_limits);
-        let mut executor = ProcessExecutor::open(&root, config).unwrap();
         let execution = executor.execute(&plan, &workload, &proposed).unwrap();
         let WindowOutcome::Failed(failure) = execution.outcome() else {
             panic!("case {ordinal} must fail")
@@ -614,10 +563,10 @@ fn unbounded_stdout_is_cut_off_without_unbounded_collection() {
     let temporary = tempdir().unwrap();
     let workload = workload(5_000);
     let plan = plan(&workload);
-    let proposed = request(&plan, &workload, unix_ms());
     let (root, _store) = initialized_root(temporary.path(), &plan, &workload);
     let config = shell_config("while :; do printf 0123456789; done", &[], limits());
     let mut executor = ProcessExecutor::open(&root, config).unwrap();
+    let proposed = request(&plan, &workload, unix_ms());
     let before = std::time::Instant::now();
     let execution = executor.execute(&plan, &workload, &proposed).unwrap();
     assert!(before.elapsed() < Duration::from_secs(1));
@@ -629,14 +578,14 @@ fn unbounded_stdout_is_cut_off_without_unbounded_collection() {
 }
 
 #[test]
-fn deadline_terminates_the_process_group_and_reports_timeout() {
+fn deadline_including_request_publication_reports_timeout() {
     let temporary = tempdir().unwrap();
-    let workload = workload(100);
+    let workload = workload(500);
     let plan = plan(&workload);
-    let proposed = request(&plan, &workload, unix_ms());
     let (root, _store) = initialized_root(temporary.path(), &plan, &workload);
     let config = shell_config("trap '' TERM; exec /bin/sleep 5", &[], limits());
     let mut executor = ProcessExecutor::open(&root, config).unwrap();
+    let proposed = request(&plan, &workload, unix_ms());
     let before = std::time::Instant::now();
     let execution = executor.execute(&plan, &workload, &proposed).unwrap();
     assert!(before.elapsed() < Duration::from_secs(2));
@@ -646,6 +595,7 @@ fn deadline_terminates_the_process_group_and_reports_timeout() {
     assert_eq!(failure.stage(), FailureStage::WorkerTimeout);
     assert_eq!(failure.error_code(), "SOAK_WORKER_TIMEOUT");
     assert!(failure.process().timed_out());
+    assert_eq!(execution.request(), &proposed);
 }
 
 #[test]

@@ -6,7 +6,38 @@ use cognivium_soak_certification::{
 };
 
 const DRAIN_BUFFER_BYTES: usize = 8 * 1_024;
+const MAX_DRAIN_ATTEMPTS: usize = 8;
 const MAX_EVIDENCE_BYTES: u64 = 1_u64 << 50;
+
+#[cfg(test)]
+mod tests;
+
+enum DrainStop {
+    Yield,
+    Eof,
+    ReadError(ErrorKind),
+}
+
+/// The reader must be nonblocking. Always-ready pipes and EINTR both consume
+/// quota so the supervisor can service the other pipe, child and deadline.
+/// `observe` requests an early yield on the first capture-limit transition.
+fn drain_available(reader: &mut impl Read, mut observe: impl FnMut(&[u8]) -> bool) -> DrainStop {
+    let mut buffer = [0_u8; DRAIN_BUFFER_BYTES];
+    for _ in 0..MAX_DRAIN_ATTEMPTS {
+        match reader.read(&mut buffer) {
+            Ok(0) => return DrainStop::Eof,
+            Ok(read) => {
+                if observe(&buffer[..read]) {
+                    return DrainStop::Yield;
+                }
+            }
+            Err(error) if error.kind() == ErrorKind::Interrupted => {}
+            Err(error) if error.kind() == ErrorKind::WouldBlock => return DrainStop::Yield,
+            Err(error) => return DrainStop::ReadError(error.kind()),
+        }
+    }
+    DrainStop::Yield
+}
 
 #[derive(Debug)]
 pub(crate) struct StdoutCapture {
@@ -32,28 +63,18 @@ impl StdoutCapture {
         if self.eof || self.read_error.is_some() {
             return;
         }
-        let mut buffer = [0_u8; DRAIN_BUFFER_BYTES];
-        loop {
-            match reader.read(&mut buffer) {
-                Ok(0) => {
-                    self.eof = true;
-                    return;
-                }
-                Ok(read) => {
-                    let remaining = WINDOW_RECEIPT_BYTES.saturating_sub(self.length);
-                    let copied = remaining.min(read);
-                    self.bytes[self.length..self.length + copied]
-                        .copy_from_slice(&buffer[..copied]);
-                    self.length += copied;
-                    self.trailing |= copied != read;
-                }
-                Err(error) if error.kind() == ErrorKind::Interrupted => continue,
-                Err(error) if error.kind() == ErrorKind::WouldBlock => return,
-                Err(error) => {
-                    self.read_error = Some(error.kind());
-                    return;
-                }
-            }
+        match drain_available(reader, |bytes| {
+            let was_trailing = self.trailing;
+            let remaining = WINDOW_RECEIPT_BYTES.saturating_sub(self.length);
+            let copied = remaining.min(bytes.len());
+            self.bytes[self.length..self.length + copied].copy_from_slice(&bytes[..copied]);
+            self.length += copied;
+            self.trailing |= copied != bytes.len();
+            self.trailing && !was_trailing
+        }) {
+            DrainStop::Yield => {}
+            DrainStop::Eof => self.eof = true,
+            DrainStop::ReadError(kind) => self.read_error = Some(kind),
         }
     }
 
@@ -114,21 +135,14 @@ impl StderrCapture {
         if self.eof || self.read_error.is_some() {
             return;
         }
-        let mut buffer = [0_u8; DRAIN_BUFFER_BYTES];
-        loop {
-            match reader.read(&mut buffer) {
-                Ok(0) => {
-                    self.eof = true;
-                    return;
-                }
-                Ok(read) => self.observe(&buffer[..read]),
-                Err(error) if error.kind() == ErrorKind::Interrupted => continue,
-                Err(error) if error.kind() == ErrorKind::WouldBlock => return,
-                Err(error) => {
-                    self.read_error = Some(error.kind());
-                    return;
-                }
-            }
+        match drain_available(reader, |bytes| {
+            let was_truncated = self.truncated;
+            self.observe(bytes);
+            self.truncated && !was_truncated
+        }) {
+            DrainStop::Yield => {}
+            DrainStop::Eof => self.eof = true,
+            DrainStop::ReadError(kind) => self.read_error = Some(kind),
         }
     }
 
