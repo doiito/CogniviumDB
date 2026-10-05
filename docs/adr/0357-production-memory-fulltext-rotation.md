@@ -68,3 +68,12 @@ DeltaAware全文目录也不能永远停留构建期。修复必须放在三类�
 DeltaAware目录watermark表示权威delta的可重放覆盖点，不单独证明runtime健康；查询验证仍要求相同runtime generation/watermark、
 无fallback和实际backend证据。失败provider继续由既有rebuild queue/fallback治理，不能借目录推进宣称健康。
 新增引擎回归必须同时覆盖在线写、WAL重开、备份恢复及stale图分析首次trigger保持稳定。
+
+### 恢复后量化基座的独立锚定
+
+32窗口容量配置的centroid分区中，新增量向量的近邻probe可能合法地没有该tenant的基座posting。恢复后计数从零开始，
+不能要求任意增量查询都读取量化基座，也不能通过降低既有非零量化证明绕过。累计expectation新增常量大小的向量基座锚：
+从同一plan的首窗口Knowledge mutation纯函数推导token、embedding和identity digest，明确属于首个向量构建的基座。
+独立公开Strict retrieval必须返回该digest对应Claim且具有vector channel，并证明隔离查询期间量化records/pages/bytes非零增长、
+无预算或deadline中止。新模块`vector_base_oracle.rs`分别在累计检索和恢复回调运行；当前增量查询继续执行既有oracle。
+该probe纳入窗口摘要，不虚增operation计数；不得读取私有index或从返回结果生成锚。构造首窗口只用于推导身份，不执行历史写入。
