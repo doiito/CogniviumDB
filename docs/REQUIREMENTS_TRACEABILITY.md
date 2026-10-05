@@ -2,12 +2,14 @@
 
 状态：Living document。每个 `Complete` 必须同时有实现、自动化测试和运维边界；只有 SPI 或设计不得标记完成。
 
-最近同步：2026-10-05。前六个生产索引轮转槽已完成软件验收；第六槽实现提交`04cb03c`通过25窗口/18前缀专项、
+最近同步：2026-10-06。前六个生产索引轮转槽已完成软件验收；第六槽实现提交`04cb03c`通过25窗口/18前缀专项、
 strict Clippy、production build、SDK/E2E、ARM64交叉检查及完整workspace回归（含660场既有Core故障恢复矩阵）。
 第七槽Memory temporal已实现并通过29窗口/七槽21前缀专项，合并回归待验收；learned-sparse第八槽尚未接入。完整profile、专属故障/性能、双原生和长稳门禁仍开放。
 第七槽及目录优化合并代码此前已通过ARM64交叉、五语言SDK合同/打包、production全目标/全特性构建及SDK/daemon/MCP三组E2E。
 首次完整workspace已退出101（既有deadline/spawn测试前提错误），不再标记运行中。后续发现并修复的管道读取工作量风险见ADR-0361；
-该生产代码改动后的完整workspace、构建及E2E须重新验证，不能沿用改动前的通过状态。
+该生产代码改动后，production全目标/全特性构建（44分33秒）、五语言SDK合同/打包及SDK/daemon/MCP三组E2E已重新通过；
+完整workspace重检已启动且仍运行中，尚无最终结果。ADR-0361重复时延门禁仍失败，其他通过不能覆盖该失败。
+ADR-0362完整稀疏管线身份已在隔离工作树实现并通过组件测试及strict Clippy，生产实现尚未提交、未合入主线。
 交叉检查不代表原生ARM64执行，SDK合同/打包检查不代表服务端E2E。
 完整项目仍未达到全部需求验收完成。
 
@@ -21,7 +23,9 @@ strict Clippy、production build、SDK/E2E、ARM64交叉检查及完整workspace
 
 以下项目按当前实现、自动化证据与开放门禁分别标记，不得从 ADR 或 SPI 的存在推断完整实现：
 
-- [ADR-0361](adr/0361-bounded-process-pipe-drain-work.md)，`Partial / implemented; repeat latency gate failed`：实现`c35f7e9d`的共用capture内核限制每pipe每轮8次非阻塞读取（64 KiB），EINTR计费、首次越界让出，保留前缀hash、EOF及既有错误优先级。旧内核3项确定性反例全部失败，修复后组件默认并发28项、全workspace strict Clippy、架构/正式文档与固定GCC ARM64交叉检查通过。20轮重复在第11轮触发1秒wall失败；随后追踪第14轮复现单次fsync约5秒、尚未进入worker的时限失败，不能把它归为读取循环修复已通过全部性能门禁。真实进程测试的发布预算与活跃TERM/KILL前提已分层；失败日志保留，sync/deadline/时限门槛不放宽。详见[管道有界工作验证](SOAK_PIPE_DRAIN_VERIFICATION.md)。当前production构建进行中，完整workspace及SDK/E2E待执行，不代表整体长稳验收。
+- [ADR-0362](adr/0362-learned-sparse-pipeline-identity.md)，`Partial / isolated implementation; uncommitted; not merged`：分支`feat/sparse-pipeline-identity`以必填规范BLAKE3摘要绑定全部模型文件角色、推理limits及ONNX合同，增加完整身份的逻辑内存准入，并将分页sparse descriptor/meta统一为1.1；dense vector 1.3与数据库根格式不变。隔离工作树五个相关crate共113项测试通过、1项性能测试显式忽略，全workspace strict Clippy通过（1分48秒）；日志在该工作树`target/verification/adr-0362/`。Engine启动专项、当前实现的ARM64交叉及合并完整门禁仍待执行；不代表真实模型推理、质量或第八槽轮转完成。主线尚无该生产实现，不能据此关闭主线身份缺口。
+
+- [ADR-0361](adr/0361-bounded-process-pipe-drain-work.md)，`Partial / implemented; repeat latency gate failed`：实现`c35f7e9d`的共用capture内核限制每pipe每轮8次非阻塞读取（64 KiB），EINTR计费、首次越界让出，保留前缀hash、EOF及既有错误优先级。旧内核3项确定性反例全部失败，修复后组件默认并发28项、全workspace strict Clippy、架构/正式文档与固定GCC ARM64交叉检查通过。20轮重复在第11轮触发1秒wall失败；随后追踪第14轮复现单次fsync约5秒、尚未进入worker的时限失败，不能把它归为读取循环修复已通过全部性能门禁。真实进程测试的发布预算与活跃TERM/KILL前提已分层；失败日志保留，sync/deadline/时限门槛不放宽。详见[管道有界工作验证](SOAK_PIPE_DRAIN_VERIFICATION.md)。修复后的production构建通过（44分33秒），五语言SDK合同/打包及SDK/daemon/MCP三组E2E重检通过；完整workspace正在重检，尚无最终结果，不代表整体长稳验收。
 
 - [ADR-0360](adr/0360-authoritative-soak-format-descriptors.md)，`Partial / isolated implementation; not merged`：[控制格式身份验证](SOAK_FORMAT_IDENTITY_VERIFICATION.md)记录分支`feat/soak-format-identity`实现`93cb79e2`：九类控制格式的typed单一来源（含major-only Owner）、真实header/golden对拍、数据库根实际FORMAT摘要及writer锁内恢复前准入。控制组件66项通过/2项性能测试忽略，全workspace strict Clippy与架构/正式文档通过；产品摘要单元2项及真实命令E2E 4项通过，固定GCC ARM64交叉检查通过（2分19秒）。主线尚未合入修复，仍含旧plan 1.0/event 1.1摘要标签，不能把分支组件结果计作主线问题已关闭；旧标签拒绝零改写的分支产品验证已通过，当前合并验收仍开放。数据库与分页向量1.3物理格式不变。
 
