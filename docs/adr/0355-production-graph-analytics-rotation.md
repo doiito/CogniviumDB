@@ -62,7 +62,8 @@ oracle 不得读取旧结果，也不能把符合设计的 stale 当成组件故
 `RebuildPending` 时通过公开 health API 证明 runtime/catalog generation 一致、runtime watermark 等于当前 authority head、catalog
 watermark 仍等于最后 fresh 代际 watermark、trigger 位于二者之间，且稳定 reason 为
 `GRAPH_ANALYTICS_STALE_AT_<trigger>`；此时不发出结果查询。runtime 与 catalog watermark 在 stale 状态下故意不相等，不能把已观察到
-新提交误写成派生结果已经追平。其他状态均失败关闭。未来计划内维护重建成功后，新 generation 必须重新执行
+新提交误写成派生结果已经追平。通用索引生命周期提交也不得通过全目录推进间接抬高旧图分析代际的 catalog watermark：目录批量推进
+必须排除固定快照派生索引，只有新图分析 generation 自身的 activate/reclaim 才能显式推进该目标代际。其他状态均失败关闭。未来计划内维护重建成功后，新 generation 必须重新执行
 PageRank/WCC oracle；第四槽软件切片只证明首次 fresh 代际，周期重建提交仍属于完整 profile 的开放门禁。
 
 若图分析 expectation 存在但 Claim 图 expectation 缺失、fresh job 为空、分页不前进、metadata 不一致、结果类型错误，或 stale health

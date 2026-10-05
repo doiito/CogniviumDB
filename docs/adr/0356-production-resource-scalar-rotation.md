@@ -59,7 +59,9 @@ Production业务Resource除既有`soak_identity`与`knowledge_claim_id`外，新
 - tenant隔离和最终Resource对象仍由Engine权威读取复核，不能只相信posting。
 
 四个typed响应以独立domain tag写入`WindowOracle`，但不虚增计划中的query operation计数。已有全文、向量、Claim图和图分析oracle继续
-累计执行；图分析在固定快照后的窗口允许且必须以既有typed stale health失败关闭，不能因第五槽而读取旧结果。
+累计执行；图分析在固定快照后的窗口允许且必须以既有typed stale health失败关闭，不能因第五槽而读取旧结果。Resource的
+build/activate/reclaim提交不得推进stale图分析的catalog watermark；20窗口终态必须保持图分析catalog watermark为364、runtime
+watermark为455、首次失效trigger为365，从而证明跨索引轮换没有把陈旧派生结果伪装成已追平。
 
 ### 4. 非持久代际的完整性合同
 
