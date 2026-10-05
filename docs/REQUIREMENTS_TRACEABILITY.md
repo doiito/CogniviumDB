@@ -17,6 +17,8 @@ strict Clippy、production build、SDK/E2E、ARM64交叉检查及完整workspace
 
 以下项目按当前实现、自动化证据与开放门禁分别标记，不得从 ADR 或 SPI 的存在推断完整实现：
 
+- [ADR-0360](adr/0360-authoritative-soak-format-descriptors.md)，`Designed / implementation pending`：发现预期控制格式摘要仍硬编码plan 1.0/event 1.1，而真实wire为1.1/1.2；解码器仍严格检查，但认证身份未准确绑定当前协议。已设计八类控制格式的typed单一来源、实际header/golden对拍及writer锁内恢复前准入，旧标签计划拒绝执行且不改写历史证据。尚未实现，不把设计视为问题已解决；数据库与分页向量1.3物理格式不变。
+
 - [ADR-0359](adr/0359-live-generation-watermark-frontier.md)，`Partial / merged; combined regression pending`：[目录推进验证](INDEX_CATALOG_FRONTIER_VERIFICATION.md)已实现按consistency分桶的存活generation集合、跨桶all-or-error推进、单索引BTreeMap范围访问及有deadline的显式完整审计，并以`909944f4`合入主线。目录13项测试、3,072步随机oracle、全workspace strict Clippy、架构/正式文档和固定GCC ARM64交叉检查通过。clean `079484d0`的0/4,096/65,536历史各30对CPU基准通过，后两组配对平均CPU降低94.75%/99.94%，小目录P95增加约198 ns/commit，明确保留回归取舍；key内存下界344字节不等于RSS。合入后七槽35项soak测试通过，当前完整workspace/production/E2E仍待合并验证；非独占CPU/虚拟盘结果不关闭物理HDD、总RSS、前台干扰、原生ARM64和长稳门禁。
 
 - [ADR-0357](adr/0357-production-memory-fulltext-rotation.md)，`Partial / sixth slot software slice complete`：[Memory全文轮转验证](SOAK_PRODUCTION_MEMORY_FULLTEXT_INDEX_LIFECYCLE_VERIFICATION.md)已交付计划派生Memory witness、七类公开typed查询、24窗口基座/25窗口增量及六槽共18个已提交前缀恢复。Memory全文generation 2/base 543/delta 546→566，原库重开和backup/restore通过。普通提交的目录覆盖点推进统一到三类apply尾部，包含Synchronous/DeltaAware并保留stale图分析；向量基座新增首窗口计划锚及独立量化读取证明。strict Clippy、production build、架构/正式文档、SDK及三组E2E、ARM64交叉检查通过；本轮workspace中主库468项通过/5项忽略，soak已为32项通过/1项忽略；完整workspace/all-target/all-feature和660场既有Core故障矩阵最终退出0，关闭本槽软件验收；专属故障/性能、物理介质、双原生和长稳仍开放。
