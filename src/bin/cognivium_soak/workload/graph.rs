@@ -2,7 +2,7 @@ use cognivium_soak_certification::{OperationCounts, OperationLatencyClass, Workl
 use cogniviumdb::Database;
 
 use super::BusinessWitness;
-use super::indexes::ActiveIndexExpectation;
+use super::indexes::ActiveIndexExpectations;
 use super::retrieval::{retrieval_request, validate_retrieval};
 use crate::error::{AppError, Result};
 use crate::oracle::WindowOracle;
@@ -14,7 +14,7 @@ pub(crate) fn execute(
     workload: &WorkloadPlan,
     expected_head: u64,
     witnesses: &[BusinessWitness],
-    index_expectation: Option<ActiveIndexExpectation>,
+    index_expectation: Option<&ActiveIndexExpectations>,
     oracle: &mut WindowOracle,
     operations: &mut OperationCounts,
     operation_latency: &mut OperationLatencyRecorder,

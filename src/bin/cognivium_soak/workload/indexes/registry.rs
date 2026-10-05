@@ -9,6 +9,7 @@ const MAXIMUM_ROTATION_SLOTS: usize = 64;
 pub(super) enum IndexConfigProfile {
     PagedFullText,
     PagedVector,
+    ClaimGraph,
     Empty,
     LearnedSparseRuntime,
 }
@@ -56,7 +57,7 @@ const ROTATION: [IndexLifecycleSpec; 8] = [
         slot: 2,
         index_id: "claim-graph",
         provider: "builtin.graph.csr-csc",
-        config: IndexConfigProfile::Empty,
+        config: IndexConfigProfile::ClaimGraph,
         oracle: IndexOracle::ClaimGraph,
         persistent_artifact: true,
     },
@@ -121,6 +122,11 @@ pub(super) fn select(sequence: u64, period: u32) -> Result<&'static IndexLifecyc
     Ok(&ROTATION[slot])
 }
 
+pub(super) fn specs() -> Result<&'static [IndexLifecycleSpec]> {
+    validate_registry()?;
+    Ok(&ROTATION)
+}
+
 pub(super) fn provider_config(
     spec: &IndexLifecycleSpec,
     plan: &SoakPlan,
@@ -141,11 +147,55 @@ pub(super) fn provider_config(
             "max_positions_per_document": 100_000
         })),
         IndexConfigProfile::PagedVector => paged_vector_config(plan, workload),
+        IndexConfigProfile::ClaimGraph => claim_graph_config(plan, workload),
         IndexConfigProfile::Empty => Ok(json!({})),
         IndexConfigProfile::LearnedSparseRuntime => Err(AppError::invalid(
             "learned-sparse lifecycle slot requires a verified runtime-bound provider config",
         )),
     }
+}
+
+fn claim_graph_config(plan: &SoakPlan, workload: &WorkloadPlan) -> Result<Value> {
+    let max_edges = plan
+        .limits
+        .max_events
+        .checked_mul(u64::from(workload.ingests_per_window))
+        .ok_or_else(|| AppError::limit("planned Claim graph edge capacity overflows"))?;
+    let max_vertices = max_edges
+        .checked_mul(2)
+        .ok_or_else(|| AppError::limit("planned Claim graph vertex capacity overflows"))?;
+    let max_adjacency_entries = max_edges
+        .checked_mul(2)
+        .ok_or_else(|| AppError::limit("planned Claim graph adjacency capacity overflows"))?;
+    let max_overlay_edges = u64::from(workload.ingests_per_window)
+        .checked_mul(u64::from(workload.index_every_windows))
+        .and_then(|value| value.checked_mul(ROTATION.len() as u64))
+        .ok_or_else(|| AppError::limit("planned Claim graph overlay capacity overflows"))?;
+    if max_edges == 0 || max_overlay_edges == 0 {
+        return Err(AppError::invalid(
+            "planned Claim graph and overlay capacities must be nonzero",
+        ));
+    }
+    for (name, capacity) in [
+        ("edge", max_edges),
+        ("vertex", max_vertices),
+        ("adjacency", max_adjacency_entries),
+    ] {
+        u32::try_from(capacity).map_err(|_| {
+            AppError::limit(format!(
+                "planned Claim graph {name} capacity exceeds its u32 physical format"
+            ))
+        })?;
+    }
+    Ok(json!({
+        "max_edges": max_edges,
+        "max_vertices": max_vertices,
+        "max_adjacency_entries": max_adjacency_entries,
+        "max_overlay_edges": max_overlay_edges,
+        "max_query_seeds": workload.max_results_per_operation,
+        "max_query_hops": 2,
+        "max_relationship_type_bytes": 64
+    }))
 }
 
 fn paged_vector_config(plan: &SoakPlan, workload: &WorkloadPlan) -> Result<Value> {
@@ -336,6 +386,18 @@ mod tests {
         assert_eq!(vector["candidate_quantization"]["exact_scan_threshold"], 1);
         assert_eq!(vector["partitioning"]["partition_count"], 64);
         assert_eq!(vector["partitioning"]["nprobe"], 8);
+        let graph = provider_config(&ROTATION[2], &plan, &workload).unwrap();
+        assert_eq!(graph["max_edges"], 64);
+        assert_eq!(graph["max_vertices"], 128);
+        assert_eq!(graph["max_adjacency_entries"], 128);
+        assert_eq!(graph["max_overlay_edges"], 128);
+        assert_eq!(graph["max_query_seeds"], 100);
+        assert_eq!(graph["max_query_hops"], 2);
+        assert_eq!(graph["max_relationship_type_bytes"], 64);
         assert!(provider_config(&ROTATION[7], &plan, &workload).is_err());
+
+        let mut excessive_plan = plan;
+        excessive_plan.limits.max_events = u64::from(u32::MAX);
+        assert!(provider_config(&ROTATION[2], &excessive_plan, &workload).is_err());
     }
 }

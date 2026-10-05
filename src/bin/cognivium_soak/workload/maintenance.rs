@@ -3,7 +3,7 @@ use cognivium_soak_certification::{
 };
 use cogniviumdb::Database;
 
-use super::indexes::ActiveIndexExpectation;
+use super::indexes::ActiveIndexExpectations;
 use super::retrieval::{retrieval_request, validate_retrieval};
 use super::{BusinessWitness, due, require_head};
 use crate::backup_restore::{ensure_backup, ensure_restore};
@@ -22,7 +22,7 @@ pub(crate) fn execute(
     workload: &WorkloadPlan,
     database_head_after: u64,
     ingests: &[BusinessWitness],
-    index_expectation: Option<ActiveIndexExpectation>,
+    index_expectation: Option<&ActiveIndexExpectations>,
     oracle: &mut WindowOracle,
     operations: &mut OperationCounts,
     operation_latency: &mut OperationLatencyRecorder,

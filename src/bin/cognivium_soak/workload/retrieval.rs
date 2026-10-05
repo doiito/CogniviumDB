@@ -5,7 +5,7 @@ use cogniviumdb::Database;
 use cogniviumdb::model::{EvidenceBundle, QueryRequest, RetrievalMode, RetrievalRequest};
 
 use super::BusinessWitness;
-use super::indexes::ActiveIndexExpectation;
+use super::indexes::ActiveIndexExpectations;
 use crate::error::{AppError, Result};
 use crate::oracle::WindowOracle;
 use crate::worker_latency::OperationLatencyRecorder;
@@ -16,7 +16,7 @@ pub(crate) fn execute(
     workload: &WorkloadPlan,
     expected_head: u64,
     ingests: &[BusinessWitness],
-    index_expectation: Option<ActiveIndexExpectation>,
+    index_expectation: Option<&ActiveIndexExpectations>,
     oracle: &mut WindowOracle,
     operations: &mut OperationCounts,
     operation_latency: &mut OperationLatencyRecorder,
@@ -129,7 +129,7 @@ fn execute_retrieval_queries(
     database: &Database,
     workload: &WorkloadPlan,
     ingests: &[BusinessWitness],
-    index_expectation: Option<ActiveIndexExpectation>,
+    index_expectation: Option<&ActiveIndexExpectations>,
     oracle: &mut WindowOracle,
     operations: &mut OperationCounts,
     operation_latency: &mut OperationLatencyRecorder,

@@ -59,8 +59,8 @@ generation后返回累计集合。
 一次查询只采集一份前置metrics snapshot，然后逐项验证：
 
 - 分页全文：trace/runtime generation、非零文本候选和目标Claim的`fulltext`通道；
-- 分页向量：trace/runtime generation、非零向量候选、目标Claim的`vector_exact`通道、量化query/record/page/byte前进，
-  budget/deadline abort不变；
+- 分页向量：trace/runtime generation、非零向量候选、目标Claim的`vector_exact`通道和量化query逐次前进；量化码
+  record/page/byte必须已有非零物理读取证据且保持单调（分区只命中overlay时允许本次不读取base码页），budget/deadline abort不变；
 - Claim图：trace/runtime generation、`CsrCscGraphExpand` operator、非零adjacency visits和expanded candidates，且至少一个非seed
   Claim通过`graph_proximity`通道进入结果。
 

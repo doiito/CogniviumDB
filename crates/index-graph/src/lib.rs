@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod artifact;
 mod codec;
 mod config;
 mod memory;
@@ -15,8 +16,9 @@ use cognivium_common::{Digest, ResourceBudget, Result, StableError};
 use cognivium_index_api::memory::IndexMemoryEstimate;
 use cognivium_index_api::{
     ArtifactSnapshot, CapabilitySet, ConsistencyCapability, Index, IndexBuildOutput, IndexBuilder,
-    IndexDelta, IndexDescriptor, IndexProvider, IndexQuery, IndexStatistics,
-    IndexVerificationReport, IndexWatermark, MutableIndex, QueryCapability, descriptor_digest,
+    IndexDelta, IndexDescriptor, IndexIntegrityDepth, IndexProvider, IndexQuery, IndexScrubReport,
+    IndexStatistics, IndexVerificationReport, IndexWatermark, MutableIndex, QueryCapability,
+    descriptor_digest,
 };
 use cognivium_types::{
     CandidateSet, CommitSeq, FilterProvenance, Generation, IdSet, ProviderId, ScoredId,
@@ -49,6 +51,7 @@ pub struct GraphIndex {
     base_resident_bytes: u64,
     base_watermark: IndexWatermark,
     overlay: RwLock<OverlayData>,
+    artifact: Option<ArtifactSnapshot>,
     artifact_bytes: u64,
     resident_bytes: AtomicU64,
 }
@@ -197,6 +200,25 @@ impl Index for GraphIndex {
             &overlay,
             &self.config,
             self.base_watermark.base_seq,
+        )
+    }
+
+    fn scrub(&self, budget: &mut ResourceBudget) -> Result<IndexScrubReport> {
+        self.verify()?;
+        let Some(artifact) = &self.artifact else {
+            return Ok(IndexScrubReport {
+                depth: IndexIntegrityDepth::Structural,
+                checked_files: 0,
+                checked_entries: self.statistics()?.entries,
+                checked_pages: 0,
+                checked_bytes: 0,
+            });
+        };
+        artifact::scrub(
+            artifact,
+            u64::try_from(self.base.documents.len())
+                .map_err(|_| corrupt("graph edge count exceeds u64"))?,
+            budget,
         )
     }
 
@@ -494,6 +516,7 @@ impl IndexBuilder for Builder {
             base_resident_bytes,
             base_watermark,
             overlay: RwLock::new(overlay),
+            artifact: None,
             artifact_bytes,
             resident_bytes: AtomicU64::new(resident_bytes),
         };
@@ -590,6 +613,7 @@ impl IndexProvider for GraphIndexProvider {
         artifact: ArtifactSnapshot,
     ) -> Result<Box<dyn MutableIndex>> {
         let config = self.validated(&descriptor, normalized_config)?;
+        artifact::validate(&artifact)?;
         let seed = &artifact.manifest.body.seed;
         if seed.key.index_id != descriptor.id
             || seed.key.generation != descriptor.generation
@@ -649,6 +673,7 @@ impl IndexProvider for GraphIndexProvider {
         let base_resident_bytes = memory::base_resident(&base)?;
         let resident_bytes =
             memory::resident_from_parts(base_resident_bytes, memory::overlay_bytes(&overlay)?)?;
+        let artifact_bytes = artifact.manifest.body.total_bytes;
         let index = GraphIndex {
             descriptor,
             config,
@@ -656,7 +681,8 @@ impl IndexProvider for GraphIndexProvider {
             base_resident_bytes,
             base_watermark: seed.watermark,
             overlay: RwLock::new(overlay),
-            artifact_bytes: artifact.manifest.body.total_bytes,
+            artifact: Some(artifact),
+            artifact_bytes,
             resident_bytes: AtomicU64::new(resident_bytes),
         };
         index.verify()?;
@@ -977,6 +1003,10 @@ mod tests {
     #[test]
     fn artifact_round_trip_is_deterministic_and_bound() {
         let (provider, descriptor, output) = build();
+        let mut ephemeral_budget = budget(10);
+        let ephemeral_scrub = output.index.scrub(&mut ephemeral_budget).unwrap();
+        assert_eq!(ephemeral_scrub.depth, IndexIntegrityDepth::Structural);
+        assert_eq!(ephemeral_scrub.checked_files, 0);
         let build_plan = provider
             .build_memory(&descriptor, b"{}", &fixture())
             .unwrap();
@@ -1027,6 +1057,16 @@ mod tests {
             )
             .unwrap();
         let artifact = store.open(&key, &manifest.manifest_digest).unwrap();
+        let artifact_bytes = artifact.manifest.body.total_bytes;
+        let mut corrupt_artifact = artifact.clone();
+        corrupt_artifact.files.get_mut(EDGE_FILE).unwrap()[0] ^= 0xff;
+        assert_eq!(
+            provider
+                .open(descriptor.clone(), b"{}", corrupt_artifact)
+                .unwrap_err()
+                .code,
+            "GRAPH_INDEX_CORRUPT"
+        );
         let open_plan = provider.open_memory(&descriptor, b"{}", &artifact).unwrap();
         let reopened = provider.open(descriptor, b"{}", artifact).unwrap();
         assert!(reopened.resident_memory_bytes().unwrap() <= open_plan.retained_bytes);
@@ -1034,6 +1074,25 @@ mod tests {
         let actual = reopened.search(&query(1, 10), &mut budget(10)).unwrap();
         assert_eq!(actual.ids, expected.ids);
         reopened.verify().unwrap();
+        let mut rejected = ResourceBudget::new(
+            10,
+            artifact_bytes - 1,
+            Deadline::after(Duration::from_secs(1)),
+        );
+        let rejected_remaining = rejected.remaining_io_bytes();
+        assert_eq!(
+            reopened.scrub(&mut rejected).unwrap_err().code,
+            "BUDGET_EXCEEDED"
+        );
+        assert_eq!(rejected.remaining_io_bytes(), rejected_remaining);
+        let mut admitted =
+            ResourceBudget::new(10, artifact_bytes, Deadline::after(Duration::from_secs(1)));
+        let scrub = reopened.scrub(&mut admitted).unwrap();
+        assert_eq!(scrub.depth, IndexIntegrityDepth::FullArtifact);
+        assert_eq!(scrub.checked_files, 3);
+        assert_eq!(scrub.checked_entries, 5);
+        assert_eq!(scrub.checked_bytes, artifact_bytes);
+        assert_eq!(admitted.remaining_io_bytes(), 0);
     }
 
     #[test]

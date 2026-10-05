@@ -5,6 +5,8 @@ use crate::error::{AppError, Result};
 use crate::window_program::PlannedMutation;
 
 mod graph;
+#[cfg(test)]
+mod graph_rotation_tests;
 mod indexes;
 mod knowledge;
 mod maintenance;
@@ -12,6 +14,8 @@ mod memory;
 mod planned_identity;
 mod resources;
 mod retrieval;
+#[cfg(test)]
+mod rotation_test_support;
 #[cfg(test)]
 mod vector_rotation_tests;
 
@@ -302,7 +306,7 @@ mod tests {
         workload: &cognivium_soak_certification::WorkloadPlan,
         expected_head: u64,
         witnesses: &[BusinessWitness],
-        index_expectation: Option<indexes::ActiveIndexExpectation>,
+        index_expectation: Option<&indexes::ActiveIndexExpectations>,
     ) {
         let mut oracle = WindowOracle::new([8; 32]);
         let mut operations = OperationCounts::default();
@@ -335,7 +339,7 @@ mod tests {
         workload: &cognivium_soak_certification::WorkloadPlan,
         expected_head: u64,
         witnesses: &[BusinessWitness],
-        index_expectation: Option<indexes::ActiveIndexExpectation>,
+        index_expectation: Option<&indexes::ActiveIndexExpectations>,
     ) {
         let mut oracle = WindowOracle::new([9; 32]);
         let mut operations = OperationCounts::default();
@@ -365,7 +369,7 @@ mod tests {
         workload: &cognivium_soak_certification::WorkloadPlan,
         request: &WindowRequest,
         program: &WindowProgram,
-    ) -> Option<indexes::ActiveIndexExpectation> {
+    ) -> Option<indexes::ActiveIndexExpectations> {
         let mut oracle = WindowOracle::new([10; 32]);
         let mut operations = OperationCounts::default();
         let mut latency = OperationLatencyRecorder::default();
@@ -465,7 +469,13 @@ mod tests {
         assert_eq!(active.descriptor.generation.0, 2);
         assert_eq!(active.descriptor.provider.as_str(), "builtin.bm25.paged");
         assert!(active.artifact.is_some());
-        execute_retrieval_once(&database, &workload, head, &latest, index_expectation);
+        execute_retrieval_once(
+            &database,
+            &workload,
+            head,
+            &latest,
+            index_expectation.as_ref(),
+        );
         assert!(database.verify().unwrap().valid);
         drop(database);
 
@@ -483,7 +493,13 @@ mod tests {
                 .0,
             2
         );
-        execute_retrieval_once(&reopened, &workload, head, &latest, index_expectation);
+        execute_retrieval_once(
+            &reopened,
+            &workload,
+            head,
+            &latest,
+            index_expectation.as_ref(),
+        );
         assert!(reopened.verify().unwrap().valid);
     }
 }

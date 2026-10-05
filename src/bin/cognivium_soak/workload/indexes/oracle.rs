@@ -4,10 +4,17 @@ use cogniviumdb::model::EvidenceBundle;
 use super::registry::IndexOracle;
 use crate::error::{AppError, Result};
 
+const MAXIMUM_ACTIVE_EXPECTATIONS: usize = 8;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ActiveIndexExpectation {
+struct ActiveIndexExpectation {
     kind: IndexOracle,
     generation: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ActiveIndexExpectations {
+    entries: Vec<ActiveIndexExpectation>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,69 +32,101 @@ pub(crate) struct IndexQueryProbe {
     vector: Option<VectorCounters>,
 }
 
-impl ActiveIndexExpectation {
+impl ActiveIndexExpectations {
     pub(super) fn ensure_supported(kind: IndexOracle) -> Result<()> {
         match kind {
-            IndexOracle::ClaimFullText | IndexOracle::ClaimVector => Ok(()),
+            IndexOracle::ClaimFullText | IndexOracle::ClaimVector | IndexOracle::ClaimGraph => {
+                Ok(())
+            }
             _ => Err(AppError::invalid(
                 "selected index lifecycle slot has no production typed query oracle",
             )),
         }
     }
 
-    pub(super) fn new(kind: IndexOracle, generation: u64) -> Result<Self> {
-        Self::ensure_supported(kind)?;
-        if generation == 0 {
+    pub(super) fn new(entries: Vec<(IndexOracle, u64)>) -> Result<Self> {
+        if entries.is_empty() || entries.len() > MAXIMUM_ACTIVE_EXPECTATIONS {
             return Err(AppError::corrupt(
-                "active index query expectation has generation zero",
+                "active index query expectation count is outside its bound",
             ));
         }
-        Ok(Self { kind, generation })
+        let mut normalized = Vec::with_capacity(entries.len());
+        for (kind, generation) in entries {
+            Self::ensure_supported(kind)?;
+            if generation == 0 {
+                return Err(AppError::corrupt(
+                    "active index query expectation has generation zero",
+                ));
+            }
+            if normalized
+                .iter()
+                .any(|entry: &ActiveIndexExpectation| entry.kind == kind)
+            {
+                return Err(AppError::corrupt(
+                    "active index query expectation kind is duplicated",
+                ));
+            }
+            normalized.push(ActiveIndexExpectation { kind, generation });
+        }
+        Ok(Self {
+            entries: normalized,
+        })
     }
 
     #[cfg(test)]
-    pub(crate) const fn generation(self) -> u64 {
-        self.generation
+    pub(crate) fn generation_for(&self, index_id: &str) -> Option<u64> {
+        self.entries
+            .iter()
+            .find_map(|entry| (oracle_index_id(entry.kind) == index_id).then_some(entry.generation))
     }
 
-    pub(crate) fn begin(self, database: &Database) -> Result<IndexQueryProbe> {
+    pub(crate) fn begin(&self, database: &Database) -> Result<IndexQueryProbe> {
         let metrics = database.metrics()?;
-        let vector = match self.kind {
-            IndexOracle::ClaimFullText => {
-                if metrics.claim_index_generation != self.generation {
+        let mut vector = None;
+        for entry in &self.entries {
+            match entry.kind {
+                IndexOracle::ClaimFullText => {
+                    if metrics.claim_index_generation != entry.generation {
+                        return Err(AppError::corrupt(
+                            "Claim full-text runtime generation differs from the active expectation",
+                        ));
+                    }
+                }
+                IndexOracle::ClaimVector => {
+                    if metrics.claim_vector_index_generation != entry.generation {
+                        return Err(AppError::corrupt(
+                            "Claim vector runtime generation differs from the active expectation",
+                        ));
+                    }
+                    let counters = metrics.paged_vector_io;
+                    vector = Some(VectorCounters {
+                        quantized_queries: counters.quantized_queries,
+                        quantized_code_records: counters.quantized_code_records,
+                        quantized_code_pages: counters.quantized_code_pages,
+                        quantized_code_bytes: counters.quantized_code_bytes,
+                        budget_aborts: counters.budget_aborts,
+                        deadline_aborts: counters.deadline_aborts,
+                    });
+                }
+                IndexOracle::ClaimGraph => {
+                    if metrics.claim_graph_index_generation != entry.generation {
+                        return Err(AppError::corrupt(
+                            "Claim graph runtime generation differs from the active expectation",
+                        ));
+                    }
+                }
+                _ => {
                     return Err(AppError::corrupt(
-                        "Claim full-text runtime generation differs from the active expectation",
+                        "unsupported index query oracle reached execution",
                     ));
                 }
-                None
             }
-            IndexOracle::ClaimVector => {
-                if metrics.claim_vector_index_generation != self.generation {
-                    return Err(AppError::corrupt(
-                        "Claim vector runtime generation differs from the active expectation",
-                    ));
-                }
-                let counters = metrics.paged_vector_io;
-                Some(VectorCounters {
-                    quantized_queries: counters.quantized_queries,
-                    quantized_code_records: counters.quantized_code_records,
-                    quantized_code_pages: counters.quantized_code_pages,
-                    quantized_code_bytes: counters.quantized_code_bytes,
-                    budget_aborts: counters.budget_aborts,
-                    deadline_aborts: counters.deadline_aborts,
-                })
-            }
-            _ => {
-                return Err(AppError::corrupt(
-                    "unsupported index query oracle reached execution",
-                ));
-            }
-        };
+        }
         Ok(IndexQueryProbe { vector })
     }
 
     pub(crate) fn validate_retrieval(
-        self,
+        &self,
         database: &Database,
         before: IndexQueryProbe,
         response: &EvidenceBundle,
@@ -98,53 +137,100 @@ impl ActiveIndexExpectation {
             .iter()
             .find(|fact| fact.claim.id == expected_claim)
             .ok_or_else(|| AppError::corrupt("index query oracle lost its expected Claim"))?;
-        match self.kind {
-            IndexOracle::ClaimFullText => {
-                if response.trace.text_index_generation != self.generation
-                    || response.trace.text_candidates == 0
-                    || !expected
-                        .channels
-                        .iter()
-                        .any(|channel| channel == "fulltext")
-                    || database.metrics()?.claim_index_generation != self.generation
-                {
+        let metrics = database.metrics()?;
+        for entry in &self.entries {
+            match entry.kind {
+                IndexOracle::ClaimFullText => {
+                    if response.trace.text_index_generation != entry.generation
+                        || response.trace.text_candidates == 0
+                        || !expected
+                            .channels
+                            .iter()
+                            .any(|channel| channel == "fulltext")
+                        || metrics.claim_index_generation != entry.generation
+                    {
+                        return Err(AppError::corrupt(
+                            "Claim full-text query did not use the activated generation and channel",
+                        ));
+                    }
+                }
+                IndexOracle::ClaimVector => {
+                    let prior = before.vector.ok_or_else(|| {
+                        AppError::corrupt("Claim vector query lacks its pre-query metrics probe")
+                    })?;
+                    let after = metrics.paged_vector_io;
+                    if response.trace.vector_index_generation != entry.generation
+                        || metrics.claim_vector_index_generation != entry.generation
+                        || response.trace.vector_candidates == 0
+                        || !expected
+                            .channels
+                            .iter()
+                            .any(|channel| channel == "vector_exact")
+                        || after.quantized_queries <= prior.quantized_queries
+                        || after.quantized_code_records == 0
+                        || after.quantized_code_records < prior.quantized_code_records
+                        || after.quantized_code_pages == 0
+                        || after.quantized_code_pages < prior.quantized_code_pages
+                        || after.quantized_code_bytes == 0
+                        || after.quantized_code_bytes < prior.quantized_code_bytes
+                        || after.budget_aborts != prior.budget_aborts
+                        || after.deadline_aborts != prior.deadline_aborts
+                    {
+                        return Err(AppError::corrupt(format!(
+                            "Claim vector query did not use the activated quantized generation with exact final scoring: expected_generation={}, trace_generation={}, runtime_generation={}, candidates={}, expected_channels={:?}, before={prior:?}, after={after:?}",
+                            entry.generation,
+                            response.trace.vector_index_generation,
+                            metrics.claim_vector_index_generation,
+                            response.trace.vector_candidates,
+                            expected.channels,
+                        )));
+                    }
+                }
+                IndexOracle::ClaimGraph => {
+                    if response.trace.graph_index_generation != entry.generation
+                        || metrics.claim_graph_index_generation != entry.generation
+                        || response.trace.graph_access_operator.as_deref()
+                            != Some("CsrCscGraphExpand")
+                        || response
+                            .trace
+                            .graph_adjacency_visits
+                            .is_none_or(|visits| visits == 0)
+                        || response.trace.expanded_candidates == 0
+                        || !response.facts.iter().any(|fact| {
+                            fact.claim.id != expected_claim
+                                && fact
+                                    .channels
+                                    .iter()
+                                    .any(|channel| channel == "graph_proximity")
+                        })
+                    {
+                        return Err(AppError::corrupt(
+                            "Claim graph query did not use the activated CSR/CSC generation and expansion channel",
+                        ));
+                    }
+                }
+                _ => {
                     return Err(AppError::corrupt(
-                        "Claim full-text query did not use the activated generation and channel",
+                        "unsupported index query oracle reached validation",
                     ));
                 }
-            }
-            IndexOracle::ClaimVector => {
-                let prior = before.vector.ok_or_else(|| {
-                    AppError::corrupt("Claim vector query lacks its pre-query metrics probe")
-                })?;
-                let metrics = database.metrics()?;
-                let after = metrics.paged_vector_io;
-                if response.trace.vector_index_generation != self.generation
-                    || metrics.claim_vector_index_generation != self.generation
-                    || response.trace.vector_candidates == 0
-                    || !expected
-                        .channels
-                        .iter()
-                        .any(|channel| channel == "vector_exact")
-                    || after.quantized_queries <= prior.quantized_queries
-                    || after.quantized_code_records <= prior.quantized_code_records
-                    || after.quantized_code_pages <= prior.quantized_code_pages
-                    || after.quantized_code_bytes <= prior.quantized_code_bytes
-                    || after.budget_aborts != prior.budget_aborts
-                    || after.deadline_aborts != prior.deadline_aborts
-                {
-                    return Err(AppError::corrupt(
-                        "Claim vector query did not use the activated quantized generation with exact final scoring",
-                    ));
-                }
-            }
-            _ => {
-                return Err(AppError::corrupt(
-                    "unsupported index query oracle reached validation",
-                ));
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+const fn oracle_index_id(kind: IndexOracle) -> &'static str {
+    match kind {
+        IndexOracle::ClaimFullText => "claim-fulltext",
+        IndexOracle::ClaimVector => "claim-vector",
+        IndexOracle::ClaimGraph => "claim-graph",
+        IndexOracle::GraphAnalytics => "claim-graph-analytics",
+        IndexOracle::Resource => "resource-current",
+        IndexOracle::MemoryFullText => "memory-fulltext",
+        IndexOracle::MemoryTemporal => "memory-temporal",
+        IndexOracle::LearnedSparse => "claim-sparse",
     }
 }
 
@@ -153,19 +239,37 @@ mod tests {
     use super::*;
 
     #[test]
-    fn unsupported_lifecycle_oracles_fail_before_execution() {
+    fn only_typed_lifecycle_oracles_are_admitted_and_the_set_is_bounded() {
         for kind in [
-            IndexOracle::ClaimGraph,
             IndexOracle::GraphAnalytics,
             IndexOracle::Resource,
             IndexOracle::MemoryFullText,
             IndexOracle::MemoryTemporal,
             IndexOracle::LearnedSparse,
         ] {
-            assert!(ActiveIndexExpectation::ensure_supported(kind).is_err());
+            assert!(ActiveIndexExpectations::ensure_supported(kind).is_err());
         }
-        assert!(ActiveIndexExpectation::ensure_supported(IndexOracle::ClaimFullText).is_ok());
-        assert!(ActiveIndexExpectation::ensure_supported(IndexOracle::ClaimVector).is_ok());
-        assert!(ActiveIndexExpectation::new(IndexOracle::ClaimVector, 0).is_err());
+        for kind in [
+            IndexOracle::ClaimFullText,
+            IndexOracle::ClaimVector,
+            IndexOracle::ClaimGraph,
+        ] {
+            assert!(ActiveIndexExpectations::ensure_supported(kind).is_ok());
+        }
+        assert!(ActiveIndexExpectations::new(vec![(IndexOracle::ClaimVector, 0)]).is_err());
+        assert!(
+            ActiveIndexExpectations::new(vec![
+                (IndexOracle::ClaimVector, 2),
+                (IndexOracle::ClaimVector, 3),
+            ])
+            .is_err()
+        );
+        let expectations = ActiveIndexExpectations::new(vec![
+            (IndexOracle::ClaimFullText, 2),
+            (IndexOracle::ClaimVector, 2),
+            (IndexOracle::ClaimGraph, 2),
+        ])
+        .unwrap();
+        assert_eq!(expectations.generation_for("claim-graph"), Some(2));
     }
 }

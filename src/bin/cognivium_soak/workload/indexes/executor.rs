@@ -8,8 +8,8 @@ use cogniviumdb::model::{
     IndexActivationRequest, IndexBuildRequest, IndexReclaimRequest, ManagedWriteResponse,
 };
 
-use super::oracle::ActiveIndexExpectation;
-use super::registry::{IndexLifecycleSpec, provider_config, select};
+use super::oracle::ActiveIndexExpectations;
+use super::registry::{IndexLifecycleSpec, provider_config, select, specs};
 use crate::error::{AppError, Result};
 use crate::oracle::WindowOracle;
 use crate::window_program::{MutationKind, PlannedMutation, WindowProgram};
@@ -27,27 +27,26 @@ pub(crate) fn execute(
     oracle: &mut WindowOracle,
     operations: &mut OperationCounts,
     operation_latency: &mut OperationLatencyRecorder,
-) -> Result<Option<ActiveIndexExpectation>> {
-    if !super::super::due(request.sequence, workload.index_every_windows)? {
-        return Ok(None);
-    }
-    let spec = *select(request.sequence, workload.index_every_windows)?;
-    ActiveIndexExpectation::ensure_supported(spec.oracle)?;
-    let build = program.mutation(MutationKind::IndexBuild, request.sequence, 0)?;
-    let activate = program.mutation(MutationKind::IndexActivate, request.sequence, 0)?;
-    let reclaim = program.mutation(MutationKind::IndexReclaim, request.sequence, 0)?;
-    validate_planned_sequence(build, activate, reclaim)?;
+) -> Result<Option<ActiveIndexExpectations>> {
+    if super::super::due(request.sequence, workload.index_every_windows)? {
+        let spec = *select(request.sequence, workload.index_every_windows)?;
+        ActiveIndexExpectations::ensure_supported(spec.oracle)?;
+        let build = program.mutation(MutationKind::IndexBuild, request.sequence, 0)?;
+        let activate = program.mutation(MutationKind::IndexActivate, request.sequence, 0)?;
+        let reclaim = program.mutation(MutationKind::IndexReclaim, request.sequence, 0)?;
+        validate_planned_sequence(build, activate, reclaim)?;
 
-    let expectation = operation_latency.measure(OperationLatencyClass::Maintenance, || {
-        execute_lifecycle(
-            database, plan, workload, spec, build, activate, reclaim, oracle,
-        )
-    })?;
-    operations.index_operation = operations
-        .index_operation
-        .checked_add(1)
-        .ok_or_else(|| AppError::limit("index operation count overflows"))?;
-    Ok(Some(expectation))
+        operation_latency.measure(OperationLatencyClass::Maintenance, || {
+            execute_lifecycle(
+                database, plan, workload, spec, build, activate, reclaim, oracle,
+            )
+        })?;
+        operations.index_operation = operations
+            .index_operation
+            .checked_add(1)
+            .ok_or_else(|| AppError::limit("index operation count overflows"))?;
+    }
+    collect_active_expectations(database)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -60,7 +59,7 @@ fn execute_lifecycle(
     activate: &PlannedMutation,
     reclaim: &PlannedMutation,
     oracle: &mut WindowOracle,
-) -> Result<ActiveIndexExpectation> {
+) -> Result<()> {
     let config = provider_config(&spec, plan, workload)?;
     let build_request = IndexBuildRequest {
         index_id: spec.index_id.into(),
@@ -216,7 +215,26 @@ fn execute_lifecycle(
         u64::try_from(reclaimed.reclaimed_generations.len())
             .map_err(|_| AppError::limit("reclaimed generation count exceeds u64"))?,
     );
-    ActiveIndexExpectation::new(spec.oracle, target_generation)
+    Ok(())
+}
+
+fn collect_active_expectations(database: &Database) -> Result<Option<ActiveIndexExpectations>> {
+    let mut entries = Vec::new();
+    for spec in specs()? {
+        let records = database.index_generations("system", spec.index_id)?;
+        if let Some(active) = records
+            .iter()
+            .find(|record| record.state == LifecycleState::Active)
+        {
+            ActiveIndexExpectations::ensure_supported(spec.oracle)?;
+            entries.push((spec.oracle, active.descriptor.generation.0));
+        }
+    }
+    if entries.is_empty() {
+        Ok(None)
+    } else {
+        ActiveIndexExpectations::new(entries).map(Some)
+    }
 }
 
 fn validate_planned_sequence(
@@ -384,7 +402,7 @@ mod tests {
             "--profile",
             "production-complete",
             "--max-events",
-            "64",
+            "1024",
         ])
         .unwrap();
         let Command::Init(args) = cli.command else {
@@ -446,10 +464,12 @@ mod tests {
     }
 
     #[test]
-    fn fulltext_and_vector_committed_prefixes_reopen_and_converge_exactly() {
-        for (sequence, database_head_before, expected_index) in
-            [(3, 64, "claim-fulltext"), (7, 155, "claim-vector")]
-        {
+    fn typed_index_committed_prefixes_reopen_and_converge_exactly() {
+        for (sequence, database_head_before, expected_index) in [
+            (3, 64, "claim-fulltext"),
+            (7, 155, "claim-vector"),
+            (11, 246, "claim-graph"),
+        ] {
             for committed_prefix in 1..=3 {
                 let (plan, workload, request, program) =
                     production_program(sequence, database_head_before);
@@ -547,7 +567,7 @@ mod tests {
                 )
                 .unwrap()
                 .unwrap();
-                assert_eq!(expectation.generation(), 2);
+                assert_eq!(expectation.generation_for(spec.index_id), Some(2));
                 assert_eq!(operations.index_operation, 1);
                 assert_eq!(
                     reopened.metrics().unwrap().commit_seq,
