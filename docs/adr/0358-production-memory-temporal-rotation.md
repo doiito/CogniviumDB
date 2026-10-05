@@ -51,6 +51,22 @@ WorkloadPlan已限制每类操作不超过1,000,000，因此合法ordinal为0～
 
 ## 生命周期与恢复验收
 
+### 共通接口与trace精确含义
+
+新增`indexes/memory_query.rs`负责计划预算、请求骨架、绑定检查及响应合同；`MemoryIndexExpectation`保存generation/base/watermark，
+`MemoryQueryPath`显式区分FullText、Temporal和Historical。响应校验只保留“应有结果”这一布尔事实，不使用多个布尔开关选择物理路径。
+全文与时间模块各自负责查询矩阵和后端计数，共通负例放在独立`memory_query_tests.rs`，第七槽轮转放在独立测试模块。
+
+当前Memory公开trace会同时报告已捕获的全文及时间索引代际，即使请求没有text。Temporal合同因此要求全文代际有效、watermark
+等于固定head，但`fulltext_candidates`必须为None；读取隔离由整个时间查询矩阵前后的directory/data calls、bytes和校验页计数不变
+独立证明，不能把代际字段存在误判为发生全文读取。FullText合同仍须有有界全文候选，Historical则不得报告任何当前索引字段。
+
+### 与目录优化的验证顺序
+
+ADR-0359先完成独立目录测试和配对CPU门槛，再合入；本槽保留独立共通校验及29窗口/21前缀专项。两者的完整workspace、生产构建
+和E2E可以对包含两项实现的同一明确revision统一执行，但必须继续覆盖原来的六槽25窗口/18前缀及普通提交/WAL/备份恢复回归。
+旧revision上的第六槽软件验收不能替代新revision的回归结果，合并实现的任何失败都必须修复后重新验证相关范围。
+
 默认第28窗口从head 610开始，业务和Memory/TTL后为634；build、activate、reclaim后分别为635、636、637。
 Memory temporal active generation 2、base snapshot 634、delta watermark 637；第29窗口写入后head为657，base保持634，
 delta推进657。要求目录与runtime均匹配，artifact不存在，Structural scrub的entries非零而files/pages/bytes均为0。
