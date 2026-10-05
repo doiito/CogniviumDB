@@ -1,6 +1,6 @@
 # ADR 0356：Production Complete Resource Scalar轮转
 
-- 状态：Accepted；implementation pending
+- 状态：Accepted；software slice implemented
 - 日期：2026-10-05
 - 关联：ADR-0023～0025、0031、0081、0088、0350、0352～0355
 
@@ -111,6 +111,15 @@ runtime/catalog delta watermark精确为455。最终必须证明：
 6. 另行执行Scalar专属独立进程故障、非tmpfs大规模内存/延迟报告、双原生和长期长稳。
 
 步骤1～5只关闭第五槽软件切片；步骤6、其余三个槽、图分析周期重建及完整Production Complete profile仍保持`Partial`。
+
+## 实施结果
+
+实现提交`99df03a`完成第五槽软件切片。显式`ScalarV1`、计划派生Resource字段、四通道公开typed oracle、非持久Structural scrub、
+五槽共15个已提交前缀和20窗口重开/backup/restore均已落地。Scalar构建器在finish时冻结构建水位为`base_seq`，后续增量只推进
+`delta_seq`，因此第20窗口精确报告452/455。catalog按`ConsistencyCapability`批量推进同步索引，eventually-consistent派生代际
+不会被其他索引生命周期提交抬高watermark；目标代际自身activate/rollback/reclaim显式推进，首次stale trigger保持稳定。
+
+完整证据见[Resource Scalar轮转验证记录](../SOAK_PRODUCTION_RESOURCE_SCALAR_INDEX_LIFECYCLE_VERIFICATION.md)。
 
 ## 不采用
 
