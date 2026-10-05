@@ -1,6 +1,6 @@
 # 长稳进程管道有界工作验证
 
-日期：2026-10-05。范围：ADR-0343测试前提与ADR-0361监督器读取工作量，不代表完整生产profile认证。
+日期：2026-10-06。范围：ADR-0343测试前提与ADR-0361监督器读取工作量，不代表完整生产profile认证。
 
 状态：实现完成，验证进行中。设计提交`f6a35fb1`，本机验证后前提细化`3096cbd3`；实现`c35f7e9d`。
 组件默认并发重检28项通过（2.53秒），全workspace strict Clippy通过（1分34秒），架构/正式文档/格式检查通过。
@@ -46,12 +46,14 @@
 
 ## 当前合并验证
 
-实现源码冻结于`c35f7e9d`，后续只更新验证文档。全workspace/all-target/all-feature production构建已启动，
-日志为`production-build.log`，尚待最终退出码。完整workspace与SDK/E2E尚待当前构建后执行；
+实现源码冻结于`c35f7e9d`，后续只更新验证文档。全workspace/all-target/all-feature production构建已退出0，
+耗时44分33秒，日志为`production-build.log`。随后五语言SDK合同/打包检查及SDK/daemon/MCP三组E2E全部通过，
+日志分别为`client-sdk.log`、`client-sdk-e2e.log`、`daemon-e2e.log`、`mcp-e2e.log`。
+当前完整workspace/all-target/all-feature重检仍在运行，日志为`workspace-test-recheck.log`，尚无最终结果。
 即使其他门禁通过，也不能抹去上述20轮重复时延门禁的失败。
 
 ## 待验收
 
-默认并发组件重复运行、固定GCC ARM64交叉检查，
-以及当前源码的production构建、SDK/E2E与完整workspace（含既有660场业务故障矩阵）。
+默认并发组件重复运行，以及当前源码的完整workspace（含既有660场业务故障矩阵）最终结果。
+固定GCC ARM64交叉检查、production构建和SDK/E2E已通过，不再列作待执行。
 原生ARM64、物理HDD、真实near-full/断电和24h/7d/30d长稳仍独立开放。
