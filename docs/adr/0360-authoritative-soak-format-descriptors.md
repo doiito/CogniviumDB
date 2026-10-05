@@ -1,6 +1,6 @@
 # ADR 0360：长稳控制格式的单一权威描述与恢复前准入
 
-- 状态：Accepted；implementation pending
+- 状态：Implemented in isolated branch；组件及strict Clippy通过，产品与合并门禁待完成；见[验证记录](../SOAK_FORMAT_IDENTITY_VERIFICATION.md)
 - 日期：2026-10-05
 - 关联：ADR-0341～0348、0350、0358
 - 顺序：主线先完成第七槽合并回归，再合入本修复；允许在隔离工作树按本设计实现并执行独立组件测试，不改动正在验收的主线源码。第八槽运行时配置继续复用此格式身份端口
