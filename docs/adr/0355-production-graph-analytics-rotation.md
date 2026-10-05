@@ -59,8 +59,10 @@ WCC 使用独立 membership 文件。新增算法或改变 job/config/layout 都
 
 图分析是固定快照派生结果。第四槽完成后的下一次可见 Claim 写入必须把 active generation 置为 stale；在尚未有计划重建提交的窗口中，
 oracle 不得读取旧结果，也不能把符合设计的 stale 当成组件故障。累计 expectation 因此保存采集时的 typed freshness：fresh 时执行分页 job；
-`RebuildPending` 时通过公开 health API 证明 runtime/catalog generation 与 watermark 一致、trigger sequence 非零且稳定 reason 为
-`GRAPH_ANALYTICS_STALE_AT_<trigger>`，同时不发出结果查询。其他状态均失败关闭。未来计划内维护重建成功后，新 generation 必须重新执行
+`RebuildPending` 时通过公开 health API 证明 runtime/catalog generation 一致、runtime watermark 等于当前 authority head、catalog
+watermark 仍等于最后 fresh 代际 watermark、trigger 位于二者之间，且稳定 reason 为
+`GRAPH_ANALYTICS_STALE_AT_<trigger>`；此时不发出结果查询。runtime 与 catalog watermark 在 stale 状态下故意不相等，不能把已观察到
+新提交误写成派生结果已经追平。其他状态均失败关闭。未来计划内维护重建成功后，新 generation 必须重新执行
 PageRank/WCC oracle；第四槽软件切片只证明首次 fresh 代际，周期重建提交仍属于完整 profile 的开放门禁。
 
 若图分析 expectation 存在但 Claim 图 expectation 缺失、fresh job 为空、分页不前进、metadata 不一致、结果类型错误，或 stale health
