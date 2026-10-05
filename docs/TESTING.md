@@ -6,6 +6,8 @@
 版本选择和历史报告边界见[ADR-0253](adr/0253-unified-rust-toolchain.md)。
 正常测试临时数据应通过`TMPDIR`指向持久卷；只有测试拒绝`/tmp`的负向夹具
 允许显式使用该路径，其结果不能作为HDD性能数据。
+C ABI门禁的C11/C++17头文件、shared/static及sanitizer编译必须遵循显式`CC/CXX`；本机固定GCC目录没有`cc`别名，
+不能仅靠PATH选择。未设置时保留`cc/c++`的CI默认；无效显式工具路径必须失败，不能静默换编译器。
 
 长稳Process Executor执行`cargo test --locked --offline -j 2 -p cognivium-soak-process --all-targets --all-features`。
 ADR-0361要求持续可读/EINTR的确定性工作量上限、固定exit/pipe事实的严格裁决、真实高频双pipe与TERM/KILL/wait、
@@ -16,7 +18,8 @@ ADR-0362的隔离分支`feat/sparse-pipeline-identity`实现`fcbbf6fa`补充完�
 六个sparse/API/runtime组件127项通过、1项性能测试忽略；`cargo test --locked --offline -j 2 --lib --all-features sparse`
 执行15项Engine projection、mutation与启动准入回归。规范字节golden、pipeline漂移、资源归零及artifact重开必须同时通过；
 精确错误拒绝不能以任意I/O/预算错误代替。strict Clippy与固定GCC ARM64交叉通过，但不等于原生推理、质量或主线合并验收。
-详情及日志见[完整管线身份验证](SPARSE_PIPELINE_IDENTITY_VERIFICATION.md)。主线尚未合入时，不将这些分支结果计作主线完成。
+详情及日志见[完整管线身份验证](SPARSE_PIPELINE_IDENTITY_VERIFICATION.md)。已通过`eed603a3`合入主线，
+与控制格式身份一起按[组合验收记录](IDENTITY_INTEGRATION_VERIFICATION.md)重新验证；不将分支结果计作组合通过。
 
 Typed pack v2 字段裁剪门禁设置持久非 tmpfs 的 `COGNIVIUM_TYPED_EXTENT_ROOT` 和尚不存在的 `COGNIVIUM_TYPED_EXTENT_REPORT`，执行 `cargo test --locked --offline --profile production -p cognivium-storage-columnar format_v3::typed_extent_bench::persistent_typed_extent_ab -- --ignored --exact --nocapture`。它用 30 对交替样本比较完整 pack 读取/全字段 decode 与生产 header+目录+单字段 extent 路径，逐样本核对实际 source calls/bytes，并保存 wall、线程 CPU、进程 I/O 与 paired 区间。warm 虚拟盘结果不替代物理 HDD cold/warm、混合干扰或双原生认证；详见 [Typed Extent 验证](TYPED_EXTENT_VERIFICATION.md)。
 
