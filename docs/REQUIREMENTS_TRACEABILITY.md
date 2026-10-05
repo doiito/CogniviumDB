@@ -17,7 +17,7 @@ Memory temporal和learned-sparse两槽仍未接入，完整profile、专属故�
 
 以下项目按当前实现、自动化证据与开放门禁分别标记，不得从 ADR 或 SPI 的存在推断完整实现：
 
-- [ADR-0359](adr/0359-live-generation-watermark-frontier.md)，`Partial / implementation in progress, unmerged`：代码复核确认目录覆盖点推进仍遍历Reclaimed/Failed历史代际，普通提交成本随历史增长。已设计按consistency分桶的存活generation集合、跨桶原子推进、单索引范围访问、随机生命周期oracle及65,536历史代际30对基准；独立工作树`feat/catalog-watermark-frontier`已开始实现；当前主线仍为旧扫描路径，尚无新实现的完整测试或性能验收，不能计入完成。作为长稳前的明确性能缺口，合入优先于第七槽。
+- [ADR-0359](adr/0359-live-generation-watermark-frontier.md)，`Partial / implementation in progress, unmerged`：代码复核确认目录覆盖点推进仍遍历Reclaimed/Failed历史代际，普通提交成本随历史增长。已设计按consistency分桶的存活generation集合、跨桶原子推进、单索引范围访问、随机生命周期oracle及65,536历史代际30对基准；独立分支`feat/catalog-watermark-frontier`已提交实现`079484d0`及import修正`bfa74ac3`；目录13项测试、全workspace strict Clippy、架构/正式文档和GCC 14.2.0 ARM64交叉检查通过。30对CPU基准仍在执行，当前实现下的完整引擎回归未执行，主线仍为旧扫描路径，不能计入完成。作为长稳前的明确性能缺口，合入优先于第七槽。
 
 - [ADR-0357](adr/0357-production-memory-fulltext-rotation.md)，`Partial / sixth slot implemented; full regression pending`：[Memory全文轮转验证](SOAK_PRODUCTION_MEMORY_FULLTEXT_INDEX_LIFECYCLE_VERIFICATION.md)已交付计划派生Memory witness、七类公开typed查询、24窗口基座/25窗口增量及六槽共18个已提交前缀恢复。Memory全文generation 2/base 543/delta 546→566，原库重开和backup/restore通过。普通提交的目录覆盖点推进统一到三类apply尾部，包含Synchronous/DeltaAware并保留stale图分析；向量基座新增首窗口计划锚及独立量化读取证明。strict Clippy、production build、架构/正式文档、SDK及三组E2E、ARM64交叉检查通过；本轮workspace中主库468项通过/5项忽略，soak已为32项通过/1项忽略；完整workspace及故障矩阵仍在运行，暂不标记软件验收完成。
 
