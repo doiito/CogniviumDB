@@ -37,7 +37,8 @@ pub fn execute(args: &WorkerArgs) -> Result<Vec<u8>> {
     {
         roots.reject_volatile()?;
     }
-    let runtime = RuntimeConfig::new(&roots, workload)?;
+    let sparse = args.roots.learned_sparse.load(&Default::default())?;
+    let runtime = RuntimeConfig::new(&roots, workload, sparse)?;
     runtime.validate_plan(plan)?;
     let published =
         PublishedWorkerRequest::open(&roots.control, &args.soak_request, plan, workload)?;

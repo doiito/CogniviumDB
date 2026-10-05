@@ -21,7 +21,7 @@ use cognivium_learned_sparse_fastembed::{
 use cognivium_learned_sparse_model::{ModelBundleLimits, open_verified_bundle};
 use cognivium_resource_governor::{ResourceGovernor, ResourceGovernorConfig};
 use cognivium_types::ProviderId;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
 
@@ -67,9 +67,11 @@ impl From<cognivium_learned_sparse_fastembed::SessionPoolSnapshot>
     }
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct LearnedSparseOnnxRuntimeConfig {
     pub library_path: PathBuf,
+    #[serde(deserialize_with = "Digest::deserialize_strict")]
     pub library_digest: Digest,
     pub maximum_library_bytes: u64,
 }
@@ -106,7 +108,8 @@ impl LearnedSparseOnnxRuntimeConfig {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct LearnedSparseRuntimeConfig {
     pub bundle_root: PathBuf,
     pub bundle_limits: ModelBundleLimits,
@@ -140,6 +143,7 @@ pub struct LearnedSparseRuntimeConfig {
     pub catch_up_timeout_millis: u64,
     /// Canonical serialized [`PagedSparseConfig`]. Keeping this as bytes makes
     /// the exact descriptor digest visible at the Engine boundary.
+    #[serde(rename = "provider", with = "crate::config::learned_sparse::provider")]
     pub provider_config: Vec<u8>,
 }
 
@@ -204,7 +208,7 @@ impl fmt::Debug for LearnedSparseRuntimeConfig {
 }
 
 impl LearnedSparseRuntimeConfig {
-    fn validate(&self, resources: &ResourceGovernorConfig) -> Result<PagedSparseConfig> {
+    pub(crate) fn validate(&self, resources: &ResourceGovernorConfig) -> Result<PagedSparseConfig> {
         if !self.bundle_root.is_absolute() || self.bundle_root.to_str().is_none() {
             return Err(invalid(
                 "learned-sparse bundle root must be an absolute UTF-8 path",

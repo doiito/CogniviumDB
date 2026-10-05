@@ -9,6 +9,14 @@
 C ABI门禁的C11/C++17头文件、shared/static及sanitizer编译必须遵循显式`CC/CXX`；本机固定GCC目录没有`cc`别名，
 不能仅靠PATH选择。未设置时保留`cc/c++`的CI默认；无效显式工具路径必须失败，不能静默换编译器。
 
+ADR-0363共用离线配置入口按[设计](adr/0363-shared-offline-sparse-runtime-configuration.md)验证：
+`cargo test --locked --offline -j 2 --lib --all-features config::`覆盖严格schema、规范身份和有界文件读取；
+daemon全部CLI单元、soak的`runtime_config::`、`learned_sparse_options::`和`supervisor::tests::`覆盖一致接入与参数转发。
+`cargo test --locked --offline -j 2 --test soak_product_process --all-features`运行真实命令、CLI/env优先级、
+非法配置零发布、计划漂移在accelerator/report恢复前拒绝以及匹配后的正常恢复；配置示例仅含占位身份，不能用作真实推理证据。
+控制组件的`tests::report_admission`还覆盖写锁持有、错误/panic释放、完整/截断pending与已封存清理拒绝。
+操作入口见[离线运行时配置](LEARNED_SPARSE_RUNTIME_CONFIGURATION.md)；真实模型、质量/RSS、第八槽、物理介质和双原生长期门禁仍开放。
+
 长稳Process Executor执行`cargo test --locked --offline -j 2 -p cognivium-soak-process --all-targets --all-features`。
 ADR-0361要求持续可读/EINTR的确定性工作量上限、固定exit/pipe事实的严格裁决、真实高频双pipe与TERM/KILL/wait、
 以及包含耐久请求发布的公共入口时限。默认并发重复20轮，首次失败即保留日志，不降低1秒/2秒门槛。

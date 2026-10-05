@@ -33,13 +33,18 @@ pub enum SparseOutputTransform {
 #[serde(deny_unknown_fields)]
 pub struct SparseModelIdentity {
     pub provider_id: ProviderId,
+    #[serde(deserialize_with = "FormatVersion::deserialize_strict")]
     pub format: FormatVersion,
     pub revision: String,
+    #[serde(deserialize_with = "Digest::deserialize_strict")]
     pub model_digest: Digest,
+    #[serde(deserialize_with = "Digest::deserialize_strict")]
     pub tokenizer_digest: Digest,
+    #[serde(deserialize_with = "Digest::deserialize_strict")]
     pub vocabulary_digest: Digest,
     /// Portable identity of the complete preprocessing/inference contract.
     /// Runtime architecture, library binary and deployment paths are separate.
+    #[serde(deserialize_with = "Digest::deserialize_strict")]
     pub pipeline_digest: Digest,
     pub vocabulary_size: u32,
     pub output_transform: SparseOutputTransform,

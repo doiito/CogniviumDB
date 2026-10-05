@@ -28,7 +28,8 @@ fn initialize(args: &InitArgs) -> Result<()> {
     }
     let workload = profile::build_workload(args)?;
     profile::ensure_execution_ready(&workload)?;
-    let runtime = RuntimeConfig::new(&roots, &workload)?;
+    let sparse = args.roots.learned_sparse.load(&Default::default())?;
+    let runtime = RuntimeConfig::new(&roots, &workload, sparse)?;
     let run_id = *uuid::Uuid::new_v4().as_bytes();
     let plan = profile::build_plan(args, &workload, runtime.digest()?, run_id)?;
     let plan_digest = plan.digest()?;

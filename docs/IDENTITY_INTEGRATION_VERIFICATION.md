@@ -39,7 +39,12 @@
 组合日志目录为`target/verification/identity-integration/`。门禁从`9a36fcd3`启动，后续仅更新文档；
 用户未提交的`.gitignore`两项规则保留，没有混入实现提交。格式、架构/工具链和正式文档已通过；
 全workspace strict Clippy已通过（1分11秒，`clippy.log`），固定GCC ARM64交叉检查通过（2分02秒，`arm64-cross.log`）。
-当前完整workspace重检进行中，随后production及SDK/ABI/E2E顺序执行，尚无全链路最终结果。
+完整workspace已成功结束并进入后续production构建：主库471通过/5忽略（77.39秒）、soak 36通过/1忽略（203.65秒），
+660场业务故障恢复矩阵13项通过（1,641.11秒），最后WAL独立进程5项通过（21.94秒）。
+`workspace-test.log`保留全量输出；原`set -e`链进入后续构建，证明本次完整回归成功结束。
+之后执行会话失效，宿主机只读进程检查确认无相关构建或编译子进程；未把缺失句柄当作通过。
+保留未完成的`production-build.log`，从该步骤续跑并写入`production-build-resume.log`，不重跑已通过的workspace。
+production仍在构建，SDK/ABI/E2E尚待后续顺序执行，尚无全链路最终结果。
 不把分支测试移记为组合通过。
 
 ADR-0361重复时延失败、物理HDD、原生x64/ARM64互产互读、真实模型推理与质量/RSS、长期性能/稳定性；

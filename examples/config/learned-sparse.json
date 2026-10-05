@@ -1,0 +1,183 @@
+{
+  "schema_version": 1,
+  "runtime": {
+    "bundle_root": "/opt/cognivium/models/splade",
+    "bundle_limits": {
+      "maximum_manifest_bytes": 262144,
+      "maximum_file_bytes": 4294967296,
+      "maximum_total_bytes": 6442450944,
+      "maximum_files": 16
+    },
+    "onnx_runtime": {
+      "library_path": "/opt/cognivium/runtime/libonnxruntime.so",
+      "library_digest": {
+        "algorithm": "blake3",
+        "value": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "maximum_library_bytes": 536870912
+    },
+    "adapter": {
+      "intra_threads": 1,
+      "session_pool_size": 1,
+      "maximum_session_waiters": 256,
+      "maximum_materialized_model_bytes": 2147483648,
+      "maximum_tokenizer_file_bytes": 33554432,
+      "resident_memory_reservation_bytes": 3221225472
+    },
+    "maximum_model_load_io_bytes": 17179869184,
+    "model_load_timeout_millis": 60000,
+    "inference_memory_hard_bytes": 3221225472,
+    "query_inference_memory_hard_bytes": 67108864,
+    "query_memory_hard_bytes": 536870912,
+    "maximum_query_io_bytes": 4294967296,
+    "query_timeout_millis": 30000,
+    "generation_memory_hard_bytes": 536870912,
+    "generation_timeout_millis": 60000,
+    "maximum_generation_scrub_io_bytes": 17179869184,
+    "generation_scrub_timeout_millis": 60000,
+    "mutation_memory_hard_bytes": 67108864,
+    "mutation_timeout_millis": 30000,
+    "catch_up_memory_hard_bytes": 67108864,
+    "maximum_catch_up_commits": 1000000,
+    "maximum_catch_up_claim_versions": 1000000,
+    "catch_up_timeout_millis": 60000,
+    "provider": {
+      "model": {
+        "provider_id": "builtin.sparse.splade",
+        "format": {
+          "major": 1,
+          "minor": 0
+        },
+        "revision": "replace-with-verified-bundle",
+        "model_digest": {
+          "algorithm": "blake3",
+          "value": "0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        "tokenizer_digest": {
+          "algorithm": "blake3",
+          "value": "0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        "vocabulary_digest": {
+          "algorithm": "blake3",
+          "value": "0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        "pipeline_digest": {
+          "algorithm": "blake3",
+          "value": "0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        "vocabulary_size": 30522,
+        "output_transform": "splade_max_log1p_relu"
+      },
+      "build": {
+        "postings": {
+          "page": {
+            "maximum_page_bytes": 32768,
+            "maximum_records": 1024,
+            "maximum_tenant_bytes": 256,
+            "maximum_resource_id_bytes": 512
+          },
+          "directory": {
+            "leaf_page_bytes": 32768,
+            "maximum_root_bytes": 4194304,
+            "maximum_entries": 100000,
+            "maximum_leaves": 100000,
+            "maximum_tenant_bytes": 256,
+            "maximum_resource_id_bytes": 512,
+            "maximum_directory_bytes": 1073741824
+          },
+          "maximum_terms": 100000,
+          "maximum_total_postings": 10000000,
+          "maximum_postings_bytes": 4294967296
+        },
+        "documents": {
+          "leaf_page_bytes": 32768,
+          "maximum_root_bytes": 4194304,
+          "maximum_entries": 100000,
+          "maximum_leaves": 100000,
+          "maximum_tenant_bytes": 256,
+          "maximum_resource_id_bytes": 512,
+          "maximum_directory_bytes": 1073741824,
+          "maximum_total_sparse_entries": 10000000
+        },
+        "meta": {
+          "maximum_meta_bytes": 262144,
+          "maximum_documents": 100000,
+          "maximum_terms": 100000,
+          "maximum_postings": 10000000,
+          "maximum_pages": 1000000,
+          "maximum_binary_file_bytes": 4294967296
+        },
+        "maximum_entries_per_document": 2048
+      },
+      "query": {
+        "meta": {
+          "maximum_meta_bytes": 262144,
+          "maximum_documents": 100000,
+          "maximum_terms": 100000,
+          "maximum_postings": 10000000,
+          "maximum_pages": 1000000,
+          "maximum_binary_file_bytes": 4294967296
+        },
+        "terms": {
+          "leaf_page_bytes": 32768,
+          "maximum_root_bytes": 4194304,
+          "maximum_entries": 100000,
+          "maximum_leaves": 100000,
+          "maximum_tenant_bytes": 256,
+          "maximum_resource_id_bytes": 512,
+          "maximum_directory_bytes": 1073741824
+        },
+        "documents": {
+          "leaf_page_bytes": 32768,
+          "maximum_root_bytes": 4194304,
+          "maximum_entries": 100000,
+          "maximum_leaves": 100000,
+          "maximum_tenant_bytes": 256,
+          "maximum_resource_id_bytes": 512,
+          "maximum_directory_bytes": 1073741824,
+          "maximum_total_sparse_entries": 10000000
+        },
+        "postings": {
+          "page": {
+            "maximum_page_bytes": 32768,
+            "maximum_records": 1024,
+            "maximum_tenant_bytes": 256,
+            "maximum_resource_id_bytes": 512
+          },
+          "maximum_extent_bytes": 268435456,
+          "maximum_pages": 16384,
+          "maximum_postings": 10000000
+        },
+        "maximum_query_non_zero": 2048,
+        "maximum_result_limit": 10000,
+        "maximum_query_candidates": 1000000,
+        "maximum_query_io_bytes": 1073741824,
+        "candidate_memory_bytes": 256,
+        "decoded_posting_memory_bytes": 640,
+        "fixed_query_memory_bytes": 65536
+      },
+      "delta": {
+        "maximum_documents": 100000,
+        "maximum_total_entries": 10000000,
+        "maximum_entries_per_document": 2048,
+        "maximum_changed_documents": 10000,
+        "maximum_overlay_postings": 1000000,
+        "maximum_resident_bytes": 268435456,
+        "maximum_apply_io_bytes": 268435456
+      },
+      "external": {
+        "run_memory_bytes": 16777216,
+        "read_window_bytes": 262144,
+        "fan_in": 16,
+        "maximum_runs": 4096,
+        "maximum_merge_passes": 16,
+        "maximum_scratch_bytes": 2199023255552,
+        "maximum_final_bytes": 2199023255552
+      },
+      "maximum_open_io_bytes": 16777216,
+      "open_deadline_millis": 30000,
+      "scrub_buffer_bytes": 1048576,
+      "overlay_pool_bytes": 536870912
+    }
+  }
+}

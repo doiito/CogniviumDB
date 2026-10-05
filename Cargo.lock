@@ -730,6 +730,7 @@ dependencies = [
  "fastembed",
  "ort",
  "rustix",
+ "serde",
 ]
 
 [[package]]

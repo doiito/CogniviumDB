@@ -7,6 +7,8 @@ use cognivium_soak_certification::{CertificationDecision, ReportStatus, SoakStor
 
 #[path = "soak_product_process/format_admission.rs"]
 mod format_admission;
+#[path = "soak_product_process/sparse_config.rs"]
+mod sparse_config;
 
 fn run(binary: &Path, arguments: &[&str]) -> Output {
     let output = Command::new(binary).args(arguments).output().unwrap();

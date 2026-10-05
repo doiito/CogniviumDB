@@ -98,6 +98,25 @@ pub struct FormatVersion {
     pub minor: u16,
 }
 
+impl FormatVersion {
+    /// Opt-in strict configuration decoding without changing unrelated wires.
+    pub fn deserialize_strict<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Fields {
+            major: u16,
+            minor: u16,
+        }
+        let fields = Fields::deserialize(deserializer)?;
+        Ok(Self {
+            major: fields.major,
+            minor: fields.minor,
+        })
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct IndexDescriptor {
     pub id: IndexId,

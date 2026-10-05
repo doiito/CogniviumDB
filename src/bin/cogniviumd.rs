@@ -15,10 +15,15 @@ use tracing_subscriber::EnvFilter;
 
 #[path = "shared/generation_options.rs"]
 mod generation_options;
+#[path = "shared/learned_sparse_options.rs"]
+mod learned_sparse_options;
 #[path = "cogniviumd/managed_replica.rs"]
 mod managed_replica;
 #[path = "cogniviumd/scrub_options.rs"]
 mod scrub_options;
+#[cfg(test)]
+#[path = "cogniviumd/sparse_options_tests.rs"]
+mod sparse_options_tests;
 
 use generation_options::GenerationOptions;
 use scrub_options::ScrubOptions;
@@ -169,7 +174,7 @@ mod cli_tests {
         else {
             panic!("wrong command")
         };
-        let config = database_config(data_dir, &storage);
+        let config = database_config(data_dir, &storage).unwrap();
         assert!(matches!(
             config.replication_generation.format,
             cogniviumdb::ReplicationGenerationFormat::V2(
@@ -223,7 +228,9 @@ mod cli_tests {
         else {
             panic!("wrong command")
         };
-        let config = database_config(data_dir, &storage).replication_scrub;
+        let config = database_config(data_dir, &storage)
+            .unwrap()
+            .replication_scrub;
         assert!(config.enabled);
         assert_eq!(config.control_memory_hard_bytes, 2_097_152);
         assert_eq!(config.maximum_tree_memory_bytes, 33_554_432);
@@ -274,7 +281,7 @@ mod cli_tests {
         let Command::Verify { data_dir, storage } = cli.command else {
             panic!("wrong command")
         };
-        let config = database_config(data_dir, &storage);
+        let config = database_config(data_dir, &storage).unwrap();
         assert_eq!(config.index_scrub_io_budget_bytes, 123_456_789);
         assert_eq!(config.index_scrub_timeout_millis, 654_321);
         assert!(
@@ -299,7 +306,7 @@ mod cli_tests {
         let Command::Verify { data_dir, storage } = cli.command else {
             panic!("wrong command")
         };
-        let config = database_config(data_dir, &storage);
+        let config = database_config(data_dir, &storage).unwrap();
         assert_eq!(
             config.observation_quarantine.review_ttl,
             Some(std::time::Duration::from_secs(1))
@@ -328,7 +335,7 @@ mod cli_tests {
             let Command::Verify { data_dir, storage } = cli.command else {
                 panic!("wrong command")
             };
-            let config = database_config(data_dir, &storage);
+            let config = database_config(data_dir, &storage).unwrap();
             assert_eq!(config.recovery.proof_budget_bytes, budget);
             assert_eq!(config.recovery.validate().is_ok(), valid);
         }
@@ -420,7 +427,7 @@ mod cli_tests {
         let Command::Verify { data_dir, storage } = cli.command else {
             unreachable!()
         };
-        let config = database_config(data_dir, &storage);
+        let config = database_config(data_dir, &storage).unwrap();
         assert_eq!(config.storage.metadata_scan_memory_hard_bytes, 50_331_648);
         assert_eq!(
             config.storage.storage_capacity_emergency_reserve_bytes,
@@ -533,7 +540,7 @@ mod cli_tests {
         let Command::Checkpoint { data_dir, storage } = cli.command else {
             unreachable!()
         };
-        let pack = database_config(data_dir, &storage).recovery.pack;
+        let pack = database_config(data_dir, &storage).unwrap().recovery.pack;
         assert_eq!(pack.compression, PackCompression::AdaptiveZstdLevel1);
         assert_eq!(
             (
@@ -573,7 +580,7 @@ mod cli_tests {
         let Command::Verify { data_dir, storage } = cli.command else {
             unreachable!()
         };
-        let config = database_config(data_dir, &storage);
+        let config = database_config(data_dir, &storage).unwrap();
         assert_eq!(
             config.storage.columnar.payload_compression,
             PayloadCompression::AdaptiveLz4Fast
@@ -602,7 +609,7 @@ mod cli_tests {
             let Command::Verify { data_dir, storage } = cli.command else {
                 unreachable!()
             };
-            let config = database_config(data_dir, &storage);
+            let config = database_config(data_dir, &storage).unwrap();
             assert_eq!(config.wal.segment_bytes, target.parse::<u64>().unwrap());
             assert_eq!(config.wal.validate().is_ok(), target != "1");
         }
@@ -676,7 +683,7 @@ mod cli_tests {
             let Command::Verify { data_dir, storage } = cli.command else {
                 unreachable!()
             };
-            let wal = database_config(data_dir, &storage).wal;
+            let wal = database_config(data_dir, &storage).unwrap().wal;
             assert_eq!(
                 (
                     wal.max_manifest_bytes,
@@ -693,7 +700,7 @@ mod cli_tests {
             unreachable!()
         };
         assert_eq!(
-            database_config(data_dir, &storage).wal,
+            database_config(data_dir, &storage).unwrap().wal,
             cognivium_wal::WalConfig::default()
         );
     }
@@ -713,7 +720,7 @@ mod cli_tests {
             let Command::Verify { data_dir, storage } = cli.command else {
                 unreachable!()
             };
-            let config = database_config(data_dir, &storage);
+            let config = database_config(data_dir, &storage).unwrap();
             assert_eq!(config.backup_capacity_emergency_reserve_bytes, reserve);
             assert_eq!(
                 cognivium_backup_local::validate_backup_capacity_emergency_reserve_bytes(reserve)
@@ -738,7 +745,7 @@ mod cli_tests {
             let Command::Verify { data_dir, storage } = cli.command else {
                 unreachable!()
             };
-            let config = database_config(data_dir, &storage);
+            let config = database_config(data_dir, &storage).unwrap();
             assert_eq!(
                 config.storage.storage_capacity_emergency_reserve_bytes,
                 reserve
@@ -779,6 +786,8 @@ impl From<CompressionMode> for PackCompression {
 
 #[derive(Debug, Clone, Args)]
 struct StorageTuning {
+    #[command(flatten)]
+    learned_sparse: learned_sparse_options::LearnedSparseOptions,
     #[command(flatten)]
     generation: GenerationOptions,
     #[command(flatten)]
@@ -1311,7 +1320,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     "legacy API key entries grant owner compatibility capabilities"
                 );
             }
-            let mut config = database_config(data_dir, &storage);
+            let mut config = database_config(data_dir, &storage)?;
             config.access_mode = access_mode.into();
             if managed_replica && !matches!(access_mode, AccessMode::ReadOnlyReplica) {
                 return Err("--managed-replica requires --access-mode read-only-replica".into());
@@ -1466,7 +1475,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!("{}", serde_json::to_string_pretty(&manifest)?);
         }
         Command::Verify { data_dir, storage } => {
-            let database = Database::open(database_config(data_dir, &storage))?;
+            let database = Database::open(database_config(data_dir, &storage)?)?;
             println!("{}", serde_json::to_string_pretty(&database.verify()?)?);
         }
         Command::Backup {
@@ -1474,14 +1483,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             output,
             storage,
         } => {
-            let database = Database::open(database_config(data_dir, &storage))?;
+            let database = Database::open(database_config(data_dir, &storage)?)?;
             println!(
                 "{}",
                 serde_json::to_string_pretty(&database.backup(&output)?)?
             );
         }
         Command::Checkpoint { data_dir, storage } => {
-            let database = Database::open(database_config(data_dir, &storage))?;
+            let database = Database::open(database_config(data_dir, &storage)?)?;
             println!("{}", serde_json::to_string_pretty(&database.checkpoint()?)?);
         }
         Command::CheckpointRange {
@@ -1496,7 +1505,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 end: end.map(cognivium_types::ResourceId::parse).transpose()?,
             };
             range.key_range()?;
-            let database = Database::open(database_config(data_dir, &storage))?;
+            let database = Database::open(database_config(data_dir, &storage)?)?;
             println!(
                 "{}",
                 serde_json::to_string_pretty(&database.checkpoint_range(&range, through)?)?
@@ -1506,7 +1515,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-fn database_config(data_dir: PathBuf, tuning: &StorageTuning) -> DatabaseConfig {
+fn database_config(
+    data_dir: PathBuf,
+    tuning: &StorageTuning,
+) -> cognivium_common::Result<DatabaseConfig> {
     let mut config = DatabaseConfig::new(data_dir);
     tuning.generation.apply(&mut config);
     tuning.replication_scrub.apply(&mut config);
@@ -1593,7 +1605,11 @@ fn database_config(data_dir: PathBuf, tuning: &StorageTuning) -> DatabaseConfig 
     config.storage.metadata_scan_memory_hard_bytes = tuning.storage_metadata_scan_memory_bytes;
     config.storage.storage_capacity_emergency_reserve_bytes =
         tuning.storage_capacity_emergency_reserve_bytes;
-    config
+    config.learned_sparse = tuning
+        .learned_sparse
+        .load(&config.resources)?
+        .map(|document| document.runtime().clone());
+    Ok(config)
 }
 
 fn duration_or_disabled(millis: u64) -> Option<std::time::Duration> {

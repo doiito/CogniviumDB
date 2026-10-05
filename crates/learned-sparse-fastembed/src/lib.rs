@@ -34,7 +34,8 @@ const MAX_SESSION_POOL_SIZE: u16 = 64;
 const MAX_SESSION_WAITERS: u32 = 4_096;
 static RUNTIME_DIGEST: OnceLock<Mutex<Option<Digest>>> = OnceLock::new();
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct FastEmbedSpladeConfig {
     pub intra_threads: u16,
     pub session_pool_size: u16,
