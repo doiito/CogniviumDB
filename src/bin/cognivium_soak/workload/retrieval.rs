@@ -39,6 +39,12 @@ pub(crate) fn execute(
         operation_latency,
     )?;
     if let Some(expectation) = index_expectation {
+        if let Some(response) = expectation.validate_vector_base(database, workload)? {
+            oracle.retrieval(&response);
+        }
+        for response in expectation.validate_memory_fulltext(database, workload, expected_head)? {
+            oracle.memory_search(b"memory-fulltext-rotation", &response)?;
+        }
         for response in
             expectation.validate_resource_scalar(database, workload, expected_head, ingests)?
         {

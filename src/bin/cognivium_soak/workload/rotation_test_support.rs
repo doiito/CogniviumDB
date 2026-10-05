@@ -12,6 +12,16 @@ use crate::window_program::WindowProgram;
 use crate::worker_fault::WorkerFaultRuntime;
 use crate::worker_latency::OperationLatencyRecorder;
 
+pub(super) fn issued_unix_ms() -> u64 {
+    u64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap()
+}
+
 pub(super) fn plan_and_workload() -> (SoakPlan, WorkloadPlan) {
     plan_and_workload_with_max_events(None)
 }

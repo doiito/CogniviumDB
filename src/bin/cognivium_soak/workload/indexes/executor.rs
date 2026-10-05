@@ -48,7 +48,13 @@ pub(crate) fn execute(
             .checked_add(1)
             .ok_or_else(|| AppError::limit("index operation count overflows"))?;
     }
-    collect_active_expectations(database)
+    collect_active_expectations(database)?
+        .map(|expectation| {
+            expectation
+                .bind_vector_plan(plan, workload)?
+                .bind_memory_window(workload, program)
+        })
+        .transpose()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -504,7 +510,7 @@ mod tests {
             [23; 32],
             Some(database_head_before),
             Some([24; 32]),
-            1_800_000_000_000,
+            super::super::super::rotation_test_support::issued_unix_ms(),
         )
         .unwrap();
         let program = WindowProgram::build(
@@ -557,6 +563,7 @@ mod tests {
             (11, 246, "claim-graph"),
             (15, 337, "claim-graph-analytics"),
             (19, 428, "resource-current"),
+            (23, 519, "memory-fulltext"),
         ] {
             for committed_prefix in 1..=3 {
                 let (plan, workload, request, program) =
@@ -571,7 +578,18 @@ mod tests {
                     .unwrap();
                 let spec = *select(request.sequence, workload.index_every_windows).unwrap();
                 assert_eq!(spec.index_id, expected_index);
-                if spec.oracle == IndexOracle::GraphAnalytics {
+                if spec.oracle == IndexOracle::MemoryFullText {
+                    let memory_commits = u64::from(workload.memory_operations_per_window) * 2
+                        + u64::from(workload.tenant_count);
+                    seed_to_head(
+                        &database,
+                        workload.embedding_dimensions,
+                        build.expected_commit_seq - 1 - memory_commits,
+                    );
+                    super::super::super::rotation_test_support::execute_memory(
+                        &database, &workload, &request, &program,
+                    );
+                } else if spec.oracle == IndexOracle::GraphAnalytics {
                     seed_to_head(
                         &database,
                         workload.embedding_dimensions,
@@ -675,6 +693,19 @@ mod tests {
                 .unwrap()
                 .unwrap();
                 assert_eq!(expectation.generation_for(spec.index_id), Some(2));
+                if spec.oracle == IndexOracle::MemoryFullText {
+                    assert_eq!(
+                        expectation
+                            .validate_memory_fulltext(
+                                &reopened,
+                                &workload,
+                                program.database_head_after()
+                            )
+                            .unwrap()
+                            .len(),
+                        7
+                    );
+                }
                 if spec.oracle == IndexOracle::GraphAnalytics {
                     assert!(matches!(
                         expectation

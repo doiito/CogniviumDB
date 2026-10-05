@@ -13,6 +13,9 @@ mod indexes;
 mod knowledge;
 mod maintenance;
 mod memory;
+#[cfg(test)]
+mod memory_rotation_tests;
+mod memory_witness;
 mod planned_identity;
 #[cfg(test)]
 mod resource_rotation_tests;

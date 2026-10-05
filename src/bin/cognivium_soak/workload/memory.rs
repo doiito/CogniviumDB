@@ -8,6 +8,7 @@ use cogniviumdb::model::{
 };
 
 use super::execute_managed_write;
+use super::memory_witness::MemoryWitness;
 use super::planned_identity::PlannedIdentity;
 use crate::error::{AppError, Result};
 use crate::oracle::WindowOracle;
@@ -152,28 +153,13 @@ fn execute_bundle(
         ));
     }
 
-    let durable_id = durable_identity.stable_id("memory-durable");
-    let durable_token = durable_identity.token();
-    let event_time = logical_event_time(program.execution_sequence(), ordinal)?;
-    let memory_kind = durable_kind(program.execution_sequence(), ordinal, workload)?;
-    let agent_id = format!("soak-agent-{tenant}");
-    let durable_request = MemoryWriteRequest {
-        id: Some(durable_id.clone()),
-        kind: memory_kind,
-        agent_id: agent_id.clone(),
-        content: serde_json::json!({
-            "identity": durable_identity.digest(),
-            "sequence": program.execution_sequence(),
-            "ordinal": ordinal,
-            "state": "durable"
-        }),
-        text: format!("{} 持久记忆 production durable memory", durable_token),
-        source_digest: Some(durable_identity.digest()),
-        provenance_ids: Vec::new(),
-        event_time: Some(event_time),
-        expires_at: None,
-        expected_version: None,
-    };
+    let witness = MemoryWitness::from_window(workload, program, ordinal)?;
+    let durable_id = witness.id.clone();
+    let durable_token = witness.token.clone();
+    let event_time = witness.event_time;
+    let memory_kind = witness.kind;
+    let agent_id = witness.agent_id.clone();
+    let durable_request = witness.write_request();
     let durable_response = execute_managed_write(durable, &durable_id, || {
         database.upsert_memory(&tenant, &durable.idempotency_key, &durable_request)
     })?;
@@ -252,27 +238,6 @@ fn execute_bundle(
     oracle.memory_search(b"memory-joint", &response)?;
 
     Ok(())
-}
-
-fn durable_kind(sequence: u64, ordinal: u32, workload: &WorkloadPlan) -> Result<MemoryKind> {
-    let global = sequence
-        .checked_mul(u64::from(workload.memory_operations_per_window))
-        .and_then(|value| value.checked_add(u64::from(ordinal)))
-        .ok_or_else(|| AppError::limit("memory kind rotation overflows"))?;
-    Ok(match global % 3 {
-        0 => MemoryKind::Episodic,
-        1 => MemoryKind::Procedural,
-        _ => MemoryKind::Reflective,
-    })
-}
-
-fn logical_event_time(sequence: u64, ordinal: u32) -> Result<i64> {
-    let value = sequence
-        .checked_mul(1_000_000)
-        .and_then(|value| value.checked_add(u64::from(ordinal)))
-        .and_then(|value| value.checked_add(1))
-        .ok_or_else(|| AppError::limit("memory event time overflows"))?;
-    i64::try_from(value).map_err(|_| AppError::limit("memory event time exceeds i64"))
 }
 
 fn require_memory(database: &Database, tenant: &str, id: &str) -> Result<MemoryRecord> {

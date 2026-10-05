@@ -1,12 +1,16 @@
-use cognivium_soak_certification::WorkloadPlan;
+use cognivium_soak_certification::{SoakPlan, WorkloadPlan};
 use cogniviumdb::Database;
 use cogniviumdb::model::EvidenceBundle;
 
+use super::super::memory_witness::MemoryWitness;
 use super::analytics_oracle::{self, GraphAnalyticsExpectation};
+use super::memory_oracle::{self, MemoryFullTextExpectation};
 use super::resource_oracle::{self, ResourceScalarExpectation};
+use crate::window_program::WindowProgram;
 
 use super::super::BusinessWitness;
 use super::registry::IndexOracle;
+use super::vector_base_oracle::VectorBaseWitness;
 use crate::error::{AppError, Result};
 
 const MAXIMUM_ACTIVE_EXPECTATIONS: usize = 8;
@@ -20,9 +24,11 @@ struct ActiveIndexExpectation {
     fresh: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ActiveIndexExpectations {
     entries: Vec<ActiveIndexExpectation>,
+    memory_witness: Option<MemoryWitness>,
+    vector_base: Option<VectorBaseWitness>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,7 +64,8 @@ impl ActiveIndexExpectations {
             | IndexOracle::ClaimVector
             | IndexOracle::ClaimGraph
             | IndexOracle::GraphAnalytics
-            | IndexOracle::Resource => Ok(()),
+            | IndexOracle::Resource
+            | IndexOracle::MemoryFullText => Ok(()),
             _ => Err(AppError::invalid(
                 "selected index lifecycle slot has no production typed query oracle",
             )),
@@ -107,7 +114,87 @@ impl ActiveIndexExpectations {
         }
         Ok(Self {
             entries: normalized,
+            memory_witness: None,
+            vector_base: None,
         })
+    }
+
+    pub(crate) fn bind_vector_plan(
+        mut self,
+        plan: &SoakPlan,
+        workload: &WorkloadPlan,
+    ) -> Result<Self> {
+        if self
+            .entries
+            .iter()
+            .any(|entry| entry.kind == IndexOracle::ClaimVector)
+        {
+            self.vector_base = Some(VectorBaseWitness::from_plan(plan, workload)?);
+        }
+        Ok(self)
+    }
+
+    pub(crate) fn validate_vector_base(
+        &self,
+        database: &Database,
+        workload: &WorkloadPlan,
+    ) -> Result<Option<EvidenceBundle>> {
+        let Some(entry) = self
+            .entries
+            .iter()
+            .find(|entry| entry.kind == IndexOracle::ClaimVector)
+        else {
+            return Ok(None);
+        };
+        self.vector_base
+            .as_ref()
+            .ok_or_else(|| AppError::corrupt("vector base oracle has no immutable plan anchor"))?
+            .validate(database, workload, entry.generation)
+            .map(Some)
+    }
+
+    pub(crate) fn bind_memory_window(
+        mut self,
+        workload: &WorkloadPlan,
+        program: &WindowProgram,
+    ) -> Result<Self> {
+        if self
+            .entries
+            .iter()
+            .any(|entry| entry.kind == IndexOracle::MemoryFullText)
+        {
+            self.memory_witness = Some(MemoryWitness::from_window(workload, program, 0)?);
+        }
+        Ok(self)
+    }
+
+    pub(crate) fn validate_memory_fulltext(
+        &self,
+        database: &Database,
+        workload: &WorkloadPlan,
+        head: u64,
+    ) -> Result<Vec<cogniviumdb::model::MemorySearchResponse>> {
+        let Some(entry) = self
+            .entries
+            .iter()
+            .find(|entry| entry.kind == IndexOracle::MemoryFullText)
+        else {
+            return Ok(Vec::new());
+        };
+        let witness = self.memory_witness.as_ref().ok_or_else(|| {
+            AppError::corrupt("Memory full-text expectation has no immutable witness")
+        })?;
+        memory_oracle::validate(
+            database,
+            workload,
+            head,
+            witness,
+            MemoryFullTextExpectation {
+                generation: entry.generation,
+                base_snapshot: entry.base_snapshot,
+                watermark: entry.delta_watermark,
+            },
+        )
     }
 
     #[cfg(test)]
@@ -153,6 +240,13 @@ impl ActiveIndexExpectations {
                     }
                 }
                 IndexOracle::GraphAnalytics => {}
+                IndexOracle::MemoryFullText => {
+                    if metrics.memory_fulltext_index_generation != entry.generation {
+                        return Err(AppError::corrupt(
+                            "Memory full-text runtime generation differs from the active expectation",
+                        ));
+                    }
+                }
                 IndexOracle::Resource => {
                     if metrics.resource_index_generation != entry.generation {
                         return Err(AppError::corrupt(
@@ -256,6 +350,7 @@ impl ActiveIndexExpectations {
                 }
                 IndexOracle::GraphAnalytics => {}
                 IndexOracle::Resource => {}
+                IndexOracle::MemoryFullText => {}
                 _ => {
                     return Err(AppError::corrupt(
                         "unsupported index query oracle reached validation",
@@ -355,11 +450,7 @@ mod tests {
 
     #[test]
     fn only_typed_lifecycle_oracles_are_admitted_and_the_set_is_bounded() {
-        for kind in [
-            IndexOracle::MemoryFullText,
-            IndexOracle::MemoryTemporal,
-            IndexOracle::LearnedSparse,
-        ] {
+        for kind in [IndexOracle::MemoryTemporal, IndexOracle::LearnedSparse] {
             assert!(ActiveIndexExpectations::ensure_supported(kind).is_err());
         }
         for kind in [
@@ -368,6 +459,7 @@ mod tests {
             IndexOracle::ClaimGraph,
             IndexOracle::GraphAnalytics,
             IndexOracle::Resource,
+            IndexOracle::MemoryFullText,
         ] {
             assert!(ActiveIndexExpectations::ensure_supported(kind).is_ok());
         }

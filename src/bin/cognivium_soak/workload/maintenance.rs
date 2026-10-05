@@ -93,6 +93,9 @@ pub(crate) fn execute(
                 request.sequence,
                 database_head_after,
                 |restored_database| {
+                    if let Some(expectation) = index_expectation {
+                        expectation.validate_vector_base(restored_database, workload)?;
+                    }
                     let probe = index_expectation
                         .map(|expectation| expectation.begin(restored_database))
                         .transpose()?;
@@ -106,6 +109,17 @@ pub(crate) fn execute(
                             &claim_id,
                         )?;
                         expectation.validate_graph_analytics(restored_database, &tenant)?;
+                        expectation.validate_resource_scalar(
+                            restored_database,
+                            workload,
+                            database_head_after,
+                            ingests,
+                        )?;
+                        expectation.validate_memory_fulltext(
+                            restored_database,
+                            workload,
+                            database_head_after,
+                        )?;
                     }
                     Ok(())
                 },

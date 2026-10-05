@@ -248,22 +248,27 @@ pub(super) fn apply_durable_record_with_replay_memory(
     record: DurableRecord,
     replay_memory: Option<&memory_consolidation_memory::MemoryConsolidationMemory>,
 ) -> Result<()> {
-    let seq = record.commit_seq();
     match record {
         DurableRecord::Knowledge(record) => apply_record(state, *record),
         DurableRecord::Management(record) => apply_management_record(state, *record),
         DurableRecord::Integration(record) => {
             apply_integration_record_with_replay_memory(state, *record, replay_memory)
         }
-    }?;
-    advance_synchronous_index_catalog(state, CommitSeq(seq))
+    }
 }
 
-fn advance_synchronous_index_catalog(state: &State, commit_seq: CommitSeq) -> Result<()> {
+fn advance_replayable_index_catalog(state: &State, commit_seq: CommitSeq) -> Result<()> {
     state
         .catalog
         .index_catalog
         .advance_consistency(commit_seq, ConsistencyCapability::Synchronous)
+        .map_err(integration_corruption)?;
+    // Delta-aware providers reconstruct their overlay from the durable authority on open.
+    // Eventually consistent derived results must never inherit this coverage watermark.
+    state
+        .catalog
+        .index_catalog
+        .advance_consistency(commit_seq, ConsistencyCapability::DeltaAware)
         .map_err(integration_corruption)
 }
 
@@ -273,7 +278,7 @@ fn advance_lifecycle_target(
     generation: Generation,
     commit_seq: CommitSeq,
 ) -> Result<()> {
-    advance_synchronous_index_catalog(state, commit_seq)?;
+    advance_replayable_index_catalog(state, commit_seq)?;
     state
         .catalog
         .index_catalog
@@ -376,7 +381,7 @@ pub(super) fn apply_record(state: &mut State, record: TransactionRecord) -> Resu
         .advance(record.commit_seq)
         .map_err(integration_corruption)?;
     state.commit_seq = record.commit_seq;
-    Ok(())
+    advance_replayable_index_catalog(state, CommitSeq(record.commit_seq))
 }
 
 pub(super) fn apply_management_record(state: &mut State, record: ManagementRecord) -> Result<()> {
@@ -874,7 +879,7 @@ pub(super) fn apply_management_record(state: &mut State, record: ManagementRecor
         .advance(record.commit_seq)
         .map_err(integration_corruption)?;
     state.commit_seq = record.commit_seq;
-    Ok(())
+    advance_replayable_index_catalog(state, CommitSeq(record.commit_seq))
 }
 
 pub(super) fn apply_integration_record(state: &mut State, record: IntegrationRecord) -> Result<()> {
@@ -1232,7 +1237,7 @@ fn apply_integration_record_with_replay_memory(
                     "index reclamation payload has an invalid commit sequence",
                 ));
             }
-            advance_synchronous_index_catalog(state, CommitSeq(record.commit_seq))?;
+            advance_replayable_index_catalog(state, CommitSeq(record.commit_seq))?;
             if let Some(active) = state
                 .catalog
                 .index_catalog
@@ -1333,7 +1338,7 @@ fn apply_integration_record_with_replay_memory(
         .advance(record.commit_seq)
         .map_err(integration_corruption)?;
     state.commit_seq = record.commit_seq;
-    Ok(())
+    advance_replayable_index_catalog(state, CommitSeq(record.commit_seq))
 }
 
 pub(super) fn validate_owned(tenant: &str, object_tenant: &str, id: &str) -> Result<()> {
