@@ -6,10 +6,12 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::error::{corrupt, invalid, limit};
 
-pub const MAX_REPORT_BYTES: usize = 128 * 1024;
+pub const MAX_REPORT_BYTES: usize = crate::formats::FINAL_REPORT.maximum_bytes();
 const REPORT_SCHEMA: &str = "cognivium-soak-final-report";
-const REPORT_MAJOR: u16 = 1;
-const REPORT_MINOR: u16 = 1;
+const REPORT_MAJOR: u16 = crate::formats::FINAL_REPORT.major();
+const REPORT_MINOR: u16 = crate::formats::FINAL_REPORT
+    .minor()
+    .expect("report has a minor version");
 const REPORT_SEAL_DOMAIN: &[u8] = b"cognivium-soak-final-report-v1-1";
 const MAX_EVIDENCE_STRING_BYTES: usize = 512;
 const MAX_LEAF_DEVICES: usize = 64;

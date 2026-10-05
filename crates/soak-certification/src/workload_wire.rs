@@ -7,11 +7,13 @@ use crate::fixed_wire::{
 };
 use crate::{WorkloadKey, WorkloadPlan};
 
-pub(crate) const WORKLOAD_BYTES: usize = 512;
+pub(crate) const WORKLOAD_BYTES: usize = crate::formats::WORKLOAD.fixed_bytes();
 const HEADER_BYTES: usize = 128;
 const MAGIC: [u8; 8] = *b"CVSOAKW1";
-const MAJOR: u16 = 1;
-const MINOR: u16 = 0;
+const MAJOR: u16 = crate::formats::WORKLOAD.major();
+const MINOR: u16 = crate::formats::WORKLOAD
+    .minor()
+    .expect("workload has a minor version");
 
 fn integrity() -> IntegrityLayout {
     IntegrityLayout {

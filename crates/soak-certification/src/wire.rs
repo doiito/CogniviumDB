@@ -11,8 +11,12 @@ use crate::plan::{
     PLAN_FORMAT_MAJOR, PLAN_FORMAT_MINOR, SoakPlan,
 };
 
-pub(crate) const PLAN_BYTES: usize = 512;
-pub const EVENT_BYTES: usize = 13 * 1_024;
+pub(crate) const PLAN_BYTES: usize = crate::formats::PLAN.fixed_bytes();
+pub const EVENT_BYTES: usize = crate::formats::EVENT.fixed_bytes();
+const EVENT_FORMAT_MAJOR: u16 = crate::formats::EVENT.major();
+const EVENT_FORMAT_MINOR: u16 = crate::formats::EVENT
+    .minor()
+    .expect("event has a minor version");
 const PLAN_HEADER_BYTES: usize = 128;
 const EVENT_HEADER_BYTES: usize = 256;
 const PLAN_MAGIC: [u8; 8] = *b"CVSOAKP1";
@@ -142,8 +146,8 @@ pub(crate) fn decode_plan(bytes: &[u8]) -> Result<SoakPlan> {
 pub(crate) fn encode_event(event: &SoakEvent) -> Result<Vec<u8>> {
     let mut output = vec![0_u8; EVENT_BYTES];
     output[..8].copy_from_slice(&EVENT_MAGIC);
-    put_u16(&mut output, 8, 1);
-    put_u16(&mut output, 10, 2);
+    put_u16(&mut output, 8, EVENT_FORMAT_MAJOR);
+    put_u16(&mut output, 10, EVENT_FORMAT_MINOR);
     put_u32(&mut output, 12, EVENT_HEADER_BYTES as u32);
     put_u32(&mut output, 16, EVENT_BYTES as u32);
     output[24..40].copy_from_slice(&event.run_id);
@@ -177,8 +181,8 @@ pub(crate) fn decode_event(bytes: &[u8]) -> Result<(SoakEvent, [u8; 32])> {
         return Err(corrupt("soak event length is not exact"));
     }
     if bytes[..8] != EVENT_MAGIC
-        || read_u16(bytes, 8)? != 1
-        || read_u16(bytes, 10)? != 2
+        || read_u16(bytes, 8)? != EVENT_FORMAT_MAJOR
+        || read_u16(bytes, 10)? != EVENT_FORMAT_MINOR
         || read_u32(bytes, 12)? != EVENT_HEADER_BYTES as u32
         || read_u32(bytes, 16)? != EVENT_BYTES as u32
     {

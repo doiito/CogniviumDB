@@ -5,10 +5,11 @@ use crate::fixed_wire::{
     IntegrityLayout, array, put_array_u64, put_u16, put_u32, put_u64, read_array_u64, read_u16,
     read_u32, read_u64,
 };
+use crate::formats::{ControlFormatDescriptor, RECEIPT, REQUEST};
 use crate::{OperationCounts, ResourceObservation, WindowReceipt, WindowRequest};
 
-pub const REQUEST_BYTES: usize = 512;
-pub const RECEIPT_BYTES: usize = 13 * 1_024;
+pub const REQUEST_BYTES: usize = REQUEST.fixed_bytes();
+pub const RECEIPT_BYTES: usize = RECEIPT.fixed_bytes();
 const HEADER_BYTES: usize = 128;
 const REQUEST_MAGIC: [u8; 8] = *b"CVSOAKQ1";
 const RECEIPT_MAGIC: [u8; 8] = *b"CVSOAKR1";
@@ -25,7 +26,7 @@ fn integrity(domain: &'static [u8]) -> IntegrityLayout {
 }
 
 pub(crate) fn encode_request(request: &WindowRequest) -> Result<Vec<u8>> {
-    let mut output = header(REQUEST_BYTES, REQUEST_MAGIC);
+    let mut output = header(REQUEST, REQUEST_MAGIC);
     let payload = &mut output[HEADER_BYTES..];
     payload[0..16].copy_from_slice(&request.run_id);
     payload[16..48].copy_from_slice(&request.plan_digest);
@@ -47,7 +48,7 @@ pub(crate) fn encode_request(request: &WindowRequest) -> Result<Vec<u8>> {
 }
 
 pub(crate) fn decode_request(bytes: &[u8]) -> Result<WindowRequest> {
-    validate_header(bytes, REQUEST_BYTES, REQUEST_MAGIC)?;
+    validate_header(bytes, REQUEST, REQUEST_MAGIC)?;
     let payload = &bytes[HEADER_BYTES..];
     if payload[126..128].iter().any(|value| *value != 0)
         || payload[224..].iter().any(|value| *value != 0)
@@ -81,7 +82,7 @@ pub(crate) fn decode_request(bytes: &[u8]) -> Result<WindowRequest> {
 }
 
 pub(crate) fn encode_receipt(receipt: &WindowReceipt) -> Result<Vec<u8>> {
-    let mut output = header(RECEIPT_BYTES, RECEIPT_MAGIC);
+    let mut output = header(RECEIPT, RECEIPT_MAGIC);
     let payload = &mut output[HEADER_BYTES..];
     payload[0..32].copy_from_slice(&receipt.request_digest);
     put_u64(payload, 32, receipt.database_head_before);
@@ -102,7 +103,7 @@ pub(crate) fn encode_receipt(receipt: &WindowReceipt) -> Result<Vec<u8>> {
 }
 
 pub(crate) fn decode_receipt(bytes: &[u8]) -> Result<WindowReceipt> {
-    validate_header(bytes, RECEIPT_BYTES, RECEIPT_MAGIC)?;
+    validate_header(bytes, RECEIPT, RECEIPT_MAGIC)?;
     let payload = &bytes[HEADER_BYTES..];
     let reserved_offset = 400 + crate::latency_wire::LATENCY_SET_BYTES;
     if payload[reserved_offset..].iter().any(|value| *value != 0) {
@@ -127,21 +128,27 @@ pub(crate) fn decode_receipt(bytes: &[u8]) -> Result<WindowReceipt> {
     })
 }
 
-fn header(bytes: usize, magic: [u8; 8]) -> Vec<u8> {
+fn header(format: ControlFormatDescriptor, magic: [u8; 8]) -> Vec<u8> {
+    let bytes = format.fixed_bytes();
     let mut output = vec![0_u8; bytes];
     output[..8].copy_from_slice(&magic);
-    put_u16(&mut output, 8, 1);
-    put_u16(&mut output, 10, if magic == RECEIPT_MAGIC { 1 } else { 0 });
+    put_u16(&mut output, 8, format.major());
+    put_u16(
+        &mut output,
+        10,
+        format.minor().expect("protocol has a minor version"),
+    );
     put_u32(&mut output, 12, HEADER_BYTES as u32);
     put_u32(&mut output, 16, bytes as u32);
     output
 }
 
-fn validate_header(bytes: &[u8], expected: usize, magic: [u8; 8]) -> Result<()> {
+fn validate_header(bytes: &[u8], format: ControlFormatDescriptor, magic: [u8; 8]) -> Result<()> {
+    let expected = format.fixed_bytes();
     if bytes.len() != expected
         || bytes[..8] != magic
-        || read_u16(bytes, 8)? != 1
-        || read_u16(bytes, 10)? != if magic == RECEIPT_MAGIC { 1 } else { 0 }
+        || read_u16(bytes, 8)? != format.major()
+        || Some(read_u16(bytes, 10)?) != format.minor()
         || read_u32(bytes, 12)? != HEADER_BYTES as u32
         || read_u32(bytes, 16)? != expected as u32
         || bytes[92..HEADER_BYTES].iter().any(|value| *value != 0)

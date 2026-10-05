@@ -4,8 +4,9 @@
 
 状态：隔离分支已实现，控制组件、全workspace strict Clippy、产品命令E2E及ARM64交叉检查通过；尚未合入主线。
 设计：`acb23f55`，实现前复核与隔离顺序修订：`0bbe2699`；实现：`93cb79e2`。
-工作分支为`feat/soak-format-identity`。主线第七槽首次完整回归在源码冻结期间退出101；其后主线按ADR-0361修复
-进程管道并重检，当前分支仍未合入。不能沿用主线或本分支的组件结果作为最终合并验收。
+工作分支为`feat/soak-format-identity`。主线第七槽首次完整回归退出101；其后按ADR-0361修复，
+冻结于`c35f7e9d`的production、SDK/E2E及完整workspace重检已通过（含660场既有Core故障矩阵）。
+现按[组合验收计划](IDENTITY_INTEGRATION_VERIFICATION.md)合入本分支，不能沿用基线或隔离组件结果作为组合通过。
 
 ## 实现边界
 

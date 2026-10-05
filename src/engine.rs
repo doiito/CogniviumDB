@@ -256,6 +256,8 @@ pub(crate) use self::state::State;
 pub use self::verification::{IndexScrubVerification, VerificationReport};
 pub use cognivium_backup_local::{BackupFile, BackupManifest};
 const FORMAT_CONTENT: &str = "cogniviumdb\nformat=1\nwal=1\n";
+
+pub use initialization::database_root_format_digest;
 pub const DEFAULT_INDEX_SCRUB_IO_BUDGET_BYTES: u64 = DEFAULT_MAX_ARTIFACT_GENERATION_BYTES * 6 * 3;
 pub const DEFAULT_INDEX_SCRUB_TIMEOUT_MILLIS: u64 = 24 * 60 * 60 * 1_000;
 pub const MAX_INDEX_SCRUB_TIMEOUT_MILLIS: u64 = 7 * 24 * 60 * 60 * 1_000;

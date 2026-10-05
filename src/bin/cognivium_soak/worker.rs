@@ -12,7 +12,7 @@ use crate::oracle::{WindowOracle, metrics_digest};
 use crate::paths::RuntimeRoots;
 use crate::profile;
 use crate::resources::{self, ProcessIo};
-use crate::runtime_config::{RuntimeConfig, expected_formats_digest};
+use crate::runtime_config::{RuntimeConfig, validate_expected_formats};
 use crate::worker_fault::WorkerFaultRuntime;
 use crate::worker_latency::OperationLatencyRecorder;
 
@@ -21,15 +21,15 @@ pub fn execute(args: &WorkerArgs) -> Result<Vec<u8>> {
     let control = WorkerControlIdentity::load(&roots.control)?;
     let plan = control.plan();
     let workload = control.workload();
+    validate_expected_formats(plan)?;
     profile::validate_for_plan(plan, workload)?;
     profile::ensure_execution_ready(workload)?;
     if plan.architecture
         != Architecture::current()
             .ok_or_else(|| AppError::invalid("worker architecture is unsupported"))?
-        || plan.expected_formats_digest != expected_formats_digest()
     {
         return Err(AppError::invalid(
-            "worker architecture or expected format set differs from the plan",
+            "worker architecture differs from the plan",
         ));
     }
     if roots.volatile_test_only
