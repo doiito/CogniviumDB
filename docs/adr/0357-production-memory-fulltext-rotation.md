@@ -58,3 +58,13 @@ SDK/MCP/daemon E2E及固定GCC 14.2.0 ARM64交叉门禁。测试临时目录必�
 
 Memory全文专属Error/panic/exit/TERM/KILL与发布不确定性、并发reader/重建、RSS及build/query/scrub/reclaim分布；物理HDD/NVMe
 cold/warm、near-full/ENOSPC与断电；原生x64/ARM64互产互读和真实24h/7d/30d；第七、八槽和完整profile。
+
+## 实现期设计补充：跨窗口目录推进
+
+25窗口专项揭示：ADR-0356的consistency-aware推进只在durable replay外层及生命周期分支调用，普通在线Knowledge、Management、
+Integration调用各自apply函数时没有进入外层，导致前一轮Resource目录watermark停留455而runtime已推进。
+DeltaAware全文目录也不能永远停留构建期。修复必须放在三类记录的共通apply尾部，在线与恢复走同一合同，而不是在soak oracle
+中容忍不一致。目录推进涵盖`Synchronous`与`DeltaAware`，不涵盖`EventuallyConsistent`图分析；后者只能由其显式生命周期推进。
+DeltaAware目录watermark表示权威delta的可重放覆盖点，不单独证明runtime健康；查询验证仍要求相同runtime generation/watermark、
+无fallback和实际backend证据。失败provider继续由既有rebuild queue/fallback治理，不能借目录推进宣称健康。
+新增引擎回归必须同时覆盖在线写、WAL重开、备份恢复及stale图分析首次trigger保持稳定。
