@@ -1,0 +1,60 @@
+# ADR 0357：Production Complete Memory分页全文轮转
+
+- 状态：Accepted；implementation pending
+- 日期：2026-10-05
+- 关联：ADR-0088、0188、0350～0356
+
+## 计划与范围
+
+按设计、实现、验证顺序接通八槽注册表中的第六槽`memory-fulltext`。复用生产分页全文provider和三提交生命周期，不新建
+Memory专用全文算法。基础引擎可用与生产轮转认证分开：本ADR关闭软件切片，物理介质、专属故障/性能、原生双架构和长稳
+仍为独立开放门禁。随后继续第七、八槽及完整profile，不缩小全部生产级目标。
+
+## 设计
+
+### 模块与可复用身份
+
+新增`workload/memory_witness.rs`纯函数模块，由不可变`WindowProgram`中的durable mutation推导tenant、稳定ID、token、
+agent、kind、event time、content/source digest及commit seq。写入和查询oracle共用该定义；不扫描当前Memory集合来猜预期结果。
+所有序位计算、时间转换和半开范围加法checked。证据只绑定一个代表性durable mutation，内存不随历史窗口增长。
+
+`ActiveIndexExpectations`增加可选Memory witness；执行器在收集catalog代际后绑定当前窗口计划。未绑定witness却要求Memory
+查询时必须失败关闭。此上下文随既有expectation传到累计检索和恢复回调，避免增加各worker接口的散落参数。
+`indexes/memory_oracle.rs`独占公开`search_memories`请求构造和typed响应验证；不访问provider私有posting。
+所有文件保持3,000行以内。
+
+### 查询与独立验证
+
+当前快照查询必须精确等于传入authority head，显式`effective_at = 0`避免恢复时钟漂移。durable记录没有TTL，因此结果不依赖
+当前时钟。查询设置计划中的结果、候选及deadline上限，并要求trace：
+
+- All：唯一token加`durable`，结合agent/kind及单毫秒半开event范围，只返回完整预期记录；
+- Any：唯一token与确定性不存在term，不附加公共term，只返回预期记录；
+- All含不存在term、错误tenant、错误kind、排除event range：必须为空；
+- 历史查询固定durable commit seq：必须返回同一权威版本，走`authority_version_scan`，reason精确为
+  `HISTORICAL_SNAPSHOT`，不得伪装为当前索引查询。
+
+当前响应必须走`memory_index_intersection`，全文generation/watermark与catalog expectation一致，没有fallback；候选、
+intersection、authority examined均存在且受预算约束，matched/返回行数符合预期。正例核对tenant/id、version/system time、
+kind/agent、text/content、source digest、provenance、event time、TTL及deleted，而非仅核对ID。
+每次oracle隔离采样分页全文backend计数，不接受CRC failure增长；基座正例必须有实际data read和page verification增长。
+增量正例不能强制有磁盘读取（纯overlay可以不读基座），但必须具备相同代际、watermark和权威结果证明。
+
+响应按独立tag加入现有WindowOracle，不虚增不可变operation计数。恢复回调也执行相同Memory oracle；前五槽累计证明继续执行，
+图分析保持既有stale失败关闭，不因Memory轮转误标追平。
+
+### 生命周期与验证顺序
+
+默认第24窗口从head 519开始，业务/Memory/TTL后head 543；build/activate/reclaim分别到544/545/546。
+active generation 2、base snapshot 543、delta watermark 546，要求持久artifact及`FullArtifact` scrub。
+第25窗口新写Memory后head 566，保持generation 2/base 543，delta推进566，证明真实overlay。集成测试保留第24窗口的
+计划witness，再使用第25窗口的catalog expectation验证旧基座与新增量；同一backup和原库重开重复两组查询及前五槽oracle。
+
+将build/activate/reclaim已提交前缀矩阵扩展至六槽18case；该矩阵证明已提交前缀恢复，不冒充进程中途故障矩阵。
+先运行纯函数/负例/25窗口与前缀专项，再执行soak、全workspace测试、strict Clippy、production build、架构/正式文档、
+SDK/MCP/daemon E2E及固定GCC 14.2.0 ARM64交叉门禁。测试临时目录必须在仓库持久盘，不使用tmpfs性能证据。
+
+## 仍开放
+
+Memory全文专属Error/panic/exit/TERM/KILL与发布不确定性、并发reader/重建、RSS及build/query/scrub/reclaim分布；物理HDD/NVMe
+cold/warm、near-full/ENOSPC与断电；原生x64/ARM64互产互读和真实24h/7d/30d；第七、八槽和完整profile。
