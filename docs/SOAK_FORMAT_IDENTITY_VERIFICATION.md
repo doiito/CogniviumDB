@@ -2,7 +2,7 @@
 
 日期：2026-10-05。范围：ADR-0360，不代表完整生产profile或物理介质认证。
 
-状态：隔离分支已实现，控制组件、全workspace strict Clippy及产品命令E2E通过；ARM64交叉检查进行中，尚未合入主线。
+状态：隔离分支已实现，控制组件、全workspace strict Clippy、产品命令E2E及ARM64交叉检查通过；尚未合入主线。
 设计：`acb23f55`，实现前复核与隔离顺序修订：`0bbe2699`；实现：`93cb79e2`。
 工作分支为`feat/soak-format-identity`。主线第七槽完整回归的源码保持不变，不能沿用其结果作为本修复的合并验收。
 
@@ -39,10 +39,11 @@
    `SOAK_UNSUPPORTED_FORMAT`拒绝；即使控制状态槽损坏，也不触发恢复写入、不启动worker、不打开Database，整个测试根
    的成员/权限/字节保持不变，旧计划inspect仍可用。既有完整三窗口init/run/report/inspect及收据丢失重放也通过，
    新增核对公开数据库根摘要与实际生成的FORMAT文件完全相符。
+8. `./scripts/check-arm64-cross.sh -j 2`通过，最终退出0（2分19秒），使用固定AArch64 musl GCC 14.2.0；
+   该结果是交叉检查，不是原生ARM64执行或跨架构互产互读证明。
 
 ## 待完成门禁
 
-- 固定GCC ARM64交叉检查：进行中，尚无最终退出码；
 - 合入主线前先完成第七槽完整回归；之后本修复仍需当前合并实现的完整workspace、10点状态发布及660场业务进程故障矩阵、
   production构建、SDK/MCP/daemon E2E及固定GCC ARM64交叉检查；
 - 原生x64/ARM64、物理HDD、长期性能、24h/7d/30d、learned-sparse第八槽及完整production profile仍开放。
