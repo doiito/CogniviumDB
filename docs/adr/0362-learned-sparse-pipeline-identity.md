@@ -76,5 +76,8 @@
 - 原生推理output估计逐batch计入embedding容器、identity克隆和entry分配；分页buffered文档与base/adapter
   retained估计显式计identity，而非依赖2 KiB常量碰巧覆盖。External所用共享open公式随之更新。
 - 测试使用最大provider/revision长度、长度少一预算与多batch验证单调性和拒绝；保留现有hard cap及父池释放检查。
+- delta预检复用已有staged-memory遍历，在申请staged内存或读取base witness前检查每个upsert的完整身份/形状，
+  不增加独立全量遍历；stage阶段不重复校验。base与adapter的实际resident账本也分别计入其identity。
+  External emitter完成长度复核后先释放三个配置副本，再构造meta/readback，使四份身份的规划上界对应实际同时存活期。
 - 规范摘要中的字符串长度统一为u32小端；digest输入固定为64字节小写BLAKE3十六进制文本，role tag为1～6，
   文件数为u16小端。上述精确字节规则由独立oracle和golden冻结。
