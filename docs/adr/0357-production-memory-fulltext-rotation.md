@@ -1,6 +1,6 @@
 # ADR 0357：Production Complete Memory分页全文轮转
 
-- 状态：Accepted；implementation pending
+- 状态：Implemented；专项通过，完整workspace回归进行中，软件验收尚未关闭
 - 日期：2026-10-05
 - 关联：ADR-0088、0188、0350～0356
 

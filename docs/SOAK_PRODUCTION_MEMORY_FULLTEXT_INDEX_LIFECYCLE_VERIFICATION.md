@@ -37,7 +37,8 @@ Memory查询和完整verify。六槽共18个build/activate/reclaim已提交前�
 - 全workspace/all-target/all-feature production优化构建以`-j 2`复核通过；
 - 架构、正式文档门禁及GCC 14.2.0 ARM64交叉检查通过；
 - 五语言SDK合同、边界和制品检查通过；真实production服务、五语言SDK共享服务及MCP重启E2E通过；
-- 完整workspace/all-target/all-feature测试正在执行，结果落在`target/verification/adr-0357/workspace-test.log`。
+- 本轮workspace已完成主库468项通过/5项显式忽略、soak 32项通过/1项显式忽略；
+- 完整workspace/all-target/all-feature测试及660-case故障矩阵仍在执行，结果落在`target/verification/adr-0357/workspace-test.log`；已完成的子集不替代整套退出结果。
 
 本机使用Rust 1.98.1、原生GCC `/usr/local/gcc-14.2.0`；交叉检查使用
 `/base-devp/rust-builder-linux-musl-14.2.0`下AArch64 musl GCC。E2E的`TMPDIR`为仓库`target/e2e-tmp`。
