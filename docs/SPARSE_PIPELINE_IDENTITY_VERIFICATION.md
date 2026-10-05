@@ -1,9 +1,9 @@
 # 完整稀疏推理管线身份验证
 
 日期：2026-10-06。范围：ADR-0362完整配置身份、分页sparse格式及逻辑内存准入。
-状态：隔离分支实现，尚未合入主线；不代表真实模型推理或完整第八槽验收。
+状态：已以`eed603a3`合入主线，组合验收待完成；下列是隔离分支证据，不代表真实模型推理或完整第八槽验收。
 分支：`feat/sparse-pipeline-identity`。设计提交`a877e741`，细化`b22c9bbf`、`e59f515c`、`da4f150a`。
-实现提交：`fcbbf6fa`。主线仍未包含该生产实现；后续文档合并不改变这一边界。
+实现提交：`fcbbf6fa`。当前组合验证计划与最终结果见[身份组合验收](IDENTITY_INTEGRATION_VERIFICATION.md)。
 
 ## 实现边界
 
@@ -58,7 +58,7 @@ Engine夹具的文件内容可验证，但不是可执行模型，绝不计作�
 
 ## 未完成范围
 
-主线合并，以及合并后的完整workspace、
+合并后的完整workspace、
 production构建、SDK/ABI和真实进程E2E仍待完成。真实离线模型与原生库加载/推理、领域Recall与中文质量、
 物理HDD并发/RSS、x86-64与ARM64双原生、长期稳定性保持开放；不能由上述有界fixture替代。
 daemon/soak共用runtime配置入口、第八槽真实模型索引轮转和完整production profile另行设计、实现和验收。

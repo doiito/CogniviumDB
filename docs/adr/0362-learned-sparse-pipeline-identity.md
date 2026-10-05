@@ -1,12 +1,12 @@
 # ADR-0362：learned-sparse完整推理配置身份
 
-日期：2026-10-05；验证更新2026-10-06。状态：Implemented in isolated branch；尚未合入主线。
+日期：2026-10-05；验证更新2026-10-06。状态：Merged as `eed603a3`；组合门禁待完成。
 实现`fcbbf6fa`，当前证据与开放门禁见[完整稀疏推理管线身份验证](../SPARSE_PIPELINE_IDENTITY_VERIFICATION.md)。
 关联：ADR-0279、0282～0286、0291、0293、0352。
 
 ## 已确认缺口与实施顺序
 
-主线`SparseModelIdentity`只绑定Model、Tokenizer、Vocabulary三份文件摘要、revision、词表大小及输出变换。
+修复前`SparseModelIdentity`只绑定Model、Tokenizer、Vocabulary三份文件摘要、revision、词表大小及输出变换。
 离线Rust适配器实际还读取ModelConfig、SpecialTokens、TokenizerConfig，并用manifest的`maximum_tokens`
 设置截断长度。现有bundle验证逐文件校验摘要，但未把后三个角色和推理合同加入索引使用的模型身份。
 因此修改这些配置并更新其文件声明，可以仍然保持旧模型身份；Engine仅比较该身份，不能识别完整推理配置漂移。

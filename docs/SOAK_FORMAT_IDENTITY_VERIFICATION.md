@@ -1,8 +1,8 @@
 # 长稳控制格式身份与恢复前准入验证
 
-日期：2026-10-05。范围：ADR-0360，不代表完整生产profile或物理介质认证。
+日期：2026-10-06。范围：ADR-0360，不代表完整生产profile或物理介质认证。
 
-状态：隔离分支已实现，控制组件、全workspace strict Clippy、产品命令E2E及ARM64交叉检查通过；尚未合入主线。
+状态：隔离分支的组件、strict Clippy、产品命令E2E及ARM64交叉检查通过；现以`e5d0cce8`合入主线，组合门禁待完成。
 设计：`acb23f55`，实现前复核与隔离顺序修订：`0bbe2699`；实现：`93cb79e2`。
 工作分支为`feat/soak-format-identity`。主线第七槽首次完整回归退出101；其后按ADR-0361修复，
 冻结于`c35f7e9d`的production、SDK/E2E及完整workspace重检已通过（含660场既有Core故障矩阵）。
@@ -46,7 +46,7 @@
 
 ## 待完成门禁
 
-- 合入主线前先完成第七槽完整回归；之后本修复仍需当前合并实现的完整workspace、10点状态发布及660场业务进程故障矩阵、
+- 第七槽`c35f7e9d`完整基线回归已通过；本修复仍需当前身份组合实现的完整workspace、10点状态发布及660场业务进程故障矩阵、
   production构建、SDK/MCP/daemon E2E及固定GCC ARM64交叉检查；
 - 原生x64/ARM64、物理HDD、长期性能、24h/7d/30d、learned-sparse第八槽及完整production profile仍开放。
 
