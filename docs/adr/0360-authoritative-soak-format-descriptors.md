@@ -3,7 +3,7 @@
 - 状态：Accepted；implementation pending
 - 日期：2026-10-05
 - 关联：ADR-0341～0348、0350、0358
-- 顺序：先完成第七槽合并回归，再实施本修复；第八槽运行时配置继续复用此格式身份端口
+- 顺序：主线先完成第七槽合并回归，再合入本修复；允许在隔离工作树按本设计实现并执行独立组件测试，不改动正在验收的主线源码。第八槽运行时配置继续复用此格式身份端口
 
 ## 问题与范围
 
@@ -17,7 +17,7 @@
 ## 模块设计
 
 认证控制crate新增独立`formats`模块，公开只读、有界且不可替换的typed格式描述集合及其规范摘要。每个成员包含稳定kind/tag、
-major/minor及固定wire长度或JSON上限；枚举区分固定二进制与有界JSON，不用自由字符串推断类型。顺序由显式tag冻结，拒绝重复项。
+版本及固定wire长度或JSON上限；版本枚举区分major-only与major/minor，布局枚举区分固定二进制与有界JSON，不用自由字符串推断类型。顺序由显式tag冻结，拒绝重复项。
 编码器、解码器、长度常量与报告seal共同引用同一描述来源，删除散落的版本数字，禁止仅修正上层字符串而保留双份authority。
 
 当前集合必须准确包括：
@@ -32,9 +32,15 @@ major/minor及固定wire长度或JSON上限；枚举区分固定二进制与有�
 | Attempt diagnostic | 1.0 | 512 bytes |
 | Authority accelerator | 1.0 | 1,024 bytes |
 | Final report | 1.1 | canonical JSON，上限131,072 bytes |
+| Ownership marker | 1（major-only） | 64 bytes；offset 10为长度，不是minor |
+
+实现前复核补充：`OWNER.bin`同样参与控制根身份，不能漏出集合；空`LOCK`没有独立编码版本，不伪造格式成员。
+新增`owner_wire`模块拥有owner编码、解码和长度，store只编排文件读写。九个成员统一描述，但保持owner的major-only实际布局。
 
 规范摘要采用固定domain、显式成员数量、稳定tag、固定小端整数及明确布局类型，不依赖Debug/JSON map顺序、架构usize或环境变量。
 上层产品格式集合改为组合控制crate摘要与数据库/分页向量实际导出的格式身份，使用新的集合domain，避免旧标签生成相同身份。
+数据库根当前由Engine私有`FORMAT_CONTENT`常量实际读写；新增只读摘要入口，直接对该常量作domain-separated摘要并供产品层使用，
+不得另写一份`database-root major=1`字符串。此摘要仅标识根FORMAT合同，不冒充所有WAL、Storage、索引内部格式的全集。
 WorkloadKey的profile版本与控制wire版本是不同概念，不能混为一谈。格式真实布局、CRC、BLAKE3、magic及既有payload均不变；
 行为保持由golden字节/摘要与round-trip门禁证明。以后布局改变必须显式更新格式描述和golden，不自动猜测兼容性。
 
@@ -63,5 +69,5 @@ WorkloadKey的profile版本与控制wire版本是不同概念，不能混为一�
 5. 真实进程init/run/report E2E、10点状态发布故障矩阵及660场业务故障矩阵、全workspace、production、SDK/MCP和双架构检查；
 6. 只证明元数据身份与拒绝合同，不关闭原生ARM64、物理HDD、真实24h/7d/30d或第八槽/完整production profile门禁。
 
-该检查为固定八成员的O(1)CPU/空间工作，不增加payload全量Hash，不使用Merkle来掩盖版本来源重复问题；新增源码按职责拆分并保持
+该检查为固定九成员的O(1)CPU/空间工作，不增加payload全量Hash，不使用Merkle来掩盖版本来源重复问题；新增源码按职责拆分并保持
 每文件小于3,000行。设计完成不计作实现或验收。
