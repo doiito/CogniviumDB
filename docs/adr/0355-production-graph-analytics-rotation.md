@@ -1,6 +1,6 @@
 # ADR 0355：Production Complete 图分析轮转
 
-- 状态：Accepted；implementation pending
+- 状态：Partial；第四个图分析索引槽软件切片已完成
 - 日期：2026-10-05
 - 关联：ADR-0190～0206、0347、0350、0352～0354
 
@@ -106,6 +106,27 @@ authority head，生命周期结束后的 runtime/catalog watermark 则必须追
 6. 另行执行非 tmpfs 性能报告、槽专属进程故障矩阵、物理 HDD/NVMe、双原生互产互读和长期长稳。
 
 步骤 1～5 只关闭第四槽软件切片；步骤 6、其余四槽及完整 Production Complete profile 仍保持 `Partial`。
+
+## 实施进展（2026-10-05）
+
+设计提交`0bb88c9`、语义细化提交`1fd6370`与`d9f2797`、实现提交`2bc1467`已经完成步骤1～5的软件切片：
+
+- 注册表不再向第四槽传递空配置，而是生成计划容量、固定PageRank/WCC作业、External/layout硬上限并绑定当前active Claim图
+  generation；provider自己的严格配置校验也由registry测试直接执行；
+- 累计索引expectation新增base snapshot、catalog delta watermark和freshness。fresh代际通过公开typed API分别读取PageRank与WCC
+  两页，校验结果/source generation、source snapshot、算法身份、收敛性、精确性、metadata和typed row；
+- Claim写入使固定快照派生结果过期后，oracle不读取旧结果，而是证明`RebuildPending`、runtime watermark、catalog watermark、
+  trigger和稳定reason形成一致的失败关闭证据；
+- 第16窗口精确收敛head 364，图分析generation 2的source snapshot为361、catalog/runtime watermark为364；六文件
+  `FullArtifact` scrub、原库关闭重开和同窗backup/restore均再次通过四槽累计typed oracle；
+- build、activate、reclaim三个已提交前缀恢复矩阵扩展为四槽共12个前缀，并在重开后只补齐计划内事实；生命周期结束后的下一次
+  Claim提交精确推进到head 365并产生`GRAPH_ANALYTICS_STALE_AT_365`，没有把旧结果当作fresh结果返回；
+- 全工作区、strict Clippy、production构建、架构/正式文档、五语言SDK与MCP E2E、固定GCC 14.2.0 x86-64构建和
+  ARM64交叉门禁均通过。精确证据和未关闭范围见
+  [专项验证记录](../SOAK_PRODUCTION_GRAPH_ANALYTICS_INDEX_LIFECYCLE_VERIFICATION.md)。
+
+因此本ADR只把第四槽标为“软件切片完成”。其余四槽、图分析周期重建、槽专属进程故障、非tmpfs性能、物理HDD/NVMe、
+双原生互产互读和长期长稳仍未关闭，完整profile不得标记`Complete`。
 
 ## 不采用
 
