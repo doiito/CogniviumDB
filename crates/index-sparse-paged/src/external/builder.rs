@@ -125,6 +125,11 @@ impl ExternalIndexBuilder for SparseExternalBuilder {
             &postings,
             posting_file.bytes,
         )?;
+        // Each emitter owns a configuration/model identity. Release them before
+        // the metadata and verification owners enter the next bounded phase.
+        drop(documents);
+        drop(terms);
+        drop(postings);
 
         let descriptor = SparseArtifactMeta {
             format: current_meta_format(),

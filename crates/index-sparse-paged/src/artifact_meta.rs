@@ -5,8 +5,8 @@ use cognivium_index_api::{FormatVersion, sparse::SparseModelIdentity};
 use cognivium_types::CommitSeq;
 use serde::{Deserialize, Serialize};
 
-const META_FORMAT_MAJOR: u16 = 1;
-const META_FORMAT_MINOR: u16 = 0;
+/// Only current sparse generation/meta format; binary posting layouts are independent.
+pub const PAGED_SPARSE_FORMAT: FormatVersion = FormatVersion { major: 1, minor: 1 };
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -84,8 +84,7 @@ impl SparseArtifactMeta {
         let limits = limits.validate()?;
         self.model.validate()?;
         validate_digest(&self.config_digest)?;
-        if self.format.major != META_FORMAT_MAJOR
-            || self.format.minor != META_FORMAT_MINOR
+        if self.format != PAGED_SPARSE_FORMAT
             || self.document_count > limits.maximum_documents
             || self.term_count > limits.maximum_terms
             || self.posting_count > limits.maximum_postings
@@ -151,10 +150,7 @@ pub fn decode_sparse_artifact_meta(
 }
 
 pub(crate) fn current_meta_format() -> FormatVersion {
-    FormatVersion {
-        major: META_FORMAT_MAJOR,
-        minor: META_FORMAT_MINOR,
-    }
+    PAGED_SPARSE_FORMAT
 }
 
 pub(crate) fn validate_digest(digest: &Digest) -> Result<()> {
@@ -208,6 +204,7 @@ mod tests {
             model_digest: Digest::blake3(b"model"),
             tokenizer_digest: Digest::blake3(b"tokenizer"),
             vocabulary_digest: Digest::blake3(b"vocabulary"),
+            pipeline_digest: Digest::blake3(b"fixture-pipeline"),
             vocabulary_size: 100,
             output_transform: SparseOutputTransform::SpladeMaxLog1pRelu,
         }
@@ -269,5 +266,17 @@ mod tests {
         let mut bad = meta();
         bad.total_sparse_entries += 1;
         assert!(encode_sparse_artifact_meta(&bad, limits()).is_err());
+        let mut old = meta();
+        old.format = FormatVersion { major: 1, minor: 0 };
+        assert!(encode_sparse_artifact_meta(&old, limits()).is_err());
+        assert!(decode_sparse_artifact_meta(&serde_json::to_vec(&old).unwrap(), limits()).is_err());
+        let mut missing = serde_json::to_value(meta()).unwrap();
+        missing["model"]
+            .as_object_mut()
+            .unwrap()
+            .remove("pipeline_digest");
+        assert!(
+            decode_sparse_artifact_meta(&serde_json::to_vec(&missing).unwrap(), limits()).is_err()
+        );
     }
 }

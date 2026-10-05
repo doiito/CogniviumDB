@@ -38,6 +38,9 @@ pub struct SparseModelIdentity {
     pub model_digest: Digest,
     pub tokenizer_digest: Digest,
     pub vocabulary_digest: Digest,
+    /// Portable identity of the complete preprocessing/inference contract.
+    /// Runtime architecture, library binary and deployment paths are separate.
+    pub pipeline_digest: Digest,
     pub vocabulary_size: u32,
     pub output_transform: SparseOutputTransform,
 }
@@ -45,6 +48,8 @@ pub struct SparseModelIdentity {
 impl SparseModelIdentity {
     pub fn validate(&self) -> Result<()> {
         if self.format.major == 0
+            || self.provider_id.as_str().trim().is_empty()
+            || self.provider_id.as_str().len() > 4_096
             || self.revision.is_empty()
             || self.revision.len() > MAX_REVISION_BYTES
             || self.revision.chars().any(char::is_control)
@@ -55,7 +60,28 @@ impl SparseModelIdentity {
         validate_blake3(&self.model_digest)?;
         validate_blake3(&self.tokenizer_digest)?;
         validate_blake3(&self.vocabulary_digest)?;
+        validate_blake3(&self.pipeline_digest)?;
         Ok(())
+    }
+
+    /// Logical owned bytes of a fresh clone, including every string allocation.
+    /// Uses the common conservative allocation model; not a process RSS claim.
+    pub fn cloned_memory_bytes(&self) -> Result<u64> {
+        self.validate()?;
+        let mut estimate = crate::memory::MemoryEstimator::new();
+        estimate.add(std::mem::size_of::<Self>() as u64)?;
+        estimate.add_string_len(self.provider_id.as_str().len())?;
+        estimate.add_string_len(self.revision.len())?;
+        for digest in [
+            &self.model_digest,
+            &self.tokenizer_digest,
+            &self.vocabulary_digest,
+            &self.pipeline_digest,
+        ] {
+            estimate.add_string_len(digest.algorithm.len())?;
+            estimate.add_string_len(digest.value.len())?;
+        }
+        Ok(estimate.bytes())
     }
 }
 
@@ -342,6 +368,7 @@ mod tests {
             model_digest: Digest::blake3(b"model"),
             tokenizer_digest: Digest::blake3(b"tokenizer"),
             vocabulary_digest: Digest::blake3(b"vocabulary"),
+            pipeline_digest: Digest::blake3(b"fixture-pipeline"),
             vocabulary_size: 8,
             output_transform: SparseOutputTransform::SpladeMaxLog1pRelu,
         }
@@ -354,6 +381,34 @@ mod tests {
             maximum_batch_size: 4,
             maximum_non_zero: 4,
         }
+    }
+
+    #[test]
+    fn complete_identity_has_bounded_canonical_fields_and_accounted_clones() {
+        let mut model = identity("fixture");
+        model.provider_id = ProviderId::parse("p".repeat(4_096)).unwrap();
+        model.revision = "r".repeat(256);
+        let expected = std::mem::size_of::<SparseModelIdentity>() as u64
+            + 4_096
+            + 256
+            + 4 * (6 + 64)
+            + 10 * crate::memory::ALLOCATION_OVERHEAD_V1;
+        assert_eq!(model.cloned_memory_bytes().unwrap(), expected);
+        let mut json = serde_json::to_value(&model).unwrap();
+        for id in [" ".to_owned(), "p".repeat(4_097)] {
+            json["provider_id"] = serde_json::Value::String(id);
+            let decoded: SparseModelIdentity = serde_json::from_value(json.clone()).unwrap();
+            assert!(decoded.validate().is_err());
+            assert!(decoded.cloned_memory_bytes().is_err());
+        }
+        for value in ["a".repeat(63), "A".repeat(64), "g".repeat(64)] {
+            let mut invalid = model.clone();
+            invalid.pipeline_digest.value = value;
+            assert!(invalid.validate().is_err());
+        }
+        let mut missing = serde_json::to_value(&model).unwrap();
+        missing.as_object_mut().unwrap().remove("pipeline_digest");
+        assert!(serde_json::from_value::<SparseModelIdentity>(missing).is_err());
     }
 
     #[derive(Debug)]

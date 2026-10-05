@@ -11,8 +11,8 @@ use cognivium_index_api::sparse::{
 use cognivium_index_api::{
     ArtifactByteSource, ArtifactFile, ArtifactOpenMode, ArtifactRangeFile, ArtifactRangeSnapshot,
     CapabilitySet, ConsistencyCapability, ExternalBuildPlan, ExternalBuildSourceShape,
-    ExternalIndexBuilder, FormatVersion, Index, IndexBuildMode, IndexBuildOutput, IndexBuilder,
-    IndexDelta, IndexDescriptor, IndexIntegrityDepth, IndexProvider, IndexQuery, IndexScrubReport,
+    ExternalIndexBuilder, Index, IndexBuildMode, IndexBuildOutput, IndexBuilder, IndexDelta,
+    IndexDescriptor, IndexIntegrityDepth, IndexProvider, IndexQuery, IndexScrubReport,
     IndexStatistics, IndexVerificationReport, IndexWatermark, MutableIndex, QueryCapability,
     descriptor_digest, scrub_range_artifact,
 };
@@ -74,7 +74,7 @@ impl PagedSparseIndexProvider {
                 "descriptor provider does not match paged sparse provider",
             ));
         }
-        if descriptor.format != (FormatVersion { major: 1, minor: 0 }) {
+        if descriptor.format != crate::PAGED_SPARSE_FORMAT {
             return Err(StableError::new(
                 "UNSUPPORTED_INDEX_FORMAT",
                 "paged sparse index format is unsupported",
@@ -98,6 +98,10 @@ impl PagedSparseIndexProvider {
 }
 
 impl IndexProvider for PagedSparseIndexProvider {
+    fn preferred_format(&self) -> cognivium_index_api::FormatVersion {
+        crate::PAGED_SPARSE_FORMAT
+    }
+
     fn provider_id(&self) -> ProviderId {
         self.id.clone()
     }
@@ -366,8 +370,18 @@ impl SparseProviderIndex {
 
     fn owned_memory_bytes(&self) -> Result<u64> {
         checked_add(
-            checked_add(self.index.resident_memory_bytes()?, self.owned_source_bytes)?,
-            ADAPTER_RESIDENT_BYTES,
+            self.index.resident_memory_bytes()?,
+            self.adapter_memory_bytes()?,
+        )
+    }
+
+    fn adapter_memory_bytes(&self) -> Result<u64> {
+        checked_add(
+            self.owned_source_bytes,
+            checked_add(
+                ADAPTER_RESIDENT_BYTES,
+                self.config.model.cloned_memory_bytes()?,
+            )?,
         )
     }
 }
@@ -439,7 +453,7 @@ impl Index for SparseProviderIndex {
     fn verify(&self) -> Result<()> {
         self.config.validate()?;
         if self.descriptor.capabilities != sparse_capabilities()
-            || self.descriptor.format != (FormatVersion { major: 1, minor: 0 })
+            || self.descriptor.format != crate::PAGED_SPARSE_FORMAT
             || self.index.identity() != &self.config.model
             || self.index.base_watermark() != self.base_watermark.base_seq
             || self.base_watermark.base_seq > self.index.published_watermark()
@@ -509,7 +523,7 @@ impl MutableIndex for SparseProviderIndex {
             return Err(contract("paged sparse commit is not contiguous"));
         }
         let estimate = crate::memory::apply(&self.index, mutations)?;
-        let additional = checked_add(self.owned_source_bytes, ADAPTER_RESIDENT_BYTES)?;
+        let additional = self.adapter_memory_bytes()?;
         IndexMemoryEstimate::new(
             checked_add(estimate.peak_bytes, additional)?,
             checked_add(estimate.retained_bytes, additional)?,
