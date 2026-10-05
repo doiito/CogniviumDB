@@ -14,6 +14,8 @@ Engine已有可选离线Rust推理配置及代际/增量/查询路径，但daemo
 1. 库新增`config`模块，拆分有界普通文件读取、版本化稀疏配置文档与测试；不扩大Engine启动协调器。
    `LearnedSparseConfigDocument`包含唯一schema 1和现有`LearnedSparseRuntimeConfig`，不复制第二套资源限制字段。
    底层bundle/adapter限制复用其原类型的严格serde合同；顶层及嵌套配置拒绝未知字段和重复字段，不增加旧版本读取。
+   Digest与FormatVersion提供可复用的显式严格反序列化辅助入口，仅供稀疏身份/原生库配置字段选择；
+   不全局改变其他协议的既有宽松Deserialize行为。静态文档在构造时缓存规范bytes与摘要，Arc克隆不重复解析/序列化。
 2. 人工编辑的`provider`为完整`PagedSparseConfig`对象，不要求用户编写JSON字节数组。
    专用serde桥接模块负责把它转换为Engine既有的规范`provider_config`字节；序列化也从该强类型对象输出。
    不使用`serde_json::Value`先吞并重复key，不在配置加载时自动修改或重签模型pipeline。
@@ -37,10 +39,15 @@ Engine已有可选离线Rust推理配置及代际/增量/查询路径，但daemo
   标志及Some文档摘要。新旧计划不兼容执行，不能原地改写旧PLAN或把缺少配置回退成disabled；旧只读inspect仍可用。
 - supervisor在打开控制目录前加载配置文件；锁内`open_checked`仅做无I/O的格式、配置摘要比较，在pending恢复、
   accelerator清理和worker请求发布之前拒绝漂移。worker在打开Database/原生runtime之前做同一计划绑定检查。
+  实际E2E发现原`open_checked`在准入前两次检查report封存状态，导致pending报告遮蔽配置漂移。
+  顺序细化为namespace检查→取得既有writer锁→复核namespace/PLAN/WORKLOAD→纯身份准入→封存检查→恢复；
+  删除锁外的重复封存读取，但不删除封存保护，matching/default open仍在任何恢复写入前拒绝sealed/pending。
 - report新增共通`publish_final_report_checked`入口：锁内读取实际PLAN/WORKLOAD后、任何report恢复/发布之前调用
   只读准入。原API复用该内部流程；产品report使用固定配置快照验证，避免无锁inspect结果与实际发布对象之间的检查分离。
 - 默认core Smoke不因此升级，Production Complete的`execution_ready=false`保持，直到第八槽及全部其余操作真正实现。
   本项提供真实runtime入口，不把“能解析配置”计作已完成真实模型推理或完整profile认证。
+  本项进一步澄清ADR-0360的历史report表述：读取已有报告/inspect是只读，report命令可能恢复、封存和清理文件，
+  因而必须通过当前运行身份准入；旧v1计划只能只读检查，不复用新入口发布新的验收证明。
 
 ## 验证与使用文档
 
