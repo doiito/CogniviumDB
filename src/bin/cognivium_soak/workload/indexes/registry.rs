@@ -10,6 +10,7 @@ pub(super) enum IndexConfigProfile {
     PagedFullText,
     PagedVector,
     ClaimGraph,
+    PagedGraphAnalytics,
     Empty,
     LearnedSparseRuntime,
 }
@@ -65,7 +66,7 @@ const ROTATION: [IndexLifecycleSpec; 8] = [
         slot: 3,
         index_id: "claim-graph-analytics",
         provider: "builtin.graph.analytics.paged",
-        config: IndexConfigProfile::Empty,
+        config: IndexConfigProfile::PagedGraphAnalytics,
         oracle: IndexOracle::GraphAnalytics,
         persistent_artifact: true,
     },
@@ -103,6 +104,11 @@ const ROTATION: [IndexLifecycleSpec; 8] = [
     },
 ];
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct IndexConfigContext {
+    pub claim_graph_generation: Option<u64>,
+}
+
 pub(super) fn select(sequence: u64, period: u32) -> Result<&'static IndexLifecycleSpec> {
     validate_registry()?;
     if period == 0 {
@@ -131,6 +137,7 @@ pub(super) fn provider_config(
     spec: &IndexLifecycleSpec,
     plan: &SoakPlan,
     workload: &WorkloadPlan,
+    context: IndexConfigContext,
 ) -> Result<Value> {
     let maximum_candidates = workload.max_query_scan_rows.max(1);
     match spec.config {
@@ -148,11 +155,96 @@ pub(super) fn provider_config(
         })),
         IndexConfigProfile::PagedVector => paged_vector_config(plan, workload),
         IndexConfigProfile::ClaimGraph => claim_graph_config(plan, workload),
+        IndexConfigProfile::PagedGraphAnalytics => {
+            paged_graph_analytics_config(plan, workload, context)
+        }
         IndexConfigProfile::Empty => Ok(json!({})),
         IndexConfigProfile::LearnedSparseRuntime => Err(AppError::invalid(
             "learned-sparse lifecycle slot requires a verified runtime-bound provider config",
         )),
     }
+}
+
+fn paged_graph_analytics_config(
+    plan: &SoakPlan,
+    workload: &WorkloadPlan,
+    context: IndexConfigContext,
+) -> Result<Value> {
+    const MEBIBYTE: u64 = 1024 * 1024;
+    let source_generation = context
+        .claim_graph_generation
+        .filter(|value| *value != 0)
+        .ok_or_else(|| {
+            AppError::invalid("graph analytics lifecycle requires an active Claim graph generation")
+        })?;
+    if !(1_000..=86_400_000).contains(&workload.window_deadline_ms) {
+        return Err(AppError::invalid(
+            "graph analytics lifecycle requires a 1 second..24 hour window deadline",
+        ));
+    }
+    let max_edges = plan
+        .limits
+        .max_events
+        .checked_mul(u64::from(workload.ingests_per_window))
+        .ok_or_else(|| AppError::limit("planned graph analytics edge capacity overflows"))?;
+    let max_vertices = max_edges
+        .checked_mul(2)
+        .ok_or_else(|| AppError::limit("planned graph analytics vertex capacity overflows"))?;
+    let max_result_rows = max_vertices
+        .checked_mul(2)
+        .ok_or_else(|| AppError::limit("planned graph analytics result capacity overflows"))?;
+    if max_edges == 0 || max_vertices == 0 || max_result_rows == 0 {
+        return Err(AppError::invalid(
+            "planned graph analytics capacities must be nonzero",
+        ));
+    }
+    u32::try_from(max_vertices).map_err(|_| {
+        AppError::limit("planned graph analytics vertices exceed the u32 physical ordinal")
+    })?;
+
+    Ok(json!({
+        "analytics": {
+            "source_generation": source_generation,
+            "valid_at": 1,
+            "relationship_types": ["records"],
+            "max_vertices": max_vertices,
+            "max_edges": max_edges,
+            "max_result_rows": max_result_rows,
+            "max_jobs": 2,
+            "max_query_rows": workload.max_results_per_operation,
+            "max_build_millis": workload.window_deadline_ms,
+            "page_bytes": 64 * 1024,
+            "codec": "lz4",
+            "jobs": [
+                {
+                    "algorithm": "page_rank",
+                    "job_id": "pagerank",
+                    "config": {
+                        "damping": 0.85,
+                        "tolerance": 1.0e-10,
+                        "max_iterations": 256
+                    }
+                },
+                {
+                    "algorithm": "weakly_connected_components",
+                    "job_id": "wcc"
+                }
+            ]
+        },
+        "external": {
+            "run_memory_bytes": 32 * MEBIBYTE,
+            "fan_in": 16,
+            "maximum_runs": 4_096,
+            "maximum_merge_passes": 32,
+            "maximum_scratch_bytes": 4_u64 * 1024 * 1024 * MEBIBYTE,
+            "maximum_final_bytes": 2_u64 * 1024 * 1024 * MEBIBYTE
+        },
+        "layout": {
+            "extent_bytes": 256 * 1024,
+            "maximum_extent_bytes": 4 * MEBIBYTE,
+            "maximum_root_bytes": 8 * MEBIBYTE
+        }
+    }))
 }
 
 fn claim_graph_config(plan: &SoakPlan, workload: &WorkloadPlan) -> Result<Value> {
@@ -304,6 +396,8 @@ fn validate_registry() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use clap::Parser;
+    use cognivium_index_api::IndexProvider;
+    use cognivium_index_graph_analytics::PagedGraphAnalyticsIndexProvider;
 
     use super::*;
     use crate::cli::{Cli, Command};
@@ -367,9 +461,10 @@ mod tests {
     #[test]
     fn configs_are_workload_bound_and_sparse_fails_closed() {
         let (plan, workload) = plan_and_workload();
-        let fulltext = provider_config(&ROTATION[0], &plan, &workload).unwrap();
+        let empty = IndexConfigContext::default();
+        let fulltext = provider_config(&ROTATION[0], &plan, &workload, empty).unwrap();
         assert_eq!(fulltext["max_documents"], workload.max_query_scan_rows);
-        let vector = provider_config(&ROTATION[1], &plan, &workload).unwrap();
+        let vector = provider_config(&ROTATION[1], &plan, &workload, empty).unwrap();
         assert_eq!(vector["dimension"], workload.embedding_dimensions);
         assert_eq!(
             vector["max_documents"],
@@ -386,7 +481,7 @@ mod tests {
         assert_eq!(vector["candidate_quantization"]["exact_scan_threshold"], 1);
         assert_eq!(vector["partitioning"]["partition_count"], 64);
         assert_eq!(vector["partitioning"]["nprobe"], 8);
-        let graph = provider_config(&ROTATION[2], &plan, &workload).unwrap();
+        let graph = provider_config(&ROTATION[2], &plan, &workload, empty).unwrap();
         assert_eq!(graph["max_edges"], 64);
         assert_eq!(graph["max_vertices"], 128);
         assert_eq!(graph["max_adjacency_entries"], 128);
@@ -394,10 +489,46 @@ mod tests {
         assert_eq!(graph["max_query_seeds"], 100);
         assert_eq!(graph["max_query_hops"], 2);
         assert_eq!(graph["max_relationship_type_bytes"], 64);
-        assert!(provider_config(&ROTATION[7], &plan, &workload).is_err());
+        let analytics = provider_config(
+            &ROTATION[3],
+            &plan,
+            &workload,
+            IndexConfigContext {
+                claim_graph_generation: Some(2),
+            },
+        )
+        .unwrap();
+        assert_eq!(analytics["analytics"]["source_generation"], 2);
+        assert_eq!(analytics["analytics"]["max_edges"], 64);
+        assert_eq!(analytics["analytics"]["max_vertices"], 128);
+        assert_eq!(analytics["analytics"]["max_result_rows"], 256);
+        assert_eq!(analytics["analytics"]["max_jobs"], 2);
+        assert_eq!(analytics["analytics"]["max_query_rows"], 100);
+        assert_eq!(analytics["analytics"]["max_build_millis"], 300_000);
+        assert_eq!(analytics["analytics"]["jobs"][0]["job_id"], "pagerank");
+        assert_eq!(analytics["analytics"]["jobs"][1]["job_id"], "wcc");
+        let analytics_bytes = serde_json::to_vec(&analytics).unwrap();
+        assert!(
+            PagedGraphAnalyticsIndexProvider::default()
+                .validate(&analytics_bytes)
+                .is_ok()
+        );
+        assert!(provider_config(&ROTATION[3], &plan, &workload, empty).is_err());
+        assert!(provider_config(&ROTATION[7], &plan, &workload, empty).is_err());
 
         let mut excessive_plan = plan;
         excessive_plan.limits.max_events = u64::from(u32::MAX);
-        assert!(provider_config(&ROTATION[2], &excessive_plan, &workload).is_err());
+        assert!(provider_config(&ROTATION[2], &excessive_plan, &workload, empty).is_err());
+        assert!(
+            provider_config(
+                &ROTATION[3],
+                &excessive_plan,
+                &workload,
+                IndexConfigContext {
+                    claim_graph_generation: Some(2),
+                },
+            )
+            .is_err()
+        );
     }
 }

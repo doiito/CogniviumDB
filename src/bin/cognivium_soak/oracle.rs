@@ -1,3 +1,4 @@
+use cognivium_graph_analytics_api::GraphAnalyticsResponse;
 use cogniviumdb::engine::MetricsSnapshot;
 use cogniviumdb::model::{
     EvidenceBundle, IngestResponse, ManagedWriteResponse, MemorySearchResponse,
@@ -125,6 +126,38 @@ impl WindowOracle {
 
     pub fn graph_retrieval(&mut self, response: &EvidenceBundle) {
         self.retrieval_kind(b"graph-retrieval", response);
+    }
+
+    pub fn graph_analytics(&mut self, response: &GraphAnalyticsResponse) -> Result<()> {
+        self.oracle.update(b"graph-analytics");
+        put_bytes(
+            &mut self.oracle,
+            response.metadata.algorithm.id.as_str().as_bytes(),
+        );
+        self.oracle
+            .update(&response.result_generation.0.to_le_bytes());
+        self.oracle
+            .update(&response.metadata.source_generation.0.to_le_bytes());
+        self.oracle
+            .update(&response.metadata.source_snapshot.0.to_le_bytes());
+        for row in &response.rows {
+            put_bytes(&mut self.oracle, &serde_json::to_vec(row)?);
+        }
+        self.count(b"graph_analytics_rows", response.rows.len() as u64);
+        Ok(())
+    }
+
+    pub fn graph_analytics_stale(
+        &mut self,
+        generation: u64,
+        runtime_watermark: u64,
+        trigger_sequence: u64,
+    ) {
+        self.oracle.update(b"graph-analytics-stale");
+        self.oracle.update(&generation.to_le_bytes());
+        self.oracle.update(&runtime_watermark.to_le_bytes());
+        self.oracle.update(&trigger_sequence.to_le_bytes());
+        self.count(b"graph_analytics_stale", 1);
     }
 
     fn retrieval_kind(&mut self, kind: &[u8], response: &EvidenceBundle) {

@@ -2,7 +2,7 @@ use cognivium_soak_certification::{OperationCounts, OperationLatencyClass, Workl
 use cogniviumdb::Database;
 
 use super::BusinessWitness;
-use super::indexes::ActiveIndexExpectations;
+use super::indexes::{ActiveIndexExpectations, GraphAnalyticsEvidence};
 use super::retrieval::{retrieval_request, validate_retrieval};
 use crate::error::{AppError, Result};
 use crate::oracle::WindowOracle;
@@ -31,6 +31,23 @@ pub(crate) fn execute(
             validate_retrieval(&response, &witness.claim_id, expected_head)?;
             if let (Some(expectation), Some(probe)) = (index_expectation, probe) {
                 expectation.validate_retrieval(database, probe, &response, &witness.claim_id)?;
+                match expectation.validate_graph_analytics(database, &witness.tenant)? {
+                    GraphAnalyticsEvidence::NotConfigured => {}
+                    GraphAnalyticsEvidence::Fresh(responses) => {
+                        for analytics in responses {
+                            oracle.graph_analytics(&analytics)?;
+                        }
+                    }
+                    GraphAnalyticsEvidence::Stale {
+                        generation,
+                        runtime_watermark,
+                        trigger_sequence,
+                    } => oracle.graph_analytics_stale(
+                        generation,
+                        runtime_watermark,
+                        trigger_sequence,
+                    ),
+                }
             }
             if response.trace.graph_access_operator.is_none()
                 || response

@@ -52,6 +52,7 @@ impl ProductionCompleteProfile {
             || workload.memory_maintenance_every_windows == 0
             || workload.graph_maintenance_every_windows == 0
             || workload.fault_every_windows == 0
+            || workload.window_deadline_ms < 1_000
             || workload.max_backup_generations < 2
         {
             return Err(invalid_workload(
@@ -303,5 +304,8 @@ mod tests {
             u64::from(workload.index_every_windows) * INDEX_ROTATION_SLOTS,
             32
         );
+        let mut short_deadline = workload.clone();
+        short_deadline.window_deadline_ms = 999;
+        assert!(profile.validate_configuration(&short_deadline).is_err());
     }
 }

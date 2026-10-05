@@ -105,6 +105,7 @@ pub(crate) fn execute(
                             &result,
                             &claim_id,
                         )?;
+                        expectation.validate_graph_analytics(restored_database, &tenant)?;
                     }
                     Ok(())
                 },

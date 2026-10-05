@@ -4,6 +4,8 @@ use cogniviumdb::model::ManagedWriteResponse;
 use crate::error::{AppError, Result};
 use crate::window_program::PlannedMutation;
 
+#[cfg(test)]
+mod analytics_rotation_tests;
 mod graph;
 #[cfg(test)]
 mod graph_rotation_tests;

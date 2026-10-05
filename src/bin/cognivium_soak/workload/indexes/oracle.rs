@@ -1,6 +1,8 @@
 use cogniviumdb::Database;
 use cogniviumdb::model::EvidenceBundle;
 
+use super::analytics_oracle::{self, GraphAnalyticsExpectation};
+
 use super::registry::IndexOracle;
 use crate::error::{AppError, Result};
 
@@ -10,6 +12,9 @@ const MAXIMUM_ACTIVE_EXPECTATIONS: usize = 8;
 struct ActiveIndexExpectation {
     kind: IndexOracle,
     generation: u64,
+    base_snapshot: u64,
+    delta_watermark: u64,
+    fresh: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,30 +37,52 @@ pub(crate) struct IndexQueryProbe {
     vector: Option<VectorCounters>,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum GraphAnalyticsEvidence {
+    NotConfigured,
+    Fresh(Vec<cognivium_graph_analytics_api::GraphAnalyticsResponse>),
+    Stale {
+        generation: u64,
+        runtime_watermark: u64,
+        trigger_sequence: u64,
+    },
+}
+
 impl ActiveIndexExpectations {
     pub(super) fn ensure_supported(kind: IndexOracle) -> Result<()> {
         match kind {
-            IndexOracle::ClaimFullText | IndexOracle::ClaimVector | IndexOracle::ClaimGraph => {
-                Ok(())
-            }
+            IndexOracle::ClaimFullText
+            | IndexOracle::ClaimVector
+            | IndexOracle::ClaimGraph
+            | IndexOracle::GraphAnalytics => Ok(()),
             _ => Err(AppError::invalid(
                 "selected index lifecycle slot has no production typed query oracle",
             )),
         }
     }
 
-    pub(super) fn new(entries: Vec<(IndexOracle, u64)>) -> Result<Self> {
+    pub(super) fn new(entries: Vec<(IndexOracle, u64, u64, u64, bool)>) -> Result<Self> {
         if entries.is_empty() || entries.len() > MAXIMUM_ACTIVE_EXPECTATIONS {
             return Err(AppError::corrupt(
                 "active index query expectation count is outside its bound",
             ));
         }
         let mut normalized = Vec::with_capacity(entries.len());
-        for (kind, generation) in entries {
+        for (kind, generation, base_snapshot, delta_watermark, fresh) in entries {
             Self::ensure_supported(kind)?;
             if generation == 0 {
                 return Err(AppError::corrupt(
                     "active index query expectation has generation zero",
+                ));
+            }
+            if delta_watermark < base_snapshot {
+                return Err(AppError::corrupt(
+                    "active index query expectation watermark regresses below its base",
+                ));
+            }
+            if kind != IndexOracle::GraphAnalytics && !fresh {
+                return Err(AppError::corrupt(
+                    "only graph analytics may carry a stale active expectation",
                 ));
             }
             if normalized
@@ -66,7 +93,13 @@ impl ActiveIndexExpectations {
                     "active index query expectation kind is duplicated",
                 ));
             }
-            normalized.push(ActiveIndexExpectation { kind, generation });
+            normalized.push(ActiveIndexExpectation {
+                kind,
+                generation,
+                base_snapshot,
+                delta_watermark,
+                fresh,
+            });
         }
         Ok(Self {
             entries: normalized,
@@ -115,6 +148,7 @@ impl ActiveIndexExpectations {
                         ));
                     }
                 }
+                IndexOracle::GraphAnalytics => {}
                 _ => {
                     return Err(AppError::corrupt(
                         "unsupported index query oracle reached execution",
@@ -209,6 +243,7 @@ impl ActiveIndexExpectations {
                         ));
                     }
                 }
+                IndexOracle::GraphAnalytics => {}
                 _ => {
                     return Err(AppError::corrupt(
                         "unsupported index query oracle reached validation",
@@ -217,6 +252,45 @@ impl ActiveIndexExpectations {
             }
         }
         Ok(())
+    }
+
+    pub(crate) fn validate_graph_analytics(
+        &self,
+        database: &Database,
+        tenant: &str,
+    ) -> Result<GraphAnalyticsEvidence> {
+        let Some(analytics) = self
+            .entries
+            .iter()
+            .find(|entry| entry.kind == IndexOracle::GraphAnalytics)
+        else {
+            return Ok(GraphAnalyticsEvidence::NotConfigured);
+        };
+        let source_generation = self
+            .entries
+            .iter()
+            .find(|entry| entry.kind == IndexOracle::ClaimGraph)
+            .map(|entry| entry.generation)
+            .ok_or_else(|| {
+                AppError::corrupt("active graph analytics expectation lacks its Claim graph source")
+            })?;
+        let expectation = GraphAnalyticsExpectation {
+            result_generation: analytics.generation,
+            source_generation,
+            source_snapshot: analytics.base_snapshot,
+            runtime_watermark: analytics.delta_watermark,
+        };
+        if analytics.fresh {
+            analytics_oracle::validate(database, tenant, expectation)
+                .map(GraphAnalyticsEvidence::Fresh)
+        } else {
+            let stale = analytics_oracle::validate_stale(database, expectation)?;
+            Ok(GraphAnalyticsEvidence::Stale {
+                generation: stale.generation,
+                runtime_watermark: stale.runtime_watermark,
+                trigger_sequence: stale.trigger_sequence,
+            })
+        }
     }
 }
 
@@ -241,7 +315,6 @@ mod tests {
     #[test]
     fn only_typed_lifecycle_oracles_are_admitted_and_the_set_is_bounded() {
         for kind in [
-            IndexOracle::GraphAnalytics,
             IndexOracle::Resource,
             IndexOracle::MemoryFullText,
             IndexOracle::MemoryTemporal,
@@ -253,21 +326,32 @@ mod tests {
             IndexOracle::ClaimFullText,
             IndexOracle::ClaimVector,
             IndexOracle::ClaimGraph,
+            IndexOracle::GraphAnalytics,
         ] {
             assert!(ActiveIndexExpectations::ensure_supported(kind).is_ok());
         }
-        assert!(ActiveIndexExpectations::new(vec![(IndexOracle::ClaimVector, 0)]).is_err());
+        assert!(
+            ActiveIndexExpectations::new(vec![(IndexOracle::ClaimVector, 0, 1, 1, true)]).is_err()
+        );
+        assert!(
+            ActiveIndexExpectations::new(vec![(IndexOracle::ClaimFullText, 2, 3, 2, true,)])
+                .is_err()
+        );
+        assert!(
+            ActiveIndexExpectations::new(vec![(IndexOracle::ClaimGraph, 2, 1, 2, false,)]).is_err()
+        );
         assert!(
             ActiveIndexExpectations::new(vec![
-                (IndexOracle::ClaimVector, 2),
-                (IndexOracle::ClaimVector, 3),
+                (IndexOracle::ClaimVector, 2, 1, 1, true),
+                (IndexOracle::ClaimVector, 3, 1, 1, true),
             ])
             .is_err()
         );
         let expectations = ActiveIndexExpectations::new(vec![
-            (IndexOracle::ClaimFullText, 2),
-            (IndexOracle::ClaimVector, 2),
-            (IndexOracle::ClaimGraph, 2),
+            (IndexOracle::ClaimFullText, 2, 1, 3, true),
+            (IndexOracle::ClaimVector, 2, 1, 3, true),
+            (IndexOracle::ClaimGraph, 2, 1, 3, true),
+            (IndexOracle::GraphAnalytics, 2, 273, 276, true),
         ])
         .unwrap();
         assert_eq!(expectations.generation_for("claim-graph"), Some(2));

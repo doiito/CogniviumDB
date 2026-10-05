@@ -9,7 +9,9 @@ use cogniviumdb::model::{
 };
 
 use super::oracle::ActiveIndexExpectations;
-use super::registry::{IndexLifecycleSpec, provider_config, select, specs};
+use super::registry::{
+    IndexConfigContext, IndexLifecycleSpec, IndexOracle, provider_config, select, specs,
+};
 use crate::error::{AppError, Result};
 use crate::oracle::WindowOracle;
 use crate::window_program::{MutationKind, PlannedMutation, WindowProgram};
@@ -60,7 +62,7 @@ fn execute_lifecycle(
     reclaim: &PlannedMutation,
     oracle: &mut WindowOracle,
 ) -> Result<()> {
-    let config = provider_config(&spec, plan, workload)?;
+    let config = provider_config(&spec, plan, workload, config_context(database, spec)?)?;
     let build_request = IndexBuildRequest {
         index_id: spec.index_id.into(),
         provider: spec.provider.into(),
@@ -218,8 +220,56 @@ fn execute_lifecycle(
     Ok(())
 }
 
-fn collect_active_expectations(database: &Database) -> Result<Option<ActiveIndexExpectations>> {
+fn config_context(database: &Database, spec: IndexLifecycleSpec) -> Result<IndexConfigContext> {
+    if spec.oracle != IndexOracle::GraphAnalytics {
+        return Ok(IndexConfigContext::default());
+    }
+    let records = database.index_generations("system", "claim-graph")?;
+    let mut active = records
+        .iter()
+        .filter(|record| record.state == LifecycleState::Active);
+    let generation = active
+        .next()
+        .map(|record| record.descriptor.generation.0)
+        .filter(|generation| *generation != 0)
+        .ok_or_else(|| {
+            AppError::invalid(
+                "graph analytics lifecycle requires one managed active Claim graph generation",
+            )
+        })?;
+    if active.next().is_some() {
+        return Err(AppError::corrupt(
+            "graph analytics lifecycle found multiple active Claim graph generations",
+        ));
+    }
+    let health = database.index_health("system")?;
+    let runtime = health
+        .iter()
+        .find(|record| record.index_id == "claim-graph")
+        .ok_or_else(|| AppError::corrupt("Claim graph source is absent from runtime health"))?;
+    let head = database.metrics()?.commit_seq;
+    if runtime.status != cogniviumdb::model::IndexHealthStatus::Healthy
+        || runtime.runtime_generation != generation
+        || runtime.catalog_generation != Some(generation)
+        || runtime.runtime_watermark != head
+        || runtime
+            .catalog_watermark
+            .is_none_or(|watermark| watermark > runtime.runtime_watermark)
+    {
+        return Err(AppError::corrupt(format!(
+            "Claim graph source is not one healthy current managed generation: expected_generation={generation}, head={head}, health={runtime:?}",
+        )));
+    }
+    Ok(IndexConfigContext {
+        claim_graph_generation: Some(generation),
+    })
+}
+
+pub(crate) fn collect_active_expectations(
+    database: &Database,
+) -> Result<Option<ActiveIndexExpectations>> {
     let mut entries = Vec::new();
+    let health = database.index_health("system")?;
     for spec in specs()? {
         let records = database.index_generations("system", spec.index_id)?;
         if let Some(active) = records
@@ -227,7 +277,32 @@ fn collect_active_expectations(database: &Database) -> Result<Option<ActiveIndex
             .find(|record| record.state == LifecycleState::Active)
         {
             ActiveIndexExpectations::ensure_supported(spec.oracle)?;
-            entries.push((spec.oracle, active.descriptor.generation.0));
+            let fresh = if spec.oracle == IndexOracle::GraphAnalytics {
+                let runtime = health
+                    .iter()
+                    .find(|record| record.index_id == spec.index_id)
+                    .ok_or_else(|| {
+                        AppError::corrupt("active graph analytics index is absent from health")
+                    })?;
+                match runtime.status {
+                    cogniviumdb::model::IndexHealthStatus::Healthy => true,
+                    cogniviumdb::model::IndexHealthStatus::RebuildPending => false,
+                    _ => {
+                        return Err(AppError::corrupt(
+                            "active graph analytics index has an unsupported runtime status",
+                        ));
+                    }
+                }
+            } else {
+                true
+            };
+            entries.push((
+                spec.oracle,
+                active.descriptor.generation.0,
+                active.watermark.base_seq.0,
+                active.watermark.delta_seq.0,
+                fresh,
+            ));
         }
     }
     if entries.is_empty() {
@@ -440,7 +515,7 @@ mod tests {
                     &format!("index-recovery-seed-{ordinal}"),
                     ObservationInput {
                         subject: format!("entity:index-source-{ordinal}"),
-                        predicate: "related".into(),
+                        predicate: "records".into(),
                         object: TypedValue::Resource(format!("entity:index-target-{ordinal}")),
                         valid_from: 0,
                         valid_to: None,
@@ -469,6 +544,7 @@ mod tests {
             (3, 64, "claim-fulltext"),
             (7, 155, "claim-vector"),
             (11, 246, "claim-graph"),
+            (15, 337, "claim-graph-analytics"),
         ] {
             for committed_prefix in 1..=3 {
                 let (plan, workload, request, program) =
@@ -481,14 +557,33 @@ mod tests {
                 let activate = program
                     .mutation(MutationKind::IndexActivate, request.sequence, 0)
                     .unwrap();
-                seed_to_head(
-                    &database,
-                    workload.embedding_dimensions,
-                    build.expected_commit_seq - 1,
-                );
                 let spec = *select(request.sequence, workload.index_every_windows).unwrap();
                 assert_eq!(spec.index_id, expected_index);
-                let config = provider_config(&spec, &plan, &workload).unwrap();
+                if spec.oracle == IndexOracle::GraphAnalytics {
+                    seed_to_head(
+                        &database,
+                        workload.embedding_dimensions,
+                        build.expected_commit_seq - 4,
+                    );
+                    install_managed_claim_graph(&database, &plan, &workload);
+                    assert_eq!(
+                        database.metrics().unwrap().commit_seq,
+                        build.expected_commit_seq - 1
+                    );
+                } else {
+                    seed_to_head(
+                        &database,
+                        workload.embedding_dimensions,
+                        build.expected_commit_seq - 1,
+                    );
+                }
+                let config = provider_config(
+                    &spec,
+                    &plan,
+                    &workload,
+                    config_context(&database, spec).unwrap(),
+                )
+                .unwrap();
                 let built = database
                     .build_index_generation(
                         "system",
@@ -568,6 +663,15 @@ mod tests {
                 .unwrap()
                 .unwrap();
                 assert_eq!(expectation.generation_for(spec.index_id), Some(2));
+                if spec.oracle == IndexOracle::GraphAnalytics {
+                    assert!(matches!(
+                        expectation
+                            .validate_graph_analytics(&reopened, "soak-tenant-0000")
+                            .unwrap(),
+                        super::super::oracle::GraphAnalyticsEvidence::Fresh(responses)
+                            if responses.len() == 4
+                    ));
+                }
                 assert_eq!(operations.index_operation, 1);
                 assert_eq!(
                     reopened.metrics().unwrap().commit_seq,
@@ -576,5 +680,51 @@ mod tests {
                 assert!(reopened.verify().unwrap().valid);
             }
         }
+    }
+
+    fn install_managed_claim_graph(
+        database: &Database,
+        plan: &cognivium_soak_certification::SoakPlan,
+        workload: &WorkloadPlan,
+    ) {
+        let graph = *select(11, workload.index_every_windows).unwrap();
+        assert_eq!(graph.oracle, IndexOracle::ClaimGraph);
+        let config =
+            provider_config(&graph, plan, workload, IndexConfigContext::default()).unwrap();
+        let built = database
+            .build_index_generation(
+                "system",
+                "analytics-prefix-source-graph-build",
+                &IndexBuildRequest {
+                    index_id: graph.index_id.into(),
+                    provider: graph.provider.into(),
+                    config,
+                },
+            )
+            .unwrap();
+        database
+            .activate_index_generation(
+                "system",
+                graph.index_id,
+                "analytics-prefix-source-graph-activate",
+                &IndexActivationRequest {
+                    generation: built.version,
+                    expected_active_generation: None,
+                },
+            )
+            .unwrap();
+        database
+            .reclaim_index_generations(
+                "system",
+                graph.index_id,
+                "analytics-prefix-source-graph-reclaim",
+                &IndexReclaimRequest {
+                    retain_retired_generations: 0,
+                    minimum_retired_commits: 0,
+                    max_reclaims: 256,
+                    quarantine_grace_seconds: RECLAIM_QUARANTINE_GRACE_SECONDS,
+                },
+            )
+            .unwrap();
     }
 }
