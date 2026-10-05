@@ -9,7 +9,7 @@ strict Clippy、production build、SDK/E2E、ARM64交叉检查及完整workspace
 首次完整workspace已退出101（既有deadline/spawn测试前提错误），不再标记运行中。后续发现并修复的管道读取工作量风险见ADR-0361；
 该生产代码改动后，production全目标/全特性构建（44分33秒）、五语言SDK合同/打包及SDK/daemon/MCP三组E2E已重新通过；
 完整workspace重检已启动且仍运行中，尚无最终结果。ADR-0361重复时延门禁仍失败，其他通过不能覆盖该失败。
-ADR-0362完整稀疏管线身份已在隔离工作树实现并通过组件测试及strict Clippy，生产实现尚未提交、未合入主线。
+ADR-0362完整稀疏管线身份已在隔离分支提交为`fcbbf6fa`，127项组件、15项Engine回归、strict Clippy及ARM64交叉通过，未合入主线。
 交叉检查不代表原生ARM64执行，SDK合同/打包检查不代表服务端E2E。
 完整项目仍未达到全部需求验收完成。
 
@@ -23,7 +23,7 @@ ADR-0362完整稀疏管线身份已在隔离工作树实现并通过组件测试
 
 以下项目按当前实现、自动化证据与开放门禁分别标记，不得从 ADR 或 SPI 的存在推断完整实现：
 
-- [ADR-0362](adr/0362-learned-sparse-pipeline-identity.md)，`Partial / isolated implementation; uncommitted; not merged`：分支`feat/sparse-pipeline-identity`以必填规范BLAKE3摘要绑定全部模型文件角色、推理limits及ONNX合同，增加完整身份的逻辑内存准入，并将分页sparse descriptor/meta统一为1.1；dense vector 1.3与数据库根格式不变。隔离工作树五个相关crate共113项测试通过、1项性能测试显式忽略，全workspace strict Clippy通过（1分48秒）；日志在该工作树`target/verification/adr-0362/`。Engine启动专项、当前实现的ARM64交叉及合并完整门禁仍待执行；不代表真实模型推理、质量或第八槽轮转完成。主线尚无该生产实现，不能据此关闭主线身份缺口。
+- [ADR-0362](adr/0362-learned-sparse-pipeline-identity.md)，`Partial / isolated implementation; not merged`：[完整管线身份验证](SPARSE_PIPELINE_IDENTITY_VERIFICATION.md)记录分支`feat/sparse-pipeline-identity`实现`fcbbf6fa`：必填规范BLAKE3绑定全部模型文件角色、推理limits及ONNX合同，共通identity所有权公式覆盖adapter输出与分页构建/驻留/增量，分页sparse descriptor/meta单一格式为1.1；dense vector 1.3与根格式不变。六个组件127项通过、1项性能测试显式忽略，Engine sparse定向15项通过；包含完整重新封装后的辅助配置/token限制漂移拒绝、父内存释放、新库无authority发布及已有库文件内容不变。全workspace strict Clippy、架构/正式文档及固定GCC ARM64交叉通过；不代表真实模型推理或原生ARM64运行。主线尚无该生产实现，合并完整门禁、真实模型/质量、共通runtime入口及第八槽轮转仍开放。
 
 - [ADR-0361](adr/0361-bounded-process-pipe-drain-work.md)，`Partial / implemented; repeat latency gate failed`：实现`c35f7e9d`的共用capture内核限制每pipe每轮8次非阻塞读取（64 KiB），EINTR计费、首次越界让出，保留前缀hash、EOF及既有错误优先级。旧内核3项确定性反例全部失败，修复后组件默认并发28项、全workspace strict Clippy、架构/正式文档与固定GCC ARM64交叉检查通过。20轮重复在第11轮触发1秒wall失败；随后追踪第14轮复现单次fsync约5秒、尚未进入worker的时限失败，不能把它归为读取循环修复已通过全部性能门禁。真实进程测试的发布预算与活跃TERM/KILL前提已分层；失败日志保留，sync/deadline/时限门槛不放宽。详见[管道有界工作验证](SOAK_PIPE_DRAIN_VERIFICATION.md)。修复后的production构建通过（44分33秒），五语言SDK合同/打包及SDK/daemon/MCP三组E2E重检通过；完整workspace正在重检，尚无最终结果，不代表整体长稳验收。
 

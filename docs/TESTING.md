@@ -12,6 +12,12 @@ ADR-0361要求持续可读/EINTR的确定性工作量上限、固定exit/pipe事
 以及包含耐久请求发布的公共入口时限。默认并发重复20轮，首次失败即保留日志，不降低1秒/2秒门槛。
 串行和系统调用追踪仅用于诊断，不替代默认并发或性能证据；当前状态见[管道有界工作验证](SOAK_PIPE_DRAIN_VERIFICATION.md)。
 
+ADR-0362的隔离分支`feat/sparse-pipeline-identity`实现`fcbbf6fa`补充完整推理配置身份门禁：
+六个sparse/API/runtime组件127项通过、1项性能测试忽略；`cargo test --locked --offline -j 2 --lib --all-features sparse`
+执行15项Engine projection、mutation与启动准入回归。规范字节golden、pipeline漂移、资源归零及artifact重开必须同时通过；
+精确错误拒绝不能以任意I/O/预算错误代替。strict Clippy与固定GCC ARM64交叉通过，但不等于原生推理、质量或主线合并验收。
+详情及日志见[完整管线身份验证](SPARSE_PIPELINE_IDENTITY_VERIFICATION.md)。主线尚未合入时，不将这些分支结果计作主线完成。
+
 Typed pack v2 字段裁剪门禁设置持久非 tmpfs 的 `COGNIVIUM_TYPED_EXTENT_ROOT` 和尚不存在的 `COGNIVIUM_TYPED_EXTENT_REPORT`，执行 `cargo test --locked --offline --profile production -p cognivium-storage-columnar format_v3::typed_extent_bench::persistent_typed_extent_ab -- --ignored --exact --nocapture`。它用 30 对交替样本比较完整 pack 读取/全字段 decode 与生产 header+目录+单字段 extent 路径，逐样本核对实际 source calls/bytes，并保存 wall、线程 CPU、进程 I/O 与 paired 区间。warm 虚拟盘结果不替代物理 HDD cold/warm、混合干扰或双原生认证；详见 [Typed Extent 验证](TYPED_EXTENT_VERIFICATION.md)。
 
 Typed 候选续扫门禁设置持久非 tmpfs 的 `COGNIVIUM_TYPED_CONTINUATION_ROOT` 和尚不存在的 `COGNIVIUM_TYPED_CONTINUATION_REPORT`，执行 `cargo test --locked --offline --profile production -p cognivium-storage-local typed_scan::continuation_bench::persistent_typed_continuation_ab -- --ignored --exact --nocapture`。它对 Raw、adaptive LZ4-fast 与 adaptive Zstandard level 1 各执行 30 对交替 warm 样本，比较原子全量重扫与第二个 128-candidate continuation 页，逐次核对 authority oracle、游标整组跳过、source early-stop、source/process I/O 与 paired wall 区间。虚拟持久盘只认证算法和逻辑 I/O，不替代物理 HDD cold/warm、维护干扰或原生双架构认证；详见 [Typed Continuation 验证](TYPED_SCAN_CONTINUATION_VERIFICATION.md)。
