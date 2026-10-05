@@ -258,17 +258,12 @@ pub(super) fn apply_durable_record_with_replay_memory(
 }
 
 fn advance_replayable_index_catalog(state: &State, commit_seq: CommitSeq) -> Result<()> {
-    state
-        .catalog
-        .index_catalog
-        .advance_consistency(commit_seq, ConsistencyCapability::Synchronous)
-        .map_err(integration_corruption)?;
     // Delta-aware providers reconstruct their overlay from the durable authority on open.
     // Eventually consistent derived results must never inherit this coverage watermark.
     state
         .catalog
         .index_catalog
-        .advance_consistency(commit_seq, ConsistencyCapability::DeltaAware)
+        .advance_replayable(commit_seq)
         .map_err(integration_corruption)
 }
 

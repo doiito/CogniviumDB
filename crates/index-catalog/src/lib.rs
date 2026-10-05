@@ -1,9 +1,17 @@
 #![forbid(unsafe_code)]
 
+mod frontier;
+#[cfg(test)]
+mod frontier_bench;
+#[cfg(test)]
+mod frontier_tests;
+
+use frontier::{LiveGenerations, Selection};
+
 use std::collections::BTreeMap;
 use std::sync::RwLock;
 
-use cognivium_common::{Digest, Result, StableError};
+use cognivium_common::{Deadline, Digest, Result, StableError};
 use cognivium_index_api::{
     ConsistencyCapability, IndexDescriptor, IndexVerificationReport, IndexWatermark,
 };
@@ -70,6 +78,7 @@ pub struct Reclamation {
 struct State {
     entries: BTreeMap<(IndexId, Generation), GenerationRecord>,
     active: BTreeMap<IndexId, Generation>,
+    live: LiveGenerations,
 }
 
 #[derive(Debug, Default)]
@@ -93,15 +102,16 @@ impl IndexCatalog {
         }
         if state
             .entries
-            .keys()
-            .filter(|(id, _)| id == &key.0)
-            .any(|(_, generation)| *generation >= key.1)
+            .range(generation_range(&key.0))
+            .next_back()
+            .is_some_and(|((_, generation), _)| *generation >= key.1)
         {
             return Err(StableError::new(
                 "GENERATION_REGRESSION",
                 "index generation must increase monotonically",
             ));
         }
+        state.live.require_membership(&key, None)?;
         state.entries.insert(key, record);
         Ok(())
     }
@@ -127,21 +137,29 @@ impl IndexCatalog {
         }
         if state
             .entries
-            .keys()
-            .filter(|(id, _)| id == &key.0)
-            .any(|(_, generation)| *generation >= key.1)
+            .range(generation_range(&key.0))
+            .next_back()
+            .is_some_and(|((_, generation), _)| *generation >= key.1)
         {
             return Err(StableError::new(
                 "GENERATION_REGRESSION",
                 "index generation must increase monotonically",
             ));
         }
+        state
+            .live
+            .insert(key.clone(), record.descriptor.capabilities.consistency)?;
         state.entries.insert(key, record);
         Ok(())
     }
 
     pub fn advance_all(&self, delta_seq: CommitSeq) -> Result<()> {
-        self.advance_matching(delta_seq, |_| true)
+        self.advance_matching(delta_seq, Selection::All)
+    }
+
+    /// Atomically advances synchronous and delta-aware coverage, excluding eventual results.
+    pub fn advance_replayable(&self, delta_seq: CommitSeq) -> Result<()> {
+        self.advance_matching(delta_seq, Selection::Replayable)
     }
 
     pub fn advance_consistency(
@@ -149,38 +167,13 @@ impl IndexCatalog {
         delta_seq: CommitSeq,
         consistency: ConsistencyCapability,
     ) -> Result<()> {
-        self.advance_matching(delta_seq, |record| {
-            record.descriptor.capabilities.consistency == consistency
-        })
+        self.advance_matching(delta_seq, Selection::Single(consistency))
     }
 
-    fn advance_matching(
-        &self,
-        delta_seq: CommitSeq,
-        selected: impl Fn(&GenerationRecord) -> bool,
-    ) -> Result<()> {
+    fn advance_matching(&self, delta_seq: CommitSeq, selected: Selection) -> Result<()> {
         let mut state = self.write()?;
-        let eligible = |record: &&mut GenerationRecord| {
-            matches!(
-                record.state,
-                LifecycleState::Ready | LifecycleState::Active | LifecycleState::Retired
-            ) && selected(record)
-        };
-        if state
-            .entries
-            .values_mut()
-            .filter(eligible)
-            .any(|record| delta_seq < record.watermark.delta_seq)
-        {
-            return Err(StableError::new(
-                "WATERMARK_REGRESSION",
-                "catalog watermark moved backwards",
-            ));
-        }
-        for record in state.entries.values_mut().filter(eligible) {
-            record.watermark.delta_seq = delta_seq;
-        }
-        Ok(())
+        let State { entries, live, .. } = &mut *state;
+        live.advance(entries, delta_seq, selected)
     }
 
     pub fn advance_generation(
@@ -190,7 +183,7 @@ impl IndexCatalog {
         delta_seq: CommitSeq,
     ) -> Result<()> {
         let mut state = self.write()?;
-        let record = entry_mut(&mut state, index_id, generation)?;
+        let record = checked_member(&state, index_id, generation)?;
         if !matches!(
             record.state,
             LifecycleState::Ready | LifecycleState::Active | LifecycleState::Retired
@@ -205,7 +198,9 @@ impl IndexCatalog {
                 "catalog watermark moved backwards",
             ));
         }
-        record.watermark.delta_seq = delta_seq;
+        entry_mut(&mut state, index_id, generation)?
+            .watermark
+            .delta_seq = delta_seq;
         Ok(())
     }
 
@@ -228,6 +223,11 @@ impl IndexCatalog {
                 "generation watermark is behind its build target",
             ));
         }
+        let consistency = record.descriptor.capabilities.consistency;
+        state
+            .live
+            .insert((index_id.clone(), generation), consistency)?;
+        let record = entry_mut(&mut state, index_id, generation)?;
         record.watermark = watermark;
         record.state = LifecycleState::Ready;
         Ok(())
@@ -249,6 +249,16 @@ impl IndexCatalog {
                 "active or retained generations cannot be marked failed",
             ));
         }
+        let was_ready = record.state == LifecycleState::Ready;
+        let consistency = record.descriptor.capabilities.consistency;
+        let key = (index_id.clone(), generation);
+        state
+            .live
+            .require_membership(&key, was_ready.then_some(consistency))?;
+        if was_ready {
+            state.live.remove(&key, consistency);
+        }
+        let record = entry_mut(&mut state, index_id, generation)?;
         record.state = LifecycleState::Failed;
         record.failure_code = Some(failure_code.into());
         Ok(())
@@ -269,13 +279,17 @@ impl IndexCatalog {
                 "active generation changed while activation was prepared",
             ));
         }
-        let target = entry_mut(&mut state, index_id, generation)?;
+        let target = checked_member(&state, index_id, generation)?;
         if target.state != LifecycleState::Ready || target.watermark.delta_seq < commit_seq {
             return Err(StableError::new(
                 "INDEX_NOT_READY",
                 "generation is not ready at the activation commit",
             ));
         }
+        if let Some(previous) = active {
+            require_active_member(&state, index_id, previous)?;
+        }
+        let target = entry_mut(&mut state, index_id, generation)?;
         target.state = LifecycleState::Active;
         target.activated_at = Some(commit_seq);
         target.retired_at = None;
@@ -308,13 +322,15 @@ impl IndexCatalog {
                 "active generation changed before rollback",
             ));
         }
-        let target = entry_mut(&mut state, index_id, target_generation)?;
+        let target = checked_member(&state, index_id, target_generation)?;
         if target.state != LifecycleState::Retired || target.watermark.delta_seq < commit_seq {
             return Err(StableError::new(
                 "ROLLBACK_UNSAFE",
                 "retained generation is missing or stale",
             ));
         }
+        require_active_member(&state, index_id, expected_active)?;
+        let target = entry_mut(&mut state, index_id, target_generation)?;
         target.state = LifecycleState::Active;
         target.activated_at = Some(commit_seq);
         target.retired_at = None;
@@ -362,11 +378,19 @@ impl IndexCatalog {
                     "only a previously retired generation can be reclaimed",
                 ));
             }
+            state.live.require_membership(
+                &(index_id.clone(), *generation),
+                Some(record.descriptor.capabilities.consistency),
+            )?;
         }
         for generation in &ordered {
             let record = entry_mut(&mut state, index_id, *generation)?;
+            let consistency = record.descriptor.capabilities.consistency;
             record.state = LifecycleState::Reclaimed;
             record.reclaimed_at = Some(commit_seq);
+            state
+                .live
+                .remove(&(index_id.clone(), *generation), consistency);
         }
         Ok(Reclamation {
             index_id: index_id.clone(),
@@ -399,14 +423,34 @@ impl IndexCatalog {
         Ok(self
             .read()?
             .entries
-            .iter()
-            .filter(|((id, _), _)| id == index_id)
+            .range(generation_range(index_id))
             .map(|(_, record)| record.clone())
             .collect())
     }
 
     pub fn all_records(&self) -> Result<Vec<GenerationRecord>> {
         Ok(self.read()?.entries.values().cloned().collect())
+    }
+
+    /// Audits all historical authority and both derived maps without cloning records.
+    /// Ordinary commit advancement deliberately does not invoke this O(history) audit.
+    pub fn verify(&self, deadline: Option<Deadline>) -> Result<()> {
+        frontier::check_deadline(deadline)?;
+        let state = self.read()?;
+        state.live.verify(&state.entries, deadline)?;
+        for ((id, generation), record) in &state.entries {
+            frontier::check_deadline(deadline)?;
+            if record.state == LifecycleState::Active && state.active.get(id) != Some(generation) {
+                return Err(invalid_transition(
+                    "active authority has no matching active mapping",
+                ));
+            }
+        }
+        for (id, generation) in &state.active {
+            frontier::check_deadline(deadline)?;
+            require_active_member(&state, id, *generation)?;
+        }
+        frontier::check_deadline(deadline)
     }
 
     /// Visits each catalog-bound physical artifact without cloning full
@@ -441,6 +485,42 @@ impl IndexCatalog {
             .write()
             .map_err(|_| StableError::new("LOCK_POISONED", "index catalog lock poisoned"))
     }
+}
+
+fn generation_range(index_id: &IndexId) -> std::ops::RangeInclusive<(IndexId, Generation)> {
+    (index_id.clone(), Generation(0))..=(index_id.clone(), Generation(u64::MAX))
+}
+
+fn checked_member<'a>(
+    state: &'a State,
+    index_id: &IndexId,
+    generation: Generation,
+) -> Result<&'a GenerationRecord> {
+    let key = (index_id.clone(), generation);
+    let record = state
+        .entries
+        .get(&key)
+        .ok_or_else(|| StableError::new("GENERATION_NOT_FOUND", "index generation is missing"))?;
+    if record.descriptor.id != *index_id || record.descriptor.generation != generation {
+        return Err(StableError::new(
+            "CATALOG_FRONTIER_CORRUPT",
+            "authority descriptor differs from its key",
+        ));
+    }
+    state.live.require_membership(
+        &key,
+        frontier::eligible(record.state).then_some(record.descriptor.capabilities.consistency),
+    )?;
+    Ok(record)
+}
+
+fn require_active_member(state: &State, id: &IndexId, generation: Generation) -> Result<()> {
+    if checked_member(state, id, generation)?.state != LifecycleState::Active {
+        return Err(invalid_transition(
+            "active mapping does not reference an active generation",
+        ));
+    }
+    Ok(())
 }
 
 fn validate_record(record: &GenerationRecord) -> Result<()> {
@@ -506,7 +586,7 @@ mod tests {
 
     use super::*;
 
-    fn record(generation: u64, target: u64) -> GenerationRecord {
+    pub(super) fn record(generation: u64, target: u64) -> GenerationRecord {
         GenerationRecord {
             descriptor: IndexDescriptor {
                 id: IndexId::parse("claim-current").unwrap(),
