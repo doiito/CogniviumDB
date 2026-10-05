@@ -1,6 +1,6 @@
 # ADR 0352：Production Complete 索引代际轮转
 
-- 状态：Partial；前两个Claim索引槽已实现并通过软件门禁
+- 状态：Partial；前三个Claim索引槽已实现并通过软件门禁
 - 日期：2026-10-01
 - 关联：ADR-0082、0083、0091～0102、0206、0279～0293、0350
 
@@ -117,10 +117,12 @@ graph analytics slot 还必须读取固定 source snapshot 的 PageRank/PPR 等 
 
 [ADR-0353](0353-production-paged-vector-rotation.md)进一步完成第二个Claim分页向量槽：计划绑定format 1.3配置、
 segmented RaBitQ4候选与FP32最终重排、可扩展typed query oracle、向量三前缀恢复，以及第八窗口精确head 182的
-关闭重开和同窗backup/restore均已通过。该软件切片把开放范围收敛为其余六槽；专属进程故障、物理介质、双原生和长稳门禁仍开放。
+关闭重开和同窗backup/restore均已通过。[ADR-0354](0354-production-claim-graph-rotation.md)进一步完成第三个Claim CSR/CSC图槽：
+计划绑定容量、三文件完整scrub、累计三通道typed oracle、第12窗口head 273、三个提交前缀及重开/backup/restore均已通过。
+该软件切片把开放范围收敛为其余五槽；专属进程故障、物理介质、双原生和长稳门禁仍开放。
 
-[ADR-0354](0354-production-claim-graph-rotation.md)已冻结第三个Claim CSR/CSC图槽的计划绑定配置、三文件完整scrub、累计typed
-expectations和第12窗口精确head 273合同；该条当前仅为设计，尚未减少未完成槽数。
+[ADR-0354](0354-production-claim-graph-rotation.md)已完成第三个Claim CSR/CSC图槽的计划绑定配置、三文件完整scrub、累计typed
+expectations、第12窗口精确head 273、三前缀恢复和重开/backup/restore合同；验证范围和开放门禁见其专项记录。
 
 ## 不采用
 

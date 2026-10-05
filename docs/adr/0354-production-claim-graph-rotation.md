@@ -1,6 +1,6 @@
 # ADR 0354：Production Complete Claim图轮转
 
-- 状态：Accepted；implementation pending
+- 状态：Partial；第三个Claim索引槽软件切片完成
 - 日期：2026-10-05
 - 关联：ADR-0026、0209、0347、0350、0352、0353
 
@@ -111,3 +111,11 @@ provider字符串分支。
 - 不因第三槽到期而停止验证前两个已激活槽；
 - 不复制CSR/CSC算法到soak worker，也不从字符串trace猜测未类型化provider状态；
 - 不把resident图短测、虚拟盘E2E、交叉编译或通用故障矩阵外推为物理HDD、原生ARM64或长期认证。
+
+## 实施结果
+
+设计提交`9b212d3`、实现提交`73ff68e`和
+[验证记录](../SOAK_PRODUCTION_CLAIM_GRAPH_INDEX_LIFECYCLE_VERIFICATION.md)完成本ADR步骤1～6。第三槽在第12窗口以
+generation 2收敛到head 273；计划绑定配置、三文件`FullArtifact`、全文/向量/图累计typed oracle、三个已提交前缀、原库重开
+及同窗backup/restore均通过。剩余五槽、图槽专属进程故障矩阵、独立性能报告、物理介质、双原生和长期长稳仍开放，因此本ADR
+和完整Production Complete profile均保持`Partial`。
