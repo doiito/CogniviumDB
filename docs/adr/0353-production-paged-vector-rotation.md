@@ -1,6 +1,6 @@
 # ADR 0353：Production Complete 分页向量轮转
 
-- 状态：Accepted；implementation pending
+- 状态：Partial；第二槽软件切片已实现并通过门禁
 - 日期：2026-10-01
 - 关联：ADR-0278、0294～0307、0320、0328、0350、0352
 
@@ -93,7 +93,29 @@ catalog/runtime/watermark核对和`FullArtifact` scrub。集成测试必须在�
 5. 执行全workspace测试、strict Clippy、production build、正式文档/架构、SDK/E2E和固定工具链ARM64交叉门禁；
 6. 在非tmpfs持久盘保存定向调用、I/O、RSS、scratch和空间报告；物理HDD与原生ARM64结果仍作为完整profile硬门禁。
 
-只有实现与上述证据全部落地后，第二槽才可标记完成；这仍不代表其余六槽或完整索引轮转完成。
+步骤1～5落地后才可标记第二槽的软件切片完成；步骤6的独立非功能报告、物理介质、双原生架构与长期运行仍是
+完整认证硬门禁。这也不代表其余六槽或完整索引轮转完成。
+
+## 实施进展（2026-10-05）
+
+设计提交`36ca3ec`先冻结上述合同，实现提交`eaa7458`随后完成第二槽软件切片：
+
+- 注册表现在同时接收不可变`SoakPlan`和`WorkloadPlan`，用checked arithmetic显式生成所有容量、量化、分区、页、
+  模型和查询上限；不再依赖分页向量provider的通用默认值；
+- 新增独立typed oracle模块。生命周期在任何索引提交前检查oracle支持；当前只允许已完成的分页全文和分页向量槽，
+  后续六槽继续失败关闭；
+- 向量查询逐次核对catalog/runtime/trace generation、非零候选、`vector_exact`最终通道、量化query/record/page/byte
+  计数前进，以及budget/deadline abort不变；
+- build、activate、reclaim三个已提交前缀已对分页全文和分页向量逐一执行关闭重开与精确收敛；
+- 独立八窗口持久集成测试精确得到head序列`20, 44, 64, 91, 111, 135, 155, 182`，最终两个索引均为
+  active generation 2；向量制品为format 1.3六文件并通过`FullArtifact` scrub，原库重开和同窗backup/restore库均再次
+  完成typed检索与完整校验；
+- 所有新增生产模块均小于3,000行；oracle、registry、executor和八窗口测试保持独立职责。
+
+完整workspace测试、strict Clippy、固定GCC 14.2.0的production全目标/全特性构建、架构与正式文档门禁、五语言SDK、
+ARM64交叉检查及仓库持久ext4目录上的真实服务E2E均通过。精确命令、结果和未关闭边界见
+[分页向量轮转验证记录](../SOAK_PRODUCTION_VECTOR_INDEX_LIFECYCLE_VERIFICATION.md)。未执行的物理HDD/NVMe cold/warm、
+向量槽专属进程退出/断电矩阵、原生ARM64运行和24h/7d/30d长稳不得由本切片外推。
 
 ## 不采用
 
