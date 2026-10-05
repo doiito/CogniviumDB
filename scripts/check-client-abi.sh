@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 source ./scripts/lib/gates.sh
-require_gate_tools awk cargo cc c++ diff mkdir mktemp nm rm sort
+readonly c_compiler="${CC:-cc}"
+readonly cxx_compiler="${CXX:-c++}"
+require_gate_tools awk cargo diff mkdir mktemp nm rm sort "${c_compiler}" "${cxx_compiler}"
+echo "CLIENT ABI TOOLCHAIN: C=${c_compiler} CXX=${cxx_compiler}"
 
 cargo test --locked --offline -p cognivium-ffi
 cargo clippy --locked --offline -p cognivium-ffi --all-targets -- -D warnings
@@ -13,9 +16,9 @@ shared_library=target/production/libcognivium_ffi.so
 static_library=target/production/libcognivium_ffi.a
 mkdir -p "${abi_target}"
 
-cc -std=c11 -Wall -Wextra -Wpedantic -Werror -I"${header_dir}" \
+"${c_compiler}" -std=c11 -Wall -Wextra -Wpedantic -Werror -I"${header_dir}" \
   -fsyntax-only crates/ffi/tests/c_smoke.c
-c++ -std=c++17 -Wall -Wextra -Wpedantic -Werror -I"${header_dir}" \
+"${cxx_compiler}" -std=c++17 -Wall -Wextra -Wpedantic -Werror -I"${header_dir}" \
   -fsyntax-only crates/ffi/tests/header_cpp.cpp
 
 nm -D --defined-only "${shared_library}" \
@@ -24,13 +27,13 @@ nm -D --defined-only "${shared_library}" \
   | sort >"${abi_target}/exports-actual.txt"
 diff -u crates/ffi/exports-v1.txt "${abi_target}/exports-actual.txt"
 
-cc -std=c11 -Wall -Wextra -Wpedantic -Werror -I"${header_dir}" \
+"${c_compiler}" -std=c11 -Wall -Wextra -Wpedantic -Werror -I"${header_dir}" \
   crates/ffi/tests/c_smoke.c -Ltarget/production -lcognivium_ffi \
   -Wl,-rpath,"${PWD}/target/production" -o "${abi_target}/c-shared-smoke"
-cc -std=c11 -Wall -Wextra -Wpedantic -Werror -I"${header_dir}" \
+"${c_compiler}" -std=c11 -Wall -Wextra -Wpedantic -Werror -I"${header_dir}" \
   crates/ffi/tests/c_smoke.c "${static_library}" -ldl -lpthread -lm \
   -o "${abi_target}/c-static-smoke"
-cc -std=c11 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined \
+"${c_compiler}" -std=c11 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined \
   -fno-omit-frame-pointer -I"${header_dir}" crates/ffi/tests/c_smoke.c \
   -Ltarget/production -lcognivium_ffi -Wl,-rpath,"${PWD}/target/production" \
   -o "${abi_target}/c-sanitized-smoke"
