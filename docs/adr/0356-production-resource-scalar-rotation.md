@@ -45,7 +45,7 @@ Production业务Resource除既有`soak_identity`与`knowledge_claim_id`外，新
 
 1. Exact：`attr.knowledge_claim_id = $claim`；
 2. bounded numeric Range：`attr.soak_commit_seq >= $commit AND attr.soak_commit_seq <= $commit`；
-3. Prefix：`attr.soak_identity STARTS WITH $identity`，完整digest作为前缀以得到唯一预期行；
+3. Prefix：`id STARTS WITH $resource_id`，完整稳定Resource ID作为前缀以得到唯一预期行；
 4. Temporal：无WHERE条件、`valid_time = 1`，要求至少包含当前Resource。
 
 前三个查询必须只返回预期Resource ID；Temporal结果必须包含它。四个响应都要求：
