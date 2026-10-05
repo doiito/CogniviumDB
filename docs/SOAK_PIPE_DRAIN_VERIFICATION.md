@@ -49,11 +49,13 @@
 实现源码冻结于`c35f7e9d`，后续只更新验证文档。全workspace/all-target/all-feature production构建已退出0，
 耗时44分33秒，日志为`production-build.log`。随后五语言SDK合同/打包检查及SDK/daemon/MCP三组E2E全部通过，
 日志分别为`client-sdk.log`、`client-sdk-e2e.log`、`daemon-e2e.log`、`mcp-e2e.log`。
-当前完整workspace/all-target/all-feature重检仍在运行，日志为`workspace-test-recheck.log`，尚无最终结果。
+完整workspace/all-target/all-feature重检已最终退出0，日志为`workspace-test-recheck.log`。
+主库468项通过/5项忽略，七槽soak 35项通过/1项忽略；既有660场业务持久边界进程矩阵的13项测试全部通过
+（1,434.36秒），末尾WAL进程矩阵5项通过。所有显式忽略项仍不计作对应性能/外部条件门禁通过。
 即使其他门禁通过，也不能抹去上述20轮重复时延门禁的失败。
 
 ## 待验收
 
-默认并发组件重复运行，以及当前源码的完整workspace（含既有660场业务故障矩阵）最终结果。
-固定GCC ARM64交叉检查、production构建和SDK/E2E已通过，不再列作待执行。
+默认并发组件重复时延门禁仍失败，须独立处理，不因完整workspace单轮通过而关闭。
+固定GCC ARM64交叉检查、production构建、SDK/E2E和完整workspace已通过，不再列作待执行。
 原生ARM64、物理HDD、真实near-full/断电和24h/7d/30d长稳仍独立开放。

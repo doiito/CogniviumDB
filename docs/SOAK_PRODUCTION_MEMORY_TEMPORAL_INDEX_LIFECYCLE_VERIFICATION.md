@@ -39,7 +39,9 @@
 - production全目标/全特性构建通过（45分20秒），最终退出0；
 - SDK/daemon/MCP三组真实进程E2E均通过，分别最终退出0；
 - 首次完整workspace/all-target/all-feature回归退出101，失败为旧Process Executor的deadline/spawn测试前提；
-  后续ADR-0361新增管道有界工作修复，当前实现需重新执行完整门禁。不可将旧第六槽或修复前结果当作本轮结果。
+  后续ADR-0361新增管道有界工作修复，冻结于`c35f7e9d`的重检现已全部结束：production构建44分33秒通过，
+  五语言SDK合同/打包与SDK/daemon/MCP三组E2E通过，完整workspace最终退出0（主库468通过/5忽略、soak 35通过/1忽略），
+  含660场既有Core故障矩阵。本槽与目录优化的组合软件回归已通过；ADR-0361独立重复时延门禁仍失败。
 
 首次完整门禁启动于主线`0bbe2699`，该轮结束前保持源码冻结，包含`52b1a5a8`及已合入的目录优化。
 失败终止后才进行ADR-0343测试前提细化与ADR-0361生产修复；修复验证见[管道有界工作验证](SOAK_PIPE_DRAIN_VERIFICATION.md)。

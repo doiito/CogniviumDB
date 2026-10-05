@@ -55,8 +55,9 @@ Virtual Disk上的ext4；本结果不代表数据库端到端吞吐、HDD随机I
 
 ## 尚未关闭
 
-- 第七槽/目录优化合并实现的production构建及三组E2E已通过；首次完整workspace退出101（既有deadline测试前提），
-  ADR-0361管道修复后仍须重跑当前实现的完整门禁；
+- 第七槽/目录优化首次完整workspace退出101（既有deadline测试前提）；ADR-0361管道修复后冻结于`c35f7e9d`，
+  production构建、五语言SDK及三组E2E重新通过，完整workspace最终退出0（含660场既有Core故障矩阵）。
+  组合软件回归已完成，但ADR-0361独立重复时延门禁仍失败，不能将单轮全量通过外推为长期性能通过；
 - 原生x64/ARM64长期轮转、总目录/进程RSS、前台查询干扰和物理介质长稳。
 
 该优化不读取或校验历史文件内容，不替代payload Hash、Merkle或完整artifact scrub；不能从CPU基准推断HDD性能。

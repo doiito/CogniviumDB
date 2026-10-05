@@ -1,0 +1,29 @@
+# 控制格式与稀疏管线身份组合验收
+
+日期：2026-10-06。状态：合并前计划；遵循ADR-0360、0362已有设计，不改变完整生产级目标。
+
+## 合并前基线
+
+主线生产源码`c35f7e9d`的production构建（44分33秒）、五语言SDK合同/打包、SDK/daemon/MCP三组E2E、
+全workspace/all-target/all-feature回归已通过，完整回归最终退出0。主库468通过/5忽略、七槽soak 35通过/1忽略，
+660场业务持久边界矩阵13项通过（1,434.36秒）。证据位于`target/verification/adr-0361/`。
+这满足ADR-0360要求的第七槽组合回归前置条件，不抹去ADR-0361重复时延门禁的失败；后者仍是独立开放问题。
+
+## 合并与验证顺序
+
+1. 合入`feat/soak-format-identity`的实现`93cb79e2`及已验证文档：九类控制格式的单一来源、
+   实际根FORMAT摘要、writer锁内恢复前格式准入。数据库格式与控制wire字节不变。
+2. 合入`feat/sparse-pipeline-identity`实现`fcbbf6fa`及验证：完整可移植推理身份、schema 2、
+   sparse artifact/meta 1.1及身份所有权预算；不改变dense vector 1.3或根格式。
+3. 如产生冲突，逐项核对最新主线回归事实与分支实现，不能整批覆盖文件；用户未提交的`.gitignore`保持不动。
+4. 冻结组合生产源码，先运行全workspace strict Clippy、格式/架构/正式文档及固定GCC ARM64交叉检查，
+   再执行完整workspace（包含10点authority发布、660场业务恢复、实际supervisor/worker格式拒绝E2E）。
+5. 同一源码执行production全目标/全特性构建、五语言SDK及C ABI、SDK/daemon/MCP E2E；
+   日志分开保存，只有最终退出码与当前源码对应时才能标记通过。以前的分支通过不替代组合验收。
+6. 更新需求追踪表，分别记录合入状态和验收结果；验证期间可更新文档，不修改正在验收的生产源码。
+
+## 保持开放
+
+ADR-0361重复时延失败、物理HDD、原生x64/ARM64互产互读、真实模型推理与质量/RSS、长期性能/稳定性；
+daemon/soak共用离线runtime配置入口、learned-sparse第八槽、完整retention及production profile仍需继续实现。
+不因本次两个身份修复合并而宣称整体已达到生产级。
