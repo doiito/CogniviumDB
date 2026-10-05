@@ -20,9 +20,9 @@ use cognivium_index_api::quantization::VectorQuantizerRegistry;
 use cognivium_index_api::segmented_quantization::SegmentedVectorQuantizerRegistry;
 use cognivium_index_api::{
     AnalyzerRegistry, ArtifactKey, ArtifactManifest, ArtifactManifestSeed, ArtifactOpenMode,
-    ArtifactStore, ConsistencyCapability, DeltaOperation, FormatVersion, FullTextMode,
-    GraphEdgeDelta, Index, IndexDelta, IndexDescriptor, IndexProvider, IndexQuery, IndexRegistry,
-    MutableIndex, QueryCapability, VectorAlgorithmRegistry, descriptor_digest,
+    ArtifactStore, DeltaOperation, FormatVersion, FullTextMode, GraphEdgeDelta, Index, IndexDelta,
+    IndexDescriptor, IndexProvider, IndexQuery, IndexRegistry, MutableIndex, QueryCapability,
+    VectorAlgorithmRegistry, descriptor_digest,
 };
 use cognivium_index_artifact_local::{
     ArtifactRangeReadSnapshot, DEFAULT_ARTIFACT_EMERGENCY_RESERVE_BYTES,
