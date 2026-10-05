@@ -62,6 +62,12 @@
 5. Rust适配器和Engine配置测试、相关sparse组件、完整workspace strict Clippy及固定GCC ARM64交叉检查；
    合并后完整workspace、production构建、SDK/ABI及真实进程E2E。每项证据区分isolated与merged。
 
+Engine启动专项使用内容可验证但不执行推理的六角色fixture：分别只改变辅助文件或token限制并重新封装，
+旧provider配置必须以完整身份不匹配拒绝，先于缺失原生库错误，父内存账户归零。相同身份的控制用例应进入
+原生库文件检查而不被身份检查误拒绝。公开Database入口同时覆盖新目录与已有数据库重开，核对无新authority文件、
+已有目录与文件内容不变。动态bundle验证当前位于设备governor与根目录bootstrap之后、FORMAT/WAL恢复之前；
+不得把此结果描述为“从不创建根目录”。只有静态配置错误有既有的目录创建前拒绝合同。
+
 真实离线模型、领域质量、物理HDD并发、原生ARM64执行与长稳，以及第八槽runtime入口和完整轮转仍分别开放；
 不能用此身份修复代替它们。新增合同和当前完成状态同步到需求追踪表。
 
