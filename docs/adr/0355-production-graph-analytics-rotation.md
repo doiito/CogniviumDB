@@ -54,11 +54,17 @@ WCC 使用独立 membership 文件。新增算法或改变 job/config/layout 都
   approximate、processed vertices/edges 和 stale 标志全部做 typed 校验；
 - 两个 job 都以 limit 1 读取第一页和下一页，要求稳定 `next_offset`、不重复 Node identity，PageRank 只能返回有限 score，
   WCC 只能返回 Node membership；这同时证明 score/membership 两条分页结果与 vertex identity lookup；
-- 查询在每个已有图分析 active generation 的 GraphRAG 逻辑操作中持续执行，并写入 `WindowOracle`；不额外虚增
-  `OperationCounts`。同窗 backup/restore 回调也执行同一 typed oracle。
+- fresh generation 在 GraphRAG 逻辑操作中执行上述 job 并写入 `WindowOracle`，不额外虚增 `OperationCounts`；同窗
+  backup/restore 回调也执行同一 typed oracle。
 
-若图分析 expectation 存在但 Claim 图 expectation 缺失、任一 job 为空、分页不前进、metadata 不一致、结果类型错误或读取降级，
-整窗失败。该规则保证第四槽不会以 artifact 存在或一次历史组件测试冒充运行时证明。
+图分析是固定快照派生结果。第四槽完成后的下一次可见 Claim 写入必须把 active generation 置为 stale；在尚未有计划重建提交的窗口中，
+oracle 不得读取旧结果，也不能把符合设计的 stale 当成组件故障。累计 expectation 因此保存采集时的 typed freshness：fresh 时执行分页 job；
+`RebuildPending` 时通过公开 health API 证明 runtime/catalog generation 与 watermark 一致、trigger sequence 非零且稳定 reason 为
+`GRAPH_ANALYTICS_STALE_AT_<trigger>`，同时不发出结果查询。其他状态均失败关闭。未来计划内维护重建成功后，新 generation 必须重新执行
+PageRank/WCC oracle；第四槽软件切片只证明首次 fresh 代际，周期重建提交仍属于完整 profile 的开放门禁。
+
+若图分析 expectation 存在但 Claim 图 expectation 缺失、fresh job 为空、分页不前进、metadata 不一致、结果类型错误，或 stale health
+不能证明上述失败关闭状态，整窗失败。该规则保证第四槽不会以 artifact 存在、旧派生值或一次历史组件测试冒充运行时证明。
 
 ### 3. 第四槽生命周期与恢复
 
