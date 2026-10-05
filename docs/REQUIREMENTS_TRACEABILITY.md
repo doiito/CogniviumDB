@@ -2,8 +2,9 @@
 
 状态：Living document。每个 `Complete` 必须同时有实现、自动化测试和运维边界；只有 SPI 或设计不得标记完成。
 
-最近同步：2026-10-05，覆盖实现提交`99df03a`及本轮已执行门禁。Production Complete索引轮转已完成前五个槽的软件切片；
-尚待Memory分页全文、Memory temporal、learned-sparse三个槽，以及完整profile、专属故障/性能、双原生和长稳验收。
+最近同步：2026-10-05。前五个生产索引轮转槽已完成软件验收；第六槽实现提交`04cb03c`已通过25窗口/18前缀专项、
+strict Clippy、production build、SDK/E2E及ARM64交叉检查，完整workspace回归正在执行，尚未关闭第六槽软件验收。
+Memory temporal和learned-sparse两槽仍未接入，完整profile、专属故障/性能、双原生和长稳验收继续开放。
 完整项目仍未达到全部需求验收完成。
 
 当前分页向量格式基线：ADR-0320/0328已经完成开发期单格式收敛。所有Provider/Engine生产入口只接受format 1.3，
@@ -15,6 +16,10 @@
 ## 2026-09-24 新增需求：量化、learned-sparse、SDK 与 MCP
 
 以下项目按当前实现、自动化证据与开放门禁分别标记，不得从 ADR 或 SPI 的存在推断完整实现：
+
+- [ADR-0357](adr/0357-production-memory-fulltext-rotation.md)，`Partial / sixth slot implemented; full regression pending`：[Memory全文轮转验证](SOAK_PRODUCTION_MEMORY_FULLTEXT_INDEX_LIFECYCLE_VERIFICATION.md)已交付计划派生Memory witness、七类公开typed查询、24窗口基座/25窗口增量及六槽共18个已提交前缀恢复。Memory全文generation 2/base 543/delta 546→566，原库重开和backup/restore通过。普通提交的目录覆盖点推进统一到三类apply尾部，包含Synchronous/DeltaAware并保留stale图分析；向量基座新增首窗口计划锚及独立量化读取证明。strict Clippy、production build、架构/正式文档、SDK及三组E2E、ARM64交叉检查通过；完整workspace测试仍在运行，暂不标记软件验收完成。
+
+- [ADR-0358](adr/0358-production-memory-temporal-rotation.md)，`Designed / implementation pending`：第七槽采用复用ScalarV1、独立时间/属性请求矩阵及共通Memory响应校验的模块设计；28/29窗口head 637/657、七槽21前缀及无artifact的Structural scrub已定义，尚未实现和验证。
 
 - [ADR-0350](adr/0350-modular-production-complete-soak-profile.md)，`Partial`：[基础验证](SOAK_PRODUCTION_PROFILE_FOUNDATION_VERIFICATION.md)已交付不可替换双profile注册表、profile专属typed默认值、非Smoke全覆盖计算和纯函数`WindowProgram`；[业务Bundle验证](SOAK_PRODUCTION_BUSINESS_BUNDLE_VERIFICATION.md)完成worker模块拆分、确定性Provenance/ExecutionReceipt ID，以及首窗口Knowledge/Resource/Provenance/ExecutionReceipt与持久/到期Memory真实提交和同key重放。默认4个业务bundle和2个Memory bundle首次及整窗重放精确收敛head 20，固定snapshot的Memory联合查询、current/historical/strict hybrid retrieval和非零邻接GraphRAG通过typed oracle与full verify。[ADR-0351](adr/0351-atomic-idempotent-memory-ttl-batch.md)与[原子批验证](MEMORY_TTL_ATOMIC_BATCH_VERIFICATION.md)进一步把第二个TTL到期窗口实现为每tenant一个单WAL原子批：4个tenant提交后head由40精确到44，同key即时/重启重放保持44；零候选也有稳定收据，请求漂移、候选冲突、WAL不确定性和批内后项损坏均失败关闭且不暴露部分批。[ADR-0352](adr/0352-production-index-lifecycle-rotation.md)及五份[首槽](SOAK_PRODUCTION_INDEX_LIFECYCLE_VERIFICATION.md)、[分页向量](SOAK_PRODUCTION_VECTOR_INDEX_LIFECYCLE_VERIFICATION.md)、[Claim图](SOAK_PRODUCTION_CLAIM_GRAPH_INDEX_LIFECYCLE_VERIFICATION.md)、[图分析](SOAK_PRODUCTION_GRAPH_ANALYTICS_INDEX_LIFECYCLE_VERIFICATION.md)、[Resource Scalar](SOAK_PRODUCTION_RESOURCE_SCALAR_INDEX_LIFECYCLE_VERIFICATION.md)验证记录已实现八槽注册表和前五个索引生命周期：第四窗口分页全文精确到head 91，第八窗口计划绑定format 1.3分页向量精确到head 182，第12窗口计划绑定CSR/CSC图精确到head 273，第16窗口计划/source双重绑定图分析精确到head 364，第20窗口Resource Scalar精确到head 455；前四个持久槽各三个提交前缀重开、累计typed oracle和FullArtifact verify通过；第五个驻留槽四种物理查询、Structural scrub及五槽共15个前缀通过，向量/图/图分析组合另证明量化、真实图扩展、PageRank/WCC分页、原库重开和同窗backup/restore。图分析固定source snapshot 361后的Claim提交到head 365还以`RebuildPending`失败关闭旧结果。全workspace/all-target/all-feature测试、660场Core故障矩阵、strict Clippy、production build、正式文档/架构、五语言SDK/E2E、MCP E2E及GCC 14.2.0 ARM64交叉门禁通过。其余三个索引槽、图分析周期重建、完整retention、typed恢复、容量/daemon、双原生与长期物理证据仍开放，完整profile继续在控制目录发布前失败关闭。
 
