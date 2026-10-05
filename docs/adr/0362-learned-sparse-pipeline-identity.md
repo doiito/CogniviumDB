@@ -64,3 +64,17 @@
 
 真实离线模型、领域质量、物理HDD并发、原生ARM64执行与长稳，以及第八槽runtime入口和完整轮转仍分别开放；
 不能用此身份修复代替它们。新增合同和当前完成状态同步到需求追踪表。
+
+## 内存及规范编码细化（实现检查后，修改准入前）
+
+通用ProviderId允许4,096字节；SparseModelIdentity此前未在serde入口复核该上限。分页buffered输入按每文档
+固定2,048字节估计身份，因此不能据此断言所有合法identity已被覆盖；原生adapter的output估计又只计SparseEntry数组，
+没有逐embedding identity所有权。新增pipeline字段必须同时修正这些既有低估，不提高任何配置硬上限。
+
+- identity验证复核provider ID非空/最大4,096字节，保留revision最大256字节；共用`cloned_memory_bytes`
+  返回identity内联结构与全部克隆字符串的payload/通用allocation开销。它计逻辑准入，不冒充RSS或原生allocator实测。
+- 原生推理output估计逐batch计入embedding容器、identity克隆和entry分配；分页buffered文档与base/adapter
+  retained估计显式计identity，而非依赖2 KiB常量碰巧覆盖。External所用共享open公式随之更新。
+- 测试使用最大provider/revision长度、长度少一预算与多batch验证单调性和拒绝；保留现有hard cap及父池释放检查。
+- 规范摘要中的字符串长度统一为u32小端；digest输入固定为64字节小写BLAKE3十六进制文本，role tag为1～6，
+  文件数为u16小端。上述精确字节规则由独立oracle和golden冻结。
