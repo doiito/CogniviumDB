@@ -199,8 +199,7 @@ impl PagedSparseIndex {
             .map(|overlay| overlay.data.statistics.resident_bytes)
             .map_err(|_| lock_error())?;
         let existing = self.memory.usage().used as u64;
-        let staged =
-            staged_memory_upper_bound(live, mutations, self.limits.maximum_resident_bytes)?;
+        let staged = staged_memory_upper_bound(live, mutations, self.base.identity(), self.limits)?;
         let retained = base
             .checked_add(existing)
             .and_then(|value| value.checked_add(staged))
@@ -237,7 +236,8 @@ impl PagedSparseIndex {
         let staged_upper_bound = staged_memory_upper_bound(
             observed.data.statistics.resident_bytes,
             mutations,
-            self.limits.maximum_resident_bytes,
+            self.base.identity(),
+            self.limits,
         )?;
         let mut reservation = self
             .memory
@@ -251,20 +251,13 @@ impl PagedSparseIndex {
         for mutation in mutations {
             read_budget.check_deadline()?;
             let (key, replacement) = match mutation {
-                SparseMutation::Upsert { key, embedding } => {
-                    validate_embedding(
-                        embedding,
-                        self.base.identity(),
-                        self.limits.maximum_entries_per_document,
-                    )?;
-                    (
-                        key,
-                        Some(StoredDocument {
-                            source_commit: commit_seq,
-                            entries: embedding.entries.clone(),
-                        }),
-                    )
-                }
+                SparseMutation::Upsert { key, embedding } => (
+                    key,
+                    Some(StoredDocument {
+                        source_commit: commit_seq,
+                        entries: embedding.entries.clone(),
+                    }),
+                ),
                 SparseMutation::Delete { key } => (key, None),
                 SparseMutation::Noop => continue,
             };
@@ -490,12 +483,16 @@ fn add(left: u64, right: u64) -> Result<u64> {
 fn staged_memory_upper_bound(
     current: u64,
     mutations: &[SparseMutation],
-    maximum: u64,
+    identity: &cognivium_index_api::sparse::SparseModelIdentity,
+    limits: SparseDeltaLimits,
 ) -> Result<u64> {
     let mut bytes = current;
     for mutation in mutations {
         let (key, entries) = match mutation {
-            SparseMutation::Upsert { key, embedding } => (key, embedding.entries.len() as u64),
+            SparseMutation::Upsert { key, embedding } => {
+                validate_embedding(embedding, identity, limits.maximum_entries_per_document)?;
+                (key, embedding.entries.len() as u64)
+            }
             SparseMutation::Delete { key } => (key, 0),
             SparseMutation::Noop => continue,
         };
@@ -511,7 +508,7 @@ fn staged_memory_upper_bound(
             .and_then(|value| value.checked_add(posting_bytes))
             .ok_or_else(|| limit("paged sparse staged memory estimate overflows"))?;
     }
-    if bytes > maximum {
+    if bytes > limits.maximum_resident_bytes {
         return Err(StableError::new(
             "SPARSE_DELTA_CAPACITY",
             "paged sparse staged overlay requires a shadow rebuild",

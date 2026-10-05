@@ -531,6 +531,7 @@ mod tests {
             model_digest: Digest::blake3(b"model"),
             tokenizer_digest: Digest::blake3(b"tokenizer"),
             vocabulary_digest: Digest::blake3(b"vocabulary"),
+            pipeline_digest: Digest::blake3(b"fixture-pipeline"),
             vocabulary_size: 16,
             output_transform: SparseOutputTransform::SpladeMaxLog1pRelu,
         }
@@ -709,6 +710,53 @@ mod tests {
             )
             .unwrap();
         assert_eq!(hits.len(), 1);
+    }
+
+    #[test]
+    fn pipeline_only_drift_rejects_query_and_batch_without_mutation() {
+        let model = identity("fixture.sparse");
+        let base = WeightedPostingTable::build(
+            model.clone(),
+            CommitSeq(1),
+            limits(),
+            [document(&model, "a", "base", &[(1, 1.0)])],
+        )
+        .unwrap();
+        let index = ResidentSparseIndex::open(Arc::new(base), limits()).unwrap();
+        let query = embedding(&model, &[(1, 1.0)]);
+        let tenant = TenantId::parse("a").unwrap();
+        let before = index
+            .search(&tenant, &query, 10, CommitSeq(1), &mut budget(10))
+            .unwrap();
+        let mut changed = query.clone();
+        changed.identity.pipeline_digest = Digest::blake3(b"different-pipeline");
+        assert_eq!(
+            index
+                .search(&tenant, &changed, 10, CommitSeq(1), &mut budget(10))
+                .unwrap_err()
+                .code,
+            "SPARSE_INDEX_CONTRACT"
+        );
+        assert_eq!(
+            index
+                .apply_batch(
+                    CommitSeq(2),
+                    &[
+                        SparseMutation::delete(key("a", "base")),
+                        SparseMutation::upsert(key("a", "changed"), changed),
+                    ]
+                )
+                .unwrap_err()
+                .code,
+            "SPARSE_INDEX_CONTRACT"
+        );
+        assert_eq!(index.watermark().unwrap(), CommitSeq(1));
+        assert_eq!(
+            index
+                .search(&tenant, &query, 10, CommitSeq(1), &mut budget(10))
+                .unwrap(),
+            before
+        );
     }
 
     #[test]

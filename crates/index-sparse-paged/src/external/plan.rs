@@ -102,12 +102,19 @@ pub(crate) fn plan_external(
         .and_then(|bytes| bytes.checked_add(u64::from(config.build.documents.leaf_page_bytes) * 2))
         .and_then(|bytes| bytes.checked_add(u64::from(config.external.read_window_bytes)))
         .ok_or_else(|| limit("sparse external layout memory overflows"))?;
+    let identity_memory = config
+        .model
+        .cloned_memory_bytes()?
+        .checked_mul(4)
+        .ok_or_else(|| limit("sparse external identity ownership overflows"))?;
     let memory = IndexMemoryEstimate::new(
         config
             .external
             .run_memory_bytes
             .max(merge_memory)
-            .max(layout_memory),
+            .max(layout_memory)
+            .checked_add(identity_memory)
+            .ok_or_else(|| limit("sparse external total memory overflows"))?,
         0,
     )?;
     ExternalBuildPlan {

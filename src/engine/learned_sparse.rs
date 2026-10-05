@@ -581,6 +581,8 @@ fn runtime_error(error: cognivium_common::StableError) -> Error {
 
 #[cfg(test)]
 mod tests {
+    mod pipeline_identity;
+
     use super::*;
     use cognivium_index_api::FormatVersion;
     use cognivium_index_api::sparse::{SparseModelIdentity, SparseOutputTransform};
@@ -664,6 +666,7 @@ mod tests {
             model_digest: Digest::blake3(b"model"),
             tokenizer_digest: Digest::blake3(b"tokenizer"),
             vocabulary_digest: Digest::blake3(b"vocabulary"),
+            pipeline_digest: Digest::blake3(b"fixture-pipeline"),
             vocabulary_size: 32_000,
             output_transform: SparseOutputTransform::SpladeMaxLog1pRelu,
         };

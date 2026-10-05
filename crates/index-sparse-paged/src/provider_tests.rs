@@ -45,6 +45,7 @@ fn identity() -> cognivium_index_api::sparse::SparseModelIdentity {
         model_digest: Digest::blake3(b"model"),
         tokenizer_digest: Digest::blake3(b"tokenizer"),
         vocabulary_digest: Digest::blake3(b"vocabulary"),
+        pipeline_digest: Digest::blake3(b"fixture-pipeline"),
         vocabulary_size: 128,
         output_transform: SparseOutputTransform::SpladeMaxLog1pRelu,
     }
@@ -190,7 +191,7 @@ fn provider_and_descriptor() -> (PagedSparseIndexProvider, Vec<u8>, IndexDescrip
             supports_pre_filter: false,
             supports_delete: true,
         },
-        format: FormatVersion { major: 1, minor: 0 },
+        format: crate::PAGED_SPARSE_FORMAT,
         generation: Generation(3),
         config_digest: provider.validate(&normalized).unwrap(),
     };
@@ -262,6 +263,14 @@ fn range_snapshot(
 #[test]
 fn typed_build_open_query_apply_and_scrub_use_one_provider_contract() {
     let (provider, normalized, descriptor) = provider_and_descriptor();
+    assert_eq!(provider.preferred_format(), crate::PAGED_SPARSE_FORMAT);
+    assert_eq!(descriptor.format, provider.preferred_format());
+    let mut legacy = descriptor.clone();
+    legacy.format = FormatVersion { major: 1, minor: 0 };
+    assert_eq!(
+        provider.create(legacy, &normalized).err().unwrap().code,
+        "UNSUPPORTED_INDEX_FORMAT"
+    );
     let mut builder = provider.create(descriptor.clone(), &normalized).unwrap();
     builder.ingest_sparse(&documents()).unwrap();
     let mut output = builder.finish().unwrap();
@@ -354,6 +363,89 @@ fn typed_build_open_query_apply_and_scrub_use_one_provider_contract() {
     assert!(scrub.checked_pages >= 3);
     assert!(scrub.checked_bytes > total_bytes);
     assert!(scrub.checked_bytes <= total_bytes * 2);
+}
+
+#[test]
+fn pipeline_drift_cannot_be_hidden_by_resigning_the_outer_artifact() {
+    let (provider, normalized, descriptor) = provider_and_descriptor();
+    let mut builder = provider.create(descriptor.clone(), &normalized).unwrap();
+    builder.ingest_sparse(&documents()).unwrap();
+    let mut output = builder.finish().unwrap();
+    let bytes = output.artifact_files.get_mut(SPARSE_META_FILE).unwrap();
+    let limits = config().build.meta;
+    let mut meta = decode_sparse_artifact_meta(bytes, limits).unwrap();
+    meta.model.pipeline_digest = Digest::blake3(b"another-pipeline");
+    *bytes = encode_sparse_artifact_meta(&meta, limits).unwrap();
+    let artifact = range_snapshot(&descriptor, output.index.watermark(), output.artifact_files);
+    assert_eq!(
+        provider
+            .open_range(descriptor, &normalized, artifact)
+            .unwrap_err()
+            .code,
+        "ARTIFACT_DESCRIPTOR_MISMATCH"
+    );
+}
+
+#[test]
+fn maximum_model_identity_is_charged_in_build_open_and_apply() {
+    let (provider, _, mut descriptor) = provider_and_descriptor();
+    let short = crate::memory::open(&config()).unwrap();
+    let mut large = config();
+    large.model.provider_id = ProviderId::parse("p".repeat(4_096)).unwrap();
+    large.model.revision = "r".repeat(256);
+    let identity_bytes = large.model.cloned_memory_bytes().unwrap();
+    assert!(identity_bytes > 4_096);
+    let normalized = provider
+        .normalize_config(&serde_json::to_vec(&large).unwrap())
+        .unwrap();
+    descriptor.config_digest = provider.validate(&normalized).unwrap();
+    let open = crate::memory::open(&large).unwrap();
+    assert!(open.retained_bytes > short.retained_bytes);
+    let mut values = documents();
+    for document in &mut values {
+        document.embedding.identity = large.model.clone();
+    }
+    let estimate = provider
+        .build_sparse_memory(&descriptor, &normalized, &values)
+        .unwrap()
+        .with_owner_overhead()
+        .unwrap();
+    let insufficient = IndexMemoryRuntime::isolated(estimate.peak_bytes as usize - 1);
+    assert_eq!(
+        insufficient
+            .build_sparse(
+                &provider,
+                descriptor.clone(),
+                &normalized,
+                &values,
+                CommitSeq(7)
+            )
+            .unwrap_err()
+            .code,
+        "INDEX_MEMORY"
+    );
+    assert_eq!(insufficient.snapshot().memory.used, 0);
+    let runtime = IndexMemoryRuntime::isolated(estimate.peak_bytes as usize);
+    let handle = runtime
+        .build_sparse(
+            &provider,
+            descriptor.clone(),
+            &normalized,
+            &values,
+            CommitSeq(7),
+        )
+        .unwrap()
+        .into_ephemeral()
+        .unwrap()
+        .0;
+    let before = handle.resident_memory_bytes().unwrap();
+    let apply = handle
+        .apply_sparse_memory(CommitSeq(8), &[SparseMutation::noop()])
+        .unwrap();
+    assert!(apply.retained_bytes >= before);
+    assert!(before >= 2 * identity_bytes);
+    drop(handle);
+    assert_eq!(runtime.snapshot().memory.used, 0);
 }
 
 #[test]

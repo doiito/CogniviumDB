@@ -255,7 +255,7 @@ fn run_sample(
         provider: provider.provider_id(),
         domain: Domain::Claim,
         capabilities: provider.capabilities(),
-        format: FormatVersion { major: 1, minor: 0 },
+        format: cognivium_index_sparse_paged::PAGED_SPARSE_FORMAT,
         generation: Generation(1),
         config_digest: provider.validate(&normalized).unwrap(),
     };
@@ -389,6 +389,7 @@ fn model_identity() -> SparseModelIdentity {
         model_digest: Digest::blake3(b"model"),
         tokenizer_digest: Digest::blake3(b"tokenizer"),
         vocabulary_digest: Digest::blake3(b"vocabulary"),
+        pipeline_digest: Digest::blake3(b"fixture-pipeline"),
         vocabulary_size: VOCABULARY_SIZE,
         output_transform: SparseOutputTransform::SpladeMaxLog1pRelu,
     }

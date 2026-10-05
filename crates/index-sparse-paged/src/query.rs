@@ -218,10 +218,12 @@ impl PagedSparseBase {
     /// Resident provider-owned structures, excluding bytes owned by the
     /// artifact snapshot and transient query reservations.
     pub fn resident_memory_bytes(&self) -> Result<u64> {
+        let identity = self.meta.model.cloned_memory_bytes()?;
         self.terms
             .resident_memory_bytes()?
             .checked_add(self.documents.resident_memory_bytes()?)
             .and_then(|value| value.checked_add(4_096))
+            .and_then(|value| value.checked_add(identity))
             .ok_or_else(|| limit("paged sparse base resident memory overflows"))
     }
 
@@ -543,6 +545,7 @@ mod tests {
             model_digest: Digest::blake3(b"model"),
             tokenizer_digest: Digest::blake3(b"tokenizer"),
             vocabulary_digest: Digest::blake3(b"vocabulary"),
+            pipeline_digest: Digest::blake3(b"fixture-pipeline"),
             vocabulary_size: 128,
             output_transform: SparseOutputTransform::SpladeMaxLog1pRelu,
         }

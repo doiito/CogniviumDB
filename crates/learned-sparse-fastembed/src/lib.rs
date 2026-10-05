@@ -544,10 +544,24 @@ fn estimate_memory_for(
         .checked_mul(3)
         .and_then(|values| values.checked_mul(std::mem::size_of::<i64>() as u64))
         .ok_or_else(|| adapter_error("SPLADE token tensor memory overflow"))?;
-    let output_bytes = u64::from(limits.maximum_non_zero)
-        .checked_mul(shape.batch_size)
-        .and_then(|values| values.checked_mul(std::mem::size_of::<SparseEntry>() as u64))
-        .ok_or_else(|| adapter_error("SPLADE output memory overflow"))?;
+    let mut output = cognivium_index_api::memory::MemoryEstimator::new();
+    let batch_size = usize::try_from(shape.batch_size)
+        .map_err(|_| adapter_error("SPLADE batch exceeds this architecture"))?;
+    output.add_vec_capacity(batch_size, std::mem::size_of::<SparseEmbedding>() as u64)?;
+    let mut per_embedding = cognivium_index_api::memory::MemoryEstimator::new();
+    // The container above already owns the identity's inline representation.
+    per_embedding.add(
+        identity
+            .cloned_memory_bytes()?
+            .checked_sub(std::mem::size_of::<SparseModelIdentity>() as u64)
+            .ok_or_else(|| adapter_error("SPLADE identity memory estimate is invalid"))?,
+    )?;
+    per_embedding.add_vec_capacity(
+        limits.maximum_non_zero as usize,
+        std::mem::size_of::<SparseEntry>() as u64,
+    )?;
+    output.add_product(shape.batch_size, per_embedding.bytes())?;
+    let output_bytes = output.bytes();
     let batch_control_bytes = (std::mem::size_of::<&str>() + std::mem::size_of::<usize>()) as u64;
     let batch_control_bytes = batch_control_bytes
         .checked_mul(shape.batch_size)
@@ -603,6 +617,7 @@ mod tests {
             model_digest: Digest::blake3(b"model"),
             tokenizer_digest: Digest::blake3(b"tokenizer"),
             vocabulary_digest: Digest::blake3(b"vocab"),
+            pipeline_digest: Digest::blake3(b"fixture-pipeline"),
             vocabulary_size: 30_522,
             output_transform: SparseOutputTransform::SpladeMaxLog1pRelu,
         }
@@ -695,7 +710,16 @@ mod tests {
             estimate.transient_bytes,
             62_521_344 + (size_of::<&str>() + size_of::<usize>()) as u64
         );
-        assert_eq!(estimate.output_bytes, 16_384);
+        let allocation = cognivium_index_api::memory::ALLOCATION_OVERHEAD_V1;
+        let model = identity();
+        let identity_heap = model.provider_id.as_str().len() as u64
+            + model.revision.len() as u64
+            + 4 * (6 + 64)
+            + 10 * allocation;
+        assert_eq!(
+            estimate.output_bytes,
+            16_384 + size_of::<SparseEmbedding>() as u64 + identity_heap + 2 * allocation
+        );
         let full_batch = estimate_memory_for(
             &identity(),
             limits,
@@ -707,7 +731,28 @@ mod tests {
         )
         .unwrap();
         assert_eq!(full_batch.transient_bytes, estimate.transient_bytes * 8);
-        assert_eq!(full_batch.output_bytes, estimate.output_bytes * 8);
+        assert_eq!(
+            full_batch.output_bytes,
+            estimate.output_bytes * 8 - 7 * allocation
+        );
+        let mut large = model.clone();
+        large.provider_id = cognivium_types::ProviderId::parse("p".repeat(4_096)).unwrap();
+        large.revision = "r".repeat(256);
+        let maximum = estimate_memory_for(
+            &large,
+            limits,
+            SparseInferenceShape {
+                input_bytes: 800,
+                token_upper_bound: 4_096,
+                batch_size: 8,
+            },
+        )
+        .unwrap();
+        assert_eq!(maximum.transient_bytes, full_batch.transient_bytes);
+        assert_eq!(
+            maximum.output_bytes - full_batch.output_bytes,
+            8 * (large.cloned_memory_bytes().unwrap() - model.cloned_memory_bytes().unwrap())
+        );
         assert!(
             estimate_memory_for(
                 &identity(),

@@ -2,6 +2,7 @@
 
 //! Offline, digest-bound learned-sparse model bundle validation.
 
+mod pipeline;
 mod splade;
 
 pub use splade::{SpladePostprocessPlan, splade_max_log1p_relu};
@@ -18,7 +19,7 @@ use cognivium_index_api::sparse::{
 use serde::{Deserialize, Serialize};
 
 pub const MANIFEST_FILE: &str = "model-bundle.json";
-const SCHEMA_VERSION: u16 = 1;
+pub const MODEL_BUNDLE_SCHEMA_VERSION: u16 = 2;
 const HASH_BUFFER_BYTES: usize = 128 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,11 +98,21 @@ pub struct SparseModelBundleManifest {
 
 impl SparseModelBundleManifest {
     pub fn validate(&self, limits: ModelBundleLimits) -> Result<()> {
+        self.validate_shape(limits)?;
+        if pipeline::digest_validated(self) != self.identity.pipeline_digest {
+            return Err(bundle_error(
+                "sparse pipeline identity does not match the model bundle",
+            ));
+        }
+        Ok(())
+    }
+
+    fn validate_shape(&self, limits: ModelBundleLimits) -> Result<()> {
         let limits = limits.validate()?;
         self.identity.validate()?;
         self.inference_limits
             .validate(self.identity.vocabulary_size)?;
-        if self.schema_version != SCHEMA_VERSION
+        if self.schema_version != MODEL_BUNDLE_SCHEMA_VERSION
             || self.identity.output_transform != SparseOutputTransform::SpladeMaxLog1pRelu
             || self.files.len() < 3
             || self.files.len() > usize::from(limits.maximum_files)
@@ -510,7 +521,7 @@ mod tests {
 
     use super::*;
 
-    fn fixture(root: &Path) -> SparseModelBundleManifest {
+    pub(crate) fn fixture(root: &Path) -> SparseModelBundleManifest {
         let values = [
             (ModelFileRole::Model, "model.onnx", b"onnx".as_slice()),
             (
@@ -522,6 +533,17 @@ mod tests {
                 ModelFileRole::Vocabulary,
                 "vocabulary.txt",
                 b"zero\none\n".as_slice(),
+            ),
+            (ModelFileRole::ModelConfig, "config.json", b"{}".as_slice()),
+            (
+                ModelFileRole::TokenizerConfig,
+                "tokenizer_config.json",
+                b"{}".as_slice(),
+            ),
+            (
+                ModelFileRole::SpecialTokens,
+                "special_tokens.json",
+                b"{}".as_slice(),
             ),
         ];
         for (_, name, bytes) in values {
@@ -537,7 +559,7 @@ mod tests {
             })
             .collect::<Vec<_>>();
         let manifest = SparseModelBundleManifest {
-            schema_version: 1,
+            schema_version: MODEL_BUNDLE_SCHEMA_VERSION,
             identity: SparseModelIdentity {
                 provider_id: ProviderId::parse("builtin.sparse.splade").unwrap(),
                 format: FormatVersion { major: 1, minor: 0 },
@@ -545,6 +567,7 @@ mod tests {
                 model_digest: files[0].digest.clone(),
                 tokenizer_digest: files[1].digest.clone(),
                 vocabulary_digest: files[2].digest.clone(),
+                pipeline_digest: Digest::blake3(b"fixture-pipeline"),
                 vocabulary_size: 2,
                 output_transform: SparseOutputTransform::SpladeMaxLog1pRelu,
             },
@@ -564,7 +587,9 @@ mod tests {
                 maximum_opset: 18,
             },
             files,
-        };
+        }
+        .with_pipeline_digest(ModelBundleLimits::default())
+        .unwrap();
         fs::write(
             root.join(MANIFEST_FILE),
             serde_json::to_vec(&manifest).unwrap(),
@@ -575,6 +600,40 @@ mod tests {
 
     fn budget(bytes: u64) -> ResourceBudget {
         ResourceBudget::new(1, bytes, Deadline::after(Duration::from_secs(5)))
+    }
+
+    #[test]
+    fn rejects_unbound_inference_limit_changes() {
+        let directory = TempDir::new().unwrap();
+        let mut manifest = fixture(directory.path());
+        let original_identity = manifest.identity.clone();
+        manifest.inference_limits.maximum_tokens -= 1;
+        assert_eq!(manifest.identity, original_identity);
+        assert!(manifest.validate(ModelBundleLimits::default()).is_err());
+    }
+
+    #[test]
+    fn rejects_unbound_auxiliary_configuration_changes() {
+        let directory = TempDir::new().unwrap();
+        let manifest = fixture(directory.path());
+        for role in [
+            ModelFileRole::ModelConfig,
+            ModelFileRole::TokenizerConfig,
+            ModelFileRole::SpecialTokens,
+        ] {
+            let mut changed = manifest.clone();
+            let file = changed
+                .files
+                .iter_mut()
+                .find(|file| file.role == role)
+                .unwrap();
+            file.digest = Digest::blake3(b"changed configuration");
+            assert_eq!(changed.identity, manifest.identity);
+            assert!(
+                changed.validate(ModelBundleLimits::default()).is_err(),
+                "role {role:?}"
+            );
+        }
     }
 
     #[test]

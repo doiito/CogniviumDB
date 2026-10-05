@@ -23,8 +23,8 @@ pub use artifact_build::{
     build_buffered_posting_artifact,
 };
 pub use artifact_meta::{
-    SparseArtifactFile, SparseArtifactMeta, SparseArtifactMetaLimits, decode_sparse_artifact_meta,
-    encode_sparse_artifact_meta,
+    PAGED_SPARSE_FORMAT, SparseArtifactFile, SparseArtifactMeta, SparseArtifactMetaLimits,
+    decode_sparse_artifact_meta, encode_sparse_artifact_meta,
 };
 pub use complete_artifact::{
     BufferedSparseArtifact, BufferedSparseArtifactLimits, build_buffered_sparse_artifact,

@@ -1065,6 +1065,7 @@ mod tests {
                     model_digest: Digest::blake3(b"model"),
                     tokenizer_digest: Digest::blake3(b"tokenizer"),
                     vocabulary_digest: Digest::blake3(b"vocabulary"),
+                    pipeline_digest: Digest::blake3(b"fixture-pipeline"),
                     vocabulary_size: 32,
                     output_transform: SparseOutputTransform::SpladeMaxLog1pRelu,
                 },

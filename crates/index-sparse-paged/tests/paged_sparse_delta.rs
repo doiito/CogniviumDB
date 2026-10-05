@@ -63,6 +63,7 @@ fn identity() -> SparseModelIdentity {
         model_digest: Digest::blake3(b"model"),
         tokenizer_digest: Digest::blake3(b"tokenizer"),
         vocabulary_digest: Digest::blake3(b"vocabulary"),
+        pipeline_digest: Digest::blake3(b"fixture-pipeline"),
         vocabulary_size: 128,
         output_transform: SparseOutputTransform::SpladeMaxLog1pRelu,
     }
@@ -386,6 +387,78 @@ fn repeated_key_reuses_base_witness_and_failures_leave_watermark_unchanged() {
             .is_err()
     );
     assert_eq!(index.watermark().unwrap(), CommitSeq(12));
+}
+
+#[test]
+fn pipeline_only_drift_rejects_before_reads_or_overlay_changes() {
+    let base = base();
+    let sources = [
+        base.sources().terms.source.clone(),
+        base.sources().postings.source.clone(),
+        base.sources().documents.source.clone(),
+    ];
+    let index = PagedSparseIndex::open(
+        base,
+        delta_limits(),
+        SharedMemoryBudget::new(4 * 1024 * 1024),
+    )
+    .unwrap();
+    let tenant = TenantId::parse("a").unwrap();
+    let query = embedding(&[(1, 1.0)]);
+    let before = index
+        .search(
+            &tenant,
+            &query,
+            10,
+            CommitSeq(10),
+            &mut budget(100, 1024 * 1024),
+        )
+        .unwrap();
+    let statistics = index.statistics().unwrap();
+    let memory = index.memory_usage().used;
+    let reads = sources.each_ref().map(|source| source.usage().read_calls);
+    let mut changed = query.clone();
+    changed.identity.pipeline_digest = Digest::blake3(b"different-pipeline");
+    assert_eq!(
+        index
+            .search(&tenant, &changed, 10, CommitSeq(10), &mut budget(100, 0))
+            .unwrap_err()
+            .code,
+        "SPARSE_CONTRACT"
+    );
+    assert_eq!(
+        index
+            .apply_batch(
+                CommitSeq(11),
+                &[
+                    SparseMutation::delete(key("a", "doc-1")),
+                    SparseMutation::upsert(key("a", "changed"), changed),
+                ],
+                &mut budget(100, 1024 * 1024)
+            )
+            .unwrap_err()
+            .code,
+        "SPARSE_CONTRACT"
+    );
+    assert_eq!(index.watermark().unwrap(), CommitSeq(10));
+    assert_eq!(index.statistics().unwrap(), statistics);
+    assert_eq!(index.memory_usage().used, memory);
+    assert_eq!(
+        sources.each_ref().map(|source| source.usage().read_calls),
+        reads
+    );
+    assert_eq!(
+        index
+            .search(
+                &tenant,
+                &query,
+                10,
+                CommitSeq(10),
+                &mut budget(100, 1024 * 1024)
+            )
+            .unwrap(),
+        before
+    );
 }
 
 #[test]

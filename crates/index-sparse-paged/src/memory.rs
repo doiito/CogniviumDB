@@ -59,6 +59,7 @@ fn document_input_bytes(
     }
     let mut estimate = MemoryEstimator::new();
     estimate.add_btree_entries(documents.len())?;
+    let identity_bytes = config.model.cloned_memory_bytes()?;
     let mut entries = 0_u64;
     for document in documents {
         if document.embedding.identity != config.model
@@ -84,6 +85,7 @@ fn document_input_bytes(
         }
         entries = checked_add(entries, document.embedding.entries.len() as u64)?;
         estimate.add(2_048)?;
+        estimate.add(identity_bytes)?;
         estimate.add_string_len(document.key.tenant.as_str().len())?;
         estimate.add_string_len(document.key.resource_id.as_str().len())?;
         estimate.add_vec_capacity(document.embedding.entries.len(), 8)?;
@@ -133,13 +135,15 @@ fn artifact_upper_bound(config: &PagedSparseConfig, documents: u64, entries: u64
 }
 
 fn root_upper_bound(config: &PagedSparseConfig) -> Result<u64> {
-    checked_add(
+    let root = checked_add(
         checked_mul(u64::from(config.query.terms.maximum_root_bytes), 8)?,
         checked_add(
             checked_mul(u64::from(config.query.documents.maximum_root_bytes), 8)?,
             ADAPTER_FIXED_BYTES,
         )?,
-    )
+    )?;
+    // Runtime adapter configuration and base metadata each own one identity.
+    checked_add(root, checked_mul(config.model.cloned_memory_bytes()?, 2)?)
 }
 
 fn contract(message: impl Into<String>) -> StableError {
