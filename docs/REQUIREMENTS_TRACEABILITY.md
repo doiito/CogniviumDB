@@ -10,7 +10,7 @@ strict Clippy、production build、SDK/E2E、ARM64交叉检查及完整workspace
 该生产代码改动后，production全目标/全特性构建（44分33秒）、五语言SDK合同/打包及SDK/daemon/MCP三组E2E已重新通过；
 上述`c35f7e9d`完整workspace已最终退出0，含660场既有Core故障矩阵。ADR-0361重复时延门禁仍失败，其他通过不能覆盖该失败。
 ADR-0360与0362现已分别以`e5d0cce8`、`eed603a3`合入主线；当前产品及门禁脚本实现基线冻结于`aea9abde`，按[组合验收记录](IDENTITY_INTEGRATION_VERIFICATION.md)重新验证，不沿用合入前基线或分支结果。
-当前组合格式、架构/工具链、正式文档及全workspace strict Clippy通过；ARM64交叉检查正在执行，完整workspace、production及SDK/ABI/E2E尚待后续执行。
+当前组合格式、架构/工具链、正式文档、全workspace strict Clippy及ARM64交叉检查通过；完整workspace正在重检，production及SDK/ABI/E2E尚待后续执行。
 交叉检查不代表原生ARM64执行，SDK合同/打包检查不代表服务端E2E。
 完整项目仍未达到全部需求验收完成。
 

@@ -38,8 +38,8 @@
 
 组合日志目录为`target/verification/identity-integration/`。门禁从`9a36fcd3`启动，后续仅更新文档；
 用户未提交的`.gitignore`两项规则保留，没有混入实现提交。格式、架构/工具链和正式文档已通过；
-全workspace strict Clippy已通过（1分11秒，`clippy.log`）。当前ARM64交叉检查进行中，随后完整workspace、
-production及SDK/ABI/E2E顺序执行，尚无全链路最终结果。
+全workspace strict Clippy已通过（1分11秒，`clippy.log`），固定GCC ARM64交叉检查通过（2分02秒，`arm64-cross.log`）。
+当前完整workspace重检进行中，随后production及SDK/ABI/E2E顺序执行，尚无全链路最终结果。
 不把分支测试移记为组合通过。
 
 ADR-0361重复时延失败、物理HDD、原生x64/ARM64互产互读、真实模型推理与质量/RSS、长期性能/稳定性；
