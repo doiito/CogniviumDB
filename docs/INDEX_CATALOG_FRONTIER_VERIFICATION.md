@@ -2,7 +2,7 @@
 
 日期：2026-10-05。范围：ADR-0359的目录CPU/生命周期合同，不代表完整生产验收。
 
-状态：独立分支实现、组件验证及ARM64交叉检查通过；尚未合入主线。配对CPU基准进行中，完整引擎回归尚未执行。
+状态：独立分支实现、组件验证、ARM64交叉检查及30对CPU基准通过；尚未合入主线，完整引擎回归尚未执行。
 设计提交`1c7f8727`，实现提交`079484d0`，引擎无用import清理提交`bfa74ac3`。
 
 ## 实现边界
@@ -29,20 +29,31 @@
 5. `./scripts/check-arm64-cross.sh -j 2`完整workspace/all-target/all-feature检查退出0；使用
    `/base-devp/rust-builder-linux-musl-14.2.0` AArch64 musl GCC 14.2.0，不代表原生ARM64执行。
 
-## 性能实验（进行中）
+## 性能实验（通过，限定目录CPU范围）
 
 production优化构建，测试入口`frontier_bench::catalog_frontier_history_cpu_ab`，变量
-`COGNIVIUM_CATALOG_FRONTIER_REPORT`指定持久目录中的create-new报告。当前执行绑定`079484d0`，日志和原始输出位于
-`target/verification/adr-0359/`。0、4,096、65,536个终态历史分别与固定八个replayable成员组合，另保留一个不推进的eventual成员。
+`COGNIVIUM_CATALOG_FRONTIER_REPORT`指定持久目录中的create-new报告。执行绑定clean提交`079484d0`，日志位于
+`target/verification/adr-0359/`，完整[原始报告](performance-reports/2026-10-05-index-catalog-frontier-cpu.json)已逐字节归档。
+0、4,096、65,536个终态历史分别与固定八个replayable成员组合，另保留一个不推进的eventual成员。
 每组30对，先后交替，两臂使用相同单调commit数量；每对计时外完整序列化对拍authority并核对两个派生映射。
 
 旧参考复现两次加锁、四遍历史扫描；新路径直接调用正式API。wall/线程CPU及scheduler delay保留原始样本，所有门槛已在设计中
-预先冻结。所有组及最终退出结果完成前，不记录性能通过或加速比例。内存仅统计key对象与UTF-8长度下界，不能代替RSS。
+预先冻结。测试最终退出0，耗时1,235.87秒；三组均通过预设软件门槛，每组31次全量等价性检查通过。
+
+| 终态历史 | 每臂每样本commit数 | 旧/新CPU P95（ns/commit） | 配对平均CPU变化 | 变化95%区间 |
+| --- | --- | --- | --- | --- |
+| 0 | 262,144 | 61.07 / 259.41 | +337.27% | +316.72%～+358.66% |
+| 4,096 | 16,384 | 24,657.81 / 2,686.25 | -94.7525% | -95.3160%～-93.9400% |
+| 65,536 | 16,384 | 2,732,832.85 / 1,464.81 | -99.9431% | -99.9450%～-99.9411% |
+
+小目录存在真实回归：CPU/wall P95分别增加198.34/203.23 ns/commit，在预先冻结的1,000 ns绝对上限内；不把它描述为全面加速。
+大目录新/旧P95 CPU比分别为0.10894和0.000536，wall比分别为0.11228和0.000544，均通过0.5上限，配对CPU变化上界亦通过-50%门槛。
+三组frontier key下界均344字节，排除BTree节点、字符串备用容量、allocator及全进程RSS。宿主非独占，输入为CPU驻留，持久卷为
+Virtual Disk上的ext4；本结果不代表数据库端到端吞吐、HDD随机I/O、并发前台尾延迟或原生ARM64性能。
 
 ## 尚未关闭
 
 - 主线第六槽完整回归完成后的合入，以及当前实现下的引擎在线/WAL/backup、六槽25窗口/18前缀、完整workspace和production/E2E；
-- 配对CPU基准最终结果；
 - 原生x64/ARM64长期轮转、总目录/进程RSS、前台查询干扰和物理介质长稳。
 
 该优化不读取或校验历史文件内容，不替代payload Hash、Merkle或完整artifact scrub；不能从CPU基准推断HDD性能。
