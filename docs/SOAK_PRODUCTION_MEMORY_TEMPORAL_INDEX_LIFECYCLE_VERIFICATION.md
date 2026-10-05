@@ -2,7 +2,9 @@
 
 日期：2026-10-05。范围：ADR-0358第七槽的软件合同。
 
-状态：实现、专项、production和三组E2E通过；完整workspace回归正在运行，尚未关闭软件验收。
+状态：实现、专项、production和三组E2E通过；首次完整workspace回归退出101，尚未关闭软件验收。
+失败为既有Process Executor组合用例的100 ms前提与deadline优先合同冲突，实际WorkerTimeout但测试预期WorkerSpawn。
+修复设计见ADR-0343的2026-10-05验证细化；首次日志保留在`workspace-test.log`，修复后必须完整重检，不把失败当作通过。
 设计为ADR-0358（初版`3d881cb7`，细化`ae3f0764`），实现提交`52b1a5a8`；包含已合入的ADR-0359目录推进优化。
 
 ## 实现及正确性证据

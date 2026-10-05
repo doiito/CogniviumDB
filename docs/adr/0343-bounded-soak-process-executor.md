@@ -132,6 +132,20 @@ ADR-0344已经在不改变本crate依赖方向的前提下接入根`cognivium-so
 “业务完成后丢失收据→下一attempt稳定重放”进程测试通过。该结果关闭通用Process executor及首个产品接入软件合同，但尚未完成
 每个Database提交/backup/restore kill点、原生双架构执行、物理HDD长稳和完整production profile，因此整体长稳认证仍为`Partial`。
 
+## 2026-10-05 验证细化：deadline与spawn失败的独立前提
+
+第七槽合并workspace回归在旧组合用例中观察到`WorkerTimeout`而非预期`WorkerSpawn`。该用例仅给100 ms，
+却在计时后打开并同步请求namespace、发布并同步耐久请求；它没有保证进入spawn阶段时deadline仍有效。
+这与上文既定的deadline优先合同一致，不能通过修改生产裁决顺序或接受两种结果来掩盖问题。
+
+先按以下设计拆分测试，再重跑组件及完整workspace：
+
+- 独立spawn失败用例采用60秒活请求，在executor初始化后才签发请求；仍严格要求`WorkerSpawn/SOAK_WORKER_SPAWN`及无timeout/exit/signal；
+- 独立过期用例使用checked计算的过去issue时间，使100 ms请求在execute前已经过期，不依赖sleep或磁盘速度；严格要求timeout且marker不存在；
+- 增加“已过期且可执行文件缺失”的组合负例，明确证明deadline优先于spawn错误；
+- 三项移入独立测试模块，保留真实文件sync与进程执行入口，复核实际返回的耐久请求、进程事实和规范error code；
+- 保留首次失败日志；进行重复运行、组件全部测试、strict Clippy及完整workspace重检。本次仅改变测试前提，不修改任何生产deadline或性能门槛。
+
 ## 不采用
 
 - 不使用`Command::output`、无界`read_to_end`或每次输出分配增长的`Vec`；
