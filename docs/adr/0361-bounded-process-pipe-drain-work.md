@@ -46,3 +46,18 @@ ADR-0343的固定buffer限制了resident memory，但`Read`循环只在EOF、Wou
 
 不变更持久格式、公开API、租户查询或索引算法；本项没有物理HDD、原生ARM64、长稳认证结论。
 第七槽验收、格式身份分支合并、第八槽learned-sparse及完整生产profile仍按各自证据推进。
+
+## 2026-10-05 本机验证后的前提细化（实现前）
+
+读取内核7项通过，但首次native默认并发为19通过/8失败，串行诊断为26通过/1失败。
+串行唯一失败为500 ms deadline用例的启动marker缺失：请求耐久发布已消耗预算，合法timeout没有spawn。
+这说明仅把100 ms改为500 ms仍不能保证活跃子进程前提；不得再用放大deadline或允许缺失marker解决。
+
+- 将活跃TERM/KILL证明放入独立`process/tests.rs`，直接调用真实`run_worker`内核。目录与配置准备完毕后
+  签发500 ms请求；shell不读取请求文件，该测试路径仅作为argv，不声称请求发布耐久性。仍严格要求启动marker、
+  SIGKILL事实和2秒上限。其测试的是真实OS进程组，不是模拟时钟或mock child。
+- 公共executor的deadline测试独立验证包含耐久发布在内的timeout合同，不再把它称为“必定spawn后回收”的证明；
+  启动前过期、缺失worker和真实公开入口的overflow/E2E覆盖保留。
+- 其他活请求夹具尽量把control root/executor初始化移至签发之前，避免把夹具初始化错误算作worker预算；
+  不更改生产超时起点，不省略真实sync，不更改现有1秒/2秒行为门槛。
+- 串行只是诊断，不替代默认并发重检；上述失败均保留，后续仍需重复通过与完整workspace结果。
