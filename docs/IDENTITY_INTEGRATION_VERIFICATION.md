@@ -1,6 +1,6 @@
 # 控制格式与稀疏管线身份组合验收
 
-日期：2026-10-06。状态：已合入，组合验证待执行；遵循ADR-0360、0362已有设计，不改变完整生产级目标。
+日期：2026-10-06。状态：已合入，组合验证进行中；遵循ADR-0360、0362已有设计，不改变完整生产级目标。
 控制格式合并为`e5d0cce8`，稀疏管线合并为`eed603a3`；产品与门禁脚本实现基线冻结于`aea9abde`。
 合并仅有控制格式验证文档的一处历史状态冲突，已逐项保留主线最新回归事实；没有生产代码冲突。
 
@@ -36,7 +36,11 @@
 
 ## 保持开放
 
-组合日志目录为`target/verification/identity-integration/`。尚未取得组合门禁结果，不把分支测试移记为组合通过。
+组合日志目录为`target/verification/identity-integration/`。门禁从`9a36fcd3`启动，后续仅更新文档；
+用户未提交的`.gitignore`两项规则保留，没有混入实现提交。格式、架构/工具链和正式文档已通过；
+全workspace strict Clippy已通过（1分11秒，`clippy.log`）。当前ARM64交叉检查进行中，随后完整workspace、
+production及SDK/ABI/E2E顺序执行，尚无全链路最终结果。
+不把分支测试移记为组合通过。
 
 ADR-0361重复时延失败、物理HDD、原生x64/ARM64互产互读、真实模型推理与质量/RSS、长期性能/稳定性；
 daemon/soak共用离线runtime配置入口、learned-sparse第八槽、完整retention及production profile仍需继续实现。
