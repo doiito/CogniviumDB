@@ -2,7 +2,7 @@
 
 日期：2026-10-05
 范围：ADR-0357第六个索引槽的软件合同。
-状态：实现及专项验证已完成；完整workspace回归正在执行，暂不关闭软件验收。
+状态：实现、专项及完整软件回归通过；第六槽软件验收关闭，非功能/物理/双原生/长稳门禁仍开放。
 
 ## 实现与专项证据
 
@@ -38,12 +38,13 @@ Memory查询和完整verify。六槽共18个build/activate/reclaim已提交前�
 - 架构、正式文档门禁及GCC 14.2.0 ARM64交叉检查通过；
 - 五语言SDK合同、边界和制品检查通过；真实production服务、五语言SDK共享服务及MCP重启E2E通过；
 - 本轮workspace已完成主库468项通过/5项显式忽略、soak 32项通过/1项显式忽略；
-- 完整workspace/all-target/all-feature测试及660-case故障矩阵仍在执行，结果落在`target/verification/adr-0357/workspace-test.log`；已完成的子集不替代整套退出结果。
+- 完整workspace/all-target/all-feature测试最终退出0，日志为`target/verification/adr-0357/workspace-test.log`；
+- 既有Core业务持久边界660-case矩阵所在进程测试13项全部通过（2,266.29秒），包括Error/panic/exit/SIGTERM/SIGKILL；这不替代Memory全文专属进程故障矩阵。
 
 本机使用Rust 1.98.1、原生GCC `/usr/local/gcc-14.2.0`；交叉检查使用
 `/base-devp/rust-builder-linux-musl-14.2.0`下AArch64 musl GCC。E2E的`TMPDIR`为仓库`target/e2e-tmp`。
 首次SDK合同在受限沙箱中因loopback socket权限失败；相同范围在沙箱外通过。并行优化构建造成资源竞争后主动中断，
-随后以受限并发完整复核成功；这不是性能认证数据。完整回归未结束前不把运行中状态计作通过。
+随后以受限并发完整复核成功；这不是性能认证数据。完整回归退出0后才关闭本次软件验收。
 
 ## 开放门禁
 

@@ -1,6 +1,6 @@
 # ADR 0352：Production Complete 索引代际轮转
 
-- 状态：Partial；前五槽已通过软件门禁，第六槽已实现且专项通过、完整回归进行中（2026-10-05）
+- 状态：Partial；前六槽已通过软件门禁（2026-10-05），其余两槽及完整生产认证仍开放
 - 日期：2026-10-01
 - 关联：ADR-0082、0083、0091～0102、0206、0279～0293、0350
 
@@ -134,7 +134,7 @@ Claim图generation，PageRank/WCC分别覆盖score与membership分页文件，�
 
 ADR-0356已完成第五槽Resource Scalar四类物理查询、Structural scrub、20窗口head 455及五槽15个前缀的完整软件验收。
 ADR-0357已实现第六槽Memory分页全文：24/25窗口head 546/566、base snapshot 543、七类公开typed查询、六槽18个
-已提交前缀、原库重开与backup/restore专项通过；本轮完整workspace回归仍在执行，不能提前关闭第六槽验收。
+已提交前缀、原库重开与backup/restore专项通过；本轮完整workspace及660场既有Core故障恢复矩阵最终退出0，关闭第六槽软件验收。
 第七槽Memory temporal和第八槽learned-sparse尚未接入。历史章节的测试数和“其余槽”只描述对应日期，当前统一状态见
 [需求追踪矩阵](../REQUIREMENTS_TRACEABILITY.md)。完整profile、专属故障/性能、双原生和长期物理证据仍开放。
 
