@@ -2,7 +2,7 @@
 
 日期：2026-10-05。范围：ADR-0360，不代表完整生产profile或物理介质认证。
 
-状态：隔离分支已实现，控制组件及全workspace strict Clippy通过；产品命令测试进行中，尚未合入主线。
+状态：隔离分支已实现，控制组件、全workspace strict Clippy及产品命令E2E通过；ARM64交叉检查进行中，尚未合入主线。
 设计：`acb23f55`，实现前复核与隔离顺序修订：`0bbe2699`；实现：`93cb79e2`。
 工作分支为`feat/soak-format-identity`。主线第七槽完整回归的源码保持不变，不能沿用其结果作为本修复的合并验收。
 
@@ -34,10 +34,15 @@
    另有callback panic后的零改写与锁释放测试。该证据不包含atime或“零只读系统调用”的声明。
 4. 控制组件和全workspace/all-target/all-feature strict Clippy（`-D warnings`）通过；后者耗时1分49秒。
 5. 架构与正式文档门禁通过，全部新增源文件小于3,000行。
+6. 产品RuntimeConfig单元测试2项通过，覆盖当前格式集合、旧标签集合拒绝及全部256个摘要bit变异；最终退出0。
+7. 产品命令集成测试4项全部通过，最终退出0（测试运行165.63秒）：旧标签计划分别被真实supervisor和worker以
+   `SOAK_UNSUPPORTED_FORMAT`拒绝；即使控制状态槽损坏，也不触发恢复写入、不启动worker、不打开Database，整个测试根
+   的成员/权限/字节保持不变，旧计划inspect仍可用。既有完整三窗口init/run/report/inspect及收据丢失重放也通过，
+   新增核对公开数据库根摘要与实际生成的FORMAT文件完全相符。
 
 ## 待完成门禁
 
-- 产品格式准入单元测试（旧标签集合与256个摘要bit变异）、真实supervisor/worker拒绝路径、实际根FORMAT摘要及既有产品三窗口E2E：进行中；
+- 固定GCC ARM64交叉检查：进行中，尚无最终退出码；
 - 合入主线前先完成第七槽完整回归；之后本修复仍需当前合并实现的完整workspace、10点状态发布及660场业务进程故障矩阵、
   production构建、SDK/MCP/daemon E2E及固定GCC ARM64交叉检查；
 - 原生x64/ARM64、物理HDD、长期性能、24h/7d/30d、learned-sparse第八槽及完整production profile仍开放。
