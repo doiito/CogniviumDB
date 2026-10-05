@@ -1,11 +1,12 @@
 # ADR-0362：learned-sparse完整推理配置身份
 
-日期：2026-10-05。状态：Accepted；先设计，后隔离实现与验证。
+日期：2026-10-05；验证更新2026-10-06。状态：Implemented in isolated branch；尚未合入主线。
+实现`fcbbf6fa`，当前证据与开放门禁见[完整稀疏推理管线身份验证](../SPARSE_PIPELINE_IDENTITY_VERIFICATION.md)。
 关联：ADR-0279、0282～0286、0291、0293、0352。
 
 ## 已确认缺口与实施顺序
 
-`SparseModelIdentity`目前只绑定Model、Tokenizer、Vocabulary三份文件摘要、revision、词表大小及输出变换。
+主线`SparseModelIdentity`只绑定Model、Tokenizer、Vocabulary三份文件摘要、revision、词表大小及输出变换。
 离线Rust适配器实际还读取ModelConfig、SpecialTokens、TokenizerConfig，并用manifest的`maximum_tokens`
 设置截断长度。现有bundle验证逐文件校验摘要，但未把后三个角色和推理合同加入索引使用的模型身份。
 因此修改这些配置并更新其文件声明，可以仍然保持旧模型身份；Engine仅比较该身份，不能识别完整推理配置漂移。
@@ -62,5 +63,28 @@
 5. Rust适配器和Engine配置测试、相关sparse组件、完整workspace strict Clippy及固定GCC ARM64交叉检查；
    合并后完整workspace、production构建、SDK/ABI及真实进程E2E。每项证据区分isolated与merged。
 
+Engine启动专项使用内容可验证但不执行推理的六角色fixture：分别只改变辅助文件或token限制并重新封装，
+旧provider配置必须以完整身份不匹配拒绝，先于缺失原生库错误，父内存账户归零。相同身份的控制用例应进入
+原生库文件检查而不被身份检查误拒绝。公开Database入口同时覆盖新目录与已有数据库重开，核对无新authority文件、
+已有目录与文件内容不变。动态bundle验证当前位于设备governor与根目录bootstrap之后、FORMAT/WAL恢复之前；
+不得把此结果描述为“从不创建根目录”。只有静态配置错误有既有的目录创建前拒绝合同。
+
 真实离线模型、领域质量、物理HDD并发、原生ARM64执行与长稳，以及第八槽runtime入口和完整轮转仍分别开放；
 不能用此身份修复代替它们。新增合同和当前完成状态同步到需求追踪表。
+
+## 内存及规范编码细化（实现检查后，修改准入前）
+
+通用ProviderId允许4,096字节；SparseModelIdentity此前未在serde入口复核该上限。分页buffered输入按每文档
+固定2,048字节估计身份，因此不能据此断言所有合法identity已被覆盖；原生adapter的output估计又只计SparseEntry数组，
+没有逐embedding identity所有权。新增pipeline字段必须同时修正这些既有低估，不提高任何配置硬上限。
+
+- identity验证复核provider ID非空/最大4,096字节，保留revision最大256字节；共用`cloned_memory_bytes`
+  返回identity内联结构与全部克隆字符串的payload/通用allocation开销。它计逻辑准入，不冒充RSS或原生allocator实测。
+- 原生推理output估计逐batch计入embedding容器、identity克隆和entry分配；分页buffered文档与base/adapter
+  retained估计显式计identity，而非依赖2 KiB常量碰巧覆盖。External所用共享open公式随之更新。
+- 测试使用最大provider/revision长度、长度少一预算与多batch验证单调性和拒绝；保留现有hard cap及父池释放检查。
+- delta预检复用已有staged-memory遍历，在申请staged内存或读取base witness前检查每个upsert的完整身份/形状，
+  不增加独立全量遍历；stage阶段不重复校验。base与adapter的实际resident账本也分别计入其identity。
+  External emitter完成长度复核后先释放三个配置副本，再构造meta/readback，使四份身份的规划上界对应实际同时存活期。
+- 规范摘要中的字符串长度统一为u32小端；digest输入固定为64字节小写BLAKE3十六进制文本，role tag为1～6，
+  文件数为u16小端。上述精确字节规则由独立oracle和golden冻结。
