@@ -119,6 +119,9 @@ graph analytics slot 还必须读取固定 source snapshot 的 PageRank/PPR 等 
 segmented RaBitQ4候选与FP32最终重排、可扩展typed query oracle、向量三前缀恢复，以及第八窗口精确head 182的
 关闭重开和同窗backup/restore均已通过。该软件切片把开放范围收敛为其余六槽；专属进程故障、物理介质、双原生和长稳门禁仍开放。
 
+[ADR-0354](0354-production-claim-graph-rotation.md)已冻结第三个Claim CSR/CSC图槽的计划绑定配置、三文件完整scrub、累计typed
+expectations和第12窗口精确head 273合同；该条当前仅为设计，尚未减少未完成槽数。
+
 ## 不采用
 
 - 不以三个 no-op 提交满足 head 计数；
