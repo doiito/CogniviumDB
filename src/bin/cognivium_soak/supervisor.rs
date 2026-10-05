@@ -14,11 +14,12 @@ use crate::error::{AppError, Result};
 use crate::identity::hex;
 use crate::paths::RuntimeRoots;
 use crate::profile;
-use crate::runtime_config::{RuntimeConfig, expected_formats_digest};
+use crate::runtime_config::{RuntimeConfig, validate_expected_formats};
 
 pub fn run(args: &RunArgs) -> Result<()> {
     let roots = RuntimeRoots::existing(&args.roots)?;
-    let mut store = SoakStore::open(&roots.control)?;
+    let mut store =
+        SoakStore::open_checked(&roots.control, |plan, _| validate_expected_formats(plan))?;
     let authority_recovery = store.recovery_mode();
     profile::validate_for_plan(store.plan(), store.workload())?;
     profile::ensure_execution_ready(store.workload())?;
@@ -28,10 +29,9 @@ pub fn run(args: &RunArgs) -> Result<()> {
     if store.plan().architecture
         != Architecture::current()
             .ok_or_else(|| AppError::invalid("supervisor architecture is unsupported"))?
-        || store.plan().expected_formats_digest != expected_formats_digest()
     {
         return Err(AppError::invalid(
-            "supervisor architecture or expected format set differs from the plan",
+            "supervisor architecture differs from the plan",
         ));
     }
     RuntimeConfig::new(&roots, store.workload())?.validate_plan(store.plan())?;

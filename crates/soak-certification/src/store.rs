@@ -10,6 +10,7 @@ use crate::authority_state::DirectoryStamp;
 use crate::authority_state_store::AuthorityStateStore;
 use crate::diagnostic_wire::DIAGNOSTIC_BYTES;
 use crate::error::{conflict, corrupt, io, limit};
+use crate::owner_wire::{OWNER_BYTES, decode_owner, encode_owner};
 use crate::report_aggregate::{AuthorityReportAccumulator, AuthorityReportFacts};
 use crate::wire::{EVENT_BYTES, PLAN_BYTES};
 use crate::{
@@ -17,9 +18,6 @@ use crate::{
     SoakInspection, SoakPlan, VerifiedDiagnostic, VerifiedEvent, WorkloadPlan,
 };
 
-const OWNER_BYTES: usize = 64;
-const OWNER_MAGIC: [u8; 8] = *b"CVSOAKO1";
-const OWNER_VERSION: u16 = 1;
 const OWNER_FILE: &str = "OWNER.bin";
 const PLAN_FILE: &str = "PLAN.bin";
 const WORKLOAD_FILE: &str = "WORKLOAD.bin";
@@ -83,7 +81,18 @@ impl SoakStore {
     }
 
     pub fn open(root: impl AsRef<Path>) -> Result<Self> {
-        Self::open_inner(root, AuthorityStateHooks::default())
+        Self::open_checked(root, |_, _| Ok(()))
+    }
+
+    /// Validate immutable identities while holding the writer lock, before any
+    /// recovery, accelerator cleanup or publication. The callback must perform
+    /// only bounded, read-only identity checks, not model or external I/O.
+    /// A rejection releases the lock and leaves directory members/bytes intact.
+    pub fn open_checked(
+        root: impl AsRef<Path>,
+        validate: impl FnOnce(&SoakPlan, &WorkloadPlan) -> Result<()>,
+    ) -> Result<Self> {
+        Self::open_inner(root, AuthorityStateHooks::default(), validate)
     }
 
     #[cfg(any(test, feature = "fault-injection"))]
@@ -91,10 +100,14 @@ impl SoakStore {
         root: impl AsRef<Path>,
         controller: crate::AuthorityStateFaultController,
     ) -> Result<Self> {
-        Self::open_inner(root, AuthorityStateHooks { controller })
+        Self::open_inner(root, AuthorityStateHooks { controller }, |_, _| Ok(()))
     }
 
-    fn open_inner(root: impl AsRef<Path>, hooks: AuthorityStateHooks) -> Result<Self> {
+    fn open_inner(
+        root: impl AsRef<Path>,
+        hooks: AuthorityStateHooks,
+        validate: impl FnOnce(&SoakPlan, &WorkloadPlan) -> Result<()>,
+    ) -> Result<Self> {
         let root = root.as_ref().to_path_buf();
         require_real_directory(&root, "soak root")?;
         validate_root_namespace(&root)?;
@@ -117,6 +130,7 @@ impl SoakStore {
         crate::report_store::require_unsealed_for_writer(&root)?;
 
         let (plan, workload, plan_digest) = load_control_identity(&root)?;
+        validate(&plan, &workload)?;
         let mut authority_state =
             AuthorityStateStore::open(&root.join(STATE_DIRECTORY), &plan, &workload, hooks)?;
 
@@ -1196,34 +1210,6 @@ pub(crate) fn validate_root_namespace(root: &Path) -> Result<()> {
     }
     if seen.iter().any(|value| !value) {
         return Err(corrupt("soak root is incomplete"));
-    }
-    Ok(())
-}
-
-fn encode_owner(run_id: [u8; 16], plan_digest: [u8; 32]) -> [u8; OWNER_BYTES] {
-    let mut output = [0_u8; OWNER_BYTES];
-    output[..8].copy_from_slice(&OWNER_MAGIC);
-    output[8..10].copy_from_slice(&OWNER_VERSION.to_le_bytes());
-    output[10..12].copy_from_slice(&(OWNER_BYTES as u16).to_le_bytes());
-    output[12..28].copy_from_slice(&run_id);
-    output[28..60].copy_from_slice(&plan_digest);
-    let crc = crc32fast::hash(&output[..60]);
-    output[60..64].copy_from_slice(&crc.to_le_bytes());
-    output
-}
-
-fn decode_owner(bytes: &[u8; OWNER_BYTES], run_id: [u8; 16], plan_digest: [u8; 32]) -> Result<()> {
-    let version = u16::from_le_bytes([bytes[8], bytes[9]]);
-    let length = u16::from_le_bytes([bytes[10], bytes[11]]);
-    let crc = u32::from_le_bytes(bytes[60..64].try_into().expect("fixed owner CRC"));
-    if bytes[..8] != OWNER_MAGIC
-        || version != OWNER_VERSION
-        || length != OWNER_BYTES as u16
-        || bytes[12..28] != run_id
-        || bytes[28..60] != plan_digest
-        || crc != crc32fast::hash(&bytes[..60])
-    {
-        return Err(corrupt("soak ownership marker is invalid"));
     }
     Ok(())
 }

@@ -18,9 +18,11 @@ mod diagnostic_wire;
 mod error;
 mod event;
 mod fixed_wire;
+mod formats;
 mod inspection;
 mod latency;
 mod latency_wire;
+mod owner_wire;
 mod plan;
 mod protocol;
 mod protocol_wire;
@@ -44,6 +46,10 @@ pub use authority_state_wire::AUTHORITY_STATE_BYTES as WINDOW_AUTHORITY_STATE_BY
 pub use diagnostic::{AttemptDiagnostic, FailureStage, VerifiedDiagnostic};
 pub use diagnostic_wire::DIAGNOSTIC_BYTES as WINDOW_DIAGNOSTIC_BYTES;
 pub use event::{Coverage, OperationCounts, ResourceObservation, SoakEvent, VerifiedEvent};
+pub use formats::{
+    ControlFormatDescriptor, ControlFormatKind, ControlFormatLayout, ControlFormatVersion,
+    control_format_descriptors, control_formats_digest,
+};
 pub use inspection::{AuthorityRecoveryMode, PendingPublication, SoakInspection};
 pub use latency::{
     LATENCY_ALGORITHM, LATENCY_BUCKETS, LATENCY_MAXIMUM_RELATIVE_BUCKET_WIDTH_PPM,

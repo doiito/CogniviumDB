@@ -43,6 +43,7 @@ pub use device_io::{
     DeviceIdentityResolutionReceipt, DeviceIdentityResolver, FilesystemDeviceIdentityResolver,
 };
 pub use engine::QUERY_FAILURE_RECEIPT_VERSION;
+pub use engine::database_root_format_digest;
 pub use engine::{
     Database, DatabaseAccessMode, DatabaseConfig, DeletionGovernanceApproval,
     DeletionHoldReleaseRequest, DeletionHoldRequest, DeletionReconcileReceipt,

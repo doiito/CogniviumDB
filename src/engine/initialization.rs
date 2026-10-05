@@ -5,6 +5,15 @@ use cognivium_resource_governor::{DeviceIoGovernor, IoContext};
 
 mod io;
 
+/// Identity of the exact root FORMAT bytes used by both initialization and open.
+/// This does not describe every nested WAL, storage or index artifact format.
+pub fn database_root_format_digest() -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"cognivium-database-root-format-v1\0");
+    hasher.update(FORMAT_CONTENT.as_bytes());
+    *hasher.finalize().as_bytes()
+}
+
 #[derive(Debug)]
 pub(super) struct DatabaseLock {
     // Never unlink LOCK: contenders must always lock the same stable inode.

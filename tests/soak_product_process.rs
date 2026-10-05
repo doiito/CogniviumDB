@@ -5,6 +5,9 @@ use std::process::{Command, Output};
 
 use cognivium_soak_certification::{CertificationDecision, ReportStatus, SoakStore};
 
+#[path = "soak_product_process/format_admission.rs"]
+mod format_admission;
+
 fn run(binary: &Path, arguments: &[&str]) -> Output {
     let output = Command::new(binary).args(arguments).output().unwrap();
     assert!(
@@ -140,6 +143,13 @@ fn root_soak_runs_three_real_process_windows_on_the_workspace_filesystem() {
     let inspection = SoakStore::inspect(&control).unwrap();
     assert_eq!(inspection.aggregate.event_count, 3);
     assert_eq!(inspection.aggregate.final_database_head, 6);
+    let mut root_format_hash = blake3::Hasher::new();
+    root_format_hash.update(b"cognivium-database-root-format-v1\0");
+    root_format_hash.update(&fs::read(database.join("FORMAT")).unwrap());
+    assert_eq!(
+        cogniviumdb::database_root_format_digest(),
+        *root_format_hash.finalize().as_bytes()
+    );
     assert_eq!(
         inspection.aggregate.decision,
         CertificationDecision::SmokeOnly

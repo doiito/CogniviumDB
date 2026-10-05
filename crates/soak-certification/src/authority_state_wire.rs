@@ -10,11 +10,13 @@ use crate::fixed_wire::{
 };
 use crate::{Coverage, OperationCounts, SoakAggregate, SoakPlan, WorkloadPlan};
 
-pub const AUTHORITY_STATE_BYTES: usize = 1_024;
+pub const AUTHORITY_STATE_BYTES: usize = crate::formats::AUTHORITY_STATE.fixed_bytes();
 const HEADER_BYTES: usize = 256;
 const MAGIC: [u8; 8] = *b"CVSOAKS1";
-const FORMAT_MAJOR: u16 = 1;
-const FORMAT_MINOR: u16 = 0;
+const FORMAT_MAJOR: u16 = crate::formats::AUTHORITY_STATE.major();
+const FORMAT_MINOR: u16 = crate::formats::AUTHORITY_STATE
+    .minor()
+    .expect("state has a minor version");
 const HAS_EVENT: u32 = 1 << 0;
 const HAS_DIAGNOSTIC: u32 = 1 << 1;
 const KNOWN_FLAGS: u32 = HAS_EVENT | HAS_DIAGNOSTIC;

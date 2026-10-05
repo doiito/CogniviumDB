@@ -10,7 +10,7 @@ use crate::paths::RuntimeRoots;
 
 const CONFIG_DOMAIN: &[u8] = b"cognivium-soak-runtime-config-v1";
 const DATABASE_IDENTITY_DOMAIN: &[u8] = b"cognivium-soak-database-identity-v1";
-const FORMAT_SET_DOMAIN: &[u8] = b"cognivium-soak-expected-format-set-v1";
+const FORMAT_SET_DOMAIN: &[u8] = b"cognivium-soak-expected-format-set-v2\0";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuntimeConfig {
@@ -93,12 +93,25 @@ impl RuntimeConfig {
 pub fn expected_formats_digest() -> [u8; 32] {
     let mut hasher = blake3::Hasher::new();
     hasher.update(FORMAT_SET_DOMAIN);
-    hasher.update(b"database-root\0major=1\0");
+    hasher.update(b"database-root\0");
+    hasher.update(&cogniviumdb::database_root_format_digest());
     hasher.update(b"paged-vector\0");
     hasher.update(&PAGED_VECTOR_FORMAT.major.to_le_bytes());
     hasher.update(&PAGED_VECTOR_FORMAT.minor.to_le_bytes());
-    hasher.update(b"\0soak-plan=1.0\0soak-workload=1.0\0soak-event=1.1\0");
+    hasher.update(b"\0soak-control\0");
+    hasher.update(&cognivium_soak_certification::control_formats_digest());
     *hasher.finalize().as_bytes()
+}
+
+/// Shared supervisor/worker admission; no filesystem or model access.
+pub fn validate_expected_formats(plan: &SoakPlan) -> cognivium_common::Result<()> {
+    if plan.expected_formats_digest != expected_formats_digest() {
+        return Err(cognivium_common::StableError::new(
+            "SOAK_UNSUPPORTED_FORMAT",
+            "expected format set differs from this executable; initialize a new run",
+        ));
+    }
+    Ok(())
 }
 
 fn put_path(output: &mut Vec<u8>, path: &Path) -> Result<()> {
@@ -121,5 +134,55 @@ mod tests {
             (PAGED_VECTOR_FORMAT.major, PAGED_VECTOR_FORMAT.minor),
             (1, 3)
         );
+    }
+
+    #[test]
+    fn format_admission_rejects_legacy_labels_and_any_digest_bit_change() {
+        use crate::cli::{Cli, Command};
+        use clap::Parser;
+        let cli = Cli::try_parse_from([
+            "cognivium-soak",
+            "init",
+            "--control-root",
+            "/control",
+            "--database-root",
+            "/database",
+            "--backup-root",
+            "/backups",
+            "--restore-root",
+            "/restores",
+            "--revision",
+            "0123456789012345678901234567890123456789",
+        ])
+        .unwrap();
+        let Command::Init(args) = cli.command else {
+            panic!("init arguments");
+        };
+        let workload = crate::profile::build_workload(&args).unwrap();
+        let mut plan = crate::profile::build_plan(&args, &workload, [7; 32], [9; 16]).unwrap();
+        validate_expected_formats(&plan).unwrap();
+        let current = plan.expected_formats_digest;
+        let mut old = blake3::Hasher::new();
+        old.update(b"cognivium-soak-expected-format-set-v1");
+        old.update(b"database-root\0major=1\0paged-vector\0");
+        old.update(&1_u16.to_le_bytes());
+        old.update(&3_u16.to_le_bytes());
+        old.update(b"\0soak-plan=1.0\0soak-workload=1.0\0soak-event=1.1\0");
+        plan.expected_formats_digest = *old.finalize().as_bytes();
+        assert_ne!(plan.expected_formats_digest, current);
+        assert_eq!(
+            validate_expected_formats(&plan).unwrap_err().code,
+            "SOAK_UNSUPPORTED_FORMAT"
+        );
+        for bit in 0..256 {
+            plan.expected_formats_digest = current;
+            plan.expected_formats_digest[bit / 8] ^= 1 << (bit % 8);
+            assert_eq!(
+                validate_expected_formats(&plan).unwrap_err().code,
+                "SOAK_UNSUPPORTED_FORMAT"
+            );
+        }
+        plan.expected_formats_digest = current;
+        validate_expected_formats(&plan).unwrap();
     }
 }

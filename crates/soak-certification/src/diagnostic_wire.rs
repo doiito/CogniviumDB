@@ -8,7 +8,11 @@ use crate::fixed_wire::{
 };
 use crate::{AttemptDiagnostic, FailureStage};
 
-pub const DIAGNOSTIC_BYTES: usize = 512;
+pub const DIAGNOSTIC_BYTES: usize = crate::formats::DIAGNOSTIC.fixed_bytes();
+const MAJOR: u16 = crate::formats::DIAGNOSTIC.major();
+const MINOR: u16 = crate::formats::DIAGNOSTIC
+    .minor()
+    .expect("diagnostic has a minor version");
 const HEADER_BYTES: usize = 128;
 const MAGIC: [u8; 8] = *b"CVSOAKD1";
 const EXIT_CODE_PRESENT: u16 = 1 << 0;
@@ -31,8 +35,8 @@ fn integrity() -> IntegrityLayout {
 pub(crate) fn encode(diagnostic: &AttemptDiagnostic) -> Result<Vec<u8>> {
     let mut output = vec![0_u8; DIAGNOSTIC_BYTES];
     output[..8].copy_from_slice(&MAGIC);
-    put_u16(&mut output, 8, 1);
-    put_u16(&mut output, 10, 0);
+    put_u16(&mut output, 8, MAJOR);
+    put_u16(&mut output, 10, MINOR);
     put_u32(&mut output, 12, HEADER_BYTES as u32);
     put_u32(&mut output, 16, DIAGNOSTIC_BYTES as u32);
     let payload = &mut output[HEADER_BYTES..];
@@ -65,8 +69,8 @@ pub(crate) fn encode(diagnostic: &AttemptDiagnostic) -> Result<Vec<u8>> {
 pub(crate) fn decode(bytes: &[u8]) -> Result<(AttemptDiagnostic, [u8; 32])> {
     if bytes.len() != DIAGNOSTIC_BYTES
         || bytes[..8] != MAGIC
-        || read_u16(bytes, 8)? != 1
-        || read_u16(bytes, 10)? != 0
+        || read_u16(bytes, 8)? != MAJOR
+        || read_u16(bytes, 10)? != MINOR
         || read_u32(bytes, 12)? != HEADER_BYTES as u32
         || read_u32(bytes, 16)? != DIAGNOSTIC_BYTES as u32
         || bytes[92..HEADER_BYTES].iter().any(|value| *value != 0)

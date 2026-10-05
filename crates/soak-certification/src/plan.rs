@@ -3,8 +3,10 @@ use cognivium_common::Result;
 use crate::error::{invalid, limit};
 use crate::wire;
 
-pub const PLAN_FORMAT_MAJOR: u16 = 1;
-pub const PLAN_FORMAT_MINOR: u16 = 1;
+pub const PLAN_FORMAT_MAJOR: u16 = crate::formats::PLAN.major();
+pub const PLAN_FORMAT_MINOR: u16 = crate::formats::PLAN
+    .minor()
+    .expect("plan has a minor version");
 pub const NANOS_PER_HOUR: u64 = 3_600_000_000_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
