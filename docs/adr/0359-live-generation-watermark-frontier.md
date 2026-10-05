@@ -3,7 +3,7 @@
 - 状态：Accepted；implementation pending
 - 日期：2026-10-05
 - 关联：ADR-0031、0356、0357、0358
-- 实施顺序：ADR-0357完整回归完成后，优先于ADR-0358实现
+- 实施顺序：独立工作树允许先行实现和组件验证；合入主线须等待ADR-0357完整回归结束，优先于ADR-0358
 
 ## 问题与复杂度要求
 
@@ -48,3 +48,19 @@ EventuallyConsistent图分析仍只能由其显式生命周期推进，保持首
 6. 仍需原生x64/ARM64、长期轮转/回收、完整进程RSS与前台查询干扰；测试文件和报告使用持久目录。
 
 在证据完整前状态保持Partial，不用小目录功能通过推断长期性能已完成。新模块、测试及基准按职责拆分，每文件保持3,000行以内。
+
+## 实施细节与预先冻结的性能门槛
+
+完整目录验证采用只读guard、逐项deadline检查和双向membership/active映射核对，不分配历史record副本；
+Engine完整verify在已有一致性读锁内调用，并遵守index scrub与调用者的较早deadline。它不进入普通commit路径。
+activate/rollback在任何修改前复核目标与前代的状态和membership，异常时保持三种状态集合均不变。
+
+CPU基准保持八个replayable成员（两种consistency各四个），另一个eventual成员不推进；历史终态数为0、4,096、65,536。
+旧参考使用原先两次独立加锁、每桶先检查再更新的全量扫描；候选直接调用正式`advance_replayable`。
+每对两臂执行相同数量的单调commit，交替先后，计时外比较全部序列化authority、active映射及派生集合。
+每个case先校准到两臂各至少10 ms且线程CPU可测，再固定相同batch次数收集30对，保存batch次数及逐次wall/CPU。
+
+预设软件准入：0历史的P95 wall和CPU单次额外成本均不超过1,000 ns；4,096/65,536历史的配对平均CPU变化
+95% bootstrap上界不高于-50%，且P95 wall/CPU均不高于旧参考的50%。计数不可用或为零不算通过。
+全量等价性为硬门禁；保留每次运行报告，失败不得覆盖或通过放宽门槛掩盖。frontier内存仅报告key对象和字符串容量
+的可核验下界，明确排除BTree节点、allocator和全进程RSS；总RSS及物理介质/双原生仍单独开放。
