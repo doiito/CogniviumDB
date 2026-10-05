@@ -4,7 +4,9 @@ use cogniviumdb::model::EvidenceBundle;
 
 use super::super::memory_witness::MemoryWitness;
 use super::analytics_oracle::{self, GraphAnalyticsExpectation};
-use super::memory_oracle::{self, MemoryFullTextExpectation};
+use super::memory_oracle;
+use super::memory_query::MemoryIndexExpectation;
+use super::memory_temporal_oracle;
 use super::resource_oracle::{self, ResourceScalarExpectation};
 use crate::window_program::WindowProgram;
 
@@ -65,7 +67,8 @@ impl ActiveIndexExpectations {
             | IndexOracle::ClaimGraph
             | IndexOracle::GraphAnalytics
             | IndexOracle::Resource
-            | IndexOracle::MemoryFullText => Ok(()),
+            | IndexOracle::MemoryFullText
+            | IndexOracle::MemoryTemporal => Ok(()),
             _ => Err(AppError::invalid(
                 "selected index lifecycle slot has no production typed query oracle",
             )),
@@ -158,11 +161,12 @@ impl ActiveIndexExpectations {
         workload: &WorkloadPlan,
         program: &WindowProgram,
     ) -> Result<Self> {
-        if self
-            .entries
-            .iter()
-            .any(|entry| entry.kind == IndexOracle::MemoryFullText)
-        {
+        if self.entries.iter().any(|entry| {
+            matches!(
+                entry.kind,
+                IndexOracle::MemoryFullText | IndexOracle::MemoryTemporal
+            )
+        }) {
             self.memory_witness = Some(MemoryWitness::from_window(workload, program, 0)?);
         }
         Ok(self)
@@ -174,27 +178,42 @@ impl ActiveIndexExpectations {
         workload: &WorkloadPlan,
         head: u64,
     ) -> Result<Vec<cogniviumdb::model::MemorySearchResponse>> {
-        let Some(entry) = self
-            .entries
-            .iter()
-            .find(|entry| entry.kind == IndexOracle::MemoryFullText)
-        else {
+        let Some((witness, expectation)) = self.bound_memory(IndexOracle::MemoryFullText)? else {
             return Ok(Vec::new());
         };
+        memory_oracle::validate(database, workload, head, witness, expectation)
+    }
+
+    pub(crate) fn validate_memory_temporal(
+        &self,
+        database: &Database,
+        workload: &WorkloadPlan,
+        head: u64,
+    ) -> Result<Vec<cogniviumdb::model::MemorySearchResponse>> {
+        let Some((witness, expectation)) = self.bound_memory(IndexOracle::MemoryTemporal)? else {
+            return Ok(Vec::new());
+        };
+        memory_temporal_oracle::validate(database, workload, head, witness, expectation)
+    }
+
+    fn bound_memory(
+        &self,
+        kind: IndexOracle,
+    ) -> Result<Option<(&MemoryWitness, MemoryIndexExpectation)>> {
+        let Some(entry) = self.entries.iter().find(|entry| entry.kind == kind) else {
+            return Ok(None);
+        };
         let witness = self.memory_witness.as_ref().ok_or_else(|| {
-            AppError::corrupt("Memory full-text expectation has no immutable witness")
+            AppError::corrupt("Memory index expectation has no immutable witness")
         })?;
-        memory_oracle::validate(
-            database,
-            workload,
-            head,
+        Ok(Some((
             witness,
-            MemoryFullTextExpectation {
+            MemoryIndexExpectation {
                 generation: entry.generation,
                 base_snapshot: entry.base_snapshot,
                 watermark: entry.delta_watermark,
             },
-        )
+        )))
     }
 
     #[cfg(test)]
@@ -244,6 +263,13 @@ impl ActiveIndexExpectations {
                     if metrics.memory_fulltext_index_generation != entry.generation {
                         return Err(AppError::corrupt(
                             "Memory full-text runtime generation differs from the active expectation",
+                        ));
+                    }
+                }
+                IndexOracle::MemoryTemporal => {
+                    if metrics.memory_temporal_index_generation != entry.generation {
+                        return Err(AppError::corrupt(
+                            "Memory temporal runtime generation differs from the active expectation",
                         ));
                     }
                 }
@@ -350,7 +376,7 @@ impl ActiveIndexExpectations {
                 }
                 IndexOracle::GraphAnalytics => {}
                 IndexOracle::Resource => {}
-                IndexOracle::MemoryFullText => {}
+                IndexOracle::MemoryFullText | IndexOracle::MemoryTemporal => {}
                 _ => {
                     return Err(AppError::corrupt(
                         "unsupported index query oracle reached validation",
@@ -450,9 +476,7 @@ mod tests {
 
     #[test]
     fn only_typed_lifecycle_oracles_are_admitted_and_the_set_is_bounded() {
-        for kind in [IndexOracle::MemoryTemporal, IndexOracle::LearnedSparse] {
-            assert!(ActiveIndexExpectations::ensure_supported(kind).is_err());
-        }
+        assert!(ActiveIndexExpectations::ensure_supported(IndexOracle::LearnedSparse).is_err());
         for kind in [
             IndexOracle::ClaimFullText,
             IndexOracle::ClaimVector,
@@ -460,6 +484,7 @@ mod tests {
             IndexOracle::GraphAnalytics,
             IndexOracle::Resource,
             IndexOracle::MemoryFullText,
+            IndexOracle::MemoryTemporal,
         ] {
             assert!(ActiveIndexExpectations::ensure_supported(kind).is_ok());
         }

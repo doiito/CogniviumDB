@@ -45,6 +45,9 @@ pub(crate) fn execute(
         for response in expectation.validate_memory_fulltext(database, workload, expected_head)? {
             oracle.memory_search(b"memory-fulltext-rotation", &response)?;
         }
+        for response in expectation.validate_memory_temporal(database, workload, expected_head)? {
+            oracle.memory_search(b"memory-temporal-rotation", &response)?;
+        }
         for response in
             expectation.validate_resource_scalar(database, workload, expected_head, ingests)?
         {

@@ -12,7 +12,6 @@ pub(super) enum IndexConfigProfile {
     ClaimGraph,
     PagedGraphAnalytics,
     ScalarV1,
-    Empty,
     LearnedSparseRuntime,
 }
 
@@ -91,7 +90,7 @@ const ROTATION: [IndexLifecycleSpec; 8] = [
         slot: 6,
         index_id: "memory-temporal",
         provider: "builtin.scalar",
-        config: IndexConfigProfile::Empty,
+        config: IndexConfigProfile::ScalarV1,
         oracle: IndexOracle::MemoryTemporal,
         persistent_artifact: false,
     },
@@ -160,7 +159,6 @@ pub(super) fn provider_config(
             paged_graph_analytics_config(plan, workload, context)
         }
         IndexConfigProfile::ScalarV1 => Ok(json!({})),
-        IndexConfigProfile::Empty => Ok(json!({})),
         IndexConfigProfile::LearnedSparseRuntime => Err(AppError::invalid(
             "learned-sparse lifecycle slot requires a verified runtime-bound provider config",
         )),
@@ -517,6 +515,14 @@ mod tests {
         );
         let resource = provider_config(&ROTATION[4], &plan, &workload, empty).unwrap();
         assert_eq!(ROTATION[4].config, IndexConfigProfile::ScalarV1);
+        assert_eq!(ROTATION[6].config, IndexConfigProfile::ScalarV1);
+        assert_eq!(
+            provider_config(&ROTATION[6], &plan, &workload, empty).unwrap(),
+            json!({})
+        );
+        assert_eq!(ROTATION[6].index_id, "memory-temporal");
+        assert_eq!(ROTATION[6].provider, ROTATION[4].provider);
+        assert!(!ROTATION[6].persistent_artifact);
         assert_eq!(ROTATION[4].provider, "builtin.scalar");
         assert_eq!(resource, json!({}));
         assert!(provider_config(&ROTATION[3], &plan, &workload, empty).is_err());

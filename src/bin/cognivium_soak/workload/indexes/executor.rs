@@ -564,6 +564,7 @@ mod tests {
             (15, 337, "claim-graph-analytics"),
             (19, 428, "resource-current"),
             (23, 519, "memory-fulltext"),
+            (27, 610, "memory-temporal"),
         ] {
             for committed_prefix in 1..=3 {
                 let (plan, workload, request, program) =
@@ -578,7 +579,10 @@ mod tests {
                     .unwrap();
                 let spec = *select(request.sequence, workload.index_every_windows).unwrap();
                 assert_eq!(spec.index_id, expected_index);
-                if spec.oracle == IndexOracle::MemoryFullText {
+                if matches!(
+                    spec.oracle,
+                    IndexOracle::MemoryFullText | IndexOracle::MemoryTemporal
+                ) {
                     let memory_commits = u64::from(workload.memory_operations_per_window) * 2
                         + u64::from(workload.tenant_count);
                     seed_to_head(
@@ -697,6 +701,19 @@ mod tests {
                     assert_eq!(
                         expectation
                             .validate_memory_fulltext(
+                                &reopened,
+                                &workload,
+                                program.database_head_after()
+                            )
+                            .unwrap()
+                            .len(),
+                        7
+                    );
+                }
+                if spec.oracle == IndexOracle::MemoryTemporal {
+                    assert_eq!(
+                        expectation
+                            .validate_memory_temporal(
                                 &reopened,
                                 &workload,
                                 program.database_head_after()

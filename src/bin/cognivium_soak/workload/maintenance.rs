@@ -120,6 +120,11 @@ pub(crate) fn execute(
                             workload,
                             database_head_after,
                         )?;
+                        expectation.validate_memory_temporal(
+                            restored_database,
+                            workload,
+                            database_head_after,
+                        )?;
                     }
                     Ok(())
                 },

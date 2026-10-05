@@ -55,6 +55,12 @@ impl MemoryWitness {
             .ok_or_else(|| AppError::limit("Memory witness event range overflows"))
     }
 
+    pub(crate) fn event_previous(&self) -> Result<i64> {
+        self.event_time
+            .checked_sub(1)
+            .ok_or_else(|| AppError::limit("Memory witness lower range underflows"))
+    }
+
     pub(crate) fn write_request(&self) -> MemoryWriteRequest {
         MemoryWriteRequest {
             id: Some(self.id.clone()),
@@ -147,6 +153,7 @@ mod tests {
         assert_eq!(second.commit_seq, 19);
         assert_eq!(first.event_time, 1);
         assert_eq!(first.event_end().unwrap(), 2);
+        assert_eq!(first.event_previous().unwrap(), 0);
         assert_eq!(first.kind, MemoryKind::Episodic);
         assert_eq!(second.kind, MemoryKind::Procedural);
         assert_ne!(first.id, second.id);
@@ -164,5 +171,7 @@ mod tests {
         let mut overflow = first;
         overflow.event_time = i64::MAX;
         assert!(overflow.event_end().is_err());
+        overflow.event_time = i64::MIN;
+        assert!(overflow.event_previous().is_err());
     }
 }

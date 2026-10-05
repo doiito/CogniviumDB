@@ -15,6 +15,8 @@ mod maintenance;
 mod memory;
 #[cfg(test)]
 mod memory_rotation_tests;
+#[cfg(test)]
+mod memory_temporal_rotation_tests;
 mod memory_witness;
 mod planned_identity;
 #[cfg(test)]

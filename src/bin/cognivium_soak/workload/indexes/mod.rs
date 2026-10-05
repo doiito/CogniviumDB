@@ -1,6 +1,10 @@
 mod analytics_oracle;
 mod executor;
 mod memory_oracle;
+mod memory_query;
+#[cfg(test)]
+mod memory_query_tests;
+mod memory_temporal_oracle;
 mod oracle;
 mod registry;
 mod resource_oracle;
