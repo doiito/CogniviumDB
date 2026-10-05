@@ -135,7 +135,8 @@ Claim图generation，PageRank/WCC分别覆盖score与membership分页文件，�
 ADR-0356已完成第五槽Resource Scalar四类物理查询、Structural scrub、20窗口head 455及五槽15个前缀的完整软件验收。
 ADR-0357已实现第六槽Memory分页全文：24/25窗口head 546/566、base snapshot 543、七类公开typed查询、六槽18个
 已提交前缀、原库重开与backup/restore专项通过；本轮完整workspace及660场既有Core故障恢复矩阵最终退出0，关闭第六槽软件验收。
-第七槽Memory temporal和第八槽learned-sparse尚未接入。历史章节的测试数和“其余槽”只描述对应日期，当前统一状态见
+ADR-0358第七槽Memory temporal已实现，29窗口head 637/657、七槽21前缀及重开/备份恢复专项通过，完整合并回归待验收。
+第八槽learned-sparse尚未接入。历史章节的测试数和“其余槽”只描述对应日期，当前统一状态见
 [需求追踪矩阵](../REQUIREMENTS_TRACEABILITY.md)。完整profile、专属故障/性能、双原生和长期物理证据仍开放。
 
 ## 不采用

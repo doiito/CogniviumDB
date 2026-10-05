@@ -2,7 +2,7 @@
 
 日期：2026-10-05。范围：ADR-0359的目录CPU/生命周期合同，不代表完整生产验收。
 
-状态：独立分支实现、组件验证、ARM64交叉检查及30对CPU基准通过；尚未合入主线，完整引擎回归尚未执行。
+状态：独立组件、ARM64交叉检查及30对CPU基准通过；已由`909944f4`合入主线，当前完整引擎回归待验收。
 设计提交`1c7f8727`，实现提交`079484d0`，引擎无用import清理提交`bfa74ac3`。
 
 ## 实现边界
@@ -28,6 +28,8 @@
 4. 架构门禁通过（每源文件不超过3,000行、依赖方向、安全核心、固定工具链及72个授权handler）；正式文档门禁通过。
 5. `./scripts/check-arm64-cross.sh -j 2`完整workspace/all-target/all-feature检查退出0；使用
    `/base-devp/rust-builder-linux-musl-14.2.0` AArch64 musl GCC 14.2.0，不代表原生ARM64执行。
+6. 合入后ADR-0358的35项soak测试通过，包含六槽25窗口、七槽29窗口、七槽21个已提交前缀恢复及backup/restore。
+   这不替代当前合并代码的完整workspace和生产门禁。
 
 ## 性能实验（通过，限定目录CPU范围）
 
@@ -53,7 +55,7 @@ Virtual Disk上的ext4；本结果不代表数据库端到端吞吐、HDD随机I
 
 ## 尚未关闭
 
-- 主线第六槽完整回归完成后的合入，以及当前实现下的引擎在线/WAL/backup、六槽25窗口/18前缀、完整workspace和production/E2E；
+- 当前合并实现下的完整引擎回归、workspace和production/E2E；
 - 原生x64/ARM64长期轮转、总目录/进程RSS、前台查询干扰和物理介质长稳。
 
 该优化不读取或校验历史文件内容，不替代payload Hash、Merkle或完整artifact scrub；不能从CPU基准推断HDD性能。

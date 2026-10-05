@@ -1,6 +1,6 @@
 # ADR 0358：Production Complete Memory时间与属性索引轮转
 
-- 状态：Accepted；implementation pending
+- 状态：Implemented；29窗口/21前缀专项通过，完整合并回归待验收
 - 日期：2026-10-05
 - 关联：ADR-0088、0350～0357
 
