@@ -34,7 +34,8 @@ Production业务Resource除既有`soak_identity`与`knowledge_claim_id`外，新
 - `soak_window`：`source_sequence`的JSON unsigned number；
 - `soak_ordinal`：窗口内ordinal的JSON unsigned number；
 - `soak_commit_seq`：该Resource mutation的计划提交序位；它在全库唯一，用于不依赖tenant/window比例的单行数值Range证明；
-- `valid_from = 1`：明确进入Temporal半开区间索引，`valid_to`缺失表示无穷。
+- `valid_from = source_sequence`、`valid_to = source_sequence + 1`：形成计划驱动的半开窗口区间，使Temporal路径具有真实选择性；
+  `u64`到`i64`及加法都必须checked，越界在写入前失败关闭。
 
 这些字段参与原请求和同key重放，不增加提交数，也不从当前时钟或进程状态取值。Resource读回继续逐字段等于请求，从而证明新增shape
 已经耐久提交。数值超出JSON精确表示不影响Provider的十进制定序；查询参数直接复用同一`u64`值，解析为统一`OrderedNumber`。
@@ -46,7 +47,7 @@ Production业务Resource除既有`soak_identity`与`knowledge_claim_id`外，新
 1. Exact：`attr.knowledge_claim_id = $claim`；
 2. bounded numeric Range：`attr.soak_commit_seq >= $commit AND attr.soak_commit_seq <= $commit`；
 3. Prefix：`id STARTS WITH $resource_id`，完整稳定Resource ID作为前缀以得到唯一预期行；
-4. Temporal：无WHERE条件、`valid_time = 1`，要求至少包含当前Resource。
+4. Temporal：无WHERE条件、`valid_time = source_sequence`，要求至少包含当前Resource。
 
 前三个查询必须只返回预期Resource ID；Temporal结果必须包含它。四个响应都要求：
 
