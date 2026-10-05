@@ -55,7 +55,7 @@ Virtual Disk上的ext4；本结果不代表数据库端到端吞吐、HDD随机I
 
 ## 尚未关闭
 
-- 当前合并实现下的完整引擎回归、workspace和production/E2E；
+- 当前合并实现的production构建及三组E2E已通过；完整workspace回归正在运行，尚待最终退出码；
 - 原生x64/ARM64长期轮转、总目录/进程RSS、前台查询干扰和物理介质长稳。
 
 该优化不读取或校验历史文件内容，不替代payload Hash、Merkle或完整artifact scrub；不能从CPU基准推断HDD性能。

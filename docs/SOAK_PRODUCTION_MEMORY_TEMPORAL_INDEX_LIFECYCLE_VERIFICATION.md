@@ -2,7 +2,7 @@
 
 日期：2026-10-05。范围：ADR-0358第七槽的软件合同。
 
-状态：实现与专项通过；完整workspace、production和E2E待本轮验证，尚未关闭软件验收。
+状态：实现、专项、production和三组E2E通过；完整workspace回归正在运行，尚未关闭软件验收。
 设计为ADR-0358（初版`3d881cb7`，细化`ae3f0764`），实现提交`52b1a5a8`；包含已合入的ADR-0359目录推进优化。
 
 ## 实现及正确性证据
@@ -34,7 +34,11 @@
 - 引擎图分析3项、Memory 4项及verify/deadline 2项回归通过，覆盖普通提交目录/runtime一致性、stale trigger保持、WAL及备份恢复；
 - 固定GCC ARM64交叉检查通过（51.35秒）；仅证明交叉检查，不代表原生ARM64运行；
 - 五语言SDK合同、边界及可复现打包检查通过，最终`CLIENT SDK PASS`，进程退出0；
-- production构建正在运行，SDK/daemon/MCP三组E2E及完整workspace回归尚待完成。
+- production全目标/全特性构建通过（45分20秒），最终退出0；
+- SDK/daemon/MCP三组真实进程E2E均通过，分别最终退出0；
+- 完整workspace/all-target/all-feature回归已启动，仍待最终退出码；不可将旧第六槽结果当作本轮结果。
+
+本轮完整门禁启动于主线`0bbe2699`，实现仍为`52b1a5a8`加已合入的目录优化；此后只更新文档，不改动该工作树源码。
 
 日志位于`target/verification/adr-0358/`。本机Rust 1.98.1、GCC `/usr/local/gcc-14.2.0`，ARM64使用
 `/base-devp/rust-builder-linux-musl-14.2.0`的AArch64 musl GCC 14.2.0。功能数据和报告位于持久工作区，不使用tmpfs性能作为HDD证据。
