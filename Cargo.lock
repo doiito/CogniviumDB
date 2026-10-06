@@ -730,6 +730,9 @@ dependencies = [
  "fastembed",
  "ort",
  "rustix",
+ "serde",
+ "serde_json",
+ "tokenizers",
 ]
 
 [[package]]
@@ -1256,7 +1259,9 @@ dependencies = [
  "cognivium-vector-rabitq-kernel",
  "cognivium-vector-segmented-exact",
  "cognivium-wal",
+ "fastembed",
  "futures-core",
+ "ort",
  "rustix",
  "serde",
  "serde_json",

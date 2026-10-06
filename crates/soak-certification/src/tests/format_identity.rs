@@ -83,7 +83,7 @@ fn every_real_encoder_agrees_with_its_descriptor() {
     );
 }
 
-fn directory_snapshot(root: &Path) -> BTreeMap<PathBuf, (bool, u32, Vec<u8>)> {
+pub(super) fn directory_snapshot(root: &Path) -> BTreeMap<PathBuf, (bool, u32, Vec<u8>)> {
     fn visit(root: &Path, path: &Path, output: &mut BTreeMap<PathBuf, (bool, u32, Vec<u8>)>) {
         let metadata = fs::symlink_metadata(path).unwrap();
         assert!(!metadata.is_symlink());

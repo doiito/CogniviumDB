@@ -22,7 +22,8 @@ pub const MANIFEST_FILE: &str = "model-bundle.json";
 pub const MODEL_BUNDLE_SCHEMA_VERSION: u16 = 2;
 const HASH_BUFFER_BYTES: usize = 128 * 1024;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct ModelBundleLimits {
     pub maximum_manifest_bytes: u64,
     pub maximum_file_bytes: u64,

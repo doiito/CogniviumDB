@@ -2,6 +2,10 @@
 
 ## 启动与停止
 
+可选离线稀疏推理的服务、维护和长稳配置共用`--learned-sparse-config` / `COGNIVIUM_LEARNED_SPARSE_CONFIG`。
+部署前阅读[离线运行时配置](LEARNED_SPARSE_RUNTIME_CONFIGURATION.md)，必须替换示例占位摘要并保持计划身份一致；
+配置入口与真实模型/完整生产验收分开记录。
+
 生产使用专用系统用户和仅该用户可读写的数据目录。服务收到 SIGTERM 后停止接收请求；每笔已确认事务此前已独立同步，无需依赖优雅退出保证耐久性。API key 通过进程环境或编排平台 secret 注入，不写入仓库。
 
 `COGNIVIUM_API_KEYS` 的 legacy `key=tenant` 记录为升级兼容 owner，启动日志会报告 `legacy_owner_entries`；最小权限部署使用 `key=tenant|subject=...|roles=...` 扩展记录。角色集合、`allow`、`deny`、`purposes`、`workspaces`、`resources` 用 `+` 分隔，记录仍用逗号分隔；保留分隔符不能出现在扩展值中。所有记录必须使用相同非零 `policy_generation`。未知/重复字段、重复凭证、空能力、无效时间窗和已过期配置都会在开库前拒绝。token 仅以 BLAKE3 摘要保留；配置原文、Authorization header 和摘要不进入日志。

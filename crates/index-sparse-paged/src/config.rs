@@ -67,6 +67,13 @@ pub struct PagedSparseConfig {
 }
 
 impl PagedSparseConfig {
+    /// Lower bound for a nonempty query under the configured posting read envelope.
+    /// Concurrent requests, more candidates and full semantic scrub need additional memory.
+    pub fn minimum_query_memory_bytes(&self) -> Result<usize> {
+        self.validate()?;
+        crate::query::query_memory_bytes(self.query, 1, 1)
+    }
+
     pub fn validate(&self) -> Result<()> {
         self.model.validate()?;
         self.build.validate()?;

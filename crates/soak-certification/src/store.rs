@@ -111,7 +111,6 @@ impl SoakStore {
         let root = root.as_ref().to_path_buf();
         require_real_directory(&root, "soak root")?;
         validate_root_namespace(&root)?;
-        crate::report_store::require_unsealed_for_writer(&root)?;
         let lock_path = root.join(LOCK_FILE);
         require_real_file(&lock_path, "soak lock")?;
         let lock = OpenOptions::new()
@@ -127,10 +126,10 @@ impl SoakStore {
             return Err(io("lock soak store", error));
         }
         validate_root_namespace(&root)?;
-        crate::report_store::require_unsealed_for_writer(&root)?;
 
         let (plan, workload, plan_digest) = load_control_identity(&root)?;
         validate(&plan, &workload)?;
+        crate::report_store::require_unsealed_for_writer(&root)?;
         let mut authority_state =
             AuthorityStateStore::open(&root.join(STATE_DIRECTORY), &plan, &workload, hooks)?;
 

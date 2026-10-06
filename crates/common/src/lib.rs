@@ -127,6 +127,24 @@ pub struct Digest {
 }
 
 impl Digest {
+    /// Opt-in strict fields for configuration contracts; ordinary wire users
+    /// retain the existing Deserialize implementation.
+    pub fn deserialize_strict<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Fields {
+            algorithm: String,
+            value: String,
+        }
+        let fields = Fields::deserialize(deserializer)?;
+        Ok(Self {
+            algorithm: fields.algorithm,
+            value: fields.value,
+        })
+    }
+
     pub fn blake3(bytes: &[u8]) -> Self {
         Self {
             algorithm: "blake3".into(),

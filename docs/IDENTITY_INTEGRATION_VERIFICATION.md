@@ -34,7 +34,7 @@
 实现`aea9abde`已通过shell语法检查，错误CC和错误CXX分别在Cargo执行前退出127；日志为
 `abi-invalid-cc.log`和`abi-invalid-cxx.log`。真实C11/C++17链接和sanitizer仍随组合完整ABI门禁执行。
 
-## 保持开放
+## 已执行结果与开放项
 
 组合日志目录为`target/verification/identity-integration/`。门禁从`9a36fcd3`启动，后续仅更新文档；
 用户未提交的`.gitignore`两项规则保留，没有混入实现提交。格式、架构/工具链和正式文档已通过；
@@ -52,8 +52,9 @@ SDK E2E首次退出7，日志仅有server log标题，无服务就绪成功证�
 该证据关闭本基线组合软件重检，不抹去首次连接失败，也不替代重复startup时延或长期稳定性认证。
 不把分支测试移记为组合通过。
 
-ADR-0361重复时延失败、物理HDD、原生x64/ARM64互产互读、真实模型推理与质量/RSS、长期性能/稳定性；
-daemon/soak共用离线runtime配置入口已由ADR-0363在独立分支通过隔离软件门禁，尚未合入；
-真实模型测试分支发现输出名panic和实际opset准入缺口，已按ADR-0365先设计再修复，尚无该修复通过结论。
+ADR-0361重复时延失败、物理HDD、原生x64/ARM64互产互读、质量/RSS、长期性能/稳定性仍开放。
+后续ADR-0363共用离线runtime与ADR-0364～0366真实模型修复现随`29004c0a`合入；
+真实模型隔离Engine生命周期、组件/config、strict Clippy和ARM64交叉已通过，记录于`REAL_SPARSE_MODEL_VERIFICATION.md`。
+该新增组合须按`SPARSE_REAL_MODEL_INTEGRATION_VERIFICATION.md`独立重检，不复用本旧基线的完整通过结论。
 learned-sparse第八槽、完整retention及production profile仍需继续实现。
 不因本次两个身份修复合并而宣称整体已达到生产级。

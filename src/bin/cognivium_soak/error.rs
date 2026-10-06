@@ -55,6 +55,12 @@ impl From<cognivium_common::StableError> for AppError {
     }
 }
 
+impl From<AppError> for cognivium_common::StableError {
+    fn from(error: AppError) -> Self {
+        Self::new(error.code, error.message)
+    }
+}
+
 impl From<cogniviumdb::Error> for AppError {
     fn from(error: cogniviumdb::Error) -> Self {
         Self::new("SOAK_DATABASE", error.to_string())

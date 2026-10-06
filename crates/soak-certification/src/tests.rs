@@ -25,6 +25,7 @@ use crate::{
 
 mod authority_state_fault_matrix;
 mod format_identity;
+mod report_admission;
 
 #[derive(Debug)]
 struct TestWorkloadProvider {

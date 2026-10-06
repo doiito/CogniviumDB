@@ -23,7 +23,18 @@ impl SoakStore {
         root: impl AsRef<Path>,
         environment: FinalReportEnvironment,
     ) -> Result<VerifiedFinalReport> {
-        publish(root.as_ref(), environment)
+        Self::publish_final_report_checked(root, environment, |_, _| Ok(()))
+    }
+
+    /// Validate the lock-held immutable identity before report recovery or
+    /// publication. The callback must be bounded, read-only and perform no I/O.
+    /// Errors and unwinds release the writer lock without modifying authority.
+    pub fn publish_final_report_checked(
+        root: impl AsRef<Path>,
+        environment: FinalReportEnvironment,
+        validate: impl FnOnce(&SoakPlan, &WorkloadPlan) -> Result<()>,
+    ) -> Result<VerifiedFinalReport> {
+        publish(root.as_ref(), environment, validate)
     }
 }
 
@@ -114,12 +125,17 @@ pub(crate) fn inspect_status(
     }
 }
 
-fn publish(root: &Path, environment: FinalReportEnvironment) -> Result<VerifiedFinalReport> {
+fn publish(
+    root: &Path,
+    environment: FinalReportEnvironment,
+    validate: impl FnOnce(&SoakPlan, &WorkloadPlan) -> Result<()>,
+) -> Result<VerifiedFinalReport> {
     require_real_directory(root, "soak root")?;
     validate_root_namespace(root)?;
     let lock = exclusive_lock(root)?;
     validate_root_namespace(root)?;
     let (plan, workload, _) = load_control_identity(root)?;
+    validate(&plan, &workload)?;
     let events = inventory_events(&root.join("events"), &plan)?;
     let diagnostics = inventory_diagnostics(&root.join("diagnostics"), &plan)?;
     if events.pending.is_some() || diagnostics.pending.is_some() {

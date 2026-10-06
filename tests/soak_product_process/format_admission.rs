@@ -12,7 +12,7 @@ fn legacy_format_digest() -> [u8; 32] {
     *hash.finalize().as_bytes()
 }
 
-fn snapshot(root: &Path) -> BTreeMap<PathBuf, (bool, u32, Vec<u8>)> {
+pub(super) fn snapshot(root: &Path) -> BTreeMap<PathBuf, (bool, u32, Vec<u8>)> {
     fn visit(root: &Path, path: &Path, files: &mut BTreeMap<PathBuf, (bool, u32, Vec<u8>)>) {
         let metadata = fs::symlink_metadata(path).unwrap();
         assert!(!metadata.is_symlink());

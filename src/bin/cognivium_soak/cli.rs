@@ -30,6 +30,8 @@ pub enum Command {
 
 #[derive(Debug, Clone, Args)]
 pub struct RuntimeRootsArgs {
+    #[command(flatten)]
+    pub learned_sparse: crate::learned_sparse_options::LearnedSparseOptions,
     #[arg(long, value_name = "ABSOLUTE_PATH")]
     pub control_root: PathBuf,
     #[arg(long, value_name = "ABSOLUTE_PATH")]

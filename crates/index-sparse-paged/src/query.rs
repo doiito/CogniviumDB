@@ -446,7 +446,7 @@ fn validate_query(
     Ok(())
 }
 
-fn query_memory_bytes(
+pub(crate) fn query_memory_bytes(
     limits: PagedSparseQueryLimits,
     candidate_cap: u64,
     query_entries: usize,

@@ -43,6 +43,9 @@ mod workload;
 
 use clap::Parser;
 
+#[path = "shared/learned_sparse_options.rs"]
+mod learned_sparse_options;
+
 use crate::cli::Cli;
 
 fn main() {

@@ -288,6 +288,8 @@ cognivium-testkit = { path = "crates/testkit", optional = true }
 tempfile = "3.27.0"
 cognivium-client = { path = "crates/client" }
 cognivium-testkit = { path = "crates/testkit" }
+fastembed = { version = "=7.1.0", default-features = false, features = ["ort-load-dynamic"] }
+ort = { version = "=2.0.0-rc.13", default-features = false, features = ["ndarray", "std", "api-24", "load-dynamic"] }
 
 
 [profile.release]

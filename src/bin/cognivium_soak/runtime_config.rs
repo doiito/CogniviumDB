@@ -4,11 +4,12 @@ use std::path::{Path, PathBuf};
 use cognivium_index_vector_paged::PAGED_VECTOR_FORMAT;
 use cognivium_soak_certification::{SoakPlan, WorkloadPlan};
 use cogniviumdb::DatabaseConfig;
+use cogniviumdb::config::LearnedSparseConfigDocument;
 
 use crate::error::{AppError, Result};
 use crate::paths::RuntimeRoots;
 
-const CONFIG_DOMAIN: &[u8] = b"cognivium-soak-runtime-config-v1";
+const CONFIG_DOMAIN: &[u8] = b"cognivium-soak-runtime-config-v2\0";
 const DATABASE_IDENTITY_DOMAIN: &[u8] = b"cognivium-soak-database-identity-v1";
 const FORMAT_SET_DOMAIN: &[u8] = b"cognivium-soak-expected-format-set-v2\0";
 
@@ -19,16 +20,22 @@ pub struct RuntimeConfig {
     restore_root: PathBuf,
     max_text_bytes: u32,
     embedding_dimensions: u16,
+    learned_sparse: Option<LearnedSparseConfigDocument>,
 }
 
 impl RuntimeConfig {
-    pub fn new(roots: &RuntimeRoots, workload: &WorkloadPlan) -> Result<Self> {
+    pub fn new(
+        roots: &RuntimeRoots,
+        workload: &WorkloadPlan,
+        learned_sparse: Option<LearnedSparseConfigDocument>,
+    ) -> Result<Self> {
         let config = Self {
             database_root: roots.database.clone(),
             backup_root: roots.backups.clone(),
             restore_root: roots.restores.clone(),
             max_text_bytes: workload.max_text_bytes,
             embedding_dimensions: workload.embedding_dimensions,
+            learned_sparse,
         };
         let _ = config.canonical_bytes()?;
         Ok(config)
@@ -49,6 +56,10 @@ impl RuntimeConfig {
         config.max_text_bytes = usize::try_from(self.max_text_bytes)
             .map_err(|_| AppError::limit("maximum text bytes exceed this platform"))?;
         config.max_embedding_dimensions = usize::from(self.embedding_dimensions);
+        config.learned_sparse = self
+            .learned_sparse
+            .as_ref()
+            .map(|doc| doc.runtime().clone());
         Ok(config)
     }
 
@@ -86,6 +97,13 @@ impl RuntimeConfig {
         put_path(&mut bytes, &self.restore_root)?;
         bytes.extend_from_slice(&self.max_text_bytes.to_le_bytes());
         bytes.extend_from_slice(&self.embedding_dimensions.to_le_bytes());
+        match &self.learned_sparse {
+            None => bytes.push(0),
+            Some(document) => {
+                bytes.push(1);
+                bytes.extend_from_slice(&document.digest());
+            }
+        }
         Ok(bytes)
     }
 }
@@ -184,5 +202,75 @@ mod tests {
         }
         plan.expected_formats_digest = current;
         validate_expected_formats(&plan).unwrap();
+    }
+
+    #[test]
+    fn sparse_runtime_is_bound_to_plan_and_shared_with_restored_database() {
+        use clap::Parser;
+        let cli = crate::cli::Cli::try_parse_from([
+            "cognivium-soak",
+            "init",
+            "--control-root",
+            "/control",
+            "--database-root",
+            "/database",
+            "--backup-root",
+            "/backups",
+            "--restore-root",
+            "/restores",
+            "--revision",
+            "0123456789012345678901234567890123456789",
+        ])
+        .unwrap();
+        let crate::cli::Command::Init(args) = cli.command else {
+            panic!("init arguments")
+        };
+        let workload = crate::profile::build_workload(&args).unwrap();
+        let roots = RuntimeRoots {
+            control: "/control".into(),
+            database: "/database".into(),
+            backups: "/backups".into(),
+            restores: "/restores".into(),
+            volatile_test_only: false,
+        };
+        let document = LearnedSparseConfigDocument::parse(
+            include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/examples/config/learned-sparse.json"
+            )),
+            &Default::default(),
+        )
+        .unwrap();
+        let disabled = RuntimeConfig::new(&roots, &workload, None).unwrap();
+        assert!(disabled.database_config().unwrap().learned_sparse.is_none());
+        let enabled = RuntimeConfig::new(&roots, &workload, Some(document.clone())).unwrap();
+        assert_ne!(disabled.digest().unwrap(), enabled.digest().unwrap());
+        let plan = crate::profile::build_plan(&args, &workload, enabled.digest().unwrap(), [9; 16])
+            .unwrap();
+        enabled.validate_plan(&plan).unwrap();
+        assert!(disabled.validate_plan(&plan).is_err());
+        let db = enabled.database_config().unwrap();
+        let restored = enabled
+            .restored_database_config(Path::new("/restores/one"))
+            .unwrap();
+        assert_eq!(db.learned_sparse.as_ref(), Some(document.runtime()));
+        assert_eq!(db.learned_sparse, restored.learned_sparse);
+        assert_eq!(restored.data_dir, Path::new("/restores/one"));
+        let mut changed = document.runtime().clone();
+        changed.query_timeout_millis += 1;
+        let changed = LearnedSparseConfigDocument::new(changed, &Default::default()).unwrap();
+        let changed = RuntimeConfig::new(&roots, &workload, Some(changed)).unwrap();
+        assert!(changed.validate_plan(&plan).is_err());
+        assert_ne!(
+            changed.database_identity(plan.run_id).unwrap(),
+            enabled.database_identity(plan.run_id).unwrap()
+        );
+        let bytes = disabled.canonical_bytes().unwrap();
+        let mut legacy = b"cognivium-soak-runtime-config-v1".to_vec();
+        legacy.extend_from_slice(&bytes[CONFIG_DOMAIN.len()..bytes.len() - 1]);
+        assert_ne!(
+            disabled.digest().unwrap(),
+            *blake3::hash(&legacy).as_bytes()
+        );
     }
 }

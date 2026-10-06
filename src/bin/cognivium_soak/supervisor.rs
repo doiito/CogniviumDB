@@ -18,8 +18,13 @@ use crate::runtime_config::{RuntimeConfig, validate_expected_formats};
 
 pub fn run(args: &RunArgs) -> Result<()> {
     let roots = RuntimeRoots::existing(&args.roots)?;
-    let mut store =
-        SoakStore::open_checked(&roots.control, |plan, _| validate_expected_formats(plan))?;
+    let sparse = args.roots.learned_sparse.load(&Default::default())?;
+    let mut store = SoakStore::open_checked(&roots.control, |plan, workload| {
+        validate_expected_formats(plan)?;
+        RuntimeConfig::new(&roots, workload, sparse.clone())
+            .and_then(|runtime| runtime.validate_plan(plan))
+            .map_err(cognivium_common::StableError::from)
+    })?;
     let authority_recovery = store.recovery_mode();
     profile::validate_for_plan(store.plan(), store.workload())?;
     profile::ensure_execution_ready(store.workload())?;
@@ -34,9 +39,8 @@ pub fn run(args: &RunArgs) -> Result<()> {
             "supervisor architecture differs from the plan",
         ));
     }
-    RuntimeConfig::new(&roots, store.workload())?.validate_plan(store.plan())?;
     let program = worker_program(args.worker_program.as_deref())?;
-    let fixed_arguments = worker_arguments(&roots);
+    let fixed_arguments = worker_arguments(&roots, args.roots.learned_sparse.path());
     let process_config = ProcessExecutorConfig::new(
         program,
         fixed_arguments,
@@ -109,8 +113,8 @@ fn worker_program(override_path: Option<&Path>) -> Result<std::path::PathBuf> {
     Ok(canonical)
 }
 
-fn worker_arguments(roots: &RuntimeRoots) -> Vec<OsString> {
-    vec![
+fn worker_arguments(roots: &RuntimeRoots, sparse_config_path: Option<&Path>) -> Vec<OsString> {
+    let mut arguments = vec![
         OsString::from("worker"),
         OsString::from("--control-root"),
         roots.control.as_os_str().to_owned(),
@@ -120,7 +124,12 @@ fn worker_arguments(roots: &RuntimeRoots) -> Vec<OsString> {
         roots.backups.as_os_str().to_owned(),
         OsString::from("--restore-root"),
         roots.restores.as_os_str().to_owned(),
-    ]
+    ];
+    if let Some(path) = sparse_config_path {
+        arguments.push(OsString::from("--learned-sparse-config"));
+        arguments.push(path.as_os_str().to_owned());
+    }
+    arguments
 }
 
 fn print_step(step: &RunnerStep, authority_recovery: AuthorityRecoveryMode) -> Result<()> {
@@ -215,5 +224,39 @@ const fn decision_name(decision: CertificationDecision) -> &'static str {
         CertificationDecision::SmokeOnly => "smoke_only",
         CertificationDecision::Incomplete => "incomplete",
         CertificationDecision::Eligible => "eligible",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+
+    #[test]
+    fn worker_configuration_path_is_forwarded_as_a_single_argument() {
+        let roots = RuntimeRoots {
+            control: "/control".into(),
+            database: "/database".into(),
+            backups: "/backups".into(),
+            restores: "/restores".into(),
+            volatile_test_only: false,
+        };
+        for path in [
+            None,
+            Some(Path::new("/configuration with spaces/runtime.json")),
+        ] {
+            let mut arguments = vec![OsString::from("cognivium-soak")];
+            arguments.extend(worker_arguments(&roots, path));
+            arguments.extend([
+                OsString::from("--soak-request"),
+                OsString::from("/control/state/request"),
+            ]);
+            let parsed = crate::cli::Cli::try_parse_from(arguments).unwrap();
+            let crate::cli::Command::Worker(args) = parsed.command else {
+                panic!("worker arguments")
+            };
+            assert_eq!(args.roots.learned_sparse.path(), path);
+            assert_eq!(args.roots.database_root, roots.database);
+        }
     }
 }
