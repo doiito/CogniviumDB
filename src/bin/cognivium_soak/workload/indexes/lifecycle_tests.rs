@@ -97,11 +97,14 @@ fn production_program(
     (plan, workload, request, program)
 }
 
-fn seed_to_head(database: &Database, dimensions: u16, head: u64) {
+fn seed_to_head(database: &Database, workload: &WorkloadPlan, head: u64) {
     for ordinal in 0..head {
         database
             .ingest(
-                "soak-tenant-0000",
+                &format!(
+                    "soak-tenant-{:04}",
+                    ordinal % u64::from(workload.tenant_count)
+                ),
                 &format!("index-recovery-seed-{ordinal}"),
                 ObservationInput {
                     subject: format!("entity:index-source-{ordinal}"),
@@ -118,7 +121,7 @@ fn seed_to_head(database: &Database, dimensions: u16, head: u64) {
                         trust: 0.99,
                     },
                     text: format!("index recovery durable fulltext token {ordinal}"),
-                    embedding: vec![0.125; usize::from(dimensions)],
+                    embedding: vec![0.125; usize::from(workload.embedding_dimensions)],
                     context_hash: None,
                     attributes: BTreeMap::new(),
                 },
@@ -152,38 +155,40 @@ fn typed_index_committed_prefixes_reopen_and_converge_exactly() {
                 .unwrap();
             let spec = *select(request.sequence, workload.index_every_windows).unwrap();
             assert_eq!(spec.index_id, expected_index);
-            if matches!(
+            // Later windows require the managed source established by an earlier
+            // cadence. Keep it outside this window's exact mutation suffix.
+            let source_preexists = sequence != 3;
+            let memory_commits = if matches!(
                 spec.oracle,
                 IndexOracle::MemoryFullText | IndexOracle::MemoryTemporal
             ) {
-                let memory_commits = u64::from(workload.memory_operations_per_window) * 2
-                    + u64::from(workload.tenant_count);
-                seed_to_head(
-                    &database,
-                    workload.embedding_dimensions,
-                    build.expected_commit_seq - 1 - memory_commits,
-                );
+                u64::from(workload.memory_operations_per_window) * 2
+                    + u64::from(workload.tenant_count)
+            } else {
+                0
+            };
+            seed_to_head(
+                &database,
+                &workload,
+                build.expected_commit_seq
+                    - 1
+                    - memory_commits
+                    - if source_preexists { 3 } else { 0 },
+            );
+            if source_preexists {
+                install_managed_claim_graph(&database, &plan, &workload);
+            }
+            if memory_commits != 0 {
                 super::super::super::rotation_test_support::execute_memory(
                     &database, &workload, &request, &program,
                 );
-            } else if spec.oracle == IndexOracle::GraphAnalytics {
-                seed_to_head(
-                    &database,
-                    workload.embedding_dimensions,
-                    build.expected_commit_seq - 4,
-                );
-                install_managed_claim_graph(&database, &plan, &workload);
-                assert_eq!(
-                    database.metrics().unwrap().commit_seq,
-                    build.expected_commit_seq - 1
-                );
-            } else {
-                seed_to_head(
-                    &database,
-                    workload.embedding_dimensions,
-                    build.expected_commit_seq - 1,
-                );
             }
+            assert_eq!(
+                database.metrics().unwrap().commit_seq,
+                build.expected_commit_seq - 1
+            );
+            let predecessor = (spec.oracle == IndexOracle::ClaimGraph).then_some(2);
+            let expected_generation = if predecessor.is_some() { 3 } else { 2 };
             let config = provider_config(
                 &spec,
                 &plan,
@@ -211,7 +216,7 @@ fn typed_index_committed_prefixes_reopen_and_converge_exactly() {
                         &activate.idempotency_key,
                         &IndexActivationRequest {
                             generation: built.version,
-                            expected_active_generation: None,
+                            expected_active_generation: predecessor,
                         },
                     )
                     .unwrap();
@@ -225,7 +230,7 @@ fn typed_index_committed_prefixes_reopen_and_converge_exactly() {
                         &activate.idempotency_key,
                         &IndexActivationRequest {
                             generation: built.version,
-                            expected_active_generation: None,
+                            expected_active_generation: predecessor,
                         },
                     )
                     .unwrap();
@@ -270,7 +275,10 @@ fn typed_index_committed_prefixes_reopen_and_converge_exactly() {
             )
             .unwrap()
             .unwrap();
-            assert_eq!(expectation.generation_for(spec.index_id), Some(2));
+            assert_eq!(
+                expectation.generation_for(spec.index_id),
+                Some(expected_generation)
+            );
             if spec.oracle == IndexOracle::MemoryFullText {
                 assert_eq!(
                     expectation
@@ -307,6 +315,10 @@ fn typed_index_committed_prefixes_reopen_and_converge_exactly() {
                 ));
             }
             assert_eq!(operations.index_operation, 1);
+            assert_eq!(operations.graph_query, 1);
+            let measured = latency.finish(operations, u64::MAX).unwrap();
+            assert_eq!(measured.maintenance().count(), 1);
+            assert_eq!(measured.query().count(), 1);
             assert_eq!(
                 reopened.metrics().unwrap().commit_seq,
                 program.database_head_after()
@@ -359,4 +371,71 @@ fn install_managed_claim_graph(
             },
         )
         .unwrap();
+}
+
+#[test]
+fn lifecycle_receipt_chain_rejects_foreign_repeated_and_skipped_actions() {
+    use super::super::lifecycle_progress::LifecycleProgress;
+    let (_, _, _, program) = production_program(3, 64);
+    let actions = program
+        .maintenance_plan()
+        .unwrap()
+        .actions()
+        .copied()
+        .collect::<Vec<_>>();
+    let receipt = |action, request_digest| VerifiedLifecycle {
+        action,
+        generation: 2,
+        request_digest,
+    };
+    let mut progress = LifecycleProgress::new(&program).unwrap();
+    assert!(progress.record(receipt(actions[0], [255; 32])).is_err());
+    assert!(
+        progress
+            .record(receipt(actions[1], program.request_digest()))
+            .is_err()
+    );
+    progress
+        .record(receipt(actions[0], program.request_digest()))
+        .unwrap();
+    assert!(
+        progress
+            .record(receipt(actions[0], program.request_digest()))
+            .is_err()
+    );
+    // Neither rejection advances the next expected action.
+    progress
+        .record(receipt(actions[1], program.request_digest()))
+        .unwrap();
+    progress
+        .record(receipt(actions[2], program.request_digest()))
+        .unwrap();
+    assert!(
+        progress
+            .record(receipt(actions[2], program.request_digest()))
+            .is_err()
+    );
+}
+
+#[test]
+fn exact_numeric_head_without_planned_receipts_is_not_a_completion_proof() {
+    use super::super::lifecycle_progress::LifecycleProgress;
+    let (_, workload, _, program) = production_program(3, 64);
+    let directory = tempfile::tempdir().unwrap();
+    let database = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+    seed_to_head(&database, &workload, program.database_head_after());
+    assert!(program.contains_open_head(database.metrics().unwrap().commit_seq));
+    let error = LifecycleProgress::new(&program)
+        .unwrap()
+        .finish(&database)
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("exact receipt for every planned lifecycle")
+    );
+    assert_eq!(
+        database.metrics().unwrap().commit_seq,
+        program.database_head_after()
+    );
 }

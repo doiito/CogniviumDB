@@ -1,3 +1,5 @@
+use super::rotation_expectations::default_head_after;
+
 use cognivium_index_api::IndexIntegrityDepth;
 use cognivium_index_catalog::LifecycleState;
 use cogniviumdb::{Database, DatabaseConfig};
@@ -23,7 +25,6 @@ fn production_eighth_window_rotates_quantized_vector_reopens_and_restores() {
             .as_millis(),
     )
     .unwrap();
-    let expected_heads = [20, 44, 64, 91, 111, 135, 155, 182];
     let mut head = 0;
     let mut latest = Vec::new();
     let mut final_expectation = None;
@@ -56,7 +57,7 @@ fn production_eighth_window_rotates_quantized_vector_reopens_and_restores() {
         execute_memory(&database, &workload, &request, &program);
         let expectation = execute_index(&database, &plan, &workload, &request, &program);
         head = program.database_head_after();
-        assert_eq!(head, expected_heads[sequence as usize]);
+        assert_eq!(head, default_head_after(sequence + 1));
         assert_eq!(database.metrics().unwrap().commit_seq, head);
         if let Some(expectation) = expectation {
             execute_retrieval(&database, &workload, head, &latest, &expectation);
@@ -66,7 +67,7 @@ fn production_eighth_window_rotates_quantized_vector_reopens_and_restores() {
 
     let expectation = final_expectation.unwrap();
     assert_eq!(expectation.generation_for("claim-vector"), Some(2));
-    assert_eq!(head, 182);
+    assert_eq!(head, 191);
     assert_eq!(active_generation(&database, "claim-fulltext"), 2);
     assert_eq!(active_generation(&database, "claim-vector"), 2);
     let vector = database

@@ -5,6 +5,7 @@ use cogniviumdb::Database;
 use cogniviumdb::model::{IndexActivationRequest, IndexBuildRequest, IndexReclaimRequest};
 
 use super::BusinessWitness;
+use super::rotation_expectations::{default_generation_after, default_head_after};
 use super::rotation_test_support::{execute_index_with_runtime, execute_retrieval};
 use crate::runtime_config::RuntimeConfig;
 use crate::window_program::{MutationKind, WindowProgram};
@@ -20,6 +21,11 @@ pub(super) fn verify(
     seed: &Path,
     root: &Path,
 ) {
+    let windows = request.sequence + 1;
+    assert!(matches!(windows, 32 | 64));
+    let head = default_head_after(windows);
+    let generation = default_generation_after("claim-sparse", windows);
+    let predecessor = (generation > 2).then_some(generation - 1);
     let build = program
         .mutation(MutationKind::IndexBuild, request.sequence, 0)
         .unwrap();
@@ -30,7 +36,7 @@ pub(super) fn verify(
         .mutation(MutationKind::IndexReclaim, request.sequence, 0)
         .unwrap();
     for prefix in 1..=3 {
-        let path = root.join(format!("sparse-committed-prefix-{prefix}"));
+        let path = root.join(format!("sparse-window-{windows}-committed-prefix-{prefix}"));
         cognivium_backup_local::seed_verified_snapshot(seed, &path, &Default::default()).unwrap();
         let config = runtime.restored_database_config(&path).unwrap();
         let database = Database::open(config.clone()).unwrap();
@@ -53,6 +59,7 @@ pub(super) fn verify(
             )
             .unwrap();
         assert_eq!(built.commit_seq, build.expected_commit_seq);
+        assert_eq!(built.version, generation);
         if prefix >= 2 {
             let activated = database
                 .activate_index_generation(
@@ -61,7 +68,7 @@ pub(super) fn verify(
                     &activate.idempotency_key,
                     &IndexActivationRequest {
                         generation: built.version,
-                        expected_active_generation: None,
+                        expected_active_generation: predecessor,
                     },
                 )
                 .unwrap();
@@ -91,17 +98,19 @@ pub(super) fn verify(
         let expected =
             execute_index_with_runtime(&reopened, plan, workload, request, program, Some(runtime))
                 .unwrap();
-        assert_eq!(reopened.metrics().unwrap().commit_seq, 728);
+        assert_eq!(reopened.metrics().unwrap().commit_seq, head);
         let replay =
             execute_index_with_runtime(&reopened, plan, workload, request, program, Some(runtime))
                 .unwrap();
         assert_eq!(expected, replay);
-        assert_eq!(reopened.metrics().unwrap().commit_seq, 728);
-        execute_retrieval(&reopened, workload, 728, witnesses, &expected);
+        assert_eq!(reopened.metrics().unwrap().commit_seq, head);
+        execute_retrieval(&reopened, workload, head, witnesses, &expected);
         for witness in witnesses {
             super::sparse_rotation_tests::assert_witness(&reopened, workload, witness, &expected);
         }
-        super::sparse_inventory_tests::assert_all_eight(&reopened, 728);
-        eprintln!("real sparse committed prefix {prefix}: reopened and replay converged to 728");
+        super::sparse_inventory_tests::assert_all_eight(&reopened, windows);
+        eprintln!(
+            "real sparse window {windows} committed prefix {prefix}: reopened and replay converged to {head}"
+        );
     }
 }

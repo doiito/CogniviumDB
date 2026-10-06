@@ -1,10 +1,10 @@
 # 周期图分析维护验证
 
-日期：2026-10-06。状态：Partial，纯调度、共通lifecycle及失败原子的共享计时已实现，周期worker尚未实现。
+日期：2026-10-06。状态：Partial，共享计时已专项通过；周期worker初稿已实现，完整周期验收尚未完成。
 先行设计ADR-0373（`470b62fb`）、实施前细化`6d387ab6`，纯规划实现`5e3b2953`。
 独立分支`feat/soak-graph-maintenance`继承已专项验证的八槽源码；尚未合入主线。
 
-## 已实现边界
+## 纯调度阶段历史边界
 
 - `crates/soak-certification/src/maintenance_schedule.rs`提供Engine-neutral纯函数调度器；133行，测试另文件。
   私有字段的验证布局最多64槽，source必须先于analytics；无I/O、不扫描历史，正常路径O(1)且无堆分配。
@@ -64,14 +64,34 @@ head仍为728/748、八槽独立清单、三个提交前缀、base/delta、重�
 None路径、两闭包错误/panic、前置拒绝和第一/第二histogram溢出，无sleep或精确时长断言。
 实现`3f8ea487`与主线文档合并后，以`18293c49`固定受测源码；后续`9519917e`只增加下一步设计，不改变受测软件。
 格式/架构/正式文档、全workspace/all-target/all-feature严格Clippy（1分16秒）及固定GCC ARM64交叉（1分47秒）通过。
-完整soak正在运行，真实模型33窗口及原30×100,000调用的production开销门禁后续执行；阶段状态见`stages.log`。
+完整soak 57项/0失败/2忽略通过（486.76秒），真实模型33窗口1项通过（226.58秒），
+保留head 728/748、八槽独立清单、三个提交前缀、base/delta、重开及backup/restore。
+原30×100,000调用的production开销门禁1项通过（0.11秒）：增量P95为39 ns/次，原门槛仍为5,000 ns/次。
+该值是整数商，报告中baseline每次取整为0不代表零耗时，全部原始total_ns保留；不声称相对旧源码加速。
+报告`recorder-production.json`的SHA-256为`dcf0593d802519b373d151d1ac5292768561b25ec3a37edc1d5e276a8f9ead1e`。
+顺序验证链在10:00:35 UTC退出0，阶段状态见`stages.log`；以上成绩仅绑定`18293c49`，不移记之后的周期worker接入。
 `dirty.txt`仅有保留的`:memory:.ses`，不是干净树性能认证；交叉检查也不是原生ARM64执行。
 不得将之前lifecycle源码的通过移记本实现。原profile名称保留，但实际统计Instant墙钟差值，非独占线程CPU或HDD性能。
 
+### 周期worker初稿与当前证据
+
+按先行设计`9519917e`实现`a619b15f`：共用产品注册表、有界动作账本、最多九个计划提交、源bootstrap、
+周期刷新、同窗合并、私有逐项收据及最终head证明已经接入；profile更新为`production-complete@1.1`，
+Core与数据库format 1.3不变，execution_ready仍为false。随后按`63df9eb8`先行设计绑定完整请求摘要，
+并适配独立head/generation验收账本；这些后续工作树改动尚未固定为验收源码。
+
+`target/verification/adr-0373/periodic/`保留初次规划夹具的控制预算错误；通过CLI重新建立合法计划后，
+`planning-bound.log`7项通过，`lifecycle-bound.log`4项通过（含原七槽21个已提交前缀与无收据终点拒绝），
+`fourth-initial.log`第4窗口专项1项通过，head为97。各日志对应当时工作树，不能转记之后的夹具或实现变更。
+
 ### 尚未完成
 
-先结束本源码回归，随后将schedule纳入WindowProgram的mutation/head账本，
-实现计划前缀安全的源bootstrap、周期刷新、同窗共享及已实现计时API的接入。fresh→stale→fresh、所有新增提交前缀、
-两轮八槽、重开/备份恢复、真实模型组合和持久I/O/前台干扰须独立验证。
+新增12个bootstrap/首次刷新/重复刷新/源变化刷新前缀，以及保留首轮恢复证明的65窗口双轮真实模型测试已写入。
+首次完整soak重检发现7个周期场景失败，第8窗口独立复现：analytics generation 3和head 191均正确，
+但健康状态仍是旧generation触发的`GRAPH_ANALYTICS_STALE_AT_98`。日志`soak-expanded-initial.log`与
+`eighth-diagnostic.log`保留，真实模型65窗口尚未执行；须按ADR-0376修复激活后的维护状态，不放宽健康断言。
+
+完整回归、fresh→stale→fresh、所有新增提交前缀、两轮八槽、重开/备份恢复、
+真实模型组合和持久I/O/前台干扰须独立验证。
 旧`5881d204`八槽专项与持久投影的通过不是本源码的完整组合结果；主线`75d95455`验收也不能移记此分支。
 完整workspace/production/SDK/ABI/E2E、原生双架构、物理HDD、质量/RSS/长期性能分布、安全与长稳均未关闭。

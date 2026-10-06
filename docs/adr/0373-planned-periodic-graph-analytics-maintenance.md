@@ -1,6 +1,6 @@
 # ADR 0373：确定性周期图分析维护
 
-- 状态：Partial；纯调度、共通lifecycle及失败原子的共享计时已实现，周期worker尚未实现
+- 状态：Partial；纯调度、共通lifecycle及失败原子的共享计时已专项通过；周期worker初稿已实现，完整周期验收进行中，未合入主线
 - 日期：2026-10-06
 - 关联：ADR-0350、0352、0354、0355、0368、0372
 
@@ -67,7 +67,7 @@ Provider阶段收据和独立只读查询/前台干扰性能门禁继续分别�
 6. 完整workspace、strict Clippy、production、SDK/ABI/E2E、固定GCC ARM64交叉与双原生门禁独立执行。
    持久盘比较共享/非共享构建的实际次数、制品/查询摘要、阶段I/O和前台P95/P99，不能只报告逻辑预留。
 
-周期worker仍是尚未实施的后续能力；纯调度实现`5e3b2953`单独见[验证记录](../SOAK_GRAPH_MAINTENANCE_VERIFICATION.md)。
+周期worker初稿`a619b15f`已经接入；以下分阶段设计记录中的“尚未实现”保留其先行设计时点，当前证据见[验证记录](../SOAK_GRAPH_MAINTENANCE_VERIFICATION.md)。
 retention生命周期、typed recovery、容量、credential轮换、并发窗口、
 物理HDD及24h/7d/30d仍开放，execution_ready继续为false。
 

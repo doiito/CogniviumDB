@@ -1,3 +1,5 @@
+use super::rotation_expectations::{default_generation_after, default_head_after};
+
 use cognivium_index_api::IndexIntegrityDepth;
 use cognivium_soak_certification::WindowRequest;
 use cogniviumdb::model::{IndexHealthStatus, PhysicalOperator};
@@ -25,10 +27,6 @@ fn production_twentieth_window_rotates_resource_scalar_reopens_and_restores() {
             .as_millis(),
     )
     .unwrap();
-    let expected_heads = [
-        20, 44, 64, 91, 111, 135, 155, 182, 202, 226, 246, 273, 293, 317, 337, 364, 384, 408, 428,
-        455,
-    ];
     let mut head = 0;
     let mut latest = Vec::new();
     let mut final_expectation = None;
@@ -61,7 +59,7 @@ fn production_twentieth_window_rotates_resource_scalar_reopens_and_restores() {
         execute_memory(&database, &workload, &request, &program);
         let expectation = execute_index(&database, &plan, &workload, &request, &program);
         head = program.database_head_after();
-        assert_eq!(head, expected_heads[sequence as usize]);
+        assert_eq!(head, default_head_after(sequence + 1));
         assert_eq!(database.metrics().unwrap().commit_seq, head);
         if let Some(expectation) = expectation {
             execute_retrieval(&database, &workload, head, &latest, &expectation);
@@ -78,10 +76,16 @@ fn production_twentieth_window_rotates_resource_scalar_reopens_and_restores() {
         "claim-graph-analytics",
         "resource-current",
     ] {
-        assert_eq!(expectation.generation_for(index_id), Some(2));
-        assert_eq!(active_generation(&database, index_id), 2);
+        assert_eq!(
+            expectation.generation_for(index_id),
+            Some(default_generation_after(index_id, 20))
+        );
+        assert_eq!(
+            active_generation(&database, index_id),
+            default_generation_after(index_id, 20)
+        );
     }
-    assert_eq!(head, 455);
+    assert_eq!(head, 470);
     let resource = database
         .index_generations("system", "resource-current")
         .unwrap()
@@ -91,8 +95,8 @@ fn production_twentieth_window_rotates_resource_scalar_reopens_and_restores() {
     assert_eq!(resource.descriptor.provider.as_str(), "builtin.scalar");
     assert_eq!(resource.descriptor.format.major, 1);
     assert_eq!(resource.descriptor.format.minor, 0);
-    assert_eq!(resource.watermark.base_seq.0, 452);
-    assert_eq!(resource.watermark.delta_seq.0, 455);
+    assert_eq!(resource.watermark.base_seq.0, 464);
+    assert_eq!(resource.watermark.delta_seq.0, 470);
     assert!(resource.artifact.is_none());
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&resource.provider_config).unwrap(),
@@ -135,7 +139,10 @@ fn production_twentieth_window_rotates_resource_scalar_reopens_and_restores() {
         "claim-graph-analytics",
         "resource-current",
     ] {
-        assert_eq!(active_generation(&restored, index_id), 2);
+        assert_eq!(
+            active_generation(&restored, index_id),
+            default_generation_after(index_id, 20)
+        );
     }
     execute_retrieval(&restored, &workload, head, &latest, &expectation);
     execute_graph(&restored, &workload, head, &latest, &expectation);
@@ -153,7 +160,10 @@ fn production_twentieth_window_rotates_resource_scalar_reopens_and_restores() {
         "claim-graph-analytics",
         "resource-current",
     ] {
-        assert_eq!(active_generation(&reopened, index_id), 2);
+        assert_eq!(
+            active_generation(&reopened, index_id),
+            default_generation_after(index_id, 20)
+        );
     }
     execute_retrieval(&reopened, &workload, head, &latest, &expectation);
     execute_graph(&reopened, &workload, head, &latest, &expectation);

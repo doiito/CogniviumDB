@@ -1,3 +1,5 @@
+use super::rotation_expectations::{default_generation_after, default_head_after};
+
 use cognivium_graph_analytics_api::AnalyticsResultRow;
 use cognivium_index_api::IndexIntegrityDepth;
 use cognivium_soak_certification::WindowRequest;
@@ -28,9 +30,6 @@ fn production_sixteenth_window_rotates_graph_analytics_reopens_and_restores() {
             .as_millis(),
     )
     .unwrap();
-    let expected_heads = [
-        20, 44, 64, 91, 111, 135, 155, 182, 202, 226, 246, 273, 293, 317, 337, 364,
-    ];
     let mut head = 0;
     let mut latest = Vec::new();
     let mut final_expectation = None;
@@ -63,7 +62,7 @@ fn production_sixteenth_window_rotates_graph_analytics_reopens_and_restores() {
         execute_memory(&database, &workload, &request, &program);
         let expectation = execute_index(&database, &plan, &workload, &request, &program);
         head = program.database_head_after();
-        assert_eq!(head, expected_heads[sequence as usize]);
+        assert_eq!(head, default_head_after(sequence + 1));
         assert_eq!(database.metrics().unwrap().commit_seq, head);
         if let Some(expectation) = expectation {
             execute_retrieval(&database, &workload, head, &latest, &expectation);
@@ -79,10 +78,16 @@ fn production_sixteenth_window_rotates_graph_analytics_reopens_and_restores() {
         "claim-graph",
         "claim-graph-analytics",
     ] {
-        assert_eq!(expectation.generation_for(index_id), Some(2));
-        assert_eq!(active_generation(&database, index_id), 2);
+        assert_eq!(
+            expectation.generation_for(index_id),
+            Some(default_generation_after(index_id, 16))
+        );
+        assert_eq!(
+            active_generation(&database, index_id),
+            default_generation_after(index_id, 16)
+        );
     }
-    assert_eq!(head, 364);
+    assert_eq!(head, 376);
     let analytics = database
         .index_generations("system", "claim-graph-analytics")
         .unwrap()
@@ -95,11 +100,11 @@ fn production_sixteenth_window_rotates_graph_analytics_reopens_and_restores() {
     );
     assert_eq!(analytics.descriptor.format.major, 2);
     assert_eq!(analytics.descriptor.format.minor, 0);
-    assert_eq!(analytics.watermark.base_seq.0, 361);
-    assert_eq!(analytics.watermark.delta_seq.0, 364);
+    assert_eq!(analytics.watermark.base_seq.0, 373);
+    assert_eq!(analytics.watermark.delta_seq.0, 376);
     assert!(analytics.artifact.is_some());
     let config: serde_json::Value = serde_json::from_slice(&analytics.provider_config).unwrap();
-    assert_eq!(config["analytics"]["source_generation"], 2);
+    assert_eq!(config["analytics"]["source_generation"], 3);
     assert_eq!(config["analytics"]["max_edges"], 64);
     assert_eq!(config["analytics"]["max_vertices"], 128);
     assert_eq!(config["analytics"]["max_result_rows"], 256);
@@ -108,7 +113,7 @@ fn production_sixteenth_window_rotates_graph_analytics_reopens_and_restores() {
     assert_eq!(config["analytics"]["valid_at"], 1);
     assert_eq!(config["analytics"]["relationship_types"][0], "records");
 
-    assert_analytics(&database, &latest[0].tenant, 361);
+    assert_analytics(&database, &latest[0].tenant, 373);
     let verification = database.verify().unwrap();
     assert!(verification.valid);
     let scrub = verification
@@ -116,7 +121,7 @@ fn production_sixteenth_window_rotates_graph_analytics_reopens_and_restores() {
         .iter()
         .find(|scrub| scrub.index_id.as_str() == "claim-graph-analytics")
         .unwrap();
-    assert_eq!(scrub.generation.0, 2);
+    assert_eq!(scrub.generation.0, 5);
     assert_eq!(scrub.integrity.depth, IndexIntegrityDepth::FullArtifact);
     assert_eq!(scrub.integrity.checked_files, 6);
     assert!(scrub.integrity.checked_pages > 4);
@@ -131,11 +136,14 @@ fn production_sixteenth_window_rotates_graph_analytics_reopens_and_restores() {
         "claim-graph",
         "claim-graph-analytics",
     ] {
-        assert_eq!(active_generation(&restored, index_id), 2);
+        assert_eq!(
+            active_generation(&restored, index_id),
+            default_generation_after(index_id, 16)
+        );
     }
     execute_retrieval(&restored, &workload, head, &latest, &expectation);
     execute_graph(&restored, &workload, head, &latest, &expectation);
-    assert_analytics(&restored, &latest[0].tenant, 361);
+    assert_analytics(&restored, &latest[0].tenant, 373);
     assert!(restored.verify().unwrap().valid);
     drop(restored);
     drop(database);
@@ -148,11 +156,14 @@ fn production_sixteenth_window_rotates_graph_analytics_reopens_and_restores() {
         "claim-graph",
         "claim-graph-analytics",
     ] {
-        assert_eq!(active_generation(&reopened, index_id), 2);
+        assert_eq!(
+            active_generation(&reopened, index_id),
+            default_generation_after(index_id, 16)
+        );
     }
     execute_retrieval(&reopened, &workload, head, &latest, &expectation);
     execute_graph(&reopened, &workload, head, &latest, &expectation);
-    assert_analytics(&reopened, &latest[0].tenant, 361);
+    assert_analytics(&reopened, &latest[0].tenant, 373);
     assert!(reopened.verify().unwrap().valid);
 
     let stale_head = reopened
@@ -170,7 +181,7 @@ fn production_sixteenth_window_rotates_graph_analytics_reopens_and_restores() {
         )
         .unwrap()
         .commit_seq;
-    assert_eq!(stale_head, 365);
+    assert_eq!(stale_head, 377);
     let stale_expectation = super::indexes::collect_active_expectations(&reopened)
         .unwrap()
         .unwrap()
@@ -189,14 +200,14 @@ fn production_sixteenth_window_rotates_graph_analytics_reopens_and_restores() {
         .find(|record| record.index_id == "claim-graph-analytics")
         .unwrap();
     assert_eq!(stale.status, IndexHealthStatus::RebuildPending);
-    assert_eq!(stale.runtime_generation, 2);
-    assert_eq!(stale.catalog_generation, Some(2));
+    assert_eq!(stale.runtime_generation, 5);
+    assert_eq!(stale.catalog_generation, Some(5));
     assert_eq!(stale.runtime_watermark, stale_head);
-    assert_eq!(stale.catalog_watermark, Some(364));
+    assert_eq!(stale.catalog_watermark, Some(376));
     assert_eq!(stale.trigger_seq, Some(stale_head));
     assert_eq!(
         stale.reason_code.as_deref(),
-        Some("GRAPH_ANALYTICS_STALE_AT_365")
+        Some("GRAPH_ANALYTICS_STALE_AT_377")
     );
     assert!(reopened.verify().unwrap().valid);
 }
@@ -215,8 +226,8 @@ fn assert_analytics(database: &Database, tenant: &str, source_snapshot: u64) {
                 },
             )
             .unwrap();
-        assert_eq!(response.result_generation.0, 2);
-        assert_eq!(response.metadata.source_generation.0, 2);
+        assert_eq!(response.result_generation.0, 5);
+        assert_eq!(response.metadata.source_generation.0, 3);
         assert_eq!(response.metadata.source_snapshot.0, source_snapshot);
         assert!(response.metadata.converged);
         assert!(!response.metadata.approximate);

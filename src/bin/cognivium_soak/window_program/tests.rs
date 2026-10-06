@@ -6,7 +6,14 @@ use crate::cli::{Cli, Command};
 use crate::profile;
 
 pub(super) fn configured(profile_name: &str) -> (SoakPlan, WorkloadPlan) {
-    let cli = Cli::try_parse_from([
+    configured_with_options(profile_name, &[])
+}
+
+pub(super) fn configured_with_options(
+    profile_name: &str,
+    options: &[&str],
+) -> (SoakPlan, WorkloadPlan) {
+    let mut arguments = vec![
         "cognivium-soak",
         "init",
         "--control-root",
@@ -21,8 +28,9 @@ pub(super) fn configured(profile_name: &str) -> (SoakPlan, WorkloadPlan) {
         "0123456789012345678901234567890123456789",
         "--profile",
         profile_name,
-    ])
-    .unwrap();
+    ];
+    arguments.extend_from_slice(options);
+    let cli = Cli::try_parse_from(arguments).unwrap();
     let Command::Init(args) = cli.command else {
         panic!("expected init command");
     };

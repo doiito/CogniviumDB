@@ -110,6 +110,7 @@ pub struct PlannedMutation {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WindowProgram {
     kind: ProgramKind,
+    request_digest: [u8; 32],
     execution_sequence: u64,
     database_head_before: u64,
     database_head_after: u64,
@@ -157,6 +158,7 @@ impl WindowProgram {
         }
         Ok(Self {
             kind,
+            request_digest: request.digest(plan, workload)?,
             execution_sequence: request.sequence,
             database_head_before,
             database_head_after: builder.next_commit_seq,
@@ -168,6 +170,10 @@ impl WindowProgram {
 
     pub const fn database_head_after(&self) -> u64 {
         self.database_head_after
+    }
+
+    pub(crate) const fn request_digest(&self) -> [u8; 32] {
+        self.request_digest
     }
 
     pub const fn kind(&self) -> ProgramKind {

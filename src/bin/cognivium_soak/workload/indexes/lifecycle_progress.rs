@@ -33,7 +33,9 @@ impl<'a> LifecycleProgress<'a> {
             .actions()
             .nth(self.next)
             .ok_or_else(|| AppError::corrupt("lifecycle receipt exceeds the window plan"))?;
-        if receipt.action() != *expected {
+        if receipt.action() != *expected
+            || receipt.request_digest() != self.program.request_digest()
+        {
             return Err(AppError::corrupt(
                 "lifecycle receipt is duplicated or out of order",
             ));
@@ -63,8 +65,11 @@ impl<'a> LifecycleProgress<'a> {
         for receipt in self.receipts.into_iter().flatten() {
             receipt.validate_at(database, head)?;
         }
-        let completed = CompletedLifecycles { head };
-        completed.validate_current(database)?;
+        let completed = CompletedLifecycles {
+            head,
+            request_digest: self.program.request_digest(),
+        };
+        completed.validate_for(database, self.program)?;
         Ok(completed)
     }
 }
@@ -73,11 +78,15 @@ impl<'a> LifecycleProgress<'a> {
 #[derive(Debug)]
 pub(super) struct CompletedLifecycles {
     head: u64,
+    request_digest: [u8; 32],
 }
 
 impl CompletedLifecycles {
-    pub(super) fn validate_current(&self, database: &Database) -> Result<()> {
-        if database.metrics()?.commit_seq != self.head {
+    pub(super) fn validate_for(&self, database: &Database, program: &WindowProgram) -> Result<()> {
+        if program.request_digest() != self.request_digest
+            || program.database_head_after() != self.head
+            || database.metrics()?.commit_seq != self.head
+        {
             return Err(AppError::corrupt(
                 "database head changed after lifecycle completion proof",
             ));

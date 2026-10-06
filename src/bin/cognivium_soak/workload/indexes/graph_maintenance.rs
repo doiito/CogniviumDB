@@ -17,7 +17,7 @@ pub(super) fn read_fresh(
     completed: CompletedLifecycles,
     oracle: &mut WindowOracle,
 ) -> Result<ActiveIndexExpectations> {
-    completed.validate_current(database)?;
+    completed.validate_for(database, program)?;
     let expectation = collect_active_expectations(database)?
         .ok_or_else(|| AppError::corrupt("periodic graph maintenance lacks active indexes"))?;
     for tenant in 0..workload.tenant_count {
@@ -34,6 +34,6 @@ pub(super) fn read_fresh(
             oracle.graph_analytics(&response)?;
         }
     }
-    completed.validate_current(database)?;
+    completed.validate_for(database, program)?;
     Ok(expectation)
 }

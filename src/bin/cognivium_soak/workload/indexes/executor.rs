@@ -32,7 +32,9 @@ pub(crate) fn execute(
         runtime.validate_plan(plan)?;
     }
     request.validate(plan, workload)?;
-    if program.execution_sequence() != request.sequence {
+    if program.execution_sequence() != request.sequence
+        || program.request_digest() != request.digest(plan, workload)?
+    {
         return Err(AppError::corrupt(
             "index plan differs from the window request",
         ));

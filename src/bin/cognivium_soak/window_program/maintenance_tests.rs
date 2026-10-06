@@ -1,11 +1,10 @@
 use std::collections::BTreeSet;
 
-use super::tests::{configured, request};
+use super::tests::{configured, configured_with_options, request};
 use super::*;
 
 fn program_at(sequence: u64, head: u64) -> WindowProgram {
-    let (mut plan, workload) = configured("production-complete");
-    plan.limits.max_events = 128;
+    let (plan, workload) = configured_with_options("production-complete", &["--max-events", "128"]);
     let request = request(&plan, &workload, sequence, head);
     WindowProgram::build(
         ProgramKind::ProductionComplete,
@@ -20,10 +19,17 @@ fn program_at(sequence: u64, head: u64) -> WindowProgram {
 #[test]
 fn action_ledger_matches_independent_countdown_and_generation_model() {
     for (index_period, graph_period) in [(4, 4), (4, 1), (4, 3), (3, 12), (2, 6), (1, 5), (7, 29)] {
-        let (mut plan, mut workload) = configured("production-complete");
-        plan.limits.max_events = 128;
-        workload.index_every_windows = index_period;
-        workload.graph_maintenance_every_windows = graph_period;
+        let (plan, workload) = configured_with_options(
+            "production-complete",
+            &[
+                "--max-events",
+                "128",
+                "--index-every-windows",
+                &index_period.to_string(),
+                "--graph-maintenance-every-windows",
+                &graph_period.to_string(),
+            ],
+        );
         let mut index_countdown = index_period;
         let mut graph_countdown = graph_period;
         let mut ttl_countdown = 2_u32;

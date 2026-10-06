@@ -173,6 +173,7 @@ pub(super) fn execute_lifecycle(
     let verified = VerifiedLifecycle {
         action,
         generation: target_generation,
+        request_digest: program.request_digest(),
     };
     // This is a live observation, not proof of any subsequent committed action.
     // The coordinator must consume every planned receipt before final acceptance.
@@ -200,11 +201,16 @@ pub(super) fn execute_lifecycle(
 pub(super) struct VerifiedLifecycle {
     action: PlannedIndexLifecycle,
     generation: u64,
+    request_digest: [u8; 32],
 }
 
 impl VerifiedLifecycle {
     pub(super) const fn action(&self) -> PlannedIndexLifecycle {
         self.action
+    }
+
+    pub(super) const fn request_digest(&self) -> [u8; 32] {
+        self.request_digest
     }
 
     pub(super) fn validate_at(&self, database: &Database, head: u64) -> Result<()> {
@@ -374,6 +380,10 @@ fn activation_predecessor(
     }
     Ok(previous)
 }
+
+#[cfg(test)]
+#[path = "periodic_prefix_tests.rs"]
+mod periodic_tests;
 
 #[cfg(test)]
 #[path = "lifecycle_tests.rs"]
