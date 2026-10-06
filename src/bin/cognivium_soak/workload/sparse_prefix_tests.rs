@@ -101,7 +101,7 @@ pub(super) fn verify(
         for witness in witnesses {
             super::sparse_rotation_tests::assert_witness(&reopened, workload, witness, &expected);
         }
-        assert!(reopened.verify().unwrap().valid);
+        super::sparse_inventory_tests::assert_all_eight(&reopened, 728);
         eprintln!("real sparse committed prefix {prefix}: reopened and replay converged to 728");
     }
 }

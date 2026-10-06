@@ -1,7 +1,7 @@
 # 混合候选饱和图证明验证
 
 日期：2026-10-06。设计`05bfd14b`/`1020bdfe`先于实现`4494515e`。
-状态：已实现，真实数据库专项及真实模型33窗口通过；完整soak回归与组合验收未完成。未合入主线。
+状态：已实现，真实数据库专项、首轮真实模型33窗口和完整soak回归通过；新增末态清单须重检，组合验收未完成。未合入主线。
 
 ## 证明合同与模块
 
@@ -42,8 +42,15 @@
 
 ## 待完成与历史证据
 
-新源码完整soak/all-features默认并发回归已经启动，日志`soak-unit.log`，保留原七槽21前缀/29窗口及全部既有用例。
-尚未取得最终退出状态；显式真实模型通过不能替代该普通回归或合入后的完整workspace/production/SDK/E2E。
+`4494515e`完整soak/all-features默认并发回归已退出0：47通过/0失败/2忽略（219.74秒），日志`soak-unit.log`，
+保留原七槽21前缀/29窗口及全部既有用例；不能替代合入后的完整workspace/production/SDK/E2E。
+
+末态清单先行设计`3f154409`后新增测试专用`sparse_inventory_tests.rs`：独立固定八槽，不从待验证目录或
+生产注册表反推期望；每槽唯一Active generation 2、正确provider/artifact，与同次verify中唯一正确generation、
+provider及FullArtifact/Structural收据逐一绑定。窗口32/33幂等重放后、原库重开、backup restore、三个提交
+前缀恢复复用一次完整verify；稀疏base 725、head 728/748、四文件及非零页/字节断言保留，不增加全库hash次数。
+`inventory-unit.log`：2项通过（0.51秒），真实Database构建发布的持久/驻留两类记录派生缺失、重复、错误ID、
+provider、generation、state、artifact及scrub深度/物理计数负例，全部拒绝。新断言下完整33窗口和代码门禁待重检。
 
 ADR-0371的两个内存反例、原图诊断`5362d2ee`和所有失败现场保留；后续production-profile默认四类20k及
 双10k并发投影门禁尚未执行。未知所有者的`:memory:.ses`未更改/删除，不宣称clean-tree性能认证。

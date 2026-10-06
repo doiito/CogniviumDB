@@ -1,5 +1,3 @@
-use cognivium_index_api::IndexIntegrityDepth;
-use cognivium_index_catalog::LifecycleState;
 use cognivium_soak_certification::WindowRequest;
 use cogniviumdb::Database;
 use cogniviumdb::config::LearnedSparseConfigDocument;
@@ -9,6 +7,7 @@ use super::rotation_test_support::{
     execute_business, execute_graph, execute_index_with_runtime, execute_memory, execute_retrieval,
     issued_unix_ms, plan_and_workload_for_windows,
 };
+use super::sparse_inventory_tests::assert_all_eight;
 use super::{BusinessWitness, retrieval};
 use crate::assets::Fixture;
 use crate::paths::RuntimeRoots;
@@ -172,7 +171,6 @@ fn real_offline_sparse_rotation_and_committed_prefixes() {
             let graph_digest = execute_graph(&database, &workload, head, &witnesses, &expectation);
             if sequence >= 31 {
                 assert_eq!(head, if sequence == 31 { 728 } else { 748 });
-                assert_sparse(&database, head);
                 assert_witness(&database, &workload, anchor.as_ref().unwrap(), &expectation);
                 for witness in &witnesses {
                     assert_witness(&database, &workload, witness, &expectation);
@@ -198,6 +196,7 @@ fn real_offline_sparse_rotation_and_committed_prefixes() {
                     execute_graph(&database, &workload, head, &witnesses, &replay),
                     graph_digest
                 );
+                assert_all_eight(&database, head);
             }
             final_state = Some((
                 program,
@@ -220,7 +219,7 @@ fn real_offline_sparse_rotation_and_committed_prefixes() {
         runtime.restored_database_config(&restored_root).unwrap(),
     ] {
         let reopened = Database::open(config).unwrap();
-        assert_sparse(&reopened, 748);
+        assert_all_eight(&reopened, 748);
         let unbound = collect_active_expectations(&reopened).unwrap().unwrap();
         assert!(unbound.begin(&reopened).is_err());
         assert!(
@@ -279,31 +278,6 @@ fn real_offline_sparse_rotation_and_committed_prefixes() {
     eprintln!(
         "real sparse rotation: 33 windows, heads 728/748, eight slots, three committed prefixes, base/delta, reopen and backup restore passed"
     );
-}
-
-fn assert_sparse(database: &Database, head: u64) {
-    assert_eq!(database.metrics().unwrap().commit_seq, head);
-    let records = database
-        .index_generations("system", "claim-sparse")
-        .unwrap();
-    let active = records
-        .iter()
-        .find(|record| record.state == LifecycleState::Active)
-        .unwrap();
-    assert_eq!(active.descriptor.generation.0, 2);
-    assert_eq!(active.watermark.base_seq.0, 725);
-    assert_eq!(active.watermark.delta_seq.0, head);
-    assert!(active.artifact.is_some());
-    let report = database.verify().unwrap();
-    assert!(report.valid);
-    let scrub = report
-        .index_scrubs
-        .iter()
-        .find(|scrub| scrub.index_id.as_str() == "claim-sparse")
-        .unwrap();
-    assert_eq!(scrub.integrity.depth, IndexIntegrityDepth::FullArtifact);
-    assert_eq!(scrub.integrity.checked_files, 4);
-    assert!(scrub.integrity.checked_pages > 0 && scrub.integrity.checked_bytes > 0);
 }
 
 pub(super) fn assert_witness(

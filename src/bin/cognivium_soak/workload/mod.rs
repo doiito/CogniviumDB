@@ -27,6 +27,8 @@ mod retrieval;
 #[cfg(test)]
 mod rotation_test_support;
 #[cfg(test)]
+mod sparse_inventory_tests;
+#[cfg(test)]
 mod sparse_prefix_tests;
 #[cfg(test)]
 mod sparse_rotation_tests;
