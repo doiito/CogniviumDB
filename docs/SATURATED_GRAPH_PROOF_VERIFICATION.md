@@ -32,10 +32,12 @@
   facts重排摘要不变；无证明不改变Core摘要；有效证明同时改变authority及distribution摘要。
 - `clippy-final.log`：实现及最终真实模型测试增强后的全workspace/all-target/all-feature严格Clippy通过。
   格式、架构/固定工具链和正式文档检查通过。所有修改文件低于3,000行。
+- `arm64-cross.log`：固定`/base-devp/rust-builder-linux-musl-14.2.0` GCC 14.2.0，
+  全workspace/all-target/all-feature ARM64交叉检查通过（1分21秒）；不是原生ARM64执行证据。
 
 ## 待完成与历史证据
 
-固定GCC ARM64交叉重检单独推进，不代表原生ARM64。新源码完整soak回归（保留原七槽21前缀/29窗口）、
+新源码完整soak回归（保留原七槽21前缀/29窗口）、
 真实模型33窗口、八槽三个提交前缀及FullArtifact/重开/backup restore尚未通过。
 真实模型测试新增第32/33窗口重放及重开/恢复的完整查询/GraphRAG摘要对拍，并要求实际得到饱和证明；
 测试代码已编译，但不能以新增断言本身冒充执行证据。
@@ -43,4 +45,6 @@
 ADR-0371的两个内存反例、原图诊断`5362d2ee`和所有失败现场保留；后续production-profile默认四类20k及
 双10k并发投影门禁尚未执行。未知所有者的`:memory:.ses`未更改/删除，不宣称clean-tree性能认证。
 主线`0d7b6c4e`完整组合使用另一target运行，其结果不能移记此分支；合入后仍需完整组合重检。
+当前主线已通过486项主库测试并进入660-case进程故障矩阵；为避免叠加真实模型/重负载干扰，
+本轮尚未启动分支完整soak及33窗口，不把待执行状态记为阻塞或通过。
 物理HDD、原生双架构、真实模型领域质量/RSS/吞吐/P99、专属故障和24h/7d/30d长稳均未关闭。
