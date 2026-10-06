@@ -68,5 +68,8 @@ base/delta、原库重开及backup/restore均通过；未增加4 GiB父预算或
 同源码完整workspace在08:22:41 UTC启动，08:38:50 UTC退出101：resource-governor 40通过/2失败/3忽略，
 失败是公平轮转与紧急请求先行的顺序断言；production/SDK/ABI/E2E未执行。ADR-0375另行先设计再修复，
 不回退隐私准入、不以隔离组件42项重检通过覆盖完整组合失败。
+ADR-0375实现`75d95455`后的独立顺序链记录在`target/verification/adr-0375/`：
+真实Engine/HTTP/33窗口重验通过（20.25/26.91/259.11秒），09:14:26 UTC开始完整workspace，尚无终态。
+后续production/SDK/ABI/E2E尚未执行；未把旧组合的失败删除或改写为通过。
 即使上述通过，也只约束受测固定原生二进制；原生ARM64、独立安全审计、真实物理介质和长稳另行验收。
 旧工作树中的`:memory:.ses`保留，没有证明历史实际外传，不以删除或忽略文件代替修复。
