@@ -1,6 +1,6 @@
 # 稀疏运行配置与真实模型修复组合验收
 
-日期：2026-10-06。状态：按计划完成合入，组合验收正在执行；尚无全链路通过结论。
+日期：2026-10-06。状态：按计划完成合入；首次完整workspace失败，正在按原门槛复核，尚无全链路通过结论。
 合并提交与受测产品/门禁脚本基线固定为`b436d9e2`；后续记录更新只修改文档，不修改活跃验收的源码。
 
 ## 已有证据与前提
@@ -40,11 +40,18 @@ ADR-0363实现`a50536cf`已通过隔离软件门禁；后续`feat/sparse-real-mo
 当前`stages.log`记录格式、架构/工具链、正式文档、全workspace strict Clippy与固定GCC ARM64交叉全部退出0。
 `real-model.log`真实模型专项已退出0，1项通过（53.23秒，另有编译时间），包含推理对拍、真实Engine生命周期、
 tenant隔离、FullArtifact、重开追平与backup/restore。该项显式执行，不是默认ignored被跳过。
-完整workspace现已启动；后续production、SDK/ABI及三组E2E等待原顺序执行，未执行部分不标记通过。
+首次完整workspace已退出101：主库481通过、2失败、5忽略（396.86秒）。失败分别为
+`streaming_snapshot_survives_every_compaction_publication_error_and_panic`的`QUERY_PAGE_EXPIRED`，
+以及`managed_replica_installs_packages_as_one_verified_generation_and_is_idempotent`的`DeadlineExceeded`。
+`workspace-test.log`保留原始输出，`stages.log`记录失败退出；后续production、SDK/ABI和三组E2E未执行。
+当前按相同源码、原始TTL/deadline定向复核这两个用例，通过后重跑原默认并发完整workspace；
+新阶段写入`recheck-stages.log`及独立`*-recheck.log`，不覆盖首次失败，不把定向通过替代完整组合通过。
+尚未证明根因；不能直接断言是模型修复回归或仅环境噪声，不能放宽期限、删除断言或跳过故障矩阵。
 本机原生进程/loopback验收使用相同固定工具链和持久临时目录，没有切换云服务器、tmpfs或放宽门槛。
 
 后续真实模型HTTP/daemon专项按ADR-0367在独立`feat/sparse-real-model-http`分支先设计再实现；
-该分支不混入本次冻结源码，本记录不预先计入其结果。
+该分支不混入本次冻结源码。本项本机test/debug-profile的HTTP功能专项和Engine/HTTP顺序脚本已经通过，
+但不计作本主线组合结果，也不替代production-profile、物理介质或原生ARM64门禁。
 
 本组合不包含真实模型HTTP专项、原生ARM64运行、中英文领域质量、native RSS/吞吐/P99、
 物理HDD、长期性能/故障、原生调用取消、第八槽、完整retention及production profile；这些工作不因合并关闭。
