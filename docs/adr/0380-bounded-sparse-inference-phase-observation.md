@@ -1,6 +1,6 @@
 # ADR 0380：有界稀疏推理阶段观测
 
-- 状态：Accepted / design only
+- 状态：Partial / implemented; real-model observation passed, fixed-snapshot rebuild still fails
 - 日期：2026-10-06
 - 前置证据：ADR-0378/0379固定备份重建失败，不能从源总耗时推断原生模型或后处理占比
 
