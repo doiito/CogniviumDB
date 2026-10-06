@@ -1,0 +1,39 @@
+# 全文外排归并宽度与共享父预算验证
+
+日期：2026-10-06。设计`250e2ef8`（ADR-0371），实现`1037e4c4`；组件/strict Clippy通过，真实八槽重检待执行。
+
+## 修改前反例
+
+持久日志根`target/verification/adr-0371/`；此前第八槽失败完整保留在ADR-0368目录。
+
+- `before-plan.log`：未优化内核的两个新增测试均失败。普通与profiled路径最多一run时仍使用fan-in 16，
+  peak均为1,141,261,376 bytes；4 GiB父池已预留3 GiB时无法准入。测试使用真实共享预算，但不分配原生模型。
+- `before-rotation.log`：真实离线模型、正式4 GiB父预算、完整33窗口程序在第4窗口head 88复现。
+  失败时parent used=3,222,267,226 / limit=4,294,967,296；index child used=611,098 / limit=2,147,483,648；
+  external profile拒绝0、external build拒绝1，证明是已加载模型后全文构建的组合准入失败。
+  失败现场`tmp/.tmpqhXIQe`保留；不是第32窗口的稀疏生命周期已经完成，也不是本地端口权限问题。
+
+## 实现与资源收益边界
+
+普通/profiled plan共享`run_bounded_policy`，在原policy校验后冻结
+`min(policy fan-in, max(2, maximum runs))`。primary与auxiliary取较大上界；
+同一有效宽度用于pass、scratch、内存和builder。大输入仍用原16路，不改变记录上限、run大小、
+模型3 GiB预留、父4 GiB预算、页格式、同步与业务工作负载。
+
+相同64 MiB record配置的一run计划peak从1,141,261,376降至272,744,704 bytes（减少76.10%）；
+保留原final工作集上界及owner开销，父/子准入、一字节不足拒绝和释放守恒都有断言。
+这是逻辑预留上界优化，不是实测RSS下降、吞吐改善或物理HDD认证。
+
+## 当前验证
+
+- 两个原失败回归已通过；新增五项覆盖空/一run、普通/profiled、共享父池、0～512与4,096/u32::MAX run边界、
+  四个policy宽度、merge pass不增加、primary/auxiliary大输入不降宽度、非法policy不被修正成合法值。
+- `components.log`于04:57:43 UTC退出0：分页全文46项单元（25.80秒）、外排故障矩阵1项（54.16秒）、
+  metrics零值1项、index-runtime 14项均通过，共62项；4项显式性能/持久投影忽略，不计通过。
+- 格式/架构/正式文档及全workspace/all-target/all-feature严格Clippy通过（1分02秒）。
+  后续显式真实Engine/HTTP/33窗口、ARM64交叉及默认规模持久投影对抗/并发容量测试尚待执行。
+  主线完整组合在独立target运行；本分支不得复用其结果或修改其冻结源码。
+
+所有构建使用Rust 1.98.1、GCC `/usr/local/gcc-14.2.0`及持久`/dev-data`；
+ARM64交叉仍指定`/base-devp/rust-builder-linux-musl-14.2.0`，不代表原生ARM64执行。
+八槽完整专项、组合production/SDK/ABI/E2E、真实模型质量/RSS、物理介质和长稳门禁保持开放。

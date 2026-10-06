@@ -32,6 +32,11 @@ verified backup seed以及三个已提交前缀。使用显式ignored入口，�
 
 ## 开放门禁
 
+ADR-0371（设计`250e2ef8`、实现`1037e4c4`）的[归并准入验证](FULLTEXT_MERGE_ADMISSION_VERIFICATION.md)
+进一步用真实模型在第4窗口head 88定位父池拒绝，并实现按run上界同时收紧归并执行宽度与预留。
+普通/profiled两个原失败回归及46项分页全文单元通过，后续组件/真实模型重检尚未完成；
+4 GiB父预算、3 GiB模型预留和原始八槽覆盖没有改变。
+
 尚未声明第八槽专项通过；完整profile仍为execution_ready=false。稀疏专属读取收据尚未公开，
 推理计数和FullArtifact不是物理读证明；领域质量、production-profile、native RSS/吞吐/P99、
 原生调用取消、独立故障矩阵、原生ARM64互换、物理HDD与长稳仍开放。
