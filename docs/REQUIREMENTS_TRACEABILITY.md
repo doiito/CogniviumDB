@@ -8,6 +8,8 @@ ADR-0371已按设计`250e2ef8`实现`1037e4c4`：[归并准入验证](FULLTEXT_M
 
 ADR-0372（`Partial / implemented; targeted database tests passed`）：无断言改动的`5362d2ee`先复现head 728零新增反例，设计`05bfd14b`/`1020bdfe`后以`4494515e`实现[有界饱和证明](SATURATED_GRAPH_PROOF_VERIFICATION.md)。可信tenant、固定snapshot与公开权威ID全集严格相等才接受零新增，保留非空扩展通道断言；查询预算共用、旧基座/恢复绑定及确定性摘要已接通。真实Database 4项专项、全workspace严格Clippy与格式/架构/正式文档通过；固定GCC ARM64交叉重检通过（1分21秒），不是原生ARM64执行。完整soak/真实模型33窗口、重放/恢复摘要及三个提交前缀尚未通过，未合入主线，不关闭第八槽。主线会话池修复完整重检仍使用另一冻结源码。
 
+ADR-0373（`Accepted / design only`，`470b62fb`）：[周期图分析维护设计](adr/0373-planned-periodic-graph-analytics-maintenance.md)确认graph维护已计入计划覆盖、但WindowProgram及worker尚无对应动作。已设计纯schedule、首次managed源初始化、通用三提交复用、同窗图分析刷新合并和fresh/stale/rebuild证明；不直接依赖易失自动维护队列。尚未实现，待当前`4494515e`八槽验收后推进；未增加任何完成项，execution_ready保持false。
+
 最近同步：2026-10-06。前六个生产索引轮转槽已完成软件验收；第六槽实现提交`04cb03c`通过25窗口/18前缀专项、
 strict Clippy、production build、SDK/E2E、ARM64交叉检查及完整workspace回归（含660场既有Core故障恢复矩阵）。
 第七槽Memory temporal的29窗口/七槽21前缀专项及`c35f7e9d`组合软件回归已通过；learned-sparse第八槽尚未接入。完整profile、专属故障/性能、双原生和长稳门禁仍开放。
