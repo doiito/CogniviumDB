@@ -56,3 +56,10 @@ soak普通检索、GraphRAG和不可变向量锚共用QueryBudget::from_plan的m
 6. 保存阶段化工作/I/O/时延证据；物理HDD、原生ARM64、领域质量与长期稳定性仍独立开放。
 
 任何专项通过不关闭完整profile的retention/fault/容量等缺项，execution_ready继续为false。
+
+## 模块大小门禁细化
+
+新增显式字段使原3,000行的engine/tests.rs达到3,008行，架构门禁已拒绝，不提高上限。
+先将其中连续的七项索引generation/build/activate/rollback、持久检索、损坏回退、reader pin、
+回收、delta维护和重启追平测试整体迁入tests/persistent_indexes.rs子模块（约1,000行）。
+父模块保留通用input和文件清单助手，子模块复用；只改变测试归属，不更改断言或生产代码。
