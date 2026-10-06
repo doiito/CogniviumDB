@@ -31,11 +31,13 @@ unbounded仍有生命周期登记但不生成有限期限，不用Duration::MAX�
 
 ## 原生接线与错误边界
 
-admission仍只计session获取，preparation保持分词/张量；forward包括RunOptions、登记、native run、
+admission仍只计session获取，preparation包括分词/张量和该次RunOptions；forward包括登记、native run、
 撤销和原deadline检查。session lease必须保持到native确实返回，不在发出取消时提前归还。
 native错误若发生于请求已过期，返回原DEADLINE_EXCEEDED；非过期错误仍是脱敏SPARSE_RUNTIME。
 绝对deadline在登记前、native返回后和既有后处理持续检查；失败不发布embedding或索引generation。
 watchdog故障不能产生成功结果；成功数值/顺序/模型身份/索引格式保持不变，不新增外部网络调用。
+execution快照增加固定大小cancellation字段，计登记、当前登记、取消尝试/失败及faulted，
+通过既有Engine指标/配对收据透传；只统计控制动作，不把取消请求计为native已停止或RSS已回收。
 
 ## 验证与推进顺序
 
