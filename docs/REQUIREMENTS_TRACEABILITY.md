@@ -19,6 +19,7 @@ ADR-0360与0362分别以`e5d0cce8`、`eed603a3`合入主线；其产品及门禁
 ADR-0369已在设计`01b82e44`后以`133511fb`引入仅单元测试使用的隔离业务时钟，修正TTL夹具建立时限与功能断言混淆；产品SystemTime、Instant/deadline及过期准入规则不变。新[组合验收](MEMORY_TTL_TEST_CLOCK_VERIFICATION.md)的格式/架构/正式文档、全workspace严格Clippy、时钟2项及TTL完整11项已通过。完整workspace于02:47:04 UTC退出101：六项客户端HTTP合同测试在绑定loopback时被环境拒绝；取得沙箱外执行权限后HTTP六项全部通过，但完整重检于02:58:33 UTC因推理池30 ms排队观察测试失败而退出101。ADR-0370先设计状态化测试拆分，不提高期限或降低断言；历史失败保留，production/SDK/ABI/E2E未执行，完整组合尚未通过。
 ADR-0368第八槽在独立`feat/soak-learned-sparse-rotation`分支按设计`e80ea4b3`实现（`43d5122d`/`53151d7a`），运行配置/plan绑定、三提交复用和独立稀疏查询证明已接入；严格Clippy通过，包含原七槽/21前缀的soak回归已退出0（43通过/2忽略，1479.82秒）。真实模型首次Engine通过、HTTP因loopback权限失败；取得权限后Engine/HTTP专项分别通过（13.47/13.55秒），33窗口专项于03:04:06 UTC所在链退出101：index provider memory budget exhausted，现场保留，尚未证明默认4 GiB父预算下八槽能完成。未合入主线，不能记作槽位验收关闭。下文第八槽未接入/未实现均指主线，不代表该独立分支没有实现。
 ADR-0370按设计`5bc1ec59`以`0d7b6c4e`拆出生产队列准入内核并分离容量/真实超时/归还测试，不修改生产期限、FIFO或配额。[专项验证](SESSION_POOL_TEST_VERIFICATION.md)的adapter 14项、池8项连续30轮、格式/架构/正式文档、全workspace严格Clippy及固定GCC ARM64交叉均通过；新完整workspace于04:48:54 UTC启动，后续production/SDK/ABI/E2E尚未执行。第八槽内存准入按独立分支ADR-0371先设计优化，不属于本主线冻结源码。
+ADR-0371在第八槽独立分支先设计`250e2ef8`、再实现`1037e4c4`：真实模型反例定位第4窗口head 88全文构建的父预算拒绝；普通/profiled plan按run上界共用收紧归并宽度，一run保守预留减少76.10%，未改变4 GiB父预算、3 GiB模型预留或记录上限。62项组件通过（含两个旧内核失败回归、46项全文单元、外排故障矩阵和14项index-runtime），4项显式忽略；格式/架构/文档与严格Clippy通过。新真实Engine/HTTP/33窗口链于05:08:33 UTC启动，之后才执行ARM64交叉及production-profile默认规模持久投影对抗测试；尚未合入，不是主线组合通过或RSS/HDD性能认证。
 完整项目仍未达到全部需求验收完成。
 
 当前分页向量格式基线：ADR-0320/0328已经完成开发期单格式收敛。所有Provider/Engine生产入口只接受format 1.3，
