@@ -150,7 +150,18 @@ pub(super) fn execute_index_with_runtime(
         &mut operations,
         &mut latency,
     )
-    .unwrap();
+    .unwrap_or_else(|error| {
+        let metrics = database.metrics().unwrap();
+        panic!(
+            "index window {} head {} failed: {error}; parent={:?}, provider={:?}, profile_rejections={}, build_rejections={}",
+            request.sequence + 1,
+            metrics.commit_seq,
+            metrics.resource_governor.retained_memory,
+            metrics.index_provider_memory,
+            metrics.index_provider_external_profile_rejections_total,
+            metrics.index_provider_external_build_rejections_total,
+        );
+    });
     assert_eq!(
         operations.index_operation,
         workload
