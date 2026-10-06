@@ -29,13 +29,13 @@
 
 ## 未完成边界
 
-新实现须单独重跑真实模型及完整workspace/production/SDK/ABI/E2E；旧`578ca85e`模型专项不能当作新组合通过。
+新实现已单独重跑真实模型及完整workspace/production/SDK/ABI/E2E；旧`578ca85e`模型专项不移记为新组合通过。
 实现提交`75d95455`后的完整顺序链已启动，`combined-source.txt`固定该源码，`combined-dirty.txt`仅记录用户原有`.gitignore`修改。
 真实模型Engine/HTTP/33窗口已分别通过（20.25/26.91/259.11秒），09:14:26 UTC顺序链退出0。
 33窗口保留head 728/748、八槽独立清单、三个提交前缀、base/delta、原库重开及backup/restore。
 完整workspace/all-target/all-feature在10:19:00 UTC退出0；主库486项/0失败/5忽略（101.80秒），
 660场既有Core故障矩阵13项通过（1058.16秒）。旧失败保留，不把本次通过转记给旧实现。
-同一时刻进入production全目标/全特性构建，于11:17:31 UTC退出0；当前SDK进行中，ABI/E2E后续尚未执行。
-逐阶段起止及退出码写入`combined-stages.log`；这些专项通过不代表完整组合通过。
+同一时刻进入production全目标/全特性构建，于11:17:31 UTC退出0；SDK于11:18:19、C ABI于11:22:47、SDK/daemon/MCP E2E分别于11:22:50/11:22:59/11:23:00 UTC退出0。
+逐阶段起止及退出码写入`combined-stages.log`；该源码完整软件顺序链已通过，不代表非功能生产认证完成。
 原生ARM64、物理HDD cold/warm/mixed、独立安全与长稳门禁仍开放。ADR-0361的重复时延失败未被关闭，
 本次不增加I/O并发/容量/slack、不改变格式、压缩、SIMD或I/O backend默认策略，也不声称性能加速。
