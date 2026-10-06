@@ -8,8 +8,8 @@ use crate::worker_latency::OperationLatencyRecorder;
 use crate::workload::indexes::executor;
 use crate::workload::rotation_expectations::{default_generation_after, default_head_after};
 use crate::workload::rotation_test_support::{
-    execute_business, execute_graph, execute_index, execute_memory, execute_retrieval, issued_unix_ms,
-    plan_and_workload_for_windows,
+    execute_business, execute_graph, execute_index, execute_memory, execute_retrieval,
+    issued_unix_ms, plan_and_workload_for_windows,
 };
 
 #[allow(clippy::too_many_arguments)]
