@@ -26,7 +26,11 @@
 - 产品注册表新增typed dependency和三个完整轮转×四种周期（含u32::MAX）的选择不变测试，随完整soak执行。
 - `schedule-clippy.log`：完整workspace/all-target/all-feature严格Clippy通过（1分09秒）。
   格式、架构/工具链、正式文档检查通过；`schedule-arm64-cross.log`固定GCC ARM64交叉通过（59.68秒），不是原生执行。
-- `schedule-soak-unit.log`完整soak/all-features命令运行中，尚未取得最终退出状态；真实模型新源码专项尚未执行。
+- `schedule-soak-unit.log`完整soak/all-features 50通过/0失败/2忽略（258.21秒）；新注册表测试及原七槽21前缀通过。
+- `schedule-real-rotation.log`固定真实模型33窗口1项通过（188.60秒），保留4 GiB父预算、固定八槽清单、
+  head 728/748、查询/GraphRAG摘要、重开/backup restore和三个提交前缀，证明本次选择迁移未改变这些结果。
+  测试后新出现51字节`:memory:.ses`；后续核对发现依赖默认遥测启用，作为独立隐私阻断项由主线ADR-0374处理。
+  文件保留，未证明实际网络外传；这里的功能通过不是隐私认证，不继续用旧适配器执行真实模型验收。
 
 ## 后续实施与开放门禁
 
