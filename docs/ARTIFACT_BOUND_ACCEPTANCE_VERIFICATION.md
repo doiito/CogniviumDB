@@ -67,6 +67,8 @@ workspace/all-target/all-feature于15:19:53 UTC开始；编译期间可用空间
 随后检查可用空间约2.1 GiB。没有完整workspace测试通过结果。
 原stages.log只保留实际START，不补写虚构成功END；interrupted.txt独立记录中止原因与终态。
 已有门禁仅在阶段之间检查容量，没有约束阶段内部编译增长；下一次运行前须补充阶段内监控。
+该监控现已由ADR-0383实现并通过专项，见[容量保护验证](CAPACITY_GUARD_VERIFICATION.md)；
+完整组合仍未重跑，保护器通过不能覆盖本轮中止。
 
 后续production全目标/特性、五语言SDK/C ABI、MCP合同、真实模型HTTP及SDK/daemon/MCP E2E
 均未运行。该链已经停止，既不是运行中，也不是通过；主线75d95455旧完整链不覆盖此组合。
