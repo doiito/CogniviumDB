@@ -46,13 +46,16 @@ dirty.txt只包含原有:memory:.ses。Rust 1.98.1、原GCC14.2.0与持久ext4�
 - fixed-disabled.log：关闭复用臂61.429秒超时，仅完成248/256条；保留失败副本
   real-model/.tmpGWjoGz。source 60.732秒，forward 54.185秒，postprocess 6.426秒。
 - fixed-enabled.log：启用臂31.508秒成功，256条及generation3/commit1496、verify全部通过；
-  同一head1495/gen2备份，60秒/4 GiB/模型/Provider/记录数不变，仅复用配置及其摘要不同。
+  同一head1495/gen2备份，60秒/4 GiB/模型内容/Provider/记录数不变。
+  每臂Fixture创建独立bundle副本，因此除复用策略外，bundle_root部署路径也不同；
+  完整配置摘要包含该路径，不能称为“仅缓存开关不同”的严格配对实验。
   recovery已推理128条并留下128项缓存；构建命中128条、实际模型输入128条，source30.413秒，
   forward27.087秒、postprocess3.228秒；关闭臂模型输入256条（包括最后失败批）。
   两臂forward批次均32，不把文档数减半写成调用次数下降。最终cache child逻辑用量903,325 B，
   启用臂父池峰值3,508,848,794 B，关闭臂3,508,396,069 B；均未提高4 GiB上限。
   这是一对共享Virtual Disk上的test/debug-profile功能/期限对照：关闭臂被超时截断，
   不计算精确吞吐倍率；不是全冷SLA、RSS或物理HDD性能认证。
+  上述部署路径边界在ADR-0382复核Fixture代码后更正，原测试数据/失败记录不改写。
 
 - rotation-enabled.log：原规模65窗口启用臂完整通过（538.91秒）；head752/772、1501/1521，
   两轮八槽、六个稀疏已提交前缀、base/delta、两轮重开与backup restore均通过。
@@ -71,6 +74,11 @@ full-soak.log也已通过，66项通过/5项显式忽略，196.21秒；独立回
 后续脚本将复用专项和启用臂65窗口加入显式离线验收入口，原关闭臂门禁仍保留。
 
 ## 尚未关闭
+
+后续ADR-0382的production优化pilot关闭/启用臂分别53.491/26.441秒通过；
+独立记录在[产物绑定验收](ARTIFACT_BOUND_ACCEPTANCE_VERIFICATION.md)，不是严格单变量或重复性能认证。
+新完整workspace在编译期间因磁盘容量主动中止、退出130，后续production/SDK/ABI/HTTP/E2E未运行。
+上述更新不覆盖本记录的debug失败，不改变默认关闭策略或下列生产门禁。
 
 原始关闭臂固定重建超时仍开放；旧源码完整主库501通过/1失败/5忽略的记录保留，
 本源码完整主库已通过，不以本次通过回写旧记录。
