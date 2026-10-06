@@ -1,6 +1,6 @@
 # ADR 0384：严格配对的稀疏重建验收
 
-- 状态：Partial / paired-plan, configuration admission and ownership observer implemented; Engine/soak compilation and paired runner pending
+- 状态：Partial / paired admission and ownership observer implemented and functionally verified; real paired runner and performance gates pending
 - 日期：2026-10-07
 - 前置：ADR-0382的单次pilot通过，但两臂bundle部署路径不同；ADR-0383容量保护已实现
 
@@ -48,5 +48,6 @@ enabled全冷场景。原始两个独立测试和历史失败保留，新夹具�
 正式发布仍需原生ARM64/互换、物理HDD、领域质量、RSS/P99/长稳/安全证据；execution_ready=false。
 
 本轮实现准入和资源观察基础模块，不把它们当作完整配对执行器。纯计划独立Rust测试和资源治理
-小crate测试可在有界空间内执行；Engine/soak的配置与生命周期测试已编写但尚未编译/运行，
+小crate测试已在有界空间内执行；Engine/soak的配置与生命周期各3项在tmpfs功能夹具通过，
+全workspace严格Clippy和固定GCC ARM64交叉通过，不是持久介质/性能证据。
 单臂执行/系列收据接线、真实模型pilot和正式30对仍是必做后续，不以小测试代替它们。
