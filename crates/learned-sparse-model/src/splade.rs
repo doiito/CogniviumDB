@@ -3,6 +3,9 @@ use cognivium_index_api::sparse::SparseEntry;
 
 const MAXIMUM_VOCABULARY_SIZE: u32 = 4_194_304;
 
+#[cfg(test)]
+mod kernel_tests;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SpladePostprocessPlan {
     pub token_count: u32,
