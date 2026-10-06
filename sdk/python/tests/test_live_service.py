@@ -162,7 +162,7 @@ def test_live_service_sync_and_async_contract() -> None:
                 "kind": "episodic",
                 "agent_id": "sdk-python-ttl",
                 "content": {"retention": "expired"},
-                "source_digest": "sha256:expired",
+                "source_digest": "sha256:" + "01" * 32,
                 "expires_at": 1,
             },
             idempotency_key="python-sdk-e2e-expired",

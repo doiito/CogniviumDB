@@ -136,7 +136,7 @@ test("live production service contract", { skip: baseUrl === undefined || token 
   assert.ok(Array.isArray(await client.outbox({ limit: 10 })));
   await client.upsertMemory({
     id: "sdk-typescript-expired", kind: "episodic", agent_id: "sdk-typescript-ttl",
-    content: { retention: "expired" }, source_digest: "sha256:expired", expires_at: 1,
+    content: { retention: "expired" }, source_digest: "sha256:" + "01".repeat(32), expires_at: 1,
   }, { idempotencyKey: "typescript-sdk-e2e-expired" });
   const ttlRequest = { cutoff: 1, max_items: 100, deadline_ms: 5000 };
   const ttl = await client.reapExpiredMemories(ttlRequest, { idempotencyKey: "typescript-sdk-e2e-reap" });
