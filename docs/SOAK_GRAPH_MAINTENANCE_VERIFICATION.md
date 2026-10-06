@@ -1,6 +1,6 @@
 # 周期图分析维护验证
 
-日期：2026-10-06。状态：Partial，纯调度及原轮转选择已实现，周期worker尚未实现。
+日期：2026-10-06。状态：Partial，纯调度、共通lifecycle及失败原子的共享计时已实现，周期worker尚未实现。
 先行设计ADR-0373（`470b62fb`）、实施前细化`6d387ab6`，纯规划实现`5e3b2953`。
 独立分支`feat/soak-graph-maintenance`继承已专项验证的八槽源码；尚未合入主线。
 
@@ -48,10 +48,27 @@ Memory两类轮转及新增supervisor环境合同。随后同源码真实模型3
 head仍为728/748、八槽独立清单、三个提交前缀、base/delta、重开及backup/restore均通过；之前`5e3b2953`结果不移记。
 本分支已包含隐私修复，后续真实模型进程显式设置`ORT_DISABLE_TELEMETRY=1`。
 
+### 失败原子的共享计时
+
+按先行设计`5733c9c9`及API细化`fe172c9d`新增`OperationLatencySet::record_pair_ns`：
+不同类别的两个sample先用私有栈上prepared值完成全部计数/桶/和预检，再无失败地应用。
+单样本复用同一内核；成功路径O(1)、不clone直方图、无新增堆分配，既有wire布局不变。
+`OperationLatencyRecorder::measure_followed`仅执行一次shared及follow-up并移交owned结果；
+两个都成功后才发布样本，同类在闭包执行前拒绝，任意错误/panic/溢出不留下单边成功统计。
+普通measure通过None复用，不增加时钟读取。两个样本可重叠，不能相加为CPU或窗口墙钟耗用；
+统计原子性不意味着闭包内数据库副作用被回滚，后者仍由计划幂等/恢复合同处理。
+
+本步日志`target/verification/adr-0373/latency/`：控制crate/all-features 77通过/0失败/2性能忽略（41.89秒），
+新增5项覆盖六种有序异类组合、累计端点、桶地址不变、同类拒绝、两侧四种溢出、wire逐字节等价及重叠计数映射。
+第二侧失败另对比顺序record的部分成功反例。Recorder定向7通过/0失败/1性能忽略；新增6项覆盖owned值、
+None路径、两闭包错误/panic、前置拒绝和第一/第二histogram溢出，无sleep或精确时长断言。
+完整soak、真实模型33窗口、strict Clippy、固定GCC ARM64交叉及原30×100,000调用的production开销门禁待执行；
+不得将之前lifecycle源码的通过移记本实现。原profile名称保留，但实际统计Instant墙钟差值，非独占线程CPU或HDD性能。
+
 ### 尚未完成
 
 先结束本源码回归，随后将schedule纳入WindowProgram的mutation/head账本，
-实现计划前缀安全的源bootstrap、周期刷新、同窗共享以及完整计时。fresh→stale→fresh、所有新增提交前缀、
+实现计划前缀安全的源bootstrap、周期刷新、同窗共享及已实现计时API的接入。fresh→stale→fresh、所有新增提交前缀、
 两轮八槽、重开/备份恢复、真实模型组合和持久I/O/前台干扰须独立验证。
-旧`5881d204`八槽专项与持久投影的通过不是本源码的完整组合结果；主线活跃`0d7b6c4e`也不能移记此分支。
+旧`5881d204`八槽专项与持久投影的通过不是本源码的完整组合结果；主线`75d95455`验收也不能移记此分支。
 完整workspace/production/SDK/ABI/E2E、原生双架构、物理HDD、质量/RSS/长期性能分布、安全与长稳均未关闭。
