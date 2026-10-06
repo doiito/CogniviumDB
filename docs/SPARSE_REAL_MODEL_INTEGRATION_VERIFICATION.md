@@ -1,0 +1,28 @@
+# 稀疏运行配置与真实模型修复组合验收
+
+日期：2026-10-06。状态：计划先行；准备合入，尚无合入后组合通过结论。
+
+## 已有证据与前提
+
+主线产品/门禁脚本`aea9abde`的workspace、production、SDK/ABI及三组E2E已完成软件重检，
+详见`IDENTITY_INTEGRATION_VERIFICATION.md`；首次SDK连接失败与重检记录均保留。
+当前没有该旧基线的活跃构建/测试链，才允许合入新源码；用户未提交的`.gitignore`必须保留。
+
+ADR-0363实现`a50536cf`已通过隔离软件门禁；后续`feat/sparse-real-model-acceptance`包含该实现，
+并在先行ADR-0364/0365/0366后以`29004c0a`修复真实张量/opset、规范配置身份和不可满足查询预算。
+原生x86-64真实模型专项、68项组件/集成、19项Engine/config、全workspace strict Clippy与固定GCC ARM64交叉通过。
+不能把这些分支结果写成合入后完整组合门禁已通过，也不能忽略真实模型测试默认被ignored的事实。
+
+## 合入与验证顺序
+
+1. 合入已推送的`feat/sparse-real-model-acceptance`，同时带入ADR-0363；仅对文档历史状态冲突逐项合并，
+   保留主线最新已完成与失败证据，不整份覆盖。生产代码出现冲突时重新设计/审查，不自动选择一侧。
+2. 冻结合并产品源码与门禁脚本；使用Rust 1.98.1、原生GCC `/usr/local/gcc-14.2.0`，
+   ARM64交叉固定`/base-devp/rust-builder-linux-musl-14.2.0`，所有测试根在持久`/dev-data`。
+3. 先跑格式/架构/正式文档、strict Clippy、固定GCC交叉，以及显式真实模型验收（固定上游资产和native摘要）。
+4. 同一合并源码跑workspace/all-target/all-feature（含660场业务恢复）、production构建、
+   SDK合同/打包、C ABI与SDK/daemon/MCP E2E；每阶段日志分离，以最终退出码判断完成，失败保留。
+5. 仅同步文档期间保持受测源码不变；需求追踪分别记录“合入”“专项通过”“组合通过”和开放非功能门禁。
+
+本组合不包含真实模型HTTP专项、原生ARM64运行、中英文领域质量、native RSS/吞吐/P99、
+物理HDD、长期性能/故障、原生调用取消、第八槽、完整retention及production profile；这些工作不因合并关闭。
