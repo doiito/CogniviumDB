@@ -26,6 +26,10 @@ mod retrieval;
 #[cfg(test)]
 mod rotation_test_support;
 #[cfg(test)]
+mod sparse_prefix_tests;
+#[cfg(test)]
+mod sparse_rotation_tests;
+#[cfg(test)]
 mod vector_rotation_tests;
 
 pub(crate) use graph::execute as execute_graph;
@@ -391,6 +395,7 @@ mod tests {
             workload,
             request,
             program,
+            None,
             &mut oracle,
             &mut operations,
             &mut latency,

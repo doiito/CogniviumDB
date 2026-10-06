@@ -8,6 +8,7 @@ mod memory_temporal_oracle;
 mod oracle;
 mod registry;
 mod resource_oracle;
+mod sparse_oracle;
 mod vector_base_oracle;
 
 #[cfg(test)]

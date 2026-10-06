@@ -89,6 +89,10 @@ impl RuntimeConfig {
         &self.restore_root
     }
 
+    pub fn learned_sparse(&self) -> Option<&LearnedSparseConfigDocument> {
+        self.learned_sparse.as_ref()
+    }
+
     fn canonical_bytes(&self) -> Result<Vec<u8>> {
         let mut bytes = Vec::with_capacity(256);
         bytes.extend_from_slice(CONFIG_DOMAIN);

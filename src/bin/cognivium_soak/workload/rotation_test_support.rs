@@ -125,6 +125,17 @@ pub(super) fn execute_index(
     request: &WindowRequest,
     program: &WindowProgram,
 ) -> Option<ActiveIndexExpectations> {
+    execute_index_with_runtime(database, plan, workload, request, program, None)
+}
+
+pub(super) fn execute_index_with_runtime(
+    database: &Database,
+    plan: &SoakPlan,
+    workload: &WorkloadPlan,
+    request: &WindowRequest,
+    program: &WindowProgram,
+    runtime: Option<&crate::runtime_config::RuntimeConfig>,
+) -> Option<ActiveIndexExpectations> {
     let mut oracle = WindowOracle::new([35; 32]);
     let mut operations = OperationCounts::default();
     let mut latency = OperationLatencyRecorder::default();
@@ -134,6 +145,7 @@ pub(super) fn execute_index(
         workload,
         request,
         program,
+        runtime,
         &mut oracle,
         &mut operations,
         &mut latency,

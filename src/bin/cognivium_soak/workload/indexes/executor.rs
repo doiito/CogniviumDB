@@ -14,6 +14,7 @@ use super::registry::{
 };
 use crate::error::{AppError, Result};
 use crate::oracle::WindowOracle;
+use crate::runtime_config::RuntimeConfig;
 use crate::window_program::{MutationKind, PlannedMutation, WindowProgram};
 use crate::worker_latency::OperationLatencyRecorder;
 
@@ -26,10 +27,14 @@ pub(crate) fn execute(
     workload: &WorkloadPlan,
     request: &WindowRequest,
     program: &WindowProgram,
+    runtime: Option<&RuntimeConfig>,
     oracle: &mut WindowOracle,
     operations: &mut OperationCounts,
     operation_latency: &mut OperationLatencyRecorder,
 ) -> Result<Option<ActiveIndexExpectations>> {
+    if let Some(runtime) = runtime {
+        runtime.validate_plan(plan)?;
+    }
     if super::super::due(request.sequence, workload.index_every_windows)? {
         let spec = *select(request.sequence, workload.index_every_windows)?;
         ActiveIndexExpectations::ensure_supported(spec.oracle)?;
@@ -40,7 +45,7 @@ pub(crate) fn execute(
 
         operation_latency.measure(OperationLatencyClass::Maintenance, || {
             execute_lifecycle(
-                database, plan, workload, spec, build, activate, reclaim, oracle,
+                database, plan, workload, spec, build, activate, reclaim, runtime, oracle,
             )
         })?;
         operations.index_operation = operations
@@ -52,7 +57,8 @@ pub(crate) fn execute(
         .map(|expectation| {
             expectation
                 .bind_vector_plan(plan, workload)?
-                .bind_memory_window(workload, program)
+                .bind_memory_window(workload, program)?
+                .bind_sparse_runtime(database, runtime.and_then(RuntimeConfig::learned_sparse))
         })
         .transpose()
 }
@@ -66,9 +72,12 @@ fn execute_lifecycle(
     build: &PlannedMutation,
     activate: &PlannedMutation,
     reclaim: &PlannedMutation,
+    runtime: Option<&RuntimeConfig>,
     oracle: &mut WindowOracle,
 ) -> Result<()> {
-    let config = provider_config(&spec, plan, workload, config_context(database, spec)?)?;
+    let mut context = config_context(database, spec)?;
+    context.learned_sparse = runtime.and_then(RuntimeConfig::learned_sparse);
+    let config = provider_config(&spec, plan, workload, context)?;
     let build_request = IndexBuildRequest {
         index_id: spec.index_id.into(),
         provider: spec.provider.into(),
@@ -237,7 +246,7 @@ fn execute_lifecycle(
     Ok(())
 }
 
-fn config_context(database: &Database, spec: IndexLifecycleSpec) -> Result<IndexConfigContext> {
+fn config_context(database: &Database, spec: IndexLifecycleSpec) -> Result<IndexConfigContext<'_>> {
     if spec.oracle != IndexOracle::GraphAnalytics {
         return Ok(IndexConfigContext::default());
     }
@@ -279,6 +288,7 @@ fn config_context(database: &Database, spec: IndexLifecycleSpec) -> Result<Index
     }
     Ok(IndexConfigContext {
         claim_graph_generation: Some(generation),
+        ..Default::default()
     })
 }
 
@@ -690,6 +700,7 @@ mod tests {
                     &workload,
                     &request,
                     &program,
+                    None,
                     &mut oracle,
                     &mut operations,
                     &mut latency,

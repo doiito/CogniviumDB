@@ -46,6 +46,16 @@ use clap::Parser;
 #[path = "shared/learned_sparse_options.rs"]
 mod learned_sparse_options;
 
+// Shared opt-in asset fixture; some helpers are only used by the inference target.
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "../../tests/sparse_real_model/assets.rs"]
+mod assets;
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "../../tests/sparse_real_model/fixture_config.rs"]
+mod fixture_config;
+
 use crate::cli::Cli;
 
 fn main() {
