@@ -1,6 +1,6 @@
 # 稀疏运行配置与真实模型修复组合验收
 
-日期：2026-10-06。状态：按计划完成合入；完整组合验收待执行，不标记通过。
+日期：2026-10-06。状态：按计划完成合入，组合验收正在执行；尚无全链路通过结论。
 合并提交与受测产品/门禁脚本基线固定为`b436d9e2`；后续记录更新只修改文档，不修改活跃验收的源码。
 
 ## 已有证据与前提
@@ -36,6 +36,13 @@ ADR-0363实现`a50536cf`已通过隔离软件门禁；后续`feat/sparse-real-mo
 真实模型使用既有固定资产`third_party/model-assets/sparse-real-model.QLxr1hVn`，执行时重新校验副本和原生库。
 不设置跨worktree的`CARGO_TARGET_DIR`，SDK/ABI/E2E必须消费本主线`target/production`制品。
 阶段按原计划依次执行并分别记录最终退出码；尚未执行、正在执行与通过必须区分。
+
+当前`stages.log`记录格式、架构/工具链、正式文档、全workspace strict Clippy与固定GCC ARM64交叉全部退出0。
+真实模型专项已启动；其后顺序为完整workspace、production、SDK/ABI及三组E2E，未执行部分不标记通过。
+本机原生进程/loopback验收使用相同固定工具链和持久临时目录，没有切换云服务器、tmpfs或放宽门槛。
+
+后续真实模型HTTP/daemon专项按ADR-0367在独立`feat/sparse-real-model-http`分支先设计再实现；
+该分支不混入本次冻结源码，本记录不预先计入其结果。
 
 本组合不包含真实模型HTTP专项、原生ARM64运行、中英文领域质量、native RSS/吞吐/P99、
 物理HDD、长期性能/故障、原生调用取消、第八槽、完整retention及production profile；这些工作不因合并关闭。
