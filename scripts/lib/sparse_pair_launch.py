@@ -23,6 +23,12 @@ class Rejection(ValueError):
         self.code = code
 
 
+def validate_build_environment(environment):
+    for key in environment:
+        if key in {"RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_BUILD_RUSTFLAGS", "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER"} or key.startswith("CARGO_PROFILE_") or (key.startswith("CARGO_TARGET_") and key.endswith("_RUSTFLAGS")):
+            raise Rejection("SPARSE_PAIR_BUILD_OVERRIDE")
+
+
 def bounded_command(argv, limit=1024 * 1024):
     child = subprocess.Popen(argv, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     try:
@@ -106,6 +112,7 @@ def build(run_root):
     if launch["source_root"] != str(ROOT) or any(launch[key] != value for key, value in source_snapshot().items()):
         raise ValueError("source changed before build")
     environment = os.environ.copy()
+    validate_build_environment(environment)
     environment.update({"COGNIVIUM_BUILD_REVISION": launch["source_revision"],
                         "COGNIVIUM_BUILD_DIRTY": str(launch["source_dirty"]).lower(),
                         "CARGO_TARGET_DIR": launch["roots"]["target"],
@@ -124,6 +131,7 @@ def build(run_root):
     subprocess.run(["bash", "scripts/check-rust-toolchain.sh"], cwd=ROOT, env=environment, check=True)
     argv = ["cargo", "test", "--no-run", "--locked", "--offline", "-p", "cogniviumdb",
             "--bin", "cognivium-soak", "--profile", "production", "--all-features", "-j", "2",
+            "--target", machine + "-unknown-linux-gnu",
             "--message-format=json-render-diagnostics"]
     child = subprocess.Popen(argv, cwd=ROOT, env=environment, stdout=subprocess.PIPE, text=True)
     try:
@@ -186,6 +194,7 @@ def main():
     if args.pairs not in (range(1, 5) if args.mode == "pilot" else range(30, 129)):
         raise ValueError("pilot requires 1..4 pairs; formal requires 30..128")
     roots = {key: getattr(args, key) for key in ["assets", "data", "backup", "reports", "target", "temporary"]}
+    validate_build_environment(os.environ)
     policy = admit(roots)  # No report, model copy or compiler before this gate.
     source_snapshot()  # Reject dirty tracked source before creating a run.
     run_root = Path(tempfile.mkdtemp(prefix="sparse-pair-", dir=roots["reports"]))

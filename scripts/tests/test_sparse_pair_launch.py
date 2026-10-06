@@ -14,6 +14,13 @@ import sparse_pair_launch as launcher
 
 
 class LauncherTests(unittest.TestCase):
+    def test_ambient_flags_wrappers_and_profile_overrides_are_rejected(self):
+        launcher.validate_build_environment({"CC":"/usr/local/gcc-14.2.0/bin/gcc", "CARGO_TARGET_DIR":"/target"})
+        for key in ["RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_BUILD_RUSTFLAGS", "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER",
+                    "CARGO_PROFILE_PRODUCTION_OPT_LEVEL", "CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS", "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS"]:
+            with self.assertRaises(launcher.Rejection):
+                launcher.validate_build_environment({key:""})
+
     def test_zero_test_exit_or_missing_truncated_summary_is_not_success(self):
         with tempfile.TemporaryDirectory() as root:
             root = Path(root)
