@@ -25,6 +25,11 @@ PendingRebuild显式绑定generation；启动重建和在线同步均填入catal
 锁内取得generation/trigger/attempt票据，build前核对active generation。成功后不再锁外删除队列；
 失败只更新仍匹配该票据的任务，不能污染已被人工激活替换的新代。身份均为内存状态，不改持久格式或wire。
 
+票据进一步绑定任务建立时的durable commit作为epoch：回滚可能再次激活相同generation并重现相同trigger，
+因此仅generation/trigger/attempt存在ABA歧义。新激活/回滚队列项取本次commit，启动项取恢复head，
+在线首次失败取同步commit；同任务重复观察保留epoch。旧任务仍持有票据期间，新的耐久转换必有更大commit，
+无需heap token、全局随机数或将metrics计数器用作身份。失败比较同时校验epoch，另加同代回滚ABA负例。
+
 ## 验证与边界
 
 先加真实Database反例：两种analytics provider均执行fresh→stale→显式新代激活，
