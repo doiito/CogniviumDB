@@ -1,6 +1,7 @@
 use super::*;
 
 const EXPIRY_SETUP_MARGIN_MILLIS: i64 = 5_000;
+const BUSINESS_EPOCH_MILLIS: i64 = 1_700_000_000_000;
 
 fn working(id: &str, expires_at: i64, expected_version: Option<u64>) -> MemoryWriteRequest {
     MemoryWriteRequest {
@@ -17,14 +18,9 @@ fn working(id: &str, expires_at: i64, expected_version: Option<u64>) -> MemoryWr
     }
 }
 
-fn wait_until(timestamp: i64) {
-    while now_millis() < timestamp {
-        std::thread::yield_now();
-    }
-}
-
 #[test]
 fn ttl_reaper_pages_in_stable_order_is_tenant_scoped_and_recovers() {
+    let clock = test_clock::ClockGuard::install(BUSINESS_EPOCH_MILLIS);
     let directory = tempfile::tempdir().unwrap();
     let backup_parent = tempfile::tempdir().unwrap();
     let backup = backup_parent.path().join("ttl-backup");
@@ -43,7 +39,7 @@ fn ttl_reaper_pages_in_stable_order_is_tenant_scoped_and_recovers() {
             .commit_seq;
     }
     assert_eq!(db.metrics().unwrap().memory_expiration_entries, 4);
-    wait_until(expiry);
+    clock.advance_to(expiry);
 
     let first = db
         .reap_expired_memories(
@@ -177,6 +173,7 @@ fn ttl_reaper_pages_in_stable_order_is_tenant_scoped_and_recovers() {
 
 #[test]
 fn expiry_projection_tracks_renew_kind_change_and_explicit_delete() {
+    let _clock = test_clock::ClockGuard::install(BUSINESS_EPOCH_MILLIS);
     let directory = tempfile::tempdir().unwrap();
     let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
     let first_expiry = now_millis() + 60_000;
@@ -260,6 +257,7 @@ fn expiry_projection_tracks_renew_kind_change_and_explicit_delete() {
 
 #[test]
 fn a_batch_reselects_under_the_commit_guard_and_cannot_delete_a_renewed_version() {
+    let clock = test_clock::ClockGuard::install(BUSINESS_EPOCH_MILLIS);
     let directory = tempfile::tempdir().unwrap();
     let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
     let expiry = now_millis() + EXPIRY_SETUP_MARGIN_MILLIS;
@@ -269,7 +267,7 @@ fn a_batch_reselects_under_the_commit_guard_and_cannot_delete_a_renewed_version(
         &working("memory-race", expiry, None),
     )
     .unwrap();
-    wait_until(expiry);
+    clock.advance_to(expiry);
     let (candidates, more) = db
         .select_expired_memory_candidates("tenant-a", expiry, None, 1)
         .unwrap();
@@ -304,6 +302,7 @@ fn a_batch_reselects_under_the_commit_guard_and_cannot_delete_a_renewed_version(
 
 #[test]
 fn ttl_request_bounds_future_cutoff_and_internal_idempotency_namespace() {
+    let _clock = test_clock::ClockGuard::install(BUSINESS_EPOCH_MILLIS);
     let now = now_millis();
     for request in [
         MemoryTtlReapRequest {
@@ -364,6 +363,7 @@ fn ttl_request_bounds_future_cutoff_and_internal_idempotency_namespace() {
 
 #[test]
 fn concurrent_ttl_workers_commit_exactly_one_tombstone() {
+    let clock = test_clock::ClockGuard::install(BUSINESS_EPOCH_MILLIS);
     let directory = tempfile::tempdir().unwrap();
     let db = Arc::new(Database::open(DatabaseConfig::new(directory.path())).unwrap());
     let expiry = now_millis() + EXPIRY_SETUP_MARGIN_MILLIS;
@@ -373,13 +373,14 @@ fn concurrent_ttl_workers_commit_exactly_one_tombstone() {
         &working("memory-concurrent", expiry, None),
     )
     .unwrap();
-    wait_until(expiry);
+    clock.advance_to(expiry);
     let barrier = Arc::new(std::sync::Barrier::new(3));
     let workers = (0..2)
         .map(|_| {
             let db = Arc::clone(&db);
             let barrier = Arc::clone(&barrier);
             std::thread::spawn(move || {
+                let _clock = test_clock::ClockGuard::install(expiry);
                 barrier.wait();
                 db.reap_expired_memories(
                     "tenant-a",
@@ -432,6 +433,7 @@ fn concurrent_ttl_workers_commit_exactly_one_tombstone() {
 
 #[test]
 fn empty_batch_commits_once_replays_exactly_and_rejects_request_drift() {
+    let _clock = test_clock::ClockGuard::install(BUSINESS_EPOCH_MILLIS);
     let directory = tempfile::tempdir().unwrap();
     let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
     let request = MemoryTtlReapRequest {
@@ -500,6 +502,7 @@ fn empty_batch_commits_once_replays_exactly_and_rejects_request_drift() {
 
 #[test]
 fn expiry_batch_validation_is_all_or_nothing_when_a_later_target_is_invalid() {
+    let _clock = test_clock::ClockGuard::install(BUSINESS_EPOCH_MILLIS);
     let directory = tempfile::tempdir().unwrap();
     let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
     let expiry = now_millis() + 60_000;
@@ -551,6 +554,7 @@ fn expiry_batch_validation_is_all_or_nothing_when_a_later_target_is_invalid() {
 
 #[test]
 fn corrupt_later_target_is_rejected_before_wal_append() {
+    let clock = test_clock::ClockGuard::install(BUSINESS_EPOCH_MILLIS);
     let directory = tempfile::tempdir().unwrap();
     let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
     let expiry = now_millis() + 500;
@@ -562,7 +566,7 @@ fn corrupt_later_target_is_rejected_before_wal_append() {
         )
         .unwrap();
     }
-    wait_until(expiry);
+    clock.advance_to(expiry);
     db.state
         .write()
         .unwrap()
@@ -606,6 +610,7 @@ fn corrupt_later_target_is_rejected_before_wal_append() {
 
 #[test]
 fn expiry_projection_verifier_rejects_missing_and_wrong_entries() {
+    let _clock = test_clock::ClockGuard::install(BUSINESS_EPOCH_MILLIS);
     let record = MemoryRecord {
         id: "memory-a".into(),
         tenant_id: "tenant-a".into(),
@@ -646,6 +651,7 @@ fn expiry_projection_verifier_rejects_missing_and_wrong_entries() {
 fn ttl_reaper_wal_uncertainty_recovers_and_retry_converges() {
     use cognivium_wal::{FaultAction, FaultController, FaultPoint};
 
+    let clock = test_clock::ClockGuard::install(BUSINESS_EPOCH_MILLIS);
     let directory = tempfile::tempdir().unwrap();
     let controller = FaultController::default();
     let mut config = DatabaseConfig::new(directory.path());
@@ -658,7 +664,7 @@ fn ttl_reaper_wal_uncertainty_recovers_and_retry_converges() {
         &working("memory-fault", expiry, None),
     )
     .unwrap();
-    wait_until(expiry);
+    clock.advance_to(expiry);
     controller
         .arm(FaultPoint::BeforeDataSync, 1, FaultAction::Error)
         .unwrap();
@@ -694,4 +700,50 @@ fn ttl_reaper_wal_uncertainty_recovers_and_retry_converges() {
     assert!(reopened.memories("tenant-a", None).unwrap().is_empty());
     assert_eq!(reopened.metrics().unwrap().memory_expiration_entries, 0);
     assert!(reopened.verify().is_ok());
+}
+
+#[test]
+fn exact_expiry_creation_and_future_cutoff_remain_rejected_without_publication() {
+    let clock = test_clock::ClockGuard::install(BUSINESS_EPOCH_MILLIS);
+    let directory = tempfile::tempdir().unwrap();
+    let database = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+    let expiry = now_millis() + 500;
+    database
+        .upsert_memory(
+            "tenant-a",
+            "before-expiry",
+            &working("before", expiry, None),
+        )
+        .unwrap();
+    clock.advance_to(expiry);
+    assert!(matches!(
+        database.upsert_memory("tenant-a", "at-expiry", &working("at", expiry, None)),
+        Err(Error::InvalidInput(message)) if message.contains("expiry must be in the future")
+    ));
+    assert!(matches!(
+        database.reap_expired_memories(
+            "tenant-a",
+            "future-cutoff",
+            &MemoryTtlReapRequest {
+                cutoff: Some(expiry + 1),
+                ..Default::default()
+            }
+        ),
+        Err(Error::InvalidInput(_))
+    ));
+    assert_eq!(database.metrics().unwrap().commit_seq, 1);
+    assert_eq!(database.metrics().unwrap().memory_expiration_entries, 1);
+    let reaped = database
+        .reap_expired_memories(
+            "tenant-a",
+            "at-cutoff",
+            &MemoryTtlReapRequest {
+                cutoff: Some(expiry),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(reaped.reaped, 1);
+    assert_eq!(reaped.commit_seq, 2);
+    assert!(database.verify().unwrap().valid);
 }
