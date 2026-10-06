@@ -428,6 +428,50 @@ mod tests {
     }
 
     #[test]
+    fn unbounded_heads_rotate_fifo_after_any_finite_head() {
+        for include_finite in [false, true] {
+            let mut scheduler = Scheduler::default();
+            let mut waiters = BTreeMap::new();
+            let counters = AtomicIoCounters::default();
+            let config = IoGovernorConfig::default();
+            for (ticket, workload) in [(0, 1), (1, 1), (2, 2)] {
+                enqueue(
+                    &mut scheduler,
+                    &mut waiters,
+                    ticket,
+                    IoClass::Interactive,
+                    workload,
+                    Deadline::unbounded(),
+                );
+            }
+            if include_finite {
+                enqueue(
+                    &mut scheduler,
+                    &mut waiters,
+                    3,
+                    IoClass::Interactive,
+                    3,
+                    Deadline::after(Duration::from_secs(1)),
+                );
+                let selected = scheduler.select(&mut waiters, &config, &counters).unwrap();
+                assert_eq!(selected.ticket, 3);
+                assert!(selected.deadline_promoted);
+                waiters.get_mut(&3).unwrap().admitted = true;
+                scheduler.complete_admission(selected, &waiters);
+            }
+            for ticket in [0, 2, 1] {
+                let selected = scheduler.select(&mut waiters, &config, &counters).unwrap();
+                assert_eq!(selected.ticket, ticket);
+                assert!(!selected.deadline_promoted);
+                waiters.get_mut(&ticket).unwrap().admitted = true;
+                scheduler.complete_admission(selected, &waiters);
+            }
+            assert!(scheduler.select(&mut waiters, &config, &counters).is_none());
+            assert_eq!(scheduler.workload_count(IoClass::Interactive), 0);
+        }
+    }
+
+    #[test]
     fn expired_heads_are_removed_and_counted_once() {
         let mut scheduler = Scheduler::default();
         let mut waiters = BTreeMap::new();

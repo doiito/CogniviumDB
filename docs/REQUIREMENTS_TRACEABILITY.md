@@ -17,11 +17,13 @@ production/SDK/ABI/E2E未执行。按ADR-0375先设计、补反例再修复，�
 | 合并前主线 `0d7b6c4e` | 完整workspace、production全目标/全特性、五语言SDK、C ABI及SDK/daemon/MCP三组E2E整链通过，07:32:20 UTC退出0 | 仅该源码的软件基线，不关闭后续合并、隐私或非功能门禁 |
 | 第八槽 `5881d204` | 已随`1a44e08e`合入；分支真实模型33窗口、完整soak 49项/2忽略及原规模production-profile持久投影通过；合入并修复隐私后的`578ca85e`真实模型33窗口通过（195.47秒） | 新workspace在resource-governor两项顺序断言失败；production/SDK/ABI/E2E未执行，按ADR-0375续接；非功能认证待完成 |
 | 八槽末态独立清单 `5881d204` | 先行设计 `3f154409` 后实现；负例等2项及真实模型33窗口通过（185.69秒）；格式/架构/严格Clippy/固定GCC ARM64交叉通过 | 不代表原生ARM64执行、物理HDD或完整profile验收 |
-| 周期图分析维护 ADR-0373 | 独立分支 `5e3b2953` 纯调度及原轮转复用、控制组件72项/2忽略、完整soak 50项/2忽略及真实模型33窗口（188.60秒）通过；严格Clippy/固定GCC ARM64交叉通过 | 周期mutation/worker、共享lifecycle与计时、恢复及功能/性能验收未完成；未合入 |
-| 原生推理遥测隐私 ADR-0374 | 实现`60b343eb`及夹具修复`578ca85e`已推送；adapter 16项单元/1项进程、supervisor 1项、Engine/config 18项、配置进程4项及HTTP命令/readiness 2项通过；取消CI豁免的固定模型轨迹通过；新Engine/HTTP/33窗口顺序链通过（18.76/13.47/195.47秒）；严格Clippy/格式/架构/文档/ARM64交叉通过 | 初次HTTP失败及现场保留；新workspace重检中，production/SDK/ABI/E2E尚未执行，完整组合发布阻断未关闭；交叉及固定二进制专项不替代原生ARM64或独立安全审计 |
+| 周期图分析维护 ADR-0373 | 独立分支纯调度`5e3b2953`已专项通过；合并隐私修复后`859c015a`按先行设计提取共通lifecycle，协调/生命周期/测试为104/346/362行；原函数体未改，完整soak 51项/2忽略、真实模型33窗口（253.91秒）、严格Clippy及固定GCC ARM64交叉通过，证据提交`5dd48b21`已推送 | 周期mutation/worker、失败原子的共享计时、恢复及功能/性能验收未完成；未合入主线，不把模块拆分算作周期执行能力 |
+| 原生推理遥测隐私 ADR-0374 | 实现`60b343eb`及夹具修复`578ca85e`已推送；adapter 16项单元/1项进程、supervisor 1项、Engine/config 18项、配置进程4项及HTTP命令/readiness 2项通过；取消CI豁免的固定模型轨迹通过；新Engine/HTTP/33窗口顺序链通过（18.76/13.47/195.47秒）；严格Clippy/格式/架构/文档/ARM64交叉通过 | 初次HTTP失败及现场保留；新workspace因I/O调度两项测试前提失败而退出101，production/SDK/ABI/E2E未执行，按ADR-0375续接，完整组合发布阻断未关闭；交叉及固定二进制专项不替代原生ARM64或独立安全审计 |
 | 全产品生产验收 | 未完成，完整profile仍为 `execution_ready=false` | 原生ARM64/双向互换、物理HDD、真实模型质量/RSS/尾延迟、故障与24h/7d/30d长稳、独立安全门禁等仍开放 |
 
-ADR-0375当前仅设计：公平测试期限未冻结、排队名额计数不等于waiter登记；另补unbounded闭区间比较的生产边界反例。
+ADR-0375按设计`729bf651`补充反例后实现：修复unbounded自反比较，冻结公平夹具期限并以mutex内登记状态同步。
+比较反例和全unbounded调度panic均先在旧实现确定性失败；common 64项/3忽略、resource-governor 44项/3忽略、
+29项I/O测试连续30轮、严格Clippy及固定GCC ARM64交叉通过。实现与本记录同批提交，新完整组合尚未启动，见[准入边界验证](IO_ADMISSION_BOUNDARY_VERIFICATION.md)。
 隔离resource-governor 42项通过/3忽略不能抵消完整workspace的40通过/2失败/3忽略。
 
 八槽检查复用同次完整verify收据，不对每个槽位重复全库hash。增强后的33窗口保留head 728/748、基座/增量、

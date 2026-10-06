@@ -98,13 +98,16 @@ impl Deadline {
     ///
     /// This compares monotonic instants directly, so scheduler decisions do not
     /// drift while iterating over a set of deadlines.
+    /// Two unbounded deadlines share the same upper endpoint; an unbounded
+    /// deadline is never within a finite window, even with maximum slack.
     pub fn expires_within(self, earliest: Self, slack: Duration) -> bool {
         match (self.expires_at, earliest.expires_at) {
             (Some(expires_at), Some(earliest)) => {
                 expires_at.saturating_duration_since(earliest) <= slack
             }
             (Some(_), None) => true,
-            (None, _) => false,
+            (None, Some(_)) => false,
+            (None, None) => true,
         }
     }
 
@@ -277,12 +280,25 @@ mod tests {
 
     #[test]
     fn deadline_windows_compare_stable_monotonic_instants() {
-        let earliest = Deadline::after(Duration::from_secs(1));
-        let nearby = Deadline::after(Duration::from_millis(1_004));
-        let later = Deadline::after(Duration::from_millis(1_020));
+        let origin = Instant::now();
+        let at = |duration| Deadline {
+            expires_at: Some(origin + duration),
+        };
+        let earliest = at(Duration::from_secs(1));
+        let nearby = at(Duration::from_millis(1_004));
+        let later = at(Duration::from_millis(1_020));
         assert!(earliest < nearby);
         assert!(nearby.expires_within(earliest, Duration::from_millis(5)));
         assert!(!later.expires_within(earliest, Duration::from_millis(5)));
+    }
+
+    #[test]
+    fn deadline_windows_are_reflexive_including_unbounded() {
+        for deadline in [Deadline::after(Duration::ZERO), Deadline::unbounded()] {
+            for slack in [Duration::ZERO, Duration::from_millis(5), Duration::MAX] {
+                assert!(deadline.expires_within(deadline, slack));
+            }
+        }
     }
 
     #[test]
