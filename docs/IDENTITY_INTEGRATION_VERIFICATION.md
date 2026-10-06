@@ -1,6 +1,6 @@
 # 控制格式与稀疏管线身份组合验收
 
-日期：2026-10-06。状态：已合入，组合验证进行中；遵循ADR-0360、0362已有设计，不改变完整生产级目标。
+日期：2026-10-06。状态：已合入，组合软件重检通过；遵循ADR-0360、0362已有设计，不改变完整生产级目标。
 控制格式合并为`e5d0cce8`，稀疏管线合并为`eed603a3`；产品与门禁脚本实现基线冻结于`aea9abde`。
 合并仅有控制格式验证文档的一处历史状态冲突，已逐项保留主线最新回归事实；没有生产代码冲突。
 
@@ -44,9 +44,16 @@
 `workspace-test.log`保留全量输出；原`set -e`链进入后续构建，证明本次完整回归成功结束。
 之后执行会话失效，宿主机只读进程检查确认无相关构建或编译子进程；未把缺失句柄当作通过。
 保留未完成的`production-build.log`，从该步骤续跑并写入`production-build-resume.log`，不重跑已通过的workspace。
-production仍在构建，SDK/ABI/E2E尚待后续顺序执行，尚无全链路最终结果。
+production续跑已通过（47分22秒）；五语言SDK合同/打包通过；C ABI以固定GCC通过C11/C++17、
+符号allowlist、shared/static链接及ASan/UBSan，LSan显式为0，不宣称覆盖LSan。
+SDK E2E首次退出7，日志仅有server log标题，无服务就绪成功证据；保留`client-sdk-e2e.log`，
+不把空日志解释成通过，也不在缺少时序证据时断言根因。宿主环境相同就绪门槛重检通过，
+记录于`client-sdk-e2e-recheck.log`；随后`daemon-e2e.log`和`mcp-e2e.log`均通过，顺序链最终退出0。
+该证据关闭本基线组合软件重检，不抹去首次连接失败，也不替代重复startup时延或长期稳定性认证。
 不把分支测试移记为组合通过。
 
 ADR-0361重复时延失败、物理HDD、原生x64/ARM64互产互读、真实模型推理与质量/RSS、长期性能/稳定性；
-daemon/soak共用离线runtime配置入口、learned-sparse第八槽、完整retention及production profile仍需继续实现。
+daemon/soak共用离线runtime配置入口已由ADR-0363在独立分支通过隔离软件门禁，尚未合入；
+真实模型测试分支发现输出名panic和实际opset准入缺口，已按ADR-0365先设计再修复，尚无该修复通过结论。
+learned-sparse第八槽、完整retention及production profile仍需继续实现。
 不因本次两个身份修复合并而宣称整体已达到生产级。
