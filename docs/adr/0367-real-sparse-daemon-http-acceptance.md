@@ -17,6 +17,8 @@ ADR-0364～0366通过真实模型与公开Engine生命周期，但没有证明�
   测试入口缺少资产必须失败，默认workspace忽略不算模型通过；显式脚本顺序执行Engine和HTTP两项。
 - 启动Cargo提供的真实`cogniviumd`，不以进程内router代替。仅监听动态loopback端口，端口竞争失败，
   不连接既有服务；配置文件含空格路径。首次CLI覆盖无效环境配置，重启改为环境配置入口。
+  ready准入先检查本子进程私有日志中的结构化ready事件及精确address，再进行HTTP探测；
+  不能仅以端口上任意进程返回200证明当前子进程已绑定。共用fixture父配额为单一常量，CLI由它派生。
 - 清除子进程继承配置，仅显式传入必要本机动态库/临时目录和测试配置；关闭自动索引维护以固定水位。
   原生加载ready预算180秒、请求30秒、停机30秒均为功能fixture上限，不充当吞吐或启动SLA。
 - 进程guard保证错误/panic也kill/wait，无裸后台子进程；stdout/stderr使用独立文件避免pipe死锁。
@@ -41,3 +43,5 @@ ADR-0364～0366通过真实模型与公开Engine生命周期，但没有证明�
 架构/正式文档与固定GCC ARM64交叉。分支通过后仍须主线同源码组合验收。
 本项不关闭原生ARM64运行、中英文质量、native RSS/吞吐/P99、原生取消、物理HDD、
 长期故障/稳定性、第八槽和完整production profile；不得把功能测试的时间上限转述为性能通过。
+普通`cargo test`产生test/debug制品，只记录功能证据；production-profile的真实模型HTTP运行须单独执行并记录，
+既有不加载模型的production daemon E2E不能代替该项。
