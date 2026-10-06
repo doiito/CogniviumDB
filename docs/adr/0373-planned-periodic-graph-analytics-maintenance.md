@@ -163,6 +163,11 @@ Production Complete工作负载语义新增实际周期提交，key递增为`pro
 中间可检查真实当前head对应的runtime健康及目标身份，但该观察不是后续提交来源证明。
 只读指标、最后的query/GraphRAG/backup及恢复oracle统一使用这个精确终点。
 
+证明归属细化：WindowProgram保存经校验的`WindowRequest::digest(plan, workload)`，执行器在任何lifecycle副作用前
+核对同一摘要。单个VerifiedLifecycle及完整批次证明也绑定此摘要；只比较purpose/slot/offset不足以拒绝另一个
+窗口或另一个请求上下文的同形动作。批次record与最终typed读取均复核请求归属，不公开可绕过校验的证明构造器。
+新增跨窗口/跨请求、重复/跳项和“head已到终点但缺少逐项收据”的负例；不修改持久wire或引入额外heap复制。
+
 图源bootstrap只在schedule显式要求时执行；分析config绑定该窗口普通图轮转或bootstrap完成后的唯一健康managed源。
 每个动作的原请求摘要和三次commit校验均保留；后续外来提交、同key漂移、缺少源或重复active必须失败，不能临时修补计划。
 各动作仍保留独立的artifact/structural校验；不得复用不同head或不同generation的旧verify收据来省略检查。
