@@ -1,6 +1,6 @@
 # ADR 0368：Production Complete learned-sparse 第八槽
 
-- 状态：Implemented；独立分支严格Clippy通过，soak回归与真实模型门禁待完成
+- 状态：Implemented；严格Clippy与43项soak通过，真实模型33窗口因索引内存准入失败，软件门禁未关闭
 - 日期：2026-10-06
 - 关联：ADR-0350、0352、0358、0362～0367
 

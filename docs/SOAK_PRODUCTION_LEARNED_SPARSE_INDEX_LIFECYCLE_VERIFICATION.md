@@ -1,6 +1,6 @@
 # Production Complete learned-sparse 第八槽验证
 
-日期：2026-10-06。状态：实现已提交；软件/真实模型验收进行中，尚未合入主线。
+日期：2026-10-06。状态：普通soak回归通过；真实模型33窗口验收因索引内存准入失败，尚未合入主线。
 设计ADR-0368（`e80ea4b3`），实现`43d5122d`，严格样式修正`53151d7a`。
 
 ## 实现范围
@@ -25,8 +25,10 @@ verified backup seed以及三个已提交前缀。使用显式ignored入口，�
 
 - `stages.log`：格式、架构/工具链和正式文档通过；首次strict Clippy因测试Guard可折叠if而退出101。
 - `clippy-recheck.log`：修正样式后全workspace/all-target/all-feature严格Clippy通过，23.32秒。
-- `soak-unit.log`：包含原七槽/21前缀的默认并发soak回归正在执行，尚无最终退出码。
-- 后续顺序是显式Engine/HTTP/第八槽真实模型脚本、固定GCC ARM64交叉和最终格式/架构/文档重检。
+- `soak-unit.log`：包含原七槽/21前缀的默认并发soak回归于02:49:55 UTC退出0，43通过、2忽略，执行1479.82秒；被忽略的真实模型/性能项不计通过。
+- `real-model.log`：首次Engine专项通过（51.69秒），HTTP在选择loopback端口时被沙箱拒绝，链于02:55:05 UTC退出101，尚未执行33窗口。失败现场`tmp/.tmpcGhOsU`保留。
+- `permission-real-model.log`：取得沙箱外执行权限后同源码重检，Engine/HTTP专项分别通过（13.47/13.55秒）。33窗口专项4.88秒后在索引执行处返回`INDEX_MEMORY: index provider memory budget exhausted`，整链于03:04:06 UTC退出101。失败现场`tmp/.tmpxW9icN`保留，不能计为第八槽通过或忽略默认4 GiB预算约束。
+- 两轮退出均有各自阶段日志，后续固定GCC ARM64交叉和最终格式/架构/文档重检未执行；下一步先定位确切索引/内存所有者及预算组合，再设计修复。
 
 ## 开放门禁
 
