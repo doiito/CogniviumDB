@@ -3,6 +3,10 @@
 日期：2026-10-06。状态：专项通过；两次新组合均失败，权限修正后暴露推理池测试的瞬态观察前提，不是完整通过。
 设计`01b82e44`（ADR-0369），受测源码`133511fb`。
 
+最新续接：ADR-0370实现`0d7b6c4e`包含本时钟修复；其完整workspace重检于06:28:24 UTC退出0，
+主库486项及660-case进程故障矩阵均通过。production构建已启动，后续SDK/ABI/E2E尚未执行，
+见[会话池组合记录](SESSION_POOL_TEST_VERIFICATION.md)。下文保留原`133511fb`失败，不回填为旧源码通过。
+
 ## 原始失败与修复边界
 
 `target/verification/sparse-real-model-integration/workspace-recheck.log`保存`b436d9e2`默认并发完整回归失败：

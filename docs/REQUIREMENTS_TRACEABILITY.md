@@ -22,7 +22,7 @@ ADR-0370按设计`5bc1ec59`以`0d7b6c4e`拆出生产队列准入内核并分离�
 ADR-0371在第八槽独立分支先设计`250e2ef8`、再实现`1037e4c4`：真实模型反例定位第4窗口head 88全文构建的父预算拒绝；普通/profiled plan按run上界共用收紧归并宽度，一run保守预留减少76.10%，未改变4 GiB父预算、3 GiB模型预留或记录上限。62项组件通过（含两个旧内核失败回归、46项全文单元、外排故障矩阵和14项index-runtime），4项显式忽略；格式/架构/文档与严格Clippy通过。新真实Engine/HTTP通过（54.12/16.28秒），33窗口越过内存反例后在Claim图访问/扩展通道断言失败，链于05:13:52 UTC退出101；先补充有界诊断再设计，不删除原断言。后续ARM64交叉及production-profile持久投影对抗未执行。尚未合入，不是主线组合通过或RSS/HDD性能认证。
 完整项目仍未达到全部需求验收完成。
 
-最新续接：主线`0d7b6c4e`在分支重负载终结后，于05:32:48 UTC按原期限/默认并发启动独立完整重检，见[会话池组合记录](SESSION_POOL_TEST_VERIFICATION.md)。当前主库486通过/0失败/5忽略（84.42秒），原compaction分页失败用例通过；完整workspace尚未结束，后续production/SDK/ABI/E2E尚无通过结果，旧失败仍保留。第八槽诊断`5362d2ee`复现head 728、CSR/CSC访问96次但新增0；分支ADR-0372在设计`05bfd14b`/`1020bdfe`后以`4494515e`实现可信tenant、同快照公开权威ID全集核对的有界饱和证明，并保留非空扩展通道要求。真实Database 4项、全workspace严格Clippy及格式/架构/正式文档通过；固定GCC ARM64交叉重检通过（1分21秒），不是原生ARM64执行。新源码完整soak、真实模型33窗口/恢复前缀及持久投影门禁尚未通过，未合入主线，不关闭第八槽验收。
+最新续接：主线`0d7b6c4e`于06:28:24 UTC完整workspace/all-target/all-feature重检退出0，见[会话池组合记录](SESSION_POOL_TEST_VERIFICATION.md)。主库486通过/0失败/5忽略（84.42秒），原compaction分页失败用例按原期限通过；660-case矩阵13项全部通过（1357.96秒）。production构建随后启动，SDK/ABI/E2E待执行，旧失败仍保留。第八槽分支`4494515e`图饱和证明在真实Database 4项、严格Clippy、格式/架构/正式文档及固定GCC ARM64交叉通过后，显式真实模型33窗口专项也已退出0（192.26秒）：默认4 GiB父预算不变，head 728/748、基座/增量、整窗重放与重开/backup restore摘要、三个提交前缀收敛通过。分支完整soak/all-features默认并发回归运行中，production-profile持久投影及合入后组合仍待完成；未合入，不关闭第八槽软件验收或原生ARM64/物理性能门禁。
 
 后续设计：第八槽分支已以`470b62fb`提交ADR-0373周期图分析维护设计，明确纯schedule、首次managed源初始化、通用三提交复用及同窗合并；当前只有设计，没有实现或验证通过。计划操作数中的graph维护尚不能由现有worker满足；完整profile继续execution_ready=false，须先完成当前八槽验收再实施，不收窄整体目标。
 
