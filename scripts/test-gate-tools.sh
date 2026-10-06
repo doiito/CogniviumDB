@@ -65,6 +65,7 @@ unset -f cargo
 python3 ./scripts/tests/test_cargo_artifacts.py
 python3 ./scripts/tests/test_cargo_artifacts_real.py
 python3 ./scripts/tests/test_capacity_guard.py
+python3 ./scripts/tests/test_sparse_pair_launch.py
 python3 ./scripts/check-page-codec-dependency.py --self-test
 ./scripts/test-native-architecture.sh
 if ./scripts/run-generation-scrub-native-interchange.sh unknown >/dev/null 2>&1; then

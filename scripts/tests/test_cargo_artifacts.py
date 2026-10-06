@@ -33,6 +33,25 @@ DONE = {"reason": "build-finished", "success": True}
 
 
 class CargoArtifactTests(unittest.TestCase):
+    def test_detailed_evidence_preserves_actual_profile_and_rejects_drift(self):
+        value = artifact(test=True)
+        value["profile"].update({"opt_level":"3", "debug_assertions":False, "overflow_checks":True})
+        value["features"] = ["hdd-benchmark"]
+        parse = lambda *records: PARSER.select(io.StringIO(encoded(*records)), "witness", "bin-test", detailed=True)
+        result = parse(value, DONE)
+        self.assertEqual(result["executable"], value["executable"])
+        self.assertEqual(result["opt_level"], "3")
+        self.assertTrue(result["test"])
+        for key in ["opt_level", "debug_assertions", "overflow_checks"]:
+            broken = copy.deepcopy(value)
+            del broken["profile"][key]
+            with self.assertRaises(ValueError):
+                parse(broken, DONE)
+        changed = copy.deepcopy(value)
+        changed["profile"]["opt_level"] = "0"
+        with self.assertRaises(ValueError):
+            parse(value, changed, DONE)
+
     def parse(self, *messages, kind="binary"):
         return PARSER.select(io.StringIO(encoded(*messages)), "witness", kind)
 

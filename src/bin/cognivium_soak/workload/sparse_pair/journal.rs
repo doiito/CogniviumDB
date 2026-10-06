@@ -57,6 +57,33 @@ pub(super) struct Journal<W: DurableSink> {
 }
 
 impl Journal<File> {
+    pub fn create_bound(
+        path: &Path,
+        plan: PairPlan,
+        config_digests: [[u8; 32]; 2],
+        provenance: &impl Serialize,
+    ) -> Result<Self, JournalError> {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(b"cognivium-sparse-series-provenance-v1\0");
+        hasher.update(&encode(provenance)?);
+        let identity = *hasher.finalize().as_bytes();
+        let mut journal = Self::create(path, plan, identity, config_digests)?;
+        #[derive(Serialize)]
+        struct Frame<'a, T> {
+            kind: &'static str,
+            schema_version: u16,
+            series_identity: [u8; 32],
+            definition: &'a T,
+        }
+        journal.write(&Frame {
+            kind: "provenance",
+            schema_version: 1,
+            series_identity: identity,
+            definition: provenance,
+        })?;
+        Ok(journal)
+    }
+
     pub fn create(
         path: &Path,
         plan: PairPlan,
@@ -204,7 +231,7 @@ fn validate_identity(identity: [u8; 32], configs: [[u8; 32]; 2]) -> Result<(), J
     Ok(())
 }
 
-fn encode(value: &impl Serialize) -> Result<Vec<u8>, JournalError> {
+pub(super) fn encode(value: &impl Serialize) -> Result<Vec<u8>, JournalError> {
     struct Limited(Vec<u8>);
     impl Write for Limited {
         fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
@@ -228,6 +255,43 @@ fn encode(value: &impl Serialize) -> Result<Vec<u8>, JournalError> {
 mod tests {
     use super::*;
     use crate::paired_samples::{Arm, Sample};
+
+    #[test]
+    fn provenance_is_bound_and_synced_before_any_sample() {
+        let root = tempfile::tempdir().unwrap();
+        let plan = PairPlan::parse("pilot", "1").unwrap();
+        let first = serde_json::json!({"source":"a","model":"pinned"});
+        let second = serde_json::json!({"source":"b","model":"pinned"});
+        let one = Journal::create_bound(
+            &root.path().join("one.jsonl"),
+            plan,
+            [[2; 32], [3; 32]],
+            &first,
+        )
+        .unwrap();
+        let two = Journal::create_bound(
+            &root.path().join("two.jsonl"),
+            plan,
+            [[2; 32], [3; 32]],
+            &second,
+        )
+        .unwrap();
+        assert_ne!(one.identity(), two.identity());
+        assert_eq!(one.recorded(), 0);
+        let data = std::fs::read_to_string(root.path().join("one.jsonl")).unwrap();
+        let frames: Vec<serde_json::Value> = data
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(frames.len(), 2);
+        assert_eq!(frames[1]["kind"], "provenance");
+        assert_eq!(frames[1]["definition"], first);
+        assert_eq!(frames[0]["series_identity"], frames[1]["series_identity"]);
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(b"cognivium-sparse-series-provenance-v1\0");
+        hasher.update(&encode(&first).unwrap());
+        assert_eq!(one.identity(), *hasher.finalize().as_bytes());
+    }
 
     #[derive(Default)]
     struct FaultSink {

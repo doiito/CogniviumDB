@@ -44,6 +44,13 @@ fn main() {
     );
     emit("COGNIVIUM_BUILD_REVISION", &revision);
     emit("COGNIVIUM_BUILD_DIRTY", &dirty);
+    // Cargo owns OPT_LEVEL; a runtime environment label cannot change this value.
+    let optimization = env::var("OPT_LEVEL").expect("Cargo did not provide OPT_LEVEL");
+    assert!(matches!(
+        optimization.as_str(),
+        "0" | "1" | "2" | "3" | "s" | "z"
+    ));
+    emit("COGNIVIUM_BUILD_OPT_LEVEL", &optimization);
 }
 
 fn field<'a>(text: &'a str, prefix: &str) -> &'a str {

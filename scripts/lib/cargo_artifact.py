@@ -28,11 +28,12 @@ def absolute_path(value):
     return str(path)
 
 
-def select(stream, name, kind):
+def select(stream, name, kind, *, detailed=False):
     if kind not in KINDS or not name:
         raise ValueError("unsupported artifact selection")
     selected = None
     selected_identity = None
+    selected_details = None
     finished = False
     while True:
         line = stream.readline(MAX_LINE_CHARACTERS + 1)
@@ -93,9 +94,28 @@ def select(stream, name, kind):
         if selected_identity is not None and selected_identity != identity:
             raise ValueError("conflicting Cargo artifacts")
         selected, selected_identity = candidate, identity
+        if detailed:
+            if kind == "ffi-libraries":
+                raise ValueError("executable evidence cannot describe FFI libraries")
+            details = {"package_id": identity[0], "manifest_path": identity[1],
+                       "executable": candidate}
+            for key in ["opt_level", "debug_assertions", "overflow_checks", "test"]:
+                details[key] = profile.get(key)
+            if details["opt_level"] not in {"0", "1", "2", "3", "s", "z"}:
+                raise ValueError("artifact optimization evidence is absent")
+            if any(type(details[key]) is not bool for key in ["debug_assertions", "overflow_checks", "test"]):
+                raise ValueError("artifact boolean profile evidence is absent")
+            features = message.get("features")
+            if not isinstance(features, list) or len(features) > 128 or any(
+                    not isinstance(value, str) or not value or len(value) > 128 for value in features):
+                raise ValueError("artifact feature evidence is absent")
+            details["features"] = sorted(features)
+            if selected_details is not None and details != selected_details:
+                raise ValueError("conflicting Cargo profile evidence")
+            selected_details = details
     if not finished or selected is None:
         raise ValueError("complete successful Cargo artifact is absent")
-    return selected
+    return selected_details if detailed else selected
 
 
 def main():

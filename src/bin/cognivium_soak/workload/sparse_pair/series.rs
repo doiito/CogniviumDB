@@ -34,9 +34,24 @@ impl Workspace for crate::assets::Fixture {
     }
 }
 
-struct Preserve<O: Workspace> {
+pub(super) struct Preserve<O: Workspace> {
     owner: Option<O>,
     successful: bool,
+}
+
+impl<O: Workspace> Preserve<O> {
+    pub fn new(owner: O) -> Self {
+        Self {
+            owner: Some(owner),
+            successful: false,
+        }
+    }
+    pub fn owner(&self) -> &O {
+        self.owner.as_ref().expect("owner has not been transferred")
+    }
+    pub fn into_owner(mut self) -> O {
+        self.owner.take().expect("owner has not been transferred")
+    }
 }
 
 impl<O: Workspace> Drop for Preserve<O> {
@@ -122,6 +137,8 @@ pub(super) fn run<O: Workspace, W: DurableSink>(
                         | "SPARSE_PAIR_RUNTIME_CONFIG"
                         | "SPARSE_PAIR_CONFIG_MISSING"
                         | "SPARSE_PAIR_CAPACITY"
+                        | "SPARSE_PAIR_ROOT"
+                        | "SPARSE_PAIR_ROOT_IDENTITY"
                 )
             }) {
                 return Err(SeriesError::Infrastructure);

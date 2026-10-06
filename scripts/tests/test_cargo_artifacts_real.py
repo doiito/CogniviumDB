@@ -1,13 +1,18 @@
 """Offline native Cargo smoke: no registry dependencies and isolated outputs."""
 
+import io
 import os
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 HELPER = ROOT / "scripts/lib/cargo-artifacts.sh"
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(ROOT / "scripts/lib"))
+import cargo_artifact
 
 
 class RealCargoArtifacts(unittest.TestCase):
@@ -59,6 +64,15 @@ inherits = "release"
             harness = build("witness", "bin-test")
             self.assertNotEqual(harness, external)
             self.assertEqual(harness.parent, shared / "production/deps")
+            evidence = subprocess.run(["cargo", "test", "--no-run", "--locked", "--offline",
+                                       "--manifest-path", str(manifest), "--bin", "witness", "--profile", "production",
+                                       "--message-format=json-render-diagnostics"], cwd=ROOT, env=env,
+                                      text=True, capture_output=True, check=True)
+            selected = cargo_artifact.select(io.StringIO(evidence.stdout), "witness", "bin-test", detailed=True)
+            self.assertEqual(Path(selected["executable"]), harness)
+            self.assertEqual(selected["opt_level"], "3")
+            self.assertFalse(selected["debug_assertions"])
+            self.assertTrue(selected["test"])
             integration = build("probe", "integration-test")
             self.assertEqual(integration.parent, shared / "production/deps")
             run = subprocess.run([str(integration), "--exact", "witness"], check=True, capture_output=True, text=True)
