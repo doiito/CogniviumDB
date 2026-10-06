@@ -1,6 +1,6 @@
 # Production Complete learned-sparse 第八槽验证
 
-日期：2026-10-06。状态：旧基线普通soak回归通过；内存反例优化后图证明已实现并通过局部测试，新33窗口验收待完成，尚未合入主线。
+日期：2026-10-06。状态：内存优化及图证明后的真实模型33窗口通过；新源码普通soak回归运行中，尚未合入主线。
 设计ADR-0368（`e80ea4b3`），实现`43d5122d`，严格样式修正`53151d7a`。
 
 ## 实现范围
@@ -36,10 +36,12 @@ ADR-0371（设计`250e2ef8`、实现`1037e4c4`）的[归并准入验证](FULLTEX
 进一步用真实模型在第4窗口head 88定位父池拒绝，并实现按run上界同时收紧归并执行宽度与预留。
 普通/profiled两个原失败回归及62项组件通过，真实Engine/HTTP通过；33窗口越过内存反例后在图通道断言失败。
 ADR-0372已按先行设计实现[完整集合饱和证明](SATURATED_GRAPH_PROOF_VERIFICATION.md)，真实Database 4项及严格Clippy通过；
-固定GCC ARM64交叉重检通过（1分21秒，不是原生执行）；新源码完整soak/33窗口、恢复前缀和production-profile持久投影仍须独立验收。
+固定GCC ARM64交叉重检通过（1分21秒，不是原生执行）；实现`4494515e`的真实模型33窗口显式专项通过（192.26秒），
+head 728/748、基座/增量、整窗重放与重开/backup restore摘要、三个提交前缀收敛全部通过。
+新源码完整soak/all-features默认并发回归正在执行；production-profile持久投影仍须独立验收。
 4 GiB父预算、3 GiB模型预留和原始八槽覆盖没有改变。
 
-尚未声明第八槽专项通过；完整profile仍为execution_ready=false。稀疏专属读取收据尚未公开，
+第八槽真实模型功能专项已通过，但尚未完成合入后的软件验收；完整profile仍为execution_ready=false。稀疏专属读取收据尚未公开，
 推理计数和FullArtifact不是物理读证明；领域质量、production-profile、native RSS/吞吐/P99、
 原生调用取消、独立故障矩阵、原生ARM64互换、物理HDD与长稳仍开放。
 主线当前`0d7b6c4e`会话池修复完整回归另行追踪；本分支不覆盖主线历史失败，也不包含该修复源码。

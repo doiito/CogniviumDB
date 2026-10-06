@@ -6,7 +6,7 @@
 
 ADR-0371已按设计`250e2ef8`实现`1037e4c4`：[归并准入验证](FULLTEXT_MERGE_ADMISSION_VERIFICATION.md)用真实模型定位第4窗口head 88父预算拒绝，并用两个原失败单元反例证明一run计划过度预留。现按实际run上界收紧归并宽度，原记录/父池/模型预算不变；小计划逻辑预留减少76.10%，非RSS或HDD性能结论。62项组件及格式/架构/文档/严格Clippy通过，4项显式忽略；新真实Engine/HTTP通过（54.12/16.28秒），33窗口在图访问/扩展通道断言处失败，链于05:13:52 UTC退出101，后续ARM64交叉/持久投影未执行。失败现场保留，当前按先行诊断计划添加有界图trace上下文，原断言不变，真实八槽门禁未关闭。
 
-ADR-0372（`Partial / implemented; targeted database tests passed`）：无断言改动的`5362d2ee`先复现head 728零新增反例，设计`05bfd14b`/`1020bdfe`后以`4494515e`实现[有界饱和证明](SATURATED_GRAPH_PROOF_VERIFICATION.md)。可信tenant、固定snapshot与公开权威ID全集严格相等才接受零新增，保留非空扩展通道断言；查询预算共用、旧基座/恢复绑定及确定性摘要已接通。真实Database 4项专项、全workspace严格Clippy与格式/架构/正式文档通过；固定GCC ARM64交叉重检通过（1分21秒），不是原生ARM64执行。完整soak/真实模型33窗口、重放/恢复摘要及三个提交前缀尚未通过，未合入主线，不关闭第八槽。主线会话池修复完整重检仍使用另一冻结源码。
+ADR-0372（`Partial / implemented; real-model 33-window gate passed`）：设计`05bfd14b`/`1020bdfe`后以`4494515e`实现[有界饱和证明](SATURATED_GRAPH_PROOF_VERIFICATION.md)。可信tenant、固定snapshot与公开权威ID全集严格相等才接受零新增，保留非空扩展通道断言；查询预算共用、旧基座/恢复绑定及确定性摘要已接通。真实Database 4项、严格Clippy、格式/架构/正式文档及固定GCC ARM64交叉通过（1分21秒，不是原生执行）。新源码显式真实模型33窗口1项通过（192.26秒）：默认4 GiB父预算不变，head 728/748、八槽轮转、基座/增量、即时重放及重开/backup restore的查询/GraphRAG摘要、三个已提交前缀均通过。完整soak/all-features默认并发回归运行中，production-profile持久投影及合入后组合待验收。主线另一源码`0d7b6c4e`完整workspace已于06:28:24 UTC退出0并进入production构建；该结果不移记本分支。未合入，不关闭第八槽软件/非功能总验收。
 
 ADR-0373（`Accepted / design only`，`470b62fb`）：[周期图分析维护设计](adr/0373-planned-periodic-graph-analytics-maintenance.md)确认graph维护已计入计划覆盖、但WindowProgram及worker尚无对应动作。已设计纯schedule、首次managed源初始化、通用三提交复用、同窗图分析刷新合并和fresh/stale/rebuild证明；不直接依赖易失自动维护队列。尚未实现，待当前`4494515e`八槽验收后推进；未增加任何完成项，execution_ready保持false。
 
