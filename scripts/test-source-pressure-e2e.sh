@@ -7,7 +7,7 @@ start_source_pressure_server() {
     COGNIVIUM_INDEX_MAINTENANCE_INTERVAL_MS=0 COGNIVIUM_RANGE_SOURCE_SOFT_LIMIT=1 \
     COGNIVIUM_RANGE_SOURCE_HARD_LIMIT=2 COGNIVIUM_FREEZE_ROWS=1 \
     COGNIVIUM_MAX_BATCH_ROWS=16 COGNIVIUM_MEMTABLE_HARD_ROWS=32 COGNIVIUM_MAX_COMPACTION_BYTES="${range_compaction_bytes}" \
-    target/production/cogniviumd serve --data-dir "${data_dir}" --listen "127.0.0.1:${port}" >"${log_file}" 2>&1 &
+    "${server_binary}" serve --data-dir "${data_dir}" --listen "127.0.0.1:${port}" >"${log_file}" 2>&1 &
   server_pid=$!
   wait_for_ready
 }
@@ -50,9 +50,9 @@ curl --fail --silent "http://127.0.0.1:${port}/health/ready" >/dev/null
 kill -TERM "${server_pid}"
 wait "${server_pid}"
 server_pid=""
-range_verify="$(target/production/cogniviumd verify --data-dir "${data_dir}" --range-source-soft-limit 1 --range-source-hard-limit 2)"
+range_verify="$("${server_binary}" verify --data-dir "${data_dir}" --range-source-soft-limit 1 --range-source-hard-limit 2)"
 assert_contains "${range_verify}" "\"commit_seq\": ${range_previous}" 'source-pressure durable head'
-range_checkpoint="$(target/production/cogniviumd checkpoint --data-dir "${data_dir}" --range-source-soft-limit 1 --range-source-hard-limit 2)"
+range_checkpoint="$("${server_binary}" checkpoint --data-dir "${data_dir}" --range-source-soft-limit 1 --range-source-hard-limit 2)"
 assert_contains "${range_checkpoint}" "\"commit_seq\": ${range_previous}" 'source-pressure checkpoint'
 start_source_pressure_server
 range_retry="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/resources" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -H "idempotency-key: range-${range_seq}" -d "${range_payload}")"
@@ -83,9 +83,9 @@ assert_contains "${range_bounds}" '"peak":1' 'coalesced source target'
 kill -TERM "${server_pid}"
 wait "${server_pid}"
 server_pid=""
-target/production/cogniviumd backup --data-dir "${data_dir}" --output "${test_root}/source-merged-backup" --range-source-soft-limit 1 --range-source-hard-limit 2 >/dev/null
+"${server_binary}" backup --data-dir "${data_dir}" --output "${test_root}/source-merged-backup" --range-source-soft-limit 1 --range-source-hard-limit 2 >/dev/null
 data_dir="${test_root}/source-merged-backup"
-range_verify="$(target/production/cogniviumd verify --data-dir "${data_dir}" --range-source-soft-limit 1 --range-source-hard-limit 2)"
+range_verify="$("${server_binary}" verify --data-dir "${data_dir}" --range-source-soft-limit 1 --range-source-hard-limit 2)"
 assert_contains "${range_verify}" "\"commit_seq\": ${range_end}" 'coalesced source backup head'
 start_source_pressure_server
 for range_history in 1 "${range_seq}" "${range_end}"; do

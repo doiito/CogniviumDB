@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 source ./scripts/lib/gates.sh
+source ./scripts/lib/cargo-artifacts.sh
 readonly c_compiler="${CC:-cc}"
 readonly cxx_compiler="${CXX:-c++}"
 require_gate_tools awk cargo diff mkdir mktemp nm rm sort "${c_compiler}" "${cxx_compiler}"
@@ -8,12 +9,12 @@ echo "CLIENT ABI TOOLCHAIN: C=${c_compiler} CXX=${cxx_compiler}"
 
 cargo test --locked --offline -p cognivium-ffi
 cargo clippy --locked --offline -p cognivium-ffi --all-targets -- -D warnings
-cargo build --locked --offline --profile production -p cognivium-ffi
+ffi_directory="$(cognivium_cargo_artifact production cognivium-ffi cognivium_ffi ffi-libraries)"
 
 abi_target=target/client-abi
 header_dir=crates/ffi/include
-shared_library=target/production/libcognivium_ffi.so
-static_library=target/production/libcognivium_ffi.a
+shared_library="${ffi_directory}/libcognivium_ffi.so"
+static_library="${ffi_directory}/libcognivium_ffi.a"
 mkdir -p "${abi_target}"
 
 "${c_compiler}" -std=c11 -Wall -Wextra -Wpedantic -Werror -I"${header_dir}" \
@@ -28,14 +29,14 @@ nm -D --defined-only "${shared_library}" \
 diff -u crates/ffi/exports-v1.txt "${abi_target}/exports-actual.txt"
 
 "${c_compiler}" -std=c11 -Wall -Wextra -Wpedantic -Werror -I"${header_dir}" \
-  crates/ffi/tests/c_smoke.c -Ltarget/production -lcognivium_ffi \
-  -Wl,-rpath,"${PWD}/target/production" -o "${abi_target}/c-shared-smoke"
+  crates/ffi/tests/c_smoke.c -L"${ffi_directory}" -lcognivium_ffi \
+  -Xlinker -rpath -Xlinker "${ffi_directory}" -o "${abi_target}/c-shared-smoke"
 "${c_compiler}" -std=c11 -Wall -Wextra -Wpedantic -Werror -I"${header_dir}" \
   crates/ffi/tests/c_smoke.c "${static_library}" -ldl -lpthread -lm \
   -o "${abi_target}/c-static-smoke"
 "${c_compiler}" -std=c11 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined \
   -fno-omit-frame-pointer -I"${header_dir}" crates/ffi/tests/c_smoke.c \
-  -Ltarget/production -lcognivium_ffi -Wl,-rpath,"${PWD}/target/production" \
+  -L"${ffi_directory}" -lcognivium_ffi -Xlinker -rpath -Xlinker "${ffi_directory}" \
   -o "${abi_target}/c-sanitized-smoke"
 
 shared_root="$(mktemp -d target/client-abi/shared.XXXXXX)"

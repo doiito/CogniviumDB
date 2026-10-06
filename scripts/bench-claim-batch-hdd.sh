@@ -11,7 +11,9 @@ case "${COGNIVIUM_CLAIM_BATCH_BENCH_ROOT}:${COGNIVIUM_CLAIM_BATCH_BENCH_REPORT}"
     ;;
 esac
 
-target/production/cognivium-claim-batch-bench \
+source ./scripts/lib/cargo-artifacts.sh
+bench_binary="$(cognivium_cargo_artifact production cogniviumdb cognivium-claim-batch-bench binary)"
+"${bench_binary}" \
   --root "${COGNIVIUM_CLAIM_BATCH_BENCH_ROOT}" \
   --output "${COGNIVIUM_CLAIM_BATCH_BENCH_REPORT}" \
   --samples "${COGNIVIUM_CLAIM_BATCH_BENCH_SAMPLES:-30}" \

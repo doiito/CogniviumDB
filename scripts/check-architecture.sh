@@ -135,6 +135,13 @@ gate_reject_matches 'architecture violation: C ABI unsafe escaped the audited ad
 
 cargo metadata --offline --no-deps --format-version 1 \
   | python3 ./scripts/check-page-codec-dependency.py
+
+gate_reject_matches 'architecture violation: acceptance scripts must bind actual Cargo artifacts' \
+  -n 'target/production' \
+  scripts/check-client-abi.sh scripts/check-mcp-server.sh \
+  scripts/test-client-sdk-e2e.sh scripts/test-mcp-server-e2e.sh \
+  scripts/test-e2e.sh scripts/test-admission-e2e.sh scripts/test-source-pressure-e2e.sh \
+  scripts/test-portable-backup.sh scripts/bench.sh scripts/bench-claim-batch-hdd.sh
 python3 ./scripts/check-api-authorization.py
 gate_reject_matches 'architecture violation: storage CRC must use the common checksum adapter' \
   -n 'crc32fast::|^crc32fast[[:space:]]*=' src crates/wal crates/storage-columnar crates/storage-delta crates/storage-local crates/recovery-pack-local Cargo.toml

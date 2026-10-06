@@ -62,6 +62,8 @@ for publication_gate_case in healthy dependency command_failure; do
   fi
 done
 unset -f cargo
+python3 ./scripts/tests/test_cargo_artifacts.py
+python3 ./scripts/tests/test_cargo_artifacts_real.py
 python3 ./scripts/check-page-codec-dependency.py --self-test
 ./scripts/test-native-architecture.sh
 if ./scripts/run-generation-scrub-native-interchange.sh unknown >/dev/null 2>&1; then

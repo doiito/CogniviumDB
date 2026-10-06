@@ -1,6 +1,6 @@
 # ADR 0382：绑定实际构建产物的稀疏发布配置验收
 
-- 状态：Accepted / design only
+- 状态：Partial / artifact binding implemented and unit/native fixture gates passed; production pilot and full combination pending
 - 日期：2026-10-06
 - 前置：ADR-0381的启用臂固定重建/65窗口与完整主库/soak通过；默认关闭臂debug重建仍失败
 
