@@ -72,3 +72,12 @@ Provider 准入、外排、页读取、父子资源治理和 FullArtifact；soak
 默认 ignored 不算验收通过；失败现场与日志保留，不能提高既有期限或吞掉错误让矩阵变绿。
 真实模型 production-profile、native RSS/吞吐/P99、取消、原生 x64/ARM64、物理 HDD、
 24h/7d/30d 和完整生产故障矩阵继续独立追踪，不因第八槽功能通过而关闭。
+
+## 归并准入修正后的诊断计划
+
+ADR-0371源码`1037e4c4`修正小run过度预留后，真实Engine/HTTP分别通过，33窗口不再在第4窗口
+内存准入失败，但在Claim图查询证明处失败；本链05:13:52 UTC退出101，现场保留。
+下一步只增加有界、无业务内容的图证明失败诊断：head、期望/trace/runtime generation、访问算子、
+adjacency visits、expanded/text/vector/sparse candidates及稀疏generation。保持所有原断言和查询不变，
+先区分实际图路径失效、代际漂移与预融合seed重叠，不直接删除expanded/channel断言使测试变绿。
+任何图证明合同修改都须在诊断结果后重新设计，并继续证明真实CSR/CSC访问和图结果正确性。

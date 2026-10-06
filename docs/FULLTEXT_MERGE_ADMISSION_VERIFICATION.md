@@ -1,6 +1,6 @@
 # 全文外排归并宽度与共享父预算验证
 
-日期：2026-10-06。设计`250e2ef8`（ADR-0371），实现`1037e4c4`；组件/strict Clippy通过，真实八槽重检执行中。
+日期：2026-10-06。设计`250e2ef8`（ADR-0371），实现`1037e4c4`；组件/strict Clippy通过，真实八槽越过内存反例后因图通道断言失败。
 
 ## 修改前反例
 
@@ -31,8 +31,10 @@
 - `components.log`于04:57:43 UTC退出0：分页全文46项单元（25.80秒）、外排故障矩阵1项（54.16秒）、
   metrics零值1项、index-runtime 14项均通过，共62项；4项显式性能/持久投影忽略，不计通过。
 - 格式/架构/正式文档及全workspace/all-target/all-feature严格Clippy通过（1分02秒）。
-  `acceptance-stages.log`的显式真实Engine/HTTP/33窗口脚本于05:08:33 UTC启动，尚无终态。
-  后续ARM64交叉及production-profile默认20,000文档×四分布、双10,000文档并发的持久投影门禁尚待执行。
+  `acceptance-stages.log`于05:13:52 UTC退出101：真实Engine/HTTP分别通过（54.12/16.28秒），
+  33窗口程序55.48秒后在Claim图CSR/CSC与expansion channel断言失败，现场`tmp/.tmp368Lxx`保留。
+  已越过原第4窗口内存反例，但不能记为完整八槽通过；先补充有界诊断再设计图证明修复。
+  后续ARM64交叉及production-profile默认20,000文档×四分布、双10,000文档并发的持久投影门禁未执行。
   当前存在未归属的非源码未跟踪文件`:memory:.ses`，未改动或删除；如果报告记录source_dirty=true，
   必须保留该事实，不能把它当作clean-tree发布/性能认证。
   主线完整组合在独立target运行；本分支不得复用其结果或修改其冻结源码。
