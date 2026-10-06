@@ -850,6 +850,8 @@ struct ArtifactReconcileReport {
 
 #[derive(Debug, Clone)]
 struct PendingRebuild {
+    generation: Generation,
+    epoch: u64,
     trigger_seq: u64,
     reason_code: String,
     attempts: u32,
