@@ -33,7 +33,9 @@
 实现提交`75d95455`后的完整顺序链已启动，`combined-source.txt`固定该源码，`combined-dirty.txt`仅记录用户原有`.gitignore`修改。
 真实模型Engine/HTTP/33窗口已分别通过（20.25/26.91/259.11秒），09:14:26 UTC顺序链退出0。
 33窗口保留head 728/748、八槽独立清单、三个提交前缀、base/delta、原库重开及backup/restore。
-同一时刻开始完整workspace验收，尚未取得退出结果，production/SDK/ABI/E2E后续阶段尚未执行。
+完整workspace/all-target/all-feature在10:19:00 UTC退出0；主库486项/0失败/5忽略（101.80秒），
+660场既有Core故障矩阵13项通过（1058.16秒）。旧失败保留，不把本次通过转记给旧实现。
+同一时刻进入production全目标/全特性构建，SDK/ABI/E2E后续阶段尚未执行。
 逐阶段起止及退出码写入`combined-stages.log`；这些专项通过不代表完整组合通过。
 原生ARM64、物理HDD cold/warm/mixed、独立安全与长稳门禁仍开放。ADR-0361的重复时延失败未被关闭，
 本次不增加I/O并发/容量/slack、不改变格式、压缩、SIMD或I/O backend默认策略，也不声称性能加速。

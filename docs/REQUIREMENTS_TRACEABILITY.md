@@ -9,7 +9,8 @@
 核对基线：当前主线软件源码 `75d95455`，包含第八槽合并、ADR-0374隐私准入/HTTP夹具和ADR-0375边界修复。
 旧组合`578ca85e`的真实模型Engine/HTTP/33窗口通过，但workspace于08:38:50 UTC退出101，production/SDK/ABI/E2E未执行。
 该旧链已经停止。`75d95455`新的真实模型Engine/HTTP/33窗口顺序验收已通过（20.25/26.91/259.11秒），
-于09:14:26 UTC进入完整workspace验收，尚未取得退出结果；production/SDK/ABI/E2E后续阶段尚未执行。
+完整workspace/all-target/all-feature于10:19:00 UTC退出0；主库486项/5忽略及660场故障矩阵13项通过。
+当前production全目标构建进行中，SDK/ABI/E2E后续阶段尚未执行，完整顺序链未关闭。
 日志独立保存于`target/verification/adr-0375/`；未结束阶段不标通过，旧通过不移记给新组合。
 “已实现 / 已合入 / 专项通过 / 完整组合通过 / 生产认证”分别记账，不用一个Partial掩盖实际进度。
 下方需求条目的旧软件成绩只适用于其注明的源码；当前组合及非功能结论以本节和各验证记录为准。
@@ -17,15 +18,15 @@
 | 范围 | 当前完成层级 | 尚未关闭 |
 |---|---|---|
 | 合并前主线 `0d7b6c4e` | 完整workspace、production全目标/全特性、五语言SDK、C ABI及SDK/daemon/MCP三组E2E整链通过，07:32:20 UTC退出0 | 仅该源码的软件基线，不关闭后续合并、隐私或非功能门禁 |
-| 第八槽 `5881d204` | 已随`1a44e08e`合入；分支真实模型33窗口、完整soak 49项/2忽略及原规模production-profile持久投影通过；当前源码`75d95455`真实模型33窗口重验通过（259.11秒） | 旧`578ca85e`workspace两项顺序断言失败保留；ADR-0375修复后的完整workspace进行中，production/SDK/ABI/E2E及非功能认证待完成 |
+| 第八槽 `5881d204` | 已随`1a44e08e`合入；分支真实模型33窗口、完整soak 49项/2忽略及原规模production-profile持久投影通过；当前源码`75d95455`真实模型33窗口重验通过（259.11秒） | 旧`578ca85e`workspace两项顺序断言失败保留；ADR-0375修复后的完整workspace已通过，production正在构建，SDK/ABI/E2E及非功能认证待完成 |
 | 八槽末态独立清单 `5881d204` | 先行设计 `3f154409` 后实现；负例等2项及真实模型33窗口通过（185.69秒）；格式/架构/严格Clippy/固定GCC ARM64交叉通过 | 不代表原生ARM64执行、物理HDD或完整profile验收 |
-| 周期图分析维护 ADR-0373 | 独立分支纯调度`5e3b2953`和共通lifecycle`859c015a`已专项通过；后者完整soak 51项/2忽略及真实模型33窗口通过。先行设计`fe172c9d`后实现共享计时`3f8ea487`；控制crate 77项/2忽略、Recorder 7项/1忽略、严格Clippy及固定GCC ARM64交叉通过 | 共享计时源码的完整soak、真实模型及production开销门禁进行中；周期mutation/worker、恢复及功能/性能验收未完成，未合入主线；交叉不是原生ARM64执行 |
-| 原生推理遥测隐私 ADR-0374 | 实现`60b343eb`及夹具修复`578ca85e`已推送；adapter 16项单元/1项进程、supervisor 1项、Engine/config 18项、配置进程4项及HTTP命令/readiness 2项通过；取消CI豁免的固定模型轨迹通过；当前源码`75d95455`的Engine/HTTP/33窗口顺序链通过；严格Clippy/格式/架构/文档/ARM64交叉通过 | 初次HTTP与旧workspace失败及现场保留；ADR-0375修复后的完整workspace进行中，production/SDK/ABI/E2E未执行，完整组合发布阻断未关闭；交叉及固定二进制专项不替代原生ARM64或独立安全审计 |
+| 周期图分析维护 ADR-0373 | 独立分支共享计时`3f8ea487`在受测源码`18293c49`通过控制crate 77项/2忽略、Recorder 7项/1忽略、完整soak 57项/2忽略、真实模型33窗口及原规模production开销门禁（P95增量39 ns/次）；严格Clippy及固定GCC ARM64交叉通过 | 周期mutation/worker接入初稿`a619b15f`已编译，规划及第4窗口专项已通过，完整恢复/两轮八槽/真实模型及性能仍待验收；未合入主线，旧计时源码成绩不移记新接入代码；交叉不是原生ARM64执行 |
+| 原生推理遥测隐私 ADR-0374 | 实现`60b343eb`及夹具修复`578ca85e`已推送；adapter 16项单元/1项进程、supervisor 1项、Engine/config 18项、配置进程4项及HTTP命令/readiness 2项通过；取消CI豁免的固定模型轨迹通过；当前源码`75d95455`的Engine/HTTP/33窗口顺序链通过；严格Clippy/格式/架构/文档/ARM64交叉通过 | 初次HTTP与旧workspace失败及现场保留；ADR-0375修复后的完整workspace已通过，production正在构建，SDK/ABI/E2E未执行，完整组合发布阻断未关闭；交叉及固定二进制专项不替代原生ARM64或独立安全审计 |
 | 全产品生产验收 | 未完成，完整profile仍为 `execution_ready=false` | 原生ARM64/双向互换、物理HDD、真实模型质量/RSS/尾延迟、故障与24h/7d/30d长稳、独立安全门禁等仍开放 |
 
 ADR-0375按设计`729bf651`补充反例后实现：修复unbounded自反比较，冻结公平夹具期限并以mutex内登记状态同步。
 比较反例和全unbounded调度panic均先在旧实现确定性失败；common 64项/3忽略、resource-governor 44项/3忽略、
-29项I/O测试连续30轮、严格Clippy及固定GCC ARM64交叉通过。实现`75d95455`已提交，真实模型顺序链已通过，完整workspace进行中，见[准入边界验证](IO_ADMISSION_BOUNDARY_VERIFICATION.md)。
+29项I/O测试连续30轮、严格Clippy及固定GCC ARM64交叉通过。实现`75d95455`的真实模型和完整workspace已通过，production构建进行中，见[准入边界验证](IO_ADMISSION_BOUNDARY_VERIFICATION.md)。
 隔离resource-governor 42项通过/3忽略不能抵消完整workspace的40通过/2失败/3忽略。
 
 八槽检查复用同次完整verify收据，不对每个槽位重复全库hash。增强后的33窗口保留head 728/748、基座/增量、
