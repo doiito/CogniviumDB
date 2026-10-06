@@ -78,6 +78,19 @@ impl VectorBaseWitness {
             },
         )?;
         let after = database.metrics()?;
+        let anchor_vector_match = response.facts.iter().any(|fact| {
+            fact.claim.tenant_id == self.tenant
+                && fact
+                    .claim
+                    .attributes
+                    .get("soak_identity")
+                    .and_then(serde_json::Value::as_str)
+                    == Some(self.digest.as_str())
+                && fact
+                    .channels
+                    .iter()
+                    .any(|channel| channel == "vector_exact")
+        });
         if response.snapshot_seq != before.commit_seq
             || after.commit_seq != before.commit_seq
             || response.truncated
@@ -85,19 +98,7 @@ impl VectorBaseWitness {
             || response.trace.index_degradation_reason.is_some()
             || response.trace.vector_index_generation != generation
             || after.claim_vector_index_generation != generation
-            || !response.facts.iter().any(|fact| {
-                fact.claim.tenant_id == self.tenant
-                    && fact
-                        .claim
-                        .attributes
-                        .get("soak_identity")
-                        .and_then(serde_json::Value::as_str)
-                        == Some(self.digest.as_str())
-                    && fact
-                        .channels
-                        .iter()
-                        .any(|channel| channel == "vector_exact")
-            })
+            || !anchor_vector_match
             || after.paged_vector_io.quantized_queries <= before.paged_vector_io.quantized_queries
             || after.paged_vector_io.quantized_code_records
                 <= before.paged_vector_io.quantized_code_records
@@ -108,9 +109,20 @@ impl VectorBaseWitness {
             || after.paged_vector_io.budget_aborts != before.paged_vector_io.budget_aborts
             || after.paged_vector_io.deadline_aborts != before.paged_vector_io.deadline_aborts
         {
-            return Err(AppError::corrupt(
-                "quantized base query did not prove its immutable identity and physical code scan",
-            ));
+            return Err(AppError::corrupt(format!(
+                "quantized base query did not prove its immutable identity and physical code scan: expected_generation={generation}, head_before={}, head_after={}, response_snapshot={}, trace_generation={}, runtime_generation={}, facts={}, anchor_vector_match={anchor_vector_match}, truncated={}, degradation_count={}, index_degraded={}, before={:?}, after={:?}",
+                before.commit_seq,
+                after.commit_seq,
+                response.snapshot_seq,
+                response.trace.vector_index_generation,
+                after.claim_vector_index_generation,
+                response.facts.len(),
+                response.truncated,
+                response.degradation.len(),
+                response.trace.index_degradation_reason.is_some(),
+                before.paged_vector_io,
+                after.paged_vector_io,
+            )));
         }
         Ok(response)
     }
