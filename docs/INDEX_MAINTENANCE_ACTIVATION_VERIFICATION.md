@@ -45,6 +45,11 @@
   7.08秒失败，整链11:13:33 UTC退出101，Clippy/交叉/静态后续未执行。错误为immutable vector base身份/物理扫描
   强证明失败；固定pipeline/native身份匹配，现场`.tmpRetIs5`保留。按ADR-0373追加的先行诊断计划增强有界上下文，
   该失败不撤销已通过的主库/soak专项，也不能被它们抵消；双轮真实模型仍开放。
+- 按先行诊断计划提交`b1401d52`后，原固定模型/68-event计划再次失败（6.26秒）：第8窗口head 191，
+  expected/trace/runtime generation均为2，anchor精确向量命中为true、未截断、8条结果；
+  但degradation_count=1，向量budget_aborts从0到1，quantized_queries/code_records/pages/bytes均仍为0。
+  因此下一步检查扩大计划后的向量查询准入，而不是更换模型、修改身份或降低物理扫描证明。
+  `.tmpbRdGt0`现场与`real-65-diagnostic.log`保留；尚未确定具体是哪一项预算，不能只凭该计数宣称根因已修复。
 - 两轮真实模型测试保留32/33窗口head 752/772与首轮重开/backup restore，再扩展至64/65窗口
   head 1501/1521；六个稀疏提交前缀及十二个新增周期前缀具备独立预期，父预算仍4 GiB。
 
