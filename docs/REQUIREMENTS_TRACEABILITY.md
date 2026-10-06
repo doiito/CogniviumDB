@@ -19,7 +19,7 @@
 | 合并前主线 `0d7b6c4e` | 完整workspace、production全目标/全特性、五语言SDK、C ABI及SDK/daemon/MCP三组E2E整链通过，07:32:20 UTC退出0 | 仅该源码的软件基线，不关闭后续合并、隐私或非功能门禁 |
 | 第八槽 `5881d204` | 已随`1a44e08e`合入；分支真实模型33窗口、完整soak 49项/2忽略及原规模production-profile持久投影通过；当前源码`75d95455`真实模型33窗口重验通过（259.11秒） | 旧`578ca85e`workspace两项顺序断言失败保留；ADR-0375修复后的完整workspace进行中，production/SDK/ABI/E2E及非功能认证待完成 |
 | 八槽末态独立清单 `5881d204` | 先行设计 `3f154409` 后实现；负例等2项及真实模型33窗口通过（185.69秒）；格式/架构/严格Clippy/固定GCC ARM64交叉通过 | 不代表原生ARM64执行、物理HDD或完整profile验收 |
-| 周期图分析维护 ADR-0373 | 独立分支纯调度`5e3b2953`已专项通过；合并隐私修复后`859c015a`按先行设计提取共通lifecycle，协调/生命周期/测试为104/346/362行；原函数体未改，完整soak 51项/2忽略、真实模型33窗口（253.91秒）、严格Clippy及固定GCC ARM64交叉通过，证据提交`5dd48b21`已推送 | 周期mutation/worker、失败原子的共享计时、恢复及功能/性能验收未完成；未合入主线，不把模块拆分算作周期执行能力 |
+| 周期图分析维护 ADR-0373 | 独立分支纯调度`5e3b2953`和共通lifecycle`859c015a`已专项通过；后者完整soak 51项/2忽略及真实模型33窗口通过。先行设计`fe172c9d`后实现共享计时`3f8ea487`；控制crate 77项/2忽略、Recorder 7项/1忽略、严格Clippy及固定GCC ARM64交叉通过 | 共享计时源码的完整soak、真实模型及production开销门禁进行中；周期mutation/worker、恢复及功能/性能验收未完成，未合入主线；交叉不是原生ARM64执行 |
 | 原生推理遥测隐私 ADR-0374 | 实现`60b343eb`及夹具修复`578ca85e`已推送；adapter 16项单元/1项进程、supervisor 1项、Engine/config 18项、配置进程4项及HTTP命令/readiness 2项通过；取消CI豁免的固定模型轨迹通过；当前源码`75d95455`的Engine/HTTP/33窗口顺序链通过；严格Clippy/格式/架构/文档/ARM64交叉通过 | 初次HTTP与旧workspace失败及现场保留；ADR-0375修复后的完整workspace进行中，production/SDK/ABI/E2E未执行，完整组合发布阻断未关闭；交叉及固定二进制专项不替代原生ARM64或独立安全审计 |
 | 全产品生产验收 | 未完成，完整profile仍为 `execution_ready=false` | 原生ARM64/双向互换、物理HDD、真实模型质量/RSS/尾延迟、故障与24h/7d/30d长稳、独立安全门禁等仍开放 |
 
