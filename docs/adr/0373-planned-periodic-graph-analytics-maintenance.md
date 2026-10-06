@@ -120,3 +120,10 @@ Recorder提供显式两阶段入口：一次shared闭包、一次follow-up闭包
 再在独占mutable借用下无失败地应用两份更新；复用单样本相同计数内核，不clone、无新增堆分配、O(1)，wire不变。
 验证所有有序异类组合、同类拒绝、首/次累加溢出的全对象不变，以及Recorder两种闭包失败、执行次数和覆盖区间；
 单样本原测试和既有30样本CPU门禁须回归。实现留待本次lifecycle移动的八槽验收完成后进行。
+
+API细化：`OperationLatencySet::record_pair_ns`接受两个不同类别及各自纳秒数，使用私有prepared update，
+不公开可延迟应用或重放的token。Recorder的`measure_followed(class, shared_class, shared, follow_up)`
+把共享阶段结果移交后续阶段；`shared_class=None`时只记录整个操作，现有`measure`通过该单样本路径复用。
+只有Some时读取共享阶段结束时刻并调用双样本提交，普通路径不增加一次时钟读取；不为未接入worker的API隐藏dead-code警告。
+控制crate独立测试六种有序类别组合、失败原子性及原wire逐字节等价；Recorder另文件测试结果移交、两种错误、
+panic、同类前置拒绝和第二个histogram溢出。既有profile测试实际测量Instant墙钟开销，不能改称独占线程CPU或HDD性能。
