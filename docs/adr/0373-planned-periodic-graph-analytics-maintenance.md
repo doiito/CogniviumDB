@@ -1,6 +1,6 @@
 # ADR 0373：确定性周期图分析维护
 
-- 状态：Accepted design；尚未实现，须先完成ADR-0368/0372当前源码的八槽验收
+- 状态：Accepted design；前置八槽分支专项已通过，周期维护尚未实现
 - 日期：2026-10-06
 - 关联：ADR-0350、0352、0354、0355、0368、0372
 
@@ -68,3 +68,29 @@ Provider阶段收据和独立只读查询/前台干扰性能门禁继续分别�
 
 这是尚未实施的后续能力。retention生命周期、typed recovery、容量、credential轮换、并发窗口、
 物理HDD及24h/7d/30d仍开放，execution_ready继续为false。
+
+## 实施前细化：共通调度内核与重放/计时
+
+前置源码`5881d204`已独立通过增强八槽真实模型33窗口、完整soak 49项/2忽略、严格Clippy、固定GCC ARM64交叉，
+以及原规模production-profile持久投影；尚未合入主线，主线当前验收源码不得改动。本能力在独立工作树继续。
+
+纯算术不依赖产品IndexId、Engine或文件系统，放入既有控制crate的独立`maintenance_schedule`模块复用。
+产品`window_program/`仍独占具体action/tag/head账本，产品八槽注册表独占实际IndexId/provider及布局；
+布局通过typed oracle确定source/analytics槽位，再传入共通调度器，不在两个模块复制“第3/4槽”的magic number。
+首个提交先将原普通轮转选择迁移到该内核，保持原八槽执行和所有head不变；Graph计划产物本身不等于worker已执行。
+
+- 布局最多64槽，source槽严格早于analytics槽且二者必须在布局内；构造时验证，字段私有，不能绕过。
+- 输入sequence为零基，index period必非零，graph period为0表示禁用周期刷新（原普通轮转复用入口）；
+  Production Complete配置层仍要求非零graph period，不借此降低完整profile要求。
+- 输出类型区分NotDue、Separate和ReuseRotation，并单独给出首次source bootstrap，禁止含糊bool推导重复构建。
+  单窗最多普通+bootstrap+刷新三个lifecycle，提交数最多9，其中额外最多6；O(1)、无分配、不扫描历史窗口。
+- exhaustive小周期/布局模拟与独立逐窗口状态oracle对拍；明确早于/相等/晚于首次源、两次轮转、禁用、非法布局、
+  u32最大周期、u64序位和head溢出边界。纯规划错误必须发生在任何副作用之前。
+- 后续通用lifecycle重放校验须区分本动作的耐久响应commit和当前已提交计划前缀head：前者必须原值精确一致，
+  runtime水位允许被同窗已计划的后续catalog提交推进，但不得越过整窗终点，也不能省去全部动作的逐commit验证。
+  这不允许外来提交、临时补写或降低最终精确head要求；现有“runtime必须等于本动作reclaim序位”的条件不能直接照搬。
+- 同窗图分析复用必须记录原index operation的Maintenance样本和周期复合graph operation的Query样本；共享构建执行一次，
+  两个逻辑样本均包含自己覆盖的完整构建区间，样本可能重叠，不得将两类sum相加当CPU/wall耗用，也不得伪造零耗时样本。
+  recorder需单独设计共享/嵌套计时入口与计数测试；worker active_ns仍为独立权威，失败不产生成功样本。
+
+纯调度和普通选择接入通过后，才能提取lifecycle及接入周期worker；不能仅凭调度测试把ADR或完整profile标记完成。
