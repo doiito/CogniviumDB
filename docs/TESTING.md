@@ -1,5 +1,15 @@
 # 测试与发布门禁
 
+ADR-0367真实模型服务专项与Engine专项共用显式入口：
+`bash scripts/test-sparse-real-model.sh ABSOLUTE_ASSET_DIR EXISTING_PERSISTENT_TEST_ROOT`。
+脚本顺序执行两项ignored测试，缺少资产失败，不下载模型、不回退假producer；
+普通workspace仅执行ready日志身份单元，不把两项ignored算作通过。
+真实HTTP专项使用Cargo构建的daemon、公开Rust SDK和管理HTTP合同，覆盖配置CLI/env、认证、
+tenant隔离、build/activate/replay、delta/upsert/delete、replacement/rollback、FullArtifact与重启/备份恢复。
+普通命令得到test/debug功能证据；production-profile需另外运行
+`cargo test --locked --offline --profile production --test sparse_real_model -- --ignored --exact real_offline_sparse_daemon_http_acceptance --nocapture`，
+并提供相同资产/持久根环境变量，不能用production build或无模型E2E代替。见[服务专项记录](REAL_SPARSE_MODEL_HTTP_VERIFICATION.md)。
+
 工作区统一钉住Rust 1.98.1；运行`./scripts/check-rust-toolchain.sh`会同时核对
 当前rustc/Cargo、所有Cargo manifest、CI及Docker构建镜像的精确版本，并由
 `./scripts/check-architecture.sh`强制调用。没有官方指定的Rust LTS工具链；
