@@ -22,6 +22,7 @@ mod formats;
 mod inspection;
 mod latency;
 mod latency_wire;
+mod maintenance_schedule;
 mod owner_wire;
 mod plan;
 mod protocol;
@@ -54,6 +55,9 @@ pub use inspection::{AuthorityRecoveryMode, PendingPublication, SoakInspection};
 pub use latency::{
     LATENCY_ALGORITHM, LATENCY_BUCKETS, LATENCY_MAXIMUM_RELATIVE_BUCKET_WIDTH_PPM,
     LatencyHistogram, OperationLatencyClass, OperationLatencySet,
+};
+pub use maintenance_schedule::{
+    AnalyticsMaintenance, IndexMaintenanceLayout, IndexMaintenanceSchedule,
 };
 pub use plan::{
     Architecture, AuthorityStatePolicy, CertificationTier, ControlLimits, CoverageMinimums,

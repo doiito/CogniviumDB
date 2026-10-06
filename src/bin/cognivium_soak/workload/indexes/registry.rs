@@ -1,4 +1,4 @@
-use cognivium_soak_certification::{SoakPlan, WorkloadPlan};
+use cognivium_soak_certification::{IndexMaintenanceLayout, SoakPlan, WorkloadPlan};
 use cogniviumdb::config::LearnedSparseConfigDocument;
 use serde_json::{Value, json};
 
@@ -112,22 +112,39 @@ pub(super) struct IndexConfigContext<'a> {
 }
 
 pub(super) fn select(sequence: u64, period: u32) -> Result<&'static IndexLifecycleSpec> {
-    validate_registry()?;
     if period == 0 {
         return Err(AppError::invalid("index lifecycle period must be nonzero"));
     }
-    let ordinal = sequence
-        .checked_add(1)
-        .ok_or_else(|| AppError::limit("index lifecycle sequence overflows"))?;
-    if !ordinal.is_multiple_of(u64::from(period)) {
-        return Err(AppError::corrupt(
-            "index lifecycle selected outside its immutable cadence",
-        ));
-    }
-    let completed = ordinal / u64::from(period);
-    let slot = usize::try_from((completed - 1) % ROTATION.len() as u64)
-        .map_err(|_| AppError::limit("index lifecycle slot exceeds this architecture"))?;
-    Ok(&ROTATION[slot])
+    let slot = rotation_layout()?
+        .schedule(sequence, period, 0)?
+        .ordinary_slot()
+        .ok_or_else(|| {
+            AppError::corrupt("index lifecycle selected outside its immutable cadence")
+        })?;
+    Ok(&ROTATION[usize::from(slot)])
+}
+
+fn rotation_layout() -> Result<IndexMaintenanceLayout> {
+    validate_registry()?;
+    let unique_slot = |oracle| {
+        let mut matches = ROTATION.iter().filter(|spec| spec.oracle == oracle);
+        let slot = matches
+            .next()
+            .map(|spec| spec.slot)
+            .ok_or_else(|| AppError::corrupt("index lifecycle dependency slot is missing"))?;
+        if matches.next().is_some() {
+            return Err(AppError::corrupt(
+                "index lifecycle dependency slot is duplicated",
+            ));
+        }
+        Ok(slot)
+    };
+    Ok(IndexMaintenanceLayout::new(
+        u8::try_from(ROTATION.len())
+            .map_err(|_| AppError::limit("rotation slot count exceeds u8"))?,
+        unique_slot(IndexOracle::ClaimGraph)?,
+        unique_slot(IndexOracle::GraphAnalytics)?,
+    )?)
 }
 
 pub(super) fn specs() -> Result<&'static [IndexLifecycleSpec]> {
@@ -463,6 +480,40 @@ mod tests {
         assert_eq!(select(35, period).unwrap().index_id, "claim-fulltext");
         assert!(select(0, period).is_err());
         assert!(select(u64::MAX, period).is_err());
+    }
+
+    #[test]
+    fn maintenance_layout_uses_typed_registry_dependencies_without_changing_rotation() {
+        use cognivium_soak_certification::AnalyticsMaintenance;
+
+        let layout = rotation_layout().unwrap();
+        let first = layout.schedule(3, 4, 4).unwrap();
+        assert_eq!(
+            ROTATION[usize::from(first.bootstrap_slot().unwrap())].oracle,
+            IndexOracle::ClaimGraph
+        );
+        let AnalyticsMaintenance::Separate { slot } = first.analytics() else {
+            panic!("first refresh must have its own lifecycle");
+        };
+        assert_eq!(
+            ROTATION[usize::from(slot)].oracle,
+            IndexOracle::GraphAnalytics
+        );
+        let shared = layout.schedule(15, 4, 4).unwrap();
+        assert_eq!(
+            shared.analytics(),
+            AnalyticsMaintenance::ReuseRotation { slot }
+        );
+        assert_eq!(shared.commit_count(), 3);
+        for period in [1, 4, 7, u32::MAX] {
+            for cycle in 0..3_u64 {
+                for (index, expected) in ROTATION.iter().enumerate() {
+                    let ordinal =
+                        (cycle * ROTATION.len() as u64 + index as u64 + 1) * u64::from(period);
+                    assert_eq!(select(ordinal - 1, period).unwrap(), expected);
+                }
+            }
+        }
     }
 
     #[test]
