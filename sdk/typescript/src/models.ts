@@ -168,6 +168,8 @@ export interface GraphRagOptions {
   readonly queryVector?: readonly number[];
   readonly maxHops?: number;
   readonly maxCandidates?: number;
+  /** Shared index work, independent of returned candidates; default 1,000,000. */
+  readonly maxIndexWork?: number;
   readonly maxEvidence?: number;
   readonly validTime?: number;
   readonly snapshotSeq?: number;

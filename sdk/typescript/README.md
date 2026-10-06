@@ -20,3 +20,8 @@ For local development only, set `allowInsecureLoopback: true`. Mutations require
 idempotency key. Query iteration is bounded by page, row and total-deadline limits.
 GraphRAG responses are runtime-validated typed models; `bundle.raw` preserves unknown response
 fields for forward compatibility.
+
+`maxCandidates` limits returned candidates. The independent `maxIndexWork` option defaults
+to 1,000,000 and accepts 1 through 100,000,000. It is shared by sparse, fulltext, vector and
+graph index searches, excluding model inference and authority fallback. Existing server-side
+stage I/O and deadline limits still apply.

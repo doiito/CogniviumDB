@@ -560,6 +560,12 @@ paths:
                   default: []
                 max_hops: { type: integer, minimum: 0, maximum: 8, default: 2 }
                 max_candidates: { type: integer, minimum: 1, maximum: 100000, default: 500 }
+                max_index_work:
+                  type: integer
+                  minimum: 1
+                  maximum: 100000000
+                  default: 1000000
+                  description: Shared provider-charged work across sparse, fulltext, vector and graph index searches, independent of result count. Excludes model inference and authority fallback. Existing per-stage I/O and deadlines still apply.
                 max_evidence: { type: integer, minimum: 0, maximum: 10000, default: 30 }
                 valid_time: { type: [integer, "null"], format: int64 }
                 snapshot_seq: { type: [integer, "null"], format: int64, minimum: 0 }

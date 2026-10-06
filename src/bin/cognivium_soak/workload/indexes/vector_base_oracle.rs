@@ -1,6 +1,6 @@
 use cognivium_soak_certification::{SoakPlan, WindowRequest, WorkloadPlan};
 use cogniviumdb::Database;
-use cogniviumdb::model::{EvidenceBundle, RetrievalMode, RetrievalRequest};
+use cogniviumdb::model::EvidenceBundle;
 
 use super::super::planned_identity::PlannedIdentity;
 use crate::error::{AppError, Result};
@@ -62,20 +62,8 @@ impl VectorBaseWitness {
         let before = database.metrics()?;
         let response = database.retrieve(
             &self.tenant,
-            &RetrievalRequest {
-                query: self.token.clone(),
-                query_vector: self.embedding.clone(),
-                max_hops: 1,
-                max_candidates: usize::try_from(workload.max_results_per_operation).map_err(
-                    |_| AppError::limit("vector base candidate budget exceeds this platform"),
-                )?,
-                max_evidence: usize::try_from(workload.max_results_per_operation).map_err(
-                    |_| AppError::limit("vector base evidence budget exceeds this platform"),
-                )?,
-                valid_time: Some(1),
-                snapshot_seq: None,
-                mode: RetrievalMode::Strict,
-            },
+            &super::super::query_budget::QueryBudget::from_plan(workload)?
+                .retrieval(self.token.clone(), self.embedding.clone()),
         )?;
         let after = database.metrics()?;
         let anchor_vector_match = response.facts.iter().any(|fact| {

@@ -337,6 +337,8 @@ impl Database {
             || request.max_hops > 8
             || request.max_candidates == 0
             || request.max_candidates > 100_000
+            || request.max_index_work == 0
+            || request.max_index_work > RetrievalRequest::MAX_INDEX_WORK
             || request.max_evidence > 10_000
         {
             return Err(Error::InvalidInput(
@@ -344,6 +346,7 @@ impl Database {
             ));
         }
         self.metrics.queries.fetch_add(1, Ordering::Relaxed);
+        let mut index_work = retrieval::IndexWorkBudget::new(request.max_index_work);
         let state = self.state.read().map_err(lock_error)?;
         let claim_index = self.claim_index.read().map_err(lock_error)?.clone();
         let claim_vector_index = self.claim_vector_index.read().map_err(lock_error)?.clone();
@@ -371,6 +374,7 @@ impl Database {
                     &request.query,
                     request.max_candidates,
                     CommitSeq(snapshot),
+                    &mut index_work,
                 ) {
                     Ok(channel) => (
                         Some(retrieval::SparseRetrievalChannel {
@@ -408,6 +412,7 @@ impl Database {
             sparse_channel.as_ref(),
             tenant,
             request,
+            &mut index_work,
         )?;
         if let Some(reason) = sparse_degradation {
             result.degradation.push(reason.clone());

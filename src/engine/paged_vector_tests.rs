@@ -158,6 +158,7 @@ fn paged_vector_generation_activates_queries_and_reopens_from_range_artifact() {
     .unwrap();
 
     let request = RetrievalRequest {
+        max_index_work: RetrievalRequest::DEFAULT_MAX_INDEX_WORK,
         query: "knowledge graph".into(),
         query_vector: vec![1.0, 0.0],
         max_hops: 1,
@@ -376,6 +377,7 @@ fn format_1_3_generation_backup_restores_reopens_and_fails_closed_on_damage() {
     assert_eq!(export.manifest.body.files.len(), 6);
     assert_eq!(export.files.len(), 7);
     let request = RetrievalRequest {
+        max_index_work: RetrievalRequest::DEFAULT_MAX_INDEX_WORK,
         query: "knowledge graph".into(),
         query_vector: {
             let mut vector = vec![0.0; 64];
@@ -536,6 +538,7 @@ fn format_1_3_hyperbolic_generation_activates_and_restarts_through_engine_regist
         )
         .unwrap();
         let request = RetrievalRequest {
+            max_index_work: RetrievalRequest::DEFAULT_MAX_INDEX_WORK,
             query: "knowledge graph".into(),
             query_vector: point,
             max_hops: 1,
@@ -655,6 +658,7 @@ fn format_1_3_extensible_quantizers_build_query_scrub_and_restart() {
         )
         .unwrap();
         let request = RetrievalRequest {
+            max_index_work: RetrievalRequest::DEFAULT_MAX_INDEX_WORK,
             query: "knowledge graph".into(),
             query_vector: {
                 let mut vector = vec![0.0; 64];

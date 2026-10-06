@@ -1413,6 +1413,7 @@ mod tests {
     use tower::ServiceExt;
 
     mod index_idempotency_tests;
+    mod retrieval_budget_tests;
     mod ttl_authorization_tests;
 
     const EXPLAIN_QUERY: &str =

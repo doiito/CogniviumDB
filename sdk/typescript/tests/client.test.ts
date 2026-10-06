@@ -231,7 +231,14 @@ test("semantic export validates media and proof headers", async () => {
 
 test("GraphRAG returns typed sparse provenance and rejects malformed shapes", async () => {
   const transport = new FakeTransport([jsonResponse(retrievalBundle(true))]);
-  const bundle = await new Client(config(), { transport }).graphRag({ query: "healthy" });
+  const bundle = await new Client(config(), { transport }).graphRag({
+    query: "healthy", maxCandidates: 25, maxIndexWork: 4096,
+  });
+  const sentBody = transport.requests[0]?.body();
+  assert.ok(sentBody);
+  const sent = JSON.parse(new TextDecoder().decode(sentBody)) as Record<string, unknown>;
+  assert.equal(sent.max_candidates, 25);
+  assert.equal(sent.max_index_work, 4096);
   assert.equal(bundle.facts[0]?.claim.object.value, "healthy");
   assert.deepEqual(bundle.facts[0]?.channels, ["learned_sparse"]);
   assert.equal(bundle.trace.sparseCandidates, 1);

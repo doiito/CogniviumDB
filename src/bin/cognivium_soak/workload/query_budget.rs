@@ -1,5 +1,5 @@
 use cognivium_soak_certification::WorkloadPlan;
-use cogniviumdb::model::QueryRequest;
+use cogniviumdb::model::{QueryRequest, RetrievalMode, RetrievalRequest};
 
 use crate::error::{AppError, Result};
 
@@ -35,6 +35,20 @@ impl QueryBudget {
         Ok(budget)
     }
 
+    pub fn retrieval(self, query: String, query_vector: Vec<f32>) -> RetrievalRequest {
+        RetrievalRequest {
+            query,
+            query_vector,
+            max_hops: 1,
+            max_candidates: self.max_rows,
+            max_index_work: self.max_scan_rows,
+            max_evidence: self.max_rows,
+            valid_time: Some(VALID_TIME),
+            snapshot_seq: None,
+            mode: RetrievalMode::Strict,
+        }
+    }
+
     pub fn request(self, cypher: String) -> QueryRequest {
         QueryRequest {
             cypher,
@@ -49,5 +63,28 @@ impl QueryBudget {
             deadline_ms: self.deadline_ms,
             consistency: "strict".into(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retrieval_work_tracks_the_immutable_plan_independently_of_result_count() {
+        let (_, mut workload) = super::super::rotation_test_support::plan_and_workload();
+        workload.max_results_per_operation = 25;
+        for maximum in [1, 4096, 100_000_000] {
+            workload.max_query_scan_rows = maximum;
+            let request = QueryBudget::from_plan(&workload)
+                .unwrap()
+                .retrieval("q".into(), vec![1.0]);
+            assert_eq!(request.max_candidates, 25);
+            assert_eq!(request.max_evidence, 25);
+            assert_eq!(request.max_index_work, maximum as usize);
+            assert_eq!(request.mode, RetrievalMode::Strict);
+        }
+        workload.max_query_scan_rows = 0;
+        assert!(QueryBudget::from_plan(&workload).is_err());
     }
 }

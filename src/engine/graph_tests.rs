@@ -24,6 +24,7 @@ fn graph_input(subject: &str, destination: &str, text: &str) -> ObservationInput
 
 fn request(snapshot_seq: Option<u64>) -> RetrievalRequest {
     RetrievalRequest {
+        max_index_work: RetrievalRequest::DEFAULT_MAX_INDEX_WORK,
         query: "unique-seed-token".into(),
         query_vector: Vec::new(),
         max_hops: 2,

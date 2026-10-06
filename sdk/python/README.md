@@ -19,3 +19,8 @@ explicit idempotency key. Clients do not retry or follow redirects. Use `AsyncCl
 application; never share a client across a process fork.
 GraphRAG responses are validated typed models; `EvidenceBundle.raw` preserves unknown response
 fields for forward compatibility.
+
+`max_candidates` limits returned candidates. The independent `max_index_work` keyword
+(also on `AsyncClient`) defaults to 1,000,000 and accepts 1 through 100,000,000.
+It is shared by sparse, fulltext, vector and graph index searches; it does not budget model
+inference or authority fallback. Existing server-side stage I/O and deadline limits still apply.

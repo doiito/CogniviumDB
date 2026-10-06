@@ -156,6 +156,7 @@ fn open_resolve_history_idempotency_and_reopen_are_durable() {
         .retrieve(
             "tenant-a",
             &RetrievalRequest {
+                max_index_work: RetrievalRequest::DEFAULT_MAX_INDEX_WORK,
                 query: "online".into(),
                 query_vector: vec![1.0, 0.0],
                 max_hops: 1,

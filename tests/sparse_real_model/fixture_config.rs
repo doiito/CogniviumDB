@@ -60,6 +60,7 @@ pub fn input(subject: &str, text: &str) -> ObservationInput {
 
 pub fn request() -> RetrievalRequest {
     RetrievalRequest {
+        max_index_work: RetrievalRequest::DEFAULT_MAX_INDEX_WORK,
         query: "car".into(),
         query_vector: Vec::new(),
         max_hops: 0,

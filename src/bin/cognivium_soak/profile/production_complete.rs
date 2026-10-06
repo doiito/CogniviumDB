@@ -10,7 +10,7 @@ use crate::window_program::{MAX_WINDOW_MUTATIONS, ProgramKind};
 
 const PROFILE_ID: &str = "production-complete";
 const PROFILE_MAJOR: u16 = 1;
-const PROFILE_MINOR: u16 = 1;
+const PROFILE_MINOR: u16 = 2;
 
 #[derive(Debug)]
 pub(super) struct ProductionCompleteProfile {
@@ -56,7 +56,7 @@ impl ProductionCompleteProfile {
             || workload.max_backup_generations < 2
         {
             return Err(invalid_workload(
-                "production-complete@1.1 requires every direct and periodic operation class, multi-tenant ingest and at least two backup generations",
+                "production-complete@1.2 requires every direct and periodic operation class, multi-tenant ingest and at least two backup generations",
             ));
         }
         let tenant_count = u64::from(workload.tenant_count);
@@ -313,7 +313,9 @@ mod tests {
     fn periodic_commit_semantics_reject_the_previous_workload_identity() {
         let profile = ProductionCompleteProfile::new();
         let mut workload = profile.build_workload(&args()).unwrap();
-        assert_eq!(workload.key.minor, 1);
+        assert_eq!(workload.key.minor, 2);
+        workload.key.minor = 1;
+        assert!(profile.validate_configuration(&workload).is_err());
         workload.key.minor = 0;
         assert!(profile.validate_configuration(&workload).is_err());
         assert!(!profile.execution_ready());

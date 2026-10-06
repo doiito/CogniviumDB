@@ -1,6 +1,6 @@
 use cognivium_soak_certification::{OperationCounts, OperationLatencyClass, WorkloadPlan};
 use cogniviumdb::Database;
-use cogniviumdb::model::{EvidenceBundle, QueryRequest, RetrievalMode, RetrievalRequest};
+use cogniviumdb::model::{EvidenceBundle, QueryRequest, RetrievalRequest};
 
 use super::BusinessWitness;
 use super::indexes::ActiveIndexExpectations;
@@ -187,18 +187,7 @@ pub(super) fn retrieval_request(
     workload: &WorkloadPlan,
     item: &BusinessWitness,
 ) -> Result<RetrievalRequest> {
-    let maximum = usize::try_from(workload.max_results_per_operation)
-        .map_err(|_| AppError::limit("retrieval result limit exceeds this platform"))?;
-    Ok(RetrievalRequest {
-        query: item.token.clone(),
-        query_vector: item.embedding.clone(),
-        max_hops: 1,
-        max_candidates: maximum,
-        max_evidence: maximum,
-        valid_time: Some(1),
-        snapshot_seq: None,
-        mode: RetrievalMode::Strict,
-    })
+    Ok(QueryBudget::from_plan(workload)?.retrieval(item.token.clone(), item.embedding.clone()))
 }
 
 pub(super) fn validate_retrieval(

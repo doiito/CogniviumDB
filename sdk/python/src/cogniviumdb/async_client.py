@@ -148,6 +148,7 @@ class AsyncClient:
         query_vector: list[float] | tuple[float, ...] = (),
         max_hops: int = 2,
         max_candidates: int = 500,
+        max_index_work: int = 1_000_000,
         max_evidence: int = 30,
         valid_time: int | None = None,
         snapshot_seq: int | None = None,
@@ -159,6 +160,7 @@ class AsyncClient:
             "query_vector": list(query_vector),
             "max_hops": max_hops,
             "max_candidates": max_candidates,
+            "max_index_work": max_index_work,
             "max_evidence": max_evidence,
             "mode": mode,
         }

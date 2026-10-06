@@ -9,7 +9,7 @@ use crate::window_program::ProgramKind;
 
 const PROFILE_ID: &str = "core-durable";
 const PROFILE_MAJOR: u16 = 1;
-const PROFILE_MINOR: u16 = 0;
+const PROFILE_MINOR: u16 = 1;
 
 #[derive(Debug)]
 pub(super) struct CoreDurableProfile {
@@ -46,7 +46,7 @@ impl CoreDurableProfile {
             || workload.restore_every_windows == 0
         {
             return Err(invalid_workload(
-                "core-durable@1.0 requires multi-tenant ingest, current/historical/strict retrieval, verify, checkpoint, backup and restore",
+                "core-durable@1.1 requires multi-tenant ingest, current/historical/strict retrieval, verify, checkpoint, backup and restore",
             ));
         }
         if workload.memory_operations_per_window != 0
@@ -57,7 +57,7 @@ impl CoreDurableProfile {
             || workload.fault_every_windows != 0
         {
             return Err(invalid_workload(
-                "core-durable@1.0 received an operation implemented by a later profile",
+                "core-durable@1.1 received an operation implemented by a later profile",
             ));
         }
         Ok(())
@@ -127,13 +127,13 @@ impl ProductProfile for CoreDurableProfile {
         Self::validate_shape(workload)?;
         if plan.tier != CertificationTier::Smoke {
             return Err(AppError::invalid(
-                "core-durable@1.0 cannot be used for a non-smoke certification",
+                "core-durable@1.1 cannot be used for a non-smoke certification",
             ));
         }
         let backup_occurrences = plan.limits.max_events / u64::from(workload.backup_every_windows);
         if backup_occurrences > u64::from(workload.max_backup_generations) {
             return Err(AppError::limit(
-                "core-durable@1.0 retains every backup and max_backup_generations does not cover max_events",
+                "core-durable@1.1 retains every backup and max_backup_generations does not cover max_events",
             ));
         }
         Ok(())
@@ -182,5 +182,13 @@ mod tests {
         assert_eq!(workload.tenant_count, 2);
         assert_eq!(workload.embedding_dimensions, 64);
         assert_eq!(workload.max_backup_generations, 16);
+        assert_eq!(workload.key.minor, 1);
+        let mut previous = workload;
+        previous.key.minor = 0;
+        assert!(
+            CoreDurableProfile::new()
+                .validate_configuration(&previous)
+                .is_err()
+        );
     }
 }

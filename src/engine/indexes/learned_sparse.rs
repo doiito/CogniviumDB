@@ -719,6 +719,7 @@ pub(in crate::engine) fn query(
     text: &str,
     maximum_candidates: usize,
     snapshot: CommitSeq,
+    index_work: &mut crate::retrieval::IndexWorkBudget,
 ) -> Result<SparseQueryResult> {
     let descriptor = index.descriptor();
     if descriptor.id.as_str() != "claim-sparse"
@@ -784,17 +785,19 @@ pub(in crate::engine) fn query(
         .map_err(super::index_error)?;
     let limit = u32::try_from(maximum_candidates)
         .map_err(|_| Error::InvalidInput("sparse query candidate limit exceeds u32".into()))?;
-    let mut query_budget = runtime.query_budget(maximum_candidates, deadline);
-    let candidates = index
-        .search_sparse(
-            &SparseIndexQuery {
-                tenant: TenantId::parse(tenant).map_err(super::index_error)?,
-                embedding,
-                limit,
-                snapshot,
-            },
-            &mut query_budget,
-        )
+    let tenant = TenantId::parse(tenant).map_err(super::index_error)?;
+    let candidates = index_work
+        .execute(runtime.query_io_bytes(), deadline, |query_budget| {
+            index.search_sparse(
+                &SparseIndexQuery {
+                    tenant,
+                    embedding,
+                    limit,
+                    snapshot,
+                },
+                query_budget,
+            )
+        })
         .map_err(super::index_error)?;
     candidates.validate().map_err(super::index_error)?;
     if candidates.domain != Domain::Claim

@@ -537,12 +537,8 @@ impl LearnedSparseRuntime {
         Deadline::after(self.query_timeout)
     }
 
-    pub(super) fn query_budget(
-        &self,
-        maximum_candidates: usize,
-        deadline: Deadline,
-    ) -> ResourceBudget {
-        ResourceBudget::new(maximum_candidates, self.maximum_query_io_bytes, deadline)
+    pub(super) fn query_io_bytes(&self) -> u64 {
+        self.maximum_query_io_bytes
     }
 
     pub(super) fn provider_config_digest(&self) -> &Digest {

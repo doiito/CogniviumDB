@@ -35,6 +35,7 @@ fn paged_config() -> serde_json::Value {
 
 fn request(query: &str) -> RetrievalRequest {
     RetrievalRequest {
+        max_index_work: RetrievalRequest::DEFAULT_MAX_INDEX_WORK,
         query: query.into(),
         query_vector: vec![1.0, 0.0],
         max_hops: 1,

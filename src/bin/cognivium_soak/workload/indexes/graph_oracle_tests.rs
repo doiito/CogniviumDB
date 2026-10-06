@@ -95,6 +95,7 @@ impl Fixture {
             .retrieve(
                 TENANT,
                 &RetrievalRequest {
+                    max_index_work: RetrievalRequest::DEFAULT_MAX_INDEX_WORK,
                     query: query.into(),
                     query_vector: Vec::new(),
                     max_hops: 1,

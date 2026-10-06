@@ -143,6 +143,7 @@ export class Client {
       query_vector: [...(options.queryVector ?? [])],
       max_hops: options.maxHops ?? 2,
       max_candidates: options.maxCandidates ?? 500,
+      max_index_work: options.maxIndexWork ?? 1_000_000,
       max_evidence: options.maxEvidence ?? 30,
       mode: options.mode ?? "strict",
     };

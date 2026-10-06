@@ -279,13 +279,14 @@ def test_async_client_uses_the_same_contract_and_closes() -> None:
         transport = FakeAsyncTransport([_json_response(_retrieval_bundle())])
         async with AsyncClient(_config(), transport=transport) as client:
             value = await client.graph_rag(
-                query="disk pressure", max_candidates=25, mode="best_effort"
+                query="disk pressure", max_candidates=25, max_index_work=4096, mode="best_effort"
             )
             assert isinstance(value, EvidenceBundle)
             assert value.trace.sparse_index_generation == 4
             request_body = json.loads((transport.requests[0].body or b"").decode())
             assert request_body["mode"] == "best_effort"
             assert request_body["max_candidates"] == 25
+            assert request_body["max_index_work"] == 4096
         assert transport.closed
 
         continuation = "00000000-0000-0000-0000-000000000002"
@@ -314,8 +315,10 @@ def test_async_client_uses_the_same_contract_and_closes() -> None:
 
 def test_graph_rag_returns_typed_provenance_and_rejects_malformed_shapes() -> None:
     bundle = _retrieval_bundle(with_fact=True)
-    client = Client(_config(), transport=FakeSyncTransport([_json_response(bundle)]))
+    transport = FakeSyncTransport([_json_response(bundle)])
+    client = Client(_config(), transport=transport)
     parsed = client.graph_rag(query="healthy")
+    assert json.loads(transport.requests[0].body or b"{}")["max_index_work"] == 1_000_000
     assert isinstance(parsed, EvidenceBundle)
     assert parsed.facts[0].claim.object.value == "healthy"
     assert parsed.facts[0].channels == ("learned_sparse",)
