@@ -28,6 +28,14 @@ Engine runtime负责共享父池子域接线，原producer仍提供真实四阶�
 配置显式选择文档复用，默认关闭；仅在该producer允许重复使用文档投影的调用语义下启用。
 先对固定离线推理生产者验收，不把任意有状态/随机/远程生产者自动视为可缓存。
 
+实现前细化：SPI增加默认false的supports_document_reuse能力声明；只有显式承诺
+同identity/limits下Document输出可按既有数值合同复用的producer才允许开启装饰器。
+该声明不承诺不同batch的浮点逐bit一致；真实模型仍必须保持既有支持集和2e-4数值门槛。
+装饰器关闭时直接委托且不分配cache；启用时在clone绑定identity与建立缓存控制对象之前
+从同一child预留owner/控制对象额度，resident entries继续共享该child，不另增父预算。
+模块指标区分有效文档命中/未命中/摘要碰撞/内部错误与共通cache的原始LRU统计，
+后者的get_or_load内部lookup不能冒充业务命中。
+
 仅Document参与复用，Query始终委托原producer，不破坏现有query原生调用证明和session公平准入。
 实例绑定不可变完整model identity、pipeline和limits；不跨producer实例或重开保留值。
 每次调用复核绑定，漂移失败关闭。key为域分离摘要(role、长度、UTF-8原文)，
