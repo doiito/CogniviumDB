@@ -1,7 +1,7 @@
 # 混合候选饱和图证明验证
 
 日期：2026-10-06。设计`05bfd14b`/`1020bdfe`先于实现`4494515e`。
-状态：已实现，真实数据库专项、首轮普通回归及增强末态清单后的真实模型33窗口通过；新源码普通回归执行中，组合验收未完成。未合入主线。
+状态：已实现，增强末态清单后的真实模型33窗口、完整普通回归及production-profile持久投影通过；合入后组合验收未完成。未合入主线。
 
 ## 证明合同与模块
 
@@ -55,10 +55,16 @@ provider、generation、state、artifact及scrub深度/物理计数负例，全�
 日志`inventory-architecture.log`、`inventory-formal-docs.log`、`inventory-clippy.log`、`inventory-arm64-cross.log`。
 `inventory-stages.log`记录06:58:29 UTC真实模型33窗口退出0，1项通过（185.69秒，编译11.95秒），
 日志`inventory-real-rotation.log`。固定八槽检查在第32/33窗口幂等重放后、原库重开、backup restore及三个前缀均通过；
-原全部稀疏/图证明、窗口摘要、head/基座/增量和预算不变。随后完整soak/all-features普通回归启动，尚无最终结果。
+原全部稀疏/图证明、窗口摘要、head/基座/增量和预算不变。
+`inventory-soak-unit.log`：完整soak/all-features默认并发于07:01:42 UTC退出0，49通过/0失败/2忽略（193.22秒），
+保留原七槽21前缀/29窗口。`inventory-projection.log`：production-profile持久投影于07:03:09 UTC退出0，
+1项通过（47.54秒，编译39.62秒），默认四类各20,000文档与两路各10,000文档并发未缩减。
+原始`projection.juvIZhU3/report.json`绑定`e97d7240`（相对`5881d204`仅文档变化），validation_tier为persistent-capacity；
+四类运行时/查询/设备预留归零，并发设备峰值2,987,777,968 B覆盖2,981,814,080 B交叠要求，2次准入/0次拒绝且最终归零。
 
-ADR-0371的两个内存反例、原图诊断`5362d2ee`和所有失败现场保留；后续production-profile默认四类20k及
-双10k并发投影门禁尚未执行。未知所有者的`:memory:.ses`未更改/删除，不宣称clean-tree性能认证。
+ADR-0371的两个内存反例、原图诊断`5362d2ee`和所有失败现场保留。持久投影单次每形状只证明容量和守恒，
+共享ext4设备型号Virtual Disk，不测物理读完成、没有受控冷缓存或长期时延分布，不是RSS或机械HDD认证。
+未知所有者的`:memory:.ses`未更改/删除，报告如实记录source_dirty=true，不宣称clean-tree性能认证。
 主线`0d7b6c4e`完整组合使用另一target运行，其结果不能移记此分支；合入后仍需完整组合重检。
 主线完整workspace在06:28:24 UTC退出0，含486项主库及660-case进程矩阵，随后进入production构建；
 本分支在该功能矩阵结束后才启动真实模型及完整soak，不修改主线活跃源码。

@@ -1,6 +1,6 @@
 # 全文外排归并宽度与共享父预算验证
 
-日期：2026-10-06。设计`250e2ef8`（ADR-0371），实现`1037e4c4`；组件通过，后续`4494515e`图证明实现后的真实模型八槽专项通过，持久投影及完整组合仍待验收。
+日期：2026-10-06。设计`250e2ef8`（ADR-0371），实现`1037e4c4`；组件、后续图证明/末态清单增强后的真实模型八槽专项及持久投影容量门禁通过，合入后完整组合仍待验收。
 
 ## 修改前反例
 
@@ -41,7 +41,7 @@
 
 所有构建使用Rust 1.98.1、GCC `/usr/local/gcc-14.2.0`及持久`/dev-data`；
 ARM64交叉仍指定`/base-devp/rust-builder-linux-musl-14.2.0`，不代表原生ARM64执行。
-八槽完整专项、组合production/SDK/ABI/E2E、真实模型质量/RSS、物理介质和长稳门禁保持开放。
+合入后的完整组合production/SDK/ABI/E2E、真实模型质量/RSS、物理介质和长稳门禁保持开放。
 
 ## 后续图诊断
 
@@ -52,3 +52,15 @@ CSR/CSC、96次邻接访问、expanded=0，而text/vector/sparse candidates=1/32
 [完整集合饱和证明](SATURATED_GRAPH_PROOF_VERIFICATION.md)，真实Database 4项及严格Clippy通过；
 新源码随后显式通过完整33窗口与三个恢复前缀（192.26秒）；4 GiB父池、3 GiB模型预留及原数据/候选预算不变。
 证据在ADR-0372的`real-rotation.log`，不是回填原`1037e4c4`失败，也不替代production-profile持久投影或物理性能门禁。
+
+## 当前源码持久容量复核
+
+末态清单增强实现`5881d204`后，真实模型33窗口（185.69秒）和完整普通soak 49项（193.22秒，2忽略）再次通过。
+随后`adr-0372/inventory-projection.log`记录production-profile持久投影于07:03:09 UTC退出0：1项通过（47.54秒），
+默认HotPositions/UniqueTerms/MultilingualLong/DeleteNoop各20,000文档及双10,000文档并发，原120秒界限不变。
+报告`adr-0372/projection.juvIZhU3/report.json`绑定`e97d7240`（仅文档续更，源码同`5881d204`）。
+四类均形成3个final文件；前三类分别30/17/8个spill run，归并3/3/2轮，DeleteNoop输出0条仍完整发布。
+前三类逻辑runtime峰值285,623,872 B，DeleteNoop为71,418,624 B；runtime/query/device预留全部最终归零，
+scratch写入/回收调用守恒且无读取错误。并发设备峰值2,987,777,968 B覆盖计划交叠，2次准入/0拒绝后归零。
+这是容量与守恒证明，不是RSS或延迟改进的A/B证据。持久ext4来自Virtual Disk，主机非独占，未测物理读完成或冷缓存。
+保留未知`:memory:.ses`，source_dirty=true如实记录；不宣称clean-tree性能、原生ARM64或机械HDD认证。
