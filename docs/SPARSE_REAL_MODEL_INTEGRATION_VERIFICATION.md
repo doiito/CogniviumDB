@@ -1,6 +1,6 @@
 # 稀疏运行配置与真实模型修复组合验收
 
-日期：2026-10-06。状态：按计划完成合入；首次完整workspace失败，正在按原门槛复核，尚无全链路通过结论。
+日期：2026-10-06。状态：原合并基线两次完整workspace失败；后续修复源码完整workspace重检通过，production及后续阶段未完成，尚无全链路通过结论。
 合并提交与受测产品/门禁脚本基线固定为`b436d9e2`；后续记录更新只修改文档，不修改活跃验收的源码。
 
 ## 已有证据与前提
@@ -44,14 +44,37 @@ tenant隔离、FullArtifact、重开追平与backup/restore。该项显式执行
 `streaming_snapshot_survives_every_compaction_publication_error_and_panic`的`QUERY_PAGE_EXPIRED`，
 以及`managed_replica_installs_packages_as_one_verified_generation_and_is_idempotent`的`DeadlineExceeded`。
 `workspace-test.log`保留原始输出，`stages.log`记录失败退出；后续production、SDK/ABI和三组E2E未执行。
-当前按相同源码、原始TTL/deadline定向复核这两个用例，通过后重跑原默认并发完整workspace；
-新阶段写入`recheck-stages.log`及独立`*-recheck.log`，不覆盖首次失败，不把定向通过替代完整组合通过。
+相同源码、原始TTL/deadline的两项定向复核现已通过：compaction专项41.88秒，副本安装见`replica-install-recheck.log`。
+`recheck-stages.log`记录两项均退出0，原默认并发完整workspace重检于2026-10-06 02:17:21 UTC退出101。
+本次原两项均通过；主库仍为481通过/2失败/5忽略（150.98秒），新的失败是
+`memory_ttl_tests::corrupt_later_target_is_rejected_before_wal_append`（第563行）和
+`memory_ttl_tests::ttl_reaper_pages_in_stable_order_is_tenant_scoped_and_recovers`（第42行）。
+两者在创建Working Memory时收到`INVALID_RESOURCE: working memory expiry must be in the future`；
+需检查夹具的实时钟/expiry前提，不把它归为已证明的稀疏实现回归或无害噪声。
+验证链已经终结，不再标记运行中；production、SDK/ABI和三组E2E未执行。
+新阶段保留独立`workspace-recheck.log`，不覆盖首次失败，不把定向通过替代完整组合通过。
 尚未证明根因；不能直接断言是模型修复回归或仅环境噪声，不能放宽期限、删除断言或跳过故障矩阵。
 本机原生进程/loopback验收使用相同固定工具链和持久临时目录，没有切换云服务器、tmpfs或放宽门槛。
 
 后续真实模型HTTP/daemon专项按ADR-0367在独立`feat/sparse-real-model-http`分支先设计再实现；
-该分支不混入本次冻结源码。本项本机test/debug-profile的HTTP功能专项和Engine/HTTP顺序脚本已经通过，
-但不计作本主线组合结果，也不替代production-profile、物理介质或原生ARM64门禁。
+该分支不混入本次冻结源码。实现`a6fcb8bd`的本机test/debug-profile HTTP功能专项、Engine/HTTP顺序脚本、
+7项配置进程回归、全workspace strict Clippy、固定GCC ARM64交叉及最终格式/架构/正式文档均已通过。
+分支证据见其`REAL_SPARSE_MODEL_HTTP_VERIFICATION.md`；不计作本主线组合结果，也不替代production-profile、物理介质或原生ARM64门禁。
 
 本组合不包含真实模型HTTP专项、原生ARM64运行、中英文领域质量、native RSS/吞吐/P99、
 物理HDD、长期性能/故障、原生调用取消、第八槽、完整retention及production profile；这些工作不因合并关闭。
+
+## 后续修复验收
+
+ADR-0369先以`01b82e44`设计，再以`133511fb`修复TTL功能测试的业务时钟前提。
+新日志和门禁见`MEMORY_TTL_TEST_CLOCK_VERIFICATION.md`；本文件保留`b436d9e2`两次失败，
+不修改产品期限或将新源码结果回填为旧源码通过。新链的时钟2项与TTL完整11项已通过；
+完整workspace于02:47:04 UTC因六项HTTP合同测试的本地监听权限拒绝退出101，未进入其合同断言。
+原日志保留，取得沙箱外执行权限后HTTP合同六项通过；完整重检于02:58:33 UTC在推理池30 ms队列观察测试失败。
+该夹具前提按ADR-0370先设计再修复；完整组合尚未通过，后续production/SDK/ABI/E2E未执行。
+
+最新修复源码`0d7b6c4e`在保留所有失败日志后，于06:28:24 UTC完成默认并发、原期限的完整workspace重检，
+最终退出0，包含主库486项及660-case恢复矩阵13项；见`SESSION_POOL_TEST_VERIFICATION.md`及
+`target/verification/adr-0370/recheck-stages.log`。同一源码production构建（57分35秒）、五语言SDK、C ABI与三组E2E
+随后全部通过，整链于07:32:20 UTC退出0；后续合入第八槽后的组合及新发现的原生推理遥测边界必须另行验证。
+这个通过属于新修复源码，不改变`b436d9e2`和`133511fb`的历史失败，也不关闭第八槽/物理/双原生长稳门禁。

@@ -187,6 +187,8 @@ mod operation_readonly;
 mod operations;
 #[cfg(test)]
 mod ordered_identity_provider_tests;
+#[cfg(test)]
+mod test_clock;
 pub use observation_quarantine::ObservationQuarantineConfig;
 #[cfg(test)]
 mod paged_fulltext_tests;
@@ -1430,6 +1432,10 @@ impl Database {
 }
 
 pub fn now_millis() -> TimestampMillis {
+    #[cfg(test)]
+    if let Some(timestamp) = test_clock::current() {
+        return timestamp;
+    }
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |duration| {

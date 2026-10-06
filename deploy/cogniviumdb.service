@@ -7,6 +7,7 @@ Wants=network-online.target
 Type=simple
 User=cognivium
 Group=cognivium
+Environment=ORT_DISABLE_TELEMETRY=1
 EnvironmentFile=/etc/cogniviumdb/cogniviumdb.env
 ExecStart=/usr/local/bin/cogniviumd serve --data-dir /var/lib/cogniviumdb --listen 127.0.0.1:8080
 Restart=on-failure

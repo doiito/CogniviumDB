@@ -75,17 +75,7 @@ impl<T> SessionPool<T> {
                 session: Some(session),
             });
         }
-        if state.waiters.len() >= state.maximum_waiters {
-            state.queue_rejections = state.queue_rejections.saturating_add(1);
-            return Err(busy_error("session wait queue is full"));
-        }
-        let ticket = state.next_ticket;
-        state.next_ticket = state
-            .next_ticket
-            .checked_add(1)
-            .ok_or_else(|| pool_error("session ticket sequence overflow"))?;
-        state.waiters.push_back(ticket);
-        state.peak_queued_waiters = state.peak_queued_waiters.max(state.waiters.len());
+        let ticket = enqueue_waiter(&mut state)?;
 
         loop {
             if deadline.check().is_err() {
@@ -134,6 +124,21 @@ impl<T> SessionPool<T> {
             queue_rejections: state.queue_rejections,
         })
     }
+}
+
+fn enqueue_waiter<T>(state: &mut PoolState<T>) -> Result<u64> {
+    if state.waiters.len() >= state.maximum_waiters {
+        state.queue_rejections = state.queue_rejections.saturating_add(1);
+        return Err(busy_error("session wait queue is full"));
+    }
+    let ticket = state.next_ticket;
+    state.next_ticket = state
+        .next_ticket
+        .checked_add(1)
+        .ok_or_else(|| pool_error("session ticket sequence overflow"))?;
+    state.waiters.push_back(ticket);
+    state.peak_queued_waiters = state.peak_queued_waiters.max(state.waiters.len());
+    Ok(ticket)
 }
 
 fn take_session<T>(state: &mut PoolState<T>) -> Option<T> {
@@ -196,107 +201,4 @@ fn busy_error(message: impl Into<String>) -> StableError {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-    use std::sync::mpsc;
-    use std::thread;
-    use std::time::{Duration, Instant};
-
-    use super::*;
-
-    fn wait_for_queued(pool: &SessionPool<u8>, expected: usize) {
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while pool.snapshot().unwrap().queued_waiters != expected {
-            assert!(Instant::now() < deadline, "waiter did not enter the queue");
-            thread::yield_now();
-        }
-    }
-
-    #[test]
-    fn fifo_waiters_cannot_overtake_and_peak_is_bounded() {
-        let pool = Arc::new(SessionPool::new(vec![7_u8], 4).unwrap());
-        let held = pool
-            .acquire(Deadline::after(Duration::from_secs(2)))
-            .unwrap();
-        let (send, receive) = mpsc::channel();
-        let mut threads = Vec::new();
-        for ordinal in 0..3_u8 {
-            let worker_pool = pool.clone();
-            let send = send.clone();
-            threads.push(thread::spawn(move || {
-                let _lease = worker_pool
-                    .acquire(Deadline::after(Duration::from_secs(2)))
-                    .unwrap();
-                send.send(ordinal).unwrap();
-            }));
-            wait_for_queued(&pool, usize::from(ordinal) + 1);
-        }
-        drop(held);
-        assert_eq!(receive.recv().unwrap(), 0);
-        assert_eq!(receive.recv().unwrap(), 1);
-        assert_eq!(receive.recv().unwrap(), 2);
-        for thread in threads {
-            thread.join().unwrap();
-        }
-        let snapshot = pool.snapshot().unwrap();
-        assert_eq!(snapshot.available_sessions, 1);
-        assert_eq!(snapshot.in_use_sessions, 0);
-        assert_eq!(snapshot.peak_in_use_sessions, 1);
-        assert_eq!(snapshot.peak_queued_waiters, 3);
-        assert_eq!(snapshot.acquisitions, 4);
-    }
-
-    #[test]
-    fn queue_cap_deadline_and_unwind_release_are_exact() {
-        let pool = Arc::new(SessionPool::new(vec![1_u8], 1).unwrap());
-        let held = pool
-            .acquire(Deadline::after(Duration::from_secs(2)))
-            .unwrap();
-        let waiter_pool = pool.clone();
-        let waiter = thread::spawn(move || {
-            waiter_pool
-                .acquire(Deadline::after(Duration::from_millis(30)))
-                .map(drop)
-        });
-        wait_for_queued(&pool, 1);
-        let full = pool
-            .acquire(Deadline::after(Duration::from_secs(1)))
-            .unwrap_err();
-        assert_eq!(full.code, "SPARSE_RUNTIME_BUSY");
-        assert!(full.retryable);
-        let expired = waiter.join().unwrap().unwrap_err();
-        assert_eq!(expired.code, "DEADLINE_EXCEEDED");
-        assert_eq!(pool.snapshot().unwrap().queued_waiters, 0);
-        drop(held);
-
-        let unwind = std::panic::catch_unwind({
-            let pool = pool.clone();
-            move || {
-                let _lease = pool
-                    .acquire(Deadline::after(Duration::from_secs(1)))
-                    .unwrap();
-                panic!("fixture unwind");
-            }
-        });
-        assert!(unwind.is_err());
-        let snapshot = pool.snapshot().unwrap();
-        assert_eq!(snapshot.available_sessions, 1);
-        assert_eq!(snapshot.in_use_sessions, 0);
-        assert_eq!(snapshot.queue_rejections, 1);
-        assert_eq!(snapshot.deadline_rejections, 1);
-    }
-
-    #[test]
-    fn two_sessions_can_be_leased_without_queueing() {
-        let pool = SessionPool::new(vec![1_u8, 2], 1).unwrap();
-        let first = pool
-            .acquire(Deadline::after(Duration::from_secs(1)))
-            .unwrap();
-        let second = pool
-            .acquire(Deadline::after(Duration::from_secs(1)))
-            .unwrap();
-        assert_eq!(pool.snapshot().unwrap().peak_in_use_sessions, 2);
-        drop((first, second));
-        assert_eq!(pool.snapshot().unwrap().available_sessions, 2);
-    }
-}
+mod tests;

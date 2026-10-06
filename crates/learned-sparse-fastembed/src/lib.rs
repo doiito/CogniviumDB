@@ -21,7 +21,9 @@ use cognivium_learned_sparse_model::{
 };
 use fastembed::TokenizerFiles;
 
+mod privacy;
 mod runtime_session;
+pub use privacy::{NATIVE_TELEMETRY_OPT_OUT, require_native_privacy};
 mod tensor_contract;
 mod tokenizer;
 use runtime_session::RuntimeSession;
@@ -272,6 +274,7 @@ pub fn initialize_onnx_runtime(
     maximum_bytes: u64,
     budget: &mut ResourceBudget,
 ) -> Result<()> {
+    require_native_privacy()?;
     validate_digest(expected_digest)?;
     if !path.is_absolute() || maximum_bytes == 0 {
         return Err(adapter_error(
@@ -310,7 +313,8 @@ pub fn initialize_onnx_runtime(
     }
     let descriptor_path = format!("/proc/self/fd/{}", file.as_raw_fd());
     let environment = ort::init_from(descriptor_path)
-        .map_err(|value| adapter_error(format!("ONNX Runtime load failed: {value}")))?;
+        .map_err(|value| adapter_error(format!("ONNX Runtime load failed: {value}")))?
+        .with_telemetry(false);
     if !environment.commit() {
         return Err(adapter_error(
             "ONNX Runtime environment was initialized outside the governed adapter",

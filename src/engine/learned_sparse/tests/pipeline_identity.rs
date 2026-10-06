@@ -208,14 +208,44 @@ fn database_rejects_pipeline_drift_without_publishing_or_rewriting_authority() {
 #[cfg(target_os = "linux")]
 #[test]
 fn matching_pipeline_reaches_native_library_admission() {
+    const CHILD: &str = "COGNIVIUM_PIPELINE_PRIVACY_CHILD";
+    const TEST: &str = "engine::learned_sparse::tests::pipeline_identity::matching_pipeline_reaches_native_library_admission";
+    let case = match std::env::var(CHILD) {
+        Ok(case) => case,
+        Err(std::env::VarError::NotPresent) => {
+            for case in ["privacy", "native_io"] {
+                let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+                child
+                    .args(["--exact", TEST, "--nocapture"])
+                    .env(CHILD, case);
+                if case == "native_io" {
+                    child.env("ORT_DISABLE_TELEMETRY", "1");
+                } else {
+                    child.env_remove("ORT_DISABLE_TELEMETRY");
+                }
+                let output = child.output().unwrap();
+                assert!(
+                    output.status.success(),
+                    "pipeline admission child {case} failed: {}{}",
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr)
+                );
+            }
+            return;
+        }
+        Err(error) => panic!("invalid pipeline admission child marker: {error}"),
+    };
+    let expected = match case.as_str() {
+        "privacy" => "SPARSE_NATIVE_PRIVACY",
+        "native_io" => "SPARSE_RUNTIME_IO",
+        _ => panic!("invalid pipeline admission child case"),
+    };
     let root = tempfile::tempdir().unwrap();
     let bundle_root = root.path().join("model");
     let manifest = bundle(&bundle_root);
     let config = configured(&bundle_root, manifest.identity);
     let governor = ResourceGovernor::new(ResourceGovernorConfig::default()).unwrap();
     let error = LearnedSparseRuntime::open_optional(Some(&config), &governor).unwrap_err();
-    assert!(
-        matches!(error, Error::InvalidInput(ref message) if message.contains("SPARSE_RUNTIME_IO"))
-    );
+    assert!(matches!(error, Error::InvalidInput(ref message) if message.contains(expected)));
     assert_eq!(governor.retained_memory().usage().used, 0);
 }

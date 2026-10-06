@@ -10,6 +10,11 @@ ADR-0363实现共用Rust配置入口并通过隔离软件门禁，尚未合入�
 原生库使用独立的BLAKE3身份和文件大小上限，不进入跨架构可移植的模型pipeline身份。
 不自动下载模型、不联网推理、不使用Python运行时，也不会自动重签或修复不一致的模型摘要。
 
+启用稀疏推理前必须在启动进程的环境中设置`ORT_DISABLE_TELEMETRY=1`。适配器在打开/加载原生库前拒绝
+缺失或非规范值，错误代码`SPARSE_NATIVE_PRIVACY`；环境API还会显式关闭遥测。仅API关闭不等于原生后端
+初始化前的完整关闭，因此两个条件都必需。官方systemd单元和真实模型验收脚本已提供该设置。
+嵌入库调用方也须在启动宿主前设置，不能从多线程Rust进程中临时修改环境；运行期间保持不变。
+
 完整字段示例为[learned-sparse.json](../examples/config/learned-sparse.json)。这是可解析的schema示例，
 其中模型/原生库摘要全部是占位值，revision和路径也必须替换；原文件不是可直接执行的模型配置。
 示例资源值仅用于展示合同，不是经过真实模型RSS和目标介质测量后的容量推荐。
@@ -23,6 +28,7 @@ ADR-0363实现共用Rust配置入口并通过隔离软件门禁，尚未合入�
 所有打开Database的daemon命令共用`--learned-sparse-config`，也可设置环境变量：
 
 ```sh
+export ORT_DISABLE_TELEMETRY=1
 export COGNIVIUM_LEARNED_SPARSE_CONFIG=/etc/cognivium/learned-sparse.json
 cogniviumd serve --data-dir /var/lib/cognivium/database
 cogniviumd verify --data-dir /var/lib/cognivium/database
@@ -51,6 +57,8 @@ cogniviumd backup --data-dir /var/lib/cognivium/database --output /var/lib/cogni
 
 `cognivium-soak init/run/worker/report`接收相同选项和环境变量。init只冻结静态配置身份，不加载模型；
 run将配置路径作为单独argv传给worker，不依赖被清除的worker环境，也不在argv中传递整个JSON。
+启用稀疏配置时，supervisor先验证上述隐私环境，再自动把该变量名加入worker的显式继承allowlist；
+不继承其他未授权变量。直接执行worker仍须在启动前设置该变量。
 恢复库重开复用同一运行时配置。inspect只读控制证据，不需要模型配置，即使该环境变量失效仍可检查历史计划。
 
 运行摘要绑定完整规范配置，包括模型身份、部署路径、原生库摘要、线程/session和全部资源限制。

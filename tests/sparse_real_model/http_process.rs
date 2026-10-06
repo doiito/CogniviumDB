@@ -7,6 +7,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use cognivium_client::{Client, ClientConfig};
+use cognivium_learned_sparse_fastembed::NATIVE_TELEMETRY_OPT_OUT;
 use reqwest::{Method, StatusCode};
 use rustix::process::{Pid, Signal, kill_process};
 use serde::Serialize;
@@ -22,13 +23,41 @@ pub const SYSTEM: &str = "sparse-http-system-test-token";
 
 pub fn command(action: &str) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_cogniviumd"));
-    command.env_clear().arg(action).stdin(Stdio::null());
+    command
+        .env_clear()
+        .env(NATIVE_TELEMETRY_OPT_OUT, "1")
+        .arg(action)
+        .stdin(Stdio::null());
     for key in ["LD_LIBRARY_PATH", "TMPDIR"] {
         if let Some(value) = std::env::var_os(key) {
             command.env(key, value);
         }
     }
     command
+}
+
+#[test]
+fn isolated_daemon_commands_explicitly_disable_native_telemetry() {
+    use std::ffi::OsStr;
+
+    for action in [
+        "serve",
+        "verify",
+        "checkpoint",
+        "checkpoint-range",
+        "backup",
+    ] {
+        let command = command(action);
+        let environment: Vec<_> = command.get_envs().collect();
+        assert!(
+            environment.contains(&(OsStr::new(NATIVE_TELEMETRY_OPT_OUT), Some(OsStr::new("1"))))
+        );
+        assert!(environment.iter().all(|(name, _)| {
+            [NATIVE_TELEMETRY_OPT_OUT, "LD_LIBRARY_PATH", "TMPDIR"]
+                .iter()
+                .any(|allowed| *name == OsStr::new(allowed))
+        }));
+    }
 }
 
 pub fn configured_command(action: &str, database: &Path, configuration: &Path) -> Command {
