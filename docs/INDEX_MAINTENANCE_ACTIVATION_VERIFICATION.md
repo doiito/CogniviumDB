@@ -39,7 +39,7 @@
 - 新源码`722add46`的完整soak→65窗口真实模型→严格Clippy→固定GCC ARM64交叉→静态门禁链
   于11:09:41 UTC启动，日志独立保存于`adr-0376/recheck/`，原失败日志未覆盖。
   终态以该目录stages.log为准，未结束不标通过。启动dirty记录含文档续更、保留文件及测试import的
-  rustfmt换行；该换行差异经ignore-all-space核对为空，随后单独记录入库，运行期间代码内容未改变。
+  rustfmt换行；逐字符去除空白（含换行）后核对一致，随后单独记录入库，运行期间代码内容未改变。
   隐私环境固定ORT_DISABLE_TELEMETRY=1，TMPDIR仍在/dev-data持久盘。
 - 两轮真实模型测试保留32/33窗口head 752/772与首轮重开/backup restore，再扩展至64/65窗口
   head 1501/1521；六个稀疏提交前缀及十二个新增周期前缀具备独立预期，父预算仍4 GiB。
