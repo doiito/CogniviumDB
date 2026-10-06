@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import time
 
 import pytest
 
@@ -156,26 +157,32 @@ def test_live_service_sync_and_async_contract() -> None:
         assert derived.records[0].kind == "reflective"
         assert derived.records[0].derivation is not None
         assert derived.records[0].derivation.consolidation_id == consolidation.id
+        expiry = time.time_ns() // 1_000_000 + 5_000
         client.upsert_memory(
             {
                 "id": "sdk-python-expired",
-                "kind": "episodic",
+                "kind": "working",
                 "agent_id": "sdk-python-ttl",
                 "content": {"retention": "expired"},
                 "source_digest": "sha256:" + "01" * 32,
-                "expires_at": 1,
+                "expires_at": expiry,
             },
             idempotency_key="python-sdk-e2e-expired",
+            timeout=2.0,
         )
+        wait_deadline = time.monotonic() + 10.0
+        while time.time_ns() // 1_000_000 <= expiry:
+            assert time.monotonic() < wait_deadline, "TTL fixture wall clock did not reach expiry"
+            time.sleep(0.05)
         ttl = client.reap_expired_memories(
-            {"cutoff": 1, "max_items": 100, "deadline_ms": 5000},
+            {"cutoff": expiry, "max_items": 100, "deadline_ms": 5000},
             idempotency_key="python-sdk-e2e-reap",
         )
         assert ttl.reaped == 1
         assert ttl.last_commit_seq == ttl.commit_seq
         assert not ttl.idempotent_replay
         ttl_replay = client.reap_expired_memories(
-            {"cutoff": 1, "max_items": 100, "deadline_ms": 5000},
+            {"cutoff": expiry, "max_items": 100, "deadline_ms": 5000},
             idempotency_key="python-sdk-e2e-reap",
         )
         assert ttl_replay.idempotent_replay

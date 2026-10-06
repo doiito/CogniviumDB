@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 
 import { Client, ClientConfig, type JsonValue } from "../src/index.js";
 
@@ -134,11 +135,17 @@ test("live production service contract", { skip: baseUrl === undefined || token 
     consolidation.id,
   );
   assert.ok(Array.isArray(await client.outbox({ limit: 10 })));
+  const expiry = Date.now() + 5000;
   await client.upsertMemory({
-    id: "sdk-typescript-expired", kind: "episodic", agent_id: "sdk-typescript-ttl",
-    content: { retention: "expired" }, source_digest: "sha256:" + "01".repeat(32), expires_at: 1,
-  }, { idempotencyKey: "typescript-sdk-e2e-expired" });
-  const ttlRequest = { cutoff: 1, max_items: 100, deadline_ms: 5000 };
+    id: "sdk-typescript-expired", kind: "working", agent_id: "sdk-typescript-ttl",
+    content: { retention: "expired" }, source_digest: "sha256:" + "01".repeat(32), expires_at: expiry,
+  }, { idempotencyKey: "typescript-sdk-e2e-expired", timeoutMs: 2000 });
+  const waitDeadline = performance.now() + 10_000;
+  while (Date.now() <= expiry) {
+    assert.ok(performance.now() < waitDeadline, "TTL fixture wall clock did not reach expiry");
+    await delay(50);
+  }
+  const ttlRequest = { cutoff: expiry, max_items: 100, deadline_ms: 5000 };
   const ttl = await client.reapExpiredMemories(ttlRequest, { idempotencyKey: "typescript-sdk-e2e-reap" });
   assert.equal(ttl.reaped, 1);
   assert.equal(ttl.lastCommitSeq, ttl.commitSeq);
