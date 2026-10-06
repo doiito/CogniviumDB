@@ -43,7 +43,8 @@
 
 日志`target/verification/adr-0373/lifecycle/`：序位连续性负例1项通过；完整workspace/all-target/all-feature
 严格Clippy通过（21.18秒）、固定GCC ARM64交叉通过（51.57秒），格式/架构/正式文档通过。
-完整soak与真实模型33窗口须在本源码重验后才可关闭本次拆分回归；之前`5e3b2953`结果不移记。
+实现`859c015a`的完整soak/all-features已通过：51项通过/0失败/2忽略（401.88秒），含原七槽21提交前缀、
+Memory两类轮转及新增supervisor环境合同。随后真实模型33窗口在同源码启动，尚未结束；之前`5e3b2953`结果不移记。
 本分支已包含隐私修复，后续真实模型进程显式设置`ORT_DISABLE_TELEMETRY=1`。
 
 ### 尚未完成

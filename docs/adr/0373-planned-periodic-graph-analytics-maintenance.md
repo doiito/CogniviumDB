@@ -39,7 +39,8 @@ ADR-0355要求图分析源是唯一健康的managed Claim图generation，不能�
 - `window_program/`独占schedule、mutations和精确head推导；拆分现有builder容量计算，不复制周期算术。
 - 从`workload/indexes/executor.rs`提取通用三提交lifecycle模块，接受typed spec、计划动作及oracle标签；
   原八槽、源初始化和周期刷新共用配置摘要、managed响应重放、activation前任、reclaim及FullArtifact验证。
-- 新`workload/graph_maintenance.rs`仅协调计划动作与公开Database能力，不实现PageRank/WCC或调用私有State。
+- 新`workload/indexes/graph_maintenance.rs`作为lifecycle的兄弟模块，仅协调计划动作与公开Database能力，
+  不实现PageRank/WCC或调用私有State；外层仍通过indexes协调入口调用，不扩大底层helper可见性。
 - 累计expectation在所有计划写入后统一收集/绑定；reuse当前和恢复的typed oracle，避免保存中间head证据。
 - source generation必须来自唯一active catalog并与健康runtime一致；source snapshot取目标generation base_seq，
   不取刷新结束后的watermark。恢复任一前缀时仍核对同一source/config和最终head。
