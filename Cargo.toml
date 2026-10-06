@@ -286,6 +286,7 @@ cognivium-testkit = { path = "crates/testkit", optional = true }
 
 [dev-dependencies]
 tempfile = "3.27.0"
+reqwest = { version = "0.13.4", default-features = false, features = ["json", "rustls"] }
 cognivium-client = { path = "crates/client" }
 cognivium-testkit = { path = "crates/testkit" }
 fastembed = { version = "=7.1.0", default-features = false, features = ["ort-load-dynamic"] }
