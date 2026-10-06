@@ -93,3 +93,31 @@ enabled全冷场景。原始两个独立测试和历史失败保留，新夹具�
 源Manifest的有界冻结、完整模型/源码/实际产物SHA256身份绑定、持久根/容量准入和真实入口
 仍未接通，现有journal头只绑定计划/配置/series摘要，不能作为完整实验provenance。
 不提供可绕过这些准入的真实模型命令；真实pilot、至少30对和完整生产门禁保持开放。
+
+## 真实入口接线细化（实施前）
+
+入口采用独立launcher与Rust准入/执行模块。launcher只负责本地编译、产物证明和进程环境，
+不参与模型推理；数据库、源身份、两臂配置、目录与采样逻辑仍为Rust。共通Cargo流解析器
+保留原有路径接口，新增结构化产物证据接口，只有完整build-finished与Cargo进程均成功后
+才能发布artifact证明。两种模式都使用production优化test harness；记录test=true，不冒充
+panic-abort服务二进制。编译OPT_LEVEL由build.rs冻结，与Cargo报告及实际执行文件SHA256核对。
+
+编译前后要求已跟踪文件无工作区/暂存改动，并复核同一git HEAD；设置已有源码revision/dirty
+构建元数据。未跟踪文件不读取内容，记录dirty及有界status摘要，不把dirty工作树称为干净性能认证。
+这属于受信本地构建证据，不是签名供应链证明，也不能抵御恶意本机管理员或并发改写后恢复源码。
+
+assets/data/backup/report父目录必须显式、规范绝对路径且非tmpfs/ramfs；build/TMPDIR也显式绑定。
+8 GiB保护覆盖实际根及构建临时目录，报告用独立私有新目录。Rust入口再次验证根、device/inode、
+容量、native架构、遥测隐私和编译/实际产物，不能只相信launcher环境声明。每阶段重查根容量；
+Close仍执行资源观测。阶段内由ADR-0383进程组保护采样，骤降或强杀可能留下无最终summary的报告，
+此时必须失败，不能通过重新启动覆盖原报告。真实入口没有volatile或降低空间门槛的开关。
+
+备份元数据解析下沉为backup-local共通有界验证接口，复用现有格式/键/长度/摘要语法准入；
+冻结canonical Manifest摘要不等于验证文件内容。每臂seed_verified_snapshot验证并返回Manifest后
+与冻结值严格比较，复用其复制/读回证明；不重复扫描源数据。元数据解析新增测试并复验现有backup合同。
+
+先持久化launch/artifact和setup状态，再准备一次私有pin校验bundle；有Fixture之后即受保留guard
+保护，配置/报告失败不得触发共享bundle误删。系列provenance包含完整两份配置、模型/native身份、
+冻结源Manifest身份、编译证据、根设备及非认证声明，使用有界canonical JSON摘要绑定全部收据。
+provenance必须在首臂前同步完成；准备失败独立记录且没有完成样本。每臂新Database/session/cache，
+保留原两项固定备份测试。测试先覆盖准入负例/预算/身份/失败保留，再做真实pilot和至少30对。
