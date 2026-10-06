@@ -15,6 +15,31 @@ pub(super) struct VectorBaseWitness {
 }
 
 impl VectorBaseWitness {
+    pub(super) fn tenant(&self) -> &str {
+        &self.tenant
+    }
+
+    pub(super) fn expected_claim<'a>(&self, response: &'a EvidenceBundle) -> Result<&'a str> {
+        let mut matching = response.facts.iter().filter(|fact| {
+            fact.claim.tenant_id == self.tenant
+                && fact
+                    .claim
+                    .attributes
+                    .get("soak_identity")
+                    .and_then(serde_json::Value::as_str)
+                    == Some(self.digest.as_str())
+        });
+        let fact = matching
+            .next()
+            .ok_or_else(|| AppError::corrupt("vector base response lost its planned identity"))?;
+        if matching.next().is_some() {
+            return Err(AppError::corrupt(
+                "vector base response duplicated its planned identity",
+            ));
+        }
+        Ok(&fact.claim.id)
+    }
+
     pub(super) fn from_plan(plan: &SoakPlan, workload: &WorkloadPlan) -> Result<Self> {
         let request = WindowRequest::new(plan, workload, 0, 1, [0; 32], None, None, 1)?;
         let program =

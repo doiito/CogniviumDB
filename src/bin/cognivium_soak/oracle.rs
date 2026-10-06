@@ -128,6 +128,14 @@ impl WindowOracle {
         self.retrieval_kind(b"graph-retrieval", response);
     }
 
+    pub fn saturated_graph(&mut self, proof: Option<crate::workload::SaturatedGraphProof>) {
+        if let Some(proof) = proof {
+            self.oracle.update(b"saturated-graph-proof-v1\0");
+            self.oracle.update(&proof.digest());
+            self.count(b"saturated_graph_claims", proof.count());
+        }
+    }
+
     pub fn graph_analytics(&mut self, response: &GraphAnalyticsResponse) -> Result<()> {
         self.oracle.update(b"graph-analytics");
         put_bytes(

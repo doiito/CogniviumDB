@@ -30,7 +30,13 @@ pub(crate) fn execute(
             let response = database.retrieve(&witness.tenant, &request)?;
             validate_retrieval(&response, &witness.claim_id, expected_head)?;
             if let (Some(expectation), Some(probe)) = (index_expectation, probe) {
-                expectation.validate_retrieval(database, probe, &response, &witness.claim_id)?;
+                oracle.saturated_graph(expectation.validate_retrieval(
+                    database,
+                    probe,
+                    &response,
+                    &witness.tenant,
+                    &witness.claim_id,
+                )?);
                 match expectation.validate_graph_analytics(database, &witness.tenant)? {
                     GraphAnalyticsEvidence::NotConfigured => {}
                     GraphAnalyticsEvidence::Fresh(responses) => {

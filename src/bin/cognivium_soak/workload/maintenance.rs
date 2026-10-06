@@ -86,6 +86,9 @@ pub(crate) fn execute(
         let claim_id = representative.claim_id.clone();
         let tenant = representative.tenant.clone();
         operation_latency.measure(OperationLatencyClass::Maintenance, || {
+            // Restore may verify more than one candidate. Bind one stable proof pair,
+            // never the number of callback invocations, into the window digest.
+            let graph_proofs = std::cell::Cell::new(None);
             let restored = ensure_restore(
                 runtime,
                 faults,
@@ -93,19 +96,25 @@ pub(crate) fn execute(
                 request.sequence,
                 database_head_after,
                 |restored_database| {
-                    if let Some(expectation) = index_expectation {
-                        expectation.validate_vector_base(restored_database, workload)?;
-                    }
+                    let base_proof = index_expectation
+                        .map(|expectation| {
+                            expectation.validate_vector_base(restored_database, workload)
+                        })
+                        .transpose()?
+                        .flatten()
+                        .and_then(|base| base.saturation);
                     let probe = index_expectation
                         .map(|expectation| expectation.begin(restored_database))
                         .transpose()?;
                     let result = restored_database.retrieve(&tenant, &retrieval)?;
                     validate_retrieval(&result, &claim_id, database_head_after)?;
+                    let mut retrieval_proof = None;
                     if let (Some(expectation), Some(probe)) = (index_expectation, probe) {
-                        expectation.validate_retrieval(
+                        retrieval_proof = expectation.validate_retrieval(
                             restored_database,
                             probe,
                             &result,
+                            &tenant,
                             &claim_id,
                         )?;
                         expectation.validate_graph_analytics(restored_database, &tenant)?;
@@ -126,9 +135,23 @@ pub(crate) fn execute(
                             database_head_after,
                         )?;
                     }
+                    let proofs = (base_proof, retrieval_proof);
+                    if graph_proofs
+                        .replace(Some(proofs))
+                        .is_some_and(|prior| prior != proofs)
+                    {
+                        return Err(AppError::corrupt(
+                            "restore graph authority proofs changed between candidates",
+                        ));
+                    }
                     Ok(())
                 },
             )?;
+            let (base, retrieval) = graph_proofs
+                .get()
+                .ok_or_else(|| AppError::corrupt("restore skipped its retrieval proof"))?;
+            oracle.saturated_graph(base);
+            oracle.saturated_graph(retrieval);
             faults.restore_completed()?;
             oracle.maintenance(b"restore", database_head_after, restored.files);
             oracle.maintenance(b"restore_bytes", database_head_after, restored.bytes);

@@ -1,5 +1,6 @@
 mod analytics_oracle;
 mod executor;
+mod graph_oracle;
 mod memory_oracle;
 mod memory_query;
 #[cfg(test)]
@@ -14,4 +15,5 @@ mod vector_base_oracle;
 #[cfg(test)]
 pub(crate) use executor::collect_active_expectations;
 pub(crate) use executor::execute;
+pub(crate) use graph_oracle::SaturatedGraphProof;
 pub(crate) use oracle::{ActiveIndexExpectations, GraphAnalyticsEvidence};

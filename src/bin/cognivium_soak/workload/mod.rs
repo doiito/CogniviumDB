@@ -19,6 +19,7 @@ mod memory_rotation_tests;
 mod memory_temporal_rotation_tests;
 mod memory_witness;
 mod planned_identity;
+mod query_budget;
 #[cfg(test)]
 mod resource_rotation_tests;
 mod resources;
@@ -33,6 +34,7 @@ mod sparse_rotation_tests;
 mod vector_rotation_tests;
 
 pub(crate) use graph::execute as execute_graph;
+pub(crate) use indexes::SaturatedGraphProof;
 pub(crate) use indexes::execute as execute_indexes;
 pub(crate) use knowledge::execute as execute_business;
 pub(crate) use maintenance::execute as execute_maintenance;

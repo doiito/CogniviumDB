@@ -167,8 +167,9 @@ fn real_offline_sparse_rotation_and_committed_prefixes() {
         head = program.database_head_after();
         assert_eq!(database.metrics().unwrap().commit_seq, head);
         if let Some(expectation) = expectation {
-            execute_retrieval(&database, &workload, head, &witnesses, &expectation);
-            execute_graph(&database, &workload, head, &witnesses, &expectation);
+            let retrieval_digest =
+                execute_retrieval(&database, &workload, head, &witnesses, &expectation);
+            let graph_digest = execute_graph(&database, &workload, head, &witnesses, &expectation);
             if sequence >= 31 {
                 assert_eq!(head, if sequence == 31 { 728 } else { 748 });
                 assert_sparse(&database, head);
@@ -189,11 +190,25 @@ fn real_offline_sparse_rotation_and_committed_prefixes() {
                 .unwrap();
                 assert_eq!(replay, expectation);
                 assert_eq!(database.metrics().unwrap().commit_seq, head);
+                assert_eq!(
+                    execute_retrieval(&database, &workload, head, &witnesses, &replay),
+                    retrieval_digest
+                );
+                assert_eq!(
+                    execute_graph(&database, &workload, head, &witnesses, &replay),
+                    graph_digest
+                );
             }
-            final_state = Some((program, witnesses, expectation));
+            final_state = Some((
+                program,
+                witnesses,
+                expectation,
+                retrieval_digest,
+                graph_digest,
+            ));
         }
     }
-    let (program, witnesses, expectation) = final_state.unwrap();
+    let (program, witnesses, expectation, retrieval_digest, graph_digest) = final_state.unwrap();
     let backup = root.join("all-eight-backup");
     database.backup(&backup).unwrap();
     drop(database);
@@ -215,15 +230,21 @@ fn real_offline_sparse_rotation_and_committed_prefixes() {
                 .is_err()
         );
         let bound = unbound
-            .bind_vector_plan(&plan, &workload)
+            .bind_query_plan(&plan, &workload)
             .unwrap()
             .bind_memory_window(&workload, &program)
             .unwrap()
             .bind_sparse_runtime(&reopened, runtime.learned_sparse())
             .unwrap();
         assert_eq!(bound, expectation);
-        execute_retrieval(&reopened, &workload, 748, &witnesses, &bound);
-        execute_graph(&reopened, &workload, 748, &witnesses, &bound);
+        assert_eq!(
+            execute_retrieval(&reopened, &workload, 748, &witnesses, &bound),
+            retrieval_digest
+        );
+        assert_eq!(
+            execute_graph(&reopened, &workload, 748, &witnesses, &bound),
+            graph_digest
+        );
         assert_witness(&reopened, &workload, anchor.as_ref().unwrap(), &bound);
         for witness in &witnesses {
             assert_witness(&reopened, &workload, witness, &bound);
@@ -298,9 +319,17 @@ pub(super) fn assert_witness(
             &retrieval::retrieval_request(workload, witness).unwrap(),
         )
         .unwrap();
-    expectation
-        .validate_retrieval(database, probe, &response, &witness.claim_id)
-        .unwrap();
+    let proof = expectation
+        .validate_retrieval(
+            database,
+            probe,
+            &response,
+            &witness.tenant,
+            &witness.claim_id,
+        )
+        .unwrap()
+        .expect("pinned real-model full-seed query must provide a saturated authority proof");
+    assert_eq!(proof.count(), response.facts.len() as u64);
     let fact = response
         .facts
         .iter()
@@ -326,7 +355,7 @@ pub(super) fn assert_witness(
         }
         assert!(
             expectation
-                .validate_retrieval(database, probe, &wrong, &witness.claim_id)
+                .validate_retrieval(database, probe, &wrong, &witness.tenant, &witness.claim_id)
                 .is_err()
         );
     }

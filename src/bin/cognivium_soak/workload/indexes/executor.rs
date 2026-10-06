@@ -56,7 +56,7 @@ pub(crate) fn execute(
     collect_active_expectations(database)?
         .map(|expectation| {
             expectation
-                .bind_vector_plan(plan, workload)?
+                .bind_query_plan(plan, workload)?
                 .bind_memory_window(workload, program)?
                 .bind_sparse_runtime(database, runtime.and_then(RuntimeConfig::learned_sparse))
         })

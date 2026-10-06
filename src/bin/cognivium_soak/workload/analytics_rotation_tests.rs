@@ -173,6 +173,8 @@ fn production_sixteenth_window_rotates_graph_analytics_reopens_and_restores() {
     assert_eq!(stale_head, 365);
     let stale_expectation = super::indexes::collect_active_expectations(&reopened)
         .unwrap()
+        .unwrap()
+        .bind_query_plan(&plan, &workload)
         .unwrap();
     execute_graph(
         &reopened,
