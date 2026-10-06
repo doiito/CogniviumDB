@@ -42,3 +42,10 @@
 所有构建使用Rust 1.98.1、GCC `/usr/local/gcc-14.2.0`及持久`/dev-data`；
 ARM64交叉仍指定`/base-devp/rust-builder-linux-musl-14.2.0`，不代表原生ARM64执行。
 八槽完整专项、组合production/SDK/ABI/E2E、真实模型质量/RSS、物理介质和长稳门禁保持开放。
+
+## 后续图诊断
+
+不改变任何断言的`5362d2ee`于05:19:38 UTC复现：第32窗口head 728、图期望/trace/runtime generation=2、
+CSR/CSC、96次邻接访问、expanded=0，而text/vector/sparse candidates=1/32/32、sparse generation=2。
+`graph-diagnostic.log`及`tmp/.tmpyLZJF3`保留。说明全文内存问题已不再阻止第八槽三提交收敛到728，
+但整窗查询仍失败，不能记为33窗口/恢复前缀通过。ADR-0372已先设计完整集合饱和证明，尚未实现。
