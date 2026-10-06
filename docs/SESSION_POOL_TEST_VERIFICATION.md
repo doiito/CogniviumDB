@@ -24,6 +24,8 @@
   原10,000 ms查询期限不变，后续production、五语言SDK/C ABI与SDK/daemon/MCP E2E未执行。
   原期限同源码隔离复核1项通过（9.52秒，包含全部18个Error/panic场景），见`compaction-isolated.log`；
   该复核不替代默认并发完整组合，宿主竞争/期限耗用仍须独立排查，不把完整失败当作通过。
+  分支真实模型重负载结束后，于05:32:48 UTC按相同冻结源码、默认并发和原期限重新启动完整workspace，
+  日志为`recheck-stages.log`及`recheck-*.log`；后续production/SDK/C ABI/E2E仅在前序退出0后执行。
 
 本源码仍不含ADR-0367/0368分支；第八槽真实模型内存准入反例另行处理。
 原生ARM64执行、物理HDD、ADR-0361重复时延、长稳和独立安全门禁保持开放。
