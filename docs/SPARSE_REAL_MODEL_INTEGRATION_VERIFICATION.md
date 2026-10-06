@@ -63,3 +63,9 @@ tenant隔离、FullArtifact、重开追平与backup/restore。该项显式执行
 
 本组合不包含真实模型HTTP专项、原生ARM64运行、中英文领域质量、native RSS/吞吐/P99、
 物理HDD、长期性能/故障、原生调用取消、第八槽、完整retention及production profile；这些工作不因合并关闭。
+
+## 后续修复验收
+
+ADR-0369先以`01b82e44`设计，再以`133511fb`修复TTL功能测试的业务时钟前提。
+新日志和门禁见`MEMORY_TTL_TEST_CLOCK_VERIFICATION.md`；本文件保留`b436d9e2`两次失败，
+不修改产品期限或将新源码结果回填为旧源码通过。新链尚在执行。

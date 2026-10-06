@@ -16,6 +16,7 @@ ADR-0360与0362分别以`e5d0cce8`、`eed603a3`合入主线；其产品及门禁
 新组合受测源码固定为`b436d9e2`：格式、架构/工具链、正式文档、全workspace strict Clippy和固定GCC ARM64交叉已通过；显式真实模型Engine专项1项通过（53.23秒）。首次完整workspace已退出101（主库481通过/2失败/5忽略），失败为维护分页过期及副本安装超时，日志保留；两项原门槛定向复核均通过。默认并发完整重检也已于2026-10-06 02:17:21 UTC退出101：原两项通过，另两项Memory TTL测试因创建时expiry不在未来而失败（主库481通过/2失败/5忽略）。不再标记运行中；后续production/SDK/ABI/E2E未执行，组合门禁仍失败，须先诊断TTL测试时间前提。
 真实模型HTTP/daemon专项按ADR-0367在独立分支`feat/sparse-real-model-http`推进，设计提交`197df4d6`、实现`a6fcb8bd`；原生x86-64 test/debug-profile的HTTP专项与Engine/HTTP顺序脚本、7项配置进程回归、全workspace strict Clippy、固定GCC ARM64交叉及格式/架构/正式文档均通过，首次generation夹具断言失败及现场保留。未合入，不计作主线组合或production-profile通过。
 交叉检查不代表原生ARM64执行，SDK合同/打包检查不代表服务端E2E。
+ADR-0369已在设计`01b82e44`后以`133511fb`引入仅单元测试使用的隔离业务时钟，修正TTL夹具建立时限与功能断言混淆；产品SystemTime、Instant/deadline及过期准入规则不变。新[组合验收](MEMORY_TTL_TEST_CLOCK_VERIFICATION.md)已启动，旧两次完整失败保留，未取得新链终态前不计通过。
 完整项目仍未达到全部需求验收完成。
 
 当前分页向量格式基线：ADR-0320/0328已经完成开发期单格式收敛。所有Provider/Engine生产入口只接受format 1.3，
