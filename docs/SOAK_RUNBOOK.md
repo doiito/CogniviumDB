@@ -1,7 +1,11 @@
 # CogniviumDB 长稳运行手册
 
-日期：2026-10-01
-适用范围：`cognivium-soak`的`core-durable@1.0` Smoke 纵向切片
+日期：2026-10-06
+适用范围：`cognivium-soak`的`core-durable@1.1` Smoke 纵向切片
+
+ADR-0377显式索引工作预算使Core profile从1.0更新为1.1，Production Complete从1.1更新为1.2。
+旧控制计划仍应保留并使用原绑定源码调查，不可由新profile继续生成认证证据；新实验创建新的专用控制根。
+这是工作负载合同版本，不是数据库存储格式升级，数据库仍只使用format 1.3。
 
 ## 能力边界
 
