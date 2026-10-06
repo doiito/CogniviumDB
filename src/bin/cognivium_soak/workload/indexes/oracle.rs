@@ -438,9 +438,20 @@ impl ActiveIndexExpectations {
                                     .any(|channel| channel == "graph_proximity")
                         })
                     {
-                        return Err(AppError::corrupt(
-                            "Claim graph query did not use the activated CSR/CSC generation and expansion channel",
-                        ));
+                        return Err(AppError::corrupt(format!(
+                            "Claim graph query did not use the activated CSR/CSC generation and expansion channel: head={}, expected_generation={}, trace_generation={}, runtime_generation={}, operator={:?}, visits={:?}, expanded={}, text_candidates={}, vector_candidates={}, sparse_candidates={}, sparse_generation={:?}",
+                            response.snapshot_seq,
+                            entry.generation,
+                            response.trace.graph_index_generation,
+                            metrics.claim_graph_index_generation,
+                            response.trace.graph_access_operator,
+                            response.trace.graph_adjacency_visits,
+                            response.trace.expanded_candidates,
+                            response.trace.text_candidates,
+                            response.trace.vector_candidates,
+                            response.trace.sparse_candidates,
+                            response.trace.sparse_index_generation,
+                        )));
                     }
                 }
                 IndexOracle::GraphAnalytics => {}
