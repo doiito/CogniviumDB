@@ -101,7 +101,7 @@ pub struct Sample {
     pub passed: bool,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct PairLedger {
     plan: PairPlan,
     series_identity: [u8; 32],

@@ -30,6 +30,8 @@ mod rotation_expectations;
 mod rotation_test_support;
 #[cfg(test)]
 mod sparse_inventory_tests;
+#[cfg(all(test, feature = "hdd-benchmark"))]
+mod sparse_pair;
 #[cfg(test)]
 mod sparse_pair_config;
 #[cfg(test)]
