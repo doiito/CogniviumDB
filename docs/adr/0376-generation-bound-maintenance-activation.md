@@ -1,6 +1,6 @@
 # ADR 0376：代际绑定的索引维护状态与激活收敛
 
-- 状态：Accepted / design only
+- 状态：Partial / implemented；独立分支`7c3fc6c9`，完整验收仍在进行
 - 日期：2026-10-06
 - 关联：ADR-0373、索引代际激活/回滚与自动维护
 

@@ -91,6 +91,15 @@ Core与数据库format 1.3不变，execution_ready仍为false。随后按`63df9e
 但健康状态仍是旧generation触发的`GRAPH_ANALYTICS_STALE_AT_98`。日志`soak-expanded-initial.log`与
 `eighth-diagnostic.log`保留，真实模型65窗口尚未执行；须按ADR-0376修复激活后的维护状态，不放宽健康断言。
 
+ADR-0376已按设计实现`7c3fc6c9`，详见[维护激活验证](INDEX_MAINTENANCE_ACTIVATION_VERIFICATION.md)。
+旧实现三个真实Engine反例均失败，初步修复图分析6项通过；最终源码的完整soak与65窗口顺序链正在重验，
+原7项失败及主库长路径夹具失败保留，旧通过不移记新源码。
+
+最终Engine实现`7c3fc6c9`在合法持久路径下完整主库490项/5忽略通过；同源码完整soak为63通过/2失败/2忽略，
+余下两处夹具已以`722add46`修正：Memory temporal基座精确账本，以及前缀重开后的完整生产查询顺序。
+两项专项通过（46.56秒），新增12个周期提交前缀全部通过；源码`722add46`新的完整soak及后续65窗口真实模型链
+于11:09:41 UTC启动，见`target/verification/adr-0376/recheck/`。未合入，不关闭完整profile或非功能门禁。
+
 完整回归、fresh→stale→fresh、所有新增提交前缀、两轮八槽、重开/备份恢复、
 真实模型组合和持久I/O/前台干扰须独立验证。
 旧`5881d204`八槽专项与持久投影的通过不是本源码的完整组合结果；主线`75d95455`验收也不能移记此分支。
