@@ -719,6 +719,18 @@ name = "cognivium-interval"
 version = "0.1.0"
 
 [[package]]
+name = "cognivium-learned-sparse-cache"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "cognivium-common",
+ "cognivium-index-api",
+ "cognivium-types",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "cognivium-learned-sparse-fastembed"
 version = "0.1.0"
 dependencies = [
@@ -1223,6 +1235,7 @@ dependencies = [
  "cognivium-index-sparse-paged",
  "cognivium-index-vector-paged",
  "cognivium-integrity-tree",
+ "cognivium-learned-sparse-cache",
  "cognivium-learned-sparse-fastembed",
  "cognivium-learned-sparse-model",
  "cognivium-ordered-statistics",

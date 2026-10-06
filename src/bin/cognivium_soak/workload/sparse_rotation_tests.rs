@@ -96,6 +96,16 @@ impl Drop for PreserveOnFailure {
 #[test]
 #[ignore = "requires pinned offline model and persistent root; explicitly run sparse rotation gate"]
 fn real_offline_sparse_rotation_and_committed_prefixes() {
+    real_rotation(false);
+}
+
+#[test]
+#[ignore = "requires pinned offline model and persistent root; explicit document reuse arm"]
+fn real_offline_sparse_rotation_with_document_reuse() {
+    real_rotation(true);
+}
+
+fn real_rotation(enable_reuse: bool) {
     let guard = PreserveOnFailure(Some(Fixture::prepare()));
     let fixture = guard.0.as_ref().unwrap();
     let root = fixture.directory.path();
@@ -107,11 +117,22 @@ fn real_offline_sparse_rotation_and_committed_prefixes() {
         volatile_test_only: false,
     };
     let (mut plan, workload) = plan_and_workload_for_windows(68);
-    let configured = crate::fixture_config::configured(&roots.database, fixture);
+    let mut configured = crate::fixture_config::configured(&roots.database, fixture);
+    if enable_reuse {
+        configured.learned_sparse.as_mut().unwrap().document_reuse =
+            cognivium_learned_sparse_cache::DocumentReuseConfig {
+                maximum_entries: 4_096,
+                memory_hard_bytes: 64 * 1024 * 1024,
+            };
+    }
     let document =
         LearnedSparseConfigDocument::new(configured.learned_sparse.unwrap(), &Default::default())
             .unwrap();
     let runtime = RuntimeConfig::new(&roots, &workload, Some(document)).unwrap();
+    eprintln!(
+        "real sparse rotation reuse_enabled={enable_reuse} config_digest={:?}",
+        runtime.digest().unwrap()
+    );
     plan.database_config_digest = runtime.digest().unwrap();
     runtime.validate_plan(&plan).unwrap();
     let config = runtime.database_config().unwrap();

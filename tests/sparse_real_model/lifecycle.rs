@@ -48,7 +48,27 @@ fn assert_view(db: &Database, expected: &[&str], absent: &[&str], generation: u6
 }
 
 pub fn verify(fixture: &Fixture) {
-    let config = configured(&fixture.directory.path().join("database"), fixture);
+    verify_configured(fixture, false);
+}
+
+pub fn verify_reuse(fixture: &Fixture) {
+    verify_configured(fixture, true);
+}
+
+fn reuse_config(enable: bool) -> cognivium_learned_sparse_cache::DocumentReuseConfig {
+    if enable {
+        cognivium_learned_sparse_cache::DocumentReuseConfig {
+            maximum_entries: 4_096,
+            memory_hard_bytes: 64 * 1024 * 1024,
+        }
+    } else {
+        Default::default()
+    }
+}
+
+fn verify_configured(fixture: &Fixture, enable_reuse: bool) {
+    let mut config = configured(&fixture.directory.path().join("database"), fixture);
+    config.learned_sparse.as_mut().unwrap().document_reuse = reuse_config(enable_reuse);
     let db = Database::open(config.clone()).unwrap();
     let base = db
         .ingest(
@@ -65,7 +85,14 @@ pub fn verify(fixture: &Fixture) {
         .ingest(
             "tenant-b",
             "foreign",
-            input("vehicle-b", "A car is a road vehicle with four wheels."),
+            input(
+                "vehicle-b",
+                if enable_reuse {
+                    "An automobile is a motor vehicle used for road transportation."
+                } else {
+                    "A car is a road vehicle with four wheels."
+                },
+            ),
         )
         .unwrap();
     let foreign_id = &foreign.claim_ids[0];
@@ -173,6 +200,17 @@ pub fn verify(fixture: &Fixture) {
     .unwrap();
     assert_view(&db, &[delta_id], &[base_id, foreign_id], generation);
     let backup = fixture.directory.path().join("backup");
+    let reuse = db
+        .metrics()
+        .unwrap()
+        .learned_sparse_inference
+        .unwrap()
+        .document_reuse;
+    assert_eq!(reuse.enabled, enable_reuse);
+    if enable_reuse {
+        assert!(reuse.document_hits > 0);
+        assert!(reuse.cache.used_bytes <= 64 * 1024 * 1024);
+    }
     let manifest = db.backup(&backup).unwrap();
     assert!(
         manifest
@@ -193,7 +231,13 @@ pub fn verify(fixture: &Fixture) {
     let restored_path = fixture.directory.path().join("restored");
     cognivium_backup_local::seed_verified_snapshot(&backup, &restored_path, &Default::default())
         .unwrap();
-    let restored = Database::open(configured(&restored_path, fixture)).unwrap();
+    let mut restore_config = configured(&restored_path, fixture);
+    restore_config
+        .learned_sparse
+        .as_mut()
+        .unwrap()
+        .document_reuse = reuse_config(enable_reuse);
+    let restored = Database::open(restore_config).unwrap();
     assert_view(&restored, &[delta_id], &[base_id, foreign_id], generation);
     eprintln!(
         "real Engine: build/activate, cross-tenant filtering, delta/upsert/delete, replacement/rollback, FullArtifact, reopen/catch-up and backup/restore passed"

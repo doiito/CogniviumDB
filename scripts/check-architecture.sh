@@ -21,6 +21,7 @@ gate_reject_matches 'architecture violation: a foundation crate depends on a con
   crates/index-api/Cargo.toml \
   crates/index-testkit/Cargo.toml \
   crates/learned-sparse-model/Cargo.toml \
+  crates/learned-sparse-cache/Cargo.toml \
   crates/learned-sparse-fastembed/Cargo.toml \
   crates/index-sparse-core/Cargo.toml \
   crates/index-sparse-paged/Cargo.toml \
@@ -71,6 +72,7 @@ gate_reject_matches 'architecture violation: unsafe block in a safe foundation c
   crates/index-api \
   crates/index-testkit \
   crates/learned-sparse-model \
+  crates/learned-sparse-cache \
   crates/learned-sparse-fastembed \
   crates/index-sparse-core \
   crates/index-sparse-paged \
@@ -92,6 +94,10 @@ gate_reject_matches 'architecture violation: unsafe block in a safe foundation c
   crates/wal \
   crates/backup-local \
   crates/recovery-pack-local
+
+gate_reject_matches 'architecture violation: sparse document reuse must remain producer-neutral' \
+  -n 'cognivium-learned-sparse-fastembed|cognivium-learned-sparse-model|cognivium-storage-|^ort[[:space:]]*=|^fastembed[[:space:]]*=' \
+  crates/learned-sparse-cache/Cargo.toml
 
 gate_reject_matches 'architecture violation: unsafe escaped RaBitQ architecture adapters' \
   -n 'unsafe[[:space:]]*\{|unsafe[[:space:]]+fn|unsafe[[:space:]]+extern|unsafe[[:space:]]+impl|unsafe[[:space:]]+trait' \

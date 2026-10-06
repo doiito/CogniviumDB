@@ -240,7 +240,7 @@ fn reference_pool(logits: &[f32], mask: &[u8]) -> Vec<cognivium_index_api::spars
     output
 }
 
-fn compare(
+pub(super) fn compare(
     left: &[cognivium_index_api::sparse::SparseEntry],
     right: &[cognivium_index_api::sparse::SparseEntry],
     tolerance: f32,

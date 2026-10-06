@@ -29,6 +29,16 @@ impl Drop for PreserveOnFailure {
 #[test]
 #[ignore = "requires pinned offline model, persistent root and fixed window-64 backup"]
 fn real_offline_sparse_second_generation_from_fixed_backup() {
+    fixed_rebuild(false);
+}
+
+#[test]
+#[ignore = "requires pinned offline model, persistent root and fixed window-64 backup"]
+fn real_offline_sparse_second_generation_with_document_reuse() {
+    fixed_rebuild(true);
+}
+
+fn fixed_rebuild(enable_reuse: bool) {
     let backup = PathBuf::from(
         std::env::var_os("COGNIVIUM_SPARSE_REBUILD_BACKUP").expect("explicit backup required"),
     );
@@ -41,11 +51,22 @@ fn real_offline_sparse_second_generation_from_fixed_backup() {
     cognivium_backup_local::seed_verified_snapshot(&backup, &database_root, &Default::default())
         .unwrap();
     let (_, workload) = super::rotation_test_support::plan_and_workload_for_windows(68);
-    let configured = crate::fixture_config::configured(&database_root, fixture);
+    let mut configured = crate::fixture_config::configured(&database_root, fixture);
+    if enable_reuse {
+        configured.learned_sparse.as_mut().unwrap().document_reuse =
+            cognivium_learned_sparse_cache::DocumentReuseConfig {
+                maximum_entries: 4_096,
+                memory_hard_bytes: 64 * 1024 * 1024,
+            };
+    }
     let document =
         LearnedSparseConfigDocument::new(configured.learned_sparse.unwrap(), &Default::default())
             .unwrap();
     assert_eq!(document.runtime().generation_timeout_millis, 60_000);
+    eprintln!(
+        "fixed sparse reuse_enabled={enable_reuse} runtime_config_digest={:?}",
+        document.digest()
+    );
     let runtime = RuntimeConfig::new(
         &RuntimeRoots {
             control: root.join("control"),
@@ -65,6 +86,14 @@ fn real_offline_sparse_second_generation_from_fixed_backup() {
     );
     let database = Database::open(config).unwrap();
     let before = database.metrics().unwrap();
+    assert_eq!(
+        before
+            .learned_sparse_inference
+            .unwrap()
+            .document_reuse
+            .enabled,
+        enable_reuse
+    );
     assert_eq!(before.commit_seq, 1495);
     let active = database
         .index_generations("system", "claim-sparse")
@@ -157,4 +186,18 @@ fn real_offline_sparse_second_generation_from_fixed_backup() {
             - before.index_external_build.source_pull_records_total,
         256
     );
+    if enable_reuse {
+        assert!(
+            after
+                .learned_sparse_inference
+                .unwrap()
+                .document_reuse
+                .document_hits
+                > before
+                    .learned_sparse_inference
+                    .unwrap()
+                    .document_reuse
+                    .document_hits
+        );
+    }
 }

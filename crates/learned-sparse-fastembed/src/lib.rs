@@ -190,6 +190,10 @@ impl SparseEmbeddingProducer for FastEmbedSpladeProducer {
         self.limits
     }
 
+    fn supports_document_reuse(&self) -> bool {
+        true
+    }
+
     fn estimate_memory(&self, shape: SparseInferenceShape) -> Result<SparseMemoryEstimate> {
         estimate_memory_for(&self.identity, self.limits, shape)
     }
