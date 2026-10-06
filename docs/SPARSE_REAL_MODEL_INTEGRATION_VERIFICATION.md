@@ -38,7 +38,9 @@ ADR-0363实现`a50536cf`已通过隔离软件门禁；后续`feat/sparse-real-mo
 阶段按原计划依次执行并分别记录最终退出码；尚未执行、正在执行与通过必须区分。
 
 当前`stages.log`记录格式、架构/工具链、正式文档、全workspace strict Clippy与固定GCC ARM64交叉全部退出0。
-真实模型专项已启动；其后顺序为完整workspace、production、SDK/ABI及三组E2E，未执行部分不标记通过。
+`real-model.log`真实模型专项已退出0，1项通过（53.23秒，另有编译时间），包含推理对拍、真实Engine生命周期、
+tenant隔离、FullArtifact、重开追平与backup/restore。该项显式执行，不是默认ignored被跳过。
+完整workspace现已启动；后续production、SDK/ABI及三组E2E等待原顺序执行，未执行部分不标记通过。
 本机原生进程/loopback验收使用相同固定工具链和持久临时目录，没有切换云服务器、tmpfs或放宽门槛。
 
 后续真实模型HTTP/daemon专项按ADR-0367在独立`feat/sparse-real-model-http`分支先设计再实现；
