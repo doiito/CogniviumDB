@@ -33,6 +33,8 @@ mod sparse_inventory_tests;
 #[cfg(test)]
 mod sparse_prefix_tests;
 #[cfg(test)]
+mod sparse_rebuild_tests;
+#[cfg(test)]
 mod sparse_recovery_tests;
 #[cfg(test)]
 mod sparse_rotation_tests;

@@ -3,6 +3,7 @@
 mod external_build;
 mod external_metrics;
 mod governed;
+mod observed_source;
 mod range_open;
 
 use std::sync::Arc;
