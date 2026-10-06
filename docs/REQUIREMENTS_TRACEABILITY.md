@@ -11,7 +11,7 @@
 | 主线 `0d7b6c4e` | 完整 workspace/all-target/all-feature 通过；主库486通过/5忽略，660-case矩阵13项通过 | production构建进行中，后续SDK/C ABI及三组E2E待执行 |
 | 第八槽分支 `5881d204` | 增强后的真实模型33窗口通过；完整soak/all-features 49通过/0失败/2忽略（193.22秒）；production-profile默认四类20k及双10k并发持久投影通过（47.54秒） | 未合入；合入后的完整workspace/production/SDK/ABI/E2E及非功能认证待完成 |
 | 八槽末态独立清单 `5881d204` | 先行设计 `3f154409` 后实现；负例等2项及真实模型33窗口通过（185.69秒）；格式/架构/严格Clippy/固定GCC ARM64交叉通过 | 不代表原生ARM64执行、物理HDD或完整profile验收 |
-| 周期图分析维护 ADR-0373 | 设计完成，尚未实现 | WindowProgram/worker、恢复、功能与性能验收 |
+| 周期图分析维护 ADR-0373 | 独立分支 `feat/soak-graph-maintenance` 先细化设计 `6d387ab6`，再以 `5e3b2953` 实现纯调度及普通轮转复用；控制组件72通过/2忽略、严格Clippy/固定GCC ARM64交叉通过 | 完整soak回归运行中；周期mutation/worker、共享lifecycle与计时、恢复及功能/性能验收未完成；未合入 |
 | 全产品生产验收 | 未完成，完整profile仍为 `execution_ready=false` | 原生ARM64/双向互换、物理HDD、真实模型质量/RSS/尾延迟、故障与24h/7d/30d长稳、独立安全门禁等仍开放 |
 
 八槽检查复用同次完整verify收据，不对每个槽位重复全库hash。增强后的33窗口保留head 728/748、基座/增量、

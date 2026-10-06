@@ -1,0 +1,37 @@
+# 周期图分析维护验证
+
+日期：2026-10-06。状态：Partial，纯调度及原轮转选择已实现，周期worker尚未实现。
+先行设计ADR-0373（`470b62fb`）、实施前细化`6d387ab6`，纯规划实现`5e3b2953`。
+独立分支`feat/soak-graph-maintenance`继承已专项验证的八槽源码；尚未合入主线。
+
+## 已实现边界
+
+- `crates/soak-certification/src/maintenance_schedule.rs`提供Engine-neutral纯函数调度器；133行，测试另文件。
+  私有字段的验证布局最多64槽，source必须先于analytics；无I/O、不扫描历史，正常路径O(1)且无堆分配。
+- `AnalyticsMaintenance`显式区分NotDue、Separate、ReuseRotation；首次维护早于原source轮转时只bootstrap一次。
+  提交数最大9、额外最多6；zero index period、非法布局、u64窗口或head溢出在副作用前拒绝。
+- 产品八槽注册表从typed oracle导出依赖布局，原普通选择复用调度器的disabled-refresh路径，保留原次序和所有head。
+  这里的disabled-refresh只用于行为保持的选择迁移；Production Complete仍要求非零graph period，execution_ready仍为false。
+- 此提交没有把新增周期动作写入WindowProgram，也没有执行刷新、增加成功操作计数或更改延迟收据。
+  规划能力不能计为周期graph操作已执行，更不能计为完整profile或生产验收完成。
+
+## 当前证据
+
+日志根`target/verification/adr-0373/`，TMPDIR在同根持久目录；固定Rust 1.98.1、native GCC
+`/usr/local/gcc-14.2.0`，共享编译缓存`CogniviumDB-sparse-runtime-config/target`，主线使用独立target。
+
+- `schedule-components.log`：完整控制crate/all-features 72通过/0失败/2忽略（10.61秒），文档测试0项。
+  新增4项覆盖默认两轮、首次源早于/等于/晚于维护、禁用、非法布局、u32最大周期及u64边界。
+  小布局/周期的独立逐窗口countdown/state oracle与规划器对拍超过500,000窗口；不使用同一除法公式反算期望。
+- 产品注册表新增typed dependency和三个完整轮转×四种周期（含u32::MAX）的选择不变测试，随完整soak执行。
+- `schedule-clippy.log`：完整workspace/all-target/all-feature严格Clippy通过（1分09秒）。
+  格式、架构/工具链、正式文档检查通过；`schedule-arm64-cross.log`固定GCC ARM64交叉通过（59.68秒），不是原生执行。
+- `schedule-soak-unit.log`完整soak/all-features命令运行中，尚未取得最终退出状态；真实模型新源码专项尚未执行。
+
+## 后续实施与开放门禁
+
+先结束本源码回归，再行为保持地提取共通lifecycle；随后将schedule纳入WindowProgram的mutation/head账本，
+实现计划前缀安全的源bootstrap、周期刷新、同窗共享以及完整计时。fresh→stale→fresh、所有新增提交前缀、
+两轮八槽、重开/备份恢复、真实模型组合和持久I/O/前台干扰须独立验证。
+旧`5881d204`八槽专项与持久投影的通过不是本源码的完整组合结果；主线活跃`0d7b6c4e`也不能移记此分支。
+完整workspace/production/SDK/ABI/E2E、原生双架构、物理HDD、质量/RSS/长期性能分布、安全与长稳均未关闭。
