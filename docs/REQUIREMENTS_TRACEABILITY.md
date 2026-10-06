@@ -17,6 +17,7 @@ ADR-0360与0362分别以`e5d0cce8`、`eed603a3`合入主线；其产品及门禁
 真实模型HTTP/daemon专项按ADR-0367在独立分支`feat/sparse-real-model-http`推进，设计提交`197df4d6`、实现`a6fcb8bd`；原生x86-64 test/debug-profile的HTTP专项与Engine/HTTP顺序脚本、7项配置进程回归、全workspace strict Clippy、固定GCC ARM64交叉及格式/架构/正式文档均通过，首次generation夹具断言失败及现场保留。未合入，不计作主线组合或production-profile通过。
 交叉检查不代表原生ARM64执行，SDK合同/打包检查不代表服务端E2E。
 ADR-0369已在设计`01b82e44`后以`133511fb`引入仅单元测试使用的隔离业务时钟，修正TTL夹具建立时限与功能断言混淆；产品SystemTime、Instant/deadline及过期准入规则不变。新[组合验收](MEMORY_TTL_TEST_CLOCK_VERIFICATION.md)已启动，旧两次完整失败保留，未取得新链终态前不计通过。
+ADR-0368第八槽在独立`feat/soak-learned-sparse-rotation`分支按设计`e80ea4b3`实现（`43d5122d`/`53151d7a`），运行配置/plan绑定、三提交复用和独立稀疏查询证明已接入；严格Clippy通过，原七槽/21前缀soak回归仍在执行，33窗口真实模型专项待执行。未合入主线，不能记作槽位验收关闭。
 完整项目仍未达到全部需求验收完成。
 
 当前分页向量格式基线：ADR-0320/0328已经完成开发期单格式收敛。所有Provider/Engine生产入口只接受format 1.3，
