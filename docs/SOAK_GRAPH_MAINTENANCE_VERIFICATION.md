@@ -34,7 +34,21 @@
 
 ## 后续实施与开放门禁
 
-先结束本源码回归，再行为保持地提取共通lifecycle；随后将schedule纳入WindowProgram的mutation/head账本，
+### 行为保持的共通lifecycle拆分
+
+合并主线隐私/TTL/会话池修复`afd5bdf0`后，按细化设计`63c2354e`拆分原801行executor：
+普通协调器104行、共通lifecycle 346行、独立测试362行。原三提交、配置/前任、幂等、scrub与精确水位函数体
+仅移动位置；逐段比较与先行提交完全一致（忽略空白及两个所需pub(super)可见性修饰）。
+查询预算、oracle域、head、顺序及计时边界不变，不在本次拆分启用周期动作。
+
+日志`target/verification/adr-0373/lifecycle/`：序位连续性负例1项通过；完整workspace/all-target/all-feature
+严格Clippy通过（21.18秒）、固定GCC ARM64交叉通过（51.57秒），格式/架构/正式文档通过。
+完整soak与真实模型33窗口须在本源码重验后才可关闭本次拆分回归；之前`5e3b2953`结果不移记。
+本分支已包含隐私修复，后续真实模型进程显式设置`ORT_DISABLE_TELEMETRY=1`。
+
+### 尚未完成
+
+先结束本源码回归，随后将schedule纳入WindowProgram的mutation/head账本，
 实现计划前缀安全的源bootstrap、周期刷新、同窗共享以及完整计时。fresh→stale→fresh、所有新增提交前缀、
 两轮八槽、重开/备份恢复、真实模型组合和持久I/O/前台干扰须独立验证。
 旧`5881d204`八槽专项与持久投影的通过不是本源码的完整组合结果；主线活跃`0d7b6c4e`也不能移记此分支。

@@ -1,6 +1,7 @@
 mod analytics_oracle;
 mod executor;
 mod graph_oracle;
+mod lifecycle;
 mod memory_oracle;
 mod memory_query;
 #[cfg(test)]
