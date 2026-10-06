@@ -1,6 +1,6 @@
 # ADR 0379：单调变换后移的稀疏池化内核
 
-- 状态：Accepted / design only
+- 状态：Partial / implemented; numeric and CPU checks passed; real-model gates pending
 - 日期：2026-10-06
 - 关联：ADR-0378；可复用数值内核、原生双架构及模型质量门禁
 
