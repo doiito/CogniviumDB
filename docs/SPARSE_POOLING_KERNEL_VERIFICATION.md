@@ -51,7 +51,16 @@ fixed-rebuild.log：原60秒/4 GiB的固定备份重建仍失败，构建60.891�
 独立真实模型Engine专项于12:59:55 UTC退出0（43.60秒）：单条/不等长batch、角色与独立raw-logit
 oracle通过，公开Engine的build/activate、tenant隔离、delta/upsert/delete、替代generation/rollback、
 FullArtifact、重开/catch-up及backup restore全部通过；不是256条固定重建或两轮验收通过。
-主库回归随后启动，未结束不计为通过。ADR-0380阶段观测已先行设计，尚未实现。
+独立主库回归于13:03:06 UTC退出101（174.34秒）：501通过/1失败/5忽略。
+唯一失败为既有compaction发布故障矩阵的streaming续页DeadlineExceeded（query_page_maintenance_tests.rs:88），
+配置仍为10,000 ms；保留日志，不将真实模型专项通过移记为主库通过。
+同原10,000 ms期限隔离复核通过（7.38秒），不覆盖完整主库失败。
+remaining-stages.log独立补验于13:09:16 UTC退出0：完整soak 66通过/0失败/3忽略（227.92秒），
+固定GCC 14.2.0的ARM64交叉通过（24.68秒），格式/架构/正式文档通过。
+source-observer-cpu.log在production优化profile完成30对×每臂1,000,000次空源调用；
+观察器增加耗时的配对P50/P95为35.048/37.530 ns/次，不是零成本，也不是真实构建/HDD/RSS证明。
+交叉不等于原生ARM64执行，忽略的真实65窗口和固定快照不能由普通soak成绩覆盖。
+ADR-0380阶段观测已先行设计，尚未实现。
 
 新完整workspace/production/SDK/ABI/E2E组合、双原生互换、物理HDD、领域质量、
 RSS/P99、长期fuzz/长稳和完整profile仍开放，execution_ready=false。
