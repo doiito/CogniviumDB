@@ -1,6 +1,6 @@
 # Memory TTL 确定性测试时钟验证
 
-日期：2026-10-06。状态：实现已提交，新组合验收进行中，不是完整通过。
+日期：2026-10-06。状态：专项通过；两次新组合均失败，权限修正后暴露推理池测试的瞬态观察前提，不是完整通过。
 设计`01b82e44`（ADR-0369），受测源码`133511fb`。
 
 ## 原始失败与修复边界
@@ -22,8 +22,19 @@ TTL测试保留原expiry偏移和所有原业务断言，在完成建立后显�
 固定Rust 1.98.1及GCC `/usr/local/gcc-14.2.0`，原生主线`target`不与其他worktree共享；
 ARM64交叉继续使用`/base-devp/rust-builder-linux-musl-14.2.0`。
 格式、架构/工具链和正式文档门禁已退出0；全workspace严格Clippy通过（2分55秒）。
-时钟隔离2项和TTL完整11项专项均退出0，默认并发完整workspace已于02:31:20 UTC启动。
-后续为production全目标、五语言SDK/C ABI、三组E2E及ARM64交叉，目前尚未执行。
+时钟隔离2项和TTL完整11项专项均退出0。默认并发完整workspace于02:31:20 UTC启动，
+02:47:04 UTC退出101：`cognivium-client/tests/http_contract.rs:15`的六项测试均在
+`TcpListener::bind("127.0.0.1:0")`收到`PermissionDenied / Operation not permitted`，尚未进入HTTP合同断言。
+这是本次执行环境拒绝本地监听的证据，不是已证明的产品HTTP回归，也不能计为门禁通过。
+`stages.log`与`workspace.log`保留该失败；失败后的production、SDK/C ABI、三组E2E及ARM64交叉未执行。
+
+在取得沙箱外执行权限后，02:54:02 UTC以同一冻结源码、默认并发、固定工具链和持久数据根启动重检。
+独立`permission-recheck-stages.log`及`permission-*.log`记录HTTP合同定向、完整workspace、
+production全目标、五语言SDK/C ABI、三组E2E及ARM64交叉；不跳过HTTP用例、不放宽deadline或降低断言。
+HTTP合同定向六项于02:54:23 UTC通过（0.15秒），完整workspace随后启动，于02:58:33 UTC退出101。
+推理adapter 8项通过、1项失败：`queue_cap_deadline_and_unwind_release_are_exact`未在主线程观察到短暂排队状态。
+该用例让等待者30 ms后超时，主线程却需要在该期限内捕捉queued=1；两者可能错过，见先行ADR-0370。
+本轮production/SDK/C ABI/E2E/ARM64交叉均未执行；原始失败和权限重检日志完整保留。
 任一阶段失败即停止后续，最终退出码才是通过证据；旧revision通过不能移记本次组合。
 
 ADR-0368第八槽及ADR-0367真实模型HTTP仍在独立分支，不属于这次冻结源码。

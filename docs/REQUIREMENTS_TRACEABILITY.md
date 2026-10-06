@@ -16,8 +16,8 @@ ADR-0360与0362分别以`e5d0cce8`、`eed603a3`合入主线；其产品及门禁
 新组合受测源码固定为`b436d9e2`：格式、架构/工具链、正式文档、全workspace strict Clippy和固定GCC ARM64交叉已通过；显式真实模型Engine专项1项通过（53.23秒）。首次完整workspace已退出101（主库481通过/2失败/5忽略），失败为维护分页过期及副本安装超时，日志保留；两项原门槛定向复核均通过。默认并发完整重检也已于2026-10-06 02:17:21 UTC退出101：原两项通过，另两项Memory TTL测试因创建时expiry不在未来而失败（主库481通过/2失败/5忽略）。不再标记运行中；后续production/SDK/ABI/E2E未执行，组合门禁仍失败，须先诊断TTL测试时间前提。
 真实模型HTTP/daemon专项按ADR-0367在独立分支`feat/sparse-real-model-http`推进，设计提交`197df4d6`、实现`a6fcb8bd`；原生x86-64 test/debug-profile的HTTP专项与Engine/HTTP顺序脚本、7项配置进程回归、全workspace strict Clippy、固定GCC ARM64交叉及格式/架构/正式文档均通过，首次generation夹具断言失败及现场保留。未合入，不计作主线组合或production-profile通过。
 交叉检查不代表原生ARM64执行，SDK合同/打包检查不代表服务端E2E。
-ADR-0369已在设计`01b82e44`后以`133511fb`引入仅单元测试使用的隔离业务时钟，修正TTL夹具建立时限与功能断言混淆；产品SystemTime、Instant/deadline及过期准入规则不变。新[组合验收](MEMORY_TTL_TEST_CLOCK_VERIFICATION.md)的格式/架构/正式文档、全workspace严格Clippy、时钟2项及TTL完整11项已通过，默认并发完整workspace正在执行；旧两次完整失败保留，未取得新链终态前不计组合通过。
-ADR-0368第八槽在独立`feat/soak-learned-sparse-rotation`分支按设计`e80ea4b3`实现（`43d5122d`/`53151d7a`），运行配置/plan绑定、三提交复用和独立稀疏查询证明已接入；严格Clippy通过，原七槽/21前缀soak回归仍在执行，33窗口真实模型专项待执行。未合入主线，不能记作槽位验收关闭。
+ADR-0369已在设计`01b82e44`后以`133511fb`引入仅单元测试使用的隔离业务时钟，修正TTL夹具建立时限与功能断言混淆；产品SystemTime、Instant/deadline及过期准入规则不变。新[组合验收](MEMORY_TTL_TEST_CLOCK_VERIFICATION.md)的格式/架构/正式文档、全workspace严格Clippy、时钟2项及TTL完整11项已通过。完整workspace于02:47:04 UTC退出101：六项客户端HTTP合同测试在绑定loopback时被环境拒绝；取得沙箱外执行权限后HTTP六项全部通过，但完整重检于02:58:33 UTC因推理池30 ms排队观察测试失败而退出101。ADR-0370先设计状态化测试拆分，不提高期限或降低断言；历史失败保留，production/SDK/ABI/E2E未执行，完整组合尚未通过。
+ADR-0368第八槽在独立`feat/soak-learned-sparse-rotation`分支按设计`e80ea4b3`实现（`43d5122d`/`53151d7a`），运行配置/plan绑定、三提交复用和独立稀疏查询证明已接入；严格Clippy通过，包含原七槽/21前缀的soak回归已退出0（43通过/2忽略，1479.82秒）。真实模型首次Engine通过、HTTP因loopback权限失败；取得权限后Engine/HTTP专项分别通过（13.47/13.55秒），33窗口专项于03:04:06 UTC所在链退出101：index provider memory budget exhausted，现场保留，尚未证明默认4 GiB父预算下八槽能完成。未合入主线，不能记作槽位验收关闭。下文第八槽未接入/未实现均指主线，不代表该独立分支没有实现。
 完整项目仍未达到全部需求验收完成。
 
 当前分页向量格式基线：ADR-0320/0328已经完成开发期单格式收敛。所有Provider/Engine生产入口只接受format 1.3，
