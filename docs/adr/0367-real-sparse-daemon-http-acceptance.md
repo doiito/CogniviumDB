@@ -45,3 +45,11 @@ ADR-0364～0366通过真实模型与公开Engine生命周期，但没有证明�
 长期故障/稳定性、第八槽和完整production profile；不得把功能测试的时间上限转述为性能通过。
 普通`cargo test`产生test/debug制品，只记录功能证据；production-profile的真实模型HTTP运行须单独执行并记录，
 既有不加载模型的production daemon E2E不能代替该项。
+
+## 首轮真实HTTP执行后的oracle细化（修改前）
+
+`http-first.log`记录首次在build/replay后失败：测试把首个generation错误固定为1，实际为2。
+Engine现有分配规则是已知generation最大值（空目录以1为基准）再加1；不能修改该生产规则来迁就夹具。
+授权零发布改为通过system管理GET取得拒绝前/后的完整generation列表并逐值比较；
+健康build/replay后断言仅新增一个generation且等于响应身份，不硬编码起始值，也不取消零发布检查。
+失败现场与原始日志保留，不计作产品身份匹配回归或已有修复通过。
