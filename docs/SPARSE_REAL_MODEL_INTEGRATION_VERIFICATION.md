@@ -44,14 +44,16 @@ tenant隔离、FullArtifact、重开追平与backup/restore。该项显式执行
 `streaming_snapshot_survives_every_compaction_publication_error_and_panic`的`QUERY_PAGE_EXPIRED`，
 以及`managed_replica_installs_packages_as_one_verified_generation_and_is_idempotent`的`DeadlineExceeded`。
 `workspace-test.log`保留原始输出，`stages.log`记录失败退出；后续production、SDK/ABI和三组E2E未执行。
-当前按相同源码、原始TTL/deadline定向复核这两个用例，通过后重跑原默认并发完整workspace；
-新阶段写入`recheck-stages.log`及独立`*-recheck.log`，不覆盖首次失败，不把定向通过替代完整组合通过。
+相同源码、原始TTL/deadline的两项定向复核现已通过：compaction专项41.88秒，副本安装见`replica-install-recheck.log`。
+`recheck-stages.log`记录两项均退出0，现已重跑原默认并发完整workspace；
+新阶段写入独立`*-recheck.log`，不覆盖首次失败，不把定向通过替代完整组合通过。
 尚未证明根因；不能直接断言是模型修复回归或仅环境噪声，不能放宽期限、删除断言或跳过故障矩阵。
 本机原生进程/loopback验收使用相同固定工具链和持久临时目录，没有切换云服务器、tmpfs或放宽门槛。
 
 后续真实模型HTTP/daemon专项按ADR-0367在独立`feat/sparse-real-model-http`分支先设计再实现；
-该分支不混入本次冻结源码。本项本机test/debug-profile的HTTP功能专项和Engine/HTTP顺序脚本已经通过，
-但不计作本主线组合结果，也不替代production-profile、物理介质或原生ARM64门禁。
+该分支不混入本次冻结源码。实现`a6fcb8bd`的本机test/debug-profile HTTP功能专项、Engine/HTTP顺序脚本、
+7项配置进程回归、全workspace strict Clippy、固定GCC ARM64交叉及最终格式/架构/正式文档均已通过。
+分支证据见其`REAL_SPARSE_MODEL_HTTP_VERIFICATION.md`；不计作本主线组合结果，也不替代production-profile、物理介质或原生ARM64门禁。
 
 本组合不包含真实模型HTTP专项、原生ARM64运行、中英文领域质量、native RSS/吞吐/P99、
 物理HDD、长期性能/故障、原生调用取消、第八槽、完整retention及production profile；这些工作不因合并关闭。
