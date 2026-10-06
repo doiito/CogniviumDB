@@ -57,6 +57,10 @@ SYSTEM_TEAMFOUNDATIONCOLLECTIONURI和ORT_RUNNING_UNIT_TESTS，避免测试专用
 `combined-stages.log`记录08:14:18 UTC退出101，`combined-real-model.log`和失败目录
 `real-model/.tmpHSLOOe`保留；33窗口、workspace及后续阶段未执行。先细化HTTP子进程启动合同再修复并重验，
 不删除env_clear、不取消隐私准入或放宽readiness。
+HTTP夹具已按设计`473fe314`修复：统一command显式设置规范值，serve和维护命令共用；
+新get_envs合同及原readiness负例共2项通过，严格Clippy、固定GCC ARM64交叉、格式/架构/正式文档重检通过。
+首次新断言的引用类型编译错误及后续修复保存在`http-command.log`和`http-command-recheck.log`，不记为功能失败或通过。
+后续完整链写入独立`recheck/`目录，原失败日志与现场不覆盖。
 HTTP/33窗口及合并后完整workspace/production/SDK/ABI/E2E尚未通过。
 即使上述通过，也只约束受测固定原生二进制；原生ARM64、独立安全审计、真实物理介质和长稳另行验收。
 旧工作树中的`:memory:.ses`保留，没有证明历史实际外传，不以删除或忽略文件代替修复。
