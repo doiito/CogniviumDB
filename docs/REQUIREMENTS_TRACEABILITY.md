@@ -8,10 +8,11 @@
 
 | 范围 | 当前完成层级 | 尚未关闭 |
 |---|---|---|
-| 主线 `0d7b6c4e` | 完整 workspace/all-target/all-feature 通过；主库486通过/5忽略，660-case矩阵13项通过 | production构建进行中，后续SDK/C ABI及三组E2E待执行 |
-| 第八槽分支 `5881d204` | 增强后的真实模型33窗口通过；完整soak/all-features 49通过/0失败/2忽略（193.22秒）；production-profile默认四类20k及双10k并发持久投影通过（47.54秒） | 未合入；合入后的完整workspace/production/SDK/ABI/E2E及非功能认证待完成 |
+| 合并前主线 `0d7b6c4e` | 完整workspace、production全目标/全特性、五语言SDK、C ABI及SDK/daemon/MCP三组E2E整链通过，07:32:20 UTC退出0 | 仅该源码的软件基线，不关闭后续合并、隐私或非功能门禁 |
+| 第八槽 `5881d204` | 本次合入；分支真实模型33窗口、完整soak 49项/2忽略、原规模production-profile持久投影通过 | 合入后的完整workspace/production/SDK/ABI/E2E及非功能认证待完成；先修复原生推理遥测边界 |
 | 八槽末态独立清单 `5881d204` | 先行设计 `3f154409` 后实现；负例等2项及真实模型33窗口通过（185.69秒）；格式/架构/严格Clippy/固定GCC ARM64交叉通过 | 不代表原生ARM64执行、物理HDD或完整profile验收 |
-| 周期图分析维护 ADR-0373 | 独立分支 `feat/soak-graph-maintenance` 先细化设计 `6d387ab6`，再以 `5e3b2953` 实现纯调度及普通轮转复用；控制组件72通过/2忽略、严格Clippy/固定GCC ARM64交叉通过 | 完整soak回归运行中；周期mutation/worker、共享lifecycle与计时、恢复及功能/性能验收未完成；未合入 |
+| 周期图分析维护 ADR-0373 | 独立分支 `5e3b2953` 纯调度及原轮转复用、控制组件72项/2忽略、完整soak 50项/2忽略及真实模型33窗口（188.60秒）通过；严格Clippy/固定GCC ARM64交叉通过 | 周期mutation/worker、共享lifecycle与计时、恢复及功能/性能验收未完成；未合入 |
+| 原生推理遥测隐私 | 新发现发布阻断项：依赖构造器默认启用遥测，适配器未显式关闭；原生后端初始化具有进程级遥测副作用 | 先设计加载前进程级拒绝/关闭与显式API关闭、离线进程验证；尚未证明实际外传，不把功能通过等同隐私合规 |
 | 全产品生产验收 | 未完成，完整profile仍为 `execution_ready=false` | 原生ARM64/双向互换、物理HDD、真实模型质量/RSS/尾延迟、故障与24h/7d/30d长稳、独立安全门禁等仍开放 |
 
 八槽检查复用同次完整verify收据，不对每个槽位重复全库hash。增强后的33窗口保留head 728/748、基座/增量、
@@ -21,6 +22,14 @@
 不是干净工作树性能认证、RSS实测、长期时延分布或机械HDD证明。原始日志与报告在分支 `target/verification/adr-0372/`。
 
 ## 历史推进与证据边界
+
+本开发分支早期记录（2026-10-06）：ADR-0368设计`e80ea4b3`后以`43d5122d`/`53151d7a`实现第八槽。[第八槽验收](SOAK_PRODUCTION_LEARNED_SPARSE_INDEX_LIFECYCLE_VERIFICATION.md)的严格Clippy和原七槽/21前缀soak回归通过（43通过/2忽略）；取得loopback执行权限后真实Engine/HTTP专项通过（13.47/13.55秒），但33窗口专项因索引内存准入失败，链于03:04:06 UTC退出101。该反例已按ADR-0371另行设计实现优化，新源码真实八槽须重新验证，旧结果不移记。主线另有TTL与会话池测试修复，不属于本分支源码；以下旧主线段落为分支创建时历史，不能误读为实时主线状态。未合入主线，不记作完整槽位或组合通过。
+
+ADR-0371已按设计`250e2ef8`实现`1037e4c4`：[归并准入验证](FULLTEXT_MERGE_ADMISSION_VERIFICATION.md)用真实模型定位第4窗口head 88父预算拒绝，并用两个原失败单元反例证明一run计划过度预留。现按实际run上界收紧归并宽度，原记录/父池/模型预算不变；小计划逻辑预留减少76.10%，非RSS或HDD性能结论。62项组件及格式/架构/文档/严格Clippy通过，4项显式忽略；新真实Engine/HTTP通过（54.12/16.28秒），33窗口在图访问/扩展通道断言处失败，链于05:13:52 UTC退出101，后续ARM64交叉/持久投影未执行。失败现场保留，当前按先行诊断计划添加有界图trace上下文，原断言不变，真实八槽门禁未关闭。
+
+ADR-0372（`Partial / implemented; real-model 33-window gate passed`）：设计`05bfd14b`/`1020bdfe`后以`4494515e`实现[有界饱和证明](SATURATED_GRAPH_PROOF_VERIFICATION.md)。可信tenant、固定snapshot与公开权威ID全集严格相等才接受零新增，保留非空扩展通道断言；查询预算共用、旧基座/恢复绑定及确定性摘要已接通。真实Database 4项、严格Clippy、格式/架构/正式文档及固定GCC ARM64交叉通过（1分21秒，不是原生执行）。新源码显式真实模型33窗口1项通过（192.26秒）：默认4 GiB父预算不变，head 728/748、八槽轮转、基座/增量、即时重放及重开/backup restore的查询/GraphRAG摘要、三个已提交前缀均通过。完整soak/all-features默认并发回归已退出0（47通过/0失败/2忽略，219.74秒），production-profile持久投影及合入后组合待验收。主线另一源码`0d7b6c4e`完整workspace已于06:28:24 UTC退出0并进入production构建；该结果不移记本分支。未合入，不关闭第八槽软件/非功能总验收。
+
+ADR-0373（`Accepted / design only`，`470b62fb`）：[周期图分析维护设计](adr/0373-planned-periodic-graph-analytics-maintenance.md)确认graph维护已计入计划覆盖、但WindowProgram及worker尚无对应动作。已设计纯schedule、首次managed源初始化、通用三提交复用、同窗图分析刷新合并和fresh/stale/rebuild证明；不直接依赖易失自动维护队列。尚未实现，待当前`4494515e`八槽验收后推进；未增加任何完成项，execution_ready保持false。
 
 最近同步：2026-10-06。前六个生产索引轮转槽已完成软件验收；第六槽实现提交`04cb03c`通过25窗口/18前缀专项、
 strict Clippy、production build、SDK/E2E、ARM64交叉检查及完整workspace回归（含660场既有Core故障恢复矩阵）。

@@ -1,13 +1,17 @@
 use cognivium_soak_certification::{SoakPlan, WorkloadPlan};
 use cogniviumdb::Database;
+use cogniviumdb::config::LearnedSparseConfigDocument;
 use cogniviumdb::model::EvidenceBundle;
 
 use super::super::memory_witness::MemoryWitness;
+use super::super::query_budget::QueryBudget;
 use super::analytics_oracle::{self, GraphAnalyticsExpectation};
+use super::graph_oracle::{GraphExpectation, SaturatedGraphProof};
 use super::memory_oracle;
 use super::memory_query::MemoryIndexExpectation;
 use super::memory_temporal_oracle;
 use super::resource_oracle::{self, ResourceScalarExpectation};
+use super::sparse_oracle::{SparseBinding, SparseQueryProbe};
 use crate::window_program::WindowProgram;
 
 use super::super::BusinessWitness;
@@ -31,6 +35,13 @@ pub(crate) struct ActiveIndexExpectations {
     entries: Vec<ActiveIndexExpectation>,
     memory_witness: Option<MemoryWitness>,
     vector_base: Option<VectorBaseWitness>,
+    sparse: Option<SparseBinding>,
+    graph_budget: Option<QueryBudget>,
+}
+
+pub(crate) struct BaseRetrievalEvidence {
+    pub response: EvidenceBundle,
+    pub saturation: Option<SaturatedGraphProof>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,6 +57,7 @@ struct VectorCounters {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct IndexQueryProbe {
     vector: Option<VectorCounters>,
+    sparse: Option<SparseQueryProbe>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -68,10 +80,8 @@ impl ActiveIndexExpectations {
             | IndexOracle::GraphAnalytics
             | IndexOracle::Resource
             | IndexOracle::MemoryFullText
-            | IndexOracle::MemoryTemporal => Ok(()),
-            _ => Err(AppError::invalid(
-                "selected index lifecycle slot has no production typed query oracle",
-            )),
+            | IndexOracle::MemoryTemporal
+            | IndexOracle::LearnedSparse => Ok(()),
         }
     }
 
@@ -119,10 +129,12 @@ impl ActiveIndexExpectations {
             entries: normalized,
             memory_witness: None,
             vector_base: None,
+            sparse: None,
+            graph_budget: None,
         })
     }
 
-    pub(crate) fn bind_vector_plan(
+    pub(crate) fn bind_query_plan(
         mut self,
         plan: &SoakPlan,
         workload: &WorkloadPlan,
@@ -134,6 +146,28 @@ impl ActiveIndexExpectations {
         {
             self.vector_base = Some(VectorBaseWitness::from_plan(plan, workload)?);
         }
+        if self
+            .entries
+            .iter()
+            .any(|entry| entry.kind == IndexOracle::ClaimGraph)
+        {
+            self.graph_budget = Some(QueryBudget::from_plan(workload)?);
+        }
+        Ok(self)
+    }
+
+    pub(crate) fn bind_sparse_runtime(
+        mut self,
+        database: &Database,
+        document: Option<&LearnedSparseConfigDocument>,
+    ) -> Result<Self> {
+        if let Some(entry) = self
+            .entries
+            .iter()
+            .find(|entry| entry.kind == IndexOracle::LearnedSparse)
+        {
+            self.sparse = Some(SparseBinding::bind(database, entry.generation, document)?);
+        }
         Ok(self)
     }
 
@@ -141,7 +175,7 @@ impl ActiveIndexExpectations {
         &self,
         database: &Database,
         workload: &WorkloadPlan,
-    ) -> Result<Option<EvidenceBundle>> {
+    ) -> Result<Option<BaseRetrievalEvidence>> {
         let Some(entry) = self
             .entries
             .iter()
@@ -149,11 +183,21 @@ impl ActiveIndexExpectations {
         else {
             return Ok(None);
         };
-        self.vector_base
+        let sparse = self.sparse_probe(database)?;
+        let witness = self
+            .vector_base
             .as_ref()
-            .ok_or_else(|| AppError::corrupt("vector base oracle has no immutable plan anchor"))?
-            .validate(database, workload, entry.generation)
-            .map(Some)
+            .ok_or_else(|| AppError::corrupt("vector base oracle has no immutable plan anchor"))?;
+        let response = witness.validate(database, workload, entry.generation)?;
+        let expected = witness.expected_claim(&response)?;
+        let saturation = self.validate_graph(database, &response, witness.tenant(), expected)?;
+        if let Some(probe) = sparse {
+            self.validate_sparse(database, probe, &response, witness.tenant())?;
+        }
+        Ok(Some(BaseRetrievalEvidence {
+            response,
+            saturation,
+        }))
     }
 
     pub(crate) fn bind_memory_window(
@@ -280,14 +324,53 @@ impl ActiveIndexExpectations {
                         ));
                     }
                 }
-                _ => {
-                    return Err(AppError::corrupt(
-                        "unsupported index query oracle reached execution",
-                    ));
-                }
+                IndexOracle::LearnedSparse => {}
             }
         }
-        Ok(IndexQueryProbe { vector })
+        Ok(IndexQueryProbe {
+            vector,
+            sparse: self.sparse_probe(database)?,
+        })
+    }
+
+    fn sparse_probe(&self, database: &Database) -> Result<Option<SparseQueryProbe>> {
+        let Some(entry) = self
+            .entries
+            .iter()
+            .find(|entry| entry.kind == IndexOracle::LearnedSparse)
+        else {
+            return Ok(None);
+        };
+        self.sparse
+            .as_ref()
+            .ok_or_else(|| AppError::corrupt("sparse oracle has no immutable model binding"))?
+            .begin(database, entry.generation, entry.delta_watermark)
+            .map(Some)
+    }
+
+    fn validate_sparse(
+        &self,
+        database: &Database,
+        before: SparseQueryProbe,
+        response: &EvidenceBundle,
+        tenant: &str,
+    ) -> Result<()> {
+        let entry = self
+            .entries
+            .iter()
+            .find(|entry| entry.kind == IndexOracle::LearnedSparse)
+            .ok_or_else(|| AppError::corrupt("sparse probe has no active expectation"))?;
+        self.sparse
+            .as_ref()
+            .ok_or_else(|| AppError::corrupt("sparse oracle has no immutable model binding"))?
+            .validate(
+                database,
+                before,
+                response,
+                tenant,
+                entry.generation,
+                entry.delta_watermark,
+            )
     }
 
     pub(crate) fn validate_retrieval(
@@ -295,8 +378,9 @@ impl ActiveIndexExpectations {
         database: &Database,
         before: IndexQueryProbe,
         response: &EvidenceBundle,
+        tenant: &str,
         expected_claim: &str,
-    ) -> Result<()> {
+    ) -> Result<Option<SaturatedGraphProof>> {
         let expected = response
             .facts
             .iter()
@@ -351,40 +435,43 @@ impl ActiveIndexExpectations {
                         )));
                     }
                 }
-                IndexOracle::ClaimGraph => {
-                    if response.trace.graph_index_generation != entry.generation
-                        || metrics.claim_graph_index_generation != entry.generation
-                        || response.trace.graph_access_operator.as_deref()
-                            != Some("CsrCscGraphExpand")
-                        || response
-                            .trace
-                            .graph_adjacency_visits
-                            .is_none_or(|visits| visits == 0)
-                        || response.trace.expanded_candidates == 0
-                        || !response.facts.iter().any(|fact| {
-                            fact.claim.id != expected_claim
-                                && fact
-                                    .channels
-                                    .iter()
-                                    .any(|channel| channel == "graph_proximity")
-                        })
-                    {
-                        return Err(AppError::corrupt(
-                            "Claim graph query did not use the activated CSR/CSC generation and expansion channel",
-                        ));
-                    }
-                }
+                IndexOracle::ClaimGraph => {}
                 IndexOracle::GraphAnalytics => {}
                 IndexOracle::Resource => {}
                 IndexOracle::MemoryFullText | IndexOracle::MemoryTemporal => {}
-                _ => {
-                    return Err(AppError::corrupt(
-                        "unsupported index query oracle reached validation",
-                    ));
+                IndexOracle::LearnedSparse => {
+                    let probe = before.sparse.ok_or_else(|| {
+                        AppError::corrupt("sparse query has no pre-query inference probe")
+                    })?;
+                    self.validate_sparse(database, probe, response, tenant)?;
                 }
             }
         }
-        Ok(())
+        self.validate_graph(database, response, tenant, expected_claim)
+    }
+
+    fn validate_graph(
+        &self,
+        database: &Database,
+        response: &EvidenceBundle,
+        tenant: &str,
+        expected_claim: &str,
+    ) -> Result<Option<SaturatedGraphProof>> {
+        let Some(entry) = self
+            .entries
+            .iter()
+            .find(|entry| entry.kind == IndexOracle::ClaimGraph)
+        else {
+            return Ok(None);
+        };
+        let budget = self
+            .graph_budget
+            .ok_or_else(|| AppError::corrupt("graph oracle has no immutable query plan"))?;
+        GraphExpectation {
+            generation: entry.generation,
+            watermark: entry.delta_watermark,
+        }
+        .validate(database, budget, tenant, expected_claim, response)
     }
 
     pub(crate) fn validate_graph_analytics(
@@ -476,7 +563,6 @@ mod tests {
 
     #[test]
     fn only_typed_lifecycle_oracles_are_admitted_and_the_set_is_bounded() {
-        assert!(ActiveIndexExpectations::ensure_supported(IndexOracle::LearnedSparse).is_err());
         for kind in [
             IndexOracle::ClaimFullText,
             IndexOracle::ClaimVector,
@@ -485,6 +571,7 @@ mod tests {
             IndexOracle::Resource,
             IndexOracle::MemoryFullText,
             IndexOracle::MemoryTemporal,
+            IndexOracle::LearnedSparse,
         ] {
             assert!(ActiveIndexExpectations::ensure_supported(kind).is_ok());
         }

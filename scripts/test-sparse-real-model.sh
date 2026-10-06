@@ -15,5 +15,9 @@ for root in "$1" "$2"; do
 done
 export COGNIVIUM_SPARSE_TEST_ASSETS="$1" COGNIVIUM_SPARSE_TEST_ROOT="$2" TMPDIR="$2"
 ./scripts/check-rust-toolchain.sh
-cargo test --locked --offline -j "${CARGO_BUILD_JOBS:-2}" --test sparse_real_model \
-  -- --ignored --exact real_offline_sparse_model_acceptance --nocapture
+for acceptance in real_offline_sparse_model_acceptance real_offline_sparse_daemon_http_acceptance; do
+  cargo test --locked --offline -j "${CARGO_BUILD_JOBS:-2}" --test sparse_real_model \
+    -- --ignored --exact "${acceptance}" --nocapture
+done
+cargo test --locked --offline -j "${CARGO_BUILD_JOBS:-2}" --bin cognivium-soak \
+  -- --ignored --exact workload::sparse_rotation_tests::real_offline_sparse_rotation_and_committed_prefixes --nocapture

@@ -135,7 +135,7 @@ fn production_memory_fulltext_rotates_base_overlay_reopens_and_restores() {
             .is_err()
     );
     let bound = unbound
-        .bind_vector_plan(&plan, &workload)
+        .bind_query_plan(&plan, &workload)
         .unwrap()
         .bind_memory_window(&workload, &final_program)
         .unwrap();

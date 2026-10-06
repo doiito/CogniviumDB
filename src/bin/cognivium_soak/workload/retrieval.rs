@@ -1,11 +1,10 @@
-use std::collections::BTreeMap;
-
 use cognivium_soak_certification::{OperationCounts, OperationLatencyClass, WorkloadPlan};
 use cogniviumdb::Database;
 use cogniviumdb::model::{EvidenceBundle, QueryRequest, RetrievalMode, RetrievalRequest};
 
 use super::BusinessWitness;
 use super::indexes::ActiveIndexExpectations;
+use super::query_budget::QueryBudget;
 use crate::error::{AppError, Result};
 use crate::oracle::WindowOracle;
 use crate::worker_latency::OperationLatencyRecorder;
@@ -39,8 +38,9 @@ pub(crate) fn execute(
         operation_latency,
     )?;
     if let Some(expectation) = index_expectation {
-        if let Some(response) = expectation.validate_vector_base(database, workload)? {
-            oracle.retrieval(&response);
+        if let Some(evidence) = expectation.validate_vector_base(database, workload)? {
+            oracle.saturated_graph(evidence.saturation);
+            oracle.retrieval(&evidence.response);
         }
         for response in expectation.validate_memory_fulltext(database, workload, expected_head)? {
             oracle.memory_search(b"memory-fulltext-rotation", &response)?;
@@ -160,7 +160,13 @@ fn execute_retrieval_queries(
             let response = database.retrieve(&item.tenant, &retrieval_request(workload, item)?)?;
             validate_retrieval(&response, &item.claim_id, expected_head)?;
             if let (Some(expectation), Some(probe)) = (index_expectation, probe) {
-                expectation.validate_retrieval(database, probe, &response, &item.claim_id)?;
+                oracle.saturated_graph(expectation.validate_retrieval(
+                    database,
+                    probe,
+                    &response,
+                    &item.tenant,
+                    &item.claim_id,
+                )?);
             }
             oracle.retrieval(&response);
             Ok(())
@@ -174,25 +180,7 @@ fn execute_retrieval_queries(
 }
 
 fn query_request(workload: &WorkloadPlan, cypher: String) -> Result<QueryRequest> {
-    let max_rows = usize::try_from(workload.max_results_per_operation)
-        .map_err(|_| AppError::limit("query row limit exceeds this platform"))?;
-    let max_scan_rows = usize::try_from(workload.max_query_scan_rows)
-        .map_err(|_| AppError::limit("query scan limit exceeds this platform"))?;
-    let max_join_build_rows = usize::try_from(workload.max_query_join_rows)
-        .map_err(|_| AppError::limit("query join limit exceeds this platform"))?;
-    Ok(QueryRequest {
-        cypher,
-        parameters: BTreeMap::new(),
-        valid_time: Some(1),
-        max_rows,
-        max_scan_rows,
-        max_join_build_rows,
-        max_path_frontier: max_join_build_rows,
-        max_expanded_edges: max_scan_rows,
-        max_sort_rows: max_scan_rows,
-        deadline_ms: workload.window_deadline_ms.min(30_000),
-        consistency: "strict".into(),
-    })
+    Ok(QueryBudget::from_plan(workload)?.request(cypher))
 }
 
 pub(super) fn retrieval_request(

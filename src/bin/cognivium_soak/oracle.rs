@@ -128,6 +128,14 @@ impl WindowOracle {
         self.retrieval_kind(b"graph-retrieval", response);
     }
 
+    pub fn saturated_graph(&mut self, proof: Option<crate::workload::SaturatedGraphProof>) {
+        if let Some(proof) = proof {
+            self.oracle.update(b"saturated-graph-proof-v1\0");
+            self.oracle.update(&proof.digest());
+            self.count(b"saturated_graph_claims", proof.count());
+        }
+    }
+
     pub fn graph_analytics(&mut self, response: &GraphAnalyticsResponse) -> Result<()> {
         self.oracle.update(b"graph-analytics");
         put_bytes(
@@ -163,6 +171,21 @@ impl WindowOracle {
     fn retrieval_kind(&mut self, kind: &[u8], response: &EvidenceBundle) {
         self.oracle.update(kind);
         self.oracle.update(&response.snapshot_seq.to_le_bytes());
+        if let Some(generation) = response.trace.sparse_index_generation {
+            self.oracle.update(b"learned-sparse-generation-v1\0");
+            self.oracle.update(&generation.to_le_bytes());
+            match response.trace.sparse_index_watermark {
+                Some(watermark) => {
+                    self.oracle.update(&[1]);
+                    self.oracle.update(&watermark.to_le_bytes());
+                }
+                None => {
+                    self.oracle.update(&[0]);
+                }
+            }
+            self.oracle
+                .update(&(response.trace.sparse_candidates as u64).to_le_bytes());
+        }
         let mut facts = response
             .facts
             .iter()

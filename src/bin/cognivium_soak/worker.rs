@@ -108,6 +108,7 @@ pub fn execute(args: &WorkerArgs) -> Result<Vec<u8>> {
             workload,
             request,
             &window_program,
+            Some(&runtime),
             &mut oracle,
             &mut operations,
             &mut operation_latency,

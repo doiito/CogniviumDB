@@ -125,6 +125,17 @@ pub(super) fn execute_index(
     request: &WindowRequest,
     program: &WindowProgram,
 ) -> Option<ActiveIndexExpectations> {
+    execute_index_with_runtime(database, plan, workload, request, program, None)
+}
+
+pub(super) fn execute_index_with_runtime(
+    database: &Database,
+    plan: &SoakPlan,
+    workload: &WorkloadPlan,
+    request: &WindowRequest,
+    program: &WindowProgram,
+    runtime: Option<&crate::runtime_config::RuntimeConfig>,
+) -> Option<ActiveIndexExpectations> {
     let mut oracle = WindowOracle::new([35; 32]);
     let mut operations = OperationCounts::default();
     let mut latency = OperationLatencyRecorder::default();
@@ -134,11 +145,23 @@ pub(super) fn execute_index(
         workload,
         request,
         program,
+        runtime,
         &mut oracle,
         &mut operations,
         &mut latency,
     )
-    .unwrap();
+    .unwrap_or_else(|error| {
+        let metrics = database.metrics().unwrap();
+        panic!(
+            "index window {} head {} failed: {error}; parent={:?}, provider={:?}, profile_rejections={}, build_rejections={}",
+            request.sequence + 1,
+            metrics.commit_seq,
+            metrics.resource_governor.retained_memory,
+            metrics.index_provider_memory,
+            metrics.index_provider_external_profile_rejections_total,
+            metrics.index_provider_external_build_rejections_total,
+        );
+    });
     assert_eq!(
         operations.index_operation,
         workload
@@ -157,7 +180,7 @@ pub(super) fn execute_retrieval(
     head: u64,
     witnesses: &[BusinessWitness],
     expectation: &ActiveIndexExpectations,
-) {
+) -> ([u8; 32], [u8; 32]) {
     let mut oracle = WindowOracle::new([36; 32]);
     let mut operations = OperationCounts::default();
     let mut latency = OperationLatencyRecorder::default();
@@ -177,7 +200,7 @@ pub(super) fn execute_retrieval(
         u64::from(workload.current_queries_per_window + workload.retrieval_queries_per_window)
     );
     latency.finish(operations, u64::MAX).unwrap();
-    let _ = oracle.finish();
+    oracle.finish()
 }
 
 pub(super) fn execute_graph(
@@ -186,7 +209,7 @@ pub(super) fn execute_graph(
     head: u64,
     witnesses: &[BusinessWitness],
     expectation: &ActiveIndexExpectations,
-) {
+) -> ([u8; 32], [u8; 32]) {
     let mut oracle = WindowOracle::new([37; 32]);
     let mut operations = OperationCounts::default();
     let mut latency = OperationLatencyRecorder::default();
@@ -206,7 +229,7 @@ pub(super) fn execute_graph(
         u64::from(workload.graph_queries_per_window)
     );
     latency.finish(operations, u64::MAX).unwrap();
-    let _ = oracle.finish();
+    oracle.finish()
 }
 
 pub(super) fn active_generation(database: &Database, index_id: &str) -> u64 {

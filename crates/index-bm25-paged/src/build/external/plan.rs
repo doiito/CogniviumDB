@@ -90,6 +90,7 @@ pub(crate) fn build_plan(
         .ok()
         .filter(|runs| *runs <= policy.maximum_runs)
         .ok_or_else(|| limit("external source exceeds the configured run count"))?;
+    let policy = run_bounded_policy(policy, maximum_runs);
     let maximum_scratch_entries = maximum_runs
         .checked_add(maximum_runs.div_ceil(u32::from(policy.fan_in)))
         .and_then(|value| value.checked_add(4))
@@ -191,6 +192,7 @@ pub(crate) fn build_profiled_plan(
         policy,
     )?;
     let maximum_runs = primary_runs.max(auxiliary_runs).max(1);
+    let policy = run_bounded_policy(policy, maximum_runs);
     let maximum_merge_passes = checked_merge_passes(primary_runs, policy.fan_in)?
         .checked_add(checked_merge_passes(auxiliary_runs, policy.fan_in)?)
         .map(|passes| passes.max(1))
@@ -291,6 +293,17 @@ pub(crate) fn build_profiled_plan(
         maximum_merge_passes,
     }
     .validate(source)
+}
+
+fn run_bounded_policy(policy: ExternalPlanPolicy, maximum_runs: u32) -> ExternalPlanPolicy {
+    // Every later merge pass has no more runs than the frozen source bound.
+    // Charge and execute the same width; keep the SPI's minimum fan-in of two.
+    ExternalPlanPolicy {
+        fan_in: policy
+            .fan_in
+            .min(u16::try_from(maximum_runs.max(2)).unwrap_or(u16::MAX)),
+        ..policy
+    }
 }
 
 fn run_count_bound(charge: u64, records: u64, policy: ExternalPlanPolicy) -> Result<u32> {
@@ -423,6 +436,10 @@ fn contract(message: impl Into<String>) -> StableError {
 fn limit(message: impl Into<String>) -> StableError {
     StableError::new("PAGED_FULLTEXT_LIMIT", message)
 }
+
+#[cfg(test)]
+#[path = "plan_tests.rs"]
+mod run_count_tests;
 
 #[cfg(test)]
 mod tests {

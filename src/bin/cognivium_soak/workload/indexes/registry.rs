@@ -1,4 +1,5 @@
 use cognivium_soak_certification::{SoakPlan, WorkloadPlan};
+use cogniviumdb::config::LearnedSparseConfigDocument;
 use serde_json::{Value, json};
 
 use crate::error::{AppError, Result};
@@ -105,8 +106,9 @@ const ROTATION: [IndexLifecycleSpec; 8] = [
 ];
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(super) struct IndexConfigContext {
+pub(super) struct IndexConfigContext<'a> {
     pub claim_graph_generation: Option<u64>,
+    pub learned_sparse: Option<&'a LearnedSparseConfigDocument>,
 }
 
 pub(super) fn select(sequence: u64, period: u32) -> Result<&'static IndexLifecycleSpec> {
@@ -137,7 +139,7 @@ pub(super) fn provider_config(
     spec: &IndexLifecycleSpec,
     plan: &SoakPlan,
     workload: &WorkloadPlan,
-    context: IndexConfigContext,
+    context: IndexConfigContext<'_>,
 ) -> Result<Value> {
     let maximum_candidates = workload.max_query_scan_rows.max(1);
     match spec.config {
@@ -159,16 +161,21 @@ pub(super) fn provider_config(
             paged_graph_analytics_config(plan, workload, context)
         }
         IndexConfigProfile::ScalarV1 => Ok(json!({})),
-        IndexConfigProfile::LearnedSparseRuntime => Err(AppError::invalid(
-            "learned-sparse lifecycle slot requires a verified runtime-bound provider config",
-        )),
+        IndexConfigProfile::LearnedSparseRuntime => {
+            let document = context.learned_sparse.ok_or_else(|| {
+                AppError::invalid(
+                    "learned-sparse lifecycle slot requires a verified runtime-bound provider config",
+                )
+            })?;
+            Ok(serde_json::from_slice(&document.runtime().provider_config)?)
+        }
     }
 }
 
 fn paged_graph_analytics_config(
     plan: &SoakPlan,
     workload: &WorkloadPlan,
-    context: IndexConfigContext,
+    context: IndexConfigContext<'_>,
 ) -> Result<Value> {
     const MEBIBYTE: u64 = 1024 * 1024;
     let source_generation = context
@@ -495,6 +502,7 @@ mod tests {
             &workload,
             IndexConfigContext {
                 claim_graph_generation: Some(2),
+                ..Default::default()
             },
         )
         .unwrap();
@@ -538,9 +546,38 @@ mod tests {
                 &workload,
                 IndexConfigContext {
                     claim_graph_generation: Some(2),
+                    ..Default::default()
                 },
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn sparse_provider_configuration_is_exactly_the_validated_runtime_snapshot() {
+        let (plan, workload) = plan_and_workload();
+        let document = LearnedSparseConfigDocument::parse(
+            include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/examples/config/learned-sparse.json"
+            )),
+            &Default::default(),
+        )
+        .unwrap();
+        let context = IndexConfigContext {
+            learned_sparse: Some(&document),
+            ..Default::default()
+        };
+        let actual = provider_config(&ROTATION[7], &plan, &workload, context).unwrap();
+        let expected: Value = serde_json::from_slice(&document.runtime().provider_config).unwrap();
+        assert_eq!(actual, expected);
+        assert!(actual["model"]["pipeline_digest"].is_object());
+        // The registry must not silently raise operator limits to fit this plan.
+        let mut larger_plan = plan;
+        larger_plan.limits.max_events *= 2;
+        assert_eq!(
+            provider_config(&ROTATION[7], &larger_plan, &workload, context).unwrap(),
+            expected
         );
     }
 }

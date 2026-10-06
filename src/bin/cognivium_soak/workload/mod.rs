@@ -19,6 +19,7 @@ mod memory_rotation_tests;
 mod memory_temporal_rotation_tests;
 mod memory_witness;
 mod planned_identity;
+mod query_budget;
 #[cfg(test)]
 mod resource_rotation_tests;
 mod resources;
@@ -26,9 +27,16 @@ mod retrieval;
 #[cfg(test)]
 mod rotation_test_support;
 #[cfg(test)]
+mod sparse_inventory_tests;
+#[cfg(test)]
+mod sparse_prefix_tests;
+#[cfg(test)]
+mod sparse_rotation_tests;
+#[cfg(test)]
 mod vector_rotation_tests;
 
 pub(crate) use graph::execute as execute_graph;
+pub(crate) use indexes::SaturatedGraphProof;
 pub(crate) use indexes::execute as execute_indexes;
 pub(crate) use knowledge::execute as execute_business;
 pub(crate) use maintenance::execute as execute_maintenance;
@@ -391,6 +399,7 @@ mod tests {
             workload,
             request,
             program,
+            None,
             &mut oracle,
             &mut operations,
             &mut latency,

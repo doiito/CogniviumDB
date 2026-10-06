@@ -75,5 +75,6 @@ ADR-0369先以`01b82e44`设计，再以`133511fb`修复TTL功能测试的业务�
 
 最新修复源码`0d7b6c4e`在保留所有失败日志后，于06:28:24 UTC完成默认并发、原期限的完整workspace重检，
 最终退出0，包含主库486项及660-case恢复矩阵13项；见`SESSION_POOL_TEST_VERIFICATION.md`及
-`target/verification/adr-0370/recheck-stages.log`。同一源码production构建已启动，后续SDK/ABI/E2E待执行。
+`target/verification/adr-0370/recheck-stages.log`。同一源码production构建（57分35秒）、五语言SDK、C ABI与三组E2E
+随后全部通过，整链于07:32:20 UTC退出0；后续合入第八槽后的组合及新发现的原生推理遥测边界必须另行验证。
 这个通过属于新修复源码，不改变`b436d9e2`和`133511fb`的历史失败，也不关闭第八槽/物理/双原生长稳门禁。
