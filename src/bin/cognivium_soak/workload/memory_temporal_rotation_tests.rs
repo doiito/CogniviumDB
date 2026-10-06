@@ -176,7 +176,9 @@ fn assert_temporal(database: &Database, head: u64) {
         .find(|record| record.state == LifecycleState::Active)
         .unwrap();
     assert_eq!(active.descriptor.provider.as_str(), "builtin.scalar");
-    assert_eq!(active.watermark.base_seq.0, 634);
+    // Window 28 ends at 658: this rotation and the separate analytics refresh
+    // contribute three commits each after the independent business frontier.
+    assert_eq!(active.watermark.base_seq.0, 652);
     assert_eq!(active.watermark.delta_seq.0, head);
     assert!(active.artifact.is_none());
     assert_eq!(active.descriptor.domain, cognivium_types::Domain::Memory);

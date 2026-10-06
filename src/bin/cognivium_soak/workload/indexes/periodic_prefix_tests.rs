@@ -8,7 +8,7 @@ use crate::worker_latency::OperationLatencyRecorder;
 use crate::workload::indexes::executor;
 use crate::workload::rotation_expectations::{default_generation_after, default_head_after};
 use crate::workload::rotation_test_support::{
-    execute_business, execute_graph, execute_index, execute_memory, issued_unix_ms,
+    execute_business, execute_graph, execute_index, execute_memory, execute_retrieval, issued_unix_ms,
     plan_and_workload_for_windows,
 };
 
@@ -173,6 +173,15 @@ fn periodic_bootstrap_and_refresh_committed_prefixes_reopen_exactly() {
                             Some(default_generation_after(index, sequence + 1))
                         );
                     }
+                    // Preserve production query ordering: retrieval proves a real
+                    // immutable vector-code scan before later GraphRAG may use delta only.
+                    execute_retrieval(
+                        &reopened,
+                        &workload,
+                        default_head_after(sequence + 1),
+                        &witnesses,
+                        &first.0,
+                    );
                     execute_graph(
                         &reopened,
                         &workload,
@@ -201,6 +210,7 @@ fn periodic_bootstrap_and_refresh_committed_prefixes_reopen_exactly() {
         assert_eq!(program.database_head_after(), head);
         assert_eq!(database.metrics().unwrap().commit_seq, head);
         if let Some(expectation) = expectation {
+            execute_retrieval(&database, &workload, head, &witnesses, &expectation);
             execute_graph(&database, &workload, head, &witnesses, &expectation);
         }
     }
