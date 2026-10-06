@@ -144,9 +144,9 @@
             "maximum_tenant_bytes": 256,
             "maximum_resource_id_bytes": 512
           },
-          "maximum_extent_bytes": 268435456,
-          "maximum_pages": 16384,
-          "maximum_postings": 10000000
+          "maximum_extent_bytes": 33554432,
+          "maximum_pages": 1024,
+          "maximum_postings": 100000
         },
         "maximum_query_non_zero": 2048,
         "maximum_result_limit": 10000,

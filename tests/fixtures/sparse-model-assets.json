@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "model": {
+    "repository": "https://huggingface.co/Qdrant/Splade_PP_en_v1",
+    "revision": "600ce23fd7611e71694fcf724f46778f1ad24c1c",
+    "license": "Apache-2.0",
+    "files": [
+      {"name": "model.onnx", "bytes": 532091260, "algorithm": "sha256", "digest": "65adbad0d7e1bc882c867d534821d52e60d6f666a91662be3f58457d08d25bf3"},
+      {"name": "config.json", "bytes": 755, "algorithm": "git-blob-sha1", "digest": "f881cc73494a37c9ce2a59b46efde89f47a7cb25"},
+      {"name": "special_tokens_map.json", "bytes": 695, "algorithm": "git-blob-sha1", "digest": "9bbecc17cabbcbd3112c14d6982b51403b264bfa"},
+      {"name": "tokenizer.json", "bytes": 711649, "algorithm": "git-blob-sha1", "digest": "3c0e6344ec45a9a6e5a621d6711baf109c2d9f87"},
+      {"name": "tokenizer_config.json", "bytes": 1360, "algorithm": "git-blob-sha1", "digest": "0b2e19562270fa3f6c35a6c544cf7def4a05ec27"},
+      {"name": "vocab.txt", "bytes": 231508, "algorithm": "git-blob-sha1", "digest": "fb140275c155a9c7c5a3b3e0e77a9e839594a938"},
+      {"name": "README.md", "bytes": 1045, "algorithm": "git-blob-sha1", "digest": "e0b384ce5fb7f28391f9f1f809b698a932d06461"}
+    ]
+  },
+  "runtime": {
+    "version": "1.30.0",
+    "release": "https://github.com/microsoft/onnxruntime/releases/tag/v1.30.0",
+    "license": "MIT; see archive LICENSE and ThirdPartyNotices.txt",
+    "assets": {
+      "x86_64": {"name": "onnxruntime-linux-x64-1.30.0.tgz", "bytes": 11306877, "sha256": "a5ed5a3cac51fbb2e90da632ae43d19212faaa20e76484e62bcb7c23ddb3b3fd"},
+      "aarch64": {"name": "onnxruntime-linux-aarch64-1.30.0.tgz", "bytes": 10269495, "sha256": "e16a27a8ed330bbc698df7330b0cf56e722f354e3bcc92118682c74ef3c3e3da"}
+    }
+  }
+}

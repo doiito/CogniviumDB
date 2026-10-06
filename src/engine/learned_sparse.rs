@@ -274,6 +274,15 @@ impl LearnedSparseRuntimeConfig {
         provider
             .validate()
             .map_err(|error| invalid_stable("provider config", error))?;
+        if provider
+            .minimum_query_memory_bytes()
+            .map_err(|error| invalid_stable("provider query memory", error))?
+            > self.query_memory_hard_bytes
+        {
+            return Err(invalid(
+                "learned-sparse query pool cannot admit its minimum posting read plan",
+            ));
+        }
         let canonical = serde_json::to_vec(&provider).map_err(|error| {
             invalid(format!(
                 "learned-sparse provider config is invalid: {error}"
@@ -541,13 +550,26 @@ impl LearnedSparseRuntime {
     }
 
     pub(super) fn require_provider_config(&self, config: &[u8]) -> Result<()> {
-        if config != self.provider_config {
-            return Err(Error::InvalidInput(
-                "claim-sparse provider config differs from the loaded model runtime".into(),
-            ));
-        }
-        Ok(())
+        require_provider_config_identity(
+            self.provider.as_ref(),
+            &self.provider_config_digest,
+            config,
+        )
     }
+}
+
+fn require_provider_config_identity(
+    provider: &dyn IndexProvider,
+    expected: &Digest,
+    config: &[u8],
+) -> Result<()> {
+    let actual = provider.validate(config).map_err(runtime_error)?;
+    if &actual != expected {
+        return Err(invalid(
+            "claim-sparse provider config differs from the loaded model runtime",
+        ));
+    }
+    Ok(())
 }
 
 fn invalid(message: impl Into<String>) -> Error {
@@ -585,6 +607,7 @@ fn runtime_error(error: cognivium_common::StableError) -> Error {
 
 #[cfg(test)]
 mod tests {
+    mod config_identity;
     mod pipeline_identity;
 
     use super::*;
@@ -694,9 +717,9 @@ mod tests {
                 documents,
                 postings: PostingExtentReadLimits {
                     page,
-                    maximum_extent_bytes: 256 * 1024 * 1024,
-                    maximum_pages: 16_384,
-                    maximum_postings: 10_000_000,
+                    maximum_extent_bytes: 32 * 1024 * 1024,
+                    maximum_pages: 1_024,
+                    maximum_postings: 100_000,
                 },
                 maximum_query_non_zero: 2_048,
                 maximum_result_limit: 10_000,

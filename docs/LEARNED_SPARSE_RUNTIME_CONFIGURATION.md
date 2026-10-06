@@ -37,6 +37,9 @@ cogniviumd backup --data-dir /var/lib/cognivium/database --output /var/lib/cogni
 
 `provider`是强类型分页稀疏Provider配置对象，不是JSON字节数组；内部统一转换为规范Provider配置字节。
 静态资源验证在应用daemon的父预算后进行：推理/查询/构建/增量/追平子预算必须符合既有父资源合同。
+还会使用Provider共通计划验证最小非空查询可装入查询子池。单extent的posting解码上限与索引总posting上限不同；
+示例把单extent限制为32 MiB/100,000 posting，保持512 MiB查询子池和1,000万总posting上限。
+最小准入不保证并发、任意候选数或全量scrub均可用，实际操作仍须逐次获得父子预算。
 静态配置错误在开库前拒绝；实际模型和原生库验证属于Database启动过程，不能将其描述为创建目录前的零副作用检查。
 错误只报告稳定代码与安全行列，不回显配置正文、字段值或模型路径；Debug也脱敏。
 

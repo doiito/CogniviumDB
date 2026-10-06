@@ -10,8 +10,9 @@ strict Clippy、production build、SDK/E2E、ARM64交叉检查及完整workspace
 该生产代码改动后，production全目标/全特性构建（44分33秒）、五语言SDK合同/打包及SDK/daemon/MCP三组E2E已重新通过；
 上述`c35f7e9d`完整workspace已最终退出0，含660场既有Core故障矩阵。ADR-0361重复时延门禁仍失败，其他通过不能覆盖该失败。
 ADR-0360与0362现已分别以`e5d0cce8`、`eed603a3`合入主线；当前产品及门禁脚本实现基线冻结于`aea9abde`，按[组合验收记录](IDENTITY_INTEGRATION_VERIFICATION.md)重新验证，不沿用合入前基线或分支结果。
-当前组合格式、架构/工具链、正式文档、全workspace strict Clippy及ARM64交叉检查通过；完整workspace已通过（主库471项/5忽略、soak 36项/1忽略、660场矩阵13项）；production中断后已从构建步骤续跑，SDK/ABI/E2E尚待后续执行。
+主线`aea9abde`组合格式、架构/工具链、正式文档、全workspace strict Clippy及ARM64交叉检查通过；完整workspace、production续跑（47分22秒）、五语言SDK及C ABI通过。SDK E2E首次连接失败保留，按原门槛重检与随后daemon/MCP E2E通过；该主线结果不代替本分支合并验收。
 在研分支`feat/sparse-runtime-config`的ADR-0363实现`a50536cf`已通过隔离组件、Engine/CLI、真实进程E2E、strict Clippy及固定GCC ARM64交叉检查；尚未合入主线，组合与真实模型等门禁仍开放。
+本分支按ADR-0364～0366完成真实离线模型功能专项，发现并修复输出张量/opset、规范配置比较及不可满足查询预算三项问题；原生x86-64专项、68项组件与19项Engine/config回归、strict Clippy及固定GCC ARM64交叉通过，尚未合入主线。
 交叉检查不代表原生ARM64执行，SDK合同/打包检查不代表服务端E2E。
 完整项目仍未达到全部需求验收完成。
 
@@ -24,6 +25,8 @@ ADR-0360与0362现已分别以`e5d0cce8`、`eed603a3`合入主线；当前产品
 ## 2026-09-24 新增需求：量化、learned-sparse、SDK 与 MCP
 
 以下项目按当前实现、自动化证据与开放门禁分别标记，不得从 ADR 或 SPI 的存在推断完整实现：
+
+- ADR-0364/0365/0366，`Partial / isolated real-model functional gate passed`：[真实模型验证](REAL_SPARSE_MODEL_VERIFICATION.md)以固定离线资产和本机原生库执行Rust推理、单条/不等长batch、独立f64 raw-logit oracle、错误张量/opset准入和内存归还，并通过公开Engine的build/activate、tenant隔离、增量/upsert/delete、替代generation/rollback、FullArtifact、重开追平及backup/restore。三个真实反例均先设计再修复并保留失败日志；最小查询计划静态准入复用Provider公式，收紧单extent上限而不增加查询配额。68项组件、19项Engine/config、strict Clippy和固定GCC ARM64交叉通过。尚未合并；HTTP/daemon真实模型E2E、原生ARM64、中文/领域质量、RSS/吞吐/P99、物理HDD、完整故障/长稳、第八槽及完整profile仍开放。
 
 - ADR-0363，`Partial / isolated software gates passed; integration pending`：分支`feat/sparse-runtime-config`实现`a50536cf`按先行设计`ff6060f6`及顺序细化`e5dc4501`交付共用离线配置合同、有界无符号链接读取、严格强类型JSON与规范运行摘要、daemon/维护命令/soak入口及锁内恢复前准入。配置相关12项、稀疏定向21项、控制组件68项/2项性能忽略、六组件及集成目标185项/4项性能忽略、完整soak 40项/1项性能忽略和daemon 19项通过；不同过滤组有重叠，不累加为唯一测试总数。首次进程E2E 6通过/1失败保留为反例；修复pending报告封存检查先于身份准入的顺序后，7项进程E2E全部通过，未放宽封存保护或错误断言。全workspace strict Clippy、架构/正式文档与固定GCC ARM64交叉重检通过。分支验证记录为`SPARSE_RUNTIME_CONFIGURATION_VERIFICATION.md`；尚未合入主线，合并组合验收、真实模型全生命周期、质量/RSS、learned-sparse第八槽及物理介质/双原生长稳仍开放。
 
