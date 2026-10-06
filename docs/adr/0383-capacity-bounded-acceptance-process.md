@@ -1,6 +1,6 @@
 # ADR 0383：阶段内磁盘保护与验收进程所有权
 
-- 状态：Accepted / design only
+- 状态：Partial / implemented; local process-tree and gate-tool tests passed; full combination awaits capacity
 - 日期：2026-10-06
 - 前置：ADR-0382组合编译因空间不足中止，阶段间检查不能限制阶段内部增长
 
@@ -11,6 +11,7 @@
 探测失败则拒绝启动或终止本次拥有的进程组。不得继续下一阶段，也不得自动删除共享缓存。
 这不是文件系统配额、空间预留或生产数据库的DeviceIoGovernor；采样间隔内突发和其他用户写入
 仍可能耗尽空间。8 GiB仅是本机验收的保护余量，不是生产HDD性能指标。
+Linux不可中断内核I/O仍可能延迟SIGKILL生效；不得把采样保护器说成硬实时容量保证。
 
 ## 模块边界
 
@@ -29,6 +30,7 @@ TERM宽限（0.1至10秒），默认分别8 GiB、1秒、2秒。使用statvfs的
 1. 参数/平台/路径准入后先采样；不足或探测错误时不得创建子进程。
 2. Popen以start_new_session创建独立进程组，继承原stdout/stderr、环境、工作目录和argv。
 3. 使用waitid(WNOWAIT)观察子进程终态，清理前不回收leader，避免PID复用后误发组信号。
+   入口要求SIGCHLD为默认处理，拒绝忽略/自定义自动回收策略；不得与另一个child reaper共用。
    不按名称pkill、不全机kill、不向父会话或其他验收发信号。
 4. 空间不足、探测/日志错误或外部INT/TERM/HUP时，先TERM本组，宽限后KILL残留本组，最后wait回收。
    正常leader终态也先清理本组残留，再回收leader；新会话主动detach的后代不在本合同内，
