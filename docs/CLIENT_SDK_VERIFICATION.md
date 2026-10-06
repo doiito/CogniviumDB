@@ -7,6 +7,11 @@
 
 ## 已执行证据
 
+以下为原日期的软件基线。2026-10-07新增ADR-0385在独立分支补齐Python/TypeScript十一项Memory
+响应模型；44fae97d的类型/单元/制品及dev-profile持久ext4服务功能验证通过，详见
+[Memory响应验证](SDK_TYPED_MEMORY_VERIFICATION.md)。尚未合入；不能把下方历史production
+五语言整链成绩移记给这个新组合。除GraphRAG/Memory之外的typed接口和发布门禁仍开放。
+
 `./scripts/check-client-sdk.sh` 已通过：
 
 - Rust：6 个 crate unit、共享 golden、6 个 HTTP 合同/负路径、3 个Transport SPI/脱敏测试和live-service可选入口；semantic export验证媒体类型、长度、proof头及动态路径，readiness保留503健康状态而不误解析为业务错误；strict Clippy无warning；

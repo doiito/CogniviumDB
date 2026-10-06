@@ -1,6 +1,6 @@
 # ADR 0385：Python/TypeScript 完整 Memory 响应合同
 
-- 状态：Accepted / design；实现与验收分别记账
+- 状态：Partial / implemented on independent branch；功能及制品通过，完整生产组合待验
 - 日期：2026-10-07
 - 需求：ADR-0280 完整领域响应类型、Agent SDK 易用性；不改变 Rust 服务协议或推理实现
 
@@ -51,5 +51,13 @@ raw 仍是 JSON 载荷，不声明深层不可变。raw 保留完整未知字段
    不记作 production profile、HDD、故障耐久、真实模型或性能验收。
 5. 固定 Rust/GCC 工具链、全 workspace Clippy、ARM64 交叉及架构/文档门禁。交叉不是原生。
 
-持久卷当前 available=0，未经授权不清理缓存。允许独立 tmpfs 放编译和功能测试临时数据，
+设计时持久卷 available=0，未经授权不清理缓存。允许独立 tmpfs 放编译和功能测试临时数据，
 大型构建保持8 GiB保护；持久盘组合与正式模型实验继续等待容量恢复，不改写历史失败。
+
+## 实施进展
+
+设计737e64ac后以75badab1实施；2d358879/44fae97d修正真实服务夹具。Rust wire对拍、
+双SDK单元/类型/可复现制品及当前源码dev-profile持久ext4服务功能E2E通过，见
+[验证记录](../SDK_TYPED_MEMORY_VERIFICATION.md)。初次权限拒绝及两次TTL夹具失败保留。
+实施期间持久盘恢复约13 GiB可用空间，本轮未删除共享缓存；恢复后的服务数据已使用持久盘。
+原生ARM64、最低运行时、production组合、真实模型及物理介质/性能/安全门禁不据此关闭。
