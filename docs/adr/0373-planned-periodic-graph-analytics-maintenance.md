@@ -95,3 +95,13 @@ retention生命周期、typed recovery、容量、credential轮换、并发窗�
   recorder需单独设计共享/嵌套计时入口与计数测试；worker active_ns仍为独立权威，失败不产生成功样本。
 
 纯调度和普通选择接入通过后，才能提取lifecycle及接入周期worker；不能仅凭调度测试把ADR或完整profile标记完成。
+
+## 共通lifecycle拆分细节
+
+主线隐私修复和HTTP夹具合同已通过`afd5bdf0`合入本分支，今后真实模型执行必须使用规范隐私环境。
+下一提交仅进行行为保持拆分：`indexes/executor.rs`保留普通轮转选择、计时/计数与累计expectation；
+`indexes/lifecycle.rs`拥有三提交执行、source配置、幂等响应、generation/前任、scrub和水位校验；
+`indexes/lifecycle_tests.rs`承接原连续序位负例和七槽21前缀测试，仍通过普通协调器执行真实Database。
+只有三提交执行与序位验证向兄弟模块可见，配置/前任等内部细节不扩大可见性。
+本步不改变请求tag、oracle域、head、水位规则、顺序、预算或计时边界；保留全部原断言和真实模型第八槽回归。
+周期多动作的重放水位和共享计时调整在下一行为变更步骤实施，不夹带进本次代码移动。
