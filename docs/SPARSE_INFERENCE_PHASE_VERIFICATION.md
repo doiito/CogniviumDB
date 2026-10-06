@@ -47,8 +47,9 @@ dirty.txt保留原有:memory:.ses，未对用户文件作清理。
 ## 后续决策
 
 原60秒期限、4 GiB父预算、head 1495备份、model/pipeline和256条数据不变。
-同次阶段实测支持优先减少重复forward。ADR-0381已设计可选、父预算治理的文档结果复用，
-复用共通BoundedCache，不伪造原推理usage、不缓存Query、不修改索引格式；尚未实现。
+同次阶段实测支持优先减少重复forward。后续ADR-0381已按先行设计实现可选、父预算治理的文档结果复用，
+复用共通BoundedCache，不伪造原推理usage、不缓存Query、不修改索引格式，
+启用臂固定重建及65窗口通过；独立证据见[文档复用验证](SPARSE_DOCUMENT_REUSE_VERIFICATION.md)，不回写本项旧失败。
 冷cache仍需真实推理，A/B两臂须明确配置摘要差异，不把warm路径当作全冷SLA。
 仍须原65窗口/六前缀、第二轮重开/backup restore及完整软件组合。
 原生ARM64/双向互换、物理HDD、真实领域质量/RSS/P99、长期故障与长稳、

@@ -1,6 +1,6 @@
 # ADR 0381：受治理的文档稀疏值复用
 
-- 状态：Partial / implemented; component gates passed, real-model and fixed-backup validation pending
+- 状态：Partial / implemented; enabled fixed-backup and 65-window gates passed, full-combination and nonfunctional gates open
 - 日期：2026-10-06
 - 前置：ADR-0380同次构建阶段实测；查询工作预算和共享父内存约束不变
 
