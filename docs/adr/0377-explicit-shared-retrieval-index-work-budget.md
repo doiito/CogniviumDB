@@ -40,7 +40,7 @@ Rust/Go/Java/C的JSON请求透传不改ABI。开发期新增字段无需旧格�
 本字段不得宣称整个检索端到端CPU/内存已经有界。全流程父预算及Strict回退语义独立需求仍开放。
 
 soak普通检索、GraphRAG和不可变向量锚共用QueryBudget::from_plan的max_scan_rows映射，
-不改workload值、不减少分区或窗口。运行语义变化必须更新production-complete profile版本，
+不改workload值、不减少分区或窗口。运行语义变化更新production-complete@1.2及core-durable@1.1，
 拒绝旧profile计划冒用新执行证据；数据库format 1.3保持不变。
 
 ## 实施与验证顺序
