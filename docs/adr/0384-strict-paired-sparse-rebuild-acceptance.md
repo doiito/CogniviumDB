@@ -1,6 +1,6 @@
 # ADR 0384：严格配对的稀疏重建验收
 
-- 状态：Partial / paired admission and ownership observer implemented and functionally verified; real paired runner and performance gates pending
+- 状态：Partial / admission, observation, arm execution, journal and series control implemented; artifact-bound real-model entry and performance gates pending
 - 日期：2026-10-07
 - 前置：ADR-0382的单次pilot通过，但两臂bundle部署路径不同；ADR-0383容量保护已实现
 
@@ -47,10 +47,10 @@ enabled全冷场景。原始两个独立测试和历史失败保留，新夹具�
 测试不链接数据库或模型、不得冒充完整集成通过。未编译或未实跑的实现明确标记待验证。
 正式发布仍需原生ARM64/互换、物理HDD、领域质量、RSS/P99/长稳/安全证据；execution_ready=false。
 
-本轮实现准入和资源观察基础模块，不把它们当作完整配对执行器。纯计划独立Rust测试和资源治理
+首轮6e5e9fe6实现准入和资源观察基础模块，不把它们当作完整配对执行器。纯计划独立Rust测试和资源治理
 小crate测试已在有界空间内执行；Engine/soak的配置与生命周期各3项在tmpfs功能夹具通过，
 全workspace严格Clippy和固定GCC ARM64交叉通过，不是持久介质/性能证据。
-单臂执行/系列收据接线、真实模型pilot和正式30对仍是必做后续，不以小测试代替它们。
+该轮尚缺单臂执行/系列收据接线；后续实现进度见下，不以小测试代替真实模型pilot和正式30对。
 
 ## 执行器细化（接线前）
 
@@ -77,3 +77,19 @@ enabled全冷场景。原始两个独立测试和历史失败保留，新夹具�
 真实模型根/备份/报告拒绝tmpfs，8 GiB容量保护覆盖数据和构建目录。Formal必须至少30对且
 是优化构建；profile来自成功Cargo入口的记录，与程序实际SHA256交叉绑定，不能单凭环境变量证明。
 单元与故障控制测试可在tmpfs上做功能验证，但不关闭真实模型/持久介质/完整组合门禁。
+
+## 后续实现边界（9f1591b3）
+
+单臂执行、收据类型、共通断言、JSONL发布及系列控制已经拆为独立模块。
+复用现有恢复/打开/build/verify API与同一只读observer，保持原60秒/4 GiB和256条断言。
+普通失败继续另一臂，基础设施失败停止；实际返回的build耗时和诊断/关闭错误分别保留。
+每帧128 KiB、整组16 MiB，create-new/0600、父目录sync及write/flush/sync后推进账本；
+未观测关闭资源、丢臂/错序/身份漂移、任何阶段失败均不产生all-pass。
+系列拥有者在失败时同时保留共享bundle父目录和失败pair，只有成功pair允许自身回收。
+
+源码9f1591b3的16项新增功能/故障测试、3项原配置与3项共通计划、全workspace严格Clippy、
+固定GCC ARM64全目标/特性交叉及静态门禁通过，均在tmpfs中，只是控制/功能证据。
+其中真实Database仅验证恢复与所有权边界；成功系列使用显式合成计数，没有执行真实模型。
+源Manifest的有界冻结、完整模型/源码/实际产物SHA256身份绑定、持久根/容量准入和真实入口
+仍未接通，现有journal头只绑定计划/配置/series摘要，不能作为完整实验provenance。
+不提供可绕过这些准入的真实模型命令；真实pilot、至少30对和完整生产门禁保持开放。

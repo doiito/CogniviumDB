@@ -1,7 +1,8 @@
 # 严格配对稀疏重建：准入与资源观察验证
 
 日期：2026-10-07。状态：Partial；独立分支，未合入主线。
-先行设计9bf72eb2，实现6e5e9fe6。本轮完成配对基础模块，不是完整配对执行器或正式性能报告。
+先行设计9bf72eb2，首轮实现6e5e9fe6；c57adba0细化执行器后，以9f1591b3实现单臂、收据及系列控制。
+真实模型入口与完整provenance绑定仍未接通，不是完整真实配对验收或正式性能报告。
 
 ## 实现
 
@@ -52,13 +53,46 @@ tmpfs功能链绑定同一6e5e9fe6，dirty仅原有:memory:.ses：
 tmpfs成绩只支持编译与功能合同，不能替代持久介质故障、HDD吞吐/尾延迟或生产认证。
 原主线75d95455及旧分支的完整软件成绩不移记为6e5e9fe6通过。
 
+## 单臂执行、持久收据与系列控制（9f1591b3）
+
+case/record/journal/series分别负责真实恢复及build API、共通结果断言、有界发布与目录所有权。
+单臂保持源head1495/gen2、结果256条/gen3/commit1496和60秒/4 GiB；只计原build调用返回耗时。
+普通错误或panic后先销毁Database再观察原账本，缺失观察不当成零；诊断错误不覆盖原构建失败，
+panic没有完整build返回则不伪造时长。收据只含阶段、稳定错误码、摘要和计数，不复制业务文本。
+
+JSONL以create-new/0600创建并sync父目录，单帧128 KiB/系列16 MiB；每帧write/flush/sync成功
+才推进配对账本。错序、重复、缺臂、配置或系列身份漂移、非零/未知关闭资源均不能all-pass。
+系列控制以AB/BA执行；普通单臂失败仍运行另一臂，基础设施错误则停止，不生成成功summary。
+成功pair仅回收自己的新建临时目录；失败pair和模型共享父目录一起保留，避免父fixture析构误删。
+
+绑定9f1591b3的/tmp/cognivium-build-0384.CtTkYB/executor-logs记录：
+
+- 新增16项功能/故障测试与原配置3项通过；共通纯计划3项另行通过。
+- 覆盖write/flush/sync失败不推进、frame/series上界、真实备份恢复后Manifest漂移拒绝、
+  Database关闭/错误/unwind与锁释放、五类资源非零反例、普通失败继续第二臂、父子目录保留及成功回收。
+- 全workspace/all-target/all-feature严格Clippy及固定GCC14.2.0 ARM64交叉检查通过；
+  格式、3000行/依赖架构、工具链及正式文档门禁通过。所有新模块少于400行。
+- 成功系列用显式合成计数验证控制协议，没有真实模型推理，也不证明HDD durability或性能。
+- 完整soak首次从仓库工作目录运行：71通过/17失败/5忽略，退出101。17项旧夹具使用
+  tempdir_in(current_dir)，因此TMPDIR不能转移其数据；实际被持久卷available=0的DEVICE_CAPACITY拒绝。
+  原日志soak-all.log保留，不能记作完整通过，也没有降低数据库1 GiB应急预留。
+- 后续从成功Cargo调用绑定的实际dev测试产物、切换至tmpfs功能工作目录复核：88通过/5忽略，
+  43.07秒、退出0。实际产物SHA256为ef6a5269256882c95f50229fc5d66087db874dc0d9dd6a287ae989ed48cf4c55，
+  没有复制或猜测可执行文件路径。不改写持久卷失败，不把功能结果算作硬盘验收；
+  8 GiB外层保护覆盖实际工作/构建目录。source/dirty/文件摘要、命令脚本及所有终态小日志
+  归档于分支target/verification/adr-0384/tmpfs-executor-9f1591b3/，不依赖/tmp长期保留。
+
+目前journal头只绑定计划/配置/series摘要；完整源码、实际可执行文件SHA256、优化profile、
+模型/native和源Manifest身份绑定尚未接通，因此没有暴露可绕过准入的真实模型入口。
+原两个固定备份用例和其历史失败不改写，完整产品execution_ready仍为false。
+
 ## 必须继续的工作
 
-- 单臂分阶段执行、系列身份/收据接线与失败pair保留仍未实现；原两个固定备份测试保持不变。
+- 有界冻结源Manifest、完整模型/源码/实际产物身份绑定、持久根/容量准入和真实系列入口仍未接通。
 - 使用共享已校验bundle、独立Database/session/cache的真实pilot，再执行至少30对AB/BA；
   原256条/60秒/4 GiB、完整结果断言与每臂关闭后资源归零均必须验证。
 - 明确enabled全冷场景，不能用恢复填充后的缓存结果冒充；旧debug61.429秒失败不改写。
-- 6e5e9fe6完整workspace测试、production全目标/特性、SDK/ABI/HTTP和三组E2E仍未完成。
+- 当前9f1591b3完整workspace测试、production全目标/特性、SDK/ABI/HTTP和三组E2E仍未完成。
 - 共享盘容量需授权释放或扩容；约32 GiB增量缓存尚未删除。原生双架构/互换、物理HDD、
   领域质量、RSS/P99、故障/长稳和安全门禁继续开放。
 
