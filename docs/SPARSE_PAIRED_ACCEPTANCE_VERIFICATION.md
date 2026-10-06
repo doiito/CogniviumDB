@@ -3,7 +3,7 @@
 日期：2026-10-07。状态：Partial；独立分支，未合入主线。
 先行设计9bf72eb2，首轮实现6e5e9fe6；c57adba0细化执行器后，以9f1591b3实现单臂、收据及系列控制。
 后续按b4e7a938/8a805937设计，以85a65442/0e325e36接通受控真实入口及provenance。
-入口和功能合同已实现，但真实模型配对仍未执行，不是完整真实配对验收或正式性能报告。
+入口和功能合同已实现；dc9854b1首次真实pilot整组失败，详见文末终态，尚无正式性能报告。
 
 ## 实现
 
@@ -159,4 +159,35 @@ ADR-0385实施期间持久卷从零恢复至约13 GiB可用空间，本轮未删
 恢复后的SDK小规模持久ext4功能验证已通过，见[独立记录](SDK_TYPED_MEMORY_VERIFICATION.md)。
 以上SPARSE_PAIR_CAPACITY拒绝及当时阻断原样保留；当前下一步是重新校验持久根、固定模型/备份
 和8 GiB容量准入，再执行真实配对入口，而不是继续假定磁盘仍为零。SDK功能结果不代表真实
-模型pilot、至少30对或完整组合已经重跑；当前源码的这些门禁仍开放。
+模型pilot、至少30对或完整组合已经重跑；当时源码的这些门禁仍开放。
+
+## 首次严格真实pilot终态（dc9854b1）
+
+2026-10-06 23:43:39～23:51:53 UTC运行原生x86-64、production优化测试产物；
+完整Cargo调用成功后才启动模型。实际可执行文件SHA256：
+`cb41573d47cf6d69b7cf103d6aed8f0333bff85f763b52c7e51f37c17e333c6b`。
+源码dc9854b1、tracked clean，dirty仅原有未归属文件，不记作干净工作树性能认证。
+模型/备份/数据/报告为持久ext4，build/tmp在tmpfs；不是物理HDD或OS冷读认证。
+固定同一bundle/native及head1495、256条、60秒/4 GiB，执行一对AB：
+
+| 对照 | build返回耗时 | 源进度/提交 | 终态 |
+|---|---:|---|---|
+| disabled | 60.173秒 | 240/256；head仍1495 | DEADLINE_EXCEEDED，未发布新代 |
+| recovery-populated | 29.333秒 | 256/256；head1496 | gen3及结果verify通过，128次document hit |
+
+关闭臂source累计60.050秒，forward增量59.275秒；不是session排队拒绝或容量保护中止。
+两臂关闭后的retained memory、inflight操作/字节、容量reserved与各类queued均为零；
+这是逻辑账本，不是RSS回收证明。summary记录expected=2、recorded=2、failed=1、
+complete=true、all_passed=false；entry/launcher退出101，production_certified=false。
+启用臂成功不覆盖关闭臂失败，不计算成功配对加速比，不执行正式30对来掩盖已知失败。
+
+原始日志：`target/verification/adr-0384/real-paired/attempt.1iAUmL/`；
+完整provenance、单臂收据和结果：`reports/sparse-pair-pc12ab9j/`（位于同一real-paired目录）。
+失败pair和私有bundle保留于`data/.tmpgP0qJK/`；未删除共享缓存。
+容量保护观测最低13,011,419,136 B，高于8 GiB；原available=0拒绝保留为历史。
+
+同源码CI运行37547961230的audit/x86-64/ARM64任务均因账户付款/额度未启动，portable跳过；
+记录在attempt目录的ci-run-recheck.json、ci-annotations-recheck.txt，初次网络失败产生的空
+ci-run.json/ci-annotations.txt不是有效证据。没有修改账户、消费设置或将其记作代码测试失败。
+下一步仍须定位并优化forward成本、保持原门槛重验pilot、再做正式30对及完整新组合；
+当前运行中的native调用只有返回后的deadline检查，其协作式取消边界也需独立设计补齐。
