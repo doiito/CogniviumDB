@@ -62,7 +62,10 @@ head仍为728/748、八槽独立清单、三个提交前缀、base/delta、重�
 新增5项覆盖六种有序异类组合、累计端点、桶地址不变、同类拒绝、两侧四种溢出、wire逐字节等价及重叠计数映射。
 第二侧失败另对比顺序record的部分成功反例。Recorder定向7通过/0失败/1性能忽略；新增6项覆盖owned值、
 None路径、两闭包错误/panic、前置拒绝和第一/第二histogram溢出，无sleep或精确时长断言。
-完整soak、真实模型33窗口、strict Clippy、固定GCC ARM64交叉及原30×100,000调用的production开销门禁待执行；
+实现`3f8ea487`与主线文档合并后，以`18293c49`固定受测源码；后续`9519917e`只增加下一步设计，不改变受测软件。
+格式/架构/正式文档、全workspace/all-target/all-feature严格Clippy（1分16秒）及固定GCC ARM64交叉（1分47秒）通过。
+完整soak正在运行，真实模型33窗口及原30×100,000调用的production开销门禁后续执行；阶段状态见`stages.log`。
+`dirty.txt`仅有保留的`:memory:.ses`，不是干净树性能认证；交叉检查也不是原生ARM64执行。
 不得将之前lifecycle源码的通过移记本实现。原profile名称保留，但实际统计Instant墙钟差值，非独占线程CPU或HDD性能。
 
 ### 尚未完成
