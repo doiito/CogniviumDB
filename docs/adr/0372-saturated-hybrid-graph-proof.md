@@ -54,3 +54,20 @@ adjacency visits=96、expanded=0、text/vector/sparse candidates=1/32/32、spars
    合入后才做完整workspace、production、SDK/C ABI与三组E2E；主线当前活跃验收源码保持冻结。
 
 本ADR是后续实施计划；诊断通过不等于图证明或第八槽验收已完成。
+
+## 实施前语义核对与细化
+
+公开retrieval、typed Claim扫描及authority fallback均调用`Claim::visible_at(snapshot, valid_time)`，
+它同时约束system/valid半开区间及Verified/Contested状态。因此公开固定快照的无predicate Claim ID查询
+可以表达同一可检索全集；不需要新查询语法或Engine私有访问。证明使用`EXPLAIN ANALYZE`取得扫描收据，
+成功响应须无降级、实际扫描不越预算、结果严格少于LIMIT，并逐个核对ID，不能只比较count。
+
+常规查询与证明查询共用小型`QueryBudget`模块，由WorkloadPlan绑定；valid-time保持既有1，
+scan/join/output/deadline不增额。索引expectation的计划绑定同时绑定graph预算，重开/恢复复用同一入口。
+验证器从调用方取得可信tenant，以expectation watermark约束响应及前后runtime head，验证每个fact的
+tenant/可见性/唯一性。旧基座tenant和目标Claim身份来自计划锚，不再由响应首项反推。
+
+只有零新增且完整证明成功才返回不可由外部构造的`SaturatedGraphProof`，保存版本化确定性摘要及基数；
+摘要绑定tenant/head/valid-time/generation/访问次数/预算及排序ID，计入当前、图、旧基座和restore窗口oracle。
+非饱和路径不产生此额外摘要，保留既有非空扩展断言与Core digest。独立单元负例还覆盖无计划绑定、
+runtime watermark漂移、valid-time漂移、同基数不同集合以及结果重排摘要不变。
