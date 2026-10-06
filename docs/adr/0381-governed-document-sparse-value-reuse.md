@@ -78,3 +78,11 @@ wall time和父池逻辑峰值；随后验证原65窗口/六前缀、两轮恢�
 启用后仍须全冷/驱逐/关闭退化路径，不把warm-cache速度宣称为首次构建SLA。
 默认启用/部署样例策略须在上述证据后另行决定；本设计不自行把生产profile改成可执行，execution_ready=false。
 原生ARM64、物理HDD、RSS/P99、领域质量、覆盖引导fuzz与长稳继续是独立门禁。
+
+## 实验偏差与后续准入
+
+ADR-0382复核发现现有fixed_rebuild的两个独立进程各自调用Fixture::prepare，
+模型副本的内容身份相同但bundle_root路径不同，完整运行配置并非只差document_reuse。
+既有debug/production数据因此只算各自功能/期限pilot，不关闭本设计的严格配对重复性能门禁。
+正式AB/BA需在同一对中复用同一已验证bundle路径，独立恢复数据库并验证除document_reuse外
+的整个LearnedSparseRuntimeConfig严格相等；不得靠忽略摘要字段或重新签发旧计划掩盖差异。

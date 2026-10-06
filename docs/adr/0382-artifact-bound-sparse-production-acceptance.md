@@ -1,6 +1,6 @@
 # ADR 0382：绑定实际构建产物的稀疏发布配置验收
 
-- 状态：Partial / artifact binding implemented and unit/native fixture gates passed; production pilot and full combination pending
+- 状态：Partial / artifact binding implemented; optimized fixed-backup pilot passed; full combination interrupted for disk capacity
 - 日期：2026-10-06
 - 前置：ADR-0381的启用臂固定重建/65窗口与完整主库/soak通过；默认关闭臂debug重建仍失败
 
@@ -60,3 +60,21 @@ SDK/daemon/MCP E2E、portable backup、主E2E的sourced子脚本、两个benchma
 若通过，也不能豁免debug回归或提前默认开启缓存。合并、默认配置、生产认证分别决策。
 物理HDD、双原生/互换、领域质量、真实服务RSS/P99、长期故障/长稳及独立安全门禁仍开放，
 execution_ready保持false。空间不足时保留证据并停止对应构建，不自动清理共享产物或用户文件。
+
+## pilot后的实验细化（正式重复采样前）
+
+现有Fixture为每个测试创建独立bundle副本，部署路径进入LearnedSparseRuntimeConfig摘要。
+因此本轮单对pilot虽然模型内容/预算/源备份相同，仍不能标为只改变缓存开关的严格对照。
+后续正式重复夹具先实现并单测以下合同，再执行至少30对：
+
+1. 每对只准备一次经过完整pin校验的私有bundle，两个Database使用独立恢复目录，
+   但使用同一bundle/native路径与完整model/pipeline。模型会话与结果缓存仍各自新建。
+2. 先构造两臂LearnedSparseRuntimeConfig，移除唯一允许差异的document_reuse策略后逐字段相等；
+   保留两份真实完整摘要，不伪造统一摘要。数据库隔离路径在外层RuntimeRoots另外记录。
+3. Typed样本数严格有界、AB/BA按对交替；pilot与正式至少30对分别标识，不从1对推断尾延迟。
+4. 单臂失败输出稳定错误码与已完成阶段/工作量，继续记录另一臂；不得只保留成功样本。
+   任一失败保留该对现场，汇总后整体门禁失败。独立恢复和资源归零为每臂必检条件。
+5. 对照仍是disabled与recovery-populated缓存；启用全冷generation须另外明确定义缓存状态，
+   不新增仅为跑分服务的公开Engine缓存清理API，不借用/改写另一数据库的缓存值。
+6. 每条收据绑定源码、实际测试程序SHA256、profile、架构、源snapshot、两份配置摘要、
+   model/pipeline/native身份、期限/内存、缓存状态与完整/失败结果，正式报告拒绝混合来源。
