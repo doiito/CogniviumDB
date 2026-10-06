@@ -112,6 +112,10 @@ assets/data/backup/report父目录必须显式、规范绝对路径且非tmpfs/r
 Close仍执行资源观测。阶段内由ADR-0383进程组保护采样，骤降或强杀可能留下无最终summary的报告，
 此时必须失败，不能通过重新启动覆盖原报告。真实入口没有volatile或降低空间门槛的开关。
 
+入口显式选择当前原生GNU target，不依赖继承的CARGO_BUILD_TARGET；拒绝环境中的Rust flags、
+profile覆盖和编译器wrapper，避免把被覆盖的构建误记为production配置。系统工具和Cargo配置
+仍属于受信构建环境；本地记录不等于对任意隐藏配置或恶意工具链的独立认证。
+
 备份元数据解析下沉为backup-local共通有界验证接口，复用现有格式/键/长度/摘要语法准入；
 冻结canonical Manifest摘要不等于验证文件内容。每臂seed_verified_snapshot验证并返回Manifest后
 与冻结值严格比较，复用其复制/读回证明；不重复扫描源数据。元数据解析新增测试并复验现有backup合同。
