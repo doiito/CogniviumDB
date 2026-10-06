@@ -21,8 +21,9 @@ TTL测试保留原expiry偏移和所有原业务断言，在完成建立后显�
 新链日志根为`target/verification/adr-0369/`，临时数据位于其持久`tmp/`，不复用原失败日志。
 固定Rust 1.98.1及GCC `/usr/local/gcc-14.2.0`，原生主线`target`不与其他worktree共享；
 ARM64交叉继续使用`/base-devp/rust-builder-linux-musl-14.2.0`。
-格式、架构/工具链和正式文档门禁已退出0；strict Clippy正在执行。
-后续为时钟/TTL专项、原默认并发完整workspace、production全目标、五语言SDK/C ABI、三组E2E及ARM64交叉。
+格式、架构/工具链和正式文档门禁已退出0；全workspace严格Clippy通过（2分55秒）。
+时钟隔离2项和TTL完整11项专项均退出0，默认并发完整workspace已于02:31:20 UTC启动。
+后续为production全目标、五语言SDK/C ABI、三组E2E及ARM64交叉，目前尚未执行。
 任一阶段失败即停止后续，最终退出码才是通过证据；旧revision通过不能移记本次组合。
 
 ADR-0368第八槽及ADR-0367真实模型HTTP仍在独立分支，不属于这次冻结源码。
