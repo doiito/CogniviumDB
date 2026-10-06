@@ -1,6 +1,6 @@
 # ADR 0368：Production Complete learned-sparse 第八槽
 
-- 状态：Design；先冻结合同，再实现和验证
+- 状态：Implemented；独立分支严格Clippy通过，soak回归与真实模型门禁待完成
 - 日期：2026-10-06
 - 关联：ADR-0350、0352、0358、0362～0367
 
