@@ -72,3 +72,18 @@ tenant/可见性/唯一性。旧基座tenant和目标Claim身份来自计划锚�
 摘要绑定tenant/head/valid-time/generation/访问次数/预算及排序ID，计入当前、图、旧基座和restore窗口oracle。
 非饱和路径不产生此额外摘要，保留既有非空扩展断言与Core digest。独立单元负例还覆盖无计划绑定、
 runtime watermark漂移、valid-time漂移、同基数不同集合以及结果重排摘要不变。
+
+## 首轮通过后的验收完整性复查
+
+`4494515e`真实模型33窗口已通过（192.26秒），完整soak/all-features也通过（47项/2忽略，219.74秒）。
+现有累计expectation由实际发现的active目录条目构造；逐槽执行和这些条目通过，不足以独立拒绝
+“某个先前槽位在后续操作后消失”的末态。因此在合入前增加测试层固定八槽清单，不修改生产代码：
+
+- 第32/33窗口、原库重开、backup restore和三个提交前缀恢复后，逐个要求八个设计指定ID有且仅有一个
+  active generation 2，provider及artifact存在性符合该槽合同；期望全集不能从待校验目录反推。
+- 每个active条目必须出现在同次Full verify的scrub结果中；持久槽要求FullArtifact，驻留槽要求Structural。
+  稀疏的base 725/head 728或748及四文件检查保留；不把metadata/trace当物理读取证据。
+- 利用真实目录记录派生缺失、重复、错误generation/provider/ID/state等负例，证明清单不是空集合也通过的检查。
+  复用同一小型测试helper，不复制新业务执行器或推理Provider；新源码重新显式跑完整33窗口。
+
+首轮通过记录保留；新增验收断言未执行前不能计为已取得的额外证据。
