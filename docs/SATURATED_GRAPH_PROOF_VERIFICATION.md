@@ -1,7 +1,7 @@
 # 混合候选饱和图证明验证
 
 日期：2026-10-06。设计`05bfd14b`/`1020bdfe`先于实现`4494515e`。
-状态：已实现，真实数据库专项、首轮真实模型33窗口和完整soak回归通过；新增末态清单须重检，组合验收未完成。未合入主线。
+状态：已实现，真实数据库专项、首轮普通回归及增强末态清单后的真实模型33窗口通过；新源码普通回归执行中，组合验收未完成。未合入主线。
 
 ## 证明合同与模块
 
@@ -50,7 +50,12 @@
 provider及FullArtifact/Structural收据逐一绑定。窗口32/33幂等重放后、原库重开、backup restore、三个提交
 前缀恢复复用一次完整verify；稀疏base 725、head 728/748、四文件及非零页/字节断言保留，不增加全库hash次数。
 `inventory-unit.log`：2项通过（0.51秒），真实Database构建发布的持久/驻留两类记录派生缺失、重复、错误ID、
-provider、generation、state、artifact及scrub深度/物理计数负例，全部拒绝。新断言下完整33窗口和代码门禁待重检。
+provider、generation、state、artifact及scrub深度/物理计数负例，全部拒绝。
+增强实现`5881d204`的格式/架构/正式文档、全workspace/all-target/all-feature严格Clippy和固定GCC ARM64交叉通过，
+日志`inventory-architecture.log`、`inventory-formal-docs.log`、`inventory-clippy.log`、`inventory-arm64-cross.log`。
+`inventory-stages.log`记录06:58:29 UTC真实模型33窗口退出0，1项通过（185.69秒，编译11.95秒），
+日志`inventory-real-rotation.log`。固定八槽检查在第32/33窗口幂等重放后、原库重开、backup restore及三个前缀均通过；
+原全部稀疏/图证明、窗口摘要、head/基座/增量和预算不变。随后完整soak/all-features普通回归启动，尚无最终结果。
 
 ADR-0371的两个内存反例、原图诊断`5362d2ee`和所有失败现场保留；后续production-profile默认四类20k及
 双10k并发投影门禁尚未执行。未知所有者的`:memory:.ses`未更改/删除，不宣称clean-tree性能认证。
