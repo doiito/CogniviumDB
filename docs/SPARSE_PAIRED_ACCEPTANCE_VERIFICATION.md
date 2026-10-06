@@ -2,7 +2,8 @@
 
 日期：2026-10-07。状态：Partial；独立分支，未合入主线。
 先行设计9bf72eb2，首轮实现6e5e9fe6；c57adba0细化执行器后，以9f1591b3实现单臂、收据及系列控制。
-真实模型入口与完整provenance绑定仍未接通，不是完整真实配对验收或正式性能报告。
+后续按b4e7a938/8a805937设计，以85a65442/0e325e36接通受控真实入口及provenance。
+入口和功能合同已实现，但真实模型配对仍未执行，不是完整真实配对验收或正式性能报告。
 
 ## 实现
 
@@ -82,17 +83,71 @@ JSONL以create-new/0600创建并sync父目录，单帧128 KiB/系列16 MiB；每
   8 GiB外层保护覆盖实际工作/构建目录。source/dirty/文件摘要、命令脚本及所有终态小日志
   归档于分支target/verification/adr-0384/tmpfs-executor-9f1591b3/，不依赖/tmp长期保留。
 
-目前journal头只绑定计划/配置/series摘要；完整源码、实际可执行文件SHA256、优化profile、
-模型/native和源Manifest身份绑定尚未接通，因此没有暴露可绕过准入的真实模型入口。
+9f1591b3时journal头只绑定计划/配置/series摘要；当时完整源码、实际可执行文件SHA256、优化profile、
+模型/native和源Manifest身份绑定尚未接通。该缺口在下述后续切片实现，不回写当时的通过范围。
 原两个固定备份用例和其历史失败不改写，完整产品execution_ready仍为false。
+
+## 受控真实入口（85a65442 / 0e325e36）
+
+先设计b4e7a938后以85a65442实现；8a805937补充环境覆盖准入设计，再以0e325e36收紧launcher。
+Rust模块独立负责根/容量准入、源冻结、构建身份交叉验证及执行接线；本地launcher只编译和监督，
+不参与推理。两模式均由成功的production Cargo调用选择实际test产物，不重建或猜测产物路径。
+
+- 编译前后已跟踪源码必须无改动且HEAD/有界status摘要一致；未跟踪文件只记录dirty，不读取内容。
+  Cargo实际profile/test/features与运行中可执行文件SHA256、编译冻结的revision/dirty/OPT_LEVEL核对。
+  显式native GNU target、固定GCC14.2.0/Rust1.98.1；拒绝环境Rust flags、profile和compiler wrapper覆盖。
+- 模型/数据/备份/报告根拒绝tmpfs/ramfs及别名；launcher和Rust两次独立准入，8 GiB安全线不变。
+  Rust逐阶段核对device/inode及容量，Close仍观察资源；外层复用阶段内进程组容量保护。
+- backup-local新增共通有界Manifest元数据解析，现有完整verifier也复用它；冻结canonical摘要明确
+  不等于文件完整性证明。每臂seed仍完整验证、复制和读回，并比较冻结Manifest，没有新增全库扫描。
+- 一组共享一次pin校验的私有bundle，每臂独立恢复/session/cache。完整两份配置、模型/native、源、
+  编译及根证据在首臂前同步进provenance，其域隔离BLAKE3摘要贯穿收据。准备失败保留已有Fixture。
+- create-new的setup/entry/launcher结果与系列报告保留失败；进程退出0但缺失真实入口结果、样本或
+  完整summary不能通过。proof是受信本地构建记录，不是签名供应链或恶意本机工具链认证。
+
+提交0e325e36（Rust实现仍85a65442）在/tmp独立构建/功能根复核：
+
+| 范围 | 终态 | 边界 |
+|---|---|---|
+| backup-local完整组件 | 18通过，性能2项忽略 | 覆盖新元数据及原完整校验/发布故障合同，不是介质耐久认证 |
+| 配对相关专项 | 26通过，真实入口1项忽略 | 含7项新增Rust合同，不是模型样本 |
+| 工具门禁 | 全部通过：Cargo解析10、真实小Cargo合同1、容量保护15、launcher6 | 小型production编译不代表数据库production构建 |
+| 全workspace/all-target/all-feature Clippy | 严格通过 | 静态检查，不是完整workspace测试 |
+| 固定GCC ARM64全目标/特性交叉 | 通过 | 不是原生ARM64执行 |
+| 格式/架构/工具链/正式文档 | 通过 | 最大新模块461行，保持3000行门禁 |
+| 实际dev测试产物、tmpfs功能CWD的完整soak | 95通过、6忽略，35.50秒 | 非性能数据；不覆盖旧持久卷17项容量失败 |
+| 实际真实入口准入 | SPARSE_PAIR_CAPACITY，退出2 | 持久卷available=0；无新报告目录、编译、模型或完成样本 |
+
+85a65442初轮与0e325e36复核日志分开归档至分支target/verification/adr-0384/的
+tmpfs-entry-85a65442及tmpfs-entry-0e325e36；保留source/dirty/文件摘要、脚本、实际产物SHA256和终态。
+后续真实入口尚未越过容量准入，不能声明真实production模型闭环或至少30对已通过。
+
+## 受控入口用法
+
+以下入口目前在feat/soak-graph-maintenance分支，尚未合入主线。用实际现存目录替换示例：
+
+```bash
+bash scripts/test-sparse-paired-rebuild.sh pilot 1 \
+  --assets /persistent/pinned-model-assets \
+  --data /persistent/paired-data \
+  --backup /persistent/before-sparse-build-64 \
+  --reports /persistent/paired-reports \
+  --target /persistent/cargo-target \
+  --temporary /persistent/build-temporary
+```
+
+所有目录必须已有且规范；源必须是固定head1495/gen2备份。模型/数据/备份/报告必须持久存储，
+build及其临时目录允许独立介质，所有根均要求至少8 GiB可用。命令不会下载模型、清理缓存或放宽预算。
+正式模式显式使用formal与30至128对，顺序AB/BA；pilot只允许1至4对，不允许自动降低正式数量。
+报告是每次新建的私有目录，不覆盖旧结果。禁用/恢复填充复用两臂不等同于全冷缓存或物理HDD冷读。
 
 ## 必须继续的工作
 
-- 有界冻结源Manifest、完整模型/源码/实际产物身份绑定、持久根/容量准入和真实系列入口仍未接通。
+- 持久盘释放容量后执行已接通入口，验证实际production模型准备、完整provenance、两臂重建及失败现场。
 - 使用共享已校验bundle、独立Database/session/cache的真实pilot，再执行至少30对AB/BA；
   原256条/60秒/4 GiB、完整结果断言与每臂关闭后资源归零均必须验证。
 - 明确enabled全冷场景，不能用恢复填充后的缓存结果冒充；旧debug61.429秒失败不改写。
-- 当前9f1591b3完整workspace测试、production全目标/特性、SDK/ABI/HTTP和三组E2E仍未完成。
+- 当前0e325e36完整workspace测试、production全目标/特性、SDK/ABI/HTTP和三组E2E仍未完成。
 - 共享盘容量需授权释放或扩容；约32 GiB增量缓存尚未删除。原生双架构/互换、物理HDD、
   领域质量、RSS/P99、故障/长稳和安全门禁继续开放。
 

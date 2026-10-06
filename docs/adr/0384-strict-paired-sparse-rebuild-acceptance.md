@@ -1,6 +1,6 @@
 # ADR 0384：严格配对的稀疏重建验收
 
-- 状态：Partial / admission, observation, arm execution, journal and series control implemented; artifact-bound real-model entry and performance gates pending
+- 状态：Partial / artifact-bound real-model entry implemented and admission/functionally tested; real model paired experiments and performance gates pending
 - 日期：2026-10-07
 - 前置：ADR-0382的单次pilot通过，但两臂bundle部署路径不同；ADR-0383容量保护已实现
 
@@ -90,9 +90,8 @@ enabled全冷场景。原始两个独立测试和历史失败保留，新夹具�
 源码9f1591b3的16项新增功能/故障测试、3项原配置与3项共通计划、全workspace严格Clippy、
 固定GCC ARM64全目标/特性交叉及静态门禁通过，均在tmpfs中，只是控制/功能证据。
 其中真实Database仅验证恢复与所有权边界；成功系列使用显式合成计数，没有执行真实模型。
-源Manifest的有界冻结、完整模型/源码/实际产物SHA256身份绑定、持久根/容量准入和真实入口
-仍未接通，现有journal头只绑定计划/配置/series摘要，不能作为完整实验provenance。
-不提供可绕过这些准入的真实模型命令；真实pilot、至少30对和完整生产门禁保持开放。
+9f1591b3时源Manifest的有界冻结、完整模型/源码/实际产物SHA256身份绑定、持久根/容量准入和真实入口
+仍未接通。后续按下述先行设计以85a65442/0e325e36补齐，真实pilot、至少30对和完整生产门禁仍开放。
 
 ## 真实入口接线细化（实施前）
 
@@ -125,3 +124,12 @@ profile覆盖和编译器wrapper，避免把被覆盖的构建误记为productio
 冻结源Manifest身份、编译证据、根设备及非认证声明，使用有界canonical JSON摘要绑定全部收据。
 provenance必须在首臂前同步完成；准备失败独立记录且没有完成样本。每臂新Database/session/cache，
 保留原两项固定备份测试。测试先覆盖准入负例/预算/身份/失败保留，再做真实pilot和至少30对。
+
+## 入口实现与当前验收
+
+85a65442实现共通备份元数据解析、Cargo详细产物证据、编译优化元数据、Rust独立准入与真实入口；
+0e325e36显式绑定native target并拒绝环境profile/flags/wrapper覆盖。单次bundle、完整配置/源/模型/
+native/源码/产物/根身份在第一臂前同步，setup失败和退出0但缺完整summary均不能成功。
+备份组件18项、配对相关26项、工具门禁、严格Clippy/ARM64交叉/静态门禁及tmpfs完整soak95项/6忽略
+通过，仍不是持久介质或真实模型证据。实际入口因SPARSE_PAIR_CAPACITY退出2、没有启动编译或模型。
+完整记录、使用前提和未关闭项见[配对验证](../SPARSE_PAIRED_ACCEPTANCE_VERIFICATION.md)。
