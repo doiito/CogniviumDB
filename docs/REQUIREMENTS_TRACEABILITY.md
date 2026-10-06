@@ -6,7 +6,7 @@
 
 ADR-0371已按设计`250e2ef8`实现`1037e4c4`：[归并准入验证](FULLTEXT_MERGE_ADMISSION_VERIFICATION.md)用真实模型定位第4窗口head 88父预算拒绝，并用两个原失败单元反例证明一run计划过度预留。现按实际run上界收紧归并宽度，原记录/父池/模型预算不变；小计划逻辑预留减少76.10%，非RSS或HDD性能结论。62项组件及格式/架构/文档/严格Clippy通过，4项显式忽略；新真实Engine/HTTP通过（54.12/16.28秒），33窗口在图访问/扩展通道断言处失败，链于05:13:52 UTC退出101，后续ARM64交叉/持久投影未执行。失败现场保留，当前按先行诊断计划添加有界图trace上下文，原断言不变，真实八槽门禁未关闭。
 
-ADR-0372（`Accepted / design only`）：无断言改动的`5362d2ee`已在head 728复现graph generation 2、CSR/CSC、96次邻接访问、expanded=0及向量/稀疏各32候选。已先设计[有界混合种子饱和证明](adr/0372-saturated-hybrid-graph-proof.md)，必须以可信tenant、固定snapshot与完整权威ID集合核对后才能接受零新增；保持非空扩展路径的原断言。尚未实现，33窗口与恢复前缀均未通过。主线会话池修复的最新完整重检于05:32:48 UTC启动，属于另一源码。
+ADR-0372（`Partial / implemented; targeted database tests passed`）：无断言改动的`5362d2ee`先复现head 728零新增反例，设计`05bfd14b`/`1020bdfe`后以`4494515e`实现[有界饱和证明](SATURATED_GRAPH_PROOF_VERIFICATION.md)。可信tenant、固定snapshot与公开权威ID全集严格相等才接受零新增，保留非空扩展通道断言；查询预算共用、旧基座/恢复绑定及确定性摘要已接通。真实Database 4项专项、全workspace严格Clippy与格式/架构/正式文档通过；固定GCC ARM64交叉另行重检。完整soak/真实模型33窗口、重放/恢复摘要及三个提交前缀尚未通过，未合入主线，不关闭第八槽。主线会话池修复完整重检仍使用另一冻结源码。
 
 最近同步：2026-10-06。前六个生产索引轮转槽已完成软件验收；第六槽实现提交`04cb03c`通过25窗口/18前缀专项、
 strict Clippy、production build、SDK/E2E、ARM64交叉检查及完整workspace回归（含660场既有Core故障恢复矩阵）。

@@ -1,6 +1,6 @@
 # ADR 0372：混合种子饱和时的图检索证明
 
-- 状态：Accepted；诊断完成，尚未实施新的证明合同
+- 状态：Implemented；真实数据库4项专项通过，完整soak/真实模型验收待完成
 - 日期：2026-10-06
 - 关联：ADR-0354、0368、0371
 
@@ -53,7 +53,8 @@ adjacency visits=96、expanded=0、text/vector/sparse candidates=1/32/32、spars
 5. 新源码重跑strict Clippy、格式/架构/正式文档、固定GCC ARM64交叉及ADR-0371持久投影门禁。
    合入后才做完整workspace、production、SDK/C ABI与三组E2E；主线当前活跃验收源码保持冻结。
 
-本ADR是后续实施计划；诊断通过不等于图证明或第八槽验收已完成。
+实现`4494515e`的[验证记录](../SATURATED_GRAPH_PROOF_VERIFICATION.md)单独跟踪专项与完整门禁；
+局部证明通过不等于第八槽或全产品验收完成。
 
 ## 实施前语义核对与细化
 

@@ -1,0 +1,46 @@
+# 混合候选饱和图证明验证
+
+日期：2026-10-06。设计`05bfd14b`/`1020bdfe`先于实现`4494515e`。
+状态：已实现，真实数据库专项通过；完整soak/真实模型33窗口及组合验收未完成。未合入主线。
+
+## 证明合同与模块
+
+- `workload/query_budget.rs`共用不可变计划的output/scan/join/deadline，valid-time保持1，不加大配额。
+- `indexes/graph_oracle.rs`核对可信tenant、计划watermark、runtime generation/head、CSR/CSC和非零邻接访问。
+  非零expanded仍需非目标Claim的真实graph_proximity；零expanded与该通道并存拒绝。
+- 饱和响应的facts须非空、有界、唯一、同租户且满足`Claim::visible_at`。公开固定快照typed查询使用同一
+  可见性内核，排除历史、未来、过期和不可检索状态；成功Analyze收据无降级且扫描不越界，结果严格小于LIMIT。
+  逐ID集合相等才形成私有构造的证明，不以数量相等代替集合完整性，也不读取Engine私有状态。
+- 证明摘要绑定tenant/head/valid-time/generation/访问次数/预算/排序ID，纳入当前查询、GraphRAG、旧基座及
+  restore窗口摘要。restore回调重复时核对同一证明对，只入摘要一次；没有证明时不改变旧Core摘要。
+- 旧基座的tenant和目标身份由不可变计划锚提供；恢复重绑定复用`bind_query_plan`。
+  typed集合查询不再次调用稀疏推理，原一次检索一次acquisition合同保持。
+
+生产排名、图遍历、模型、查询文本、候选上限及磁盘格式未改动，完整profile仍为`execution_ready=false`。
+
+## 已执行验证
+
+固定Rust 1.98.1、原生GCC `/usr/local/gcc-14.2.0`；持久日志根`target/verification/adr-0372/`。
+
+- `graph-unit-final.log`：4项通过（1.71秒），45项过滤；不是完整soak通过。
+  真实Database build/activate CSR/CSC generation 2，共享端点exact-entity请求覆盖全部三个可检索Claim，
+  原expanded/channel无条件断言拒绝该真实零扩展响应，新完整集合证明通过。seed子集仍有非空图通道。
+- 包含Verified/Contested、历史版本、future/expired/rejected/foreign记录的可见性对拍；
+  21类facts/trace篡改、可信tenant/缺失计划绑定、runtime generation/watermark及真实新提交head漂移拒绝。
+  同基数不同集合明确保留目标Claim后篡改非目标ID，不能由“目标缺失”检查代替完整性负例。
+- 查询上限少一/恰好触顶均拒绝，多一通过；扫描预算不足和零计划预算拒绝。11类权威查询收据/ID篡改拒绝。
+  facts重排摘要不变；无证明不改变Core摘要；有效证明同时改变authority及distribution摘要。
+- `clippy-final.log`：实现及最终真实模型测试增强后的全workspace/all-target/all-feature严格Clippy通过。
+  格式、架构/固定工具链和正式文档检查通过。所有修改文件低于3,000行。
+
+## 待完成与历史证据
+
+固定GCC ARM64交叉重检单独推进，不代表原生ARM64。新源码完整soak回归（保留原七槽21前缀/29窗口）、
+真实模型33窗口、八槽三个提交前缀及FullArtifact/重开/backup restore尚未通过。
+真实模型测试新增第32/33窗口重放及重开/恢复的完整查询/GraphRAG摘要对拍，并要求实际得到饱和证明；
+测试代码已编译，但不能以新增断言本身冒充执行证据。
+
+ADR-0371的两个内存反例、原图诊断`5362d2ee`和所有失败现场保留；后续production-profile默认四类20k及
+双10k并发投影门禁尚未执行。未知所有者的`:memory:.ses`未更改/删除，不宣称clean-tree性能认证。
+主线`0d7b6c4e`完整组合使用另一target运行，其结果不能移记此分支；合入后仍需完整组合重检。
+物理HDD、原生双架构、真实模型领域质量/RSS/吞吐/P99、专属故障和24h/7d/30d长稳均未关闭。

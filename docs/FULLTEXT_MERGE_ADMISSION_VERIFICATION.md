@@ -48,4 +48,6 @@ ARM64交叉仍指定`/base-devp/rust-builder-linux-musl-14.2.0`，不代表原�
 不改变任何断言的`5362d2ee`于05:19:38 UTC复现：第32窗口head 728、图期望/trace/runtime generation=2、
 CSR/CSC、96次邻接访问、expanded=0，而text/vector/sparse candidates=1/32/32、sparse generation=2。
 `graph-diagnostic.log`及`tmp/.tmpyLZJF3`保留。说明全文内存问题已不再阻止第八槽三提交收敛到728，
-但整窗查询仍失败，不能记为33窗口/恢复前缀通过。ADR-0372已先设计完整集合饱和证明，尚未实现。
+但整窗查询仍失败，不能记为33窗口/恢复前缀通过。ADR-0372随后按先行设计以`4494515e`实现
+[完整集合饱和证明](SATURATED_GRAPH_PROOF_VERIFICATION.md)，真实Database 4项及严格Clippy通过；
+新源码完整33窗口与恢复前缀尚未通过，不以局部测试替代。
