@@ -1,6 +1,6 @@
 # ADR 0384：严格配对的稀疏重建验收
 
-- 状态：Accepted / design only
+- 状态：Partial / paired-plan, configuration admission and ownership observer implemented; Engine/soak compilation and paired runner pending
 - 日期：2026-10-07
 - 前置：ADR-0382的单次pilot通过，但两臂bundle部署路径不同；ADR-0383容量保护已实现
 
@@ -29,6 +29,10 @@ enabled全冷场景。原始两个独立测试和历史失败保留，新夹具�
    模型、缓存或任何reservation；不暴露增加预算、申请permit或清空缓存的能力。
    drop Database后从同一账本检查retained used、I/O in-flight/queued、容量reserved全部归零。
    默认服务不编译该测试观察入口；故障/关闭/最后owner归还需独立单元测试。
+   细化：不可直接克隆ResourceGovernor，因其I/O句柄可携带操作观察器的内存预留。
+   复用DeviceIoGovernor的全局计数状态，新增只读SnapshotObserver，不持有操作观察器或permit。
+   内存句柄若本身或任意祖先为prepaid则拒绝准入，防止延长赞助reservation生命周期；
+   该限制适用于基准观察入口，不更改数据库的正常内存/设备准入或热路径。
 5. 两臂收据包含pair序号/顺序、模式、source snapshot、两份配置摘要、模型/pipeline/native身份、
    原60秒/4 GiB、缓存状态、各阶段结果与关闭后资源证据。系列头绑定源码/dirty、实际测试程序
    SHA256、profile及架构。缺身份/配置漂移/原断言失败均不能计算正式统计或关闭门禁。
@@ -42,3 +46,7 @@ enabled全冷场景。原始两个独立测试和历史失败保留，新夹具�
 磁盘低于大型构建安全线时不运行大型Cargo构建，不清理未经授权的共享缓存；小规模纯计划
 测试不链接数据库或模型、不得冒充完整集成通过。未编译或未实跑的实现明确标记待验证。
 正式发布仍需原生ARM64/互换、物理HDD、领域质量、RSS/P99/长稳/安全证据；execution_ready=false。
+
+本轮实现准入和资源观察基础模块，不把它们当作完整配对执行器。纯计划独立Rust测试和资源治理
+小crate测试可在有界空间内执行；Engine/soak的配置与生命周期测试已编写但尚未编译/运行，
+单臂执行/系列收据接线、真实模型pilot和正式30对仍是必做后续，不以小测试代替它们。

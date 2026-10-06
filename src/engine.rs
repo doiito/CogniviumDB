@@ -215,6 +215,10 @@ mod recovery_pack;
 mod replication;
 #[cfg(test)]
 mod resource_governor_tests;
+#[cfg(feature = "hdd-benchmark")]
+mod resource_observation;
+#[cfg(feature = "hdd-benchmark")]
+pub use resource_observation::DatabaseResourceObserver;
 mod resources;
 mod retention_catalog;
 #[cfg(test)]

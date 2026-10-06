@@ -19,6 +19,8 @@ pub use operation::{
 };
 mod scheduler;
 use scheduler::{Scheduler, select_waiter};
+mod snapshot;
+pub use snapshot::DeviceIoSnapshotObserver;
 
 const CLASS_COUNT: usize = 4;
 

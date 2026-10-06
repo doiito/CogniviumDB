@@ -58,6 +58,10 @@ mod assets;
 #[path = "../../tests/sparse_real_model/fixture_config.rs"]
 mod fixture_config;
 
+#[cfg(test)]
+#[path = "shared/paired_samples.rs"]
+mod paired_samples;
+
 use crate::cli::Cli;
 
 fn main() {
