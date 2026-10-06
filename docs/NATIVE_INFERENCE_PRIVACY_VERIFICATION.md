@@ -52,6 +52,11 @@ SYSTEM_TEAMFOUNDATIONCOLLECTIONURI和ORT_RUNNING_UNIT_TESTS，避免测试专用
 
 ## 尚未取得的证据
 
-HTTP/33窗口重验及合并后完整workspace/production/SDK/ABI/E2E待完成。
+提交`60b343eb`已推送；首次组合链的真实Engine通过（12.32秒），HTTP在readiness前退出：
+测试command的env_clear删除了父脚本设置的规范隐私变量，服务返回`SPARSE_NATIVE_PRIVACY`。
+`combined-stages.log`记录08:14:18 UTC退出101，`combined-real-model.log`和失败目录
+`real-model/.tmpHSLOOe`保留；33窗口、workspace及后续阶段未执行。先细化HTTP子进程启动合同再修复并重验，
+不删除env_clear、不取消隐私准入或放宽readiness。
+HTTP/33窗口及合并后完整workspace/production/SDK/ABI/E2E尚未通过。
 即使上述通过，也只约束受测固定原生二进制；原生ARM64、独立安全审计、真实物理介质和长稳另行验收。
 旧工作树中的`:memory:.ses`保留，没有证明历史实际外传，不以删除或忽略文件代替修复。
