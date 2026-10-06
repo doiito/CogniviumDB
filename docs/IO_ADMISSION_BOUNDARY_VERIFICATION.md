@@ -30,5 +30,7 @@
 ## 未完成边界
 
 新实现须单独重跑真实模型及完整workspace/production/SDK/ABI/E2E；旧`578ca85e`模型专项不能当作新组合通过。
+实现提交`75d95455`后的完整顺序链已启动，`combined-source.txt`固定该源码，`combined-dirty.txt`仅记录用户原有`.gitignore`修改。
+当前真实模型构建/验收进行中，逐阶段起止及退出码写入`combined-stages.log`，后续阶段尚未执行。
 原生ARM64、物理HDD cold/warm/mixed、独立安全与长稳门禁仍开放。ADR-0361的重复时延失败未被关闭，
 本次不增加I/O并发/容量/slack、不改变格式、压缩、SIMD或I/O backend默认策略，也不声称性能加速。

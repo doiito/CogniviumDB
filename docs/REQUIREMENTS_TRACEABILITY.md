@@ -6,9 +6,10 @@
 
 本节是当前状态；下方历史推进保留原失败及旧基线，不能用旧通过替代新源码验收。分支通过不等于已合入。
 
-核对基线：主线软件源码 `578ca85e`，已包含合并 `1a44e08e`、ADR-0374隐私准入及HTTP夹具修复；
-真实模型Engine/HTTP/33窗口新组合已通过；完整workspace于08:38:50 UTC退出101，resource-governor两项顺序断言失败，
-production/SDK/ABI/E2E未执行。按ADR-0375先设计、补反例再修复，不再将该链记为运行中。
+核对基线：当前主线软件源码 `75d95455`，包含第八槽合并、ADR-0374隐私准入/HTTP夹具和ADR-0375边界修复。
+旧组合`578ca85e`的真实模型Engine/HTTP/33窗口通过，但workspace于08:38:50 UTC退出101，production/SDK/ABI/E2E未执行。
+该旧链已经停止。`75d95455`新的真实模型→workspace→production→SDK/ABI/E2E顺序验收已启动，当前处于真实模型构建/验收阶段，
+日志独立保存于`target/verification/adr-0375/`；未结束阶段不标通过，旧通过不移记给新组合。
 “已实现 / 已合入 / 专项通过 / 完整组合通过 / 生产认证”分别记账，不用一个Partial掩盖实际进度。
 下方需求条目的旧软件成绩只适用于其注明的源码；当前组合及非功能结论以本节和各验证记录为准。
 
@@ -23,7 +24,7 @@ production/SDK/ABI/E2E未执行。按ADR-0375先设计、补反例再修复，�
 
 ADR-0375按设计`729bf651`补充反例后实现：修复unbounded自反比较，冻结公平夹具期限并以mutex内登记状态同步。
 比较反例和全unbounded调度panic均先在旧实现确定性失败；common 64项/3忽略、resource-governor 44项/3忽略、
-29项I/O测试连续30轮、严格Clippy及固定GCC ARM64交叉通过。实现与本记录同批提交，新完整组合尚未启动，见[准入边界验证](IO_ADMISSION_BOUNDARY_VERIFICATION.md)。
+29项I/O测试连续30轮、严格Clippy及固定GCC ARM64交叉通过。实现`75d95455`已提交，新完整顺序链正在真实模型阶段，见[准入边界验证](IO_ADMISSION_BOUNDARY_VERIFICATION.md)。
 隔离resource-governor 42项通过/3忽略不能抵消完整workspace的40通过/2失败/3忽略。
 
 八槽检查复用同次完整verify收据，不对每个槽位重复全库hash。增强后的33窗口保留head 728/748、基座/增量、
