@@ -14,6 +14,8 @@ mod environment;
 mod error;
 #[path = "cognivium_soak/identity.rs"]
 mod identity;
+#[path = "cognivium_soak/index_registry.rs"]
+mod index_registry;
 #[path = "cognivium_soak/mounts.rs"]
 mod mounts;
 #[path = "cognivium_soak/oracle.rs"]

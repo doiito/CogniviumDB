@@ -15,9 +15,9 @@ use super::sparse_oracle::{SparseBinding, SparseQueryProbe};
 use crate::window_program::WindowProgram;
 
 use super::super::BusinessWitness;
-use super::registry::IndexOracle;
 use super::vector_base_oracle::VectorBaseWitness;
 use crate::error::{AppError, Result};
+use crate::index_registry::IndexOracle;
 
 const MAXIMUM_ACTIVE_EXPECTATIONS: usize = 8;
 

@@ -1,4 +1,6 @@
-use cognivium_soak_certification::{IndexMaintenanceLayout, SoakPlan, WorkloadPlan};
+use cognivium_soak_certification::{
+    IndexMaintenanceLayout, IndexMaintenanceSchedule, SoakPlan, WorkloadPlan,
+};
 use cogniviumdb::config::LearnedSparseConfigDocument;
 use serde_json::{Value, json};
 
@@ -7,7 +9,7 @@ use crate::error::{AppError, Result};
 const MAXIMUM_ROTATION_SLOTS: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum IndexConfigProfile {
+pub(crate) enum IndexConfigProfile {
     PagedFullText,
     PagedVector,
     ClaimGraph,
@@ -17,7 +19,7 @@ pub(super) enum IndexConfigProfile {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum IndexOracle {
+pub(crate) enum IndexOracle {
     ClaimFullText,
     ClaimVector,
     ClaimGraph,
@@ -29,7 +31,7 @@ pub(super) enum IndexOracle {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct IndexLifecycleSpec {
+pub(crate) struct IndexLifecycleSpec {
     pub slot: u8,
     pub index_id: &'static str,
     pub provider: &'static str,
@@ -106,12 +108,13 @@ const ROTATION: [IndexLifecycleSpec; 8] = [
 ];
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(super) struct IndexConfigContext<'a> {
+pub(crate) struct IndexConfigContext<'a> {
     pub claim_graph_generation: Option<u64>,
     pub learned_sparse: Option<&'a LearnedSparseConfigDocument>,
 }
 
-pub(super) fn select(sequence: u64, period: u32) -> Result<&'static IndexLifecycleSpec> {
+#[cfg(test)]
+pub(crate) fn select(sequence: u64, period: u32) -> Result<&'static IndexLifecycleSpec> {
     if period == 0 {
         return Err(AppError::invalid("index lifecycle period must be nonzero"));
     }
@@ -122,6 +125,27 @@ pub(super) fn select(sequence: u64, period: u32) -> Result<&'static IndexLifecyc
             AppError::corrupt("index lifecycle selected outside its immutable cadence")
         })?;
     Ok(&ROTATION[usize::from(slot)])
+}
+
+pub(crate) fn maintenance_schedule(
+    sequence: u64,
+    workload: &WorkloadPlan,
+) -> Result<IndexMaintenanceSchedule> {
+    Ok(rotation_layout()?.schedule(
+        sequence,
+        workload.index_every_windows,
+        workload.graph_maintenance_every_windows,
+    )?)
+}
+
+pub(crate) fn slot_count() -> Result<u64> {
+    u64::try_from(specs()?.len()).map_err(|_| AppError::limit("index slot count exceeds u64"))
+}
+
+pub(crate) fn spec_for_slot(slot: u8) -> Result<&'static IndexLifecycleSpec> {
+    specs()?
+        .get(usize::from(slot))
+        .ok_or_else(|| AppError::corrupt("planned index slot is outside the registry"))
 }
 
 fn rotation_layout() -> Result<IndexMaintenanceLayout> {
@@ -147,12 +171,12 @@ fn rotation_layout() -> Result<IndexMaintenanceLayout> {
     )?)
 }
 
-pub(super) fn specs() -> Result<&'static [IndexLifecycleSpec]> {
+pub(crate) fn specs() -> Result<&'static [IndexLifecycleSpec]> {
     validate_registry()?;
     Ok(&ROTATION)
 }
 
-pub(super) fn provider_config(
+pub(crate) fn provider_config(
     spec: &IndexLifecycleSpec,
     plan: &SoakPlan,
     workload: &WorkloadPlan,

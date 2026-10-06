@@ -5,12 +5,12 @@ use cognivium_soak_certification::{
 use super::{ProductProfile, WorkloadDefaults, invalid_workload, workload_from_defaults};
 use crate::cli::{InitArgs, ProfileArg};
 use crate::error::{AppError, Result};
+use crate::index_registry;
 use crate::window_program::{MAX_WINDOW_MUTATIONS, ProgramKind};
 
 const PROFILE_ID: &str = "production-complete";
 const PROFILE_MAJOR: u16 = 1;
-const PROFILE_MINOR: u16 = 0;
-const INDEX_ROTATION_SLOTS: u64 = 8;
+const PROFILE_MINOR: u16 = 1;
 
 #[derive(Debug)]
 pub(super) struct ProductionCompleteProfile {
@@ -56,7 +56,7 @@ impl ProductionCompleteProfile {
             || workload.max_backup_generations < 2
         {
             return Err(invalid_workload(
-                "production-complete@1.0 requires every direct and periodic operation class, multi-tenant ingest and at least two backup generations",
+                "production-complete@1.1 requires every direct and periodic operation class, multi-tenant ingest and at least two backup generations",
             ));
         }
         let tenant_count = u64::from(workload.tenant_count);
@@ -154,7 +154,7 @@ impl ProductProfile for ProductionCompleteProfile {
             return Ok(cadence_floor);
         }
         let index_rotation_floor = u64::from(workload.index_every_windows)
-            .checked_mul(INDEX_ROTATION_SLOTS)
+            .checked_mul(index_registry::slot_count()?)
             .ok_or_else(|| AppError::limit("production index rotation window count overflows"))?;
         let target_ns = args
             .window_target_ms
@@ -235,7 +235,7 @@ impl ProductProfile for ProductionCompleteProfile {
         if plan.tier != CertificationTier::Smoke
             && plan.min_windows
                 < u64::from(workload.index_every_windows)
-                    .checked_mul(INDEX_ROTATION_SLOTS)
+                    .checked_mul(index_registry::slot_count()?)
                     .ok_or_else(|| {
                         AppError::limit("production index rotation window count overflows")
                     })?
@@ -301,11 +301,21 @@ mod tests {
         assert!(workload.periods().into_iter().all(|value| value > 0));
         assert_eq!(profile.default_min_windows(&args, &workload).unwrap(), 8);
         assert_eq!(
-            u64::from(workload.index_every_windows) * INDEX_ROTATION_SLOTS,
+            u64::from(workload.index_every_windows) * index_registry::slot_count().unwrap(),
             32
         );
         let mut short_deadline = workload.clone();
         short_deadline.window_deadline_ms = 999;
         assert!(profile.validate_configuration(&short_deadline).is_err());
+    }
+
+    #[test]
+    fn periodic_commit_semantics_reject_the_previous_workload_identity() {
+        let profile = ProductionCompleteProfile::new();
+        let mut workload = profile.build_workload(&args()).unwrap();
+        assert_eq!(workload.key.minor, 1);
+        workload.key.minor = 0;
+        assert!(profile.validate_configuration(&workload).is_err());
+        assert!(!profile.execution_ready());
     }
 }

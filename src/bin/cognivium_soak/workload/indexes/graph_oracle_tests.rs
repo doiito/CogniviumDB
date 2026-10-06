@@ -263,7 +263,7 @@ fn saturated_graph_rejects_forged_facts_trace_and_plan_bindings() {
         assert!(fixture.expectation.validate_runtime(&metrics).is_err());
     }
     let unbound = super::super::oracle::ActiveIndexExpectations::new(vec![(
-        super::super::registry::IndexOracle::ClaimGraph,
+        crate::index_registry::IndexOracle::ClaimGraph,
         2,
         0,
         fixture.expectation.watermark,

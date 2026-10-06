@@ -6,9 +6,9 @@ use cogniviumdb::DatabaseConfig;
 use cogniviumdb::model::{EvidenceInput, ObservationInput, TypedValue};
 
 use super::super::executor::execute;
-use super::super::registry::select;
 use super::*;
 use crate::cli::{Cli, Command};
+use crate::index_registry::select;
 use crate::profile;
 use crate::window_program::{MutationKind, ProgramKind, TenantScope, WindowProgram};
 use crate::worker_latency::OperationLatencyRecorder;

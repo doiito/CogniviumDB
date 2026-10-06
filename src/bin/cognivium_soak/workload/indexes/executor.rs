@@ -1,16 +1,19 @@
 use cognivium_index_catalog::LifecycleState;
 use cognivium_soak_certification::{
-    OperationCounts, OperationLatencyClass, SoakPlan, WindowRequest, WorkloadPlan,
+    AnalyticsMaintenance, OperationCounts, OperationLatencyClass, SoakPlan, WindowRequest,
+    WorkloadPlan,
 };
 use cogniviumdb::Database;
 
-use super::lifecycle::{execute_lifecycle, validate_planned_sequence};
+use super::graph_maintenance;
+use super::lifecycle::execute_lifecycle;
+use super::lifecycle_progress::LifecycleProgress;
 use super::oracle::ActiveIndexExpectations;
-use super::registry::{IndexOracle, select, specs};
 use crate::error::{AppError, Result};
+use crate::index_registry::{IndexOracle, specs};
 use crate::oracle::WindowOracle;
 use crate::runtime_config::RuntimeConfig;
-use crate::window_program::{MutationKind, WindowProgram};
+use crate::window_program::{LifecyclePurpose, WindowProgram};
 use crate::worker_latency::OperationLatencyRecorder;
 
 #[allow(clippy::too_many_arguments)]
@@ -28,25 +31,113 @@ pub(crate) fn execute(
     if let Some(runtime) = runtime {
         runtime.validate_plan(plan)?;
     }
-    if super::super::due(request.sequence, workload.index_every_windows)? {
-        let spec = *select(request.sequence, workload.index_every_windows)?;
-        ActiveIndexExpectations::ensure_supported(spec.oracle)?;
-        let build = program.mutation(MutationKind::IndexBuild, request.sequence, 0)?;
-        let activate = program.mutation(MutationKind::IndexActivate, request.sequence, 0)?;
-        let reclaim = program.mutation(MutationKind::IndexReclaim, request.sequence, 0)?;
-        validate_planned_sequence(build, activate, reclaim)?;
-
-        operation_latency.measure(OperationLatencyClass::Maintenance, || {
-            execute_lifecycle(
-                database, plan, workload, spec, build, activate, reclaim, runtime, oracle,
-            )
-        })?;
-        operations.index_operation = operations
-            .index_operation
-            .checked_add(1)
-            .ok_or_else(|| AppError::limit("index operation count overflows"))?;
+    request.validate(plan, workload)?;
+    if program.execution_sequence() != request.sequence {
+        return Err(AppError::corrupt(
+            "index plan differs from the window request",
+        ));
     }
-    collect_active_expectations(database)?
+    let maintenance = program.maintenance_plan()?;
+    let mut progress = LifecycleProgress::new(program)?;
+    let has_rotation = maintenance
+        .actions()
+        .any(|action| action.purpose() == LifecyclePurpose::Rotation);
+    let next_index_count = operations
+        .index_operation
+        .checked_add(u64::from(has_rotation))
+        .ok_or_else(|| AppError::limit("index operation count overflows"))?;
+    let next_graph_count = operations
+        .graph_query
+        .checked_add(u64::from(!matches!(
+            maintenance.analytics(),
+            AnalyticsMaintenance::NotDue
+        )))
+        .ok_or_else(|| AppError::limit("graph maintenance operation count overflows"))?;
+    let execute_action = |action, oracle: &mut WindowOracle| {
+        execute_lifecycle(database, plan, workload, action, program, runtime, oracle)
+    };
+    let expectation = match maintenance.analytics() {
+        AnalyticsMaintenance::NotDue => {
+            for action in maintenance.actions().copied() {
+                if action.purpose() != LifecyclePurpose::Rotation {
+                    return Err(AppError::corrupt(
+                        "non-periodic window contains a periodic lifecycle",
+                    ));
+                }
+                operation_latency.measure(OperationLatencyClass::Maintenance, || {
+                    progress.record(execute_action(action, oracle)?)
+                })?;
+                operations.index_operation = next_index_count;
+            }
+            progress.finish(database)?;
+            collect_active_expectations(database)?
+        }
+        AnalyticsMaintenance::Separate { .. } => {
+            let mut actions = maintenance.actions().copied().peekable();
+            if actions
+                .peek()
+                .is_some_and(|action| action.purpose() == LifecyclePurpose::Rotation)
+            {
+                let action = actions
+                    .next()
+                    .ok_or_else(|| AppError::corrupt("ordinary action disappeared"))?;
+                operation_latency.measure(OperationLatencyClass::Maintenance, || {
+                    progress.record(execute_action(action, oracle)?)
+                })?;
+                operations.index_operation = next_index_count;
+            }
+            let fresh = operation_latency.measure(OperationLatencyClass::Query, || {
+                for action in actions {
+                    if action.purpose() == LifecyclePurpose::Rotation {
+                        return Err(AppError::corrupt(
+                            "ordinary lifecycle follows periodic work",
+                        ));
+                    }
+                    progress.record(execute_action(action, oracle)?)?;
+                }
+                graph_maintenance::read_fresh(
+                    database,
+                    workload,
+                    program,
+                    progress.finish(database)?,
+                    oracle,
+                )
+            })?;
+            operations.graph_query = next_graph_count;
+            Some(fresh)
+        }
+        AnalyticsMaintenance::ReuseRotation { slot } => {
+            let mut actions = maintenance.actions().copied();
+            let action = actions
+                .next()
+                .filter(|action| {
+                    action.purpose() == LifecyclePurpose::Rotation && action.slot() == slot
+                })
+                .ok_or_else(|| {
+                    AppError::corrupt("shared graph refresh has no matching rotation")
+                })?;
+            if actions.next().is_some() {
+                return Err(AppError::corrupt(
+                    "shared graph refresh repeats lifecycle work",
+                ));
+            }
+            let fresh = operation_latency.measure_followed(
+                OperationLatencyClass::Query,
+                Some(OperationLatencyClass::Maintenance),
+                || {
+                    progress.record(execute_action(action, oracle)?)?;
+                    Ok((progress.finish(database)?, oracle))
+                },
+                |(completed, oracle)| {
+                    graph_maintenance::read_fresh(database, workload, program, completed, oracle)
+                },
+            )?;
+            operations.index_operation = next_index_count;
+            operations.graph_query = next_graph_count;
+            Some(fresh)
+        }
+    };
+    expectation
         .map(|expectation| {
             expectation
                 .bind_query_plan(plan, workload)?
@@ -63,10 +154,15 @@ pub(crate) fn collect_active_expectations(
     let health = database.index_health("system")?;
     for spec in specs()? {
         let records = database.index_generations("system", spec.index_id)?;
-        if let Some(active) = records
+        let mut active_records = records
             .iter()
-            .find(|record| record.state == LifecycleState::Active)
-        {
+            .filter(|record| record.state == LifecycleState::Active);
+        if let Some(active) = active_records.next() {
+            if active_records.next().is_some() {
+                return Err(AppError::corrupt(
+                    "index expectation has multiple active generations",
+                ));
+            }
             ActiveIndexExpectations::ensure_supported(spec.oracle)?;
             let fresh = if spec.oracle == IndexOracle::GraphAnalytics {
                 let runtime = health

@@ -7,11 +7,13 @@ use cogniviumdb::model::{
     IndexActivationRequest, IndexBuildRequest, IndexReclaimRequest, ManagedWriteResponse,
 };
 
-use super::registry::{IndexConfigContext, IndexLifecycleSpec, IndexOracle, provider_config};
 use crate::error::{AppError, Result};
+use crate::index_registry::{
+    IndexConfigContext, IndexLifecycleSpec, IndexOracle, provider_config, spec_for_slot,
+};
 use crate::oracle::WindowOracle;
 use crate::runtime_config::RuntimeConfig;
-use crate::window_program::PlannedMutation;
+use crate::window_program::{PlannedIndexLifecycle, PlannedMutation, WindowProgram};
 
 const RECLAIM_QUARANTINE_GRACE_SECONDS: u64 = 3_600;
 
@@ -20,13 +22,14 @@ pub(super) fn execute_lifecycle(
     database: &Database,
     plan: &SoakPlan,
     workload: &WorkloadPlan,
-    spec: IndexLifecycleSpec,
-    build: &PlannedMutation,
-    activate: &PlannedMutation,
-    reclaim: &PlannedMutation,
+    action: PlannedIndexLifecycle,
+    program: &WindowProgram,
     runtime: Option<&RuntimeConfig>,
     oracle: &mut WindowOracle,
-) -> Result<()> {
+) -> Result<VerifiedLifecycle> {
+    let spec = *spec_for_slot(action.slot())?;
+    let [build, activate, reclaim] = action.mutations(program)?;
+    validate_planned_sequence(build, activate, reclaim)?;
     let mut context = config_context(database, spec)?;
     context.learned_sparse = runtime.and_then(RuntimeConfig::learned_sparse);
     let config = provider_config(&spec, plan, workload, context)?;
@@ -167,35 +170,66 @@ pub(super) fn execute_lifecycle(
             "non-persistent index lifecycle target lacks an artifact-free structural scrub",
         ));
     }
-    let health = database.index_health("system")?;
-    let runtime = health
-        .iter()
-        .find(|record| record.index_id == spec.index_id)
-        .ok_or_else(|| AppError::corrupt("active index is absent from runtime health"))?;
-    if runtime.runtime_generation != target_generation
-        || runtime.catalog_generation != Some(target_generation)
-        || runtime.runtime_watermark != reclaim.expected_commit_seq
-        || runtime.catalog_watermark != Some(reclaim.expected_commit_seq)
-        || !matches!(
-            runtime.status,
-            cogniviumdb::model::IndexHealthStatus::Healthy
-        )
-    {
-        return Err(AppError::corrupt(
-            "active index runtime, catalog or watermark differs from the window plan",
-        ));
-    }
-
-    oracle.managed_write(b"index-build", build, &built_replay);
-    oracle.managed_write(b"index-activate", activate, &activated_replay);
-    oracle.managed_write(b"index-reclaim", reclaim, &reclaimed_replay.transaction);
+    let verified = VerifiedLifecycle {
+        action,
+        generation: target_generation,
+    };
+    // This is a live observation, not proof of any subsequent committed action.
+    // The coordinator must consume every planned receipt before final acceptance.
+    verified.validate_at(database, database.metrics()?.commit_seq)?;
+    let [
+        build_domain,
+        activate_domain,
+        reclaim_domain,
+        reclaimed_domain,
+    ] = action.oracle_domains();
+    oracle.managed_write(build_domain, build, &built_replay);
+    oracle.managed_write(activate_domain, activate, &activated_replay);
+    oracle.managed_write(reclaim_domain, reclaim, &reclaimed_replay.transaction);
     oracle.maintenance(
-        b"index-reclaimed-generations",
+        reclaimed_domain,
         reclaim.expected_commit_seq,
         u64::try_from(reclaimed.reclaimed_generations.len())
             .map_err(|_| AppError::limit("reclaimed generation count exceeds u64"))?,
     );
-    Ok(())
+    Ok(verified)
+}
+
+/// Created only after all three exact durable response pairs and artifact checks.
+#[derive(Debug)]
+pub(super) struct VerifiedLifecycle {
+    action: PlannedIndexLifecycle,
+    generation: u64,
+}
+
+impl VerifiedLifecycle {
+    pub(super) const fn action(&self) -> PlannedIndexLifecycle {
+        self.action
+    }
+
+    pub(super) fn validate_at(&self, database: &Database, head: u64) -> Result<()> {
+        let spec = spec_for_slot(self.action.slot())?;
+        let health = database.index_health("system")?;
+        let mut matching = health
+            .iter()
+            .filter(|record| record.index_id == spec.index_id);
+        let runtime = matching
+            .next()
+            .ok_or_else(|| AppError::corrupt("active index is absent from runtime health"))?;
+        if matching.next().is_some()
+            || runtime.runtime_generation != self.generation
+            || runtime.catalog_generation != Some(self.generation)
+            || runtime.runtime_watermark != head
+            || runtime.catalog_watermark != Some(head)
+            || runtime.status != cogniviumdb::model::IndexHealthStatus::Healthy
+        {
+            return Err(AppError::corrupt(format!(
+                "active index runtime, catalog or watermark differs from the verified frontier: index={}, generation={}, head={head}, health={runtime:?}",
+                spec.index_id, self.generation,
+            )));
+        }
+        Ok(())
+    }
 }
 
 fn config_context(database: &Database, spec: IndexLifecycleSpec) -> Result<IndexConfigContext<'_>> {
