@@ -2,6 +2,8 @@
 
 状态：Living document。每个 `Complete` 必须同时有实现、自动化测试和运维边界；只有 SPI 或设计不得标记完成。
 
+本开发分支最新状态（2026-10-06）：ADR-0368设计`e80ea4b3`后以`43d5122d`/`53151d7a`实现第八槽运行配置绑定、三提交接入和独立稀疏查询证明。[第八槽验收](SOAK_PRODUCTION_LEARNED_SPARSE_INDEX_LIFECYCLE_VERIFICATION.md)的严格Clippy已通过，原七槽/21前缀完整soak回归仍在执行，33窗口真实模型专项尚待执行。代码未合入主线，不能把下列主线“第八槽尚未接入”误读为本分支没有实现，也不能把实现记为验收通过。主线`b436d9e2`完整重检已因两项TTL创建时间前提失败而终结；其ADR-0369测试时钟修复与新组合另行验证，不属于本分支冻结源码。
+
 最近同步：2026-10-06。前六个生产索引轮转槽已完成软件验收；第六槽实现提交`04cb03c`通过25窗口/18前缀专项、
 strict Clippy、production build、SDK/E2E、ARM64交叉检查及完整workspace回归（含660场既有Core故障恢复矩阵）。
 第七槽Memory temporal的29窗口/七槽21前缀专项及`c35f7e9d`组合软件回归已通过；learned-sparse第八槽尚未接入。完整profile、专属故障/性能、双原生和长稳门禁仍开放。
