@@ -83,13 +83,13 @@ struct PreserveOnFailure(Option<Fixture>);
 
 impl Drop for PreserveOnFailure {
     fn drop(&mut self) {
-        if std::thread::panicking() {
-            if let Some(fixture) = self.0.take() {
-                eprintln!(
-                    "retained sparse rotation fixture: {}",
-                    fixture.directory.keep().display()
-                );
-            }
+        if std::thread::panicking()
+            && let Some(fixture) = self.0.take()
+        {
+            eprintln!(
+                "retained sparse rotation fixture: {}",
+                fixture.directory.keep().display()
+            );
         }
     }
 }
