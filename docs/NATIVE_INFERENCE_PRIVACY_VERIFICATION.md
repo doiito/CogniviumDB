@@ -65,6 +65,8 @@ HTTP夹具已按设计`473fe314`修复：统一command显式设置规范值，se
 分别通过（18.76、13.47、195.47秒），08:22:41 UTC顺序链退出0。八槽head仍为728/748，三个提交前缀均收敛到728，
 base/delta、原库重开及backup/restore均通过；未增加4 GiB父预算或3 GiB模型预留。
 `recheck/combined-source.txt`绑定`578ca85e`，dirty记录只有用户原有`.gitignore`修改，不计为干净树性能报告。
-同源码完整workspace在08:22:41 UTC启动，production/SDK/ABI/E2E尚未执行，不能把进行中记为通过。
+同源码完整workspace在08:22:41 UTC启动，08:38:50 UTC退出101：resource-governor 40通过/2失败/3忽略，
+失败是公平轮转与紧急请求先行的顺序断言；production/SDK/ABI/E2E未执行。ADR-0375另行先设计再修复，
+不回退隐私准入、不以隔离组件42项重检通过覆盖完整组合失败。
 即使上述通过，也只约束受测固定原生二进制；原生ARM64、独立安全审计、真实物理介质和长稳另行验收。
 旧工作树中的`:memory:.ses`保留，没有证明历史实际外传，不以删除或忽略文件代替修复。
