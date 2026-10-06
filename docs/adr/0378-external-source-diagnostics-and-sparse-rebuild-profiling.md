@@ -1,6 +1,6 @@
 # ADR 0378：外部构建源诊断与稀疏重建性能验证
 
-- 状态：Accepted / design only
+- 状态：Partial / diagnostics and bounded batch source implemented; acceptance pending
 - 日期：2026-10-06
 - 关联：ADR-0377；两轮真实模型、父预算、可扩展索引SPI
 

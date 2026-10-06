@@ -159,4 +159,93 @@ mod tests {
         assert_eq!(activity.elapsed.as_micros(), 12);
         assert_eq!(activity.max_elapsed.as_nanos(), 123);
     }
+
+    #[test]
+    fn nonempty_projection_is_borrowed_unchanged_without_pulls() {
+        use cognivium_common::Digest;
+        use cognivium_types::ProviderId;
+        struct Projected(ExternalBuildProjection);
+        impl IndexDeltaSource for Projected {
+            fn shape(&self) -> ExternalBuildSourceShape {
+                Source { calls: 0 }.shape()
+            }
+            fn projection(&self) -> Option<&ExternalBuildProjection> {
+                Some(&self.0)
+            }
+            fn next(&mut self) -> Result<Option<IndexDelta>> {
+                panic!("unexpected pull")
+            }
+        }
+        let mut source = Projected(ExternalBuildProjection {
+            provider: ProviderId::parse("fixture.projection").unwrap(),
+            config_digest: Digest::blake3(b"config"),
+            source_snapshot: CommitSeq(17),
+            source_records: 0,
+            source_bytes: 0,
+            source_tenant_bytes: 0,
+            source_resource_id_bytes: 0,
+            maximum_tenant_bytes: 0,
+            maximum_resource_id_bytes: 0,
+            maximum_primary_records: 0,
+            maximum_primary_payload_bytes: 0,
+            maximum_primary_record_bytes: 0,
+            maximum_primary_batch_memory_bytes: 0,
+            maximum_auxiliary_records: 0,
+            maximum_auxiliary_payload_bytes: 0,
+            maximum_auxiliary_record_bytes: 0,
+            projection_digest: Digest::blake3(b"projection"),
+        });
+        source.0.validate(source.shape()).unwrap();
+        let expected = std::ptr::from_ref(&source.0);
+        let observed = ObservedSource::new(&mut source);
+        assert_eq!(std::ptr::from_ref(observed.projection().unwrap()), expected);
+        assert_eq!(observed.activity.calls, 0);
+    }
+
+    #[test]
+    #[ignore = "explicit optimized CPU-only paired observation cost measurement"]
+    fn observation_cpu_overhead_paired_measurement() {
+        use std::hint::black_box;
+        const CALLS: usize = 1_000_000;
+        fn measure(observe: bool) -> f64 {
+            let mut source = Source { calls: 0 };
+            let started = Instant::now();
+            if observe {
+                let mut observed = ObservedSource::new(&mut source);
+                let dynamic: &mut dyn IndexDeltaSource = &mut observed;
+                for _ in 0..CALLS {
+                    assert!(black_box(&mut *dynamic).next().unwrap().is_none());
+                }
+                assert_eq!(observed.activity.calls, CALLS as u64);
+                assert_eq!(observed.activity.errors, 0);
+            } else {
+                let dynamic: &mut dyn IndexDeltaSource = &mut source;
+                for _ in 0..CALLS {
+                    assert!(black_box(&mut *dynamic).next().unwrap().is_none());
+                }
+            }
+            assert_eq!(source.calls, CALLS);
+            started.elapsed().as_nanos() as f64 / CALLS as f64
+        }
+        measure(false);
+        measure(true);
+        let mut differences = Vec::new();
+        for pair in 0..30 {
+            let (plain, observed) = if pair % 2 == 0 {
+                (measure(false), measure(true))
+            } else {
+                let observed = measure(true);
+                (measure(false), observed)
+            };
+            eprintln!(
+                "source_observer pair={pair} calls={CALLS} plain_ns={plain:.3} observed_ns={observed:.3}"
+            );
+            differences.push(observed - plain);
+        }
+        differences.sort_by(f64::total_cmp);
+        eprintln!(
+            "source_observer CPU-only added_ns_p50={:.3} added_ns_p95={:.3}; no storage/RSS/SLA claim",
+            differences[14], differences[28]
+        );
+    }
 }
