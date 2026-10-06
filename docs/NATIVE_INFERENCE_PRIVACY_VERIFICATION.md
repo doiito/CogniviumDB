@@ -1,6 +1,6 @@
 # 原生推理隐私准入验证
 
-日期：2026-10-06。状态：Partial；本地实现，发布阻断未关闭。
+日期：2026-10-06。状态：Partial；实现与本记录同批提交，专项通过，完整组合发布阻断未关闭。
 先行设计 `0e690ce3`、supervisor细化 `dd110d04`，均早于实现。
 
 ## 实现边界
@@ -22,10 +22,36 @@ Linux原生加载入口在文件打开、hash、动态加载和已初始化快�
   两项新单元覆盖缺失/空/非规范/非UTF-8及错误脱敏；集成测试启动四个新进程，分别缺失、0、true、1，
   前三种在原生I/O之前拒绝，规范1继续到预期不存在文件错误；资源预算不变。
   四种子场景是1个集成测试，不重复计数。库文档测试0项。
+- `supervisor.log`：最小环境继承1项通过；未启用不增加变量，启用只增加所需变量一次，显式继承项原样保留。
+- `before-engine-admission.log`：既有matching-pipeline测试在缺失隐私变量时未到达原生文件准入，按原断言失败。
+  设计细化后拆成两个独立子进程：缺失变量必须返回隐私错误，规范1必须继续到缺失库错误；均要求父内存归零。
+  没有把原断言改成接受两类错误，也没有设置宿主全局环境。
+- `engine-admission.log`：Engine/config稀疏准入18项通过（0.65秒），含双子进程、错误身份优先及父资源归零。
+- `before-supervisor-process.log`：隐私前置后原配置进程测试1通过/2失败，失败是夹具未声明规范环境的前提问题。
+  按先行细化 `0c4a6501`仅在子进程夹具设置规范环境，旧身份/封存错误和快照不变断言保留；
+  `supervisor-process.log`的4项全部通过（1.44秒），含新隐私拒绝早于accelerator恢复/worker发布的四种负例。
+- `clippy-final.log`完整workspace/all-target/all-feature严格Clippy通过；`arm64-cross-final.log`固定GCC
+  ARM64交叉通过，非原生执行。`architecture-final.log`、`formal-docs-final.log`及格式检查通过。
+- `engine-privacy.log`首次轨迹因沙箱禁止ptrace失败，空trace不是通过证据。
+  取得沙箱外执行权限后，`engine-privacy-native.log`真实Engine专项1项通过（18.35秒）。
+  `engine-privacy-native.trace`包含9,129行文件/网络系统调用，IPv4/IPv6及已知遥测路径匹配均为零。
+  tar夹具准备有本机NSS的AF_UNIX IPC，因此不声称“没有任何socket调用”。
+  原生库BLAKE3为`1237b3b4730080f918c40b05f5553875e928df450eebae760cf6a4a883a72409`，
+  pipeline为`2fe2916fe8e9b8e8dcb43bbfed3d378ff8dfce7d6b21751c600b23d7f2863ef7`；固定资产仍按fixture独立校验。
+  真实单条/batch、raw-logit oracle、Engine build/activate、tenant隔离、delta/upsert/delete、替代/rollback、
+  FullArtifact、重开追平和backup/restore全部通过；这不是HTTP或33窗口重验。
+
+轨迹直接运行`cargo test --test sparse_real_model --no-run --message-format=json`返回的测试可执行文件，
+不把cargo编译混入原生加载观察。设置`ORT_DISABLE_TELEMETRY=1`后以
+`strace -f -qq -s 256 -e trace=%network,%file`运行
+`--ignored --exact real_offline_sparse_model_acceptance --nocapture`。
+通过`env -u`取消CI、TF_BUILD、GITHUB_ACTIONS、GITLAB_CI、CIRCLECI、TRAVIS、JENKINS_URL、
+CODEBUILD_BUILD_ID、BUILDKITE、TEAMCITY_VERSION、APPVEYOR、BITBUCKET_BUILD_NUMBER、
+SYSTEM_TEAMFOUNDATIONCOLLECTIONURI和ORT_RUNNING_UNIT_TESTS，避免测试专用豁免掩盖生产退出条件。
+该观察不等于任意库、宿主预加载或系统服务的独立安全审计。
 
 ## 尚未取得的证据
 
-实现未提交；supervisor最小继承测试、固定真实模型在取消CI/内部测试豁免后的独立文件/网络系统调用轨迹、
-Engine/HTTP/33窗口重验、严格Clippy、ARM64交叉及合并后完整workspace/production/SDK/ABI/E2E待完成。
+HTTP/33窗口重验及合并后完整workspace/production/SDK/ABI/E2E待完成。
 即使上述通过，也只约束受测固定原生二进制；原生ARM64、独立安全审计、真实物理介质和长稳另行验收。
 旧工作树中的`:memory:.ses`保留，没有证明历史实际外传，不以删除或忽略文件代替修复。

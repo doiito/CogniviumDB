@@ -19,6 +19,9 @@ use crate::runtime_config::{RuntimeConfig, validate_expected_formats};
 pub fn run(args: &RunArgs) -> Result<()> {
     let roots = RuntimeRoots::existing(&args.roots)?;
     let sparse = args.roots.learned_sparse.load(&Default::default())?;
+    if sparse.is_some() {
+        cognivium_learned_sparse_fastembed::require_native_privacy()?;
+    }
     let mut store = SoakStore::open_checked(&roots.control, |plan, workload| {
         validate_expected_formats(plan)?;
         RuntimeConfig::new(&roots, workload, sparse.clone())
@@ -44,7 +47,7 @@ pub fn run(args: &RunArgs) -> Result<()> {
     let process_config = ProcessExecutorConfig::new(
         program,
         fixed_arguments,
-        args.inherit_env.clone(),
+        worker_environment(&args.inherit_env, sparse.is_some()),
         ProcessLimits {
             poll_interval: Duration::from_millis(args.poll_interval_ms),
             terminate_grace: Duration::from_millis(args.terminate_grace_ms),
@@ -76,6 +79,15 @@ pub fn run(args: &RunArgs) -> Result<()> {
             .ok_or_else(|| AppError::limit("supervisor attempt count overflows"))?;
         print_step(&step, authority_recovery)?;
     }
+}
+
+fn worker_environment(explicit: &[String], sparse_enabled: bool) -> Vec<String> {
+    let mut names = explicit.to_vec();
+    let required = cognivium_learned_sparse_fastembed::NATIVE_TELEMETRY_OPT_OUT;
+    if sparse_enabled && !names.iter().any(|name| name == required) {
+        names.push(required.to_owned());
+    }
+    names
 }
 
 fn complete(
@@ -231,6 +243,16 @@ const fn decision_name(decision: CertificationDecision) -> &'static str {
 mod tests {
     use super::*;
     use clap::Parser;
+
+    #[test]
+    fn sparse_worker_inherits_only_the_required_privacy_flag_once() {
+        let flag = cognivium_learned_sparse_fastembed::NATIVE_TELEMETRY_OPT_OUT.to_owned();
+        assert!(worker_environment(&[], false).is_empty());
+        assert_eq!(worker_environment(&[], true), vec![flag.clone()]);
+        let explicit = vec!["PATH".to_owned(), flag];
+        assert_eq!(worker_environment(&explicit, true), explicit);
+        assert_eq!(worker_environment(&explicit, false), explicit);
+    }
 
     #[test]
     fn worker_configuration_path_is_forwarded_as_a_single_argument() {

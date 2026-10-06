@@ -2,6 +2,8 @@
 
 ADR-0367真实模型服务专项与Engine专项共用显式入口：
 `bash scripts/test-sparse-real-model.sh ABSOLUTE_ASSET_DIR EXISTING_PERSISTENT_TEST_ROOT`。
+ADR-0374要求原生加载前完整退出遥测，脚本为子进程设置`ORT_DISABLE_TELEMETRY=1`；手动运行任何真实模型
+测试或启用稀疏模型的服务时也必须在启动前设置。缺失或非规范值按`SPARSE_NATIVE_PRIVACY`失败关闭，不依赖CI标记。
 脚本顺序执行两项ignored测试，缺少资产失败，不下载模型、不回退假producer；
 普通workspace仅执行ready日志身份单元，不把两项ignored算作通过。
 真实HTTP专项使用Cargo构建的daemon、公开Rust SDK和管理HTTP合同，覆盖配置CLI/env、认证、

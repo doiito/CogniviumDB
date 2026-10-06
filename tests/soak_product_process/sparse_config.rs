@@ -3,6 +3,7 @@ use super::*;
 use std::path::PathBuf;
 
 const CONFIG_ENV: &str = "COGNIVIUM_LEARNED_SPARSE_CONFIG";
+const PRIVACY_ENV: &str = cognivium_learned_sparse_fastembed::NATIVE_TELEMETRY_OPT_OUT;
 const EXAMPLE: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/examples/config/learned-sparse.json"
@@ -48,16 +49,20 @@ impl Case {
 
     fn command(&self, action: &str) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_cognivium-soak"));
-        command.env_remove(CONFIG_ENV).arg(action).args([
-            "--control-root",
-            text(&self.control),
-            "--database-root",
-            text(&self.database),
-            "--backup-root",
-            text(&self.backups),
-            "--restore-root",
-            text(&self.restores),
-        ]);
+        command
+            .env(PRIVACY_ENV, "1")
+            .env_remove(CONFIG_ENV)
+            .arg(action)
+            .args([
+                "--control-root",
+                text(&self.control),
+                "--database-root",
+                text(&self.database),
+                "--backup-root",
+                text(&self.backups),
+                "--restore-root",
+                text(&self.restores),
+            ]);
         if action == "init" {
             command.args([
                 "--revision",
@@ -149,6 +154,33 @@ fn malformed_cli_and_environment_configuration_never_publish_database_or_control
         }
     }
     assert!(!case.control.exists());
+}
+
+#[test]
+fn native_privacy_rejection_precedes_control_recovery_and_worker_publication() {
+    let case = Case::new();
+    success(case.command("init").env(CONFIG_ENV, &case.configuration));
+    fs::write(
+        case.control.join("state/authority/slot-0.bin"),
+        b"damaged accelerator requiring recovery",
+    )
+    .unwrap();
+    let before = snapshot(case.temporary.path());
+    for value in [None, Some("0"), Some("true"), Some("private-opt-out-value")] {
+        let mut command = case.command("run");
+        command
+            .env(CONFIG_ENV, &case.configuration)
+            .args(["--max-attempts", "0"]);
+        if let Some(value) = value {
+            command.env(PRIVACY_ENV, value);
+        } else {
+            command.env_remove(PRIVACY_ENV);
+        }
+        let rejected = failure(&mut command, "SPARSE_NATIVE_PRIVACY");
+        assert!(!String::from_utf8_lossy(&rejected.stderr).contains("private-opt-out-value"));
+        assert_eq!(snapshot(case.temporary.path()), before);
+        assert!(fs::read_dir(&case.database).unwrap().next().is_none());
+    }
 }
 
 #[test]
