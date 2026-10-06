@@ -35,6 +35,8 @@ import type {
   QueryIteratorOptions,
   SemanticExport,
 } from "./models.js";
+import { parseManagedWriteResponse, parseMemoryList, parseMemorySearchResponse, parseMemoryTtlReapResponse, parseMemoryFeedbackSearchResponse, parseMemoryFeedbackRecord, parseMemoryConsolidationRecord } from "./memory.js";
+import type { ManagedWriteResponse, MemoryRecord, MemorySearchResponse, MemoryTtlReapResponse, MemoryFeedbackSearchResponse, MemoryFeedbackRecord, MemoryConsolidationRecord } from "./memory-models.js";
 import { parseQueryPage, validateIteratorLimits } from "./pagination.js";
 import { parseEvidenceBundle } from "./retrieval.js";
 import { FetchTransport, type Transport } from "./transport.js";
@@ -160,48 +162,48 @@ export class Client {
     return this.#json(UPSERT_SEMANTIC_DOCUMENT, request, mutation(options));
   }
 
-  upsertMemory(request: JsonObject, options: MutationOptions): Promise<JsonValue> {
-    return this.#json(UPSERT_MEMORY, request, mutation(options));
+  upsertMemory(request: JsonObject, options: MutationOptions): Promise<ManagedWriteResponse> {
+    return this.#json(UPSERT_MEMORY, request, mutation(options)).then(parseManagedWriteResponse);
   }
 
-  listMemories(agentId?: string, options: CallOptions = {}): Promise<JsonValue> {
-    return this.#json(listMemories(agentId), undefined, call(options));
+  listMemories(agentId?: string, options: CallOptions = {}): Promise<readonly MemoryRecord[]> {
+    return this.#json(listMemories(agentId), undefined, call(options)).then(parseMemoryList);
   }
 
-  searchMemories(request: JsonObject, options: CallOptions = {}): Promise<JsonValue> {
-    return this.#json(SEARCH_MEMORIES, request, call(options));
+  searchMemories(request: JsonObject, options: CallOptions = {}): Promise<MemorySearchResponse> {
+    return this.#json(SEARCH_MEMORIES, request, call(options)).then(parseMemorySearchResponse);
   }
 
-  reapExpiredMemories(request: JsonObject, options: MutationOptions): Promise<JsonValue> {
-    return this.#json(REAP_EXPIRED_MEMORIES, request, mutation(options));
+  reapExpiredMemories(request: JsonObject, options: MutationOptions): Promise<MemoryTtlReapResponse> {
+    return this.#json(REAP_EXPIRED_MEMORIES, request, mutation(options)).then(parseMemoryTtlReapResponse);
   }
 
-  deleteMemory(memoryId: string, request: JsonObject, options: MutationOptions): Promise<JsonValue> {
-    return this.#json(deleteMemory(memoryId), request, mutation(options));
+  deleteMemory(memoryId: string, request: JsonObject, options: MutationOptions): Promise<ManagedWriteResponse> {
+    return this.#json(deleteMemory(memoryId), request, mutation(options)).then(parseManagedWriteResponse);
   }
 
-  recordMemoryFeedback(request: JsonObject, options: MutationOptions): Promise<JsonValue> {
-    return this.#json(RECORD_MEMORY_FEEDBACK, request, mutation(options));
+  recordMemoryFeedback(request: JsonObject, options: MutationOptions): Promise<ManagedWriteResponse> {
+    return this.#json(RECORD_MEMORY_FEEDBACK, request, mutation(options)).then(parseManagedWriteResponse);
   }
 
-  recordReviewedMemoryFeedback(request: JsonObject, options: MutationOptions): Promise<JsonValue> {
-    return this.#json(RECORD_REVIEWED_MEMORY_FEEDBACK, request, mutation(options));
+  recordReviewedMemoryFeedback(request: JsonObject, options: MutationOptions): Promise<ManagedWriteResponse> {
+    return this.#json(RECORD_REVIEWED_MEMORY_FEEDBACK, request, mutation(options)).then(parseManagedWriteResponse);
   }
 
-  searchMemoryFeedback(request: JsonObject, options: CallOptions = {}): Promise<JsonValue> {
-    return this.#json(SEARCH_MEMORY_FEEDBACK, request, call(options));
+  searchMemoryFeedback(request: JsonObject, options: CallOptions = {}): Promise<MemoryFeedbackSearchResponse> {
+    return this.#json(SEARCH_MEMORY_FEEDBACK, request, call(options)).then(parseMemoryFeedbackSearchResponse);
   }
 
-  getMemoryFeedback(feedbackId: string, options: CallOptions = {}): Promise<JsonValue> {
-    return this.#json(getMemoryFeedback(feedbackId), undefined, call(options));
+  getMemoryFeedback(feedbackId: string, options: CallOptions = {}): Promise<MemoryFeedbackRecord> {
+    return this.#json(getMemoryFeedback(feedbackId), undefined, call(options)).then(parseMemoryFeedbackRecord);
   }
 
-  consolidateMemory(request: JsonObject, options: MutationOptions): Promise<JsonValue> {
-    return this.#json(CONSOLIDATE_MEMORY, request, mutation(options));
+  consolidateMemory(request: JsonObject, options: MutationOptions): Promise<ManagedWriteResponse> {
+    return this.#json(CONSOLIDATE_MEMORY, request, mutation(options)).then(parseManagedWriteResponse);
   }
 
-  getMemoryConsolidation(consolidationId: string, options: CallOptions = {}): Promise<JsonValue> {
-    return this.#json(getMemoryConsolidation(consolidationId), undefined, call(options));
+  getMemoryConsolidation(consolidationId: string, options: CallOptions = {}): Promise<MemoryConsolidationRecord> {
+    return this.#json(getMemoryConsolidation(consolidationId), undefined, call(options)).then(parseMemoryConsolidationRecord);
   }
 
   outbox(options: OutboxOptions = {}): Promise<JsonValue> {

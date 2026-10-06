@@ -1,0 +1,506 @@
+{
+  "managed_write": {
+    "id": "memory-1",
+    "version": 1,
+    "commit_seq": 7,
+    "trace_id": "trace-1",
+    "idempotent_replay": false
+  },
+  "memories": [
+    {
+      "id": "memory-1",
+      "tenant_id": "tenant-a",
+      "kind": "working",
+      "agent_id": "agent-1",
+      "content": {
+        "note": "记忆"
+      },
+      "text": "",
+      "source_digest": "sha256:memory",
+      "provenance_ids": [],
+      "event_time": -1,
+      "expires_at": 100,
+      "version": 1,
+      "system_from": 7,
+      "system_to": null,
+      "deleted": false
+    },
+    {
+      "id": "memory-2",
+      "tenant_id": "tenant-a",
+      "kind": "episodic",
+      "agent_id": "agent-1",
+      "content": {
+        "note": "记忆"
+      },
+      "text": "",
+      "source_digest": "sha256:memory",
+      "provenance_ids": [],
+      "event_time": -1,
+      "expires_at": null,
+      "version": 1,
+      "system_from": 7,
+      "system_to": null,
+      "deleted": false
+    },
+    {
+      "id": "memory-3",
+      "tenant_id": "tenant-a",
+      "kind": "procedural",
+      "agent_id": "agent-1",
+      "content": {
+        "note": "记忆"
+      },
+      "text": "",
+      "source_digest": "sha256:memory",
+      "provenance_ids": [],
+      "event_time": -1,
+      "expires_at": null,
+      "version": 1,
+      "system_from": 7,
+      "system_to": null,
+      "deleted": false
+    },
+    {
+      "id": "memory-4",
+      "tenant_id": "tenant-a",
+      "kind": "reflective",
+      "agent_id": "agent-1",
+      "content": {
+        "note": "记忆"
+      },
+      "text": "",
+      "source_digest": "sha256:memory",
+      "provenance_ids": [],
+      "event_time": -1,
+      "expires_at": null,
+      "version": 1,
+      "system_from": 7,
+      "system_to": null,
+      "deleted": false,
+      "derivation": {
+        "consolidation_id": "consolidation-1",
+        "policy_id": "derive-lesson",
+        "policy_version": 1,
+        "source_memories": [
+          {
+            "memory_id": "memory-1",
+            "version": 1
+          }
+        ],
+        "proof_digest": {
+          "algorithm": "blake3",
+          "value": "0707070707070707070707070707070707070707070707070707070707070707"
+        }
+      }
+    }
+  ],
+  "tombstone": {
+    "id": "memory-1",
+    "tenant_id": "tenant-a",
+    "kind": "episodic",
+    "agent_id": "agent-1",
+    "content": {
+      "note": "记忆"
+    },
+    "text": "",
+    "source_digest": "sha256:memory",
+    "provenance_ids": [],
+    "event_time": -1,
+    "expires_at": null,
+    "version": 2,
+    "system_from": 7,
+    "system_to": 10,
+    "deleted": true
+  },
+  "search": {
+    "snapshot_seq": 9,
+    "effective_at": -1,
+    "records": [
+      {
+        "id": "memory-1",
+        "tenant_id": "tenant-a",
+        "kind": "working",
+        "agent_id": "agent-1",
+        "content": {
+          "note": "记忆"
+        },
+        "text": "",
+        "source_digest": "sha256:memory",
+        "provenance_ids": [],
+        "event_time": -1,
+        "expires_at": 100,
+        "version": 1,
+        "system_from": 7,
+        "system_to": null,
+        "deleted": false
+      },
+      {
+        "id": "memory-2",
+        "tenant_id": "tenant-a",
+        "kind": "episodic",
+        "agent_id": "agent-1",
+        "content": {
+          "note": "记忆"
+        },
+        "text": "",
+        "source_digest": "sha256:memory",
+        "provenance_ids": [],
+        "event_time": -1,
+        "expires_at": null,
+        "version": 1,
+        "system_from": 7,
+        "system_to": null,
+        "deleted": false
+      },
+      {
+        "id": "memory-3",
+        "tenant_id": "tenant-a",
+        "kind": "procedural",
+        "agent_id": "agent-1",
+        "content": {
+          "note": "记忆"
+        },
+        "text": "",
+        "source_digest": "sha256:memory",
+        "provenance_ids": [],
+        "event_time": -1,
+        "expires_at": null,
+        "version": 1,
+        "system_from": 7,
+        "system_to": null,
+        "deleted": false
+      },
+      {
+        "id": "memory-4",
+        "tenant_id": "tenant-a",
+        "kind": "reflective",
+        "agent_id": "agent-1",
+        "content": {
+          "note": "记忆"
+        },
+        "text": "",
+        "source_digest": "sha256:memory",
+        "provenance_ids": [],
+        "event_time": -1,
+        "expires_at": null,
+        "version": 1,
+        "system_from": 7,
+        "system_to": null,
+        "deleted": false,
+        "derivation": {
+          "consolidation_id": "consolidation-1",
+          "policy_id": "derive-lesson",
+          "policy_version": 1,
+          "source_memories": [
+            {
+              "memory_id": "memory-1",
+              "version": 1
+            }
+          ],
+          "proof_digest": {
+            "algorithm": "blake3",
+            "value": "0707070707070707070707070707070707070707070707070707070707070707"
+          }
+        }
+      }
+    ],
+    "trace": {
+      "access_operator": "memory-fulltext",
+      "fulltext_generation": 2,
+      "fulltext_watermark": 9,
+      "temporal_generation": null,
+      "temporal_watermark": null,
+      "fulltext_candidates": 4,
+      "attribute_candidates": null,
+      "temporal_candidates": null,
+      "intersection_candidates": null,
+      "authority_examined": 4,
+      "authority_matched": 4,
+      "expired_filtered": 0,
+      "fallback_reason": null
+    }
+  },
+  "search_minimal": {
+    "snapshot_seq": 9,
+    "effective_at": 0,
+    "records": []
+  },
+  "ttl": {
+    "batch_id": "batch-1",
+    "request_digest": "request-digest",
+    "candidate_digest": "candidate-digest",
+    "cutoff": 100,
+    "scanned": 2,
+    "reaped": 1,
+    "concurrent_skips": 1,
+    "commit_seq": 10,
+    "last_commit_seq": 10,
+    "next_after": {
+      "expires_at": 100,
+      "memory_id": "memory-1"
+    },
+    "deadline_exhausted": false,
+    "idempotent_replay": false
+  },
+  "ttl_minimal": {
+    "batch_id": "batch-1",
+    "request_digest": "request-digest",
+    "candidate_digest": "candidate-digest",
+    "cutoff": 100,
+    "scanned": 2,
+    "reaped": 1,
+    "concurrent_skips": 1,
+    "commit_seq": 10,
+    "last_commit_seq": null,
+    "deadline_exhausted": false,
+    "idempotent_replay": false
+  },
+  "feedbacks": [
+    {
+      "id": "feedback-1",
+      "tenant_id": "tenant-a",
+      "target": {
+        "target_type": "memory",
+        "memory_id": "memory-1",
+        "version": 1
+      },
+      "actor_kind": "user",
+      "actor_subject": "subject-1",
+      "authority": "authenticated",
+      "policy_generation": 1,
+      "security_context_digest": {
+        "algorithm": "blake3",
+        "value": "0707070707070707070707070707070707070707070707070707070707070707"
+      },
+      "signal": "helpful",
+      "reason": "",
+      "evidence_ids": [],
+      "execution_receipt_id": null,
+      "commit_seq": 9
+    },
+    {
+      "id": "feedback-2",
+      "tenant_id": "tenant-a",
+      "target": {
+        "target_type": "claim",
+        "claim_id": "claim-1",
+        "system_from": 7
+      },
+      "actor_kind": "agent",
+      "actor_subject": "subject-1",
+      "authority": "authenticated",
+      "policy_generation": 1,
+      "security_context_digest": {
+        "algorithm": "blake3",
+        "value": "0707070707070707070707070707070707070707070707070707070707070707"
+      },
+      "signal": "helpful",
+      "reason": "",
+      "evidence_ids": [],
+      "execution_receipt_id": null,
+      "commit_seq": 9
+    },
+    {
+      "id": "feedback-3",
+      "tenant_id": "tenant-a",
+      "target": {
+        "target_type": "evidence",
+        "evidence_id": "evidence-1",
+        "commit_seq": 7
+      },
+      "actor_kind": "reviewer",
+      "actor_subject": "subject-1",
+      "authority": "reviewed",
+      "policy_generation": 1,
+      "security_context_digest": {
+        "algorithm": "blake3",
+        "value": "0707070707070707070707070707070707070707070707070707070707070707"
+      },
+      "signal": "helpful",
+      "reason": "",
+      "evidence_ids": [],
+      "execution_receipt_id": null,
+      "commit_seq": 9
+    },
+    {
+      "id": "feedback-4",
+      "tenant_id": "tenant-a",
+      "target": {
+        "target_type": "query_answer",
+        "query_digest": "sha256:query",
+        "answer_digest": "sha256:answer",
+        "snapshot_seq": 7
+      },
+      "actor_kind": "system",
+      "actor_subject": "subject-1",
+      "authority": "authenticated",
+      "policy_generation": 1,
+      "security_context_digest": {
+        "algorithm": "blake3",
+        "value": "0707070707070707070707070707070707070707070707070707070707070707"
+      },
+      "signal": "helpful",
+      "reason": "",
+      "evidence_ids": [],
+      "execution_receipt_id": null,
+      "commit_seq": 9
+    }
+  ],
+  "feedback_search": {
+    "records": [
+      {
+        "id": "feedback-1",
+        "tenant_id": "tenant-a",
+        "target": {
+          "target_type": "memory",
+          "memory_id": "memory-1",
+          "version": 1
+        },
+        "actor_kind": "user",
+        "actor_subject": "subject-1",
+        "authority": "authenticated",
+        "policy_generation": 1,
+        "security_context_digest": {
+          "algorithm": "blake3",
+          "value": "0707070707070707070707070707070707070707070707070707070707070707"
+        },
+        "signal": "helpful",
+        "reason": "",
+        "evidence_ids": [],
+        "execution_receipt_id": null,
+        "commit_seq": 9
+      },
+      {
+        "id": "feedback-2",
+        "tenant_id": "tenant-a",
+        "target": {
+          "target_type": "claim",
+          "claim_id": "claim-1",
+          "system_from": 7
+        },
+        "actor_kind": "agent",
+        "actor_subject": "subject-1",
+        "authority": "authenticated",
+        "policy_generation": 1,
+        "security_context_digest": {
+          "algorithm": "blake3",
+          "value": "0707070707070707070707070707070707070707070707070707070707070707"
+        },
+        "signal": "helpful",
+        "reason": "",
+        "evidence_ids": [],
+        "execution_receipt_id": null,
+        "commit_seq": 9
+      },
+      {
+        "id": "feedback-3",
+        "tenant_id": "tenant-a",
+        "target": {
+          "target_type": "evidence",
+          "evidence_id": "evidence-1",
+          "commit_seq": 7
+        },
+        "actor_kind": "reviewer",
+        "actor_subject": "subject-1",
+        "authority": "reviewed",
+        "policy_generation": 1,
+        "security_context_digest": {
+          "algorithm": "blake3",
+          "value": "0707070707070707070707070707070707070707070707070707070707070707"
+        },
+        "signal": "helpful",
+        "reason": "",
+        "evidence_ids": [],
+        "execution_receipt_id": null,
+        "commit_seq": 9
+      },
+      {
+        "id": "feedback-4",
+        "tenant_id": "tenant-a",
+        "target": {
+          "target_type": "query_answer",
+          "query_digest": "sha256:query",
+          "answer_digest": "sha256:answer",
+          "snapshot_seq": 7
+        },
+        "actor_kind": "system",
+        "actor_subject": "subject-1",
+        "authority": "authenticated",
+        "policy_generation": 1,
+        "security_context_digest": {
+          "algorithm": "blake3",
+          "value": "0707070707070707070707070707070707070707070707070707070707070707"
+        },
+        "signal": "helpful",
+        "reason": "",
+        "evidence_ids": [],
+        "execution_receipt_id": null,
+        "commit_seq": 9
+      }
+    ],
+    "next_after": {
+      "commit_seq": 9,
+      "feedback_id": "feedback-4"
+    }
+  },
+  "feedback_search_minimal": {
+    "records": []
+  },
+  "consolidations": [
+    {
+      "id": "consolidation-1",
+      "tenant_id": "tenant-a",
+      "mode": "derive_lesson",
+      "source_memories": [
+        {
+          "memory_id": "memory-1",
+          "version": 1
+        }
+      ],
+      "feedback_ids": [
+        "feedback-1"
+      ],
+      "execution_receipt_ids": [],
+      "evidence_ids": [],
+      "target_memory_id": "memory-4",
+      "target_memory_version": 1,
+      "authority_snapshot": 9,
+      "evaluated_at": -1,
+      "policy_id": "derive-lesson",
+      "policy_version": 1,
+      "proof_digest": {
+        "algorithm": "blake3",
+        "value": "0707070707070707070707070707070707070707070707070707070707070707"
+      },
+      "commit_seq": 10
+    },
+    {
+      "id": "consolidation-1",
+      "tenant_id": "tenant-a",
+      "mode": "reinforce_procedure",
+      "source_memories": [
+        {
+          "memory_id": "memory-1",
+          "version": 1
+        }
+      ],
+      "feedback_ids": [
+        "feedback-1"
+      ],
+      "execution_receipt_ids": [],
+      "evidence_ids": [],
+      "target_memory_id": "memory-4",
+      "target_memory_version": 1,
+      "authority_snapshot": 9,
+      "evaluated_at": -1,
+      "policy_id": "derive-lesson",
+      "policy_version": 1,
+      "proof_digest": {
+        "algorithm": "blake3",
+        "value": "0707070707070707070707070707070707070707070707070707070707070707"
+      },
+      "commit_seq": 10
+    }
+  ]
+}

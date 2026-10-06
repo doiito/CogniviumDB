@@ -65,9 +65,9 @@ test("live production service contract", { skip: baseUrl === undefined || token 
     { idempotencyKey: "typescript-sdk-e2e-memory-second" },
   );
   const memories = await client.listMemories("sdk-typescript-agent");
-  assert.ok(Array.isArray(memories));
-  assert.equal(record(memories[0] as JsonValue).id, "sdk-typescript-memory");
-  assert.equal(record(memories[1] as JsonValue).id, "sdk-typescript-memory-second");
+  assert.equal(memories.length, 2);
+  assert.equal(memories[0]?.id, "sdk-typescript-memory");
+  assert.equal(memories[1]?.id, "sdk-typescript-memory-second");
 
   const ordinaryRequest = {
     target: { target_type: "memory", memory_id: "sdk-typescript-memory", version: 1 },
@@ -75,13 +75,11 @@ test("live production service contract", { skip: baseUrl === undefined || token 
     signal: "helpful",
     reason: "typescript sdk caller confirmed the result",
   };
-  const ordinary = record(
-    await client.recordMemoryFeedback(ordinaryRequest, {
+  const ordinary = await client.recordMemoryFeedback(ordinaryRequest, {
       idempotencyKey: "typescript-sdk-e2e-feedback-ordinary",
-    }),
-  );
-  const ordinaryRecord = record(await client.getMemoryFeedback(ordinary.id as string));
-  assert.equal(ordinaryRecord.actor_subject, "client-sdk-e2e");
+    });
+  const ordinaryRecord = await client.getMemoryFeedback(ordinary.id);
+  assert.equal(ordinaryRecord.actorSubject, "client-sdk-e2e");
   assert.equal(ordinaryRecord.authority, "authenticated");
   const reviewedRequest = {
     target: { target_type: "memory", memory_id: "sdk-typescript-memory-second", version: 1 },
@@ -89,19 +87,15 @@ test("live production service contract", { skip: baseUrl === undefined || token 
     signal: "correct",
     reason: "typescript sdk reviewer independently confirmed the result",
   };
-  const reviewed = record(
-    await client.recordReviewedMemoryFeedback(reviewedRequest, {
+  const reviewed = await client.recordReviewedMemoryFeedback(reviewedRequest, {
       idempotencyKey: "typescript-sdk-e2e-feedback-reviewed",
-    }),
-  );
-  const reviewedRecord = record(await client.getMemoryFeedback(reviewed.id as string));
-  assert.equal(reviewedRecord.actor_subject, "client-sdk-e2e");
+    });
+  const reviewedRecord = await client.getMemoryFeedback(reviewed.id);
+  assert.equal(reviewedRecord.actorSubject, "client-sdk-e2e");
   assert.equal(reviewedRecord.authority, "reviewed");
-  const searchedFeedback = record(
-    await client.searchMemoryFeedback({ target: ordinaryRequest.target, limit: 10, deadline_ms: 1000 }),
-  );
+  const searchedFeedback = await client.searchMemoryFeedback({ target: ordinaryRequest.target, limit: 10, deadline_ms: 1000 });
   assert.deepEqual(
-    (searchedFeedback.records as JsonValue[]).map((value) => record(value).id),
+    searchedFeedback.records.map((value) => value.id),
     [ordinary.id],
   );
 
@@ -117,35 +111,44 @@ test("live production service contract", { skip: baseUrl === undefined || token 
     text: "typescript sdk durable lesson",
     deadline_ms: 5000,
   };
-  const consolidation = record(
-    await client.consolidateMemory(consolidationRequest, {
+  const consolidation = await client.consolidateMemory(consolidationRequest, {
       idempotencyKey: "typescript-sdk-e2e-consolidation",
-    }),
-  );
-  const replay = record(
-    await client.consolidateMemory(consolidationRequest, {
+    });
+  const replay = await client.consolidateMemory(consolidationRequest, {
       idempotencyKey: "typescript-sdk-e2e-consolidation",
-    }),
-  );
+    });
   assert.equal(replay.id, consolidation.id);
   assert.equal(replay.version, consolidation.version);
-  assert.equal(replay.commit_seq, consolidation.commit_seq);
-  assert.equal(replay.idempotent_replay, true);
-  const proof = record(await client.getMemoryConsolidation(consolidation.id as string));
-  assert.equal(proof.target_memory_id, "sdk-typescript-lesson");
-  assert.deepEqual(proof.source_memories, consolidationRequest.source_memories);
-  assert.deepEqual(new Set(proof.feedback_ids as JsonValue[]), new Set([ordinary.id, reviewed.id]));
-  const derived = record(
-    await client.searchMemories({ agent_id: "sdk-typescript-agent", text: "durable lesson" }),
-  );
-  const derivedRecords = derived.records as JsonValue[];
-  assert.equal(record(derivedRecords[0] as JsonValue).id, "sdk-typescript-lesson");
-  assert.equal(record(derivedRecords[0] as JsonValue).kind, "reflective");
+  assert.equal(replay.commitSeq, consolidation.commitSeq);
+  assert.equal(replay.idempotentReplay, true);
+  const proof = await client.getMemoryConsolidation(consolidation.id);
+  assert.equal(proof.targetMemoryId, "sdk-typescript-lesson");
+  assert.deepEqual(proof.sourceMemories.map((ref) => ref.raw), consolidationRequest.source_memories);
+  assert.deepEqual(new Set(proof.feedbackIds), new Set([ordinary.id, reviewed.id]));
+  const derived = await client.searchMemories({ agent_id: "sdk-typescript-agent", text: "durable lesson" });
+  const derivedRecords = derived.records;
+  assert.equal(derivedRecords[0]?.id, "sdk-typescript-lesson");
+  assert.equal(derivedRecords[0]?.kind, "reflective");
   assert.equal(
-    record(record(derivedRecords[0] as JsonValue).derivation as JsonValue).consolidation_id,
+    derivedRecords[0]?.derivation?.consolidationId,
     consolidation.id,
   );
   assert.ok(Array.isArray(await client.outbox({ limit: 10 })));
+  await client.upsertMemory({
+    id: "sdk-typescript-expired", kind: "episodic", agent_id: "sdk-typescript-ttl",
+    content: { retention: "expired" }, source_digest: "sha256:expired", expires_at: 1,
+  }, { idempotencyKey: "typescript-sdk-e2e-expired" });
+  const ttlRequest = { cutoff: 1, max_items: 100, deadline_ms: 5000 };
+  const ttl = await client.reapExpiredMemories(ttlRequest, { idempotencyKey: "typescript-sdk-e2e-reap" });
+  assert.equal(ttl.reaped, 1);
+  assert.equal(ttl.lastCommitSeq, ttl.commitSeq);
+  assert.equal(ttl.idempotentReplay, false);
+  const ttlReplay = await client.reapExpiredMemories(ttlRequest, { idempotencyKey: "typescript-sdk-e2e-reap" });
+  assert.equal(ttlReplay.idempotentReplay, true);
+  assert.equal(ttlReplay.batchId, ttl.batchId);
+  const deleted = await client.deleteMemory("sdk-typescript-memory", { expected_version: 1, reason: "SDK lifecycle" }, { idempotencyKey: "typescript-sdk-e2e-delete" });
+  assert.equal(deleted.version, 2);
+  assert.ok((await client.listMemories("sdk-typescript-agent")).every((memory) => memory.id !== "sdk-typescript-memory"));
 
   const context = record(
     await client.registerContext(

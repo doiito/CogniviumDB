@@ -155,13 +155,33 @@ def test_sync_client_headers_bounds_close_and_redaction() -> None:
 
 
 def test_memory_ttl_reaper_sends_a_required_idempotency_key() -> None:
-    transport = FakeSyncTransport([_json_response({"commit_seq": 7, "reaped": 2})])
+    transport = FakeSyncTransport(
+        [
+            _json_response(
+                {
+                    "batch_id": "batch-1",
+                    "request_digest": "request-digest",
+                    "candidate_digest": "candidate-digest",
+                    "cutoff": 100,
+                    "scanned": 2,
+                    "reaped": 1,
+                    "concurrent_skips": 1,
+                    "commit_seq": 10,
+                    "last_commit_seq": 10,
+                    "next_after": {"expires_at": 100, "memory_id": "memory-1"},
+                    "deadline_exhausted": False,
+                    "idempotent_replay": False,
+                }
+            )
+        ]
+    )
     client = Client(_config(), transport=transport)
     result = client.reap_expired_memories(
         {"cutoff": 123, "max_items": 2, "deadline_ms": 1000},
         idempotency_key="ttl-batch-7",
     )
-    assert result == {"commit_seq": 7, "reaped": 2}
+    assert result.commit_seq == 10
+    assert result.reaped == 1
     request = transport.requests[0]
     assert request.method == "POST"
     assert request.url.endswith("/v1/memories/maintenance/reap-expired")
@@ -305,7 +325,26 @@ def test_async_client_uses_the_same_contract_and_closes() -> None:
             ]
             assert rows == [1, 2]
 
-        ttl = FakeAsyncTransport([_json_response({"commit_seq": 8, "reaped": 0})])
+        ttl = FakeAsyncTransport(
+            [
+                _json_response(
+                    {
+                        "batch_id": "batch-1",
+                        "request_digest": "request-digest",
+                        "candidate_digest": "candidate-digest",
+                        "cutoff": 100,
+                        "scanned": 2,
+                        "reaped": 1,
+                        "concurrent_skips": 1,
+                        "commit_seq": 10,
+                        "last_commit_seq": 10,
+                        "next_after": {"expires_at": 100, "memory_id": "memory-1"},
+                        "deadline_exhausted": False,
+                        "idempotent_replay": False,
+                    }
+                )
+            ]
+        )
         async with AsyncClient(_config(), transport=ttl) as client:
             await client.reap_expired_memories({"max_items": 1}, idempotency_key="ttl-async-8")
             assert ttl.requests[0].headers["idempotency-key"] == "ttl-async-8"

@@ -31,6 +31,24 @@ from .endpoint import (
     semantic_export,
 )
 from .errors import InvalidRequestError, ProtocolError, RequestTimeoutError
+from .memory import (
+    parse_managed_write_response,
+    parse_memory_consolidation_record,
+    parse_memory_feedback_record,
+    parse_memory_feedback_search_response,
+    parse_memory_list,
+    parse_memory_search_response,
+    parse_memory_ttl_reap_response,
+)
+from .memory_models import (
+    ManagedWriteResponse,
+    MemoryConsolidationRecord,
+    MemoryFeedbackRecord,
+    MemoryFeedbackSearchResponse,
+    MemoryRecord,
+    MemorySearchResponse,
+    MemoryTtlReapResponse,
+)
 from .models import ApiResponse, EvidenceBundle, JsonObject, RetrievalMode, SemanticExport
 from .pagination import QueryPageExecution, parse_query_page, validate_iterator_limits
 from .retrieval import parse_evidence_bundle
@@ -203,18 +221,28 @@ class Client:
         *,
         idempotency_key: str,
         timeout: float | None = None,
-    ) -> Any:
-        return self._json(
-            UPSERT_MEMORY,
-            request,
-            RequestOptions(idempotency_key=idempotency_key, timeout=timeout),
+    ) -> ManagedWriteResponse:
+        return parse_managed_write_response(
+            self._json(
+                UPSERT_MEMORY,
+                request,
+                RequestOptions(idempotency_key=idempotency_key, timeout=timeout),
+            )
         )
 
-    def list_memories(self, *, agent_id: str | None = None, timeout: float | None = None) -> Any:
-        return self._json(list_memories(agent_id=agent_id), None, RequestOptions(timeout=timeout))
+    def list_memories(
+        self, *, agent_id: str | None = None, timeout: float | None = None
+    ) -> tuple[MemoryRecord, ...]:
+        return parse_memory_list(
+            self._json(list_memories(agent_id=agent_id), None, RequestOptions(timeout=timeout))
+        )
 
-    def search_memories(self, request: Mapping[str, Any], *, timeout: float | None = None) -> Any:
-        return self._json(SEARCH_MEMORIES, request, RequestOptions(timeout=timeout))
+    def search_memories(
+        self, request: Mapping[str, Any], *, timeout: float | None = None
+    ) -> MemorySearchResponse:
+        return parse_memory_search_response(
+            self._json(SEARCH_MEMORIES, request, RequestOptions(timeout=timeout))
+        )
 
     def reap_expired_memories(
         self,
@@ -222,11 +250,13 @@ class Client:
         *,
         idempotency_key: str,
         timeout: float | None = None,
-    ) -> Any:
-        return self._json(
-            REAP_EXPIRED_MEMORIES,
-            request,
-            RequestOptions(idempotency_key=idempotency_key, timeout=timeout),
+    ) -> MemoryTtlReapResponse:
+        return parse_memory_ttl_reap_response(
+            self._json(
+                REAP_EXPIRED_MEMORIES,
+                request,
+                RequestOptions(idempotency_key=idempotency_key, timeout=timeout),
+            )
         )
 
     def delete_memory(
@@ -236,11 +266,13 @@ class Client:
         *,
         idempotency_key: str,
         timeout: float | None = None,
-    ) -> Any:
-        return self._json(
-            delete_memory(memory_id),
-            request,
-            RequestOptions(idempotency_key=idempotency_key, timeout=timeout),
+    ) -> ManagedWriteResponse:
+        return parse_managed_write_response(
+            self._json(
+                delete_memory(memory_id),
+                request,
+                RequestOptions(idempotency_key=idempotency_key, timeout=timeout),
+            )
         )
 
     def record_memory_feedback(
@@ -249,11 +281,13 @@ class Client:
         *,
         idempotency_key: str,
         timeout: float | None = None,
-    ) -> Any:
-        return self._json(
-            RECORD_MEMORY_FEEDBACK,
-            request,
-            RequestOptions(idempotency_key=idempotency_key, timeout=timeout),
+    ) -> ManagedWriteResponse:
+        return parse_managed_write_response(
+            self._json(
+                RECORD_MEMORY_FEEDBACK,
+                request,
+                RequestOptions(idempotency_key=idempotency_key, timeout=timeout),
+            )
         )
 
     def record_reviewed_memory_feedback(
@@ -262,20 +296,28 @@ class Client:
         *,
         idempotency_key: str,
         timeout: float | None = None,
-    ) -> Any:
-        return self._json(
-            RECORD_REVIEWED_MEMORY_FEEDBACK,
-            request,
-            RequestOptions(idempotency_key=idempotency_key, timeout=timeout),
+    ) -> ManagedWriteResponse:
+        return parse_managed_write_response(
+            self._json(
+                RECORD_REVIEWED_MEMORY_FEEDBACK,
+                request,
+                RequestOptions(idempotency_key=idempotency_key, timeout=timeout),
+            )
         )
 
     def search_memory_feedback(
         self, request: Mapping[str, Any], *, timeout: float | None = None
-    ) -> Any:
-        return self._json(SEARCH_MEMORY_FEEDBACK, request, RequestOptions(timeout=timeout))
+    ) -> MemoryFeedbackSearchResponse:
+        return parse_memory_feedback_search_response(
+            self._json(SEARCH_MEMORY_FEEDBACK, request, RequestOptions(timeout=timeout))
+        )
 
-    def get_memory_feedback(self, feedback_id: str, *, timeout: float | None = None) -> Any:
-        return self._json(get_memory_feedback(feedback_id), None, RequestOptions(timeout=timeout))
+    def get_memory_feedback(
+        self, feedback_id: str, *, timeout: float | None = None
+    ) -> MemoryFeedbackRecord:
+        return parse_memory_feedback_record(
+            self._json(get_memory_feedback(feedback_id), None, RequestOptions(timeout=timeout))
+        )
 
     def consolidate_memory(
         self,
@@ -283,20 +325,24 @@ class Client:
         *,
         idempotency_key: str,
         timeout: float | None = None,
-    ) -> Any:
-        return self._json(
-            CONSOLIDATE_MEMORY,
-            request,
-            RequestOptions(idempotency_key=idempotency_key, timeout=timeout),
+    ) -> ManagedWriteResponse:
+        return parse_managed_write_response(
+            self._json(
+                CONSOLIDATE_MEMORY,
+                request,
+                RequestOptions(idempotency_key=idempotency_key, timeout=timeout),
+            )
         )
 
     def get_memory_consolidation(
         self, consolidation_id: str, *, timeout: float | None = None
-    ) -> Any:
-        return self._json(
-            get_memory_consolidation(consolidation_id),
-            None,
-            RequestOptions(timeout=timeout),
+    ) -> MemoryConsolidationRecord:
+        return parse_memory_consolidation_record(
+            self._json(
+                get_memory_consolidation(consolidation_id),
+                None,
+                RequestOptions(timeout=timeout),
+            )
         )
 
     def outbox(

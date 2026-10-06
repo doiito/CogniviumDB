@@ -126,14 +126,14 @@ test("client enforces headers, canonical JSON, redaction and lifecycle", async (
 });
 
 test("memory TTL reaper requires and sends an idempotency key", async () => {
-  const transport = new FakeTransport([jsonResponse({ commit_seq: 7, reaped: 2 })]);
+  const transport = new FakeTransport([jsonResponse({"batch_id":"batch-1","request_digest":"request-digest","candidate_digest":"candidate-digest","cutoff":100,"scanned":2,"reaped":1,"concurrent_skips":1,"commit_seq":10,"last_commit_seq":10,"next_after":{"expires_at":100,"memory_id":"memory-1"},"deadline_exhausted":false,"idempotent_replay":false})]);
   const client = new Client(config(), { transport });
   assert.deepEqual(
-    await client.reapExpiredMemories(
+    (await client.reapExpiredMemories(
       { cutoff: 123, max_items: 2, deadline_ms: 1000 },
       { idempotencyKey: "ttl-batch-7" },
-    ),
-    { commit_seq: 7, reaped: 2 },
+    )).raw,
+    {"batch_id":"batch-1","request_digest":"request-digest","candidate_digest":"candidate-digest","cutoff":100,"scanned":2,"reaped":1,"concurrent_skips":1,"commit_seq":10,"last_commit_seq":10,"next_after":{"expires_at":100,"memory_id":"memory-1"},"deadline_exhausted":false,"idempotent_replay":false},
   );
   const request = transport.requests[0];
   assert.ok(request);
