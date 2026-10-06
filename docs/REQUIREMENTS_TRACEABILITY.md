@@ -13,6 +13,8 @@ ADR-0360与0362分别以`e5d0cce8`、`eed603a3`合入主线；其产品及门禁
 该旧基线的格式、架构/工具链、正式文档、全workspace strict Clippy及ARM64交叉检查通过；完整workspace已通过（主库471项/5忽略、soak 36项/1忽略、660场矩阵13项）；production续跑通过（47分22秒），五语言SDK及C ABI通过。SDK E2E首次本地连接失败（退出7）保留，按原门槛重检通过，随后daemon/MCP E2E通过；该功能重检不关闭重复时延/长稳门禁。
 本次合入`feat/sparse-real-model-acceptance`的`29004c0a`，同时带入ADR-0363共用离线配置实现`a50536cf`。ADR-0364～0366真实模型专项发现并修复输出张量/opset、规范配置比较及不可满足查询预算三项问题；分支原生x86-64专项、68项组件与19项Engine/config回归、strict Clippy及固定GCC ARM64交叉通过。
 新增实现的合并后完整组合验收尚未完成，按[稀疏组合验收记录](SPARSE_REAL_MODEL_INTEGRATION_VERIFICATION.md)独立推进；旧基线及分支结果不得移记为新组合通过。
+新组合受测源码固定为`b436d9e2`：格式、架构/工具链、正式文档、全workspace strict Clippy和固定GCC ARM64交叉已通过；显式真实模型Engine专项1项通过（53.23秒）。首次完整workspace已退出101（主库481通过/2失败/5忽略），失败为维护分页过期及副本安装超时，日志保留；当前按原门槛定向复核，之后才重跑完整workspace和后续production/SDK/ABI/E2E，不标记组合通过。
+真实模型HTTP/daemon专项按ADR-0367在独立分支`feat/sparse-real-model-http`推进，设计提交`197df4d6`、实现`a6fcb8bd`；原生x86-64 test/debug-profile的HTTP专项与Engine/HTTP顺序脚本已通过，首次generation夹具断言失败及现场保留。未合入，不计作主线组合或production-profile通过；其他分支回归继续执行。
 交叉检查不代表原生ARM64执行，SDK合同/打包检查不代表服务端E2E。
 完整项目仍未达到全部需求验收完成。
 
