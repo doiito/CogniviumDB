@@ -21,6 +21,9 @@ use cognivium_learned_sparse_model::{
 };
 use fastembed::TokenizerFiles;
 
+mod execution_metrics;
+use execution_metrics::{ExecutionActivity, ExecutionMetrics};
+pub use execution_metrics::{InferenceExecutionSnapshot, InferencePhaseSnapshot};
 mod privacy;
 mod runtime_session;
 pub use privacy::{NATIVE_TELEMETRY_OPT_OUT, require_native_privacy};
@@ -82,6 +85,7 @@ pub struct FastEmbedSpladeProducer {
     identity: SparseModelIdentity,
     limits: SparseEmbeddingLimits,
     runtime: SessionPool<RuntimeSession>,
+    execution: ExecutionMetrics,
     _resident_memory: MemoryReservation,
 }
 
@@ -163,12 +167,17 @@ impl FastEmbedSpladeProducer {
                 usize::try_from(config.maximum_session_waiters)
                     .map_err(|_| adapter_error("SPLADE waiter limit exceeds this architecture"))?,
             )?,
+            execution: ExecutionMetrics::default(),
             _resident_memory: resident_memory,
         })
     }
 
     pub fn pool_snapshot(&self) -> Result<SessionPoolSnapshot> {
         self.runtime.snapshot()
+    }
+
+    pub fn execution_snapshot(&self) -> InferenceExecutionSnapshot {
+        self.execution.snapshot()
     }
 }
 
@@ -204,10 +213,17 @@ impl SparseEmbeddingProducer for FastEmbedSpladeProducer {
         if requests.is_empty() || requests.len() > usize::from(self.limits.maximum_batch_size) {
             return Err(adapter_error("SPLADE inference batch exceeds its limit"));
         }
-        let mut runtime = self.runtime.acquire(budget.deadline())?;
-        runtime
-            .get_mut()
-            .embed(requests, &self.identity, self.limits, budget)
+        let mut activity = ExecutionActivity::default();
+        let result = (|| {
+            let mut runtime = activity
+                .admission
+                .observe(|| self.runtime.acquire(budget.deadline()))?;
+            runtime
+                .get_mut()
+                .embed(requests, &self.identity, self.limits, budget, &mut activity)
+        })();
+        self.execution.merge(&activity);
+        result
     }
 }
 

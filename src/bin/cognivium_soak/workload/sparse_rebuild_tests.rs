@@ -82,6 +82,11 @@ fn real_offline_sparse_second_generation_from_fixed_backup() {
         "restored provider configuration differs from the fixed runtime"
     );
     assert!(database.verify().unwrap().valid);
+    assert_eq!(
+        database.metrics().unwrap().learned_sparse_inference,
+        before.learned_sparse_inference,
+        "verification must not consume model inference"
+    );
     let started = Instant::now();
     let result = database.build_index_generation(
         "system",
@@ -103,6 +108,41 @@ fn real_offline_sparse_second_generation_from_fixed_backup() {
         before.learned_sparse_inference,
         after.learned_sparse_inference,
         after.resource_governor.retained_memory
+    );
+    let first = before.learned_sparse_inference.unwrap().execution;
+    let last = after.learned_sparse_inference.unwrap().execution;
+    for (phase, first, last) in [
+        ("admission", first.admission, last.admission),
+        ("preparation", first.preparation, last.preparation),
+        ("forward", first.forward, last.forward),
+        ("postprocess", first.postprocess, last.postprocess),
+    ] {
+        eprintln!(
+            "fixed sparse phase={phase} attempts={} errors={} deadline_errors={} elapsed_us={} lifetime_max_us={}",
+            last.attempts_total
+                .checked_sub(first.attempts_total)
+                .unwrap(),
+            last.errors_total.checked_sub(first.errors_total).unwrap(),
+            last.deadline_errors_total
+                .checked_sub(first.deadline_errors_total)
+                .unwrap(),
+            last.elapsed_micros_total
+                .checked_sub(first.elapsed_micros_total)
+                .unwrap(),
+            last.elapsed_micros_max
+        );
+    }
+    eprintln!(
+        "fixed sparse input_records={} active_tokens={} padded_tokens={}",
+        last.input_records_total
+            .checked_sub(first.input_records_total)
+            .unwrap(),
+        last.active_tokens_total
+            .checked_sub(first.active_tokens_total)
+            .unwrap(),
+        last.padded_tokens_total
+            .checked_sub(first.padded_tokens_total)
+            .unwrap()
     );
     let result = result.unwrap();
     assert_eq!(result.commit_seq, 1496);

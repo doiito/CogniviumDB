@@ -16,7 +16,8 @@ use cognivium_index_sparse_paged::{
     PagedSparseConfig, PagedSparseIndexProvider, PagedSparseResources,
 };
 use cognivium_learned_sparse_fastembed::{
-    FastEmbedSpladeConfig, FastEmbedSpladeProducer, initialize_onnx_runtime,
+    FastEmbedSpladeConfig, FastEmbedSpladeProducer, InferenceExecutionSnapshot,
+    initialize_onnx_runtime,
 };
 use cognivium_learned_sparse_model::{ModelBundleLimits, open_verified_bundle};
 use cognivium_resource_governor::{ResourceGovernor, ResourceGovernorConfig};
@@ -47,12 +48,21 @@ pub struct LearnedSparseInferenceSnapshot {
     pub acquisitions: u64,
     pub deadline_rejections: u64,
     pub queue_rejections: u64,
+    pub execution: InferenceExecutionSnapshot,
 }
 
-impl From<cognivium_learned_sparse_fastembed::SessionPoolSnapshot>
-    for LearnedSparseInferenceSnapshot
+impl
+    From<(
+        cognivium_learned_sparse_fastembed::SessionPoolSnapshot,
+        InferenceExecutionSnapshot,
+    )> for LearnedSparseInferenceSnapshot
 {
-    fn from(value: cognivium_learned_sparse_fastembed::SessionPoolSnapshot) -> Self {
+    fn from(
+        (value, execution): (
+            cognivium_learned_sparse_fastembed::SessionPoolSnapshot,
+            InferenceExecutionSnapshot,
+        ),
+    ) -> Self {
         Self {
             configured_sessions: value.configured_sessions,
             available_sessions: value.available_sessions,
@@ -63,6 +73,7 @@ impl From<cognivium_learned_sparse_fastembed::SessionPoolSnapshot>
             acquisitions: value.acquisitions,
             deadline_rejections: value.deadline_rejections,
             queue_rejections: value.queue_rejections,
+            execution,
         }
     }
 }
@@ -464,10 +475,11 @@ impl LearnedSparseRuntime {
     }
 
     pub(super) fn inference_snapshot(&self) -> Result<LearnedSparseInferenceSnapshot> {
-        self.inference_producer
+        let pool = self
+            .inference_producer
             .pool_snapshot()
-            .map(Into::into)
-            .map_err(runtime_error)
+            .map_err(runtime_error)?;
+        Ok((pool, self.inference_producer.execution_snapshot()).into())
     }
 
     pub(super) fn generation_memory(&self) -> &SharedMemoryBudget {
@@ -785,7 +797,7 @@ mod tests {
 
     #[test]
     fn inference_snapshot_is_complete_and_serializes_without_sensitive_fields() {
-        let snapshot = LearnedSparseInferenceSnapshot::from(
+        let snapshot = LearnedSparseInferenceSnapshot::from((
             cognivium_learned_sparse_fastembed::SessionPoolSnapshot {
                 configured_sessions: 3,
                 available_sessions: 1,
@@ -797,11 +809,18 @@ mod tests {
                 deadline_rejections: 13,
                 queue_rejections: 17,
             },
-        );
+            InferenceExecutionSnapshot {
+                input_records_total: 19,
+                ..Default::default()
+            },
+        ));
         let value = serde_json::to_value(snapshot).unwrap();
         assert_eq!(value["configured_sessions"], 3);
         assert_eq!(value["queue_rejections"], 17);
-        assert_eq!(value.as_object().unwrap().len(), 9);
+        assert_eq!(value.as_object().unwrap().len(), 10);
+        assert_eq!(value["execution"]["input_records_total"], 19);
+        assert_eq!(value["execution"].as_object().unwrap().len(), 7);
+        assert_eq!(value["execution"]["forward"].as_object().unwrap().len(), 5);
     }
 
     #[test]

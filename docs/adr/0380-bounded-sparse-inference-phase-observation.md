@@ -17,6 +17,7 @@
 推理adapter增加独立execution_metrics模块，阶段固定为admission、preparation、forward、postprocess。
 admission覆盖session获取；preparation覆盖输入合法性、tokenizer和张量准备；
 forward覆盖原生run以及紧随其后的原deadline检查；postprocess覆盖输出shape/mask、池化和embedding验证。
+postprocess还包含原生输出张量释放（错误退出同样释放），避免将大张量清理遗漏成未知残差。
 所有阶段保持现有错误码/重试语义和检查顺序，不增加模型调用，也不重置deadline。
 
 每次batch拥有固定大小本地activity：阶段attempt/error/deadline计数、Duration总/最大时间、
@@ -24,6 +25,10 @@ forward覆盖原生run以及紧随其后的原deadline检查；postprocess覆盖
 不逐token/词汇取时或记录日志，不使用业务文本/ID/模型路径/provider错误消息作为label。
 纳秒在本地累加后才转换导出单位，失败尝试同样保留已花费工作；并发快照明确为非原子汇总，
 差分只用于固定夹具无其他模型调用的窗口。不能从阶段墙钟时间推断CPU利用率或RSS。
+
+实现细化：admission单次可能不足1微秒，因此原子总量/最大值保留纳秒，snapshot时才转为微秒，
+避免每批截断导致长期总耗时归零；纳秒u64饱和上界约584年，不发生回绕。
+累计覆盖正常成功/错误返回；panic不是此指标的成功/错误完成事件，不新增catch-unwind改变运行语义。
 
 现有session排队快照不改变其字段语义；execution快照作为独立嵌套字段经Engine metrics透传。
 Producer的私有RuntimeSession可接受本地activity引用，公开SparseEmbeddingProducer SPI及模型identity不变。
