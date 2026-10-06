@@ -1,6 +1,6 @@
 # 稀疏运行配置与真实模型修复组合验收
 
-日期：2026-10-06。状态：按计划完成合入；首次完整workspace失败，正在按原门槛复核，尚无全链路通过结论。
+日期：2026-10-06。状态：按计划完成合入；两次完整workspace均失败，定向复核通过不替代组合验收，尚无全链路通过结论。
 合并提交与受测产品/门禁脚本基线固定为`b436d9e2`；后续记录更新只修改文档，不修改活跃验收的源码。
 
 ## 已有证据与前提
@@ -45,8 +45,14 @@ tenant隔离、FullArtifact、重开追平与backup/restore。该项显式执行
 以及`managed_replica_installs_packages_as_one_verified_generation_and_is_idempotent`的`DeadlineExceeded`。
 `workspace-test.log`保留原始输出，`stages.log`记录失败退出；后续production、SDK/ABI和三组E2E未执行。
 相同源码、原始TTL/deadline的两项定向复核现已通过：compaction专项41.88秒，副本安装见`replica-install-recheck.log`。
-`recheck-stages.log`记录两项均退出0，现已重跑原默认并发完整workspace；
-新阶段写入独立`*-recheck.log`，不覆盖首次失败，不把定向通过替代完整组合通过。
+`recheck-stages.log`记录两项均退出0，原默认并发完整workspace重检于2026-10-06 02:17:21 UTC退出101。
+本次原两项均通过；主库仍为481通过/2失败/5忽略（150.98秒），新的失败是
+`memory_ttl_tests::corrupt_later_target_is_rejected_before_wal_append`（第563行）和
+`memory_ttl_tests::ttl_reaper_pages_in_stable_order_is_tenant_scoped_and_recovers`（第42行）。
+两者在创建Working Memory时收到`INVALID_RESOURCE: working memory expiry must be in the future`；
+需检查夹具的实时钟/expiry前提，不把它归为已证明的稀疏实现回归或无害噪声。
+验证链已经终结，不再标记运行中；production、SDK/ABI和三组E2E未执行。
+新阶段保留独立`workspace-recheck.log`，不覆盖首次失败，不把定向通过替代完整组合通过。
 尚未证明根因；不能直接断言是模型修复回归或仅环境噪声，不能放宽期限、删除断言或跳过故障矩阵。
 本机原生进程/loopback验收使用相同固定工具链和持久临时目录，没有切换云服务器、tmpfs或放宽门槛。
 
