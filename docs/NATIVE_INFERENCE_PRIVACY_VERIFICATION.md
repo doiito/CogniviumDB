@@ -61,6 +61,10 @@ HTTP夹具已按设计`473fe314`修复：统一command显式设置规范值，se
 新get_envs合同及原readiness负例共2项通过，严格Clippy、固定GCC ARM64交叉、格式/架构/正式文档重检通过。
 首次新断言的引用类型编译错误及后续修复保存在`http-command.log`和`http-command-recheck.log`，不记为功能失败或通过。
 后续完整链写入独立`recheck/`目录，原失败日志与现场不覆盖。
-HTTP/33窗口及合并后完整workspace/production/SDK/ABI/E2E尚未通过。
+夹具修复`578ca85e`已提交并推送。新`recheck/combined-real-model.log`的真实Engine、HTTP和33窗口
+分别通过（18.76、13.47、195.47秒），08:22:41 UTC顺序链退出0。八槽head仍为728/748，三个提交前缀均收敛到728，
+base/delta、原库重开及backup/restore均通过；未增加4 GiB父预算或3 GiB模型预留。
+`recheck/combined-source.txt`绑定`578ca85e`，dirty记录只有用户原有`.gitignore`修改，不计为干净树性能报告。
+同源码完整workspace在08:22:41 UTC启动，production/SDK/ABI/E2E尚未执行，不能把进行中记为通过。
 即使上述通过，也只约束受测固定原生二进制；原生ARM64、独立安全审计、真实物理介质和长稳另行验收。
 旧工作树中的`:memory:.ses`保留，没有证明历史实际外传，不以删除或忽略文件代替修复。
