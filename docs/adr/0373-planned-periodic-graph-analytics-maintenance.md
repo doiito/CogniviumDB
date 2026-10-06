@@ -127,3 +127,59 @@ API细化：`OperationLatencySet::record_pair_ns`接受两个不同类别及各�
 只有Some时读取共享阶段结束时刻并调用双样本提交，普通路径不增加一次时钟读取；不为未接入worker的API隐藏dead-code警告。
 控制crate独立测试六种有序类别组合、失败原子性及原wire逐字节等价；Recorder另文件测试结果移交、两种错误、
 panic、同类前置拒绝和第二个histogram溢出。既有profile测试实际测量Instant墙钟开销，不能改称独占线程CPU或HDD性能。
+
+## 接入前细节：共享产品注册表、显式动作账本与重放终点
+
+共享计时实现`3f8ea487`已通过控制crate和Recorder定向测试；完整回归及production开销门禁独立执行。
+以下是下一行为变更的先行设计，尚未实现，不把源码存在或本节提交当作运行证据。
+
+### 单一注册表与有界计划
+
+现有634行`workload/indexes/registry.rs`同时持有八槽顺序、typed oracle、provider配置和布局推导。
+规划器不应反向依赖执行器，也不应另造一份source/analytics槽号表。将该注册表提升为产品根模块
+`index_registry`，由profile、window_program和indexes共同引用；配置构造仍归注册表，Engine-neutral算术仍在控制crate。
+原select和配置值保持不变，profile的槽位数量也从同一验证注册表取得；独立验收清单仍不能从注册表生成。
+
+WindowProgram拆为公共类型/查找、builder、maintenance动作计划及测试。Production只构造一次schedule，
+容量计算与mutation生成使用同一结果；Core不规划索引动作。维护动作是最多三个元素的有界有序清单，
+各项明确purpose、slot及build/activate/reclaim三元组，不让executor自行按period推导另一份动作列表。
+原IndexBuild/Activate/Reclaim保留tag 8/9/10；GraphSourceBootstrap三项使用11/12/13，
+PeriodicGraphAnalytics三项使用14/15/16，并有独立name/idempotency域。ReuseRotation引用同一普通三元组，
+不得分配第二组三元组、generation或成功index_operation。容量检查仍遵守MAX_WINDOW_MUTATIONS和checked head。
+
+Production Complete工作负载语义新增实际周期提交，key递增为`production-complete@1.1`并前置拒绝旧计划；
+不提供旧1.0执行兼容分支。Core workload、请求wire和现有数据库format 1.3不变；这是工作负载身份，不是数据库格式升级。
+生成新计划时冻结工作负载key和当前源码身份，不能将新程序作为旧未完成计划的静默恢复器。
+
+### 三提交证明与水位
+
+当前lifecycle在每次三提交后要求runtime/catalog watermark等于自己的reclaim序位；完整重放时，
+后续已计划catalog提交已经合法推进该水位。直接把条件改成一个范围或max(reclaim, head)会丢失来源证明，禁止如此实现。
+
+协调器从WindowProgram取得完整有序三元组，逐项调用原幂等API并校验原耐久response、generation、config及前任。
+用有界的批次进度证明记录逐commit验证完成情况；所有三元组无遗漏、无重复且database head精确到整窗终点后，
+才生成完成证明并返回最终ActiveIndexExpectations。最终健康/watermark验证消费这个完成证明，
+不能在未来三元组尚未验证时把“当前物理head在范围内”宣布为恢复通过。
+中间可检查真实当前head对应的runtime健康及目标身份，但该观察不是后续提交来源证明。
+只读指标、最后的query/GraphRAG/backup及恢复oracle统一使用这个精确终点。
+
+图源bootstrap只在schedule显式要求时执行；分析config绑定该窗口普通图轮转或bootstrap完成后的唯一健康managed源。
+每个动作的原请求摘要和三次commit校验均保留；后续外来提交、同key漂移、缺少源或重复active必须失败，不能临时修补计划。
+各动作仍保留独立的artifact/structural校验；不得复用不同head或不同generation的旧verify收据来省略检查。
+现有公开verify会覆盖全库；周期接入后需独立量化多动作带来的验证I/O，若需聚合或目标化scrub，另行设计快照绑定与计时边界，
+不能在此恢复语义改动中隐式省略FullArtifact。
+
+### 计时、读取和独立验收
+
+普通非分析轮转维持一条Maintenance样本。Separate周期项以一条Query样本覆盖必要bootstrap、分析三提交、
+校验及PageRank/WCC typed读取；ReuseRotation通过measure_followed将唯一分析lifecycle作为共享Maintenance前缀，
+Query再覆盖后续typed读取。两者各计一次已声明的逻辑操作，shared前缀不得执行两遍。
+业务写入后的stale证明和到期刷新后的fresh证明保持独立；最终累计expectation在所有写入完成后绑定。
+
+默认周期的独立整数账本应验证：32/33窗口head为752/772；第32窗口sparse base为746、analytics base为749，
+Claim图/analytics generation为3/9，其余槽为2。64/65窗口head为1501/1521；第64窗口sparse base为1495，
+Claim图/analytics generation为4/17，其余槽为3。它们来自业务/TTL/普通轮转/独立刷新/一次bootstrap的独立累加，
+不能调用产品schedule反算测试期望；若实现不符，先诊断账本而不是修改常数使测试通过。
+另用互质和不重叠周期证明普通analytics不在graph到期窗口、首次维护早于/等于/晚于普通图源的情况。
+原七槽21前缀及第八槽3前缀断言需适配新的精确账本并保留；新增bootstrap和独立刷新所有提交前缀都必须重开收敛。
+真实模型两轮八槽使用固定离线资产而非mock；完整profile仍受retention、fault、容量等缺口阻断，不提前开启execution_ready。
