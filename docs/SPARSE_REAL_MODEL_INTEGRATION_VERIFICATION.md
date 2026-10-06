@@ -1,6 +1,7 @@
 # 稀疏运行配置与真实模型修复组合验收
 
-日期：2026-10-06。状态：计划先行；准备合入，尚无合入后组合通过结论。
+日期：2026-10-06。状态：按计划完成合入；完整组合验收待执行，不标记通过。
+合并提交与受测产品/门禁脚本基线固定为`b436d9e2`；后续记录更新只修改文档，不修改活跃验收的源码。
 
 ## 已有证据与前提
 
@@ -23,6 +24,18 @@ ADR-0363实现`a50536cf`已通过隔离软件门禁；后续`feat/sparse-real-mo
 4. 同一合并源码跑workspace/all-target/all-feature（含660场业务恢复）、production构建、
    SDK合同/打包、C ABI与SDK/daemon/MCP E2E；每阶段日志分离，以最终退出码判断完成，失败保留。
 5. 仅同步文档期间保持受测源码不变；需求追踪分别记录“合入”“专项通过”“组合通过”和开放非功能门禁。
+
+## 本次合入与证据目录
+
+`b436d9e2`已合入共用runtime和真实模型三项修复；生产代码自动合并无冲突。
+两份验证/追踪文档的冲突已逐项处理，保留`aea9abde`完整软件通过、首次SDK连接失败及重检事实，
+同时保留`29004c0a`真实模型分支专项证据。追踪表其余稀疏条目同步区分Engine专项和HTTP/daemon专项。
+用户原有`.gitignore`两项修改未改动、未提交；无遗留unmerged文件。
+
+新组合日志单独保存在主线`target/verification/sparse-real-model-integration/`，临时数据位于其`tmp/`持久目录。
+真实模型使用既有固定资产`third_party/model-assets/sparse-real-model.QLxr1hVn`，执行时重新校验副本和原生库。
+不设置跨worktree的`CARGO_TARGET_DIR`，SDK/ABI/E2E必须消费本主线`target/production`制品。
+阶段按原计划依次执行并分别记录最终退出码；尚未执行、正在执行与通过必须区分。
 
 本组合不包含真实模型HTTP专项、原生ARM64运行、中英文领域质量、native RSS/吞吐/P99、
 物理HDD、长期性能/故障、原生调用取消、第八槽、完整retention及production profile；这些工作不因合并关闭。
