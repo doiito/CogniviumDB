@@ -18,8 +18,12 @@
 - `adapter.log`：完整adapter默认并发14项通过。
 - `pool-repeat-1.log`至`pool-repeat-30.log`：池8项默认并发连续30轮通过，240次执行，不计成240个唯一测试。
 - 格式、架构/固定工具链和正式文档通过；全workspace/all-target/all-feature严格Clippy通过（44.39秒）。
-- `combined-stages.log`：固定GCC ARM64交叉于04:48:53 UTC退出0；04:48:54 UTC开始默认并发完整workspace。
-  后续production、五语言SDK/C ABI与SDK/daemon/MCP E2E尚未执行。完整workspace终态前不宣称组合通过。
+- `combined-stages.log`：固定GCC ARM64交叉于04:48:53 UTC退出0；完整workspace于05:12:40 UTC退出101。
+  主库485通过/1失败/5忽略（202.27秒），TTL全部11项及会话池修复均通过；唯一失败为
+  `streaming_snapshot_survives_every_compaction_publication_error_and_panic`在继续分页时`DeadlineExceeded`。
+  原10,000 ms查询期限不变，后续production、五语言SDK/C ABI与SDK/daemon/MCP E2E未执行。
+  原期限同源码隔离复核1项通过（9.52秒，包含全部18个Error/panic场景），见`compaction-isolated.log`；
+  该复核不替代默认并发完整组合，宿主竞争/期限耗用仍须独立排查，不把完整失败当作通过。
 
 本源码仍不含ADR-0367/0368分支；第八槽真实模型内存准入反例另行处理。
 原生ARM64执行、物理HDD、ADR-0361重复时延、长稳和独立安全门禁保持开放。
