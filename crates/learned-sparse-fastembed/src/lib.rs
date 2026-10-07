@@ -21,7 +21,10 @@ use cognivium_learned_sparse_model::{
 };
 use fastembed::TokenizerFiles;
 
+mod deadline_watchdog;
 mod execution_metrics;
+pub use deadline_watchdog::CancellationSnapshot;
+use deadline_watchdog::DeadlineWatchdog;
 use execution_metrics::{ExecutionActivity, ExecutionMetrics};
 pub use execution_metrics::{InferenceExecutionSnapshot, InferencePhaseSnapshot};
 mod privacy;
@@ -36,7 +39,7 @@ use session_pool::SessionPool;
 pub use session_pool::SessionPoolSnapshot;
 
 const HASH_BUFFER_BYTES: usize = 128 * 1024;
-const MAX_SESSION_POOL_SIZE: u16 = 64;
+const MAX_SESSION_POOL_SIZE: u16 = deadline_watchdog::MAX_RUNS as u16;
 const MAX_SESSION_WAITERS: u32 = 4_096;
 static RUNTIME_DIGEST: OnceLock<Mutex<Option<Digest>>> = OnceLock::new();
 
@@ -84,6 +87,7 @@ impl FastEmbedSpladeConfig {
 pub struct FastEmbedSpladeProducer {
     identity: SparseModelIdentity,
     limits: SparseEmbeddingLimits,
+    deadlines: DeadlineWatchdog<ort::session::RunOptions>,
     runtime: SessionPool<RuntimeSession>,
     execution: ExecutionMetrics,
     _resident_memory: MemoryReservation,
@@ -135,6 +139,7 @@ impl FastEmbedSpladeProducer {
         let resident_bytes = usize::try_from(config.resident_memory_reservation_bytes)
             .map_err(|_| adapter_error("SPLADE memory reservation exceeds this architecture"))?;
         let resident_memory = memory.reserve(resident_bytes)?;
+        let deadlines = DeadlineWatchdog::new(usize::from(config.session_pool_size), memory)?;
 
         let vocabulary = read_small(
             bundle,
@@ -162,6 +167,7 @@ impl FastEmbedSpladeProducer {
         Ok(Self {
             identity: manifest.identity.clone(),
             limits: manifest.inference_limits,
+            deadlines,
             runtime: SessionPool::new(
                 sessions,
                 usize::try_from(config.maximum_session_waiters)
@@ -177,7 +183,10 @@ impl FastEmbedSpladeProducer {
     }
 
     pub fn execution_snapshot(&self) -> InferenceExecutionSnapshot {
-        self.execution.snapshot()
+        InferenceExecutionSnapshot {
+            cancellation: self.deadlines.snapshot(),
+            ..self.execution.snapshot()
+        }
     }
 }
 
@@ -222,9 +231,14 @@ impl SparseEmbeddingProducer for FastEmbedSpladeProducer {
             let mut runtime = activity
                 .admission
                 .observe(|| self.runtime.acquire(budget.deadline()))?;
-            runtime
-                .get_mut()
-                .embed(requests, &self.identity, self.limits, budget, &mut activity)
+            runtime.get_mut().embed(
+                requests,
+                &self.identity,
+                self.limits,
+                budget,
+                &mut activity,
+                &self.deadlines,
+            )
         })();
         self.execution.merge(&activity);
         result

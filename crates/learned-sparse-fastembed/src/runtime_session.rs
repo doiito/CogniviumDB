@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use cognivium_common::{ResourceBudget, Result};
 use cognivium_index_api::sparse::{
     SparseEmbedding, SparseEmbeddingLimits, SparseEmbeddingRequest, SparseInferenceUsage,
@@ -7,12 +9,20 @@ use cognivium_learned_sparse_model::{
     OnnxSparseContract, SpladePostprocessPlan, splade_max_log1p_relu,
 };
 use fastembed::TokenizerFiles;
-use ort::session::{Session, builder::GraphOptimizationLevel};
+use ort::session::{RunOptions, Session, builder::GraphOptimizationLevel};
 use ort::value::Tensor;
 use tokenizers::Tokenizer;
 
+use crate::deadline_watchdog::{Cancellation, DeadlineWatchdog};
 use crate::execution_metrics::ExecutionActivity;
 use crate::{adapter_error, tensor_contract};
+
+impl Cancellation for RunOptions {
+    fn cancel(&self) -> Result<()> {
+        self.terminate()
+            .map_err(|_| adapter_error("SPLADE native cancellation failed"))
+    }
+}
 
 pub(crate) struct RuntimeSession {
     pub(crate) tokenizer: Tokenizer,
@@ -66,9 +76,10 @@ impl RuntimeSession {
         limits: SparseEmbeddingLimits,
         budget: &mut ResourceBudget,
         activity: &mut ExecutionActivity,
+        deadlines: &DeadlineWatchdog<RunOptions>,
     ) -> Result<Vec<SparseEmbedding>> {
         let native = |_| adapter_error("SPLADE native tensor operation failed");
-        let (encoded, tokens, inputs) = activity.preparation.observe(|| {
+        let (encoded, tokens, inputs, options) = activity.preparation.observe(|| {
             if requests
                 .iter()
                 .any(|request| request.text.len() > limits.maximum_input_bytes as usize)
@@ -131,12 +142,19 @@ impl RuntimeSession {
                 ));
             }
             budget.check_deadline()?;
-            Ok((encoded, tokens, inputs))
+            let options = Arc::new(RunOptions::new().map_err(native)?);
+            Ok((encoded, tokens, inputs, options))
         })?;
         let outputs = activity.forward.observe(|| {
-            let outputs = self.session.run(inputs).map_err(native)?;
+            let registration = deadlines.register(budget.deadline(), Arc::clone(&options))?;
+            let outputs = self.session.run_with_options(inputs, &options);
+            drop(registration);
+            // A native cancellation is still the caller's original deadline,
+            // not an opaque provider error. The session lease remains owned
+            // until Run actually returns; a signal alone never returns it.
             budget.check_deadline()?;
-            Ok(outputs)
+            deadlines.check_health()?;
+            outputs.map_err(native)
         })?;
         activity.postprocess.observe(|| {
             // Own outputs inside the timed scope, including cleanup on errors.

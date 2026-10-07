@@ -20,6 +20,7 @@ pub struct InferencePhaseSnapshot {
 /// Monotonic counters, not an atomic transaction across fields or phases.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub struct InferenceExecutionSnapshot {
+    pub cancellation: crate::CancellationSnapshot,
     pub admission: InferencePhaseSnapshot,
     pub preparation: InferencePhaseSnapshot,
     pub forward: InferencePhaseSnapshot,
@@ -130,6 +131,7 @@ impl ExecutionMetrics {
 
     pub fn snapshot(&self) -> InferenceExecutionSnapshot {
         InferenceExecutionSnapshot {
+            cancellation: crate::CancellationSnapshot::default(),
             admission: self.admission.snapshot(),
             preparation: self.preparation.snapshot(),
             forward: self.forward.snapshot(),

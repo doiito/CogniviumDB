@@ -862,7 +862,12 @@ mod tests {
         assert_eq!(value["document_reuse"]["enabled"], false);
         assert_eq!(value["document_reuse"].as_object().unwrap().len(), 6);
         assert_eq!(value["execution"]["input_records_total"], 19);
-        assert_eq!(value["execution"].as_object().unwrap().len(), 7);
+        assert_eq!(value["execution"].as_object().unwrap().len(), 8);
+        assert_eq!(
+            value["execution"]["cancellation"]["active_registrations"],
+            0
+        );
+        assert_eq!(value["execution"]["cancellation"]["faulted"], false);
         assert_eq!(value["execution"]["forward"].as_object().unwrap().len(), 5);
     }
 
