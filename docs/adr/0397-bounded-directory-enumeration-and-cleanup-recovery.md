@@ -37,6 +37,9 @@ DirectoryBatch拥有不可脱离的MemoryReservation，只暴露借用slice，�
 ### 3.1 Artifact staging
 
 复用已有ArtifactLoadMemory实际父账本，不另起无限根或抬高默认cap。根和成员均逐批枚举。
+在initialize_staging任何枚举前一次预留可计算的工作峰值：UUID身份数组、最多两层句柄/
+批次及固定路径工作区；用已有prepaid账本分配内部所有权，不重复收费。增加独立的
+reconcile admission计数，不把启动扫描归到manifest/payload读取，也不漏计拒绝。
 只保留最多4096个规范UUIDv7候选，以固定16字节身份取代所有完整PathBuf；身份Vec在
 分配前收费，超过上限立即拒绝。成员计数先checked增加再验证，超过原MAX_ARTIFACT_FILES+1
 即拒绝；单批有界预取不得解释成已通过整个目录。总字节/普通文件/符号链接/嵌套目录及
