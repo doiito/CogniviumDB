@@ -26,6 +26,7 @@ use crate::publication::tests::{
 };
 
 mod frozen;
+mod scoped_io;
 
 #[derive(Debug)]
 struct Source {
@@ -135,6 +136,7 @@ impl ArtifactStore for Store {
 }
 
 struct Fixture {
+    governor: DeviceIoGovernor,
     factory: Arc<PagedRetentionFactory>,
     registry: RetentionFactoryRegistry,
     memory: SharedMemoryBudget,
@@ -190,6 +192,7 @@ impl Fixture {
         seed.config_digest = descriptor.config_digest.clone();
         seed.descriptor_digest = descriptor.canonical_digest();
         Self {
+            governor: governor.clone(),
             factory,
             registry: registry.freeze(),
             source: Arc::new(Source {

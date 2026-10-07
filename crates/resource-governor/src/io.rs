@@ -12,11 +12,13 @@ use crate::{DeviceCapacityPermit, DeviceCapacitySnapshot};
 mod counters;
 use counters::AtomicIoCounters;
 mod operation;
+mod scoped_operation;
 use operation::OperationTicket;
 pub use operation::{
     DeviceIoOperationLimits, DeviceIoOperationObserver, DeviceIoOperationReceipt,
     OPERATION_OBSERVER_MEMORY_BYTES,
 };
+pub use scoped_operation::DeviceIoScopedOperation;
 mod scheduler;
 use scheduler::{Scheduler, select_waiter};
 mod snapshot;
@@ -306,7 +308,7 @@ impl DeviceIoGovernor {
     }
 
     pub(crate) fn require_write_allowed(&self) -> Result<()> {
-        self.1
+        scoped_operation::resolve(self)?
             .as_ref()
             .map(DeviceIoOperationObserver::require_write_allowed)
             .transpose()?;
@@ -352,13 +354,12 @@ impl DeviceIoGovernor {
                 "I/O request is empty or exceeds the configured device request limit",
             ));
         }
-        let mut operation_ticket = self
-            .1
+        let observer = scoped_operation::resolve(self)?;
+        let mut operation_ticket = observer
             .as_ref()
             .map(|observer| observer.reserve(request))
             .transpose()?;
-        let deadline = self
-            .1
+        let deadline = observer
             .as_ref()
             .map_or(deadline, |observer| deadline.min(observer.deadline()));
         deadline.check().map_err(|_| {
@@ -598,11 +599,12 @@ impl DeviceIoGovernor {
     }
 
     fn permit(&self, request: IoRequest, ticket: Option<OperationTicket>) -> IoPermit {
+        let mut governor = self.clone();
         if let Some(ticket) = ticket {
-            ticket.commit();
+            governor.1 = Some(ticket.commit());
         }
         IoPermit {
-            governor: self.clone(),
+            governor,
             class: request.class,
             kind: request.kind,
             direction: request.direction,

@@ -550,10 +550,25 @@ fn persistent_artifact_is_scrubbed_caught_up_installed_and_reused_without_second
     db.ingest("tenant", "retention-runtime-claim", observation)
         .unwrap();
 
+    // Exercise actual persisted authority reads through already-open handles.
+    db.checkpoint().unwrap();
     let build_memory = SharedMemoryBudget::new(512 * 1024 * 1024);
     let deadline = Deadline::after(Duration::from_secs(10));
-    let source =
-        capture_authority_retention_source(&db.storage, 3, &build_memory, deadline).unwrap();
+    let io_operation = db
+        .resource_governor
+        .device_io()
+        .observe_scoped_operation(
+            &build_memory,
+            cognivium_resource_governor::DeviceIoOperationLimits {
+                maximum_admitted_data_bytes: 512 * 1024 * 1024,
+                maximum_metadata_operations: 100_000,
+            },
+            deadline,
+        )
+        .unwrap();
+    let source = io_operation
+        .run(|| capture_authority_retention_source(&db.storage, 3, &build_memory, deadline))
+        .unwrap();
     let authority = source.authority().clone();
     let configuration = provider_config(PageCodecKey::lz4_fast(), 3);
     let provider_wire = configuration.encode_canonical().unwrap();
@@ -605,26 +620,41 @@ fn persistent_artifact_is_scrubbed_caught_up_installed_and_reused_without_second
         &build_memory,
     )
     .unwrap();
-    let prepared = registry
-        .prepare_build(
-            cognivium_retention_runtime::RetentionBuildRequest {
-                descriptor: &descriptor,
-                provider_config: &provider_wire,
-                seed: &seed,
-                source,
-                delta: RetentionRuntimeConfig::default().delta(),
-                limits: cognivium_retention_runtime::RetentionBuildLimits {
-                    maximum_workspace_bytes: 4 * 1024 * 1024 * 1024,
-                    maximum_external_scratch_bytes: 1024 * 1024 * 1024,
-                    maximum_combined_device_bytes: 5 * 1024 * 1024 * 1024,
-                    maximum_operation_memory_bytes: 512 * 1024 * 1024,
+    let prepared = io_operation
+        .run(|| {
+            registry.prepare_build(
+                cognivium_retention_runtime::RetentionBuildRequest {
+                    descriptor: &descriptor,
+                    provider_config: &provider_wire,
+                    seed: &seed,
+                    source,
+                    delta: RetentionRuntimeConfig::default().delta(),
+                    limits: cognivium_retention_runtime::RetentionBuildLimits {
+                        maximum_workspace_bytes: 4 * 1024 * 1024 * 1024,
+                        maximum_external_scratch_bytes: 1024 * 1024 * 1024,
+                        maximum_combined_device_bytes: 5 * 1024 * 1024 * 1024,
+                        maximum_operation_memory_bytes: 512 * 1024 * 1024,
+                    },
+                    deadline,
                 },
-                deadline,
-            },
-            verification.clone(),
-        )
+                verification.clone(),
+            )
+        })
         .unwrap();
-    let published = prepared.publish_and_open(&db.artifact_store).unwrap();
+    assert!(io_operation.receipt().unwrap().completed_read_bytes > 0);
+    let published = io_operation
+        .run(|| prepared.publish_and_open(&db.artifact_store))
+        .unwrap();
+    let io_receipt = io_operation.seal().unwrap();
+    assert!(io_receipt.completed_write_bytes > 0 && io_receipt.metadata_operations > 0);
+    assert_eq!(io_receipt.completed_unclassified_bytes, 0);
+    assert!(
+        verification
+            .with_budget(|budget| published.opened().provider.verify(budget))
+            .unwrap()
+            .full_artifact
+    );
+    assert_eq!(io_operation.receipt().unwrap(), io_receipt);
     let manifest = published.manifest().clone();
     let receipt = published.proof().clone();
     assert_eq!(receipt.authority, authority);
