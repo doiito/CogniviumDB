@@ -52,6 +52,9 @@ reconcile admission计数，不把启动扫描归到manifest/payload读取，也
 新增启动工作区可能拒绝不足的显式父池，这是应有的准入。原有仅测试只读manifest/payload
 加载的极小内存夹具改为已有read-only opener，保持原读取上限和拒绝断言；另加低内存
 writable-open拒绝且零删除的测试。不得提高生产默认上限来隐藏失败。
+发布末次readback的低内存夹具不能改成只读：先在足够完成startup的父池打开，再持有
+压力reservation，使publication阶段的实际可用额度仍严格等于原VERIFY工作区减1；
+断言发布拒绝、无最终代际和owner释放，最后退还压力。它验证的是阶段压力，不是放宽门槛。
 
 ### 3.2 External Sort
 
