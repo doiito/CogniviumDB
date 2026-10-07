@@ -85,3 +85,16 @@ lease/verified-prefix/build计划待同一生命周期交付，不添加成功�
 架构/正式文档/工具和固定GCC ARM64交叉检查。新crate和manifest变更须检查Cargo.lock只新增
 本地依赖，不升级已有三方版本。随后合并后的完整workspace/production/SDK/ABI/E2E另行验收。
 性能配对、物理HDD、原生ARM64/互换、RSS/P99、安全及长稳仍未关闭。
+
+## 7. 返回实例合同与反例补充
+
+首轮组件108项和严格Clippy通过，Engine为18通过/1失败：新增准入夹具误用
+格式禁止的codec ID 0，未到达目标断言。改用已注册的内置codec，不放宽格式校验。
+原失败链 `target/verification/adr-0390.faRAEE/checked.ByaXF2/` 原样保留。
+
+审查发现返回实例只对照retained估计，未对照operation peak。两项都必须不大于冻结
+计划；只调用一次memory_estimate，错误原样传播。先增加操作峰值超计划反例，确认旧
+路径会错误接纳，再实现拒绝。独立测试模块注入各类返回身份、水位、父池、批上限、
+lineage、内存与校验收据漂移，逐项验证失败释放；合法结果验证准备收费释放和实例收费
+延续至最后一个Arc销毁，且通用层不再次调用verify。注入对象仅验证包装合同，不冒充
+可查询/可持久化的第二个生产provider；真实分页全流程继续由Engine集成回归覆盖。
