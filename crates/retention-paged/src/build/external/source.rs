@@ -2,13 +2,11 @@ use std::sync::Arc;
 
 use cognivium_common::{Deadline, Result, StableError};
 
-use crate::format::{MAX_KEY_BYTES, MAX_VALUE_BYTES, RetentionRecord, RetentionTable};
+use crate::format::{MAX_KEY_BYTES, MAX_VALUE_BYTES, RetentionTable};
 
-pub type RetentionExternalRecordSink<'a> = dyn FnMut(RetentionRecord) -> Result<bool> + Send + 'a;
-
-pub trait RetentionExternalRecordSource: std::fmt::Debug + Send + Sync {
-    fn scan(&self, deadline: Deadline, sink: &mut RetentionExternalRecordSink<'_>) -> Result<()>;
-}
+pub use cognivium_retention_api::source::{
+    RetentionExternalRecordSink, RetentionExternalRecordSource,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RetentionExternalTableSourceShape {

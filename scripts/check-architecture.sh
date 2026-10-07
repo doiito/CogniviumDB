@@ -99,6 +99,13 @@ gate_reject_matches 'architecture violation: sparse document reuse must remain p
   -n 'cognivium-learned-sparse-fastembed|cognivium-learned-sparse-model|cognivium-storage-|^ort[[:space:]]*=|^fastembed[[:space:]]*=' \
   crates/learned-sparse-cache/Cargo.toml
 
+gate_reject_matches 'architecture violation: retention logical API depends on a physical implementation' \
+  -n 'cognivium[-_](retention[-_](paged|runtime|catalog)|index[-_]api|page[-_]codec|persistent[-_]map|external[-_]sort)' \
+  crates/retention-api/Cargo.toml crates/retention-api/src
+gate_reject_matches 'architecture violation: pure retention projection depends on a physical implementation' \
+  -n 'cognivium_retention_paged|cognivium_persistent_map|cognivium_page_codec' \
+  src/engine/retention_projection/source.rs src/engine/retention_projection/delta.rs
+
 gate_reject_matches 'architecture violation: unsafe escaped RaBitQ architecture adapters' \
   -n 'unsafe[[:space:]]*\{|unsafe[[:space:]]+fn|unsafe[[:space:]]+extern|unsafe[[:space:]]+impl|unsafe[[:space:]]+trait' \
   crates/vector-rabitq-kernel/src/lib.rs \

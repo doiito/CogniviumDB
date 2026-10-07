@@ -2,10 +2,8 @@ use std::fmt;
 use std::sync::Arc;
 
 use cognivium_common::{Deadline, Result as CommonResult, StableError};
-use cognivium_retention_paged::build::{
-    RetentionExternalRecordSink, RetentionExternalRecordSource,
-};
-use cognivium_retention_paged::format::{
+use cognivium_retention_api::source::{RetentionExternalRecordSink, RetentionExternalRecordSource};
+use cognivium_retention_api::{
     ChunkValue, ClaimValue, EvidenceValue, RetentionKey, RetentionRecord, RetentionTable,
     ScheduleValue,
 };

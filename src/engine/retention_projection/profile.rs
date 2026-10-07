@@ -1,11 +1,11 @@
 use std::sync::Arc;
 
 use cognivium_common::{Deadline, Result as CommonResult, StableError};
+use cognivium_retention_api::RetentionTable;
 use cognivium_retention_paged::build::{
     RetentionExternalGenerationSources, RetentionExternalRecordSource,
     profile_external_retention_source,
 };
-use cognivium_retention_paged::format::RetentionTable;
 
 use super::source::AuthorityRetentionRecordSource;
 use crate::engine::authority::{AuthorityReadSnapshot, AuthorityRepository};

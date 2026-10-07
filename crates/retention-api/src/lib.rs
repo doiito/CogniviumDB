@@ -1,6 +1,14 @@
 #![forbid(unsafe_code)]
 
+pub mod canonical;
+pub mod delta;
 mod memory;
+pub mod source;
+
+pub use canonical::{
+    ChunkValue, ClaimValue, EvidenceValue, RetentionKey, RetentionRecord, RetentionTable,
+    ScheduleValue,
+};
 
 pub use cognivium_resource_api::ArtifactRetentionCursor;
 pub use memory::{

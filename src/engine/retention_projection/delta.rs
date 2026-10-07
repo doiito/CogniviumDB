@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use cognivium_retention_paged::delta::{RetentionDeltaBatch, RetentionDeltaMutation};
-use cognivium_retention_paged::format::{RetentionRecord, RetentionTable};
+use cognivium_retention_api::delta::{RetentionDeltaBatch, RetentionDeltaMutation};
+use cognivium_retention_api::{RetentionRecord, RetentionTable};
 use cognivium_types::CommitSeq;
 
 use super::source::{project_claim, project_evidence, project_resource};
