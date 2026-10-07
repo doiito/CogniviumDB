@@ -1,6 +1,6 @@
 # ADR 0386：有界原生推理期限取消
 
-- 状态：Accepted / design only，实施与验证待完成
+- 状态：Partial / implemented; component and real-model functional gates passed，完整生产验收待完成
 - 日期：2026-10-07
 - 前置：ADR-0384真实pilot关闭臂60.173秒超时；forward增量59.275秒
 
@@ -61,3 +61,7 @@ execution快照增加固定大小cancellation字段，计登记、当前登记�
 原因是推理child硬上限与resident总额同为3 GiB，额外576 KiB被正确拒绝；不能扩大child或父池来修测试。
 按上面的总额分割设计修正，新增精确总额、少1字节、模型物化无法装入及drop归零测试；
 从而监控资源仍显式记账而非隐藏在未治理的进程分配中。旧失败日志保留，不记作完整真实模型通过。
+
+预算修正a0c4d5e3下33项组件/1项隐私进程、Engine指标、严格Clippy/ARM64交叉/静态门禁，
+以及三次原生取消/会话复用、真实数值/Engine生命周期和文档复用专项均已通过。
+完整范围、产物绑定及未关闭门禁见[验证记录](../NATIVE_SPARSE_CANCELLATION_VERIFICATION.md)。
