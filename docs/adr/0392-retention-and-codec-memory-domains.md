@@ -1,6 +1,6 @@
 # ADR-0392：Retention 常驻预算与 codec 会话预算分域
 
-- 状态：Accepted / design only
+- 状态：Implemented `a9126e7c`；239项专项及严格Clippy/ARM64交叉通过，完整软件链待重验
 - 日期：2026-10-07
 - 基线：主线`1af82bb7`，ADR-0390工厂集成
 
@@ -40,3 +40,6 @@ codec或进程配额；每个实际分配只收费一次，aggregate probe仍只
    ARM64交叉及静态门禁，再对主线新源码跑完整workspace/production/SDK/ABI/E2E。
 
 原失败不覆盖，忽略真实模型、物理HDD、原生ARM64、性能和生产认证仍独立未完成。
+
+专项在11:35:36 UTC终态退出0；原Engine会话归零断言及新增销毁后总池归零均通过。
+详见[预算分域验证](../RETENTION_MEMORY_DOMAIN_VERIFICATION.md)，不替代新组合完整验收。
