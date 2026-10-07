@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use cognivium_common::{Deadline, Result, StableError};
 
-use crate::format::{MAX_KEY_BYTES, MAX_VALUE_BYTES, RetentionTable};
+use crate::format::{MAX_KEY_BYTES, MAX_VALUE_BYTES, RetentionRecord, RetentionTable};
 
 pub use cognivium_retention_api::source::{
     RetentionExternalRecordSink, RetentionExternalRecordSource,
@@ -20,6 +20,43 @@ pub struct RetentionExternalTableSourceShape {
 }
 
 impl RetentionExternalTableSourceShape {
+    pub(super) fn empty(table: RetentionTable, snapshot: u64) -> Self {
+        Self {
+            table,
+            snapshot,
+            records: 0,
+            key_bytes: 0,
+            value_bytes: 0,
+            maximum_key_bytes: 0,
+            maximum_value_bytes: 0,
+        }
+    }
+
+    pub(super) fn observe(&mut self, record: &RetentionRecord) -> Result<()> {
+        if record.table() != self.table {
+            return Err(contract(
+                "retention external source contains the wrong table",
+            ));
+        }
+        let key = record.encode_key()?;
+        let value = record.encode_value()?;
+        self.records = self
+            .records
+            .checked_add(1)
+            .ok_or_else(|| limit("retention external source record count overflow"))?;
+        self.key_bytes = self
+            .key_bytes
+            .checked_add(key.len() as u64)
+            .ok_or_else(|| limit("retention external source key bytes overflow"))?;
+        self.value_bytes = self
+            .value_bytes
+            .checked_add(value.len() as u64)
+            .ok_or_else(|| limit("retention external source value bytes overflow"))?;
+        self.maximum_key_bytes = self.maximum_key_bytes.max(key.len() as u32);
+        self.maximum_value_bytes = self.maximum_value_bytes.max(value.len() as u32);
+        Ok(())
+    }
+
     pub fn validate(self) -> Result<Self> {
         let empty = self.records == 0;
         if self.snapshot == 0
@@ -79,37 +116,9 @@ pub fn profile_external_retention_source(
     if snapshot == 0 {
         return Err(contract("retention external source snapshot is zero"));
     }
-    let mut shape = RetentionExternalTableSourceShape {
-        table,
-        snapshot,
-        records: 0,
-        key_bytes: 0,
-        value_bytes: 0,
-        maximum_key_bytes: 0,
-        maximum_value_bytes: 0,
-    };
+    let mut shape = RetentionExternalTableSourceShape::empty(table, snapshot);
     records.scan(deadline, &mut |record| {
-        if record.table() != table {
-            return Err(contract(
-                "retention external source contains the wrong table",
-            ));
-        }
-        let key = record.encode_key()?;
-        let value = record.encode_value()?;
-        shape.records = shape
-            .records
-            .checked_add(1)
-            .ok_or_else(|| limit("retention external source record count overflow"))?;
-        shape.key_bytes = shape
-            .key_bytes
-            .checked_add(key.len() as u64)
-            .ok_or_else(|| limit("retention external source key bytes overflow"))?;
-        shape.value_bytes = shape
-            .value_bytes
-            .checked_add(value.len() as u64)
-            .ok_or_else(|| limit("retention external source value bytes overflow"))?;
-        shape.maximum_key_bytes = shape.maximum_key_bytes.max(key.len() as u32);
-        shape.maximum_value_bytes = shape.maximum_value_bytes.max(value.len() as u32);
+        shape.observe(&record)?;
         Ok(true)
     })?;
     RetentionExternalTableSource::from_shape(shape.validate()?, records)

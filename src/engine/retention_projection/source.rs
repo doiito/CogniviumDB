@@ -17,6 +17,36 @@ pub(super) struct AuthorityRetentionRecordSource {
     snapshot: u64,
 }
 
+/// Schedule and Chunk are disjoint projections of Resource payload kinds.
+/// False means the downstream sink stopped the complete generation traversal.
+pub(super) fn scan_resources_fused(
+    authority: &dyn AuthorityReadSnapshot,
+    snapshot: u64,
+    deadline: Deadline,
+    sink: &mut RetentionExternalRecordSink<'_>,
+) -> CommonResult<bool> {
+    deadline.check()?;
+    let mut downstream = None;
+    let mut continuing = true;
+    let result = authority.visit_current_resources(deadline, &mut |resource| {
+        let projected = (|| {
+            deadline.check()?;
+            let table = if matches!(&resource.payload, ResourcePayload::Chunk { .. }) {
+                RetentionTable::Chunk
+            } else {
+                RetentionTable::Schedule
+            };
+            let record = project_resource(table, snapshot, resource)?;
+            continuing = emit(record, sink)?;
+            Ok(continuing)
+        })();
+        bridge(projected, &mut downstream)
+    });
+    finish_bridge(result, downstream)?;
+    deadline.check()?;
+    Ok(continuing)
+}
+
 impl AuthorityRetentionRecordSource {
     pub(super) fn new(
         authority: Arc<dyn AuthorityReadSnapshot>,

@@ -227,14 +227,7 @@ fn prepare_mutation(
 pub fn validate_record(record: &RetentionRecord, watermark: CommitSeq) -> Result<()> {
     record.encode_key()?;
     record.encode_value()?;
-    let latest = match record {
-        RetentionRecord::Schedule { value, .. } => value.artifact_system_from,
-        RetentionRecord::Chunk { value, .. } => value.chunk_system_from,
-        RetentionRecord::Evidence { value, .. } => {
-            value.artifact_system_from.max(value.evidence_system_from)
-        }
-        RetentionRecord::Claim { value, .. } => value.claim_system_from,
-    };
+    let latest = record.latest_system_from();
     if latest > watermark.0 {
         return Err(contract(
             "retention delta record contains a future authority version",
