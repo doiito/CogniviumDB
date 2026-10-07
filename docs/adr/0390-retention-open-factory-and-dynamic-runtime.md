@@ -100,4 +100,5 @@ lineage、内存与校验收据漂移，逐项验证失败释放；合法结果�
 可查询/可持久化的第二个生产provider；真实分页全流程继续由Engine集成回归覆盖。
 
 实现与原失败/最终130项专项、严格Clippy和ARM64交叉证据见
-[打开工厂验证](../RETENTION_OPEN_FACTORY_VERIFICATION.md)。未合入主线，不移记其他源码整链。
+[打开工厂验证](../RETENTION_OPEN_FACTORY_VERIFICATION.md)。已随`39ab5add`合入主线，
+新组合按[集成计划](../INTEGRATION_0390_VERIFICATION.md)另验，不移记其他源码整链。

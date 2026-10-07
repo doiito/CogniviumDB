@@ -1,7 +1,7 @@
 # Retention 逻辑、可变 SPI 和打开工厂主线集成
 
 - 日期：2026-10-07
-- 状态：先行集成计划；未合并，未执行新组合验证
+- 状态：按先行计划`a1e670a5`以`39ab5add`合入；新组合完整验收待执行，未预记通过
 - 输入：主线`f4b26fde`；独立分支`f3f3d6f5`
 - 相关设计：ADR-0387、0389、0390；缓存隔离ADR-0253
 
@@ -43,3 +43,15 @@ Rust1.98.1、GCC14.2.0、既定ARM64 musl链、CARGO_INCREMENTAL=0、8 GiB容量
 这条链仍不含被显式忽略的真实模型专项或新版30对性能；它们后续独立执行，性能采样不得
 与编译/其他负载并行。共享ext4 Virtual Disk不是物理HDD证据。原生双架构/互换、HDD、
 RSS/P99/质量、安全和长稳仍开放，production-complete.execution_ready保持false。
+
+## 4. 合并记录与执行入口
+
+三方共同祖先`59457c3b`。本机Git不支持新式merge-tree --write-tree，改用既有三方只读
+预检；实际合并仅REQUIREMENTS_TRACEABILITY.md的主线/分支引言冲突，逐项保留最新
+主线终态及分支专项证据。Rust/manifest/脚本无文本冲突；合并提交`39ab5add`。
+合并后用户`.gitignore`摘要不变且仍未暂存；代码无其他dirty。
+
+新验收证据根`target/verification/integration-0390/persistent.SfupiB/`，入口
+`run-software.sh`；冻结受测HEAD写入`source.txt`，阶段状态见`software-stages.log`。
+开始后文档也保持冻结，只有实际终态才补充通过/失败结果；旧`59457c3b`整链及分支
+130项专项不替代新组合。此前并行的两条验证链均已终态，无同target编译竞争。
