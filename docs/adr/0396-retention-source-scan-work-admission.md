@@ -40,7 +40,9 @@ I/O治理，不把一项源预算称作完整生产预算。主线8a7559d4验收
 3. AuthorityReadSnapshot新增显式预算端口，未支持的provider失败关闭；Local实现把同一
    账本传到storage，不在解码后的visitor里重新估算物理行数。
 4. capture_authority_retention_source必须接收与父内存和原deadline绑定的共享源账本；
-   捕获coverage点查额外准入一个工作单位。绑定错误在获取快照前拒绝。固定源持有账本，
+   捕获coverage点查额外准入一个工作单位。绑定错误在获取快照前拒绝。后续scan的有效
+   deadline取请求与原账本的较早者，允许缩短但不得延长；下层直接传入较晚期限则拒绝。
+   这保留通用重放者可提出更严格期限的能力，不要求每次复制同一个deadline值。固定源持有账本，
    scan_all融合Resource与scan_table重放都复用，克隆不得获得新额度。
 5. 不改中立Retention记录格式、不暴露分页物理类型、不更换已有快照/设备句柄；原
    profile、排序、发布与验证算法继续复用。第三方native实现属于可信合同，不声称沙箱。
