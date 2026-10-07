@@ -113,4 +113,6 @@ fn scope_error() -> StableError {
 }
 
 #[cfg(test)]
+mod bench;
+#[cfg(test)]
 mod tests;
