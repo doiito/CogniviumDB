@@ -22,8 +22,11 @@ C ABI/MCP合同及SDK/八配置daemon/MCP E2E于14:19:33 UTC退出0，覆盖ADR-
 有界目录枚举/同步额度与期限耗尽后的独立清理恢复（9f2e64ea，323项专项；16:43:22 UTC
 退出0），两项尚未合入主线；分支证据分别见[源工作验证](RETENTION_SOURCE_WORK_VERIFICATION.md)
 和[有界清理验证](BOUNDED_DIRECTORY_RECOVERY_VERIFICATION.md)，不移记为主线整链覆盖。
-内部构建及真实Engine四表路径已验证，但公开生命周期尚未实现；控制面强制贯穿预算、
-投影/排序CPU、递归删除内部进程终止/断电恢复、Ready前恢复、历史预算及共享lease仍开放。
+ADR-0398 ee4ed7a1已在独立分支实现逐成员治理、owner-last及预付Drop清理，428项专项
+（含真实exit/SIGTERM/SIGKILL）和严格/交叉门禁于23:36:57 UTC退出0；见
+[逐成员验证](MEMBER_GOVERNED_CLEANUP_VERIFICATION.md)。按主线c3ab4855先行集成计划
+等待合并及新完整组合验收。内部构建已验证，但公开生命周期、控制面强制预算、
+投影/排序CPU、真实设备断电、Ready前恢复、历史预算及共享lease仍开放。
 ADR-0395的30对选择器CPU分项不是数据库端到端性能认证；原生ARM64、物理HDD、真实模型、
 新policy配对性能、安全与长稳门禁独立未关闭，完整生产profile仍为execution_ready=false。
 
@@ -79,6 +82,7 @@ production全目标/全特性构建于11:17:31 UTC退出0；SDK、C ABI及SDK/da
 | 固定源累计工作准入 ADR-0396 | 680dc2a4/26a5c55d先设计，d19ae33b实现；固定源共享账本、完整物理输入预准入、期限收紧与实际profile/排序拒绝发布；storage 176项、Engine 27项及严格Clippy/ARM64交叉/静态与工具门禁通过，见[验证](RETENTION_SOURCE_WORK_VERIFICATION.md) | 独立分支未合入；提前停止仍按整次扫描保守计费，不是实际CPU计数。三次原失败保留；同步耗尽恢复由ADR-0397专项覆盖，公开控制强制接线、投影/排序CPU及非功能门禁仍开放 |
 | 有界目录与耗尽清理 ADR-0397 | 2962b38d/cc4ccee2/ece71f21先设计，9f2e64ea实现共通64项批次、父内存预付与两遍清理；323项专项、全workspace严格Clippy、ARM64交叉及静态/工具门禁通过，16:43:22 UTC退出0，见[验证](BOUNDED_DIRECTORY_RECOVERY_VERIFICATION.md) | 独立分支未合入；已覆盖同步预算/期限耗尽及部分目录清理重试。递归unlink内部进程终止/断电、逐成员删除账本、控制面、Ready恢复及非功能门禁仍开放 |
 | 最新主线组合 ADR-0393～0395 / 受测8a7559d4 | 完整workspace、严格Clippy、ARM64交叉、production、五SDK/C ABI/MCP合同及SDK/八配置daemon/MCP E2E通过，17:04:10 UTC退出0，见[集成记录](INTEGRATION_0395_VERIFICATION.md) | 不覆盖未合入ADR-0396/0397；真实模型、新policy配对性能、双原生/物理HDD、安全与长稳仍开放 |
+| 逐成员owner-last清理 ADR-0398 | 40ecf359/36e225f7/e3746f13先设计，ee4ed7a1实现共通扁平清理、祖先token拆分、实际启动/创建失败/Drop接线；428项专项、严格Clippy/ARM64交叉及静态/工具门禁通过，见[验证](MEMBER_GOVERNED_CLEANUP_VERIFICATION.md) | 独立分支尚未合入；原编译、两golden及旧切点失败保留；81个真实进程矩阵场景不等于设备断电。完整组合、公开控制与非功能门禁仍开放 |
 | 全产品生产验收 | 未完成，完整profile仍为 `execution_ready=false` | 原生ARM64/双向互换、物理HDD、真实模型质量/RSS/尾延迟、故障与24h/7d/30d长稳、独立安全门禁等仍开放 |
 
 ADR-0387设计以`d1a2684c`提交并推送，`e69461bc`先行细化分页/统计合同。主线`d8268777`已实现Catalog next-generation、

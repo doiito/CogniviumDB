@@ -54,3 +54,8 @@ Rust1.98.1、GCC14.2.0及原ARM64 musl链、独占target、持久ext4/TMPDIR、8
 
 本次功能时间不作为性能提升证据；双原生、物理HDD、真实模型质量/RSS/P99、安全及
 24h/7d/30d长稳未关闭，完整生产profile仍为execution_ready=false。
+
+2026-10-08后续：上述递归清理缺口已按ADR-0398先设计再实现ee4ed7a1，所有实际启动/
+Drop改为逐成员治理及owner-last；428项专项含真实信号中断通过，见
+[逐成员清理验证](MEMBER_GOVERNED_CLEANUP_VERIFICATION.md)。本记录仍绑定9f2e64ea，
+后续代码不是本轮旧证据的覆盖；真实设备断电和完整生产门禁继续开放。
