@@ -342,6 +342,9 @@ Failed binding 的复制/恢复及缺失制品拒绝。既有checkpoint/重启/b
 - page 在分配 Vec 前从调用者父池预留实际计划容量及固定控制开销，返回的不可 Clone page 拥有 reservation。
   rows 只借用访问，不提供丢失 reservation 的 into-Vec 接口；不足一行编码上界的请求拒绝，而不是返回永不
   前进的空续页。分页容量取条数与编码字节预算的较小值。
+- page 使用非阻塞 Catalog 读锁准入；锁忙返回 retryable `RETENTION_CATALOG_BUSY`，不在进入第一次
+  deadline 检查后无限等待锁。锁忙/poison/cursor拒绝均先于输出分配与 candidate 消耗，不加隐藏等待队列。
+  旧备份 inventory visitor 仍保持其独立的一致性锁合同，不以此改动取消复制保护。
 - continuation 绑定不可伪造的进程内 Catalog 实例标识、revision、筛选条件和最后完成检查的位置。
   标识是独立 Arc identity，移动 Catalog 不改变身份；cursor 无 Deserialize/public constructor，不能用于另一
   Catalog，即使 revision 和记录相同。它是进程内迭代合同，不是 HTTP 授权凭证；未来 HTTP 必须用有界
@@ -354,3 +357,7 @@ Failed binding 的复制/恢复及缺失制品拒绝。既有checkpoint/重启/b
 稀疏命中与零命中连续分页、检查/输出/字节三重边界、parent/child 生命周期、deadline/工作不足、
 最大整数与全部状态的 JSON 上界。Catalog 常驻历史 metadata 的整体父预算准入仍属后续未完成项，
 不能用 page 的内存治理声称整个 Catalog 已受治理。
+
+补充审查门禁：锁忙竞争测试必须有超时回收和 writer guard 无条件释放，不能让错误的阻塞实现挂死整组；
+固定六态集合在多种 filter、examined/result/encoded 限额组合下与完整目录 oracle 对照，每页内存归零，
+所有 continuation 检查位置最终精确覆盖同一目录且不漏项/重复。
