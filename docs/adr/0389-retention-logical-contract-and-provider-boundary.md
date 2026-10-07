@@ -134,3 +134,19 @@ Reader 从模块私有变为跨crate共享后缺少 Debug。该编译门禁失�
    实际分页补充父池不匹配、过期/锁忙/中途内存失败、快照所有权和消费期间预算测试。
    固定 golden、相关组件、Engine retention 回归、全 workspace strict Clippy、交叉和
    静态门禁全部重验；不把准备次数减少当作已量化性能收益，不改变物理介质/双原生门禁。
+
+### 第二步审查修订：提交后锁竞争不可误判为持久同步故障
+
+首轮内核专项 `kernel.vk67aE` 已通过 API19/分页77/跨crate2/Engine17、严格Clippy、
+交叉和静态/工具门禁。代码复核发现 Engine projection_sync 对任何提交后同步错误都会
+fence runtime 和 readiness；将原无期限 apply 的等待改为立即 Busy，会把普通读锁竞争
+变成不必要的故障。以下修订取代第7节第6条对所有调用统一 try_write 的规定：
+
+- 有期限的候选/追平 apply 使用 try_write，竞争返回 Busy，过期返回 DeadlineExceeded。
+- 无期限的已提交同步保留原 write 等待；取得锁后仍复核序号和 poison，不能忙时跳过同步、
+  假报成功、回滚 WAL 或重放两次。新增实际读写线程反例，先证明首轮实现错误，再修正。
+- Engine 旧/新权威投影的双份保守 scratch 公式提取为共享 helper；catch-up 复用该 helper，
+  提交同步也须在投影前取得同一父池 reservation。规范准备独立拥有一次 charge，
+  长驻节点独立承接；不是新建预算账户，也不抬高配置总额。
+
+首轮通过仅覆盖原专项，不抵消本次发现的并发缺陷；修订后全部专项重新验证。
