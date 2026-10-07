@@ -66,6 +66,9 @@ Rust 1.98.1、GCC 14.2.0、原 ARM64 musl 链、分支专属 target、持久 ext
 
 ## 4. 未完成边界
 
+本节保留 8f1f15df 当时的边界；后续 ADR-0394 已在同分支实现内部 build factory、冻结
+执行和最终重开，见[构建工厂验证](RETENTION_BUILD_FACTORY_VERIFICATION.md)，尚未合入主线。
+
 当前绑定入口属于内部 runtime SPI，公开 register/build、Catalog 历史内存所有权、统一
 build factory/冻结计划、跨阶段累计预算、最终 range 重开、Ready 前恢复及共享 lease
 仍未实现，不添加空成功控制入口。HTTP/SDK/MCP 的 Retention 生命周期接线随其后完成。
