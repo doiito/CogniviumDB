@@ -86,6 +86,11 @@ Artifact保留全部候选完整校验后按UUID删除及legacy隔离；共通�
    有界父等待、明确wait回收；实际重开/排序重试并证明外部哨兵不变。
 4. artifact成员/目录边界Error/panic/exit与真实信号中断；成员>64、哨兵正式代际、
    完整startup重开及耗尽矩阵复核。原失败与新增验证分开绑定受测代码。
+   初次逐成员回归发现旧M-2切点落在末次父sync，而不再留下目录；夹具保持“剩余一项
+   债务”断言，把配额切到末个子目录sync阶段，测试不以已零目录冒充债务恢复。
+   通用marker_last拒绝NUL/非普通名字，invalid policy先于任何准入/删除。
+   workspace removed遥测由实际DirectoryRemoved事件记账，即使后续父sync失败也不能
+   漏记已完成的rmdir；不把整个helper返回成功当作单个删除的完成时点。
 5. 完整组件、Engine Retention及资源治理回归、严格/交叉/静态门禁；源码/产物摘要、
    真实命令和终态齐全后提交报告。功能耗时不冒充性能改善。
 
