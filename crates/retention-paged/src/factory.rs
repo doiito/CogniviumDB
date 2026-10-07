@@ -1,14 +1,27 @@
-//! Physical opening adapter; Engine and the registry do not interpret pages.
+//! Physical registration/opening adapter; the registry does not interpret pages.
+
+mod options;
+pub use options::{
+    PagedRetentionOptions, RetentionDataOptions, RetentionLocatorOptions, RetentionTreeOptions,
+    RetentionVerificationOptions,
+};
+
+#[cfg(test)]
+mod tests;
 
 use std::sync::Arc;
 
 use cognivium_common::{
-    MemoryReservation, ResourceBudget, Result, SharedMemoryBudget, StableError,
+    Digest, MemoryReservation, ResourceBudget, Result, SharedMemoryBudget, StableError,
 };
 use cognivium_index_api::ArtifactRangeSnapshot;
+use cognivium_retention_api::{
+    RetentionCapability, RetentionCapabilitySet, RetentionDescriptor, RetentionFormatVersion,
+};
 use cognivium_retention_runtime::{
-    OpenedRetentionProvider, RetentionOpenAlgorithm, RetentionOpenFactory, RetentionOpenMemoryPlan,
-    RetentionOpenPlan, RetentionOpenRequest,
+    MAX_RETENTION_CONFIG_BYTES, OpenedRetentionProvider, RetentionBindRequest,
+    RetentionConfiguration, RetentionGenerationFactory, RetentionOpenAlgorithm,
+    RetentionOpenMemoryPlan, RetentionOpenPlan, RetentionOpenRequest,
 };
 use cognivium_types::ProviderId;
 
@@ -19,13 +32,13 @@ use crate::provider::{
 };
 
 #[derive(Debug)]
-pub struct PagedRetentionOpenFactory {
+pub struct PagedRetentionFactory {
     provider_id: ProviderId,
     resources: PagedRetentionResources,
     _reservation: MemoryReservation,
 }
 
-impl PagedRetentionOpenFactory {
+impl PagedRetentionFactory {
     pub fn new(resources: PagedRetentionResources) -> Result<Self> {
         let reservation = resources
             .memory()
@@ -38,12 +51,61 @@ impl PagedRetentionOpenFactory {
     }
 }
 
-impl RetentionOpenFactory for PagedRetentionOpenFactory {
+impl RetentionGenerationFactory for PagedRetentionFactory {
     fn provider_id(&self) -> &ProviderId {
         &self.provider_id
     }
     fn shares_parent_memory(&self, memory: &SharedMemoryBudget) -> bool {
         self.resources.memory().shares_account(memory)
+    }
+    fn bind_configuration(
+        &self,
+        request: &RetentionBindRequest<'_>,
+    ) -> Result<RetentionConfiguration> {
+        request.deadline.check()?;
+        if request.provider != &self.provider_id
+            || request.options.is_empty()
+            || request.options.len() > MAX_RETENTION_CONFIG_BYTES
+        {
+            return Err(StableError::new(
+                "PAGED_RETENTION_OPTIONS",
+                "retention provider or options length is invalid",
+            ));
+        }
+        let options: PagedRetentionOptions =
+            serde_json::from_slice(request.options).map_err(|_| {
+                StableError::new("PAGED_RETENTION_OPTIONS", "retention options are invalid")
+            })?;
+        let config = options.bind(request.generation, request.base_seq)?;
+        // Opening alone cannot prove that the declared layout can be built.
+        // Reuse the existing pure planner before accepting this registration.
+        crate::build::plan_retention_generation(config.generation, self.resources.codecs())?;
+        let provider_config = config.encode_canonical()?;
+        let descriptor = RetentionDescriptor {
+            provider: self.provider_id.clone(),
+            generation: request.generation,
+            format: RetentionFormatVersion { major: 1, minor: 0 },
+            capabilities: RetentionCapabilitySet {
+                capabilities: [
+                    RetentionCapability::DueSchedule,
+                    RetentionCapability::ArtifactChunkReverseLookup,
+                    RetentionCapability::ArtifactEvidenceReverseLookup,
+                    RetentionCapability::EvidenceClaimReverseLookup,
+                    RetentionCapability::PersistentGeneration,
+                    RetentionCapability::FullArtifactScrub,
+                ]
+                .into_iter()
+                .collect(),
+            },
+            config_digest: Digest::blake3(&provider_config),
+        };
+        // Validate codec registration and native memory arithmetic before returning.
+        plan_paged_retention_open(&descriptor, &provider_config, self.resources.codecs())?;
+        request.deadline.check()?;
+        Ok(RetentionConfiguration {
+            descriptor,
+            provider_config,
+        })
     }
     fn prepare_open(
         &self,

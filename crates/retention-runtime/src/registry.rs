@@ -2,15 +2,16 @@ use std::sync::Arc;
 
 use cognivium_common::{Digest, MemoryReservation, Result, SharedMemoryBudget};
 use cognivium_retention_api::RetentionCapability;
+use cognivium_types::ProviderId;
 
 use crate::{
-    MAX_RETENTION_CONFIG_BYTES, PreparedRetentionOpen, RetentionOpenFactory, RetentionOpenRequest,
-    contract, limit,
+    MAX_RETENTION_CONFIG_BYTES, PreparedRetentionOpen, RetentionGenerationFactory,
+    RetentionOpenRequest, contract, limit,
 };
 
 pub const MAX_RETENTION_FACTORIES: usize = 64;
 const REGISTRY_BYTES: usize =
-    4096 + MAX_RETENTION_FACTORIES * std::mem::size_of::<Arc<dyn RetentionOpenFactory>>();
+    4096 + MAX_RETENTION_FACTORIES * std::mem::size_of::<Arc<dyn RetentionGenerationFactory>>();
 const PREPARATION_BYTES: usize = 2 * MAX_RETENTION_CONFIG_BYTES + 16 * 1024;
 
 #[derive(Debug)]
@@ -20,7 +21,7 @@ pub struct RetentionFactoryRegistryBuilder {
 
 #[derive(Debug)]
 pub struct RetentionFactoryRegistry {
-    factories: Vec<Arc<dyn RetentionOpenFactory>>,
+    factories: Vec<Arc<dyn RetentionGenerationFactory>>,
     memory: SharedMemoryBudget,
     _reservation: MemoryReservation,
 }
@@ -41,7 +42,7 @@ impl RetentionFactoryRegistryBuilder {
         })
     }
 
-    pub fn register(&mut self, factory: Arc<dyn RetentionOpenFactory>) -> Result<()> {
+    pub fn register(&mut self, factory: Arc<dyn RetentionGenerationFactory>) -> Result<()> {
         if self
             .registry
             .factories
@@ -69,6 +70,18 @@ impl RetentionFactoryRegistryBuilder {
 }
 
 impl RetentionFactoryRegistry {
+    pub(crate) fn factory_for(&self, id: &ProviderId) -> Result<&dyn RetentionGenerationFactory> {
+        let position = self
+            .factories
+            .binary_search_by(|factory| factory.provider_id().cmp(id))
+            .map_err(|_| contract("retention provider is not registered"))?;
+        let factory = self.factories[position].as_ref();
+        if !factory.shares_parent_memory(&self.memory) {
+            return Err(contract("retention factory parent memory changed"));
+        }
+        Ok(factory)
+    }
+
     pub fn memory(&self) -> &SharedMemoryBudget {
         &self.memory
     }
@@ -108,17 +121,10 @@ impl RetentionFactoryRegistry {
                 "retention open requires all production capabilities",
             ));
         }
-        let position = self
-            .factories
-            .binary_search_by(|factory| factory.provider_id().cmp(&request.descriptor.provider))
-            .map_err(|_| contract("retention provider is not registered"))?;
+        let factory = self.factory_for(&request.descriptor.provider)?;
         let reservation = self.memory.reserve(PREPARATION_BYTES)?;
         if request.descriptor.config_digest != Digest::blake3(request.provider_config) {
             return Err(contract("retention descriptor config digest disagrees"));
-        }
-        let factory = &self.factories[position];
-        if !factory.shares_parent_memory(&self.memory) {
-            return Err(contract("retention factory parent memory changed"));
         }
         let algorithm = factory.prepare_open(&request)?;
         request.deadline.check()?;

@@ -20,6 +20,7 @@ use cognivium_types::{CommitSeq, Generation, IndexId, ProviderId};
 
 use super::*;
 
+mod bind;
 mod returned;
 
 const CONFIG: &[u8] = b"canonical-test-config";
@@ -41,12 +42,24 @@ struct ProbeFactory {
     mode: Mode,
 }
 
-impl RetentionOpenFactory for ProbeFactory {
+impl RetentionGenerationFactory for ProbeFactory {
     fn provider_id(&self) -> &ProviderId {
         &self.id
     }
     fn shares_parent_memory(&self, memory: &SharedMemoryBudget) -> bool {
         self.memory.shares_account(memory)
+    }
+    fn bind_configuration(
+        &self,
+        request: &RetentionBindRequest<'_>,
+    ) -> Result<RetentionConfiguration> {
+        self.calls.fetch_add(1, Ordering::Relaxed);
+        let mut descriptor = descriptor(self.id.as_str());
+        descriptor.generation = request.generation;
+        Ok(RetentionConfiguration {
+            descriptor,
+            provider_config: CONFIG.to_vec(),
+        })
     }
     fn prepare_open(
         &self,
