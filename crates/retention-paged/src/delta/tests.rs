@@ -161,6 +161,50 @@ fn lineage_is_canonical_order_independent_and_commits_empty_batches() {
 }
 
 #[test]
+fn lineage_fixed_vectors_cover_four_tables_mixed_empty_and_sequence_edge() {
+    let initial = RetentionDeltaLineage::initial(CommitSeq(9));
+    let four = initial
+        .advance(&RetentionDeltaBatch {
+            expected_previous: CommitSeq(9),
+            commit_seq: CommitSeq(10),
+            mutations: all_tables(10),
+        })
+        .unwrap();
+    let mixed = four
+        .advance(&RetentionDeltaBatch {
+            expected_previous: CommitSeq(10),
+            commit_seq: CommitSeq(11),
+            mutations: vec![
+                RetentionDeltaMutation::Delete(schedule("artifact", 10).key().clone()),
+                RetentionDeltaMutation::Put(schedule("新\0artifact", 11)),
+            ],
+        })
+        .unwrap();
+    let empty = mixed
+        .advance(&RetentionDeltaBatch::empty(CommitSeq(11), CommitSeq(12)))
+        .unwrap();
+    let edge = RetentionDeltaLineage::initial(CommitSeq(u64::MAX - 1))
+        .advance(&RetentionDeltaBatch::empty(
+            CommitSeq(u64::MAX - 1),
+            CommitSeq(u64::MAX),
+        ))
+        .unwrap();
+    let expected = [
+        "eda8022b421c822efd437a27a98e40bd5ae8653cea0b56813521e43243353652",
+        "91c64fb7c9a00e4bf8b6497b7b5458d5d06cd3c4b74571d887b5bb66c9ad201d",
+        "99aa595c3e2c21636bfecb749c7088bb5a613fda93b645273545eb963cf02a68",
+        "8f322b0f2f53b2fa8a59c9c63c8d88a2fee3a8b07800a48363e7b5be31c9789b",
+        "bebd502c42ae3b8da385d70498368baad3bf0c3d284892b18a92bbeec42824d7",
+    ];
+    for (value, digest) in [initial, four, mixed, empty, edge]
+        .into_iter()
+        .zip(expected)
+    {
+        assert_eq!(value.digest().value, digest);
+    }
+}
+
+#[test]
 fn gaps_duplicates_future_versions_and_bad_tables_leave_root_unchanged() {
     let parent = SharedMemoryBudget::new(16 * 1024 * 1024);
     let store = RetentionDeltaStore::new(CommitSeq(7), config(8 * 1024 * 1024), &parent).unwrap();
