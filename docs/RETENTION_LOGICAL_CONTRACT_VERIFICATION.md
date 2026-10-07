@@ -60,6 +60,10 @@ Rust1.98.1、GCC `/usr/local/gcc-14.2.0` 及既定ARM64 musl交叉链；编译�
 
 ## 仍须继续实现和验证
 
+后续状态（2026-10-07）：`ca62a535` 已交付受治理准备/lineage/mutable SPI及Engine追平与
+提交同步接线，独立专项120项和静态/Clippy/交叉门禁通过，见[增量SPI验证](RETENTION_DELTA_SPI_VERIFICATION.md)。
+下段为本逻辑迁移验收时的剩余清单；工厂及公开生命周期仍未完成，不将后续成绩归到 `5d15a885`。
+
 规范准备/lineage共享内核、reservation所有权、算法中立mutable SPI和第二个独立算法、
 retention-runtime工厂注册/分页adapter、候选opener及Engine接线仍按ADR-0387/0389继续。
 随后还有公开代际控制、共享lease、历史父预算、失败代、HTTP/SDK/MCP和完整production profile。

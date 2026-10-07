@@ -1,7 +1,7 @@
 # 周期维护、稀疏推理与 Retention 基础合同主线集成
 
 - 日期：2026-10-07
-- 状态：源码已合入并推送；首次组合编译触发容量保护，持久盘隔离重验待执行
+- 状态：源码已合入并推送；持久盘完整workspace及ARM64交叉通过，production构建进行中；整链未终态
 - 输入：主线 `f6e0bd7b`、分支 `fd4c8f39`
 - 关联：ADR-0373、0376～0388；工具链与缓存隔离遵循 ADR-0253
 
@@ -97,3 +97,18 @@ check annotation 明确账户付款失败或 spending limit，互换作业跳过
 loopback 最小准入在沙箱内遭 PermissionError，获准沙箱外实际 bind 后通过；需要 socket 的完整
 软件链须显式取得同样执行权限，不能把权限拒绝伪装为代码故障或静默跳过 HTTP/进程测试。
 所有后续结果仍须记录实际新源码、产物和退出码；此处只是恢复方案，不预记通过。
+
+### 持久盘重验：workspace和交叉已通过，后续尚在途
+
+本段在独立开发分支记录主线现场，不修改仍受哈希冻结的主线文件。受测主线为
+`59457c3b`，证据位于主线工作树 `target/verification/integration-0388/persistent.R3jHYd/`。
+实际会话仍运行，不能凭日志缺少新行判断终止或重启。
+
+- 06:19:56 UTC开始；fmt/架构/正式文档/gate-tools和严格Clippy全部通过。
+- 测试编译06:29:09 UTC通过；完整workspace/all-target/all-feature测试于07:14:11 UTC退出0，
+  含主库509项/5忽略、soak99项/6忽略及660场进程故障矩阵13项；ignored不视为通过。
+- 固定GCC ARM64交叉于07:16:03 UTC通过，同刻开始production全目标/全特性构建。
+- 当前production构建未终态，SDK/ABI/MCP合同和SDK/daemon/MCP E2E尚未执行。
+
+这不是 `ca62a535` Retention增量SPI分支的完整测试成绩。最近完整软件整链基线仍为
+`75d95455`；新主线完整顺序链、显式真实模型专项和性能/双原生/物理介质门禁分别验收。
