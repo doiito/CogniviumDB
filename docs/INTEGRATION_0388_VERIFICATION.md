@@ -1,7 +1,7 @@
 # 周期维护、稀疏推理与 Retention 基础合同主线集成
 
 - 日期：2026-10-07
-- 状态：源码已合入并推送；持久盘完整workspace及ARM64交叉通过，production构建进行中；整链未终态
+- 状态：`59457c3b` 持久盘基础软件顺序链通过；真实模型专项、性能及生产认证仍开放
 - 输入：主线 `f6e0bd7b`、分支 `fd4c8f39`
 - 关联：ADR-0373、0376～0388；工具链与缓存隔离遵循 ADR-0253
 
@@ -58,8 +58,9 @@ Retention 公开生命周期、provider 工厂、共享 lease、管理接口及�
 
 ## 4. 完成判据与后续
 
-只有上述实际新组合门禁均通过，才能新增完整软件基线；此前最近完整基线仍为
-`75d95455`。本文不关闭原生 ARM64/双向互换、物理 HDD cold/warm/mixed、
+步骤1～4的基础软件顺序链已在`59457c3b`通过；不包含步骤5的显式真实模型专项或
+步骤6的新policy重复性能。带真实模型专项的历史基线仍为`75d95455`，其模型成绩不得
+移记当前源码。本文不关闭原生 ARM64/双向互换、物理 HDD cold/warm/mixed、
 领域质量、RSS/P99、真实设备故障、安全和 24h/7d/30d 长稳门禁。
 `production-complete.execution_ready` 保持 false，完整目标不缩减为本次合并。
 
@@ -98,17 +99,26 @@ loopback 最小准入在沙箱内遭 PermissionError，获准沙箱外实际 bin
 软件链须显式取得同样执行权限，不能把权限拒绝伪装为代码故障或静默跳过 HTTP/进程测试。
 所有后续结果仍须记录实际新源码、产物和退出码；此处只是恢复方案，不预记通过。
 
-### 持久盘重验：workspace和交叉已通过，后续尚在途
+### 持久盘续验终态：基础软件整链通过
 
-本段在独立开发分支记录主线现场，不修改仍受哈希冻结的主线文件。受测主线为
-`59457c3b`，证据位于主线工作树 `target/verification/integration-0388/persistent.R3jHYd/`。
-实际会话仍运行，不能凭日志缺少新行判断终止或重启。
+受测提交`59457c3be85669b02ceed368713ff0287d9bc7a7`，唯一dirty为用户`.gitignore`。
+固定Rust1.98.1、GCC14.2.0和原ARM64 musl交叉工具链；专属target、TMPDIR、数据库和
+报告均在`/dev-data` ext4。执行入口`persistent.R3jHYd/run-software.sh`绑定全体tracked
+文件摘要，各阶段开始和链末复核，终态后文档更新前再次复核一致。未调整编译profile、
+测试期限、并发断言或8 GiB容量线。共用Virtual Disk不是已证明的物理HDD。
 
-- 06:19:56 UTC开始；fmt/架构/正式文档/gate-tools和严格Clippy全部通过。
-- 测试编译06:29:09 UTC通过；完整workspace/all-target/all-feature测试于07:14:11 UTC退出0，
-  含主库509项/5忽略、soak99项/6忽略及660场进程故障矩阵13项；ignored不视为通过。
-- 固定GCC ARM64交叉于07:16:03 UTC通过，同刻开始production全目标/全特性构建。
-- 当前production构建未终态，SDK/ABI/MCP合同和SDK/daemon/MCP E2E尚未执行。
+| 阶段 | 终态（2026-10-07 UTC） | 实际范围 |
+|---|---|---|
+| fmt/架构/正式文档/gate-tools/严格Clippy | 06:21:53前全部退出0 | 全workspace/all-target/all-feature |
+| workspace | 07:14:11退出0 | 主库509通过/5忽略；soak99通过/6忽略；660场故障矩阵13通过，1350.08秒 |
+| ARM64交叉 | 07:16:03退出0 | 固定GCC，全目标/全特性；不是原生执行 |
+| production构建 | 08:16:32退出0 | 全workspace/all-target/all-feature，实际Cargo JSON及产物SHA256 |
+| 五SDK合同、C ABI、MCP合同 | 08:17:33/08:22:25/08:23:50退出0 | ABI含C11/C++17、动态/静态consumer、ASan/UBSan及LSan=1 |
+| SDK E2E | 08:27:53退出0 | 五SDK同一持久服务，Python/TypeScript feedback/consolidation |
+| daemon E2E | 08:29:29前八项退出0 | 默认、zstd、lz4、portable及组合、两种filtered配置 |
+| MCP E2E | 08:29:31退出0 | 只读默认和显式Memory写能力、daemon重启 |
+| 链末源码复核/COMPLETE/TERMINAL | 08:29:31，exit=0 | 不再标记运行中或待执行 |
 
-这不是 `ca62a535` Retention增量SPI分支的完整测试成绩。最近完整软件整链基线仍为
-`75d95455`；新主线完整顺序链、显式真实模型专项和性能/双原生/物理介质门禁分别验收。
+原始命令、逐阶段stdout/stderr、源码及产物身份保存在同一证据根；忽略的模型测试不计通过。
+首轮容量退出75及旧正式30对的两项wall超标仍保留，不被本次功能成功覆盖。
+ADR-0389/0390正在独立分支开发，不属于这条受测主线；后续合并须重新验收新组合。

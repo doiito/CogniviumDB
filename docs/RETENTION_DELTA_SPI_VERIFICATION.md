@@ -73,6 +73,9 @@ WAL/authority 源链完整前缀复核、父池上限及快照生命周期。没
 
 ## 4. 未完成边界
 
+本节记录`ca62a535`当时边界。后续`08d23376`已接通打开注册表、分页adapter及动态Active，
+见[后续验证](RETENTION_OPEN_FACTORY_VERIFICATION.md)；build/公开控制/lease等仍未完成。
+
 Engine opener/config和已安装实例仍与分页实现相连；新增mutable SPI不是完整工厂注册表。
 通用build/open计划、算法适配器、共享lease、verified-prefix token、公开代际控制、历史预算、
 失败代管理和HTTP/SDK/MCP仍按ADR-0387继续。没有把排序数组测试算法包装为生产持久provider。

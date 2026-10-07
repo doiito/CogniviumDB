@@ -1,6 +1,6 @@
 # ADR-0390：Retention 打开工厂与动态运行时装配
 
-- 状态：Accepted / design only
+- 状态：打开工厂与动态Active装配已实现`08d23376`，专项通过；完整公开生命周期未完成
 - 日期：2026-10-07
 - 前置：ADR-0387 第3步、ADR-0389 `ca62a535`；审查基线 `e64c619e`
 
@@ -98,3 +98,6 @@ lease/verified-prefix/build计划待同一生命周期交付，不添加成功�
 lineage、内存与校验收据漂移，逐项验证失败释放；合法结果验证准备收费释放和实例收费
 延续至最后一个Arc销毁，且通用层不再次调用verify。注入对象仅验证包装合同，不冒充
 可查询/可持久化的第二个生产provider；真实分页全流程继续由Engine集成回归覆盖。
+
+实现与原失败/最终130项专项、严格Clippy和ARM64交叉证据见
+[打开工厂验证](../RETENTION_OPEN_FACTORY_VERIFICATION.md)。未合入主线，不移记其他源码整链。
