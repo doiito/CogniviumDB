@@ -1,7 +1,7 @@
 # Retention 登记、构建与作用域 I/O 集成计划及验收
 
-- 日期：2026-10-07
-- 状态：按先行计划 b0a4d561 已合并；新组合完整验收待执行，不移记分支或 b33c907b 成绩
+- 更新日期：2026-10-08（Asia/Shanghai；日志使用UTC）
+- 状态：按先行计划 b0a4d561 已合并；受测8a7559d4完整基础软件链通过
 - 主线输入：6cd35883，已记录 b33c907b 的完整基础软件链终态
 - 分支输入：feat/retention-runtime-spi；ADR-0393 的 8f1f15df、ADR-0394 的 3d3a6fd2、
   工具观察器 b56b345f、ADR-0395 的 7d6637e6 与基准 b91082fa；最终报告 d2c51baa
@@ -51,4 +51,7 @@ RSS/P99、安全审计和 24h/7d/30d 长稳。production-complete 继续 executi
 
 新证据目录为target/verification/integration-0395/persistent.0OODkM/，入口run-software.sh。
 受测源码绑定本记录提交后的完整HEAD，执行期间包括文档冻结；源码/实际产物摘要、
-原命令、阶段日志及总终态独立记录。尚未产生终态，不能将计划或分支成功写成整链通过。
+原命令、阶段日志及总终态独立记录。主线受测8a7559d4已于2026-10-07 17:04:10 UTC
+记录COMPLETE software-chain及TERMINAL exit=0；所有计划阶段通过。完整记录位于主线
+同名文档及主线target/verification/integration-0395/persistent.0OODkM/。不覆盖本分支
+ADR-0396/0397新增实现，原生双架构、物理HDD、性能、安全和长稳门禁继续开放。

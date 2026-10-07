@@ -65,5 +65,8 @@ Rust1.98.1、GCC14.2.0和原ARM64 musl链、分支独占target、持久ext4/TMPD
 完整校验后才删除、只处理自身namespace、禁止预算耗尽时无界清理，再补耗尽恢复矩阵。
 原external-sort已有分块/两遍reconcile可作共通能力梳理，不能把已有能力当作新矩阵已通过。
 
-主线8a7559d4正按INTEGRATION_0395_VERIFICATION执行独立整链，受测源码没有本分支新增
-功能；两边不移记通过。完整生产目标未完成，execution_ready=false。
+2026-10-08回填：主线8a7559d4按INTEGRATION_0395_VERIFICATION完成独立整链，
+17:04:10 UTC退出0，受测源码没有本分支新增功能。上述下一步已按ADR-0397先设计再
+实现9f2e64ea；有界目录与同步耗尽清理恢复323项专项通过，见
+[验证记录](BOUNDED_DIRECTORY_RECOVERY_VERIFICATION.md)。递归删除内部进程终止/断电、
+公开控制强制预算与其他生产门禁继续开放。完整生产目标未完成，execution_ready=false。
