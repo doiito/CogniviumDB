@@ -1,0 +1,44 @@
+# Retention 登记、构建与作用域 I/O 集成计划及验收
+
+- 日期：2026-10-07
+- 状态：先行计划；未合并、未验收，不移记分支或 b33c907b 软件整链成绩
+- 主线输入：6cd35883，已记录 b33c907b 的完整基础软件链终态
+- 分支输入：feat/retention-runtime-spi；ADR-0393 的 8f1f15df、ADR-0394 的 3d3a6fd2、
+  工具观察器 b56b345f、ADR-0395 的 7d6637e6 与基准 b91082fa；等待最后专项终态与报告
+
+## 1. 合并范围与边界
+
+合入统一静态配置绑定、真实构建工厂、冻结计划/完整 seed 验证、共享校验预算、合法空代、
+最终 namespace 重开，以及复用原设备账本的同步作用域。Engine 四表测试新增持久源读取
+和作用域后再次 FullArtifact，不将私有测试接线说成已公开 register/build 生命周期。
+
+共同祖先 b33c907b；经典三方只读预检表明源码可直接合并，追踪表对主线阶段进度的描述
+需要人工按证据协调：保留 b33c907b 的完整终态、新分支专项和旧失败，不整份选 ours/theirs。
+合并使用非快进提交，保留先设计再实现历史。用户 .gitignore 不修改、不暂存，摘要仍为
+0d7f73ddf983cc08b44324b082c168f61a3e55ebff9ae958ca698517edeef55e。
+
+## 2. 冻结后的验收顺序
+
+1. 格式、文件行数/依赖方向、正式文档、gate-tools 和全 workspace 严格 Clippy。
+2. 完整 workspace/all-target/all-feature 编译与默认并发测试，包括完整 Engine、soak
+   功能及既有 660 场真实进程故障矩阵。出现失败即记录终态，后续不提前标通过。
+3. 原 GCC 14.2.0 ARM64 全目标/全特性交叉，不替代原生 ARM64 执行。
+4. production 全 workspace/全目标/全特性构建，五 SDK、C ABI（ASan/UBSan/LSan=1）、
+   MCP 合同，SDK、八配置 daemon 与 MCP E2E。
+5. 链末复核源码及实际产物、逐阶段和总终态，再更新本记录与需求矩阵。
+
+主线继续使用独占 target/build-main-0388.zybuLj，在 integration-0395 唯一持久目录保存
+日志、实际 Cargo JSON 产物摘要及 TMPDIR。Rust 1.98.1、固定 GCC 和原 ARM64 musl 链、
+jobs=2、原 profile/期限/上限不变，维持 8 GiB 容量安全线，不删除缓存。
+执行期间包括文档在内冻结；开发继续用独立工作树/target，性能采样不与编译并行。
+
+## 3. 不关闭的门禁
+
+单次物理 I/O 能力尚未等于公开控制面的完整预算：resident 源候选工作、耗尽后 staging/
+sort 清理恢复、Ready 前孤儿恢复、Catalog 历史父预算、共享 artifact lease 与全公开
+Rust/HTTP/SDK/MCP 生命周期仍须继续实现。作用域只覆盖显式同步 governed I/O；跨线程、
+原始文件调用和多设备路径不能自动算入已验证覆盖。
+
+ADR-0395 的 30 对选择器 CPU 分项只是开销观测，不是完整准入/队列或数据库端到端性能。
+新整链也不包括显式真实模型专项、新 policy 的正式配对性能、原生双架构/互换、物理 HDD、
+RSS/P99、安全审计和 24h/7d/30d 长稳。production-complete 继续 execution_ready=false。
