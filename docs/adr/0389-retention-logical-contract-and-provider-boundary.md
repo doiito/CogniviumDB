@@ -150,3 +150,12 @@ fence runtime 和 readiness；将原无期限 apply 的等待改为立即 Busy�
   长驻节点独立承接；不是新建预算账户，也不抬高配置总额。
 
 首轮通过仅覆盖原专项，不抵消本次发现的并发缺陷；修订后全部专项重新验证。
+
+### 预算与错误分类补充
+
+有限期限 Busy 必须设置 retryable=true，使既有 Engine 转换返回 Backpressure，而不是把
+正常准入竞争包装为 Corruption。规范准备的长期 heap 估计必须包含 encoded key 自身的
+一次分配开销：它不属于 record 字符串分配，也不是 PersistentMap 的 Retained/Arc 节点
+头部。Put 和 tombstone 都按“key容量 + record字符串容量 + (字符串数+1)×共通分配开销”
+计算，再由持久节点层追加自己的结构开销。准备暂态的保守上界不收紧、父池总额不增加。
+先补两个独立反例检查 retryable 和 Put/Delete 下界，再修复并重跑完整专项。
