@@ -62,3 +62,11 @@ I/O 尚未纳入此账本，仍须后续接入后才能公开控制面，报告�
 catch-up/install/reuse 回归；空代际，source pin 释放及共享校验预算耗尽单独验证。原规范
 wire、publication digest 和旧失败日志保留。严格 Clippy/固定 ARM64 交叉/静态门禁、
 相关组件及 Engine 回归绑定实际产物；物理 HDD、原生双架构与性能另验。
+
+## 5. 空代际边界（修复前补充）
+
+检查发现 runtime 与 Catalog 仍要求 checked_pages>0，而合法空四表只有非空文件头、
+零数据页。先增加真实空源 publish→final open 和 Catalog Ready 反例，再统一逻辑报告
+谓词：必须 full_artifact、checked_bytes>0；零页只允许 checked_artifacts/dependencies
+同时为零。实际八文件 Manifest/hash/结构验证不省略，非空却声称零页仍拒绝。
+原零页负例补上非空计数，避免误把合法空代当损坏；不是取消完整验证要求。
