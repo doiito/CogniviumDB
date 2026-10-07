@@ -1,7 +1,7 @@
 # Retention 登记、构建与作用域 I/O 集成计划及验收
 
-- 日期：2026-10-07
-- 状态：按先行计划 b0a4d561 已合并；新组合完整验收待执行，不移记分支或 b33c907b 成绩
+- 更新日期：2026-10-08（Asia/Shanghai；日志使用UTC）
+- 状态：按先行计划 b0a4d561 已合并；受测8a7559d4完整基础软件链通过
 - 主线输入：6cd35883，已记录 b33c907b 的完整基础软件链终态
 - 分支输入：feat/retention-runtime-spi；ADR-0393 的 8f1f15df、ADR-0394 的 3d3a6fd2、
   工具观察器 b56b345f、ADR-0395 的 7d6637e6 与基准 b91082fa；最终报告 d2c51baa
@@ -51,4 +51,34 @@ RSS/P99、安全审计和 24h/7d/30d 长稳。production-complete 继续 executi
 
 新证据目录为target/verification/integration-0395/persistent.0OODkM/，入口run-software.sh。
 受测源码绑定本记录提交后的完整HEAD，执行期间包括文档冻结；源码/实际产物摘要、
-原命令、阶段日志及总终态独立记录。尚未产生终态，不能将计划或分支成功写成整链通过。
+原命令、阶段日志及总终态独立记录。本轮已产生独立终态，详见下节。
+
+## 5. 完整软件链实际终态
+
+受测8a7559d49cc58440da13f42aeec0b86f46a9938c，15:04:26 UTC启动，
+17:04:10 UTC记录COMPLETE software-chain及TERMINAL exit=0（北京时间10月8日01:04:10）。
+全部阶段退出0，原始software-stages.log及各阶段stdout/stderr/command独立保留。
+
+| 阶段 | 实际结果 |
+|---|---|
+| 格式、架构、正式文档、gate-tools、全workspace严格Clippy | 全部通过 |
+| workspace/all-target/all-feature | 15:56:10 UTC通过；主库514项/5忽略（79.49秒），soak 99项/6忽略（233.64秒）；既有660场故障矩阵13项（1411.53秒）通过 |
+| 固定GCC ARM64交叉 | 15:56:45 UTC通过 |
+| production全workspace/全目标/全特性 | 16:54:23 UTC通过；实际Cargo JSON产物及摘要独立记录 |
+| 五SDK、C ABI、MCP合同 | 全部通过；Python53项/1跳过，TypeScript合同/打包通过；C11/C++17共享/静态链接及ASan/UBSan，LSan=1 |
+| SDK E2E、八配置daemon E2E、MCP E2E | 全部通过；MCP E2E于17:04:10 UTC结束 |
+
+每阶段及链末均复核冻结源码；受测.gitignore摘要保持原值。Rust1.98.1、固定GCC14.2.0、
+原ARM64 musl链、独占target、持久ext4/TMPDIR和8 GiB容量保护保持不变。基础软件链
+覆盖ADR-0393～0395合并组合；其后独立分支ADR-0396/0397不在本轮受测代码中。
+
+实际产物以阶段Cargo JSON及各SDK/ABI/E2E入口的路径与摘要为准；后续入口可能重建同名
+目标，不能把当前target中的所有文件视为同一个阶段的冻结制品。显式忽略测试不计通过。
+链末服务入口和复核的实际production制品SHA256：
+
+- cogniviumd：127092324f89a9c0d1afba6b41b087719fe86ddd3fe2ebe743a6d2713e990aed。
+- cognivium-mcp：c0146e52f60a5c694df6a61359e164034471d4e4cafb9d020bb633ad58991fc6。
+
+两者与先前production全特性阶段摘要不同，因为SDK/服务入口随后按各自feature集合
+重新构建。原阶段摘要原样保留，当前全目录重验中的此类不同不冒充原阶段摘要通过。
+本次继续保留第3节全部未关闭生产门禁，production-complete仍execution_ready=false。

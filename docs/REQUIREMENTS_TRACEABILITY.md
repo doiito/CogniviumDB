@@ -2,22 +2,28 @@
 
 状态：Living document。每个 `Complete` 必须同时有实现、自动化测试和运维边界；只有 SPI 或设计不得标记完成。
 
-## 当前状态摘要（2026-10-07）
+## 当前状态摘要（2026-10-08）
 
 本节是当前状态；下方历史推进保留原失败及旧基线，不能用旧通过替代新源码验收。分支通过不等于已合入。
 
 最新主线以9d6eae04合入分支d2c51baa，遵循先行计划b0a4d561：ADR-0393静态登记绑定、
 ADR-0394真实构建工厂/冻结计划/共享校验账本/最终重开和ADR-0395同步I/O作用域均已合入。
 分支专项分别为255、302和459项通过；这些是不同阶段的覆盖，不相加冒充完整workspace。
-新增组合的完整软件链待独立验收，见[本次集成记录](INTEGRATION_0395_VERIFICATION.md)。
+新增组合受测8a7559d4的完整软件链已于2026-10-07 17:04:10 UTC（北京时间10月8日
+01:04:10）退出0：workspace、ARM64交叉、production、五SDK、C ABI/MCP合同及SDK/
+八配置daemon/MCP E2E全部通过，见[本次集成记录](INTEGRATION_0395_VERIFICATION.md)。
 
-最近通过的完整基础软件链仍绑定b33c907b：workspace、ARM64交叉、production、五SDK、
+上一轮完整基础软件链绑定b33c907b：workspace、ARM64交叉、production、五SDK、
 C ABI/MCP合同及SDK/八配置daemon/MCP E2E于14:19:33 UTC退出0，覆盖ADR-0391固定源
 与ADR-0392预算修复，见[上一组合终态](INTEGRATION_0392_VERIFICATION.md)。它不覆盖新增代码。
 更早1af82bb7的失败原样保留，不当作尚在运行或尚未修复。
 
-内部构建及真实Engine四表路径已验证，但公开生命周期尚未实现；控制面强制贯穿I/O账本、
-resident源工作预算、额度耗尽后清理恢复、Ready前恢复、历史预算及共享lease仍开放。
+独立分支已实现ADR-0396固定源累计工作准入（d19ae33b，203项专项）和ADR-0397共通
+有界目录枚举/同步额度与期限耗尽后的独立清理恢复（9f2e64ea，323项专项；16:43:22 UTC
+退出0），两项尚未合入主线；分支证据分别见[源工作验证](RETENTION_SOURCE_WORK_VERIFICATION.md)
+和[有界清理验证](BOUNDED_DIRECTORY_RECOVERY_VERIFICATION.md)，不移记为主线整链覆盖。
+内部构建及真实Engine四表路径已验证，但公开生命周期尚未实现；控制面强制贯穿预算、
+投影/排序CPU、递归删除内部进程终止/断电恢复、Ready前恢复、历史预算及共享lease仍开放。
 ADR-0395的30对选择器CPU分项不是数据库端到端性能认证；原生ARM64、物理HDD、真实模型、
 新policy配对性能、安全与长稳门禁独立未关闭，完整生产profile仍为execution_ready=false。
 
@@ -25,7 +31,7 @@ ADR-0395的30对选择器CPU分项不是数据库端到端性能认证；原生A
 
 先行集成计划 `11673a3f` 后，主线以 `609f7c2d` 合并分支 `fd4c8f39`，纳入 ADR-0373/0376～0386/0388 的实现，并保留主线 `d8268777` 的 Retention 基础合同。以下专项成绩仍绑定原受测源码；受测59457c3b的持久盘workspace/ARM64交叉/production/SDK/ABI/MCP合同及SDK/daemon/MCP E2E基础软件整链已于08:29:31 UTC退出0；真实模型专项和性能独立记账，见[集成记录](INTEGRATION_0388_VERIFICATION.md)。
 
-核对基线：最近通过的基础软件整链受测为 `b33c907b`，覆盖ADR-0391固定源与ADR-0392预算修复；不覆盖9d6eae04新增的ADR-0393～0395，也不包含显式忽略的真实模型专项或新版配对性能。
+核对基线：最近通过的基础软件整链受测为 `8a7559d4`，覆盖已合入的ADR-0391～0395；不覆盖独立分支ADR-0396/0397，也不包含显式忽略的真实模型专项或新版配对性能。下方历史基线和旧失败保留原范围。
 带真实模型专项的历史基线为 `75d95455`，包含第八槽合并、ADR-0374隐私准入/HTTP夹具和ADR-0375边界修复；其模型成绩不移记新源码。
 旧组合`578ca85e`的真实模型Engine/HTTP/33窗口通过，但workspace于08:38:50 UTC退出101，production/SDK/ABI/E2E未执行。
 该旧链已经停止。`75d95455`新的真实模型Engine/HTTP/33窗口顺序验收已通过（20.25/26.91/259.11秒），
@@ -55,15 +61,18 @@ production全目标/全特性构建于11:17:31 UTC退出0；SDK、C ABI及SDK/da
 | Retention可扩展公开代际控制 ADR-0387 | 先行设计d1a2684c/e69461bc/e43ca14a后，d8268777实现有界目录分页/原子统计/借用式备份枚举/非阻塞准入；Catalog32项、Engine目录与备份5项、真实分页runtime1项、严格Clippy/固定GCC ARM64交叉及静态门禁通过，见[验证记录](RETENTION_CATALOG_READ_VERIFICATION.md) | 公开生命周期仍为Design only；打开/构建工厂已分别随ADR-0390/0394合入并有专项验证；常驻历史父预算、控制面、共享lease、HTTP/SDK/MCP及目录性能仍待实现或验收。后续Retention新组合与非功能认证未关闭，execution_ready=false |
 | 配对build wall双门禁 ADR-0388 | 先设计efd332c2，再以61f861ae实现固定60秒policy、功能/wall分别计数、综合失败现场保留和启动器逐帧校验；隔离旧反例确定性失败，新配对27项、持久盘完整soak99项/6忽略、Python9项、严格Clippy/ARM64交叉/静态与工具门禁通过，见[验证记录](PAIRED_WALL_ACCEPTANCE_VERIFICATION.md) | 已合入；59457c3b基础软件整链通过，真实模型及非功能另验；首次共享target编译失败单独保留，不冒充负例。修复判定不是性能优化；新版真实模型pilot/30对、构建阶段归因、真实模型新组合与原生双架构/物理HDD/RSS/P99/长稳仍开放 |
 | 上一主线组合 `609f7c2d` / 受测 `59457c3b` | 按11673a3f计划合并；持久盘fmt/架构/正式文档/gate-tools/严格Clippy、完整workspace、ARM64交叉、production、五SDK/C ABI/MCP合同及SDK/八配置daemon/MCP E2E整链通过，08:29:31 UTC退出0，见[集成记录](INTEGRATION_0388_VERIFICATION.md) | 首轮容量退出75保留；显式真实模型专项、新policy真实pilot/30对及生产认证未关闭。历史CI run37561380935因账户限制steps=0，不计双原生通过 |
-| Retention逻辑合同与可变SPI ADR-0389 | 独立分支feat/retention-runtime-spi实现5d15a885/ca62a535；逻辑合同、受治理准备、共享lineage、可变SPI及真实catch-up/提交同步已实现，API20/分页80/跨crate2/Engine18项及严格Clippy/ARM64交叉通过；见[专项验证](RETENTION_DELTA_SPI_VERIFICATION.md) | 已随39ab5add合入主线，合并首轮workspace失败；ADR-0392修复后b33c907b完整软件链通过，旧失败保留；9d6eae04新增组合独立待验；完整公开生命周期、历史预算、共享lease及控制面仍待实现 |
-| Retention打开工厂与动态装配 ADR-0390 | 4611b5ef/4fa9b56a/baba8e0e先行设计；独立分支08d23376实现中立registry/真实分页adapter/Engine动态接线；API20/分页80/跨crate2/runtime9/Engine19项共130项、严格Clippy/ARM64交叉及静态门禁通过；见[专项验证](RETENTION_OPEN_FACTORY_VERIFICATION.md) | 已随39ab5add合入，合并首轮workspace失败；ADR-0392修复后b33c907b完整软件链通过；首轮Engine夹具失败、预算竞争及操作峰值反例保留。ADR-0394构建工厂已合入并通过专项，新组合待验；Ready/Retired候选、共享lease和完整公开生命周期仍未完成 |
+| Retention逻辑合同与可变SPI ADR-0389 | 独立分支feat/retention-runtime-spi实现5d15a885/ca62a535；逻辑合同、受治理准备、共享lineage、可变SPI及真实catch-up/提交同步已实现，API20/分页80/跨crate2/Engine18项及严格Clippy/ARM64交叉通过；见[专项验证](RETENTION_DELTA_SPI_VERIFICATION.md) | 已随39ab5add合入主线，合并首轮workspace失败；ADR-0392修复后b33c907b完整软件链通过，旧失败保留；8a7559d4新增组合基础软件整链通过；完整公开生命周期、历史预算、共享lease及控制面仍待实现 |
+| Retention打开工厂与动态装配 ADR-0390 | 4611b5ef/4fa9b56a/baba8e0e先行设计；独立分支08d23376实现中立registry/真实分页adapter/Engine动态接线；API20/分页80/跨crate2/runtime9/Engine19项共130项、严格Clippy/ARM64交叉及静态门禁通过；见[专项验证](RETENTION_OPEN_FACTORY_VERIFICATION.md) | 已随39ab5add合入，合并首轮workspace失败；ADR-0392修复后b33c907b完整软件链通过；首轮Engine夹具失败、预算竞争及操作峰值反例保留。ADR-0394构建工厂已合入并通过专项，8a7559d4完整基础软件链已通过；Ready/Retired候选、共享lease和完整公开生命周期仍未完成 |
 | 旧主线Retention组合 `39ab5add` / 受测 `1af82bb7` | 静态/工具/严格Clippy及测试编译通过；完整workspace于11:19:46 UTC退出101，主库510通过/1失败/5忽略，见[集成记录](INTEGRATION_0390_VERIFICATION.md) | Retention常驻费误入codec会话池，原失败保留；该链后续ARM64/production/SDK/ABI/E2E未执行。ADR-0392修复后b33c907b完整软件链通过；本行仍是旧源码失败终态，不覆盖9d6eae04新增组合 |
 | Retention预算域 ADR-0392 | 先设计d0fb63d1，再实现a9126e7c；父链身份/子池原cap/失败回滚/最终释放及Engine原反例等239项、严格Clippy/ARM64交叉/静态门禁通过，11:35:36 UTC退出0，见[验证记录](RETENTION_MEMORY_DOMAIN_VERIFICATION.md) | 已提交主线；b33c907b完整基础软件链已通过；原专项和整链分别绑定源码，不是全产品生产认证 |
-| Retention固定源与融合profile ADR-0391 | 先设计a0818b21，88f91021实现第一步；API21/分页84/跨crate2/runtime9/Engine22共138项、严格Clippy/ARM64交叉通过，见[专项记录](RETENTION_FIXED_SOURCE_VERIFICATION.md) | 已随59e37fe5合入主线；原分支专项不含ADR-0392修复，b33c907b合并组合基础软件整链已通过。统一build工厂及同步I/O作用域已随ADR-0394/0395合入并通过专项；公开生命周期、resident工作预算、清理恢复与共享lease仍待实现 |
+| Retention固定源与融合profile ADR-0391 | 先设计a0818b21，88f91021实现第一步；API21/分页84/跨crate2/runtime9/Engine22共138项、严格Clippy/ARM64交叉通过，见[专项记录](RETENTION_FIXED_SOURCE_VERIFICATION.md) | 已随59e37fe5合入主线；原分支专项不含ADR-0392修复，b33c907b合并组合基础软件整链已通过。统一build工厂及同步I/O作用域已随ADR-0394/0395合入并通过专项；公开生命周期与共享lease仍待实现；累计源预算及同步耗尽恢复已在未合入分支实现 |
 | 上一主线固定源与预算组合 `59e37fe5` | 按7d363f52计划无冲突合入fd8a4cee；主线保留预算分域a9126e7c，见[集成验收](INTEGRATION_0392_VERIFICATION.md) | 受测b33c907b完整workspace、ARM64交叉、production、SDK/ABI/MCP及三组E2E于14:19:33 UTC整链通过；239项和138项原专项不相加冒充整链，真实模型/性能及生产认证仍未完成 |
-| Retention静态登记绑定 ADR-0393 | ef8df145/c444f1d5先行设计，独立分支8f1f15df实现；同一注册表、无身份注入选项、规范配置及静态构建布局复核；255项专项、严格Clippy/ARM64交叉通过，见[验证](RETENTION_CONFIGURATION_BINDING_VERIFICATION.md) | 已随9d6eae04合入，新完整组合待验；两项旧布局反例失败保留。内部build执行/同步I/O分别由ADR-0394/0395专项验证；resident工作预算、Ready恢复、共享lease及HTTP/SDK/MCP公开生命周期仍待实现 |
-| Retention构建工厂与最终验证 ADR-0394 | 0fea1be0/a867e310/2cf066ae先设计，3d3a6fd2实现中立prepare/publish/final-open及共享校验账本、真实四表/空代际/篡改/预算/只读/所有权边界；302项专项、严格Clippy/ARM64交叉及工具门禁通过，见[验证](RETENTION_BUILD_FACTORY_VERIFICATION.md) | 已随9d6eae04合入，新完整组合待验；首轮Clippy、空代反例和工具procfs竞态失败均保留，后者先设计再以b56b345f修复。source/sort/构建写入同步I/O账本由ADR-0395专项覆盖；控制面强制接入、resident源工作预算、Ready前恢复、历史预算、共享lease及完整公开生命周期仍未完成；不移记主线整链或生产认证 |
-| 跨阶段同步构建I/O ADR-0395 | 629014e7先设计，7d6637e6实现共享作用域，b91082fa补充production 30对选择器CPU分项；459项专项、严格Clippy/ARM64交叉/工具门禁通过，见[验证](SCOPED_BUILD_IO_VERIFICATION.md) | 已随9d6eae04合入，新完整组合待验；公开控制面强制接入、resident源工作量、耗尽清理恢复矩阵未完成；无observer选择器平均增加约1.57 ns/次，不等于端到端回归结论；原生双架构/物理HDD/性能/生产认证仍开放 |
+| Retention静态登记绑定 ADR-0393 | ef8df145/c444f1d5先行设计，独立分支8f1f15df实现；同一注册表、无身份注入选项、规范配置及静态构建布局复核；255项专项、严格Clippy/ARM64交叉通过，见[验证](RETENTION_CONFIGURATION_BINDING_VERIFICATION.md) | 已随9d6eae04合入，8a7559d4完整基础软件链已通过；两项旧布局反例失败保留。内部build执行/同步I/O分别由ADR-0394/0395专项验证；累计源预算已在未合入分支实现；Ready恢复、共享lease及HTTP/SDK/MCP公开生命周期仍待实现 |
+| Retention构建工厂与最终验证 ADR-0394 | 0fea1be0/a867e310/2cf066ae先设计，3d3a6fd2实现中立prepare/publish/final-open及共享校验账本、真实四表/空代际/篡改/预算/只读/所有权边界；302项专项、严格Clippy/ARM64交叉及工具门禁通过，见[验证](RETENTION_BUILD_FACTORY_VERIFICATION.md) | 已随9d6eae04合入，8a7559d4完整基础软件链已通过；首轮Clippy、空代反例和工具procfs竞态失败均保留，后者先设计再以b56b345f修复。source/sort/构建写入同步I/O账本由ADR-0395专项覆盖；累计源预算已在未合入分支实现；控制面强制接入、Ready前恢复、历史预算、共享lease及完整公开生命周期仍未完成；不移记主线整链或生产认证 |
+| 跨阶段同步构建I/O ADR-0395 | 629014e7先设计，7d6637e6实现共享作用域，b91082fa补充production 30对选择器CPU分项；459项专项、严格Clippy/ARM64交叉/工具门禁通过，见[验证](SCOPED_BUILD_IO_VERIFICATION.md) | 已随9d6eae04合入，8a7559d4完整基础软件链已通过；公开控制面强制接入仍未完成；源工作准入及同步耗尽恢复已在未合入分支实现；无observer选择器平均增加约1.57 ns/次，不等于端到端回归结论；原生双架构/物理HDD/性能/生产认证仍开放 |
+| 固定源累计工作准入 ADR-0396 | 680dc2a4/26a5c55d先设计，d19ae33b实现；固定源共享账本、完整物理输入预准入、期限收紧与实际profile/排序拒绝发布；storage 176项、Engine 27项及严格Clippy/ARM64交叉/静态与工具门禁通过，见[验证](RETENTION_SOURCE_WORK_VERIFICATION.md) | 独立分支未合入；提前停止仍按整次扫描保守计费，不是实际CPU计数。三次原失败保留；同步耗尽恢复由ADR-0397专项覆盖，公开控制强制接线、投影/排序CPU及非功能门禁仍开放 |
+| 有界目录与耗尽清理 ADR-0397 | 2962b38d/cc4ccee2/ece71f21先设计，9f2e64ea实现共通64项批次、父内存预付与两遍清理；323项专项、全workspace严格Clippy、ARM64交叉及静态/工具门禁通过，16:43:22 UTC退出0，见[验证](BOUNDED_DIRECTORY_RECOVERY_VERIFICATION.md) | 独立分支未合入；已覆盖同步预算/期限耗尽及部分目录清理重试。递归unlink内部进程终止/断电、逐成员删除账本、控制面、Ready恢复及非功能门禁仍开放 |
+| 最新主线组合 ADR-0393～0395 / 受测8a7559d4 | 完整workspace、严格Clippy、ARM64交叉、production、五SDK/C ABI/MCP合同及SDK/八配置daemon/MCP E2E通过，17:04:10 UTC退出0，见[集成记录](INTEGRATION_0395_VERIFICATION.md) | 不覆盖未合入ADR-0396/0397；真实模型、新policy配对性能、双原生/物理HDD、安全与长稳仍开放 |
 | 全产品生产验收 | 未完成，完整profile仍为 `execution_ready=false` | 原生ARM64/双向互换、物理HDD、真实模型质量/RSS/尾延迟、故障与24h/7d/30d长稳、独立安全门禁等仍开放 |
 
 ADR-0387设计以`d1a2684c`提交并推送，`e69461bc`先行细化分页/统计合同。主线`d8268777`已实现Catalog next-generation、
