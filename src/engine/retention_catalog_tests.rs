@@ -8,6 +8,8 @@ use cognivium_retention_api::{
 
 use super::*;
 
+mod backup_inventory;
+
 fn descriptor(generation: u64, config: &[u8]) -> RetentionDescriptor {
     RetentionDescriptor {
         provider: ProviderId::parse("builtin.retention.paged").unwrap(),
@@ -137,6 +139,22 @@ fn assert_recovered_catalog(db: &Database) {
     let failed = catalog.get(Generation(3)).unwrap().unwrap();
     assert_eq!(failed.state, RetentionLifecycleState::Failed);
     assert_eq!(failed.failure_code.as_deref(), Some("BUILD_IO"));
+    let summary = catalog.summary().unwrap();
+    assert_eq!(summary.revision, 9);
+    assert_eq!(summary.total, 3);
+    assert_eq!(
+        summary.counts,
+        cognivium_retention_catalog::RetentionLifecycleCounts {
+            active: 1,
+            reclaimed: 1,
+            failed: 1,
+            ..Default::default()
+        }
+    );
+    assert_eq!(
+        summary.referenced_artifact_bytes,
+        active.artifact.as_ref().unwrap().total_bytes
+    );
     assert_eq!(state.commit_seq, 11);
 }
 

@@ -1,7 +1,18 @@
 #![forbid(unsafe_code)]
 
+mod page;
+mod read;
+mod statistics;
+
+pub use page::{
+    MAX_RETENTION_PAGE_EXAMINED, MAX_RETENTION_PAGE_ROWS, RETENTION_ROW_JSON_UPPER_BYTES,
+    RetentionCatalogCursor, RetentionCatalogPage, RetentionCatalogPageRequest,
+    RetentionGenerationMetadata,
+};
+pub use statistics::{RetentionCatalogSummary, RetentionLifecycleCounts};
+
 use std::collections::BTreeMap;
-use std::sync::RwLock;
+use std::sync::{Arc, RwLock};
 
 use cognivium_common::{Digest, Result, StableError};
 use cognivium_retention_api::{
@@ -64,6 +75,7 @@ pub struct RetentionReclamation {
 struct State {
     entries: BTreeMap<Generation, RetentionGenerationRecord>,
     active: Option<Generation>,
+    summary: RetentionCatalogSummary,
 }
 
 /// Durable lifecycle truth for the single database-wide retention projection.
@@ -72,6 +84,7 @@ struct State {
 #[derive(Debug, Default)]
 pub struct RetentionCatalog {
     state: RwLock<State>,
+    identity: Arc<()>,
 }
 
 impl RetentionCatalog {
@@ -99,7 +112,7 @@ impl RetentionCatalog {
         artifact: RetentionArtifactBinding,
     ) -> Result<()> {
         let mut state = self.write()?;
-        let record = entry_mut(&mut state, generation)?;
+        let record = state.entries.get(&generation).ok_or_else(missing)?;
         if record.state != RetentionLifecycleState::Building {
             return Err(transition(
                 "only a building retention generation can become ready",
@@ -108,9 +121,19 @@ impl RetentionCatalog {
         let mut candidate = record.clone();
         candidate.state = RetentionLifecycleState::Ready;
         candidate.watermark = watermark;
+        let artifact_bytes = artifact.total_bytes;
         candidate.artifact = Some(artifact);
         validate_record(&candidate)?;
-        *record = candidate;
+        let summary = state
+            .summary
+            .next_revision()?
+            .transitioned(
+                RetentionLifecycleState::Building,
+                RetentionLifecycleState::Ready,
+            )?
+            .add_artifact(artifact_bytes)?;
+        *entry_mut(&mut state, generation)? = candidate;
+        state.summary = summary;
         Ok(())
     }
 
@@ -122,7 +145,7 @@ impl RetentionCatalog {
         let failure_code = failure_code.into();
         validate_failure_code(&failure_code)?;
         let mut state = self.write()?;
-        let record = entry_mut(&mut state, generation)?;
+        let record = state.entries.get(&generation).ok_or_else(missing)?;
         if !matches!(
             record.state,
             RetentionLifecycleState::Building | RetentionLifecycleState::Ready
@@ -131,8 +154,14 @@ impl RetentionCatalog {
                 "only building or ready retention generations can fail",
             ));
         }
+        let summary = state
+            .summary
+            .next_revision()?
+            .transitioned(record.state, RetentionLifecycleState::Failed)?;
+        let record = entry_mut(&mut state, generation)?;
         record.state = RetentionLifecycleState::Failed;
         record.failure_code = Some(failure_code);
+        state.summary = summary;
         Ok(())
     }
 
@@ -166,6 +195,16 @@ impl RetentionCatalog {
         }) {
             return Err(transition("previous retention generation is not active"));
         }
+        let mut summary = state.summary.next_revision()?.transitioned(
+            RetentionLifecycleState::Ready,
+            RetentionLifecycleState::Active,
+        )?;
+        if expected_active.is_some() {
+            summary = summary.transitioned(
+                RetentionLifecycleState::Active,
+                RetentionLifecycleState::Retired,
+            )?;
+        }
         let target = entry_mut(&mut state, generation)?;
         target.watermark.delta_seq = verified_through;
         target.state = RetentionLifecycleState::Active;
@@ -178,6 +217,7 @@ impl RetentionCatalog {
             previous.retired_at = Some(commit_seq);
         }
         state.active = Some(generation);
+        state.summary = summary;
         Ok(RetentionActivation {
             previous: expected_active,
             current: generation,
@@ -215,6 +255,17 @@ impl RetentionCatalog {
         {
             return Err(transition("expected retention generation is not active"));
         }
+        let summary = state
+            .summary
+            .next_revision()?
+            .transitioned(
+                RetentionLifecycleState::Retired,
+                RetentionLifecycleState::Active,
+            )?
+            .transitioned(
+                RetentionLifecycleState::Active,
+                RetentionLifecycleState::Retired,
+            )?;
         let target = entry_mut(&mut state, target_generation)?;
         target.watermark.delta_seq = verified_through;
         target.state = RetentionLifecycleState::Active;
@@ -225,6 +276,7 @@ impl RetentionCatalog {
         previous.state = RetentionLifecycleState::Retired;
         previous.retired_at = Some(commit_seq);
         state.active = Some(target_generation);
+        state.summary = summary;
         Ok(RetentionActivation {
             previous: Some(expected_active),
             current: target_generation,
@@ -250,6 +302,7 @@ impl RetentionCatalog {
             ));
         }
         let mut state = self.write()?;
+        let mut summary = state.summary.next_revision()?;
         for generation in &ordered {
             let record = state.entries.get(generation).ok_or_else(missing)?;
             if state.active == Some(*generation)
@@ -262,12 +315,20 @@ impl RetentionCatalog {
                     "only an older retired retention generation can be reclaimed",
                 ));
             }
+            summary = summary.transitioned(
+                RetentionLifecycleState::Retired,
+                RetentionLifecycleState::Reclaimed,
+            )?;
+            if let Some(artifact) = &record.artifact {
+                summary = summary.remove_artifact(artifact.total_bytes)?;
+            }
         }
         for generation in &ordered {
             let record = entry_mut(&mut state, *generation)?;
             record.state = RetentionLifecycleState::Reclaimed;
             record.reclaimed_at = Some(commit_seq);
         }
+        state.summary = summary;
         Ok(RetentionReclamation {
             generations: ordered,
             commit_seq,
@@ -308,12 +369,25 @@ impl RetentionCatalog {
                 "retention generation must increase monotonically",
             ));
         }
+        let summary = state.summary.inserted(&record)?;
         state.entries.insert(generation, record);
+        state.summary = summary;
         Ok(())
     }
 
     fn read(&self) -> Result<std::sync::RwLockReadGuard<'_, State>> {
         self.state.read().map_err(|_| poisoned())
+    }
+
+    fn try_read(&self) -> Result<std::sync::RwLockReadGuard<'_, State>> {
+        self.state.try_read().map_err(|error| match error {
+            std::sync::TryLockError::WouldBlock => StableError {
+                code: "RETENTION_CATALOG_BUSY".into(),
+                message: "retention catalog is busy; retry within the original deadline".into(),
+                retryable: true,
+            },
+            std::sync::TryLockError::Poisoned(_) => poisoned(),
+        })
     }
 
     fn write(&self) -> Result<std::sync::RwLockWriteGuard<'_, State>> {

@@ -7,6 +7,11 @@ use cognivium_types::ProviderId;
 
 use super::*;
 
+mod page_contracts;
+mod pages;
+mod reads;
+mod statistics;
+
 fn descriptor(generation: u64, config: &[u8]) -> RetentionDescriptor {
     RetentionDescriptor {
         provider: ProviderId::parse("builtin.retention.paged").unwrap(),

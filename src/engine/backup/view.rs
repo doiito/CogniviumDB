@@ -167,31 +167,25 @@ fn add_artifacts(database: &Database, plan: &mut BackupPlan) -> Result<()> {
             )
         })
         .map_err(index_error)??;
-    for record in state
+    let retention_index =
+        IndexId::parse(retention_runtime::RETENTION_ARTIFACT_INDEX_ID).map_err(index_error)?;
+    state
         .catalog
         .retention_catalog
-        .records()
-        .map_err(integration_corruption)?
-    {
-        let Some(binding) = &record.artifact else {
-            continue;
-        };
-        if record.state == RetentionLifecycleState::Reclaimed {
-            continue;
-        }
-        let key = ArtifactKey {
-            index_id: IndexId::parse(retention_runtime::RETENTION_ARTIFACT_INDEX_ID)
-                .map_err(index_error)?,
-            generation: record.descriptor.generation,
-        };
-        add_artifact_generation(
-            plan,
-            &database.artifact_store,
-            &key,
-            &binding.manifest_digest,
-            database.resource_governor.device_io(),
-        )?;
-    }
+        .visit_bound_artifacts(|generation, manifest_digest| {
+            let key = ArtifactKey {
+                index_id: retention_index.clone(),
+                generation,
+            };
+            add_artifact_generation(
+                plan,
+                &database.artifact_store,
+                &key,
+                manifest_digest,
+                database.resource_governor.device_io(),
+            )
+        })
+        .map_err(integration_corruption)??;
     drop(state);
     drop(artifact_io_scope);
     Ok(())
