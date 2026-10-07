@@ -33,6 +33,10 @@ PreparedOpen 拥有私有算法计划、不可变 descriptor/base/limits/deadlin
 不同算法较大的私有计划必须自行向同一父池额外reserve，不得在factory内创建孤立预算。
 Debug不打印配置payload；规范配置摘要、格式/能力和计划身份在制品I/O前复核。
 
+prepare与消费open之间允许其他操作占用预算，因此open在实际ArtifactStore调用前还须
+复核当前可用峰值；这个瞬时probe不承诺阻止随后竞争，实际各阶段仍必须reserve并失败关闭。
+新增“prepare成功后被其他操作占用”的反例，要求拒绝且ArtifactStore调用数保持零。
+
 通用内存计划区分 base retained、open aggregate peak 和 operation scratch；分页适配器
 计入overlay读/校验scratch。可用内存预检是当前时点准入，不是假称长期占有整个peak：
 实际base、codec session和delta节点沿用各自父池reservation，并随对象/快照生命周期释放。
