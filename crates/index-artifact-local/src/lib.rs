@@ -61,6 +61,10 @@ pub struct LocalArtifactStore {
     read_only: bool,
     #[cfg(test)]
     failure: Mutex<Option<PublishFailure>>,
+    #[cfg(test)]
+    cleanup_fault: cognivium_testkit::fault::FaultController<
+        cognivium_resource_governor::directory_cleanup::CleanupEvent,
+    >,
 }
 
 #[cfg(test)]
@@ -184,6 +188,8 @@ impl LocalArtifactStore {
             read_only,
             #[cfg(test)]
             failure: Mutex::new(None),
+            #[cfg(test)]
+            cleanup_fault: Default::default(),
         };
         if !read_only {
             store.initialize_staging()?;

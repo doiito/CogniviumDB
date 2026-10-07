@@ -77,7 +77,14 @@ fn reconcile_candidates(
     candidates.sort_unstable();
     for candidate in candidates {
         let path = parent.join(format!("{prefix}{candidate}"));
-        crate::io::metadata(&store.device_io, context, || fs::remove_dir_all(path))?;
+        cleanup_directory(&path, store, context, memory, |_event| {
+            #[cfg(test)]
+            store
+                .cleanup_fault
+                .hit(_event)
+                .map_err(|error| crate::error("INJECTED_IO_ERROR", error.to_string()))?;
+            Ok(())
+        })?;
     }
     crate::io::sync_directory(parent, &store.device_io, context)
 }

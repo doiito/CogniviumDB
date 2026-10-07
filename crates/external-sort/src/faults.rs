@@ -17,7 +17,14 @@ pub enum FaultPoint {
     BeforeRunRemove,
     RunRemoved,
     BeforeReconcileWorkspaceRemove,
+    BeforeReconcileMemberRemove,
+    ReconcileMemberRemoved,
+    ReconcileMembersSynced,
+    BeforeReconcileOwnerRemove,
+    ReconcileOwnerRemoved,
+    ReconcileEmptyDirectorySynced,
     ReconcileWorkspaceRemoved,
+    ReconcileParentSynced,
     ReconcileRootSynced,
 }
 
@@ -38,9 +45,16 @@ impl FaultPoint {
         Self::RunRemoved,
     ];
 
-    pub const RECONCILE_MUTATIONS: [Self; 3] = [
+    pub const RECONCILE_MUTATIONS: [Self; 10] = [
         Self::BeforeReconcileWorkspaceRemove,
+        Self::BeforeReconcileMemberRemove,
+        Self::ReconcileMemberRemoved,
+        Self::ReconcileMembersSynced,
+        Self::BeforeReconcileOwnerRemove,
+        Self::ReconcileOwnerRemoved,
+        Self::ReconcileEmptyDirectorySynced,
         Self::ReconcileWorkspaceRemoved,
+        Self::ReconcileParentSynced,
         Self::ReconcileRootSynced,
     ];
 }

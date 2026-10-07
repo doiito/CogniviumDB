@@ -558,6 +558,24 @@ fn u16_at(bytes: &[u8], offset: usize) -> Result<u16> {
     Ok(u16::from_le_bytes(value.try_into().map_err(array_error)?))
 }
 
+#[cfg(test)]
+pub(crate) fn assert_cleanup_plan_transition(bytes: &[u8], plan: SortPlan, previous_hash: &str) {
+    // Restore only the known change to the resource plan identity. The old
+    // complete-file golden still guards every body/footer/framing byte.
+    let mut previous = plan;
+    previous.maximum_operation_memory_bytes -=
+        cognivium_resource_governor::directory_cleanup::FLAT_CLEANUP_MEMORY_BYTES as u64;
+    let previous_digest = blake3::hash(&serde_json::to_vec(&previous).unwrap());
+    let mut reconstructed = bytes.to_vec();
+    reconstructed[16..48].copy_from_slice(previous_digest.as_bytes());
+    let crc = checksum::hash(&reconstructed[..HEADER_CRC_OFFSET]);
+    reconstructed[HEADER_CRC_OFFSET..HEADER_BYTES].copy_from_slice(&crc.to_le_bytes());
+    assert_eq!(
+        blake3::hash(&reconstructed).to_hex().as_str(),
+        previous_hash
+    );
+}
+
 fn u32_at(bytes: &[u8], offset: usize) -> Result<u32> {
     let value = bytes
         .get(offset..offset + 4)
@@ -671,9 +689,14 @@ mod tests {
         let plan = plan(&records);
         let first = encode(&records, plan);
         assert_eq!(first, encode(&records, plan));
+        assert_cleanup_plan_transition(
+            &first,
+            plan,
+            "a101bbd39f97c5c0f57aa238714a72c677230b120f2f7ce5af031e4ec6ca8240",
+        );
         assert_eq!(
             blake3::hash(&first).to_hex().to_string(),
-            "a101bbd39f97c5c0f57aa238714a72c677230b120f2f7ce5af031e4ec6ca8240"
+            "cea211a826128907877960882537e7704e8f1e663011e4aa7bc82d9d198681ea"
         );
         assert_eq!(
             first.len() as u64,

@@ -892,7 +892,9 @@ fn final_readback_memory_rejects_without_publishing_and_releases_staging() {
         crate::ArtifactLoadMemory::new(memory.clone()),
     )
     .unwrap();
-    let available = crate::file_source::VERIFY_WORKING_MEMORY_BYTES - 1;
+    // The live staging owner holds prepaid cleanup memory throughout readback.
+    let available = crate::file_source::VERIFY_WORKING_MEMORY_BYTES - 1
+        + cognivium_resource_governor::directory_cleanup::FLAT_CLEANUP_MEMORY_BYTES;
     let pressure = memory.reserve(memory.usage().limit - available).unwrap();
     assert_eq!(memory.usage().limit - memory.usage().used, available);
     let seed = seed(31);

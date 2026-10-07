@@ -13,7 +13,8 @@ const MAX_RUN_BLOCK_BYTES: u32 = 1024 * 1024;
 pub(crate) const RECORD_OWNER_ENVELOPE_BYTES: u64 = 256;
 const MERGE_SOURCE_ENVELOPE_BYTES: u64 = 256;
 const RUN_META_ENVELOPE_BYTES: u64 = 512;
-const OPERATION_FIXED_ENVELOPE_BYTES: u64 = 4 * 1024;
+const OPERATION_FIXED_ENVELOPE_BYTES: u64 =
+    4 * 1024 + cognivium_resource_governor::directory_cleanup::FLAT_CLEANUP_MEMORY_BYTES as u64;
 pub(crate) const RUN_HEADER_BYTES: u64 = 80;
 pub(crate) const RUN_FOOTER_BYTES: u64 = 128;
 pub(crate) const RECORD_PREFIX_CRC_BYTES: u64 = 12;

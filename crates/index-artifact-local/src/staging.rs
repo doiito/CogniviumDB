@@ -2,7 +2,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use cognivium_common::Result;
+use cognivium_common::SharedMemoryBudget;
 use cognivium_resource_governor::IoContext;
+use cognivium_resource_governor::directory_cleanup::{
+    CleanupEvent, FLAT_CLEANUP_MEMORY_BYTES, FlatCleanupPolicy, remove_flat_directory,
+};
 use uuid::Uuid;
 
 use crate::{
@@ -25,10 +29,15 @@ pub(crate) struct OwnedStaging<'a> {
     store: &'a LocalArtifactStore,
     pub(crate) path: PathBuf,
     context: IoContext,
+    cleanup_memory: SharedMemoryBudget,
 }
 
 impl<'a> OwnedStaging<'a> {
     pub(crate) fn create(store: &'a LocalArtifactStore, context: IoContext) -> Result<Self> {
+        let cleanup_memory = store
+            .load_memory
+            .reserve_reconcile(FLAT_CLEANUP_MEMORY_BYTES)?
+            .into_prepaid_budget();
         let parent = store.root.join(DIRECTORY);
         let path = parent.join(format!("{BUILD_PREFIX}{}", Uuid::now_v7()));
         crate::io::metadata(&store.device_io, context, || fs::create_dir(&path))?;
@@ -36,6 +45,7 @@ impl<'a> OwnedStaging<'a> {
             store,
             path,
             context,
+            cleanup_memory,
         };
         crate::io::sync_directory(&parent, &store.device_io, context)?;
         Ok(staging)
@@ -44,23 +54,13 @@ impl<'a> OwnedStaging<'a> {
 
 impl Drop for OwnedStaging<'_> {
     fn drop(&mut self) {
-        if crate::io::metadata(
-            &self.store.device_io,
+        let _ = cleanup_directory(
+            &self.path,
+            self.store,
             self.context,
-            || match fs::remove_dir_all(&self.path) {
-                Ok(()) => Ok(true),
-                Err(value) if value.kind() == std::io::ErrorKind::NotFound => Ok(false),
-                Err(value) => Err(value),
-            },
-        )
-        .unwrap_or(false)
-        {
-            let _ = crate::io::sync_directory(
-                &self.store.root.join(DIRECTORY),
-                &self.store.device_io,
-                self.context,
-            );
-        }
+            &self.cleanup_memory,
+            |_| Ok(()),
+        );
     }
 }
 
@@ -116,8 +116,38 @@ fn staging_corrupt(message: impl Into<String>) -> cognivium_common::StableError 
     error("ARTIFACT_STAGING_CORRUPT", message)
 }
 
+fn cleanup_directory(
+    path: &Path,
+    store: &LocalArtifactStore,
+    context: IoContext,
+    memory: &SharedMemoryBudget,
+    event: impl FnMut(CleanupEvent) -> Result<()>,
+) -> Result<()> {
+    remove_flat_directory(
+        path,
+        &store.device_io,
+        context,
+        memory,
+        FlatCleanupPolicy {
+            maximum_entries: MAX_STAGING_MEMBER_ENTRIES,
+            marker_last: None,
+        },
+        event,
+    )
+    .map_err(|mut error| {
+        if error.code == "IO_ERROR" {
+            error.code = "ARTIFACT_IO".into();
+        } else if error.code == "DIRECTORY_CLEANUP_INVALID" {
+            error.code = "ARTIFACT_STAGING_CORRUPT".into();
+        }
+        error
+    })?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
+    mod crash;
     mod governed;
     use super::*;
     use std::fs::File;

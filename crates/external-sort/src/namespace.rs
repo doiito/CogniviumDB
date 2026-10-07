@@ -8,6 +8,9 @@ use std::sync::Arc;
 
 use cognivium_common::checksum;
 use cognivium_common::{ExclusiveGate, ExclusivePermit, Result, SharedMemoryBudget};
+use cognivium_resource_governor::directory_cleanup::{
+    CleanupEvent, FlatCleanupPolicy, remove_flat_directory,
+};
 use cognivium_resource_governor::directory_io::GovernedDirectory;
 use cognivium_resource_governor::stream_io::{GovernedReader, GovernedWriter, metadata_operation};
 use cognivium_resource_governor::{DeviceIoGovernor, IoContext};
@@ -136,10 +139,9 @@ impl ScratchRoot {
         let context = IoContext::maintenance();
         let validated = scan_root(self, context, false, &memory)?;
         let removed = scan_root(self, context, true, &memory)?;
-        if removed.workspaces > 0 {
-            sync_directory(&self.0.root, &self.0.governor, context)?;
-            self.hit(FaultPoint::ReconcileRootSynced)?;
-        }
+        // Also repair a prior rmdir whose parent sync was interrupted.
+        sync_directory(&self.0.root, &self.0.governor, context)?;
+        self.hit(FaultPoint::ReconcileRootSynced)?;
         Ok(ScratchReconcileReport {
             validation_passes: 1,
             mutation_passes: 1,
@@ -163,6 +165,44 @@ impl ScratchRoot {
 
     pub(crate) fn hit(&self, point: FaultPoint) -> Result<()> {
         self.0.hooks.hit(point)
+    }
+
+    /// Called with an existing exclusive workspace permit, including Drop.
+    pub(crate) fn cleanup_owned_workspace(
+        &self,
+        path: &Path,
+        memory: &SharedMemoryBudget,
+        context: IoContext,
+        telemetry: &ExternalSortIoTelemetry,
+    ) -> Result<()> {
+        let name = path
+            .file_name()
+            .and_then(OsStr::to_str)
+            .ok_or_else(|| invalid("owned workspace name is invalid"))?;
+        let id = parse_workspace_name(name)?
+            .ok_or_else(|| invalid("owned workspace prefix is invalid"))?;
+        if path.parent() != Some(self.root()) {
+            return Err(invalid("owned workspace has a foreign parent"));
+        }
+        validate_workspace(self, path, id, context, memory)?;
+        remove_flat_directory(
+            path,
+            self.governor(),
+            context,
+            memory,
+            FlatCleanupPolicy {
+                maximum_entries: self.limits().maximum_entries_per_workspace as usize,
+                marker_last: Some(OsStr::new(OWNER_FILE)),
+            },
+            |event| {
+                if event == CleanupEvent::DirectoryRemoved {
+                    telemetry.workspace_removed();
+                }
+                Ok(())
+            },
+        )
+        .map_err(directory_error)?;
+        Ok(())
     }
 
     pub(crate) fn sync_root(
@@ -294,8 +334,35 @@ fn scan_root(
                 .ok_or_else(|| limit("external sort workspace entry count overflows"))?;
             if remove {
                 root.hit(FaultPoint::BeforeReconcileWorkspaceRemove)?;
-                metadata_operation(governor, context, || fs::remove_dir_all(&path))?;
-                root.hit(FaultPoint::ReconcileWorkspaceRemoved)?;
+                remove_flat_directory(
+                    &path,
+                    governor,
+                    context,
+                    memory,
+                    FlatCleanupPolicy {
+                        maximum_entries: root.limits().maximum_entries_per_workspace as usize,
+                        marker_last: Some(OsStr::new(OWNER_FILE)),
+                    },
+                    |event| {
+                        root.hit(match event {
+                            CleanupEvent::BeforeMemberRemove => {
+                                FaultPoint::BeforeReconcileMemberRemove
+                            }
+                            CleanupEvent::MemberRemoved => FaultPoint::ReconcileMemberRemoved,
+                            CleanupEvent::MembersSynced => FaultPoint::ReconcileMembersSynced,
+                            CleanupEvent::BeforeMarkerRemove => {
+                                FaultPoint::BeforeReconcileOwnerRemove
+                            }
+                            CleanupEvent::MarkerRemoved => FaultPoint::ReconcileOwnerRemoved,
+                            CleanupEvent::EmptyDirectorySynced => {
+                                FaultPoint::ReconcileEmptyDirectorySynced
+                            }
+                            CleanupEvent::DirectoryRemoved => FaultPoint::ReconcileWorkspaceRemoved,
+                            CleanupEvent::ParentSynced => FaultPoint::ReconcileParentSynced,
+                        })
+                    },
+                )
+                .map_err(directory_error)?;
             }
         }
     }
@@ -376,6 +443,8 @@ fn directory_error(mut error: cognivium_common::StableError) -> cognivium_common
         error.retryable = true;
     } else if error.code == "DIRECTORY_LIMIT" {
         error.code = "EXTERNAL_SORT_LIMIT".into();
+    } else if error.code == "DIRECTORY_CLEANUP_INVALID" {
+        error.code = "EXTERNAL_SORT_CORRUPT".into();
     }
     error
 }
@@ -476,6 +545,7 @@ pub(crate) fn sync_directory(
 
 #[cfg(test)]
 mod tests {
+    mod cleanup;
     use std::ffi::OsString;
     use std::os::unix::ffi::OsStringExt;
 

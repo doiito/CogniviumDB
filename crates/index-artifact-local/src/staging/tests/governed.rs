@@ -212,7 +212,9 @@ fn cleanup_interrupted_during_mutation_can_retry_only_the_remaining_debt() {
                 &memory,
                 DeviceIoOperationLimits {
                     maximum_admitted_data_bytes: 1,
-                    maximum_metadata_operations: if interrupted { full_metadata - 2 } else { 1000 },
+                    // Last child sync fails before rmdir; later parent-sync-only
+                    // cutoffs can legitimately have no directory debt remaining.
+                    maximum_metadata_operations: if interrupted { full_metadata - 5 } else { 1000 },
                 },
                 Deadline::unbounded(),
             )
@@ -221,7 +223,7 @@ fn cleanup_interrupted_during_mutation_can_retry_only_the_remaining_debt() {
         let receipt = operation.seal().unwrap();
         if interrupted {
             assert_eq!(result.unwrap_err().code, "IO_OPERATION_LIMIT");
-            assert_eq!(receipt.metadata_operations, full_metadata - 2);
+            assert_eq!(receipt.metadata_operations, full_metadata - 5);
             assert_eq!(owned.iter().filter(|path| path.exists()).count(), 1);
             let retry = governor
                 .observe_scoped_operation(

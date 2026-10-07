@@ -618,9 +618,14 @@ mod tests {
         let plan = plan(&records);
         let first = encode(&records, plan);
         assert_eq!(first, encode(&records, plan));
+        crate::format::assert_cleanup_plan_transition(
+            &first,
+            plan,
+            "7eff70c0f95ae079ed1a3ae4a86c435ba8c339185e2915acb8c8a974be303d42",
+        );
         assert_eq!(
             blake3::hash(&first).to_hex().to_string(),
-            "7eff70c0f95ae079ed1a3ae4a86c435ba8c339185e2915acb8c8a974be303d42"
+            "3889125223a5a06b7569f2e990106f48441fb82482753f842a68a673000ab558"
         );
         assert!(first.len() as u64 <= plan.maximum_final_bytes);
         let mut reader = BlockedRunReader::open(Cursor::new(first), plan).unwrap();
