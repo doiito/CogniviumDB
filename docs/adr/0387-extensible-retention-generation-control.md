@@ -309,13 +309,16 @@ cold/warm/mixed 和原生 ARM64 的独立报告仍是硬门禁。
 
 ## 当前工作树进展（未提交实现，2026-10-07）
 
-设计先以 `d1a2684c` 提交并推送。随后仅在主线工作树编写第 2 步的首部分：独立 `retention-catalog/read.rs`
-提供 checked next-generation 和借用式 artifact inventory visitor，备份改用 visitor，保持整个复制期间的
-一致性锁。未改变 Catalog 状态转换、持久 wire 或 reaper；分页/revision/计数/父预算和公开控制面尚未交付。
+设计先以 `d1a2684c` 提交并推送，`e69461bc` 再先行细化第11节的分页/统计合同。随后仅在主线工作树编写
+第 2 步的部分代码：独立 `read.rs` 提供 checked next-generation 和借用式 artifact inventory visitor，备份改用
+visitor，保持整个复制期间的一致性锁；`page.rs` 实现三重有界分页、实例/revision/filter绑定续页与返回页
+内存所有权；`statistics.rs` 为原状态转换维护原子统计/revision。未改变允许的生命周期转换或持久 wire，
+Catalog 常驻历史整体父预算、工厂 SPI 和公开控制面仍未交付。
 
-已编写 8 项目录测试及 2 项持久目录备份测试，覆盖 generation 溢出、Failed/Reclaimed 的 inventory 边界、
-借用身份、visitor 失败/panic/poison、Failed binding 的复制/恢复及缺失制品拒绝。后两项使用 Catalog 专用
-fixture，只证明备份引用集合，不替代真实分页 runtime 验收。
+已编写 25 项新增目录测试及 2 项持久目录备份测试，覆盖 generation 溢出、Failed/Reclaimed 的 inventory 边界、
+借用身份、visitor 失败/panic/poison、分页的三重上限/游标/parent-child内存、全状态统计/失败原子性/溢出、
+Failed binding 的复制/恢复及缺失制品拒绝。既有checkpoint/重启/backup测试增加统计一致性断言；两项新增
+备份测试使用 Catalog 专用 fixture，只证明备份引用集合，不替代真实分页 runtime 验收。
 
 修正一处格式后，所改 Rust 模块的 rustfmt 检查通过；架构/工具链/行数和正式文档检查通过。
 **新代码尚未编译或执行上述测试，亦未提交/推送；不是已验收软件。** 为保持正在运行的 `c9f652ff`

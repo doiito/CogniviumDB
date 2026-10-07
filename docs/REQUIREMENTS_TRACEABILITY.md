@@ -37,8 +37,9 @@ production全目标/全特性构建于11:17:31 UTC退出0；SDK、C ABI及SDK/da
 | Retention可扩展公开代际控制 ADR-0387 | [细节设计](adr/0387-extensible-retention-generation-control.md)已完成：明确逻辑SPI/工厂注册表、短锁登记/锁外构建、发布恢复、激活/回滚/CAS、有界目录/共享lease/回收、HTTP/SDK/MCP及性能/故障门禁；核对了现有四表、Catalog、runtime、reaper和备份代码 | Design only；新增公开生命周期尚未实现。现有runtime绑定具体分页类型、备份克隆全部目录等缺口已纳入计划；不把私有fixture、空reaper或已存在底层内核记作公开功能完成。完整profile保持execution_ready=false，正式性能运行期间不修改受测c9f652ff分支 |
 | 全产品生产验收 | 未完成，完整profile仍为 `execution_ready=false` | 原生ARM64/双向互换、物理HDD、真实模型质量/RSS/尾延迟、故障与24h/7d/30d长稳、独立安全门禁等仍开放 |
 
-ADR-0387设计以`d1a2684c`提交并推送后，主线工作树开始编写Catalog next-generation/借用式制品枚举及备份接线，
-另编写8项目录测试和2项备份回归；仅静态检查通过，尚未编译/执行测试、未提交实现，不移记为软件通过。
+ADR-0387设计以`d1a2684c`提交并推送，`e69461bc`先行细化分页/统计合同。主线工作树已编写Catalog next-generation、
+借用式制品枚举/备份接线、检查/输出/编码字节三重有界分页、实例/修订号绑定续页、返回页内存所有权和原子状态统计；
+新增25项目录测试及2项备份回归，并增强恢复统计断言。仅静态检查通过，尚未编译/执行测试、未提交实现，不移记为软件通过。
 正式模型30对受测分支仍固定c9f652ff，未因这项独立工作更改；新增测试将在该采样终态后顺序执行。
 
 ADR-0375按设计`729bf651`补充反例后实现：修复unbounded自反比较，冻结公平夹具期限并以mutex内登记状态同步。
