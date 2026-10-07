@@ -53,6 +53,12 @@ pipeline下一阶段一次预准入完整next main，再拆清理份额并替换
 共享输出/iterator最后释放及codec会话原cap，不能把未计费的新池当作父链。
 计划摘要变化是新实现的真实峰值变化，不增加持久格式兼容层或抬高既有请求预算。
 
+初轮两个固定run摘要测试因上述计划峰值变化失败，原日志保留。修改golden前增加独立
+对照：只把header中的plan digest及header CRC还原到旧峰值，完整文件摘要必须仍等于
+旧golden，证明body/footer/framing未改变；新完整摘要另固定，不删除旧证据或放宽比较。
+发布末次读回的内存压力夹具须把新增staging清理预付份额纳入压力计算，使读回时的
+有效剩余额度仍为原VERIFY阈值减一，而不是在更小有效额度下冒充相同边界测试。
+
 Artifact OwnedStaging创建前从现有ArtifactLoadMemory预留同一清理峰值并持有预付池，
 Drop使用此池；rename后原路径不存在即可释放，不删除已发布generation。启动reconcile
 复用ADR-0397原预付峰值，不能重复扣父预算。清理指标沿用独立reconcile准入计数。
