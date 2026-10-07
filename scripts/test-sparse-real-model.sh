@@ -17,7 +17,7 @@ export COGNIVIUM_SPARSE_TEST_ASSETS="$1" COGNIVIUM_SPARSE_TEST_ROOT="$2" TMPDIR=
 # Set in the child process environment before any native runtime is loaded.
 export ORT_DISABLE_TELEMETRY=1
 ./scripts/check-rust-toolchain.sh
-for acceptance in real_offline_sparse_model_acceptance real_offline_sparse_document_reuse_acceptance real_offline_sparse_daemon_http_acceptance; do
+for acceptance in real_offline_sparse_model_acceptance real_offline_sparse_cancellation_acceptance real_offline_sparse_document_reuse_acceptance real_offline_sparse_daemon_http_acceptance; do
   cargo test --locked --offline -j "${CARGO_BUILD_JOBS:-2}" --test sparse_real_model \
     -- --ignored --exact "${acceptance}" --nocapture
 done
