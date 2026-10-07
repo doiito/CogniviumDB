@@ -196,4 +196,6 @@ ci-run.json/ci-annotations.txt不是有效证据。没有修改账户、消费�
 分别52.475/25.762秒、均256条/gen3/head1496、六阶段完整、关闭后资源账本归零，
 summary两臂all_passed=true且production_certified=false。见[原生取消验证](NATIVE_SPARSE_CANCELLATION_VERIFICATION.md)
 的产物/日志/介质边界；这不覆盖dc9854b1旧失败，不证明性能改善或完整60秒SLA。
-正式30对由独立运行收据追踪，尚无完成终态；不能把运行中或不完整采样记作通过。
+正式30对已于01:35:43 UTC结束，60臂功能成功；独立审计发现两次build wall超过60秒，性能门禁失败。
+见[正式采样审计](SPARSE_FORMAL_REPEAT_VERIFICATION.md)。原summary未检查wall上限，不能据其all_passed声称性能通过；
+ADR-0388先行设计功能/wall双门禁，旧报告和全部超标样本保留。

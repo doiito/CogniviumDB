@@ -57,7 +57,8 @@ tracked clean，仅保留未归属:memory:.ses。未读取或删除其内容。
 
 ## 继续验收
 
-production固定快照pilot、至少30对、完整workspace/production全目标/五SDK/C ABI/HTTP/MCP组合待重验。
+本节为功能专项完成时的待办；后续pilot见下节、正式30对见[独立审计](SPARSE_FORMAL_REPEAT_VERIFICATION.md)。
+正式采样已完整结束，但两次wall超60秒，性能门禁未通过；完整workspace/production全目标/五SDK/C ABI/HTTP/MCP组合待重验。
 关闭复用的旧dc9854b1固定重建60.173秒失败仍成立，不因取消功能通过而被改写；
 仍须测量并优化forward成本，原60秒/4 GiB不变。不从成功发出取消推断吞吐改善。
 原生ARM64/双向互换、独占物理HDD、RSS/P99、故障和24h/7d/30d长稳、安全门禁仍开放；
@@ -82,3 +83,7 @@ summary expected=2/recorded=2/failed=0，complete=true、all_passed=true，仍pr
 下一步正式30对AB/BA，保留所有失败样本；完整workspace/production全目标/SDK/ABI/HTTP/MCP、
 双原生/RSS/P99/长稳仍开放。分支771ffb90的CI运行37551059864再次因付款/额度未启动三个
 audit/x86-64/ARM64任务，portable跳过；官方注释及JSON保留在上述pilot目录中。
+
+正式30对后续终态：c9f652ff于01:35:43 UTC退出0，但旧summary仅检查功能和资源；独立wall审计发现
+60.435/65.494秒两个超标样本，性能失败。所有native cancellation_attempts均为0，不存在取消加速证据。
+源pull均未超过60秒，额外耗时仍需构建阶段归因；ADR-0388先修复验收判定，不放宽原预算。
