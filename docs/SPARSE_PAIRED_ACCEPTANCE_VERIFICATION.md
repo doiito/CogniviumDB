@@ -190,4 +190,9 @@ complete=true、all_passed=false；entry/launcher退出101，production_certifie
 记录在attempt目录的ci-run-recheck.json、ci-annotations-recheck.txt，初次网络失败产生的空
 ci-run.json/ci-annotations.txt不是有效证据。没有修改账户、消费设置或将其记作代码测试失败。
 下一步仍须定位并优化forward成本、保持原门槛重验pilot、再做正式30对及完整新组合；
-当前运行中的native调用只有返回后的deadline检查，其协作式取消边界也需独立设计补齐。
+当时native调用只有返回后的deadline检查，其协作式取消边界已由后续ADR-0386设计实现。
+
+2026-10-07 00:21:14 UTC，771ffb90的production优化严格pilot复核已通过：关闭/恢复填充复用
+分别52.475/25.762秒、均256条/gen3/head1496、六阶段完整、关闭后资源账本归零，
+summary两臂all_passed=true且production_certified=false。见[原生取消验证](NATIVE_SPARSE_CANCELLATION_VERIFICATION.md)
+的产物/日志/介质边界；这不覆盖dc9854b1旧失败，不证明性能改善或完整60秒SLA，正式30对仍待执行。
