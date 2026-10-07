@@ -4,6 +4,7 @@ mod artifact_open;
 mod external_source;
 mod graph_analytics;
 mod memory;
+mod rebuild_state;
 #[path = "indexes/learned_sparse.rs"]
 pub(super) mod sparse_generation;
 mod sync;
@@ -325,7 +326,7 @@ impl Database {
                 .remove(&(index_id.clone(), generation));
         }
         let response = response?;
-        self.set_active_index(&index_id, index)?;
+        self.complete_index_activation(&index_id, index, response.commit_seq)?;
         Ok(response)
     }
 
@@ -395,7 +396,7 @@ impl Database {
                 .remove(&(index_id.clone(), target_generation));
         }
         let response = response?;
-        self.set_active_index(&index_id, index)?;
+        self.complete_index_activation(&index_id, index, response.commit_seq)?;
         Ok(response)
     }
 
@@ -724,7 +725,8 @@ impl Database {
             let Some(index_id) = queue
                 .iter()
                 .find(|(_, pending)| {
-                    pending.status != IndexHealthStatus::Blocked && pending.next_retry_at <= now
+                    pending.status == IndexHealthStatus::RebuildPending
+                        && pending.next_retry_at <= now
                 })
                 .map(|(index_id, _)| index_id.clone())
             else {
@@ -757,6 +759,11 @@ impl Database {
                 .map_err(index_error)?
                 .ok_or_else(|| Error::Conflict("rebuild target has no active generation".into()))?;
             let active_generation = active.descriptor.generation;
+            if active_generation != pending.generation {
+                return Err(Error::Conflict(
+                    "rebuild task belongs to a replaced generation".into(),
+                ));
+            }
             let ready = state
                 .catalog
                 .index_catalog
@@ -810,10 +817,8 @@ impl Database {
         })();
         match prepared {
             Ok((previous, current)) => {
-                self.rebuild_queue
-                    .lock()
-                    .map_err(lock_error)?
-                    .remove(&index_id);
+                // Activation reconciled its own generation under the commit gate.
+                // A later write may already have queued a different task; do not erase it.
                 self.metrics
                     .index_rebuild_successes
                     .fetch_add(1, Ordering::Relaxed);
@@ -833,6 +838,7 @@ impl Database {
                     .lock()
                     .map_err(lock_error)?
                     .get_mut(&index_id)
+                    .filter(|item| item.is_current_attempt(&pending))
                 {
                     item.reason_code.clone_from(&reason);
                     item.status = if matches!(
@@ -1068,22 +1074,16 @@ impl Database {
             }
             fallback_indexes.push((failure.index_id.clone(), failure.reason_code.clone()));
             let mut queue = self.rebuild_queue.lock().map_err(lock_error)?;
-            let trigger_seq = failure.trigger_seq;
+            let observed = PendingRebuild::observed(
+                failure.generation,
+                failure.trigger_seq,
+                seq,
+                failure.reason_code,
+            );
             queue
                 .entry(failure.index_id)
-                .and_modify(|pending| {
-                    pending.trigger_seq = trigger_seq;
-                    pending.reason_code.clone_from(&failure.reason_code);
-                    pending.status = IndexHealthStatus::RebuildPending;
-                    pending.next_retry_at = 0;
-                })
-                .or_insert(PendingRebuild {
-                    trigger_seq,
-                    reason_code: failure.reason_code,
-                    attempts: 0,
-                    status: IndexHealthStatus::RebuildPending,
-                    next_retry_at: 0,
-                });
+                .and_modify(|pending| pending.observe(&observed))
+                .or_insert(observed);
         }
         let mut exact_fallbacks = 0_u64;
         for (index_id, _) in &fallback_indexes {
@@ -1389,6 +1389,8 @@ pub(super) fn build_indexes(
                 pending_rebuilds.insert(
                     sparse_id.clone(),
                     PendingRebuild {
+                        generation: active.descriptor.generation,
+                        epoch: state.commit_seq,
                         trigger_seq: state.commit_seq,
                         reason_code,
                         attempts: 0,
@@ -1454,6 +1456,8 @@ pub(super) fn build_indexes(
                 pending_rebuilds.insert(
                     id.clone(),
                     PendingRebuild {
+                        generation: active.descriptor.generation,
+                        epoch: state.commit_seq,
                         trigger_seq: state.commit_seq,
                         reason_code,
                         attempts: 0,
@@ -1522,6 +1526,8 @@ pub(super) fn build_indexes(
                 pending_rebuilds.insert(
                     graph_id.clone(),
                     PendingRebuild {
+                        generation: active.descriptor.generation,
+                        epoch: state.commit_seq,
                         trigger_seq: state.commit_seq,
                         reason_code,
                         attempts: 0,
@@ -1588,6 +1594,8 @@ pub(super) fn build_indexes(
                     pending_rebuilds.insert(
                         analytics_id.clone(),
                         PendingRebuild {
+                            generation: active.descriptor.generation,
+                            epoch: state.commit_seq,
                             trigger_seq: stale_since.0,
                             reason_code: format!("GRAPH_ANALYTICS_STALE_AT_{}", stale_since.0),
                             attempts: 0,
@@ -1611,6 +1619,8 @@ pub(super) fn build_indexes(
                 pending_rebuilds.insert(
                     analytics_id.clone(),
                     PendingRebuild {
+                        generation: active.descriptor.generation,
+                        epoch: state.commit_seq,
                         trigger_seq: state.commit_seq,
                         reason_code,
                         attempts: 0,
@@ -1733,6 +1743,8 @@ pub(super) fn build_indexes(
                 pending_rebuilds.insert(
                     id.clone(),
                     PendingRebuild {
+                        generation: active.descriptor.generation,
+                        epoch: state.commit_seq,
                         trigger_seq: state.commit_seq,
                         reason_code,
                         attempts: 0,

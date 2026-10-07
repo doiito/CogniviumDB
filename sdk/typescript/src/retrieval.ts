@@ -1,4 +1,23 @@
-import { ProtocolError } from "./errors.js";
+import {
+  objectValue,
+  uintField,
+  integerField,
+  frozenArray,
+  stringArray,
+  booleanField,
+  required,
+  finiteField,
+  stringField,
+  enumField,
+  nullableIntegerField,
+  nullableUintField,
+  numberArray,
+  nullableStringField,
+  stringValue,
+  integerValue,
+  finiteValue,
+  invalid,
+} from "./wire.js";
 import type {
   ArtifactEvidenceRef,
   Claim,
@@ -13,7 +32,6 @@ import type {
   ContradictionStatus,
   Evidence,
   EvidenceBundle,
-  JsonObject,
   JsonValue,
   RankedFact,
   RetrievalTrace,
@@ -208,120 +226,4 @@ function parseTrace(value: JsonValue, path: string): RetrievalTrace {
     graphAdjacencyVisits: nullableUintField(item, "graph_adjacency_visits", path),
     indexDegradationReason: nullableStringField(item, "index_degradation_reason", path),
   });
-}
-
-function required(value: JsonObject, name: string, path: string): JsonValue {
-  if (!Object.hasOwn(value, name)) invalid(`${path}.${name} is required`);
-  return value[name] as JsonValue;
-}
-
-function objectValue(value: JsonValue, path: string): JsonObject {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    return invalid(`${path} must be an object`);
-  }
-  return value;
-}
-
-function frozenArray<T>(
-  value: JsonObject,
-  name: string,
-  path: string,
-  parse: (item: JsonValue, itemPath: string) => T,
-): readonly T[] {
-  const items = required(value, name, path);
-  if (!Array.isArray(items)) invalid(`${path}.${name} must be an array`);
-  return Object.freeze(items.map((item, index) => parse(item, `${path}.${name}[${index}]`)));
-}
-
-function stringArray(value: JsonObject, name: string, path: string): readonly string[] {
-  return frozenArray(value, name, path, (item, itemPath) => stringValue(item, itemPath));
-}
-
-function numberArray(value: JsonObject, name: string, path: string): readonly number[] {
-  return frozenArray(value, name, path, finiteValue);
-}
-
-function stringField(
-  value: JsonObject,
-  name: string,
-  path: string,
-  allowEmpty = false,
-): string {
-  return stringValue(required(value, name, path), `${path}.${name}`, allowEmpty);
-}
-
-function stringValue(value: JsonValue, path: string, allowEmpty = false): string {
-  if (typeof value !== "string" || (!allowEmpty && value.length === 0)) {
-    return invalid(`${path} must be ${allowEmpty ? "a" : "a non-empty"} string`);
-  }
-  return value;
-}
-
-function nullableStringField(value: JsonObject, name: string, path: string): string | null {
-  const result = required(value, name, path);
-  return result === null ? null : stringValue(result, `${path}.${name}`);
-}
-
-function integerField(value: JsonObject, name: string, path: string): number {
-  return integerValue(required(value, name, path), `${path}.${name}`);
-}
-
-function integerValue(value: JsonValue, path: string): number {
-  if (typeof value !== "number" || !Number.isSafeInteger(value)) {
-    return invalid(`${path} must be a safe integer`);
-  }
-  return value;
-}
-
-function uintField(value: JsonObject, name: string, path: string): number {
-  const result = integerField(value, name, path);
-  if (result < 0) return invalid(`${path}.${name} must be non-negative`);
-  return result;
-}
-
-function nullableIntegerField(value: JsonObject, name: string, path: string): number | null {
-  const result = required(value, name, path);
-  return result === null ? null : integerValue(result, `${path}.${name}`);
-}
-
-function nullableUintField(value: JsonObject, name: string, path: string): number | null {
-  const result = required(value, name, path);
-  if (result === null) return null;
-  const parsed = integerValue(result, `${path}.${name}`);
-  if (parsed < 0) return invalid(`${path}.${name} must be non-negative`);
-  return parsed;
-}
-
-function finiteField(value: JsonObject, name: string, path: string): number {
-  return finiteValue(required(value, name, path), `${path}.${name}`);
-}
-
-function finiteValue(value: JsonValue, path: string): number {
-  if (typeof value !== "number" || !Number.isFinite(value)) {
-    return invalid(`${path} must be a finite number`);
-  }
-  return value;
-}
-
-function booleanField(value: JsonObject, name: string, path: string): boolean {
-  const result = required(value, name, path);
-  if (typeof result !== "boolean") return invalid(`${path}.${name} must be a boolean`);
-  return result;
-}
-
-function enumField<T extends string>(
-  value: JsonObject,
-  name: string,
-  path: string,
-  allowed: readonly T[],
-): T {
-  const result = stringField(value, name, path);
-  if (!allowed.some((candidate) => candidate === result)) {
-    return invalid(`${path}.${name} has an unsupported value`);
-  }
-  return result as T;
-}
-
-function invalid(message: string): never {
-  throw new ProtocolError(`invalid GraphRAG response: ${message}`);
 }

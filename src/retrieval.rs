@@ -11,6 +11,9 @@ use crate::engine::{State, now_millis};
 use crate::error::{Error, Result};
 use crate::model::*;
 
+mod index_work;
+pub(crate) use index_work::IndexWorkBudget;
+
 #[derive(Debug, Default)]
 struct Candidate {
     score: f32,
@@ -24,6 +27,7 @@ pub(crate) struct SparseRetrievalChannel {
     pub(crate) watermark: u64,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn retrieve(
     state: &State,
     text_index: &dyn Index,
@@ -32,6 +36,7 @@ pub(crate) fn retrieve(
     sparse: Option<&SparseRetrievalChannel>,
     tenant: &str,
     request: &RetrievalRequest,
+    index_work: &mut IndexWorkBudget,
 ) -> Result<EvidenceBundle> {
     let started = Instant::now();
     let snapshot = request.snapshot_seq.unwrap_or(state.commit_seq);
@@ -60,6 +65,7 @@ pub(crate) fn retrieve(
             request,
             &query_terms,
             snapshot,
+            index_work,
         ) {
             Ok(mut ids) => {
                 if let Some(sparse) = sparse {
@@ -155,6 +161,7 @@ pub(crate) fn retrieve(
             valid_time,
             request,
             &graph_seeds,
+            index_work,
         ) {
             Ok((ranked, visits)) => (ranked, "CsrCscGraphExpand".into(), visits),
             Err(error) => {
@@ -324,6 +331,7 @@ fn indexed_graph_ranked(
     valid_time: i64,
     request: &RetrievalRequest,
     seeds: &[String],
+    index_work: &mut IndexWorkBudget,
 ) -> std::result::Result<(Vec<String>, Option<u64>), cognivium_common::StableError> {
     if request.max_hops == 0 || seeds.is_empty() {
         return Ok((Vec::new(), Some(0)));
@@ -332,22 +340,23 @@ fn indexed_graph_ranked(
         .iter()
         .map(|id| ResourceId::parse(id.clone()))
         .collect::<std::result::Result<Vec<_>, _>>()?;
-    let mut budget = ResourceBudget::new(
-        request.max_candidates,
+    let result = index_work.execute(
         64 * 1024 * 1024,
         Deadline::after(Duration::from_secs(1)),
-    );
-    let result = graph_index.search(
-        &IndexQuery::GraphExpand {
-            tenant: TenantId::parse(tenant)?,
-            seeds,
-            relationship_types: BTreeSet::new(),
-            max_hops: request.max_hops,
-            limit: request.max_candidates,
-            valid_at: valid_time,
-            snapshot: CommitSeq(snapshot),
+        |budget| {
+            graph_index.search(
+                &IndexQuery::GraphExpand {
+                    tenant: TenantId::parse(tenant)?,
+                    seeds,
+                    relationship_types: BTreeSet::new(),
+                    max_hops: request.max_hops,
+                    limit: request.max_candidates,
+                    valid_at: valid_time,
+                    snapshot: CommitSeq(snapshot),
+                },
+                budget,
+            )
         },
-        &mut budget,
     )?;
     if result.domain != graph_index.descriptor().domain
         || result.snapshot != CommitSeq(snapshot)
@@ -382,13 +391,35 @@ fn index_candidates(
     request: &RetrievalRequest,
     query_terms: &HashSet<String>,
     snapshot: u64,
+    index_work: &mut IndexWorkBudget,
 ) -> std::result::Result<HashSet<String>, cognivium_common::StableError> {
-    let tenant = TenantId::parse(tenant)?;
-    let mut budget = ResourceBudget::new(
-        request.max_candidates.saturating_mul(2),
+    index_work.execute(
         64 * 1024 * 1024,
         Deadline::after(Duration::from_secs(1)),
-    );
+        |budget| {
+            search_index_candidates(
+                text_index,
+                vector_index,
+                tenant,
+                request,
+                query_terms,
+                snapshot,
+                budget,
+            )
+        },
+    )
+}
+
+fn search_index_candidates(
+    text_index: &dyn Index,
+    vector_index: &dyn Index,
+    tenant: &str,
+    request: &RetrievalRequest,
+    query_terms: &HashSet<String>,
+    snapshot: u64,
+    budget: &mut ResourceBudget,
+) -> std::result::Result<HashSet<String>, cognivium_common::StableError> {
+    let tenant = TenantId::parse(tenant)?;
     let mut ids = HashSet::new();
     if !query_terms.is_empty() {
         let mut terms: Vec<_> = query_terms.iter().cloned().collect();
@@ -401,7 +432,7 @@ fn index_candidates(
                 limit: request.max_candidates,
                 snapshot: CommitSeq(snapshot),
             },
-            &mut budget,
+            budget,
         )?;
         ids.extend(result.ids.iter().map(|id| id.as_str().to_owned()));
     }
@@ -413,7 +444,7 @@ fn index_candidates(
                 limit: request.max_candidates,
                 snapshot: CommitSeq(snapshot),
             },
-            &mut budget,
+            budget,
         )?;
         ids.extend(result.ids.iter().map(|id| id.as_str().to_owned()));
     }
@@ -685,6 +716,10 @@ mod tests {
     fn retrieval_mode_is_strict_by_default_and_rejects_unknown_values() {
         let request: RetrievalRequest = serde_json::from_str(r#"{"query":"q"}"#).unwrap();
         assert_eq!(request.mode, RetrievalMode::Strict);
+        assert_eq!(
+            request.max_index_work,
+            RetrievalRequest::DEFAULT_MAX_INDEX_WORK
+        );
         let request: RetrievalRequest =
             serde_json::from_str(r#"{"query":"q","mode":"best_effort"}"#).unwrap();
         assert_eq!(request.mode, RetrievalMode::BestEffort);

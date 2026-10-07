@@ -1,3 +1,5 @@
+use super::rotation_expectations::{default_generation_after, default_head_after};
+
 use cognivium_index_api::IndexIntegrityDepth;
 use cognivium_index_catalog::LifecycleState;
 use cognivium_soak_certification::WindowRequest;
@@ -29,10 +31,6 @@ fn production_memory_temporal_rotates_base_overlay_reopens_and_restores() {
         .path()
         .join("production-memory-temporal-window-28");
     let database = Database::open(DatabaseConfig::new(directory.path())).unwrap();
-    let expected_heads = [
-        20, 44, 64, 91, 111, 135, 155, 182, 202, 226, 246, 273, 293, 317, 337, 364, 384, 408, 428,
-        455, 475, 499, 519, 546, 566, 590, 610, 637, 657,
-    ];
     let mut head = 0;
     let mut latest = Vec::new();
     let mut base_program = None;
@@ -63,13 +61,13 @@ fn production_memory_temporal_rotates_base_overlay_reopens_and_restores() {
         execute_memory(&database, &workload, &request, &program);
         let expectation = execute_index(&database, &plan, &workload, &request, &program);
         head = program.database_head_after();
-        assert_eq!(head, expected_heads[sequence as usize]);
+        assert_eq!(head, default_head_after(sequence + 1));
         assert_eq!(database.metrics().unwrap().commit_seq, head);
         if let Some(expectation) = expectation {
             execute_retrieval(&database, &workload, head, &latest, &expectation);
             execute_graph(&database, &workload, head, &latest, &expectation);
             if sequence == 27 {
-                assert_temporal(&database, 637);
+                assert_temporal(&database, 658);
                 assert_eq!(
                     expectation
                         .validate_memory_temporal(&database, &workload, head)
@@ -83,7 +81,7 @@ fn production_memory_temporal_rotates_base_overlay_reopens_and_restores() {
                 let replay =
                     execute_index(&database, &plan, &workload, &request, &program).unwrap();
                 assert_eq!(replay, expectation);
-                assert_eq!(database.metrics().unwrap().commit_seq, 637);
+                assert_eq!(database.metrics().unwrap().commit_seq, 658);
                 base_program = Some(program.clone());
             }
             final_expectation = Some(expectation);
@@ -96,7 +94,7 @@ fn production_memory_temporal_rotates_base_overlay_reopens_and_restores() {
     let base_program = base_program.unwrap();
     let final_program = final_program.unwrap();
     let expectation = final_expectation.unwrap();
-    assert_eq!(head, 657);
+    assert_eq!(head, 678);
     assert_temporal(&database, head);
     let base = expectation
         .clone()
@@ -166,7 +164,10 @@ fn production_memory_temporal_rotates_base_overlay_reopens_and_restores() {
 fn assert_temporal(database: &Database, head: u64) {
     assert_eq!(database.metrics().unwrap().commit_seq, head);
     for index_id in INDEX_IDS {
-        assert_eq!(active_generation(database, index_id), 2);
+        assert_eq!(
+            active_generation(database, index_id),
+            default_generation_after(index_id, 28)
+        );
     }
     let active = database
         .index_generations("system", "memory-temporal")
@@ -175,7 +176,9 @@ fn assert_temporal(database: &Database, head: u64) {
         .find(|record| record.state == LifecycleState::Active)
         .unwrap();
     assert_eq!(active.descriptor.provider.as_str(), "builtin.scalar");
-    assert_eq!(active.watermark.base_seq.0, 634);
+    // Window 28 ends at 658: this rotation and the separate analytics refresh
+    // contribute three commits each after the independent business frontier.
+    assert_eq!(active.watermark.base_seq.0, 652);
     assert_eq!(active.watermark.delta_seq.0, head);
     assert!(active.artifact.is_none());
     assert_eq!(active.descriptor.domain, cognivium_types::Domain::Memory);

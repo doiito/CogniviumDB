@@ -4,6 +4,8 @@
 
 mod capacity;
 mod faults;
+#[cfg(test)]
+mod metadata_tests;
 mod model;
 mod paths;
 mod publisher;

@@ -169,6 +169,14 @@ pub(super) fn execute_index_with_runtime(
             .unwrap()
             .index_operation
     );
+    assert_eq!(
+        operations.graph_query,
+        workload
+            .expected_operation_counts(request.sequence)
+            .unwrap()
+            .graph_query
+            - u64::from(workload.graph_queries_per_window)
+    );
     latency.finish(operations, u64::MAX).unwrap();
     let _ = oracle.finish();
     expectation

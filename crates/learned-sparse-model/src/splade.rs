@@ -3,6 +3,9 @@ use cognivium_index_api::sparse::SparseEntry;
 
 const MAXIMUM_VOCABULARY_SIZE: u32 = 4_194_304;
 
+#[cfg(test)]
+mod kernel_tests;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SpladePostprocessPlan {
     pub token_count: u32,
@@ -89,11 +92,10 @@ pub fn splade_max_log1p_relu(
             if !logit.is_finite() {
                 return Err(postprocess_error("SPLADE logits must be finite"));
             }
-            if mask == 1 {
-                let weight = logit.max(0.0).ln_1p();
-                if weight > *maximum {
-                    *maximum = weight;
-                }
+            // log1p(relu(x)) is monotone for finite x. Pool raw positive logits
+            // first, then transform only the final nonzero vocabulary entries.
+            if mask == 1 && logit > *maximum {
+                *maximum = logit;
             }
         }
     }
@@ -107,14 +109,18 @@ pub fn splade_max_log1p_relu(
     budget.consume_candidates(non_zero)?;
     let mut entries = Vec::with_capacity(non_zero);
     for (term_id, weight) in pooled.into_iter().enumerate() {
+        if term_id.is_multiple_of(1_024) {
+            budget.check_deadline()?;
+        }
         if weight > 0.0 {
             entries.push(SparseEntry {
                 term_id: u32::try_from(term_id)
                     .map_err(|_| postprocess_error("SPLADE term ordinal overflow"))?,
-                weight,
+                weight: weight.ln_1p(),
             });
         }
     }
+    budget.check_deadline()?;
     Ok(entries)
 }
 

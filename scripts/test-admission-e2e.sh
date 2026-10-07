@@ -4,7 +4,7 @@ data_dir="${test_root}/admission"
 log_file="${test_root}/admission.log"
 COGNIVIUM_API_KEYS='integration-key=tenant-e2e' \
   COGNIVIUM_INDEX_MAINTENANCE_INTERVAL_MS=0 COGNIVIUM_MEMTABLE_RETAINED_BYTES=128 \
-  target/production/cogniviumd serve --data-dir "${data_dir}" --listen "127.0.0.1:${port}" >"${log_file}" 2>&1 &
+  "${server_binary}" serve --data-dir "${data_dir}" --listen "127.0.0.1:${port}" >"${log_file}" 2>&1 &
 server_pid=$!
 wait_for_ready
 admission_payload='{"id":"pre-wal","payload":{"kind":"resource","iri":"urn:pre-wal","scope":"e2e"}}'
@@ -22,12 +22,12 @@ assert_contains "${admission_metrics}" '"storage_prepared_write_pending":false' 
 kill -TERM "${server_pid}"
 wait "${server_pid}"
 server_pid=""
-admission_verify="$(target/production/cogniviumd verify --data-dir "${data_dir}")"
+admission_verify="$("${server_binary}" verify --data-dir "${data_dir}")"
 assert_contains "${admission_verify}" '"commit_seq": 0' 'pre-WAL offline verification'
 
 COGNIVIUM_API_KEYS='integration-key=tenant-e2e' \
   COGNIVIUM_INDEX_MAINTENANCE_INTERVAL_MS=0 COGNIVIUM_MEMTABLE_RETAINED_BYTES=1048576 \
-  target/production/cogniviumd serve --data-dir "${data_dir}" --listen "127.0.0.1:${port}" >"${log_file}" 2>&1 &
+  "${server_binary}" serve --data-dir "${data_dir}" --listen "127.0.0.1:${port}" >"${log_file}" 2>&1 &
 server_pid=$!
 wait_for_ready
 admission_write="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/resources" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -H 'idempotency-key: pre-wal-key' -d "${admission_payload}")"
@@ -40,5 +40,5 @@ assert_contains "${admission_value}" 'urn:pre-wal' 'reserved publication authori
 kill -TERM "${server_pid}"
 wait "${server_pid}"
 server_pid=""
-admission_verify="$(target/production/cogniviumd verify --data-dir "${data_dir}")"
+admission_verify="$("${server_binary}" verify --data-dir "${data_dir}")"
 assert_contains "${admission_verify}" '"commit_seq": 1' 'successful admission durable verification'

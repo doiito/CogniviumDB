@@ -15,12 +15,39 @@ impl OperationLatencyRecorder {
         class: OperationLatencyClass,
         operation: impl FnOnce() -> Result<T>,
     ) -> Result<T> {
+        self.measure_followed(class, None, operation, Ok)
+    }
+
+    /// Measures one composite operation and optionally its shared prefix.
+    /// Both closures run once; evidence is published only after both succeed.
+    /// This is atomic for evidence, not for side effects inside the closures.
+    pub fn measure_followed<T, U>(
+        &mut self,
+        class: OperationLatencyClass,
+        shared_class: Option<OperationLatencyClass>,
+        shared: impl FnOnce() -> Result<T>,
+        follow_up: impl FnOnce(T) -> Result<U>,
+    ) -> Result<U> {
+        if shared_class == Some(class) {
+            return Err(AppError::invalid(
+                "shared latency requires distinct operation classes",
+            ));
+        }
         let started = Instant::now();
-        let output = operation()?;
-        let elapsed_ns = u64::try_from(started.elapsed().as_nanos())
-            .map_err(|_| AppError::limit("operation latency exceeds u64 nanoseconds"))?
-            .max(1);
-        self.evidence.record_ns(class, elapsed_ns)?;
+        let shared_output = shared()?;
+        // None takes no extra clock reading: ordinary measure() keeps its
+        // existing start/end pair and shares this same success/error path.
+        let shared_sample = shared_class
+            .map(|shared_class| elapsed_ns(started).map(|elapsed| (shared_class, elapsed)))
+            .transpose()?;
+        let output = follow_up(shared_output)?;
+        let total_ns = elapsed_ns(started)?;
+        if let Some((shared_class, shared_ns)) = shared_sample {
+            self.evidence
+                .record_pair_ns(shared_class, shared_ns, class, total_ns)?;
+        } else {
+            self.evidence.record_ns(class, total_ns)?;
+        }
         Ok(output)
     }
 
@@ -34,6 +61,16 @@ impl OperationLatencyRecorder {
         Ok(self.evidence)
     }
 }
+
+fn elapsed_ns(started: Instant) -> Result<u64> {
+    Ok(u64::try_from(started.elapsed().as_nanos())
+        .map_err(|_| AppError::limit("operation latency exceeds u64 nanoseconds"))?
+        .max(1))
+}
+
+#[cfg(test)]
+#[path = "worker_latency_tests.rs"]
+mod shared_tests;
 
 #[cfg(test)]
 mod tests {

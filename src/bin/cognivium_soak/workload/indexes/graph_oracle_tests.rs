@@ -95,6 +95,7 @@ impl Fixture {
             .retrieve(
                 TENANT,
                 &RetrievalRequest {
+                    max_index_work: RetrievalRequest::DEFAULT_MAX_INDEX_WORK,
                     query: query.into(),
                     query_vector: Vec::new(),
                     max_hops: 1,
@@ -263,7 +264,7 @@ fn saturated_graph_rejects_forged_facts_trace_and_plan_bindings() {
         assert!(fixture.expectation.validate_runtime(&metrics).is_err());
     }
     let unbound = super::super::oracle::ActiveIndexExpectations::new(vec![(
-        super::super::registry::IndexOracle::ClaimGraph,
+        crate::index_registry::IndexOracle::ClaimGraph,
         2,
         0,
         fixture.expectation.watermark,

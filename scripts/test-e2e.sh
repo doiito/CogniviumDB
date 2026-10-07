@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+source ./scripts/lib/cargo-artifacts.sh
+server_binary="$(cognivium_cargo_artifact production cogniviumdb cogniviumd binary)"
 
 test_parent="${TMPDIR:-/tmp}"
 test_root="$(mktemp -d "${test_parent%/}/cognivium-e2e.XXXXXX")"
@@ -68,7 +70,7 @@ data_dir="${test_root}/data"
 log_file="${test_root}/server.log"
 COGNIVIUM_API_KEYS='integration-key=tenant-e2e,system-integration-key=system' \
   COGNIVIUM_INDEX_MAINTENANCE_INTERVAL_MS=0 \
-  target/production/cogniviumd serve --data-dir "${data_dir}" --listen "127.0.0.1:${port}" >"${log_file}" 2>&1 &
+  "${server_binary}" serve --data-dir "${data_dir}" --listen "127.0.0.1:${port}" >"${log_file}" 2>&1 &
 server_pid=$!
 wait_for_ready
 
@@ -360,31 +362,31 @@ assert_contains "${streaming_metrics}" '"ordered_identity_provider_version":1' '
 kill -TERM "${server_pid}"
 wait "${server_pid}"
 server_pid=""
-verify_output="$(target/production/cogniviumd verify --data-dir "${data_dir}")"
+verify_output="$("${server_binary}" verify --data-dir "${data_dir}")"
 assert_contains "${verify_output}" '"valid": true' 'verify'
 # Export a genuinely nonuniform v6 backup, not a v6 header normalized by a
 # global checkpoint. Object projections move; WAL-record coverage remains Run.
 range_wal_before="$(find "${data_dir}/wal" -type f -exec sha256sum {} + | sort)"
-range_output="$(target/production/cogniviumd checkpoint-range --data-dir "${data_dir}" --start 'system:object:1:' --end 'system:object:2:' --through 57)"
+range_output="$("${server_binary}" checkpoint-range --data-dir "${data_dir}" --start 'system:object:1:' --end 'system:object:2:' --through 57)"
 assert_contains "${range_output}" '"range_watermark": 57' 'range checkpoint'
 assert_contains "${range_output}" '"durable_delta_watermark": 57' 'range durable coverage'
 echo "${range_output}" | grep -Eq '"moved_rows": [1-9][0-9]*'
 range_wal_after="$(find "${data_dir}/wal" -type f -exec sha256sum {} + | sort)"
 test "${range_wal_before}" = "${range_wal_after}"
-backup_output="$(target/production/cogniviumd backup --data-dir "${data_dir}" --output "${test_root}/backup")"
+backup_output="$("${server_binary}" backup --data-dir "${data_dir}" --output "${test_root}/backup")"
 assert_contains "${backup_output}" '"commit_seq": 57' 'backup'
-backup_integrity="$(target/production/cogniviumd verify-backup --directory "${test_root}/backup")"
+backup_integrity="$("${server_binary}" verify-backup --directory "${test_root}/backup")"
 assert_contains "${backup_integrity}" '"scope": "file-integrity"' 'backup integrity'
 assert_contains "${backup_integrity}" '"commit_seq": 57' 'backup integrity snapshot'
-backup_verify_output="$(COGNIVIUM_POINT_FILTER=off target/production/cogniviumd verify --data-dir "${test_root}/backup")"
+backup_verify_output="$(COGNIVIUM_POINT_FILTER=off "${server_binary}" verify --data-dir "${test_root}/backup")"
 assert_contains "${backup_verify_output}" '"valid": true' 'backup verify'
 grep -q '"format_version": 6' "${test_root}/backup/base/MANIFEST.json"
-checkpoint_output="$(target/production/cogniviumd checkpoint --data-dir "${data_dir}")"
+checkpoint_output="$("${server_binary}" checkpoint --data-dir "${data_dir}")"
 assert_contains "${checkpoint_output}" '"commit_seq": 57' 'checkpoint after range publication'
 
 COGNIVIUM_API_KEYS='integration-key=tenant-e2e,system-integration-key=system' \
   COGNIVIUM_INDEX_MAINTENANCE_INTERVAL_MS=0 \
-  target/production/cogniviumd serve --data-dir "${data_dir}" --listen "127.0.0.1:${port}" >"${log_file}" 2>&1 &
+  "${server_binary}" serve --data-dir "${data_dir}" --listen "127.0.0.1:${port}" >"${log_file}" 2>&1 &
 server_pid=$!
 wait_for_ready
 restarted_memory_search="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/memories/search" -H 'content-type: application/json' -H 'authorization: Bearer integration-key' -d '{"agent_id":"agent-e2e","text":"durable inspection","event_from":7000,"event_to":7001,"trace":true}')"
@@ -548,11 +550,11 @@ assert_contains "${batch_transition_replay}" '"idempotent_replay":true' 'Claim b
 kill -TERM "${server_pid}"
 wait "${server_pid}"
 server_pid=""
-verify_output="$(target/production/cogniviumd verify --data-dir "${data_dir}")"
+verify_output="$("${server_binary}" verify --data-dir "${data_dir}")"
 assert_contains "${verify_output}" '"valid": true' 'post-TTL verify'
 COGNIVIUM_API_KEYS='integration-key=tenant-e2e,system-integration-key=system' \
   COGNIVIUM_INDEX_MAINTENANCE_INTERVAL_MS=0 \
-  target/production/cogniviumd serve --data-dir "${data_dir}" --listen "127.0.0.1:${port}" >"${log_file}" 2>&1 &
+  "${server_binary}" serve --data-dir "${data_dir}" --listen "127.0.0.1:${port}" >"${log_file}" 2>&1 &
 server_pid=$!
 wait_for_ready
 if curl --fail --silent "http://127.0.0.1:${port}/v1/memories?agent_id=agent-ttl-e2e" -H 'authorization: Bearer integration-key' | grep -q 'ttl-e2e-memory'; then
@@ -579,7 +581,7 @@ if [[ -n "${export_backup}" ]]; then
     exit 1
   fi
   cp -a "${test_root}/backup" "${export_backup}"
-  exported_verify_output="$(target/production/cogniviumd verify --data-dir "${export_backup}")"
+  exported_verify_output="$("${server_binary}" verify --data-dir "${export_backup}")"
   assert_contains "${exported_verify_output}" '"valid": true' 'exported backup verify'
 fi
 
@@ -588,16 +590,16 @@ fi
 # drift where a catalog-bound artifact disappears after restart or maintenance.
 replica_source="${test_root}/replica-source"
 replica_data_dir="${test_root}/replica-generation"
-replica_source_manifest="$(target/production/cogniviumd backup --data-dir "${data_dir}" --output "${replica_source}")"
-target/production/cogniviumd verify-backup --directory "${replica_source}" >/dev/null
-replica_seed_manifest="$(target/production/cogniviumd replica-seed --source "${replica_source}" --output "${replica_data_dir}")"
+replica_source_manifest="$("${server_binary}" backup --data-dir "${data_dir}" --output "${replica_source}")"
+"${server_binary}" verify-backup --directory "${replica_source}" >/dev/null
+replica_seed_manifest="$("${server_binary}" replica-seed --source "${replica_source}" --output "${replica_data_dir}")"
 assert_contains "${replica_seed_manifest}" '"format_version": 1' 'replica seed manifest'
 test "${replica_seed_manifest}" = "${replica_source_manifest}"
 cmp "${replica_source}/BACKUP-MANIFEST.json" "${replica_data_dir}/BACKUP-MANIFEST.json"
 COGNIVIUM_API_KEYS='integration-key=tenant-e2e,system-integration-key=system' \
   COGNIVIUM_ACCESS_MODE=read-only-replica \
   COGNIVIUM_INDEX_MAINTENANCE_INTERVAL_MS=1 \
-  target/production/cogniviumd serve --data-dir "${replica_data_dir}" --listen "127.0.0.1:${port}" >"${log_file}" 2>&1 &
+  "${server_binary}" serve --data-dir "${replica_data_dir}" --listen "127.0.0.1:${port}" >"${log_file}" 2>&1 &
 server_pid=$!
 wait_for_ready
 replica_metrics="$(curl --fail --silent "http://127.0.0.1:${port}/metrics" -H 'authorization: Bearer integration-key')"
@@ -615,7 +617,7 @@ test "${replica_wal_after}" = "${replica_wal_before}"
 kill -TERM "${server_pid}"
 wait "${server_pid}"
 server_pid=""
-replica_verify="$(target/production/cogniviumd verify --data-dir "${replica_data_dir}")"
+replica_verify="$("${server_binary}" verify --data-dir "${replica_data_dir}")"
 assert_contains "${replica_verify}" '"valid": true' 'replica fenced generation verify'
 
 source ./scripts/test-admission-e2e.sh

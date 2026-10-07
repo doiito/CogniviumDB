@@ -155,13 +155,33 @@ def test_sync_client_headers_bounds_close_and_redaction() -> None:
 
 
 def test_memory_ttl_reaper_sends_a_required_idempotency_key() -> None:
-    transport = FakeSyncTransport([_json_response({"commit_seq": 7, "reaped": 2})])
+    transport = FakeSyncTransport(
+        [
+            _json_response(
+                {
+                    "batch_id": "batch-1",
+                    "request_digest": "request-digest",
+                    "candidate_digest": "candidate-digest",
+                    "cutoff": 100,
+                    "scanned": 2,
+                    "reaped": 1,
+                    "concurrent_skips": 1,
+                    "commit_seq": 10,
+                    "last_commit_seq": 10,
+                    "next_after": {"expires_at": 100, "memory_id": "memory-1"},
+                    "deadline_exhausted": False,
+                    "idempotent_replay": False,
+                }
+            )
+        ]
+    )
     client = Client(_config(), transport=transport)
     result = client.reap_expired_memories(
         {"cutoff": 123, "max_items": 2, "deadline_ms": 1000},
         idempotency_key="ttl-batch-7",
     )
-    assert result == {"commit_seq": 7, "reaped": 2}
+    assert result.commit_seq == 10
+    assert result.reaped == 1
     request = transport.requests[0]
     assert request.method == "POST"
     assert request.url.endswith("/v1/memories/maintenance/reap-expired")
@@ -279,13 +299,14 @@ def test_async_client_uses_the_same_contract_and_closes() -> None:
         transport = FakeAsyncTransport([_json_response(_retrieval_bundle())])
         async with AsyncClient(_config(), transport=transport) as client:
             value = await client.graph_rag(
-                query="disk pressure", max_candidates=25, mode="best_effort"
+                query="disk pressure", max_candidates=25, max_index_work=4096, mode="best_effort"
             )
             assert isinstance(value, EvidenceBundle)
             assert value.trace.sparse_index_generation == 4
             request_body = json.loads((transport.requests[0].body or b"").decode())
             assert request_body["mode"] == "best_effort"
             assert request_body["max_candidates"] == 25
+            assert request_body["max_index_work"] == 4096
         assert transport.closed
 
         continuation = "00000000-0000-0000-0000-000000000002"
@@ -304,7 +325,26 @@ def test_async_client_uses_the_same_contract_and_closes() -> None:
             ]
             assert rows == [1, 2]
 
-        ttl = FakeAsyncTransport([_json_response({"commit_seq": 8, "reaped": 0})])
+        ttl = FakeAsyncTransport(
+            [
+                _json_response(
+                    {
+                        "batch_id": "batch-1",
+                        "request_digest": "request-digest",
+                        "candidate_digest": "candidate-digest",
+                        "cutoff": 100,
+                        "scanned": 2,
+                        "reaped": 1,
+                        "concurrent_skips": 1,
+                        "commit_seq": 10,
+                        "last_commit_seq": 10,
+                        "next_after": {"expires_at": 100, "memory_id": "memory-1"},
+                        "deadline_exhausted": False,
+                        "idempotent_replay": False,
+                    }
+                )
+            ]
+        )
         async with AsyncClient(_config(), transport=ttl) as client:
             await client.reap_expired_memories({"max_items": 1}, idempotency_key="ttl-async-8")
             assert ttl.requests[0].headers["idempotency-key"] == "ttl-async-8"
@@ -314,8 +354,10 @@ def test_async_client_uses_the_same_contract_and_closes() -> None:
 
 def test_graph_rag_returns_typed_provenance_and_rejects_malformed_shapes() -> None:
     bundle = _retrieval_bundle(with_fact=True)
-    client = Client(_config(), transport=FakeSyncTransport([_json_response(bundle)]))
+    transport = FakeSyncTransport([_json_response(bundle)])
+    client = Client(_config(), transport=transport)
     parsed = client.graph_rag(query="healthy")
+    assert json.loads(transport.requests[0].body or b"{}")["max_index_work"] == 1_000_000
     assert isinstance(parsed, EvidenceBundle)
     assert parsed.facts[0].claim.object.value == "healthy"
     assert parsed.facts[0].channels == ("learned_sparse",)

@@ -21,6 +21,7 @@ gate_reject_matches 'architecture violation: a foundation crate depends on a con
   crates/index-api/Cargo.toml \
   crates/index-testkit/Cargo.toml \
   crates/learned-sparse-model/Cargo.toml \
+  crates/learned-sparse-cache/Cargo.toml \
   crates/learned-sparse-fastembed/Cargo.toml \
   crates/index-sparse-core/Cargo.toml \
   crates/index-sparse-paged/Cargo.toml \
@@ -71,6 +72,7 @@ gate_reject_matches 'architecture violation: unsafe block in a safe foundation c
   crates/index-api \
   crates/index-testkit \
   crates/learned-sparse-model \
+  crates/learned-sparse-cache \
   crates/learned-sparse-fastembed \
   crates/index-sparse-core \
   crates/index-sparse-paged \
@@ -92,6 +94,10 @@ gate_reject_matches 'architecture violation: unsafe block in a safe foundation c
   crates/wal \
   crates/backup-local \
   crates/recovery-pack-local
+
+gate_reject_matches 'architecture violation: sparse document reuse must remain producer-neutral' \
+  -n 'cognivium-learned-sparse-fastembed|cognivium-learned-sparse-model|cognivium-storage-|^ort[[:space:]]*=|^fastembed[[:space:]]*=' \
+  crates/learned-sparse-cache/Cargo.toml
 
 gate_reject_matches 'architecture violation: unsafe escaped RaBitQ architecture adapters' \
   -n 'unsafe[[:space:]]*\{|unsafe[[:space:]]+fn|unsafe[[:space:]]+extern|unsafe[[:space:]]+impl|unsafe[[:space:]]+trait' \
@@ -129,6 +135,13 @@ gate_reject_matches 'architecture violation: C ABI unsafe escaped the audited ad
 
 cargo metadata --offline --no-deps --format-version 1 \
   | python3 ./scripts/check-page-codec-dependency.py
+
+gate_reject_matches 'architecture violation: acceptance scripts must bind actual Cargo artifacts' \
+  -n 'target/production' \
+  scripts/check-client-abi.sh scripts/check-mcp-server.sh \
+  scripts/test-client-sdk-e2e.sh scripts/test-mcp-server-e2e.sh \
+  scripts/test-e2e.sh scripts/test-admission-e2e.sh scripts/test-source-pressure-e2e.sh \
+  scripts/test-portable-backup.sh scripts/bench.sh scripts/bench-claim-batch-hdd.sh
 python3 ./scripts/check-api-authorization.py
 gate_reject_matches 'architecture violation: storage CRC must use the common checksum adapter' \
   -n 'crc32fast::|^crc32fast[[:space:]]*=' src crates/wal crates/storage-columnar crates/storage-delta crates/storage-local crates/recovery-pack-local Cargo.toml

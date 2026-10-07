@@ -18,6 +18,7 @@ impl IndexMemoryRuntime {
         source: &mut dyn IndexDeltaSource,
     ) -> Result<ExternalPublishedArtifacts> {
         let started = Instant::now();
+        let mut source = crate::observed_source::ObservedSource::new(source);
         let result = (|| {
             if provider.build_mode() != IndexBuildMode::External
                 || provider.artifact_open_mode() != ArtifactOpenMode::VerifiedRange
@@ -65,7 +66,7 @@ impl IndexMemoryRuntime {
                 .validate(source_shape)?;
             let _reservation = self.reserve(plan.memory)?;
             let builder = provider.create_external(descriptor, normalized_config, plan)?;
-            let published = store.publish_external(seed, source, plan, builder)?;
+            let published = store.publish_external(seed, &mut source, plan, builder)?;
             published.output.receipt.validate(source_shape, plan)?;
             published
                 .workspace
@@ -73,6 +74,9 @@ impl IndexMemoryRuntime {
                 .validate_plan(plan)?;
             Ok(published)
         })();
+        self.counters
+            .external_build
+            .record_source_activity(source.activity);
         match result {
             Ok(published) => {
                 self.counters.external_build.record_success(

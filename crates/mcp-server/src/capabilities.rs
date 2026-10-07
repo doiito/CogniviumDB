@@ -118,8 +118,8 @@ fn tool_definitions() -> Vec<Tool> {
         ),
         read_tool(
             GRAPH_RAG_TOOL,
-            "Run bounded GraphRAG retrieval. Pass query, budgets, mode and optional vector in request.",
-            request_schema(false),
+            "Run GraphRAG retrieval. max_candidates bounds results; max_index_work bounds shared index work, excluding inference and authority fallback.",
+            graph_rag_schema(),
         ),
         write_tool(
             INGEST_TOOL,
@@ -198,6 +198,35 @@ fn semantic_export_schema() -> Arc<JsonObject> {
     )
 }
 
+fn graph_rag_schema() -> Arc<JsonObject> {
+    Arc::new(json!({
+        "type": "object",
+        "required": ["request"],
+        "additionalProperties": false,
+        "properties": {
+            "request": {
+                "type": "object",
+                "required": ["query"],
+                "additionalProperties": false,
+                "properties": {
+                    "query": {"type": "string", "minLength": 1, "maxLength": 1048576},
+                    "query_vector": {"type": "array", "items": {"type": "number"}, "maxItems": 4096, "default": []},
+                    "max_hops": {"type": "integer", "minimum": 0, "maximum": 8, "default": 2},
+                    "max_candidates": {"type": "integer", "minimum": 1, "maximum": 100000, "default": 500},
+                    "max_index_work": {
+                        "type": "integer", "minimum": 1, "maximum": 100000000, "default": 1000000,
+                        "description": "Shared provider work across sparse, fulltext, vector and graph indexes. Not a model inference, authority fallback, I/O or whole-request time budget."
+                    },
+                    "max_evidence": {"type": "integer", "minimum": 0, "maximum": 10000, "default": 30},
+                    "valid_time": {"type": ["integer", "null"]},
+                    "snapshot_seq": {"type": ["integer", "null"], "minimum": 0},
+                    "mode": {"type": "string", "enum": ["strict", "best_effort"], "default": "strict"}
+                }
+            }
+        }
+    }).as_object().expect("static retrieval schema is an object").clone())
+}
+
 fn request_schema(idempotent_write: bool) -> Arc<JsonObject> {
     let mut properties = Map::new();
     properties.insert(
@@ -269,6 +298,20 @@ fn write_tool(name: &'static str, description: &'static str, schema: Arc<JsonObj
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn graph_rag_schema_separates_results_from_index_work() {
+        let schema = graph_rag_schema();
+        let properties = &schema["properties"]["request"]["properties"];
+        assert_eq!(properties["max_candidates"]["default"], 500);
+        assert_eq!(properties["max_index_work"]["default"], 1_000_000);
+        assert_eq!(properties["max_index_work"]["minimum"], 1);
+        assert_eq!(properties["max_index_work"]["maximum"], 100_000_000);
+        assert_eq!(
+            schema["properties"]["request"]["required"],
+            json!(["query"])
+        );
+    }
 
     #[test]
     fn default_catalog_is_read_only_and_schema_is_closed() {

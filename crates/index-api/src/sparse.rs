@@ -262,6 +262,12 @@ impl SparseEmbedding {
 pub trait SparseEmbeddingProducer: Send + Sync + std::fmt::Debug {
     fn identity(&self) -> &SparseModelIdentity;
     fn limits(&self) -> SparseEmbeddingLimits;
+    /// Explicit opt-in: document projections may be reused for identical text,
+    /// identity and limits under this producer's numerical contract. Stateful,
+    /// stochastic and remote implementations must not opt in implicitly.
+    fn supports_document_reuse(&self) -> bool {
+        false
+    }
     fn estimate_memory(&self, shape: SparseInferenceShape) -> Result<SparseMemoryEstimate>;
     fn embed(
         &self,

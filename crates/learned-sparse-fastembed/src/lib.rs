@@ -21,6 +21,12 @@ use cognivium_learned_sparse_model::{
 };
 use fastembed::TokenizerFiles;
 
+mod deadline_watchdog;
+mod execution_metrics;
+pub use deadline_watchdog::CancellationSnapshot;
+use deadline_watchdog::DeadlineWatchdog;
+use execution_metrics::{ExecutionActivity, ExecutionMetrics};
+pub use execution_metrics::{InferenceExecutionSnapshot, InferencePhaseSnapshot};
 mod privacy;
 mod runtime_session;
 pub use privacy::{NATIVE_TELEMETRY_OPT_OUT, require_native_privacy};
@@ -33,7 +39,7 @@ use session_pool::SessionPool;
 pub use session_pool::SessionPoolSnapshot;
 
 const HASH_BUFFER_BYTES: usize = 128 * 1024;
-const MAX_SESSION_POOL_SIZE: u16 = 64;
+const MAX_SESSION_POOL_SIZE: u16 = deadline_watchdog::MAX_RUNS as u16;
 const MAX_SESSION_WAITERS: u32 = 4_096;
 static RUNTIME_DIGEST: OnceLock<Mutex<Option<Digest>>> = OnceLock::new();
 
@@ -70,7 +76,7 @@ impl FastEmbedSpladeConfig {
             || self.maximum_session_waiters > MAX_SESSION_WAITERS
             || self.maximum_materialized_model_bytes == 0
             || self.maximum_tokenizer_file_bytes == 0
-            || self.resident_memory_reservation_bytes == 0
+            || self.resident_memory_reservation_bytes <= deadline_watchdog::RESERVED_BYTES as u64
         {
             return Err(adapter_error("SPLADE runtime configuration is invalid"));
         }
@@ -81,7 +87,9 @@ impl FastEmbedSpladeConfig {
 pub struct FastEmbedSpladeProducer {
     identity: SparseModelIdentity,
     limits: SparseEmbeddingLimits,
+    deadlines: DeadlineWatchdog<ort::session::RunOptions>,
     runtime: SessionPool<RuntimeSession>,
+    execution: ExecutionMetrics,
     _resident_memory: MemoryReservation,
 }
 
@@ -120,17 +128,18 @@ impl FastEmbedSpladeProducer {
             })?;
         let pool_materialized_bytes =
             checked_pool_materialized_bytes(total, config.session_pool_size)?;
-        if total > config.maximum_materialized_model_bytes
-            || pool_materialized_bytes > config.resident_memory_reservation_bytes
-        {
+        if total > config.maximum_materialized_model_bytes {
             return Err(adapter_error(
                 "SPLADE bundle exceeds the materialized model limit",
             ));
         }
+        let resident_bytes = resident_model_budget(
+            config.resident_memory_reservation_bytes,
+            pool_materialized_bytes,
+        )?;
         io_budget.ensure_io(pool_materialized_bytes)?;
-        let resident_bytes = usize::try_from(config.resident_memory_reservation_bytes)
-            .map_err(|_| adapter_error("SPLADE memory reservation exceeds this architecture"))?;
         let resident_memory = memory.reserve(resident_bytes)?;
+        let deadlines = DeadlineWatchdog::new(usize::from(config.session_pool_size), memory)?;
 
         let vocabulary = read_small(
             bundle,
@@ -158,17 +167,26 @@ impl FastEmbedSpladeProducer {
         Ok(Self {
             identity: manifest.identity.clone(),
             limits: manifest.inference_limits,
+            deadlines,
             runtime: SessionPool::new(
                 sessions,
                 usize::try_from(config.maximum_session_waiters)
                     .map_err(|_| adapter_error("SPLADE waiter limit exceeds this architecture"))?,
             )?,
+            execution: ExecutionMetrics::default(),
             _resident_memory: resident_memory,
         })
     }
 
     pub fn pool_snapshot(&self) -> Result<SessionPoolSnapshot> {
         self.runtime.snapshot()
+    }
+
+    pub fn execution_snapshot(&self) -> InferenceExecutionSnapshot {
+        InferenceExecutionSnapshot {
+            cancellation: self.deadlines.snapshot(),
+            ..self.execution.snapshot()
+        }
     }
 }
 
@@ -179,6 +197,10 @@ impl SparseEmbeddingProducer for FastEmbedSpladeProducer {
 
     fn limits(&self) -> SparseEmbeddingLimits {
         self.limits
+    }
+
+    fn supports_document_reuse(&self) -> bool {
+        true
     }
 
     fn estimate_memory(&self, shape: SparseInferenceShape) -> Result<SparseMemoryEstimate> {
@@ -204,10 +226,22 @@ impl SparseEmbeddingProducer for FastEmbedSpladeProducer {
         if requests.is_empty() || requests.len() > usize::from(self.limits.maximum_batch_size) {
             return Err(adapter_error("SPLADE inference batch exceeds its limit"));
         }
-        let mut runtime = self.runtime.acquire(budget.deadline())?;
-        runtime
-            .get_mut()
-            .embed(requests, &self.identity, self.limits, budget)
+        let mut activity = ExecutionActivity::default();
+        let result = (|| {
+            let mut runtime = activity
+                .admission
+                .observe(|| self.runtime.acquire(budget.deadline()))?;
+            runtime.get_mut().embed(
+                requests,
+                &self.identity,
+                self.limits,
+                budget,
+                &mut activity,
+                &self.deadlines,
+            )
+        })();
+        self.execution.merge(&activity);
+        result
     }
 }
 
@@ -256,6 +290,17 @@ fn create_runtime(
         &bundle.manifest().onnx,
         bundle.manifest().identity.vocabulary_size,
     )
+}
+
+fn resident_model_budget(total: u64, materialized: u64) -> Result<usize> {
+    let model = total
+        .checked_sub(deadline_watchdog::RESERVED_BYTES as u64)
+        .filter(|&model| model > 0 && materialized <= model)
+        .ok_or_else(|| {
+            adapter_error("SPLADE model and cancellation control exceed the resident limit")
+        })?;
+    usize::try_from(model)
+        .map_err(|_| adapter_error("SPLADE memory reservation exceeds this architecture"))
 }
 
 fn checked_pool_materialized_bytes(bytes_per_session: u64, sessions: u16) -> Result<u64> {
@@ -620,6 +665,49 @@ mod tests {
         assert!(validate_tensor_contract(&contract).is_err());
         assert_eq!(checked_pool_materialized_bytes(17, 3).unwrap(), 51);
         assert!(checked_pool_materialized_bytes(u64::MAX, 2).is_err());
+    }
+
+    #[test]
+    fn resident_envelope_includes_model_and_cancellation_at_exact_parent_boundary() {
+        const MODEL: usize = 1024;
+        let total = MODEL + deadline_watchdog::RESERVED_BYTES;
+        let bytes = resident_model_budget(total as u64, MODEL as u64).unwrap();
+        assert_eq!(bytes, MODEL);
+        let parent = SharedMemoryBudget::new(total);
+        let child = parent.child(total);
+        let model = child.reserve(bytes).unwrap();
+        let watch = DeadlineWatchdog::<ort::session::RunOptions>::new(1, &child).unwrap();
+        assert_eq!(parent.usage().used, total);
+        assert_eq!(child.usage().used, total);
+        drop(watch);
+        assert_eq!(parent.usage().used, MODEL);
+        drop(model);
+        assert_eq!(parent.usage().used, 0);
+        assert_eq!(child.usage().used, 0);
+        let short = SharedMemoryBudget::new(total - 1);
+        let model = short.reserve(bytes).unwrap();
+        assert!(DeadlineWatchdog::<ort::session::RunOptions>::new(1, &short).is_err());
+        drop(model);
+        assert_eq!(short.usage().used, 0);
+    }
+
+    #[test]
+    fn resident_split_rejects_underflow_and_materialized_pool_overflow() {
+        let overhead = deadline_watchdog::RESERVED_BYTES as u64;
+        for total in [0, overhead - 1, overhead] {
+            assert!(resident_model_budget(total, 1).is_err());
+            assert!(
+                FastEmbedSpladeConfig {
+                    resident_memory_reservation_bytes: total,
+                    ..Default::default()
+                }
+                .validate()
+                .is_err()
+            );
+        }
+        assert!(resident_model_budget(overhead + 1024, 1025).is_err());
+        assert!(resident_model_budget(overhead + 1024, u64::MAX).is_err());
+        assert_eq!(resident_model_budget(overhead + 1, 1).unwrap(), 1);
     }
 
     #[test]

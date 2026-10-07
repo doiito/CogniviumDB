@@ -56,9 +56,7 @@ pub fn verify_with_manifest_and_governor(
         return Err(corrupt("backup manifest length changed"));
     }
     let manifest_digest = Digest::blake3(&bytes);
-    let manifest: BackupManifest =
-        serde_json::from_slice(&bytes).map_err(|e| corrupt(e.to_string()))?;
-    let total = manifest.validate(limits)?;
+    let (manifest, total) = BackupManifest::parse_metadata(&bytes, limits)?;
     let mut pending = vec![(directory.to_path_buf(), 0_usize)];
     let mut actual = BTreeSet::new();
     let mut entries = 0_usize;

@@ -2,7 +2,7 @@ use cognivium_soak_certification::WindowRequest;
 use cogniviumdb::Database;
 use cogniviumdb::config::LearnedSparseConfigDocument;
 
-use super::indexes::collect_active_expectations;
+use super::rotation_expectations::default_head_after;
 use super::rotation_test_support::{
     execute_business, execute_graph, execute_index_with_runtime, execute_memory, execute_retrieval,
     issued_unix_ms, plan_and_workload_for_windows,
@@ -96,6 +96,16 @@ impl Drop for PreserveOnFailure {
 #[test]
 #[ignore = "requires pinned offline model and persistent root; explicitly run sparse rotation gate"]
 fn real_offline_sparse_rotation_and_committed_prefixes() {
+    real_rotation(false);
+}
+
+#[test]
+#[ignore = "requires pinned offline model and persistent root; explicit document reuse arm"]
+fn real_offline_sparse_rotation_with_document_reuse() {
+    real_rotation(true);
+}
+
+fn real_rotation(enable_reuse: bool) {
     let guard = PreserveOnFailure(Some(Fixture::prepare()));
     let fixture = guard.0.as_ref().unwrap();
     let root = fixture.directory.path();
@@ -106,12 +116,23 @@ fn real_offline_sparse_rotation_and_committed_prefixes() {
         restores: root.join("restores"),
         volatile_test_only: false,
     };
-    let (mut plan, workload) = plan_and_workload_for_windows(36);
-    let configured = crate::fixture_config::configured(&roots.database, fixture);
+    let (mut plan, workload) = plan_and_workload_for_windows(68);
+    let mut configured = crate::fixture_config::configured(&roots.database, fixture);
+    if enable_reuse {
+        configured.learned_sparse.as_mut().unwrap().document_reuse =
+            cognivium_learned_sparse_cache::DocumentReuseConfig {
+                maximum_entries: 4_096,
+                memory_hard_bytes: 64 * 1024 * 1024,
+            };
+    }
     let document =
         LearnedSparseConfigDocument::new(configured.learned_sparse.unwrap(), &Default::default())
             .unwrap();
     let runtime = RuntimeConfig::new(&roots, &workload, Some(document)).unwrap();
+    eprintln!(
+        "real sparse rotation reuse_enabled={enable_reuse} config_digest={:?}",
+        runtime.digest().unwrap()
+    );
     plan.database_config_digest = runtime.digest().unwrap();
     runtime.validate_plan(&plan).unwrap();
     let config = runtime.database_config().unwrap();
@@ -119,13 +140,11 @@ fn real_offline_sparse_rotation_and_committed_prefixes() {
         config.resources.retained_memory_hard_bytes,
         4 * 1024 * 1024 * 1024
     );
-    let database = Database::open(config).unwrap();
-    let prefix_seed = root.join("before-sparse-build");
+    let mut database = Database::open(config).unwrap();
     let mut head = 0;
     let mut anchor = None;
-    let mut final_state = None;
-    let mut prefix_state = None;
-    for sequence in 0..33 {
+    let mut prefixes = Vec::with_capacity(2);
+    for sequence in 0..65 {
         let request = WindowRequest::new(
             &plan,
             &workload,
@@ -150,10 +169,17 @@ fn real_offline_sparse_rotation_and_committed_prefixes() {
         if sequence == 0 {
             anchor = Some(witnesses[0].clone());
         }
-        if sequence == 31 {
-            assert_eq!(database.metrics().unwrap().commit_seq, 725);
+        if matches!(sequence, 31 | 63) {
+            let expected_base = if sequence == 31 { 746 } else { 1495 };
+            assert_eq!(database.metrics().unwrap().commit_seq, expected_base);
+            let prefix_seed = root.join(format!("before-sparse-build-{}", sequence + 1));
             database.backup(&prefix_seed).unwrap();
-            prefix_state = Some((request.clone(), program.clone(), witnesses.clone()));
+            prefixes.push((
+                request.clone(),
+                program.clone(),
+                witnesses.clone(),
+                prefix_seed,
+            ));
         }
         let expectation = execute_index_with_runtime(
             &database,
@@ -164,13 +190,13 @@ fn real_offline_sparse_rotation_and_committed_prefixes() {
             Some(&runtime),
         );
         head = program.database_head_after();
+        assert_eq!(head, default_head_after(sequence + 1));
         assert_eq!(database.metrics().unwrap().commit_seq, head);
         if let Some(expectation) = expectation {
             let retrieval_digest =
                 execute_retrieval(&database, &workload, head, &witnesses, &expectation);
             let graph_digest = execute_graph(&database, &workload, head, &witnesses, &expectation);
-            if sequence >= 31 {
-                assert_eq!(head, if sequence == 31 { 728 } else { 748 });
+            if matches!(sequence, 31 | 32 | 63 | 64) {
                 assert_witness(&database, &workload, anchor.as_ref().unwrap(), &expectation);
                 for witness in &witnesses {
                     assert_witness(&database, &workload, witness, &expectation);
@@ -196,87 +222,33 @@ fn real_offline_sparse_rotation_and_committed_prefixes() {
                     execute_graph(&database, &workload, head, &witnesses, &replay),
                     graph_digest
                 );
-                assert_all_eight(&database, head);
+                assert_all_eight(&database, sequence + 1);
             }
-            final_state = Some((
-                program,
-                witnesses,
-                expectation,
-                retrieval_digest,
-                graph_digest,
-            ));
+            if matches!(sequence, 32 | 64) {
+                database = super::sparse_recovery_tests::verify(
+                    database,
+                    &runtime,
+                    &plan,
+                    &workload,
+                    &program,
+                    &witnesses,
+                    anchor.as_ref().unwrap(),
+                    &expectation,
+                    retrieval_digest,
+                    graph_digest,
+                    root,
+                );
+            }
         }
     }
-    let (program, witnesses, expectation, retrieval_digest, graph_digest) = final_state.unwrap();
-    let backup = root.join("all-eight-backup");
-    database.backup(&backup).unwrap();
-    drop(database);
-    let restored_root = root.join("all-eight-restored");
-    cognivium_backup_local::seed_verified_snapshot(&backup, &restored_root, &Default::default())
-        .unwrap();
-    for config in [
-        runtime.database_config().unwrap(),
-        runtime.restored_database_config(&restored_root).unwrap(),
-    ] {
-        let reopened = Database::open(config).unwrap();
-        assert_all_eight(&reopened, 748);
-        let unbound = collect_active_expectations(&reopened).unwrap().unwrap();
-        assert!(unbound.begin(&reopened).is_err());
-        assert!(
-            unbound
-                .clone()
-                .bind_sparse_runtime(&reopened, None)
-                .is_err()
-        );
-        let bound = unbound
-            .bind_query_plan(&plan, &workload)
-            .unwrap()
-            .bind_memory_window(&workload, &program)
-            .unwrap()
-            .bind_sparse_runtime(&reopened, runtime.learned_sparse())
-            .unwrap();
-        assert_eq!(bound, expectation);
-        assert_eq!(
-            execute_retrieval(&reopened, &workload, 748, &witnesses, &bound),
-            retrieval_digest
-        );
-        assert_eq!(
-            execute_graph(&reopened, &workload, 748, &witnesses, &bound),
-            graph_digest
-        );
-        assert_witness(&reopened, &workload, anchor.as_ref().unwrap(), &bound);
-        for witness in &witnesses {
-            assert_witness(&reopened, &workload, witness, &bound);
-        }
-        // Public catalog configuration must remain exactly runtime-bound, not just model-compatible.
-        let mut changed = runtime.learned_sparse().unwrap().runtime().clone();
-        let mut provider: serde_json::Value =
-            serde_json::from_slice(&changed.provider_config).unwrap();
-        provider["query"]["maximum_query_io_bytes"] = serde_json::json!(2_147_483_648_u64);
-        let parsed: cognivium_index_sparse_paged::PagedSparseConfig =
-            serde_json::from_value(provider).unwrap();
-        changed.provider_config = serde_json::to_vec(&parsed).unwrap();
-        let changed = LearnedSparseConfigDocument::new(changed, &Default::default()).unwrap();
-        assert!(
-            bound
-                .clone()
-                .bind_sparse_runtime(&reopened, Some(&changed))
-                .is_err()
+    assert_eq!(prefixes.len(), 2);
+    for (request, program, witnesses, seed) in prefixes {
+        super::sparse_prefix_tests::verify(
+            &runtime, &plan, &workload, &request, &program, &witnesses, &seed, root,
         );
     }
-    let (request, program, witnesses) = prefix_state.unwrap();
-    super::sparse_prefix_tests::verify(
-        &runtime,
-        &plan,
-        &workload,
-        &request,
-        &program,
-        &witnesses,
-        &prefix_seed,
-        root,
-    );
     eprintln!(
-        "real sparse rotation: 33 windows, heads 728/748, eight slots, three committed prefixes, base/delta, reopen and backup restore passed"
+        "real sparse rotation: 65 windows, heads 752/772 and 1501/1521, two eight-slot cycles, six sparse committed prefixes, base/delta, both-cycle reopen and backup restore passed"
     );
 }
 

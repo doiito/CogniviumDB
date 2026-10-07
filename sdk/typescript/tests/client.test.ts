@@ -126,14 +126,14 @@ test("client enforces headers, canonical JSON, redaction and lifecycle", async (
 });
 
 test("memory TTL reaper requires and sends an idempotency key", async () => {
-  const transport = new FakeTransport([jsonResponse({ commit_seq: 7, reaped: 2 })]);
+  const transport = new FakeTransport([jsonResponse({"batch_id":"batch-1","request_digest":"request-digest","candidate_digest":"candidate-digest","cutoff":100,"scanned":2,"reaped":1,"concurrent_skips":1,"commit_seq":10,"last_commit_seq":10,"next_after":{"expires_at":100,"memory_id":"memory-1"},"deadline_exhausted":false,"idempotent_replay":false})]);
   const client = new Client(config(), { transport });
   assert.deepEqual(
-    await client.reapExpiredMemories(
+    (await client.reapExpiredMemories(
       { cutoff: 123, max_items: 2, deadline_ms: 1000 },
       { idempotencyKey: "ttl-batch-7" },
-    ),
-    { commit_seq: 7, reaped: 2 },
+    )).raw,
+    {"batch_id":"batch-1","request_digest":"request-digest","candidate_digest":"candidate-digest","cutoff":100,"scanned":2,"reaped":1,"concurrent_skips":1,"commit_seq":10,"last_commit_seq":10,"next_after":{"expires_at":100,"memory_id":"memory-1"},"deadline_exhausted":false,"idempotent_replay":false},
   );
   const request = transport.requests[0];
   assert.ok(request);
@@ -231,7 +231,14 @@ test("semantic export validates media and proof headers", async () => {
 
 test("GraphRAG returns typed sparse provenance and rejects malformed shapes", async () => {
   const transport = new FakeTransport([jsonResponse(retrievalBundle(true))]);
-  const bundle = await new Client(config(), { transport }).graphRag({ query: "healthy" });
+  const bundle = await new Client(config(), { transport }).graphRag({
+    query: "healthy", maxCandidates: 25, maxIndexWork: 4096,
+  });
+  const sentBody = transport.requests[0]?.body();
+  assert.ok(sentBody);
+  const sent = JSON.parse(new TextDecoder().decode(sentBody)) as Record<string, unknown>;
+  assert.equal(sent.max_candidates, 25);
+  assert.equal(sent.max_index_work, 4096);
   assert.equal(bundle.facts[0]?.claim.object.value, "healthy");
   assert.deepEqual(bundle.facts[0]?.channels, ["learned_sparse"]);
   assert.equal(bundle.trace.sparseCandidates, 1);

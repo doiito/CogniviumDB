@@ -1,3 +1,5 @@
+use super::rotation_expectations::{default_generation_after, default_head_after};
+
 use cognivium_index_api::IndexIntegrityDepth;
 use cognivium_soak_certification::WindowRequest;
 use cogniviumdb::{Database, DatabaseConfig};
@@ -24,7 +26,6 @@ fn production_twelfth_window_rotates_claim_graph_reopens_and_restores() {
             .as_millis(),
     )
     .unwrap();
-    let expected_heads = [20, 44, 64, 91, 111, 135, 155, 182, 202, 226, 246, 273];
     let mut head = 0;
     let mut latest = Vec::new();
     let mut final_expectation = None;
@@ -57,7 +58,7 @@ fn production_twelfth_window_rotates_claim_graph_reopens_and_restores() {
         execute_memory(&database, &workload, &request, &program);
         let expectation = execute_index(&database, &plan, &workload, &request, &program);
         head = program.database_head_after();
-        assert_eq!(head, expected_heads[sequence as usize]);
+        assert_eq!(head, default_head_after(sequence + 1));
         assert_eq!(database.metrics().unwrap().commit_seq, head);
         if let Some(expectation) = expectation {
             execute_retrieval(&database, &workload, head, &latest, &expectation);
@@ -68,10 +69,16 @@ fn production_twelfth_window_rotates_claim_graph_reopens_and_restores() {
 
     let expectation = final_expectation.unwrap();
     for index_id in ["claim-fulltext", "claim-vector", "claim-graph"] {
-        assert_eq!(expectation.generation_for(index_id), Some(2));
-        assert_eq!(active_generation(&database, index_id), 2);
+        assert_eq!(
+            expectation.generation_for(index_id),
+            Some(default_generation_after(index_id, 12))
+        );
+        assert_eq!(
+            active_generation(&database, index_id),
+            default_generation_after(index_id, 12)
+        );
     }
-    assert_eq!(head, 273);
+    assert_eq!(head, 285);
     let graph = database
         .index_generations("system", "claim-graph")
         .unwrap()
@@ -91,7 +98,7 @@ fn production_twelfth_window_rotates_claim_graph_reopens_and_restores() {
     assert_eq!(config["max_query_hops"], 2);
     assert_eq!(config["max_relationship_type_bytes"], 64);
     let metrics = database.metrics().unwrap();
-    assert_eq!(metrics.claim_graph_index_generation, 2);
+    assert_eq!(metrics.claim_graph_index_generation, 3);
     let verification = database.verify().unwrap();
     assert!(verification.valid);
     let graph_scrub = verification
@@ -99,7 +106,7 @@ fn production_twelfth_window_rotates_claim_graph_reopens_and_restores() {
         .iter()
         .find(|scrub| scrub.index_id.as_str() == "claim-graph")
         .unwrap();
-    assert_eq!(graph_scrub.generation.0, 2);
+    assert_eq!(graph_scrub.generation.0, 3);
     assert_eq!(
         graph_scrub.integrity.depth,
         IndexIntegrityDepth::FullArtifact
@@ -111,7 +118,10 @@ fn production_twelfth_window_rotates_claim_graph_reopens_and_restores() {
     let restored = Database::open(DatabaseConfig::new(&backup)).unwrap();
     assert_eq!(restored.metrics().unwrap().commit_seq, head);
     for index_id in ["claim-fulltext", "claim-vector", "claim-graph"] {
-        assert_eq!(active_generation(&restored, index_id), 2);
+        assert_eq!(
+            active_generation(&restored, index_id),
+            default_generation_after(index_id, 12)
+        );
     }
     execute_retrieval(&restored, &workload, head, &latest, &expectation);
     execute_graph(&restored, &workload, head, &latest, &expectation);
@@ -122,7 +132,10 @@ fn production_twelfth_window_rotates_claim_graph_reopens_and_restores() {
     let reopened = Database::open(DatabaseConfig::new(directory.path())).unwrap();
     assert_eq!(reopened.metrics().unwrap().commit_seq, head);
     for index_id in ["claim-fulltext", "claim-vector", "claim-graph"] {
-        assert_eq!(active_generation(&reopened, index_id), 2);
+        assert_eq!(
+            active_generation(&reopened, index_id),
+            default_generation_after(index_id, 12)
+        );
     }
     execute_retrieval(&reopened, &workload, head, &latest, &expectation);
     execute_graph(&reopened, &workload, head, &latest, &expectation);

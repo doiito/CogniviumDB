@@ -2,6 +2,10 @@
 mod admission;
 #[path = "sparse_real_model/assets.rs"]
 mod assets;
+#[path = "sparse_real_model/cancellation.rs"]
+mod cancellation;
+#[path = "sparse_real_model/document_reuse.rs"]
+mod document_reuse;
 #[path = "sparse_real_model/fixture_config.rs"]
 mod fixture_config;
 #[path = "sparse_real_model/http.rs"]
@@ -19,6 +23,21 @@ fn real_offline_sparse_model_acceptance() {
     let fixture = assets::Fixture::prepare();
     inference::verify(&fixture);
     lifecycle::verify(&fixture);
+}
+
+#[test]
+#[ignore = "requires pinned offline model and persistent root; exercises native cancellation"]
+fn real_offline_sparse_cancellation_acceptance() {
+    let fixture = assets::Fixture::prepare();
+    cancellation::verify(&fixture);
+}
+
+#[test]
+#[ignore = "requires pinned offline model and persistent test root; no downloads"]
+fn real_offline_sparse_document_reuse_acceptance() {
+    let fixture = assets::Fixture::prepare();
+    document_reuse::verify(&fixture);
+    lifecycle::verify_reuse(&fixture);
 }
 
 #[test]

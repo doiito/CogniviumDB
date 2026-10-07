@@ -3,6 +3,8 @@ use cognivium_index_catalog::{GenerationRecord, LifecycleState};
 use cogniviumdb::Database;
 use cogniviumdb::engine::IndexScrubVerification;
 
+use super::rotation_expectations::{default_generation_after, default_head_after};
+
 #[derive(Clone, Copy)]
 struct Slot {
     id: &'static str,
@@ -57,6 +59,7 @@ const SLOTS: [Slot; 8] = [
 fn active_record(
     records: &[GenerationRecord],
     slot: Slot,
+    expected_generation: u64,
 ) -> Result<&GenerationRecord, &'static str> {
     if records
         .iter()
@@ -71,7 +74,7 @@ fn active_record(
     if active.next().is_some() {
         return Err("duplicate active generation");
     }
-    if record.descriptor.generation.0 != 2
+    if record.descriptor.generation.0 != expected_generation
         || record.descriptor.provider.as_str() != slot.provider
         || record.artifact.is_some() != slot.persistent
     {
@@ -83,6 +86,7 @@ fn active_record(
 fn scrub_record(
     scrubs: &[IndexScrubVerification],
     slot: Slot,
+    expected_generation: u64,
 ) -> Result<&IndexScrubVerification, &'static str> {
     let mut matches = scrubs
         .iter()
@@ -91,7 +95,7 @@ fn scrub_record(
     if matches.next().is_some() {
         return Err("duplicate slot scrub");
     }
-    if scrub.generation.0 != 2 || scrub.provider.as_str() != slot.provider {
+    if scrub.generation.0 != expected_generation || scrub.provider.as_str() != slot.provider {
         return Err("scrub generation or provider differs from the fixed slot contract");
     }
     let integrity = &scrub.integrity;
@@ -112,20 +116,28 @@ fn scrub_record(
     Ok(scrub)
 }
 
-pub(super) fn assert_all_eight(database: &Database, head: u64) {
+pub(super) fn assert_all_eight(database: &Database, windows: u64) {
+    assert!(matches!(windows, 32 | 33 | 64 | 65));
+    let head = default_head_after(windows);
+    let sparse_base = if windows <= 33 { 746 } else { 1495 };
+    let analytics_base = if windows <= 33 { 749 } else { 1498 };
     assert_eq!(database.metrics().unwrap().commit_seq, head);
     // One full verification receipt shared by all eight checks; no per-slot full rehash.
     let report = database.verify().unwrap();
     assert!(report.valid);
     assert_eq!(report.commit_seq, head);
     for slot in SLOTS {
+        let generation = default_generation_after(slot.id, windows);
         let records = database.index_generations("system", slot.id).unwrap();
-        let active =
-            active_record(&records, slot).unwrap_or_else(|error| panic!("{}: {error}", slot.id));
-        let scrub = scrub_record(&report.index_scrubs, slot)
+        let active = active_record(&records, slot, generation)
             .unwrap_or_else(|error| panic!("{}: {error}", slot.id));
+        let scrub = scrub_record(&report.index_scrubs, slot, generation)
+            .unwrap_or_else(|error| panic!("{}: {error}", slot.id));
+        if slot.id == "claim-graph-analytics" {
+            assert_eq!(active.watermark.base_seq.0, analytics_base);
+        }
         if slot.id == "claim-sparse" {
-            assert_eq!(active.watermark.base_seq.0, 725);
+            assert_eq!(active.watermark.base_seq.0, sparse_base);
             assert_eq!(active.watermark.delta_seq.0, head);
             assert_eq!(scrub.integrity.checked_files, 4);
             assert!(scrub.integrity.checked_pages > 0);
@@ -181,16 +193,16 @@ fn real_catalog_and_scrub_mutations_cannot_satisfy_inventory() {
     let report = database.verify().unwrap();
     assert!(report.valid);
     let persistent_records = database.index_generations("system", SLOTS[0].id).unwrap();
-    let artifact = active_record(&persistent_records, SLOTS[0])
+    let artifact = active_record(&persistent_records, SLOTS[0], 2)
         .unwrap()
         .artifact
         .clone()
         .unwrap();
     for slot in [SLOTS[0], SLOTS[4]] {
         let records = database.index_generations("system", slot.id).unwrap();
-        let active = active_record(&records, slot).unwrap();
-        assert!(active_record(&[], slot).is_err());
-        assert!(active_record(&[active.clone(), active.clone()], slot).is_err());
+        let active = active_record(&records, slot, 2).unwrap();
+        assert!(active_record(&[], slot, 2).is_err());
+        assert!(active_record(&[active.clone(), active.clone()], slot, 2).is_err());
         for fault in 0..5 {
             let mut wrong = active.clone();
             match fault {
@@ -207,20 +219,20 @@ fn real_catalog_and_scrub_mutations_cannot_satisfy_inventory() {
                 }
             }
             assert!(
-                active_record(&[wrong], slot).is_err(),
+                active_record(&[wrong], slot, 2).is_err(),
                 "{} catalog fault {fault}",
                 slot.id
             );
         }
-        let scrub = scrub_record(&report.index_scrubs, slot).unwrap();
+        let scrub = scrub_record(&report.index_scrubs, slot, 2).unwrap();
         let copy = || IndexScrubVerification {
             index_id: scrub.index_id.clone(),
             generation: scrub.generation,
             provider: scrub.provider.clone(),
             integrity: scrub.integrity.clone(),
         };
-        assert!(scrub_record(&[], slot).is_err());
-        assert!(scrub_record(&[copy(), copy()], slot).is_err());
+        assert!(scrub_record(&[], slot, 2).is_err());
+        assert!(scrub_record(&[copy(), copy()], slot, 2).is_err());
         for fault in 0..6 {
             let mut wrong = copy();
             match fault {
@@ -238,7 +250,7 @@ fn real_catalog_and_scrub_mutations_cannot_satisfy_inventory() {
                 _ => wrong.integrity.checked_bytes = u64::from(!slot.persistent),
             }
             assert!(
-                scrub_record(&[wrong], slot).is_err(),
+                scrub_record(&[wrong], slot, 2).is_err(),
                 "{} scrub fault {fault}",
                 slot.id
             );
@@ -246,7 +258,7 @@ fn real_catalog_and_scrub_mutations_cannot_satisfy_inventory() {
         if !slot.persistent {
             let mut wrong = copy();
             wrong.integrity.checked_pages = 1;
-            assert!(scrub_record(&[wrong], slot).is_err());
+            assert!(scrub_record(&[wrong], slot, 2).is_err());
         }
     }
 }

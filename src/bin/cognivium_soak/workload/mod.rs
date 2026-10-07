@@ -25,11 +25,21 @@ mod resource_rotation_tests;
 mod resources;
 mod retrieval;
 #[cfg(test)]
+mod rotation_expectations;
+#[cfg(test)]
 mod rotation_test_support;
 #[cfg(test)]
 mod sparse_inventory_tests;
+#[cfg(all(test, feature = "hdd-benchmark"))]
+mod sparse_pair;
+#[cfg(test)]
+mod sparse_pair_config;
 #[cfg(test)]
 mod sparse_prefix_tests;
+#[cfg(test)]
+mod sparse_rebuild_tests;
+#[cfg(test)]
+mod sparse_recovery_tests;
 #[cfg(test)]
 mod sparse_rotation_tests;
 #[cfg(test)]
@@ -480,7 +490,8 @@ mod tests {
             head = program.database_head_after();
             assert_eq!(database.metrics().unwrap().commit_seq, head);
         }
-        assert_eq!(head, 91);
+        // Original 91 commits plus planned source bootstrap and analytics refresh.
+        assert_eq!(head, 97);
         let active = database
             .index_generations("system", "claim-fulltext")
             .unwrap()

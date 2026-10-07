@@ -50,6 +50,7 @@ fn portable_scalar_quantized_ann_generations_activate_query_and_restart() {
         )
         .unwrap();
         let request = RetrievalRequest {
+            max_index_work: RetrievalRequest::DEFAULT_MAX_INDEX_WORK,
             query: "知识".into(),
             query_vector: (0..64)
                 .map(|dimension| ((dimension as f32 + 3.0) * 0.071).sin())
@@ -98,6 +99,7 @@ fn product_quantized_hot_ann_generations_activate_restart_and_restore() {
         .claim_ids[0]
         .clone();
     let request = RetrievalRequest {
+        max_index_work: RetrievalRequest::DEFAULT_MAX_INDEX_WORK,
         query: "知识".into(),
         query_vector: (0..64)
             .map(|dimension| ((dimension as f32 + 5.0) * 0.047).sin())

@@ -483,6 +483,24 @@ async fn stdio_supports_discover_lists_reads_calls_and_rejects_missing_metadata(
 }
 
 #[tokio::test]
+async fn graph_rag_adapter_preserves_explicit_shared_work_budget() {
+    let config = ClientConfig::builder("http://127.0.0.1:8080", "secret-token")
+        .allow_insecure_loopback(true)
+        .build()
+        .unwrap();
+    let adapter = CogniviumAdapter::new(Client::with_transport(config, Arc::new(EchoTransport)));
+    let request = json!({"query": "indexed", "max_candidates": 100, "max_index_work": 4096});
+    let result = adapter.graph_rag(&request).await.unwrap();
+    assert_eq!(result["request"], request);
+    assert!(
+        result["path"]
+            .as_str()
+            .unwrap()
+            .ends_with("/v1/retrieval/graph-rag")
+    );
+}
+
+#[tokio::test]
 async fn tool_deadline_cancels_slow_upstream_without_partial_success() {
     let started = Arc::new(AtomicBool::new(false));
     let dropped = Arc::new(AtomicBool::new(false));

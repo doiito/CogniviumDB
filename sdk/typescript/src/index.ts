@@ -54,3 +54,29 @@ export type { QueryPage } from "./pagination.js";
 export { parseEvidenceBundle } from "./retrieval.js";
 export { FetchTransport, TransportRequest, TransportResponse } from "./transport.js";
 export type { FetchImplementation, Transport } from "./transport.js";
+
+export type {
+  MemoryKind,
+  MemoryFeedbackActorKind,
+  MemoryFeedbackAuthority,
+  MemoryFeedbackSignal,
+  MemoryConsolidationMode,
+  WireDigest,
+  ManagedWriteResponse,
+  MemoryVersionRef,
+  MemoryDerivation,
+  MemoryRecord,
+  MemorySearchTrace,
+  MemorySearchResponse,
+  MemoryExpiryCursor,
+  MemoryTtlReapResponse,
+  MemoryFeedbackMemoryTarget,
+  MemoryFeedbackClaimTarget,
+  MemoryFeedbackEvidenceTarget,
+  MemoryFeedbackQueryAnswerTarget,
+  MemoryFeedbackRecord,
+  MemoryFeedbackCursor,
+  MemoryFeedbackSearchResponse,
+  MemoryConsolidationRecord,
+  MemoryFeedbackTarget,
+} from "./memory-models.js";

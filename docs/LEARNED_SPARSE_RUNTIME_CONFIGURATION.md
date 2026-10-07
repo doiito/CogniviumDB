@@ -55,6 +55,27 @@ cogniviumd backup --data-dir /var/lib/cognivium/database --output /var/lib/cogni
 
 ## 长稳计划与配置漂移
 
+### 可选文档投影复用
+
+`runtime.document_reuse`省略时关闭，也可显式配置
+`{"maximum_entries":0,"memory_hard_bytes":0}`。启用示例为
+`{"maximum_entries":4096,"memory_hard_bytes":67108864}`，此值只是验收实验臂，
+不是经过目标主机RSS/P99测量的默认建议；部署样例仍不启用。
+两个限制必须同时为零或正数，容量还必须符合共享父池的子域限制。
+
+仅允许显式声明可复用的离线Document生产者；Query仍执行模型。复用实例绑定完整
+model/pipeline/limits，摘要命中后仍比对完整输入文本。返回完整原始usage，不能将命中
+视为新模型调用；工作额度、绝对期限、tenant权威过滤和提交水位均照常校验。
+LRU容量与驻留内存均有硬上限，和模型/索引共用同一父池；没有可驱逐容量时仍返回已计算值，
+不额外调用模型。无持久缓存，重启为空，首次冷输入与驱逐后仍须实际推理。
+
+`learned_sparse_inference.document_reuse`报告有效文档命中/未命中、摘要碰撞、内部错误及
+共通cache容量/LRU计数；后者包含插入内部查找，不能当作业务命中率。指标无文本、向量或摘要key。
+启用或调整此配置改变完整运行摘要；新的显式关闭默认字段也进入本源码规范配置，不沿用旧计划摘要。
+对照试验必须建立独立计划，不能改写旧PLAN或声称两臂完整配置摘要相同。
+
+### 不可变计划
+
 `cognivium-soak init/run/worker/report`接收相同选项和环境变量。init只冻结静态配置身份，不加载模型；
 run将配置路径作为单独argv传给worker，不依赖被清除的worker环境，也不在argv中传递整个JSON。
 启用稀疏配置时，supervisor先验证上述隐私环境，再自动把该变量名加入worker的显式继承allowlist；

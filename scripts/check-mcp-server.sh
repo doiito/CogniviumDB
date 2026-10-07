@@ -1,14 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 source ./scripts/lib/gates.sh
+source ./scripts/lib/cargo-artifacts.sh
 require_gate_tools cargo env python3 rg
 export CCACHE_DISABLE=1
 
 cargo test --locked --offline -p cognivium-mcp --all-targets
 cargo clippy --locked --offline -p cognivium-mcp --all-targets -- -D warnings
-cargo build --locked --offline -p cognivium-mcp --profile production
-
-binary=target/production/cognivium-mcp
+binary="$(cognivium_cargo_artifact production cognivium-mcp cognivium-mcp binary)"
 env -u COGNIVIUM_API_TOKEN "${binary}" \
   --base-url https://db.example \
   --list-capabilities \

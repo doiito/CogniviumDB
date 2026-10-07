@@ -1071,6 +1071,9 @@ fn external_build_is_admitted_through_publication_and_releases_operation_memory(
     assert_eq!(metrics.successful_builds, 1);
     assert_eq!(metrics.rejected_builds, 0);
     assert_eq!(metrics.source_records_total, 1);
+    assert_eq!(metrics.source_pull_calls_total, 2);
+    assert_eq!(metrics.source_pull_records_total, 1);
+    assert_eq!(metrics.source_pull_errors_total, 0);
     assert!(metrics.source_bytes_total > 0);
     assert_eq!(metrics.output_records_total, 1);
     assert_eq!(metrics.spill_runs_total, 0);
@@ -1144,4 +1147,50 @@ fn external_build_memory_and_binding_reject_before_provider_or_store_mutation() 
     assert_eq!(metrics.successful_builds, 0);
     assert_eq!(metrics.rejected_builds, 1);
     assert_eq!(metrics.source_records_total, 0);
+}
+
+#[test]
+fn failed_external_source_preserves_work_without_publishing_a_success_receipt() {
+    struct FailingSource(VecDeltaSource, bool);
+    impl IndexDeltaSource for FailingSource {
+        fn shape(&self) -> ExternalBuildSourceShape {
+            self.0.shape()
+        }
+        fn next(&mut self) -> Result<Option<IndexDelta>> {
+            if self.1 {
+                return Err(StableError::new("DEADLINE_EXCEEDED", "source failed"));
+            }
+            self.1 = true;
+            self.0.next()
+        }
+    }
+    let runtime = IndexMemoryRuntime::isolated(2_048);
+    let provider = external_provider();
+    let descriptor = descriptor(&provider.inner);
+    let seed = external_seed(&descriptor);
+    let store = ExternalObservingStore {
+        runtime: runtime.clone(),
+        observed_used: AtomicU64::new(0),
+        calls: AtomicU64::new(0),
+    };
+    let error = runtime
+        .build_external_and_publish(
+            &provider,
+            descriptor,
+            b"{}",
+            &store,
+            seed,
+            &mut FailingSource(external_source(), false),
+        )
+        .unwrap_err();
+    assert_eq!(error.code, "DEADLINE_EXCEEDED");
+    assert_eq!(runtime.snapshot().memory.used, 0);
+    let metrics = runtime.snapshot().external_build;
+    assert_eq!(metrics.successful_builds, 0);
+    assert_eq!(metrics.rejected_builds, 1);
+    assert_eq!(metrics.source_records_total, 0);
+    assert_eq!(metrics.source_pull_calls_total, 2);
+    assert_eq!(metrics.source_pull_records_total, 1);
+    assert_eq!(metrics.source_pull_errors_total, 1);
+    assert_eq!(metrics.source_pull_deadline_errors_total, 1);
 }

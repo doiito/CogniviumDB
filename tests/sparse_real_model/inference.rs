@@ -87,10 +87,58 @@ pub fn verify(fixture: &Fixture) {
         compare(&single.entries, &embedding.entries, 2.0e-4);
         assert_eq!(single.usage.token_count, embedding.usage.token_count);
     }
+    let execution = producer.execution_snapshot();
+    for phase in [
+        execution.admission,
+        execution.preparation,
+        execution.forward,
+        execution.postprocess,
+    ] {
+        assert_eq!(phase.attempts_total, (TEXTS.len() + 1) as u64);
+        assert_eq!(phase.errors_total, 0);
+    }
+    assert_eq!(execution.input_records_total, (TEXTS.len() * 2) as u64);
+    assert!(execution.active_tokens_total > 0);
+    assert!(
+        execution.padded_tokens_total > execution.active_tokens_total,
+        "unequal-length batch must retain padding measurements"
+    );
     let mut expired = ResourceBudget::new(10_000, 0, Deadline::after(Duration::ZERO));
     assert!(producer.embed(requests[0], &mut expired).is_err());
+    assert_eq!(
+        producer.execution_snapshot(),
+        execution,
+        "preflight expiry must not infer"
+    );
     let mut insufficient = ResourceBudget::new(0, 0, Deadline::after(Duration::from_secs(60)));
     assert!(producer.embed(requests[0], &mut insufficient).is_err());
+    let failed = producer.execution_snapshot();
+    assert_eq!(
+        failed.forward.attempts_total,
+        execution.forward.attempts_total + 1
+    );
+    assert_eq!(failed.forward.errors_total, 0);
+    assert_eq!(failed.postprocess.errors_total, 1);
+    let oversized = "x".repeat(producer.limits().maximum_input_bytes as usize + 1);
+    assert!(
+        producer
+            .embed(
+                SparseEmbeddingRequest {
+                    role: SparseInputRole::Document,
+                    text: &oversized
+                },
+                &mut budget()
+            )
+            .is_err()
+    );
+    let rejected = producer.execution_snapshot();
+    assert_eq!(
+        rejected.preparation.errors_total,
+        failed.preparation.errors_total + 1
+    );
+    assert_eq!(rejected.forward, failed.forward);
+    assert_eq!(rejected.postprocess, failed.postprocess);
+    assert_eq!(rejected.input_records_total, failed.input_records_total);
     let pool = producer.pool_snapshot().unwrap();
     assert_eq!(pool.available_sessions, 1);
     assert_eq!(pool.in_use_sessions, 0);
@@ -192,7 +240,7 @@ fn reference_pool(logits: &[f32], mask: &[u8]) -> Vec<cognivium_index_api::spars
     output
 }
 
-fn compare(
+pub(super) fn compare(
     left: &[cognivium_index_api::sparse::SparseEntry],
     right: &[cognivium_index_api::sparse::SparseEntry],
     tolerance: f32,

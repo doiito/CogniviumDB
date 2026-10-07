@@ -1,0 +1,19 @@
+{
+  "policy": {"version": 2, "build_wall_limit_nanos": 60000000000},
+  "cases": [
+    {"value": null, "accepted": false},
+    {"value": 0, "accepted": false},
+    {"value": 1, "accepted": true},
+    {"value": 59999999999, "accepted": true},
+    {"value": 60000000000, "accepted": true},
+    {"value": 60000000001, "accepted": false},
+    {"value": 60435449489, "accepted": false},
+    {"value": 65493688123, "accepted": false},
+    {"value": 18446744073709551615, "accepted": false},
+    {"value": -1, "accepted": false},
+    {"value": 60000000000.0, "accepted": false},
+    {"value": "1", "accepted": false},
+    {"value": true, "accepted": false},
+    {"value": false, "accepted": false}
+  ]
+}

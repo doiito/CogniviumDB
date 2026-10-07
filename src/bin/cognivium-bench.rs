@@ -126,6 +126,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let result = db.retrieve(
             "benchmark",
             &RetrievalRequest {
+                max_index_work: RetrievalRequest::DEFAULT_MAX_INDEX_WORK,
                 query: "42".into(),
                 query_vector: vec![1.0, 1.0, 0.5],
                 max_hops: 2,

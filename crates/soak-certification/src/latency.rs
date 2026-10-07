@@ -36,8 +36,25 @@ impl Default for LatencyHistogram {
     }
 }
 
+// Only prepared and consumed within one exclusive recording operation. This
+// token stays private so it cannot be stored, replayed, or applied after a write.
+struct PreparedSample {
+    index: usize,
+    bucket: u32,
+    count: u64,
+    sum_ns: u64,
+    minimum_ns: u64,
+    maximum_ns: u64,
+}
+
 impl LatencyHistogram {
     pub fn record_ns(&mut self, elapsed_ns: u64) -> Result<()> {
+        let prepared = self.prepare_record(elapsed_ns)?;
+        self.apply_record(prepared);
+        Ok(())
+    }
+
+    fn prepare_record(&self, elapsed_ns: u64) -> Result<PreparedSample> {
         let value = elapsed_ns.max(1);
         let index = bucket_index(value);
         let bucket = self.buckets[index]
@@ -54,17 +71,27 @@ impl LatencyHistogram {
             .sum_ns
             .checked_add(value)
             .ok_or_else(|| limit("soak latency sample sum overflows"))?;
-        self.buckets[index] = bucket;
-        self.count = count;
-        self.sum_ns = sum_ns;
-        if count == 1 {
-            self.minimum_ns = value;
-            self.maximum_ns = value;
+        let (minimum_ns, maximum_ns) = if count == 1 {
+            (value, value)
         } else {
-            self.minimum_ns = self.minimum_ns.min(value);
-            self.maximum_ns = self.maximum_ns.max(value);
-        }
-        Ok(())
+            (self.minimum_ns.min(value), self.maximum_ns.max(value))
+        };
+        Ok(PreparedSample {
+            index,
+            bucket,
+            count,
+            sum_ns,
+            minimum_ns,
+            maximum_ns,
+        })
+    }
+
+    fn apply_record(&mut self, prepared: PreparedSample) {
+        self.buckets[prepared.index] = prepared.bucket;
+        self.count = prepared.count;
+        self.sum_ns = prepared.sum_ns;
+        self.minimum_ns = prepared.minimum_ns;
+        self.maximum_ns = prepared.maximum_ns;
     }
 
     pub const fn count(&self) -> u64 {
@@ -223,6 +250,30 @@ impl OperationLatencySet {
         self.histogram_mut(class).record_ns(elapsed_ns)
     }
 
+    /// Records two distinct logical operation classes, or leaves both unchanged.
+    /// Successful recording uses constant work and no additional heap allocation.
+    /// Durations may overlap; their sums are not a wall-time or CPU-time total.
+    pub fn record_pair_ns(
+        &mut self,
+        first_class: OperationLatencyClass,
+        first_ns: u64,
+        second_class: OperationLatencyClass,
+        second_ns: u64,
+    ) -> Result<()> {
+        if first_class == second_class {
+            return Err(invalid(
+                "soak latency pair requires distinct operation classes",
+            ));
+        }
+        let first = self.histogram(first_class).prepare_record(first_ns)?;
+        let second = self.histogram(second_class).prepare_record(second_ns)?;
+        // Distinct histograms and the exclusive borrow keep both preparations
+        // valid. Every fallible check is complete before either update is applied.
+        self.histogram_mut(first_class).apply_record(first);
+        self.histogram_mut(second_class).apply_record(second);
+        Ok(())
+    }
+
     pub const fn query(&self) -> &LatencyHistogram {
         &self.query
     }
@@ -276,6 +327,14 @@ impl OperationLatencySet {
             query: self.query.count(),
             write: self.write.count(),
             maintenance: self.maintenance.count(),
+        }
+    }
+
+    fn histogram(&self, class: OperationLatencyClass) -> &LatencyHistogram {
+        match class {
+            OperationLatencyClass::Query => &self.query,
+            OperationLatencyClass::Write => &self.write,
+            OperationLatencyClass::Maintenance => &self.maintenance,
         }
     }
 
@@ -492,6 +551,10 @@ fn bucket_is_reachable(index: usize) -> bool {
     let exponent = index / 16;
     exponent >= 4 || (index % 16).is_multiple_of(1 << (4 - exponent))
 }
+
+#[cfg(test)]
+#[path = "latency_pair_tests.rs"]
+mod pair_tests;
 
 #[cfg(test)]
 mod tests {

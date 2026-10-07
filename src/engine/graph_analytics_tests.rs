@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "graph_analytics_activation_tests.rs"]
+mod activation_tests;
+
 fn input(source: &str, destination: &str) -> ObservationInput {
     ObservationInput {
         subject: source.into(),

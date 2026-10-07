@@ -217,6 +217,19 @@ pub(crate) fn validate_hash(hash: &str) -> Result<()> {
     Ok(())
 }
 impl BackupManifest {
+    /// Bounded metadata admission only, not file integrity verification.
+    /// Returns the validated manifest and the checked sum of its declared bytes.
+    pub fn parse_metadata(bytes: &[u8], limits: &BackupLimits) -> Result<(Self, u64)> {
+        limits.validate()?;
+        if bytes.is_empty() || bytes.len() > limits.max_manifest_bytes {
+            return Err(limit("backup manifest byte limit"));
+        }
+        let manifest: Self = serde_json::from_slice(bytes)
+            .map_err(|_| corrupt("invalid backup manifest metadata"))?;
+        let total = manifest.validate(limits)?;
+        Ok((manifest, total))
+    }
+
     pub(crate) fn validate(&self, limits: &BackupLimits) -> Result<u64> {
         limits.validate()?;
         if self.format_version != 1 || self.files.is_empty() {

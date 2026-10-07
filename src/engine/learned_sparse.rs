@@ -15,8 +15,11 @@ use cognivium_index_api::sparse::{SparseEmbeddingProducer, SparseEmbeddingRegist
 use cognivium_index_sparse_paged::{
     PagedSparseConfig, PagedSparseIndexProvider, PagedSparseResources,
 };
+use cognivium_learned_sparse_cache::DocumentReuseProducer;
+pub use cognivium_learned_sparse_cache::{DocumentReuseConfig, DocumentReuseSnapshot};
 use cognivium_learned_sparse_fastembed::{
-    FastEmbedSpladeConfig, FastEmbedSpladeProducer, initialize_onnx_runtime,
+    FastEmbedSpladeConfig, FastEmbedSpladeProducer, InferenceExecutionSnapshot,
+    initialize_onnx_runtime,
 };
 use cognivium_learned_sparse_model::{ModelBundleLimits, open_verified_bundle};
 use cognivium_resource_governor::{ResourceGovernor, ResourceGovernorConfig};
@@ -47,12 +50,22 @@ pub struct LearnedSparseInferenceSnapshot {
     pub acquisitions: u64,
     pub deadline_rejections: u64,
     pub queue_rejections: u64,
+    pub execution: InferenceExecutionSnapshot,
+    pub document_reuse: DocumentReuseSnapshot,
 }
 
-impl From<cognivium_learned_sparse_fastembed::SessionPoolSnapshot>
-    for LearnedSparseInferenceSnapshot
+impl
+    From<(
+        cognivium_learned_sparse_fastembed::SessionPoolSnapshot,
+        InferenceExecutionSnapshot,
+    )> for LearnedSparseInferenceSnapshot
 {
-    fn from(value: cognivium_learned_sparse_fastembed::SessionPoolSnapshot) -> Self {
+    fn from(
+        (value, execution): (
+            cognivium_learned_sparse_fastembed::SessionPoolSnapshot,
+            InferenceExecutionSnapshot,
+        ),
+    ) -> Self {
         Self {
             configured_sessions: value.configured_sessions,
             available_sessions: value.available_sessions,
@@ -63,6 +76,8 @@ impl From<cognivium_learned_sparse_fastembed::SessionPoolSnapshot>
             acquisitions: value.acquisitions,
             deadline_rejections: value.deadline_rejections,
             queue_rejections: value.queue_rejections,
+            execution,
+            document_reuse: DocumentReuseSnapshot::default(),
         }
     }
 }
@@ -115,6 +130,9 @@ pub struct LearnedSparseRuntimeConfig {
     pub bundle_limits: ModelBundleLimits,
     pub onnx_runtime: LearnedSparseOnnxRuntimeConfig,
     pub adapter: FastEmbedSpladeConfig,
+    /// Optional document projections; Query always executes the model.
+    #[serde(default)]
+    pub document_reuse: DocumentReuseConfig,
     pub maximum_model_load_io_bytes: u64,
     pub model_load_timeout_millis: u64,
     pub inference_memory_hard_bytes: usize,
@@ -155,6 +173,7 @@ impl fmt::Debug for LearnedSparseRuntimeConfig {
             .field("bundle_limits", &self.bundle_limits)
             .field("onnx_runtime", &self.onnx_runtime)
             .field("adapter", &self.adapter)
+            .field("document_reuse", &self.document_reuse)
             .field(
                 "maximum_model_load_io_bytes",
                 &self.maximum_model_load_io_bytes,
@@ -218,6 +237,14 @@ impl LearnedSparseRuntimeConfig {
             .validate()
             .map_err(|error| invalid_stable("bundle limits", error))?;
         self.onnx_runtime.validate()?;
+        self.document_reuse
+            .validate()
+            .map_err(|error| invalid_stable("document reuse", error))?;
+        if self.document_reuse.enabled() {
+            resources
+                .validate_child_memory_limit(self.document_reuse.memory_hard_bytes as usize)
+                .map_err(runtime_error)?;
+        }
         self.adapter
             .validate()
             .map_err(|error| invalid_stable("adapter", error))?;
@@ -310,6 +337,7 @@ pub(super) fn validate_config(
 pub(super) struct LearnedSparseRuntime {
     provider: Arc<PagedSparseIndexProvider>,
     inference_producer: Arc<FastEmbedSpladeProducer>,
+    document_reuse: Option<Arc<DocumentReuseProducer>>,
     producers: SparseEmbeddingRegistry,
     model_provider_id: ProviderId,
     provider_config: Vec<u8>,
@@ -419,6 +447,21 @@ impl LearnedSparseRuntime {
         );
         let producers = SparseEmbeddingRegistry::default();
         let producer: Arc<dyn SparseEmbeddingProducer> = inference_producer.clone();
+        let document_reuse = if config.document_reuse.enabled() {
+            let cache_memory = governor
+                .memory_pool(config.document_reuse.memory_hard_bytes as usize)
+                .map_err(runtime_error)?;
+            Some(Arc::new(
+                DocumentReuseProducer::new(producer.clone(), config.document_reuse, cache_memory)
+                    .map_err(runtime_error)?,
+            ))
+        } else {
+            None
+        };
+        let producer: Arc<dyn SparseEmbeddingProducer> = match &document_reuse {
+            Some(cached) => cached.clone(),
+            None => producer,
+        };
         producers.register(producer).map_err(runtime_error)?;
         let provider = Arc::new(PagedSparseIndexProvider::new(
             ProviderId::parse(INDEX_PROVIDER_ID).map_err(runtime_error)?,
@@ -430,6 +473,7 @@ impl LearnedSparseRuntime {
         Ok(Self {
             provider,
             inference_producer,
+            document_reuse,
             producers,
             model_provider_id,
             provider_config_digest: Digest::blake3(&config.provider_config),
@@ -464,10 +508,16 @@ impl LearnedSparseRuntime {
     }
 
     pub(super) fn inference_snapshot(&self) -> Result<LearnedSparseInferenceSnapshot> {
-        self.inference_producer
+        let pool = self
+            .inference_producer
             .pool_snapshot()
-            .map(Into::into)
-            .map_err(runtime_error)
+            .map_err(runtime_error)?;
+        let mut snapshot: LearnedSparseInferenceSnapshot =
+            (pool, self.inference_producer.execution_snapshot()).into();
+        if let Some(cached) = &self.document_reuse {
+            snapshot.document_reuse = cached.snapshot().map_err(runtime_error)?;
+        }
+        Ok(snapshot)
     }
 
     pub(super) fn generation_memory(&self) -> &SharedMemoryBudget {
@@ -537,12 +587,8 @@ impl LearnedSparseRuntime {
         Deadline::after(self.query_timeout)
     }
 
-    pub(super) fn query_budget(
-        &self,
-        maximum_candidates: usize,
-        deadline: Deadline,
-    ) -> ResourceBudget {
-        ResourceBudget::new(maximum_candidates, self.maximum_query_io_bytes, deadline)
+    pub(super) fn query_io_bytes(&self) -> u64 {
+        self.maximum_query_io_bytes
     }
 
     pub(super) fn provider_config_digest(&self) -> &Digest {
@@ -608,6 +654,7 @@ fn runtime_error(error: cognivium_common::StableError) -> Error {
 #[cfg(test)]
 mod tests {
     mod config_identity;
+    mod document_reuse;
     mod pipeline_identity;
 
     use super::*;
@@ -631,6 +678,7 @@ mod tests {
                 maximum_library_bytes: 512 * 1024 * 1024,
             },
             adapter: FastEmbedSpladeConfig::default(),
+            document_reuse: DocumentReuseConfig::default(),
             maximum_model_load_io_bytes: 1,
             model_load_timeout_millis: 1,
             inference_memory_hard_bytes: 3 * 1024 * 1024 * 1024,
@@ -758,6 +806,7 @@ mod tests {
                 maximum_library_bytes: 512 * 1024 * 1024,
             },
             adapter: FastEmbedSpladeConfig::default(),
+            document_reuse: DocumentReuseConfig::default(),
             maximum_model_load_io_bytes: 16 * 1024 * 1024 * 1024,
             model_load_timeout_millis: 60_000,
             inference_memory_hard_bytes: 3 * 1024 * 1024 * 1024,
@@ -789,7 +838,7 @@ mod tests {
 
     #[test]
     fn inference_snapshot_is_complete_and_serializes_without_sensitive_fields() {
-        let snapshot = LearnedSparseInferenceSnapshot::from(
+        let snapshot = LearnedSparseInferenceSnapshot::from((
             cognivium_learned_sparse_fastembed::SessionPoolSnapshot {
                 configured_sessions: 3,
                 available_sessions: 1,
@@ -801,11 +850,25 @@ mod tests {
                 deadline_rejections: 13,
                 queue_rejections: 17,
             },
-        );
+            InferenceExecutionSnapshot {
+                input_records_total: 19,
+                ..Default::default()
+            },
+        ));
         let value = serde_json::to_value(snapshot).unwrap();
         assert_eq!(value["configured_sessions"], 3);
         assert_eq!(value["queue_rejections"], 17);
-        assert_eq!(value.as_object().unwrap().len(), 9);
+        assert_eq!(value.as_object().unwrap().len(), 11);
+        assert_eq!(value["document_reuse"]["enabled"], false);
+        assert_eq!(value["document_reuse"].as_object().unwrap().len(), 6);
+        assert_eq!(value["execution"]["input_records_total"], 19);
+        assert_eq!(value["execution"].as_object().unwrap().len(), 8);
+        assert_eq!(
+            value["execution"]["cancellation"]["active_registrations"],
+            0
+        );
+        assert_eq!(value["execution"]["cancellation"]["faulted"], false);
+        assert_eq!(value["execution"]["forward"].as_object().unwrap().len(), 5);
     }
 
     #[test]

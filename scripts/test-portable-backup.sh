@@ -7,6 +7,8 @@ if [[ "$#" -ne 1 || ! -d "$1" ]]; then
 fi
 
 backup_dir="$1"
+source ./scripts/lib/cargo-artifacts.sh
+server_binary="$(cognivium_cargo_artifact production cogniviumdb cogniviumd binary)"
 test_parent="${TMPDIR:-/tmp}"
 test_root="$(mktemp -d "${test_parent%/}/cognivium-portable.XXXXXX")"
 server_pid=""
@@ -50,10 +52,10 @@ wait_for_ready() {
   return 1
 }
 
-integrity="$(target/production/cogniviumd verify-backup --directory "${backup_dir}")"
+integrity="$("${server_binary}" verify-backup --directory "${backup_dir}")"
 assert_contains "${integrity}" '"scope": "file-integrity"' 'immutable backup integrity'
 assert_contains "${integrity}" '"commit_seq": 56' 'immutable backup snapshot'
-before="$(COGNIVIUM_POINT_FILTER=off target/production/cogniviumd verify --data-dir "${backup_dir}")"
+before="$(COGNIVIUM_POINT_FILTER=off "${server_binary}" verify --data-dir "${backup_dir}")"
 grep -q '"format_version": 5' "${backup_dir}/base/MANIFEST.json"
 assert_contains "${before}" '"valid": true' 'initial verify'
 assert_contains "${before}" '"commit_seq": 56' 'commit sequence'
@@ -61,7 +63,7 @@ python3 -c 'import json,sys; manifest=json.load(open(sys.argv[1])); assert len(m
 
 COGNIVIUM_API_KEYS='integration-key=tenant-e2e,system-integration-key=system' \
   COGNIVIUM_INDEX_MAINTENANCE_INTERVAL_MS=0 \
-  target/production/cogniviumd serve --data-dir "${backup_dir}" --listen "127.0.0.1:${port}" >"${log_file}" 2>&1 &
+  "${server_binary}" serve --data-dir "${backup_dir}" --listen "127.0.0.1:${port}" >"${log_file}" 2>&1 &
 server_pid=$!
 wait_for_ready
 
@@ -98,7 +100,7 @@ fi
 kill -TERM "${server_pid}"
 wait "${server_pid}"
 server_pid=""
-after="$(target/production/cogniviumd verify --data-dir "${backup_dir}")"
+after="$("${server_binary}" verify --data-dir "${backup_dir}")"
 assert_contains "${after}" '"valid": true' 'final verify'
 assert_contains "${after}" '"commit_seq": 56' 'final commit sequence'
 

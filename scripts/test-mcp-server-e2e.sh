@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 source ./scripts/lib/gates.sh
+source ./scripts/lib/cargo-artifacts.sh
 require_gate_tools curl kill mkdir mktemp python3 rm sed seq sleep
 
-server_binary=target/production/cogniviumd
-mcp_binary=target/production/cognivium-mcp
+server_binary="$(cognivium_cargo_artifact production cogniviumdb cogniviumd binary)"
+mcp_binary="$(cognivium_cargo_artifact production cognivium-mcp cognivium-mcp binary)"
 if [[ ! -x "${server_binary}" || ! -x "${mcp_binary}" ]]; then
   echo 'MCP E2E prerequisite missing: build cogniviumd and cognivium-mcp with the production profile' >&2
   exit 127

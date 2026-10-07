@@ -394,6 +394,9 @@ pub struct RetrievalRequest {
     pub max_hops: u8,
     #[serde(default = "default_candidates")]
     pub max_candidates: usize,
+    /// Shared SPI work across all index channels, not the returned result count.
+    #[serde(default = "default_index_work")]
+    pub max_index_work: usize,
     #[serde(default = "default_evidence")]
     pub max_evidence: usize,
     #[serde(default)]
@@ -417,6 +420,13 @@ const fn default_hops() -> u8 {
 }
 const fn default_candidates() -> usize {
     500
+}
+impl RetrievalRequest {
+    pub const DEFAULT_MAX_INDEX_WORK: usize = 1_000_000;
+    pub const MAX_INDEX_WORK: usize = 100_000_000;
+}
+const fn default_index_work() -> usize {
+    RetrievalRequest::DEFAULT_MAX_INDEX_WORK
 }
 const fn default_evidence() -> usize {
     30

@@ -215,6 +215,10 @@ mod recovery_pack;
 mod replication;
 #[cfg(test)]
 mod resource_governor_tests;
+#[cfg(feature = "hdd-benchmark")]
+mod resource_observation;
+#[cfg(feature = "hdd-benchmark")]
+pub use resource_observation::DatabaseResourceObserver;
 mod resources;
 mod retention_catalog;
 #[cfg(test)]
@@ -850,6 +854,8 @@ struct ArtifactReconcileReport {
 
 #[derive(Debug, Clone)]
 struct PendingRebuild {
+    generation: Generation,
+    epoch: u64,
     trigger_seq: u64,
     reason_code: String,
     attempts: u32,

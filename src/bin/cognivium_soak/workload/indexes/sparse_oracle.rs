@@ -158,6 +158,8 @@ mod tests {
     #[test]
     fn sparse_trace_requires_exact_watermarks_and_real_released_inference() {
         let before = LearnedSparseInferenceSnapshot {
+            execution: Default::default(),
+            document_reuse: Default::default(),
             configured_sessions: 1,
             available_sessions: 1,
             in_use_sessions: 0,

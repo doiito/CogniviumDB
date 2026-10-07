@@ -14,6 +14,8 @@ mod environment;
 mod error;
 #[path = "cognivium_soak/identity.rs"]
 mod identity;
+#[path = "cognivium_soak/index_registry.rs"]
+mod index_registry;
 #[path = "cognivium_soak/mounts.rs"]
 mod mounts;
 #[path = "cognivium_soak/oracle.rs"]
@@ -55,6 +57,10 @@ mod assets;
 #[allow(dead_code)]
 #[path = "../../tests/sparse_real_model/fixture_config.rs"]
 mod fixture_config;
+
+#[cfg(test)]
+#[path = "shared/paired_samples.rs"]
+mod paired_samples;
 
 use crate::cli::Cli;
 

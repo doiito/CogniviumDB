@@ -20,6 +20,13 @@ use cognivium_types::{CommitSeq, ResourceId, TenantId};
 
 use super::*;
 
+#[path = "learned_sparse/generation_source.rs"]
+mod generation_source;
+
+#[cfg(test)]
+#[path = "learned_sparse/generation_tests.rs"]
+mod generation_tests;
+
 const DOCUMENT_OWNERSHIP_OVERHEAD_BYTES: u64 = 2_048;
 const VECTOR_ALLOCATION_OVERHEAD_BYTES: u64 = 64;
 
@@ -378,20 +385,14 @@ pub(super) fn prepare_generation(
         ));
     }
     let source_shape = sparse_authority_shape(state, producer.limits().maximum_non_zero)?;
-    let source_memory = runtime
-        .generation_memory()
-        .reserve(
-            usize::try_from(source_shape.maximum_record_bytes)
-                .map_err(|_| projection_error("sparse source record exceeds this architecture"))?,
-        )
-        .map_err(super::index_error)?;
-    let mut source = SparseAuthoritySource {
-        shape: source_shape,
-        claims: state.knowledge.claims.values(),
+    let mut source = generation_source::SparseAuthoritySource::new(
+        state,
+        source_shape,
         producer,
-        budget: runtime.generation_budget(),
-        _memory: source_memory,
-    };
+        runtime.generation_memory(),
+        runtime.generation_budget(),
+    )
+    .map_err(super::index_error)?;
     let key = ArtifactKey {
         index_id: descriptor.id.clone(),
         generation: descriptor.generation,
@@ -429,77 +430,6 @@ pub(super) fn prepare_generation(
             verification: published.output.verification,
         },
     })
-}
-
-#[derive(Debug)]
-struct SparseAuthoritySource<'a> {
-    shape: cognivium_index_api::ExternalBuildSourceShape,
-    claims: std::collections::hash_map::Values<'a, String, Claim>,
-    producer: Arc<dyn SparseEmbeddingProducer>,
-    budget: ResourceBudget,
-    _memory: MemoryReservation,
-}
-
-impl cognivium_index_api::IndexDeltaSource for SparseAuthoritySource<'_> {
-    fn shape(&self) -> cognivium_index_api::ExternalBuildSourceShape {
-        self.shape
-    }
-
-    fn next(&mut self) -> cognivium_common::Result<Option<IndexDelta>> {
-        Err(cognivium_common::StableError::new(
-            "UNSUPPORTED_EXTERNAL_SOURCE",
-            "claim-sparse authority source is typed and cannot emit generic deltas",
-        ))
-    }
-
-    fn next_sparse(
-        &mut self,
-    ) -> cognivium_common::Result<Option<cognivium_index_api::sparse::SparseDocument>> {
-        for claim in self.claims.by_ref() {
-            if !eligible(claim) {
-                continue;
-            }
-            let object = claim.object.as_search_text();
-            let text_bytes = claim
-                .subject
-                .len()
-                .checked_add(claim.predicate.len())
-                .and_then(|value| value.checked_add(object.len()))
-                .and_then(|value| value.checked_add(claim.text.len()))
-                .and_then(|value| value.checked_add(3))
-                .ok_or_else(|| {
-                    cognivium_common::StableError::new(
-                        "SPARSE_PROJECTION_LIMIT",
-                        "claim search text length overflows",
-                    )
-                })?;
-            let mut text = String::with_capacity(text_bytes);
-            text.push_str(&claim.subject);
-            text.push(' ');
-            text.push_str(&claim.predicate);
-            text.push(' ');
-            text.push_str(&object);
-            text.push(' ');
-            text.push_str(&claim.text);
-            let embedding = self.producer.embed(
-                SparseEmbeddingRequest {
-                    role: SparseInputRole::Document,
-                    text: &text,
-                },
-                &mut self.budget,
-            )?;
-            embedding.validate(self.producer.identity(), self.producer.limits())?;
-            return Ok(Some(cognivium_index_api::sparse::SparseDocument {
-                key: SparseDocumentKey {
-                    tenant: TenantId::parse(&claim.tenant_id)?,
-                    resource_id: ResourceId::parse(&claim.id)?,
-                },
-                source_commit: CommitSeq(claim.system_from),
-                embedding,
-            }));
-        }
-        Ok(None)
-    }
 }
 
 fn sparse_authority_shape(
@@ -719,6 +649,7 @@ pub(in crate::engine) fn query(
     text: &str,
     maximum_candidates: usize,
     snapshot: CommitSeq,
+    index_work: &mut crate::retrieval::IndexWorkBudget,
 ) -> Result<SparseQueryResult> {
     let descriptor = index.descriptor();
     if descriptor.id.as_str() != "claim-sparse"
@@ -784,17 +715,19 @@ pub(in crate::engine) fn query(
         .map_err(super::index_error)?;
     let limit = u32::try_from(maximum_candidates)
         .map_err(|_| Error::InvalidInput("sparse query candidate limit exceeds u32".into()))?;
-    let mut query_budget = runtime.query_budget(maximum_candidates, deadline);
-    let candidates = index
-        .search_sparse(
-            &SparseIndexQuery {
-                tenant: TenantId::parse(tenant).map_err(super::index_error)?,
-                embedding,
-                limit,
-                snapshot,
-            },
-            &mut query_budget,
-        )
+    let tenant = TenantId::parse(tenant).map_err(super::index_error)?;
+    let candidates = index_work
+        .execute(runtime.query_io_bytes(), deadline, |query_budget| {
+            index.search_sparse(
+                &SparseIndexQuery {
+                    tenant,
+                    embedding,
+                    limit,
+                    snapshot,
+                },
+                query_budget,
+            )
+        })
         .map_err(super::index_error)?;
     candidates.validate().map_err(super::index_error)?;
     if candidates.domain != Domain::Claim
@@ -1049,14 +982,14 @@ mod tests {
     use super::*;
 
     #[derive(Debug)]
-    struct FixtureProducer {
+    pub(super) struct FixtureProducer {
         identity: SparseModelIdentity,
-        observed: Mutex<Vec<(SparseInputRole, String)>>,
-        observed_batches: Mutex<Vec<usize>>,
+        pub(super) observed: Mutex<Vec<(SparseInputRole, String)>>,
+        pub(super) observed_batches: Mutex<Vec<usize>>,
     }
 
     impl FixtureProducer {
-        fn new() -> Self {
+        pub(super) fn new() -> Self {
             Self {
                 identity: SparseModelIdentity {
                     provider_id: ProviderId::parse("fixture.sparse").unwrap(),
@@ -1144,7 +1077,7 @@ mod tests {
         }
     }
 
-    fn claim(id: &str, tenant: &str, status: ClaimStatus, system_from: u64) -> Claim {
+    pub(super) fn claim(id: &str, tenant: &str, status: ClaimStatus, system_from: u64) -> Claim {
         Claim {
             id: id.into(),
             tenant_id: tenant.into(),

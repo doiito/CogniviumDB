@@ -19,6 +19,7 @@ class GraphRagRequest(TypedDict, total=False):
     query_vector: Sequence[float]
     max_hops: int
     max_candidates: int
+    max_index_work: int
     max_evidence: int
     valid_time: int | None
     snapshot_seq: int | None
