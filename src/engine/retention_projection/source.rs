@@ -1,12 +1,13 @@
 use std::fmt;
 use std::sync::Arc;
 
-use cognivium_common::{Deadline, Result as CommonResult, StableError};
+use cognivium_common::{Deadline, Result as CommonResult, SharedResourceBudget, StableError};
 use cognivium_retention_api::source::{RetentionExternalRecordSink, RetentionExternalRecordSource};
 use cognivium_retention_api::{
     ChunkValue, ClaimValue, EvidenceValue, RetentionKey, RetentionRecord, RetentionTable,
     ScheduleValue,
 };
+use cognivium_storage_api::TypeScanOptions;
 
 use crate::engine::authority::AuthorityReadSnapshot;
 use crate::model::{Claim, ClaimStatus, Evidence, ResourceObject, ResourcePayload};
@@ -15,6 +16,7 @@ pub(super) struct AuthorityRetentionRecordSource {
     authority: Arc<dyn AuthorityReadSnapshot>,
     table: RetentionTable,
     snapshot: u64,
+    work: SharedResourceBudget,
 }
 
 /// Schedule and Chunk are disjoint projections of Resource payload kinds.
@@ -23,12 +25,14 @@ pub(super) fn scan_resources_fused(
     authority: &dyn AuthorityReadSnapshot,
     snapshot: u64,
     deadline: Deadline,
+    work: &SharedResourceBudget,
     sink: &mut RetentionExternalRecordSink<'_>,
 ) -> CommonResult<bool> {
     deadline.check()?;
+    let options = scan_options(deadline, work)?;
     let mut downstream = None;
     let mut continuing = true;
-    let result = authority.visit_current_resources(deadline, &mut |resource| {
+    let result = authority.visit_current_resources_with_budget(&options, &mut |resource| {
         let projected = (|| {
             deadline.check()?;
             let table = if matches!(&resource.payload, ResourcePayload::Chunk { .. }) {
@@ -52,11 +56,13 @@ impl AuthorityRetentionRecordSource {
         authority: Arc<dyn AuthorityReadSnapshot>,
         table: RetentionTable,
         snapshot: u64,
+        work: SharedResourceBudget,
     ) -> Self {
         Self {
             authority,
             table,
             snapshot,
+            work,
         }
     }
 
@@ -66,13 +72,14 @@ impl AuthorityRetentionRecordSource {
         sink: &mut RetentionExternalRecordSink<'_>,
     ) -> CommonResult<()> {
         let mut downstream = None;
-        let result = self
-            .authority
-            .visit_current_resources(deadline, &mut |resource| {
-                let projected = project_resource(self.table, self.snapshot, resource)
-                    .and_then(|record| emit(record, sink));
-                bridge(projected, &mut downstream)
-            });
+        let options = scan_options(deadline, &self.work)?;
+        let result =
+            self.authority
+                .visit_current_resources_with_budget(&options, &mut |resource| {
+                    let projected = project_resource(self.table, self.snapshot, resource)
+                        .and_then(|record| emit(record, sink));
+                    bridge(projected, &mut downstream)
+                });
         finish_bridge(result, downstream)
     }
 
@@ -82,9 +89,10 @@ impl AuthorityRetentionRecordSource {
         sink: &mut RetentionExternalRecordSink<'_>,
     ) -> CommonResult<()> {
         let mut downstream = None;
+        let options = scan_options(deadline, &self.work)?;
         let result = self
             .authority
-            .visit_current_evidence(deadline, &mut |evidence| {
+            .visit_current_evidence_with_budget(&options, &mut |evidence| {
                 let projected =
                     project_evidence(self.snapshot, evidence).and_then(|record| emit(record, sink));
                 bridge(projected, &mut downstream)
@@ -98,11 +106,23 @@ impl AuthorityRetentionRecordSource {
         sink: &mut RetentionExternalRecordSink<'_>,
     ) -> CommonResult<()> {
         let mut downstream = None;
-        let result = self.authority.visit_current_claims(deadline, &mut |claim| {
-            bridge(project_claim(self.snapshot, claim, sink), &mut downstream)
-        });
+        let options = scan_options(deadline, &self.work)?;
+        let result = self
+            .authority
+            .visit_current_claims_with_budget(&options, &mut |claim| {
+                bridge(project_claim(self.snapshot, claim, sink), &mut downstream)
+            });
         finish_bridge(result, downstream)
     }
+}
+
+fn scan_options(deadline: Deadline, work: &SharedResourceBudget) -> CommonResult<TypeScanOptions> {
+    let deadline = deadline.min(work.snapshot()?.deadline);
+    deadline.check()?;
+    Ok(TypeScanOptions {
+        deadline,
+        work: work.clone(),
+    })
 }
 
 impl fmt::Debug for AuthorityRetentionRecordSource {

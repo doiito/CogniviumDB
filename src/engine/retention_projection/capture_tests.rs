@@ -99,14 +99,6 @@ impl AuthorityReadSnapshot for Snapshot {
         }
         Ok(())
     }
-    fn visit_current_evidence(
-        &self,
-        _: Deadline,
-        _: &mut AuthorityEvidenceVisitor<'_>,
-    ) -> crate::Result<()> {
-        self.0.evidence.fetch_add(1, Ordering::Relaxed);
-        Ok(())
-    }
     fn visit_current_claims(
         &self,
         _: Deadline,
@@ -114,6 +106,43 @@ impl AuthorityReadSnapshot for Snapshot {
     ) -> crate::Result<()> {
         self.0.claims.fetch_add(1, Ordering::Relaxed);
         Ok(())
+    }
+
+    fn visit_current_resources_with_budget(
+        &self,
+        options: &cognivium_storage_api::TypeScanOptions,
+        visitor: &mut AuthorityResourceVisitor<'_>,
+    ) -> crate::Result<()> {
+        options
+            .work
+            .with_budget(|budget| budget.consume_candidates(3))
+            .map_err(budget_error)?;
+        self.visit_current_resources(options.deadline, visitor)
+    }
+
+    fn visit_current_evidence_with_budget(
+        &self,
+        options: &cognivium_storage_api::TypeScanOptions,
+        _: &mut AuthorityEvidenceVisitor<'_>,
+    ) -> crate::Result<()> {
+        options
+            .work
+            .with_budget(|budget| budget.consume_candidates(1))
+            .map_err(budget_error)?;
+        self.0.evidence.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+
+    fn visit_current_claims_with_budget(
+        &self,
+        options: &cognivium_storage_api::TypeScanOptions,
+        visitor: &mut AuthorityClaimVisitor<'_>,
+    ) -> crate::Result<()> {
+        options
+            .work
+            .with_budget(|budget| budget.consume_candidates(1))
+            .map_err(budget_error)?;
+        self.visit_current_claims(options.deadline, visitor)
     }
     fn observation(&self, _: &str, _: &str) -> crate::Result<Observation> {
         panic!("unexpected point read")
@@ -160,6 +189,7 @@ fn retention_fixed_source_fuses_resource_visits_and_matches_separate_table_oracl
         3,
         &memory,
         Deadline::unbounded(),
+        super::capture::test_source_work(&memory, Deadline::unbounded()),
     )
     .unwrap();
     let mut fused = Vec::new();
@@ -219,6 +249,7 @@ fn retention_fixed_source_stop_and_error_do_not_visit_later_domains() {
             3,
             &memory,
             Deadline::unbounded(),
+            super::capture::test_source_work(&memory, Deadline::unbounded()),
         )
         .unwrap();
         let mut seen = 0;
@@ -256,7 +287,13 @@ fn retention_fixed_source_stop_and_error_do_not_visit_later_domains() {
 fn retention_fixed_source_preflight_rejects_before_capture() {
     for case in 0..3 {
         let counts = Arc::new(Counts::default());
-        let memory = SharedMemoryBudget::new(if case == 0 { 1 } else { 1024 * 1024 });
+        let memory = SharedMemoryBudget::new(1024 * 1024);
+        let work = super::capture::test_source_work(&memory, Deadline::unbounded());
+        let occupied = (case == 0).then(|| {
+            memory
+                .reserve(memory.usage().limit - memory.usage().used - 1)
+                .unwrap()
+        });
         let deadline = if case == 1 {
             Deadline::after(Duration::ZERO)
         } else {
@@ -267,12 +304,63 @@ fn retention_fixed_source_preflight_rejects_before_capture() {
                 &Repository(counts.clone()),
                 if case == 2 { 0 } else { 3 },
                 &memory,
-                deadline
+                deadline,
+                work,
             )
             .is_err()
         );
         assert_eq!(counts.captures.load(Ordering::Relaxed), 0);
         assert_eq!(counts.drops.load(Ordering::Relaxed), 0);
+        drop(occupied);
         assert_eq!(memory.usage().used, 0);
+    }
+}
+
+fn budget_error(error: StableError) -> crate::Error {
+    crate::Error::Backpressure {
+        code: error.code,
+        message: error.message,
+    }
+}
+
+#[test]
+fn retention_fixed_source_rejects_foreign_extended_and_exhausted_work_before_capture() {
+    for case in 0..3 {
+        let counts = Arc::new(Counts::default());
+        let memory = SharedMemoryBudget::new(1024 * 1024);
+        let foreign = SharedMemoryBudget::new(1024 * 1024);
+        let budget_deadline = Deadline::after(Duration::from_secs(5));
+        let work = cognivium_common::SharedResourceBudget::new(
+            cognivium_common::ResourceBudget::new(
+                if case == 2 { 0 } else { 100 },
+                0,
+                budget_deadline,
+            ),
+            if case == 0 { &foreign } else { &memory },
+        )
+        .unwrap();
+        let error = capture_authority_retention_source(
+            &Repository(counts.clone()),
+            3,
+            &memory,
+            if case == 1 {
+                Deadline::unbounded()
+            } else {
+                budget_deadline
+            },
+            work,
+        )
+        .unwrap_err();
+        assert_eq!(
+            error.code,
+            if case == 2 {
+                "BUDGET_EXCEEDED"
+            } else {
+                "RETENTION_AUTHORITY_CONTRACT"
+            }
+        );
+        assert_eq!(counts.captures.load(Ordering::Relaxed), 0);
+        assert_eq!(memory.usage().used, 0);
+        assert_eq!(foreign.usage().used, 0);
     }
 }

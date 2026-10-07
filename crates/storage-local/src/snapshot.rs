@@ -4,14 +4,14 @@ use crate::read_view::{FileReadView, PointReadCounters};
 use cognivium_common::{Result, StableError};
 use cognivium_storage_api::{
     IdRangePage, IdRangePageRequest, PointBatchOptions, SnapshotBatchVisitor, SnapshotReader,
-    SnapshotRow, StorageCodecReadWork, StorageReadReceipt, StorageReadWork,
+    SnapshotRow, StorageCodecReadWork, StorageReadReceipt, StorageReadWork, TypeScanOptions,
 };
 use cognivium_storage_columnar::{
     LazyPhysicalRow, LazyReadOperationObserver, LazyReadOperationReceipt, RowOperation,
 };
 use cognivium_storage_delta::{
-    DeltaSnapshot, RangeScanOptions, visit_visible_puts_in_range_readers,
-    visit_visible_puts_of_type_readers,
+    DeltaSnapshot, RangeScanOptions, TypeScanBudget, visit_visible_puts_in_range_readers,
+    visit_visible_puts_of_type_readers_with_budget,
 };
 use cognivium_types::{CommitSeq, ResourceId};
 
@@ -174,39 +174,17 @@ impl SnapshotReader for LocalSnapshot {
         batch_rows: usize,
         visitor: &mut SnapshotBatchVisitor<'_>,
     ) -> Result<()> {
-        if type_url.trim().is_empty() || batch_rows == 0 || batch_rows > 65_536 {
-            return Err(StableError::new(
-                "INVALID_SCAN_BATCH",
-                "type URL is required and scan batch rows must be between 1 and 65536",
-            ));
-        }
-        let readers = self
-            .files
-            .bases
-            .iter()
-            .map(Arc::as_ref)
-            .chain(self.files.runs.iter().map(|run| run.reader()))
-            .collect::<Vec<_>>();
-        visit_visible_puts_of_type_readers(
-            &readers,
-            &self.delta,
-            type_url,
-            self.seq,
-            batch_rows,
-            &mut |batch| {
-                let projected = batch
-                    .iter()
-                    .map(|row| SnapshotRow {
-                        resource_id: row.resource_id.clone(),
-                        commit_seq: row.commit_seq,
-                        type_url: row.type_url.clone(),
-                        schema_version: row.schema_version,
-                        payload: row.payload.clone(),
-                    })
-                    .collect::<Vec<_>>();
-                visitor(&projected)
-            },
-        )
+        self.scan_type_batches_impl(type_url, batch_rows, None, visitor)
+    }
+
+    fn scan_type_batches_with_options(
+        &self,
+        type_url: &str,
+        batch_rows: usize,
+        options: &TypeScanOptions,
+        visitor: &mut SnapshotBatchVisitor<'_>,
+    ) -> Result<()> {
+        self.scan_type_batches_impl(type_url, batch_rows, Some(options), visitor)
     }
 
     fn scan_id_range_page(&self, request: &IdRangePageRequest) -> Result<IdRangePage> {
@@ -305,6 +283,54 @@ pub(crate) fn storage_read_receipt(receipt: LazyReadOperationReceipt) -> Storage
                 decode_failures: codec.codec_decode.failures,
             },
         },
+    }
+}
+
+impl LocalSnapshot {
+    fn scan_type_batches_impl(
+        &self,
+        type_url: &str,
+        batch_rows: usize,
+        options: Option<&TypeScanOptions>,
+        visitor: &mut SnapshotBatchVisitor<'_>,
+    ) -> Result<()> {
+        if type_url.trim().is_empty() || batch_rows == 0 || batch_rows > 65_536 {
+            return Err(StableError::new(
+                "INVALID_SCAN_BATCH",
+                "type URL is required and scan batch rows must be between 1 and 65536",
+            ));
+        }
+        let readers = self
+            .files
+            .bases
+            .iter()
+            .map(Arc::as_ref)
+            .chain(self.files.runs.iter().map(|run| run.reader()))
+            .collect::<Vec<_>>();
+        visit_visible_puts_of_type_readers_with_budget(
+            &readers,
+            &self.delta,
+            type_url,
+            self.seq,
+            batch_rows,
+            options.map(|options| TypeScanBudget {
+                deadline: options.deadline,
+                work: &options.work,
+            }),
+            &mut |batch| {
+                let projected = batch
+                    .iter()
+                    .map(|row| SnapshotRow {
+                        resource_id: row.resource_id.clone(),
+                        commit_seq: row.commit_seq,
+                        type_url: row.type_url.clone(),
+                        schema_version: row.schema_version,
+                        payload: row.payload.clone(),
+                    })
+                    .collect::<Vec<_>>();
+                visitor(&projected)
+            },
+        )
     }
 }
 

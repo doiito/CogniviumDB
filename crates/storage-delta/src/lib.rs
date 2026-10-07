@@ -18,9 +18,10 @@ pub use cursor::{
 };
 pub use memtable::{DeltaCursor, DeltaLimits, DeltaMemTable, DeltaSnapshot, SharedDeltaRow};
 pub use merge::{
-    RangeScanOptions, visible_puts_of_type, visible_puts_of_type_sources, visible_rows,
-    visible_rows_readers, visible_rows_sources, visit_visible_puts_in_range_readers,
-    visit_visible_puts_of_type_readers, visit_visible_puts_of_type_sources,
+    RangeScanOptions, TypeScanBudget, visible_puts_of_type, visible_puts_of_type_sources,
+    visible_rows, visible_rows_readers, visible_rows_sources, visit_visible_puts_in_range_readers,
+    visit_visible_puts_of_type_readers, visit_visible_puts_of_type_readers_with_budget,
+    visit_visible_puts_of_type_sources,
 };
 pub use point::{visible_row, visible_row_readers, visible_row_sources};
 pub use run::{
@@ -30,6 +31,7 @@ pub use selection::{PhysicalInput, RowSelection, SelectedSegmentCursor};
 
 #[cfg(test)]
 mod tests {
+    mod source_work;
     use std::sync::Arc;
 
     use cognivium_storage_columnar::{

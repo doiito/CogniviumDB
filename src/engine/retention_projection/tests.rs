@@ -27,6 +27,7 @@ fn retention_projection_work_plan_is_shared_checked_and_parent_governed() {
 }
 use super::capture::capture_authority_retention_source;
 use super::source::{project_claim, project_resource};
+mod source_work;
 use crate::engine::authority::AuthorityRepository;
 use crate::engine::{Database, DatabaseConfig};
 use crate::model::{
@@ -184,9 +185,14 @@ fn profiled_sources_are_pinned_to_disk_authority_and_ignore_engine_mirrors() {
 
     let memory = SharedMemoryBudget::new(512 * 1024 * 1024);
     let deadline = Deadline::after(Duration::from_secs(5));
-    let source =
-        capture_authority_retention_source(&db.storage, ingest.commit_seq, &memory, deadline)
-            .unwrap();
+    let source = capture_authority_retention_source(
+        &db.storage,
+        ingest.commit_seq,
+        &memory,
+        deadline,
+        super::capture::test_source_work(&memory, deadline),
+    )
+    .unwrap();
     let profiled = cognivium_retention_paged::build::profile_retention_generation_source(
         source, &memory, deadline,
     )
@@ -227,6 +233,7 @@ fn profiled_sources_are_pinned_to_disk_authority_and_ignore_engine_mirrors() {
         ingest.commit_seq,
         &memory,
         Deadline::unbounded(),
+        super::capture::test_source_work(&memory, Deadline::unbounded()),
     )
     .unwrap();
     let historical = cognivium_retention_paged::build::profile_retention_generation_source(
@@ -385,7 +392,14 @@ fn historical_authority_stream_and_downstream_failure_fail_closed() {
 
     let memory = SharedMemoryBudget::new(512 * 1024 * 1024);
     let deadline = Deadline::after(Duration::from_secs(5));
-    let source = capture_authority_retention_source(&db.storage, 2, &memory, deadline).unwrap();
+    let source = capture_authority_retention_source(
+        &db.storage,
+        2,
+        &memory,
+        deadline,
+        super::capture::test_source_work(&memory, deadline),
+    )
+    .unwrap();
     let profiled = cognivium_retention_paged::build::profile_retention_generation_source(
         source, &memory, deadline,
     )

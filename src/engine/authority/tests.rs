@@ -827,6 +827,49 @@ struct EmptyAuthorityRepository {
 
 struct EmptyAuthoritySnapshot;
 
+#[test]
+fn retention_governed_authority_defaults_refuse_without_spending_work() {
+    let memory = cognivium_common::SharedMemoryBudget::new(4096);
+    let options = cognivium_storage_api::TypeScanOptions {
+        deadline: Deadline::unbounded(),
+        work: cognivium_common::SharedResourceBudget::new(
+            ResourceBudget::new(10, 0, Deadline::unbounded()),
+            &memory,
+        )
+        .unwrap(),
+    };
+    let snapshot = EmptyAuthoritySnapshot;
+    assert!(matches!(
+        snapshot.visit_current_resources_with_budget(&options, &mut |_| panic!("no fallback")),
+        Err(Error::Conflict(_))
+    ));
+    assert!(matches!(
+        snapshot.visit_current_evidence_with_budget(&options, &mut |_| panic!("no fallback")),
+        Err(Error::Conflict(_))
+    ));
+    assert!(matches!(
+        snapshot.visit_current_claims_with_budget(&options, &mut |_| panic!("no fallback")),
+        Err(Error::Conflict(_))
+    ));
+    assert_eq!(options.work.snapshot().unwrap().remaining_candidates, 10);
+    drop(options);
+    assert_eq!(memory.usage().used, 0);
+}
+
+#[test]
+fn retention_source_work_exhaustion_is_not_authority_corruption() {
+    let error = super::read::authority_read_error(cognivium_common::StableError::new(
+        "BUDGET_EXCEEDED",
+        "source scan",
+    ));
+    assert!(matches!(error, Error::Backpressure { code, .. } if code == "BUDGET_EXCEEDED"));
+    let error = super::read::authority_read_error(cognivium_common::StableError::new(
+        "SCAN_BUDGET_CONTRACT",
+        "deadline",
+    ));
+    assert!(matches!(error, Error::Conflict(_)));
+}
+
 impl AuthorityRepository for EmptyAuthorityRepository {
     fn capture_authority(
         &self,
@@ -847,14 +890,6 @@ impl AuthorityReadSnapshot for EmptyAuthoritySnapshot {
         &self,
         _deadline: Deadline,
         _visitor: &mut AuthorityResourceVisitor<'_>,
-    ) -> Result<()> {
-        Ok(())
-    }
-
-    fn visit_current_evidence(
-        &self,
-        _deadline: Deadline,
-        _visitor: &mut AuthorityEvidenceVisitor<'_>,
     ) -> Result<()> {
         Ok(())
     }

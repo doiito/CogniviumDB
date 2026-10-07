@@ -22,19 +22,44 @@ pub(in crate::engine) trait AuthorityReadSnapshot: Send + Sync {
         visitor: &mut AuthorityResourceVisitor<'_>,
     ) -> Result<()>;
 
-    /// Streams immutable Evidence visible at the current durable head.
-    fn visit_current_evidence(
-        &self,
-        deadline: Deadline,
-        visitor: &mut AuthorityEvidenceVisitor<'_>,
-    ) -> Result<()>;
-
     /// Streams the current Claim winner for every logical Claim identity.
     fn visit_current_claims(
         &self,
         deadline: Deadline,
         visitor: &mut AuthorityClaimVisitor<'_>,
     ) -> Result<()>;
+
+    /// Governed full-source variants must account for physical inputs before
+    /// filtering, including resident history. Never emulate with emitted rows.
+    fn visit_current_resources_with_budget(
+        &self,
+        _options: &cognivium_storage_api::TypeScanOptions,
+        _visitor: &mut AuthorityResourceVisitor<'_>,
+    ) -> Result<()> {
+        Err(Error::Conflict(
+            "authority provider lacks governed Resource scans".into(),
+        ))
+    }
+
+    fn visit_current_evidence_with_budget(
+        &self,
+        _options: &cognivium_storage_api::TypeScanOptions,
+        _visitor: &mut AuthorityEvidenceVisitor<'_>,
+    ) -> Result<()> {
+        Err(Error::Conflict(
+            "authority provider lacks governed Evidence scans".into(),
+        ))
+    }
+
+    fn visit_current_claims_with_budget(
+        &self,
+        _options: &cognivium_storage_api::TypeScanOptions,
+        _visitor: &mut AuthorityClaimVisitor<'_>,
+    ) -> Result<()> {
+        Err(Error::Conflict(
+            "authority provider lacks governed Claim scans".into(),
+        ))
+    }
 
     /// Visits every durable record in `(after, through]` exactly once and in
     /// commit order from one fixed current-head storage snapshot.

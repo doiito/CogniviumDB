@@ -3,7 +3,8 @@
 use std::sync::Arc;
 
 use cognivium_common::{
-    Deadline, Digest, MemoryReservation, Result, SharedMemoryBudget, StableError,
+    Deadline, Digest, MemoryReservation, Result, SharedMemoryBudget, SharedResourceBudget,
+    StableError,
 };
 use cognivium_retention_api::source::{
     RetentionExternalRecordSink, RetentionExternalRecordSource, RetentionGenerationSource,
@@ -18,8 +19,14 @@ pub(in crate::engine) fn capture_authority_retention_source(
     durable_head: u64,
     memory: &SharedMemoryBudget,
     deadline: Deadline,
+    source_work: SharedResourceBudget,
 ) -> Result<Arc<dyn RetentionGenerationSource>> {
     deadline.check()?;
+    if !source_work.shares_parent_memory(memory) || source_work.snapshot()?.deadline != deadline {
+        return Err(contract(
+            "retention source budget parent or deadline differs from capture",
+        ));
+    }
     if durable_head == 0 {
         return Err(contract(
             "retention generation requires a non-zero authority head",
@@ -28,6 +35,7 @@ pub(in crate::engine) fn capture_authority_retention_source(
     // Metadata/pin ownership only. Storage retains its own physical accounting.
     let reservation =
         memory.reserve(std::mem::size_of::<AuthorityRetentionGenerationSource>() + 4096)?;
+    source_work.with_budget(|budget| budget.consume_candidates(1))?;
     let snapshot = repository
         .capture_authority(durable_head, durable_head)
         .map_err(authority_error)?;
@@ -47,6 +55,7 @@ pub(in crate::engine) fn capture_authority_retention_source(
         snapshot: snapshot.into(),
         binding,
         memory: memory.clone(),
+        source_work,
         _reservation: reservation,
     }))
 }
@@ -55,6 +64,7 @@ struct AuthorityRetentionGenerationSource {
     snapshot: Arc<dyn AuthorityReadSnapshot>,
     binding: RetentionAuthorityBinding,
     memory: SharedMemoryBudget,
+    source_work: SharedResourceBudget,
     _reservation: MemoryReservation,
 }
 
@@ -82,13 +92,16 @@ impl RetentionGenerationSource for AuthorityRetentionGenerationSource {
         sink: &mut RetentionExternalRecordSink<'_>,
     ) -> Result<()> {
         deadline.check()?;
-        AuthorityRetentionRecordSource::new(self.snapshot.clone(), table, self.binding.head).scan(
-            deadline,
-            &mut |record| {
-                deadline.check()?;
-                sink(record)
-            },
-        )?;
+        AuthorityRetentionRecordSource::new(
+            self.snapshot.clone(),
+            table,
+            self.binding.head,
+            self.source_work.clone(),
+        )
+        .scan(deadline, &mut |record| {
+            deadline.check()?;
+            sink(record)
+        })?;
         deadline.check()
     }
 
@@ -98,7 +111,13 @@ impl RetentionGenerationSource for AuthorityRetentionGenerationSource {
         sink: &mut RetentionExternalRecordSink<'_>,
     ) -> Result<()> {
         deadline.check()?;
-        if !scan_resources_fused(self.snapshot.as_ref(), self.binding.head, deadline, sink)? {
+        if !scan_resources_fused(
+            self.snapshot.as_ref(),
+            self.binding.head,
+            deadline,
+            &self.source_work,
+            sink,
+        )? {
             return Ok(());
         }
         for table in [RetentionTable::Evidence, RetentionTable::Claim] {
@@ -117,4 +136,16 @@ impl RetentionGenerationSource for AuthorityRetentionGenerationSource {
 
 fn contract(message: &'static str) -> StableError {
     StableError::new("RETENTION_AUTHORITY_CONTRACT", message)
+}
+
+#[cfg(test)]
+pub(in crate::engine) fn test_source_work(
+    memory: &SharedMemoryBudget,
+    deadline: Deadline,
+) -> SharedResourceBudget {
+    SharedResourceBudget::new(
+        cognivium_common::ResourceBudget::new(1_000_000, 0, deadline),
+        memory,
+    )
+    .unwrap()
 }
