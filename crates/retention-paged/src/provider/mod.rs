@@ -10,7 +10,9 @@ mod table;
 #[cfg(test)]
 mod config_tests;
 
-pub use admission::{PagedRetentionOpenPlan, plan_paged_retention_open};
+pub use admission::{
+    PAGED_RETENTION_PROVIDER_ID, PagedRetentionOpenPlan, plan_paged_retention_open,
+};
 pub use config::{
     MAX_PAGED_RETENTION_CONFIG_WIRE_BYTES, PAGED_RETENTION_CONFIG_WIRE_VERSION,
     PagedRetentionProviderConfig, PagedRetentionQueryLimits,

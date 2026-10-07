@@ -18,7 +18,7 @@ use cognivium_index_artifact_local::LocalArtifactStore;
 use cognivium_page_codec::{PageCodecKey, PageCodecRuntime};
 use cognivium_retention_api::{
     RetentionAuthorityBinding, RetentionCapability, RetentionCapabilitySet, RetentionDescriptor,
-    RetentionFormatVersion, RetentionProvider, RetentionVerificationReport, RetentionWatermark,
+    RetentionFormatVersion, RetentionVerificationReport, RetentionWatermark,
 };
 use cognivium_retention_catalog::{
     RetentionActivation, RetentionArtifactBinding, RetentionCatalog, RetentionGenerationRecord,
@@ -36,7 +36,7 @@ use cognivium_retention_paged::generation::{
     RetentionGenerationScrubConfig, RetentionRelationshipScrubConfig,
 };
 use cognivium_retention_paged::provider::{
-    PagedRetentionProviderConfig, PagedRetentionQueryLimits, PagedRetentionResources,
+    PagedRetentionProviderConfig, PagedRetentionQueryLimits,
 };
 use cognivium_retention_paged::publication::{
     RetentionGenerationPublicationReceipt, RetentionGenerationWorkspaceProducer,
@@ -410,8 +410,7 @@ fn artifact_request(id: &str, retention_until: i64) -> ResourceWriteRequest {
 
 fn runtime(memory: &SharedMemoryBudget) -> ActiveRetentionRuntime {
     let codecs = PageCodecRuntime::with_builtins(memory.clone()).unwrap();
-    let resources = PagedRetentionResources::new(memory.clone(), codecs).unwrap();
-    ActiveRetentionRuntime::new(RetentionRuntimeConfig::default(), resources).unwrap()
+    super::with_paged_defaults(RetentionRuntimeConfig::default(), memory.clone(), codecs).unwrap()
 }
 
 fn commit_catalog(db: &Database, key: &str, operation: IntegrationOperation) -> u64 {
@@ -459,6 +458,8 @@ fn unavailable_extension_codec_fails_before_artifact_or_authority_io() {
     let store = LocalArtifactStore::open(root.path().join("artifacts")).unwrap();
     let memory = SharedMemoryBudget::new(512 * 1024 * 1024);
     let runtime = runtime(&memory);
+    let registry_bytes = memory.usage().used;
+    assert!(registry_bytes > 0);
     let error = runtime
         .restore_active(
             &active_catalog(PageCodecKey::new(1_024, 1)),
@@ -475,6 +476,40 @@ fn unavailable_extension_codec_fails_before_artifact_or_authority_io() {
         Some("RETENTION_RUNTIME_CORRUPTION")
     );
     assert_eq!(store.range_read_snapshot(), Default::default());
+    assert_eq!(memory.usage().used, registry_bytes);
+    drop(runtime);
+    assert_eq!(memory.usage().used, 0);
+}
+
+#[test]
+fn retention_factory_unknown_provider_and_memory_pressure_fail_before_io() {
+    let root = persistent_directory();
+    let store = LocalArtifactStore::open(root.path().join("artifacts")).unwrap();
+    let memory = SharedMemoryBudget::new(512 * 1024 * 1024);
+    let runtime = runtime(&memory);
+    let baseline = memory.usage().used;
+    let catalog = active_catalog(PageCodecKey::new(
+        cognivium_page_codec::CODEC_RAW,
+        cognivium_page_codec::BUILTIN_CODEC_VERSION,
+    ));
+    let mut unknown = catalog.active().unwrap().unwrap();
+    unknown.descriptor.provider = ProviderId::parse("retention.unregistered").unwrap();
+    let error = runtime
+        .restore_active_snapshot(Some(unknown), CommitSeq(2), &store, &NeverAuthority, || {
+            panic!("revalidate must not follow rejected admission")
+        })
+        .unwrap_err();
+    assert!(matches!(error, crate::Error::Corruption { .. }));
+    assert_eq!(memory.usage().used, baseline);
+    let held = memory.reserve(memory.usage().limit - baseline - 8).unwrap();
+    let error = runtime
+        .restore_active(&catalog, CommitSeq(2), &store, &NeverAuthority)
+        .unwrap_err();
+    assert!(matches!(error, crate::Error::Backpressure { .. }));
+    drop(held);
+    assert_eq!(store.range_read_snapshot(), Default::default());
+    assert_eq!(memory.usage().used, baseline);
+    drop(runtime);
     assert_eq!(memory.usage().used, 0);
 }
 

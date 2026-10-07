@@ -38,9 +38,7 @@ pub use tree_scrub::{
 
 use cognivium_common::StableError;
 
-pub const MAX_STRING_BYTES: usize = 4_096;
-pub const MAX_KEY_BYTES: usize = 32 * 1_024;
-pub const MAX_VALUE_BYTES: usize = 16 * 1_024;
+pub use cognivium_retention_api::canonical::{MAX_KEY_BYTES, MAX_STRING_BYTES, MAX_VALUE_BYTES};
 
 fn corrupt(message: impl Into<String>) -> StableError {
     StableError::new("PAGED_RETENTION_CORRUPT", message)

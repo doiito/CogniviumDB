@@ -2,6 +2,7 @@
 
 pub mod build;
 pub mod delta;
+pub mod factory;
 pub mod format;
 pub mod generation;
 pub mod provider;

@@ -2,15 +2,9 @@ use std::fmt::Debug;
 
 use cognivium_common::Result;
 
-use crate::format::{DataPageLocator, RetentionRecord};
+use crate::format::DataPageLocator;
 
-pub trait RetentionRecordCursor: Debug + Send {
-    fn next_record(&mut self) -> Result<Option<RetentionRecord>>;
-}
-
-pub trait RetentionRecordSource: Debug + Send + Sync {
-    fn open(&self) -> Result<Box<dyn RetentionRecordCursor>>;
-}
+pub use cognivium_retention_api::source::{RetentionRecordCursor, RetentionRecordSource};
 
 pub trait DataPageLocatorCursor: Debug + Send {
     fn next_locator(&mut self) -> Result<Option<DataPageLocator>>;

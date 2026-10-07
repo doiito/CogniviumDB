@@ -13,6 +13,7 @@ cognivium-index-api = { path = "../index-api" }
 cognivium-page-codec = { path = "../page-codec" }
 cognivium-persistent-map = { path = "../persistent-map" }
 cognivium-retention-api = { path = "../retention-api" }
+cognivium-retention-runtime = { path = "../retention-runtime" }
 cognivium-types = { path = "../types" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"

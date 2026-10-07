@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use cognivium_retention_paged::delta::RetentionDeltaConfig;
+use cognivium_retention_api::delta::RetentionDeltaLimits;
 
 use crate::{Error, Result};
 
@@ -77,8 +77,8 @@ impl RetentionRuntimeConfig {
         Ok(())
     }
 
-    pub(super) fn delta(self) -> RetentionDeltaConfig {
-        RetentionDeltaConfig {
+    pub(super) fn delta(self) -> RetentionDeltaLimits {
+        RetentionDeltaLimits {
             maximum_entries: self.maximum_delta_entries,
             maximum_batch_mutations: self.maximum_delta_mutations_per_commit,
             maximum_overlay_bytes: self.maximum_delta_overlay_bytes,

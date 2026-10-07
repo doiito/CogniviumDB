@@ -12,6 +12,19 @@ use cognivium_types::CommitSeq;
 
 use super::catch_up::{RetentionCatchUpConfig, catch_up_retention_delta};
 use super::delta::project_delta_batch;
+
+#[test]
+fn retention_projection_work_plan_is_shared_checked_and_parent_governed() {
+    let bytes = super::delta::projection_scratch_bytes(32).unwrap();
+    assert_eq!(
+        bytes,
+        2 * cognivium_retention_api::delta::retention_delta_preparation_bytes(32).unwrap()
+    );
+    assert!(super::delta::projection_scratch_bytes(usize::MAX).is_err());
+    let parent = SharedMemoryBudget::new(bytes - 1);
+    assert!(parent.reserve(bytes).is_err());
+    assert_eq!(parent.usage().used, 0);
+}
 use super::profile::profile_authority_retention_sources;
 use super::source::{project_claim, project_resource};
 use crate::engine::authority::AuthorityRepository;

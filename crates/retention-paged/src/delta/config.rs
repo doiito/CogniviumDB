@@ -13,6 +13,16 @@ pub struct RetentionDeltaConfig {
     pub maximum_overlay_bytes: usize,
 }
 
+impl From<cognivium_retention_api::delta::RetentionDeltaLimits> for RetentionDeltaConfig {
+    fn from(limits: cognivium_retention_api::delta::RetentionDeltaLimits) -> Self {
+        Self {
+            maximum_entries: limits.maximum_entries,
+            maximum_batch_mutations: limits.maximum_batch_mutations,
+            maximum_overlay_bytes: limits.maximum_overlay_bytes,
+        }
+    }
+}
+
 impl RetentionDeltaConfig {
     pub fn validate(self) -> Result<()> {
         if self.maximum_entries == 0
@@ -40,24 +50,7 @@ impl RetentionDeltaConfig {
         if mutations > self.maximum_batch_mutations {
             return Err(limit("retention delta batch exceeds its mutation limit"));
         }
-        let record_strings = checked_mul(MAX_STRING_BYTES, 3, "record strings")?;
-        let copied_keys = checked_mul(MAX_KEY_BYTES, 2, "copied encoded keys")?;
-        let allocation_overhead = checked_mul(ALLOCATION_OVERHEAD, 10, "allocations")?;
-        let per_mutation = [
-            size_of::<RetentionRecord>(),
-            size_of::<Vec<u8>>() * 2,
-            record_strings,
-            copied_keys,
-            MAX_VALUE_BYTES,
-            allocation_overhead,
-        ]
-        .into_iter()
-        .try_fold(0_usize, |total, value| {
-            total
-                .checked_add(value)
-                .ok_or_else(|| limit("retention delta apply scratch overflow"))
-        })?;
-        checked_mul(per_mutation, mutations, "apply scratch")
+        cognivium_retention_api::delta::retention_delta_preparation_bytes(mutations)
     }
 
     pub fn verify_scratch_bytes(self) -> Result<usize> {
@@ -125,8 +118,4 @@ pub(super) fn corrupt(message: impl Into<String>) -> StableError {
 
 pub(super) fn limit(message: impl Into<String>) -> StableError {
     StableError::new("RETENTION_DELTA_LIMIT", message)
-}
-
-pub(super) fn sequence(message: impl Into<String>) -> StableError {
-    StableError::new("RETENTION_DELTA_SEQUENCE", message)
 }

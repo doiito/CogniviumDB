@@ -150,14 +150,60 @@ fn lineage_is_canonical_order_independent_and_commits_empty_batches() {
     assert_eq!(left.lineage().unwrap().watermark(), CommitSeq(11));
 
     forward[0] = RetentionDeltaMutation::Put(schedule("different", 10));
-    let changed = RetentionDeltaLineage::initial(CommitSeq(9))
-        .advance(&RetentionDeltaBatch {
+    let changed = advance(
+        RetentionDeltaLineage::initial(CommitSeq(9)),
+        &RetentionDeltaBatch {
             expected_previous: CommitSeq(9),
             commit_seq: CommitSeq(10),
             mutations: forward,
-        })
-        .unwrap();
+        },
+    );
     assert_ne!(changed, right.lineage().unwrap());
+}
+
+#[test]
+fn lineage_fixed_vectors_cover_four_tables_mixed_empty_and_sequence_edge() {
+    let initial = RetentionDeltaLineage::initial(CommitSeq(9));
+    let four = advance(
+        initial,
+        &RetentionDeltaBatch {
+            expected_previous: CommitSeq(9),
+            commit_seq: CommitSeq(10),
+            mutations: all_tables(10),
+        },
+    );
+    let mixed = advance(
+        four,
+        &RetentionDeltaBatch {
+            expected_previous: CommitSeq(10),
+            commit_seq: CommitSeq(11),
+            mutations: vec![
+                RetentionDeltaMutation::Delete(schedule("artifact", 10).key().clone()),
+                RetentionDeltaMutation::Put(schedule("新\0artifact", 11)),
+            ],
+        },
+    );
+    let empty = advance(
+        mixed,
+        &RetentionDeltaBatch::empty(CommitSeq(11), CommitSeq(12)),
+    );
+    let edge = advance(
+        RetentionDeltaLineage::initial(CommitSeq(u64::MAX - 1)),
+        &RetentionDeltaBatch::empty(CommitSeq(u64::MAX - 1), CommitSeq(u64::MAX)),
+    );
+    let expected = [
+        "eda8022b421c822efd437a27a98e40bd5ae8653cea0b56813521e43243353652",
+        "91c64fb7c9a00e4bf8b6497b7b5458d5d06cd3c4b74571d887b5bb66c9ad201d",
+        "99aa595c3e2c21636bfecb749c7088bb5a613fda93b645273545eb963cf02a68",
+        "8f322b0f2f53b2fa8a59c9c63c8d88a2fee3a8b07800a48363e7b5be31c9789b",
+        "bebd502c42ae3b8da385d70498368baad3bf0c3d284892b18a92bbeec42824d7",
+    ];
+    for (value, digest) in [initial, four, mixed, empty, edge]
+        .into_iter()
+        .zip(expected)
+    {
+        assert_eq!(value.digest().value, digest);
+    }
 }
 
 #[test]
@@ -504,4 +550,22 @@ fn arithmetic_extremes_and_exhausted_sequence_fail_closed() {
         "RETENTION_DELTA_SEQUENCE"
     );
     assert_eq!(store.snapshot().unwrap().watermark(), CommitSeq(u64::MAX));
+}
+
+fn prepared(
+    batch: &RetentionDeltaBatch,
+) -> cognivium_retention_api::delta::PreparedRetentionDeltaBatch {
+    cognivium_retention_api::delta::PreparedRetentionDeltaBatch::prepare(
+        batch,
+        16,
+        &SharedMemoryBudget::new(16 * 1024 * 1024),
+        Deadline::unbounded(),
+    )
+    .unwrap()
+}
+
+fn advance(lineage: RetentionDeltaLineage, batch: &RetentionDeltaBatch) -> RetentionDeltaLineage {
+    lineage
+        .advance(&prepared(batch), Deadline::unbounded())
+        .unwrap()
 }

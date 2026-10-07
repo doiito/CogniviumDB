@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use cognivium_common::{ResourceBudget, Result, StableError};
 use cognivium_page_codec::PageCodecRuntime;
+use cognivium_retention_api::delta::{RetentionDeltaTarget, RetentionMutableProvider};
 use cognivium_retention_api::{
     ArtifactRetentionCandidate, ArtifactRetentionCursor, ChunkRetentionDependency,
     ClaimRetentionDependency, RetentionDependency, RetentionDependencyLimits,
@@ -32,6 +33,12 @@ pub struct PagedRetentionOverlayProvider {
 pub struct PagedRetentionOverlayOpen {
     pub provider: PagedRetentionOverlayProvider,
     pub base_verification: RetentionVerificationReport,
+}
+
+impl RetentionMutableProvider for PagedRetentionOverlayProvider {
+    fn delta_target(&self) -> &dyn RetentionDeltaTarget {
+        self.delta.as_ref()
+    }
 }
 
 impl PagedRetentionOverlayProvider {
