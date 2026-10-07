@@ -70,3 +70,15 @@ wire、publication digest 和旧失败日志保留。严格 Clippy/固定 ARM64 
 谓词：必须 full_artifact、checked_bytes>0；零页只允许 checked_artifacts/dependencies
 同时为零。实际八文件 Manifest/hash/结构验证不省略，非空却声称零页仍拒绝。
 原零页负例补上非空计数，避免误把合法空代当损坏；不是取消完整验证要求。
+
+## 6. 可信回调与所有权验证边界
+
+SharedResourceBudget 面向编译期可信的同步算法，with_budget 为复用既有算法借出
+`&mut ResourceBudget`。回调必须只通过 consume/ensure/check 消耗或检查预算，不得替换
+或克隆该借用值进行独立工作。入口/出口检查能发现可观察的余额增加和期限延长，但不是
+任意原生插件的隔离机制，不能发现回调内部先消费再恢复原值；禁止声称它提供恶意代码
+沙箱。当前生产 staging/final-open 路径直接借用同一账本，不重置或克隆借用值。
+
+验证补充两个真实所有权边界：外部 source owner 释放后，Prepared 仍保留 snapshot pin
+直到最终验证完成；未注入 build services 的工厂在源扫描前明确拒绝构建，但能从真实
+已发布代际重新打开并完整验证。两者不得通过放宽资源上限、期限或伪造成功来通过。
