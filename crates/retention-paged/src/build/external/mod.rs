@@ -1,9 +1,11 @@
 mod generation;
 mod plan;
+mod profile;
 mod source;
 mod table;
 
 pub use plan::{RetentionExternalTableBuildPlan, plan_external_retention_table};
+pub use profile::{ProfiledRetentionGenerationSources, profile_retention_generation_source};
 pub use source::{
     RetentionExternalRecordSink, RetentionExternalRecordSource, RetentionExternalTableSource,
     RetentionExternalTableSourceShape, profile_external_retention_source,
@@ -13,6 +15,8 @@ pub use table::{
     build_external_retention_table,
 };
 
+#[cfg(test)]
+mod profile_tests;
 #[cfg(test)]
 mod tests;
 pub use generation::{

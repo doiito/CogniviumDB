@@ -47,7 +47,7 @@ use cognivium_types::{CommitSeq, Generation, IndexId, ProviderId, TenantId};
 use tower::ServiceExt;
 
 use crate::engine::authority::{AuthorityReadSnapshot, AuthorityRepository};
-use crate::engine::retention_projection::profile::profile_authority_retention_sources;
+use crate::engine::retention_projection::capture::capture_authority_retention_source;
 use crate::engine::{Database, DatabaseConfig};
 use crate::model::IntegrationOperation;
 use crate::model::{ArtifactRetentionReapRequest, ResourcePayload, ResourceWriteRequest};
@@ -551,16 +551,17 @@ fn persistent_artifact_is_scrubbed_caught_up_installed_and_reused_without_second
     db.ingest("tenant", "retention-runtime-claim", observation)
         .unwrap();
 
-    let profiled = profile_authority_retention_sources(
-        &db.storage,
-        3,
-        Deadline::after(Duration::from_secs(10)),
+    let build_memory = SharedMemoryBudget::new(512 * 1024 * 1024);
+    let deadline = Deadline::after(Duration::from_secs(10));
+    let source =
+        capture_authority_retention_source(&db.storage, 3, &build_memory, deadline).unwrap();
+    let profiled = cognivium_retention_paged::build::profile_retention_generation_source(
+        source,
+        &build_memory,
+        deadline,
     )
     .unwrap();
-    let authority = RetentionAuthorityBinding {
-        head: profiled.source_head,
-        source_digest: Digest::from_blake3_bytes(profiled.source_digest),
-    };
+    let authority = profiled.authority.clone();
     let configuration = provider_config(PageCodecKey::lz4_fast(), 3);
     let provider_wire = configuration.encode_canonical().unwrap();
     let descriptor = descriptor(&provider_wire);
@@ -581,7 +582,6 @@ fn persistent_artifact_is_scrubbed_caught_up_installed_and_reused_without_second
         },
     };
 
-    let build_memory = SharedMemoryBudget::new(512 * 1024 * 1024);
     let build_codecs = PageCodecRuntime::with_builtins(build_memory.clone()).unwrap();
     let build_resources = RetentionBuildResources::new(
         build_memory.clone(),

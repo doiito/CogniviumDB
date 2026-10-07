@@ -53,6 +53,22 @@ pub enum RetentionRecord {
 }
 
 impl RetentionRecord {
+    /// Latest authority sequence referenced by this record, without encoding.
+    pub const fn latest_system_from(&self) -> u64 {
+        match self {
+            Self::Schedule { value, .. } => value.artifact_system_from,
+            Self::Chunk { value, .. } => value.chunk_system_from,
+            Self::Evidence { value, .. } => {
+                if value.artifact_system_from > value.evidence_system_from {
+                    value.artifact_system_from
+                } else {
+                    value.evidence_system_from
+                }
+            }
+            Self::Claim { value, .. } => value.claim_system_from,
+        }
+    }
+
     pub const fn table(&self) -> RetentionTable {
         match self {
             Self::Schedule { .. } => RetentionTable::Schedule,

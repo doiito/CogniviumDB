@@ -25,7 +25,7 @@ fn retention_projection_work_plan_is_shared_checked_and_parent_governed() {
     assert!(parent.reserve(bytes).is_err());
     assert_eq!(parent.usage().used, 0);
 }
-use super::profile::profile_authority_retention_sources;
+use super::capture::capture_authority_retention_source;
 use super::source::{project_claim, project_resource};
 use crate::engine::authority::AuthorityRepository;
 use crate::engine::{Database, DatabaseConfig};
@@ -182,14 +182,20 @@ fn profiled_sources_are_pinned_to_disk_authority_and_ignore_engine_mirrors() {
         )
     };
 
-    let profiled = profile_authority_retention_sources(
-        &db.storage,
-        ingest.commit_seq,
-        Deadline::after(Duration::from_secs(5)),
+    let memory = SharedMemoryBudget::new(512 * 1024 * 1024);
+    let deadline = Deadline::after(Duration::from_secs(5));
+    let source =
+        capture_authority_retention_source(&db.storage, ingest.commit_seq, &memory, deadline)
+            .unwrap();
+    let profiled = cognivium_retention_paged::build::profile_retention_generation_source(
+        source, &memory, deadline,
     )
     .unwrap();
-    assert_eq!(profiled.source_head, ingest.commit_seq);
-    assert_ne!(profiled.source_digest, [0; 32]);
+    assert_eq!(profiled.authority.head, ingest.commit_seq);
+    assert_ne!(
+        profiled.authority.source_digest,
+        Digest::from_blake3_bytes([0; 32])
+    );
     assert_eq!(profiled.tables.schedule.shape().records, 1);
     assert_eq!(profiled.tables.chunk.shape().records, 1);
     assert_eq!(profiled.tables.evidence.shape().records, 1);
@@ -214,6 +220,26 @@ fn profiled_sources_are_pinned_to_disk_authority_and_ignore_engine_mirrors() {
     let chunks = collect(&profiled.tables.chunk);
     let evidence = collect(&profiled.tables.evidence);
     let claims = collect(&profiled.tables.claim);
+    // Capturing the same target after later writes must still select its
+    // durable storage snapshot, not the new head or emptied Engine mirrors.
+    let historical = capture_authority_retention_source(
+        &db.storage,
+        ingest.commit_seq,
+        &memory,
+        Deadline::unbounded(),
+    )
+    .unwrap();
+    let historical = cognivium_retention_paged::build::profile_retention_generation_source(
+        historical,
+        &memory,
+        Deadline::unbounded(),
+    )
+    .unwrap();
+    assert_eq!(historical.authority, profiled.authority);
+    assert_eq!(collect(&historical.tables.schedule), schedule);
+    assert_eq!(collect(&historical.tables.chunk), chunks);
+    assert_eq!(collect(&historical.tables.evidence), evidence);
+    assert_eq!(collect(&historical.tables.claim), claims);
     assert!(matches!(
         &schedule[0],
         RetentionRecord::Schedule {
@@ -357,10 +383,11 @@ fn historical_authority_stream_and_downstream_failure_fail_closed() {
         .unwrap_err();
     assert!(matches!(error, crate::Error::Conflict(_)));
 
-    let profiled = profile_authority_retention_sources(
-        &db.storage,
-        2,
-        Deadline::after(Duration::from_secs(5)),
+    let memory = SharedMemoryBudget::new(512 * 1024 * 1024);
+    let deadline = Deadline::after(Duration::from_secs(5));
+    let source = capture_authority_retention_source(&db.storage, 2, &memory, deadline).unwrap();
+    let profiled = cognivium_retention_paged::build::profile_retention_generation_source(
+        source, &memory, deadline,
     )
     .unwrap();
     let error = profiled
@@ -372,7 +399,7 @@ fn historical_authority_stream_and_downstream_failure_fail_closed() {
         })
         .unwrap_err();
     assert_eq!(error.code, "TEST_RETENTION_SINK");
-    assert_eq!(profiled.source_head, 2);
+    assert_eq!(profiled.authority.head, 2);
     assert_eq!(first.commit_seq, 1);
 }
 

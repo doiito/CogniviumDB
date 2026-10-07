@@ -105,7 +105,7 @@ gate_reject_matches 'architecture violation: retention logical API depends on a 
 gate_reject_matches 'architecture violation: pure retention projection depends on a physical implementation' \
   -n 'cognivium_retention_paged|cognivium_persistent_map|cognivium_page_codec' \
   src/engine/retention_projection/source.rs src/engine/retention_projection/delta.rs \
-  src/engine/retention_projection/catch_up.rs
+  src/engine/retention_projection/catch_up.rs src/engine/retention_projection/capture.rs
 
 gate_reject_matches 'architecture violation: retention runtime depends on a physical implementation or catalog' \
   -n 'cognivium[-_](retention[-_](paged|catalog)|page[-_]codec|persistent[-_]map|storage[-_]local)' \
