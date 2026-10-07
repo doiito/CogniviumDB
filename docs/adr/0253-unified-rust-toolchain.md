@@ -54,3 +54,20 @@ backup包通过。另一个负向用例曾隐含`TMPDIR=/tmp`，改为显式`/tm
 `steps=[]`；所提供云机为x86-64且块设备型号是`LOGICAL VOLUME`，不满足
 补齐原生ARM64或物理HDD认证的条件。详见
 [双原生架构验证记录](../NATIVE_ARCHITECTURE_GATE_VERIFICATION.md)。
+
+## 5. 本机固定编译链与多工作树缓存隔离
+
+本机 C/C++ 编译器继续固定为 `/usr/local/gcc-14.2.0/bin/gcc`、
+`/usr/local/gcc-14.2.0/bin/g++`，AR/RANLIB 使用同目录 gcc-ar/gcc-ranlib；
+ARM64 使用 `/base-devp/rust-builder-linux-musl-14.2.0/aarch64-linux-musl/bin/` 下的
+既定工具，通过 `scripts/check-arm64-cross.sh` 校验。不得因缓存或依赖错误改用系统默认 GCC。
+
+每个同时保留的工作树必须拥有独立 CARGO_TARGET_DIR，不能切换源码路径后直接共用同一构建根；
+尤其不能用“Cargo 返回 fresh”代替源码/依赖归属证明。可共享只读 registry 下载缓存，但不交叉使用
+workspace 编译输出。受测源码、完整工作树文件摘要、Cargo JSON package/manifest/executable 和
+实际产物 SHA256 必须一起保留；切换工作树遇到源码已有而依赖符号缺失时，保留原错误，使用新的
+独立 target 复核，不删除共享缓存，也不把失败编译当作测试反例。
+
+2026-10-07 的 ADR-0388 首轮反例在共享 target 中编译失败，缺失当前源码已有的执行指标和设备观察
+接口；当次没有执行到测试断言。原日志保留，后续以全新 graph 工作树专用 target 做隔离复核。
+tmpfs 仅用于编译与编译临时文件，数据/备份/报告继续使用持久卷，8 GiB 容量保护不得放宽。

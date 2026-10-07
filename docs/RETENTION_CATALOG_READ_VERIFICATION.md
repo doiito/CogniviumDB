@@ -50,3 +50,8 @@ Catalog 常驻历史整体父预算、可扩展 provider 工厂/runtime、公开
 catch-up/reclaim/scrub/health、共享 lease 和 HTTP/SDK/MCP 管理面仍须按 ADR-0387 继续实现。
 30 对目录/备份消融、当前源码完整软件组合、原生双架构/互换、物理 HDD、RSS/长稳和全产品认证未关闭；
 旧 `75d95455` 完整软件通过不移记给本次实现，`production-complete` 保持 `execution_ready=false`。
+
+后续构建边界：同一 tmpfs target 随后被 graph 工作树复用时出现依赖旧符号编译错误，未运行到其新增
+反例。上述主线 Cargo JSON 中 resource-governor/fastembed/retention-catalog 等 17 个变更依赖确实
+fresh=false、已重新构建；本节保留实际测试通过，不把后续编译错误解释为本次测试失败。但今后禁止
+跨工作树共享 target，隔离根完整组合复验仍待完成，不能把本次专项升级为可复现全产品证明。
