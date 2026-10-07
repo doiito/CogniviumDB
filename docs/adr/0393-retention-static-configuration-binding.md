@@ -56,3 +56,15 @@ codec 在静态 open-plan 检查中拒绝。重用原 canonical config wire 和 
 后续仍完成固定源 profile→统一 build plan→workspace producer→收据归一化→最终 range
 重开 FullArtifact→Ready 前恢复，随后接公开 register/build、共享 lease、HTTP/SDK/MCP。
 主线完整软件链独立冻结，本分支独立 target，固定工具链、持久盘和 8 GiB 容量线不变。
+
+## 5. 静态构建布局一致性补强（实现复查后、修复前）
+
+首轮新增合同专项已通过，但 open-plan 不验证 External Sort 前的 locator 容量声明。
+按原构建公式，65536 页的最坏 locator 上界为 4,301,783,296 B，高于初稿新选项默认的
+1 GiB；如果仅验证能 open，就会登记必然在 build-plan 拒绝的默认配置。
+
+先添加两个确定性反例：默认配置须通过原静态 generation build planner；显式不足的
+locator 上限须在登记时拒绝。再在分页 binder 内调用同一原 planner，拒绝静态算术、
+codec encoder 和 locator 容量不一致。默认 locator 允许上限改为 8 GiB，实际计划仍使用
+原公式精确 4,301,783,296 B，不立即预留或分配该空间；不改现有数据库、会话或设备配额，
+不降低最大页数。精确源 sort 计划及物理累计 I/O 仍属后续构建阶段。
