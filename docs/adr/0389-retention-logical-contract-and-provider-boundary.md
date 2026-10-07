@@ -100,3 +100,37 @@ Reader 从模块私有变为跨crate共享后缺少 Debug。该编译门禁失�
 先冻结修正合同：Reader 的 Debug 仅输出输入长度和当前位置，不输出原始 key/value bytes，
 避免简单 derive 新增数据外泄面。新增诊断测试验证前进前后的位置及敏感内容不出现，再完整复测。
 此补充不修改编码、解码或运行时资源合同；原始证据为 `target/verification/adr-0389/logical.xPM0eA/`。
+
+## 7. 第二步细化：受治理准备、lineage 与可变 SPI
+
+实施前冻结以下细节，不以抽象接口代替真实接线：
+
+1. `delta/{prepare,lineage,mutable}` 分别负责规范准备、纯摘要和对象安全接口。
+   `PreparedRetentionDeltaBatch` 不可 Clone，字段私有，拥有规范 mutation 数组和同一父池的
+   reservation。先校验数量/连续序号、checked 计算上界、reserve，再编码/解码/分配。
+   Debug 只输出序号、条数和预算，不泄漏 tenant/key/value。零 mutation 不分配但仍推进摘要。
+2. 准备按 `(table, encoded_key)` 原地 unstable sort，相邻检查重复 key，移除额外 BTreeSet
+   和重复 key 副本；唯一 key 下顺序与旧摘要一致。预算保留双 key 临时空间、规范 record、
+   三个最大字符串、value 和分配开销；不因去掉集合而立即收紧原保守上界。
+   每条编码、排序前后、摘要和发布前检查 Deadline；排序是有界同步工作，不承诺硬实时抢占。
+3. lineage 只接收已准备 batch，保持旧域分隔、字段长度和摘要字节；先在旧 store 冻结
+   四表 Put、混合 Delete/Put、空提交和 u64 边界 golden，再改实现。state 只保存一个
+   lineage 值，由它派生 watermark，不提供从任意 digest 构造 lineage 的入口。
+4. batch 仅暴露只读条目和消费式 visitor。消费期间 reservation 全程存活，visitor 将
+   key/record 保留到回调之外前必须取得目标预算；分页实现以 PersistentMap 的
+   reserve-before-publish 承接所有权，不复制整批。失败销毁 shadow，旧 root/lineage
+   和旧 snapshot 不变；旧 snapshot 的节点收费在最后引用释放前一直保留。
+5. 对象安全 `RetentionDeltaTarget` 只提供 base/watermark/lineage、父池身份、最大批数、
+   apply_prepared 和 verify_delta，不暴露 AVL、页或具体 config。`RetentionMutableProvider`
+   扩展读 Provider 并返回该 target。分页 store/overlay 实现真实接口；Engine catch-up 和
+   提交同步实际使用它。工厂/注册表及已安装实例的全动态装配仍是下一步，不预记完成。
+6. apply_prepared 拒绝不同父池和超限 batch，try_write 忙返回 RETENTION_DELTA_BUSY，
+   poison 不掩盖。锁内复核连续水位、deadline和条数，更新 shadow 后最后检查 deadline，
+   只在成功时一次发布；原 apply 便捷入口使用同一准备内核和无额外期限，不保留第二套算法。
+7. catch-up 保留从 base 到 fixed head 的全部 durable authority/lineage 校验；每次投影
+   只准备一次，同时供 expected lineage 和目标 apply 消费。准备自己收费，投影与
+   durable key 批另行收费，既不绕过父池，也不重复预留第二份规范准备。
+8. 增加独立排序数组测试 target，通过 dyn 接口对拍四表、连续批、空批、撤销/覆盖及摘要；
+   实际分页补充父池不匹配、过期/锁忙/中途内存失败、快照所有权和消费期间预算测试。
+   固定 golden、相关组件、Engine retention 回归、全 workspace strict Clippy、交叉和
+   静态门禁全部重验；不把准备次数减少当作已量化性能收益，不改变物理介质/双原生门禁。
