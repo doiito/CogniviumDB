@@ -319,6 +319,18 @@ fn completed_receipts_can_publish_but_missing_stage_timing_or_observation_cannot
 }
 
 #[test]
+fn functionally_complete_slow_build_cannot_pass_wall_gate() {
+    let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let database = Database::open(DatabaseConfig::new(root.path())).unwrap();
+    let mut record = complete_control_receipt(sample(Arm::Disabled), database);
+    assert!(record.passed());
+    for elapsed in [60_000_000_001, 60_435_449_489, 65_493_688_123, u64::MAX] {
+        record.build_elapsed_nanos = Some(elapsed);
+        assert!(!record.passed(), "accepted slow build: {elapsed} ns");
+    }
+}
+
+#[test]
 fn real_restore_detects_frozen_manifest_drift_before_opening_model() {
     let root = tempfile::tempdir().unwrap();
     let source = Database::open(DatabaseConfig::new(root.path().join("source"))).unwrap();

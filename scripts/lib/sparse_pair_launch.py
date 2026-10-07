@@ -11,6 +11,7 @@ import tempfile
 sys.dont_write_bytecode = True
 import capacity_guard
 import cargo_artifact
+import sparse_pair_acceptance
 
 ROOT = Path(__file__).resolve().parents[2]
 MINIMUM = 8 * 1024**3
@@ -175,6 +176,7 @@ def validate_completion(run_root, pairs):
             expected = "receipt_journal" if frames == 0 else "provenance" if frames == 1 else "arm" if frames < 2 + pairs * 2 else "summary"
             if not isinstance(frame, dict) or frame.get("kind") != expected:
                 raise ValueError("series evidence is incomplete or out of order")
+            sparse_pair_acceptance.validate_frame(frame)
             frames += 1
             last = frame
     if frames != pairs * 2 + 3 or last.get("kind") != "summary" or last.get("all_passed") is not True or last.get("complete") is not True or last.get("failed_arms") != 0 or last.get("recorded_arms") != pairs * 2 or last.get("expected_arms") != pairs * 2:

@@ -113,6 +113,7 @@ fn run(run_root: &std::path::Path) -> Result<()> {
         "config_digests":pair.digests(),"config_documents":documents,
         "native_arch":std::env::consts::ARCH,"rustc":env!("COGNIVIUM_BUILD_RUSTC_RELEASE"),
         "generation_timeout_millis":60_000,"parent_memory_bytes":4_u64*1024*1024*1024,
+        "acceptance_policy":super::policy::ACCEPTANCE_POLICY,
         "source_records":256,"cache_state":"recovery-populated-not-all-cold",
         "physical_media_verified":false,"production_certified":false,
     });

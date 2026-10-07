@@ -27,13 +27,25 @@ class LauncherTests(unittest.TestCase):
             with self.assertRaises((OSError, ValueError)):
                 launcher.validate_completion(root, 1)
             launcher.private_json(root/"entry-result.json", {"schema_version":1,"completed":True,"error_code":None,"production_certified":False})
-            frames = [{"kind":"receipt_journal"}, {"kind":"provenance"}, {"kind":"arm"}, {"kind":"arm"},
-                      {"kind":"summary","all_passed":True,"complete":True,"failed_arms":0,"recorded_arms":2,"expected_arms":2}]
+            policy = launcher.sparse_pair_acceptance.POLICY
+            frames = [{"kind":"receipt_journal", "acceptance_policy":policy},
+                      {"kind":"provenance", "definition":{"acceptance_policy":policy}},
+                      {"kind":"arm", "receipt":{"build_elapsed_nanos":1}},
+                      {"kind":"arm", "receipt":{"build_elapsed_nanos":60000000000}},
+                      {"kind":"summary","all_passed":True,"complete":True,"failed_arms":0,"recorded_arms":2,"expected_arms":2,
+                       "functional_failed_arms":0,"wall_failed_arms":0,"acceptance_policy":policy}]
             content = "".join(json.dumps(frame)+"\n" for frame in frames)
             (root/"series.jsonl").write_text(content)
             launcher.validate_completion(root, 1)
             for invalid in [content[:-1], "".join(json.dumps(frame)+"\n" for frame in frames[:-1]), content+json.dumps({"kind":"arm"})+"\n"]:
                 (root/"series.jsonl").write_text(invalid)
+                with self.assertRaises(ValueError):
+                    launcher.validate_completion(root, 1)
+
+            # A forged successful summary cannot hide a slow or invalid arm.
+            for invalid in [None, 0, True, 1.0, "1", 60000000001, 60435449489, 65493688123]:
+                frames[2]["receipt"]["build_elapsed_nanos"] = invalid
+                (root/"series.jsonl").write_text("".join(json.dumps(frame)+"\n" for frame in frames))
                 with self.assertRaises(ValueError):
                     launcher.validate_completion(root, 1)
 

@@ -132,6 +132,14 @@ impl ArmReceipt {
     }
 
     pub fn passed(&self) -> bool {
+        self.functional_passed() && self.wall_passed()
+    }
+
+    pub fn wall_passed(&self) -> bool {
+        super::policy::build_wall_passed(self.build_elapsed_nanos)
+    }
+
+    pub fn functional_passed(&self) -> bool {
         self.failure.is_none()
             && self.diagnostic_failure.is_none()
             && self.close_failure.is_none()

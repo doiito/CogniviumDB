@@ -7,6 +7,7 @@ use std::path::Path;
 
 use serde::Serialize;
 
+use super::policy::{ACCEPTANCE_POLICY, AcceptancePolicy};
 use super::record::ArmReceipt;
 use crate::paired_samples::{Mode, PairLedger, PairPlan};
 
@@ -41,6 +42,10 @@ pub(super) struct Summary {
     pub expected_arms: u16,
     pub recorded_arms: u16,
     pub failed_arms: u16,
+    pub functional_failed_arms: u16,
+    /// Includes missing/zero timing, not just observed wall overruns.
+    pub wall_failed_arms: u16,
+    pub acceptance_policy: AcceptancePolicy,
     pub complete: bool,
     pub all_passed: bool,
     pub production_certified: bool,
@@ -54,6 +59,8 @@ pub(super) struct Journal<W: DurableSink> {
     config_digests: [[u8; 32]; 2],
     bytes: usize,
     closed: bool,
+    functional_failed_arms: u16,
+    wall_failed_arms: u16,
 }
 
 impl Journal<File> {
@@ -121,12 +128,15 @@ impl<W: DurableSink> Journal<W> {
             config_digests,
             bytes: 0,
             closed: false,
+            functional_failed_arms: 0,
+            wall_failed_arms: 0,
         };
         value.write(&serde_json::json!({
             "kind": "receipt_journal", "schema_version": 1,
             "series_identity": identity, "config_digests": config_digests,
             "mode": match plan.mode() { Mode::Pilot => "pilot", Mode::Formal => "formal" },
             "pairs": plan.count(), "production_certified": false,
+            "acceptance_policy": ACCEPTANCE_POLICY,
         }))?;
         Ok(value)
     }
@@ -152,6 +162,14 @@ impl<W: DurableSink> Journal<W> {
             self.closed = true;
             return Err(JournalError::Protocol);
         }
+        let functional_failed = self
+            .functional_failed_arms
+            .checked_add(u16::from(!receipt.functional_passed()))
+            .ok_or(JournalError::SeriesLimit)?;
+        let wall_failed = self
+            .wall_failed_arms
+            .checked_add(u16::from(!receipt.wall_passed()))
+            .ok_or(JournalError::SeriesLimit)?;
         #[derive(Serialize)]
         struct Frame<'a> {
             kind: &'static str,
@@ -164,6 +182,8 @@ impl<W: DurableSink> Journal<W> {
             receipt,
         })?;
         self.ledger = next;
+        self.functional_failed_arms = functional_failed;
+        self.wall_failed_arms = wall_failed;
         Ok(())
     }
 
@@ -178,6 +198,9 @@ impl<W: DurableSink> Journal<W> {
             expected_arms: self.plan.count() * 2,
             recorded_arms: self.ledger.accepted(),
             failed_arms: self.ledger.failed(),
+            functional_failed_arms: self.functional_failed_arms,
+            wall_failed_arms: self.wall_failed_arms,
+            acceptance_policy: ACCEPTANCE_POLICY,
             complete: self.ledger.accepted() == self.plan.count() * 2,
             all_passed: self.ledger.finish().is_ok(),
             production_certified: false,
