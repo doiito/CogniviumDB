@@ -1,6 +1,6 @@
 # ADR-0389：Retention 逻辑合同下沉与 Provider 边界
 
-- 状态：Accepted / design only；实现与验证分别记账
+- 状态：Partial；逻辑模型/source/batch下沉 `5d15a885` 专项通过，mutable SPI和工厂仍待实现
 - 日期：2026-10-07
 - 前置：ADR-0387 第3步；审查源码 `59457c3b`
 - 工作方式：独立工作树推进，不改动正在验收的主线或共享其 target
@@ -87,7 +87,11 @@ API 全组件和真实分页 golden/树/外排/overlay/发布测试必须一起�
 ## 6. 实施与完成记录
 
 先提交本文。随后按依赖顺序实施规范模型/source/batch 的实际下沉，准备/lineage/mutable SPI，
-最后工厂和 Engine 接线；每步记录实现、未完成项和真实测试证据。当前全部为设计，尚未迁移代码。
+最后工厂和 Engine 接线；每步记录实现、未完成项和真实测试证据。
+规范模型/source/batch及Engine纯权威投影已由 `5d15a885` 实际下沉，API13项、分页73项、
+跨crate合同2项、Engine回归17项、严格Clippy/ARM64交叉和静态/工具门禁通过；
+见[专项验证](../RETENTION_LOGICAL_CONTRACT_VERIFICATION.md)。其余mutable SPI、lineage准备、
+工厂及完整Engine接线尚未交付；未合入主线，不记作公开生命周期或完整新组合通过。
 
 ### 迁移审查补充：共享 Reader 的诊断边界
 
