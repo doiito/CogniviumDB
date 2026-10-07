@@ -108,7 +108,7 @@ fn table_config(table: RetentionTable) -> RetentionTableBuildConfig {
     }
 }
 
-fn generation_config() -> RetentionGenerationBuildConfig {
+pub(crate) fn generation_config() -> RetentionGenerationBuildConfig {
     RetentionGenerationBuildConfig {
         schedule: table_config(RetentionTable::Schedule),
         chunk: table_config(RetentionTable::Chunk),
@@ -117,7 +117,7 @@ fn generation_config() -> RetentionGenerationBuildConfig {
     }
 }
 
-fn linked_records(table: RetentionTable) -> Vec<RetentionRecord> {
+pub(crate) fn linked_records(table: RetentionTable) -> Vec<RetentionRecord> {
     vec![match table {
         RetentionTable::Schedule => RetentionRecord::Schedule {
             key: RetentionKey::Schedule {
@@ -202,7 +202,7 @@ fn policy() -> SortPolicy {
     }
 }
 
-fn policies() -> RetentionExternalGenerationPolicies {
+pub(crate) fn policies() -> RetentionExternalGenerationPolicies {
     RetentionExternalGenerationPolicies {
         schedule: policy(),
         chunk: policy(),
@@ -238,7 +238,7 @@ fn scrub_config(generation: RetentionGenerationBuildConfig) -> RetentionGenerati
     }
 }
 
-fn seed() -> ArtifactManifestSeed {
+pub(crate) fn seed() -> ArtifactManifestSeed {
     let descriptor = provider_descriptor();
     ArtifactManifestSeed {
         format: FormatVersion { major: 1, minor: 0 },
@@ -258,7 +258,7 @@ fn seed() -> ArtifactManifestSeed {
     }
 }
 
-fn provider_descriptor() -> RetentionDescriptor {
+pub(crate) fn provider_descriptor() -> RetentionDescriptor {
     RetentionDescriptor {
         provider: ProviderId::parse("retention.paged").unwrap(),
         format: RetentionFormatVersion { major: 1, minor: 0 },
@@ -277,7 +277,9 @@ fn provider_descriptor() -> RetentionDescriptor {
     }
 }
 
-fn provider_config(generation: RetentionGenerationBuildConfig) -> PagedRetentionProviderConfig {
+pub(crate) fn provider_config(
+    generation: RetentionGenerationBuildConfig,
+) -> PagedRetentionProviderConfig {
     PagedRetentionProviderConfig {
         generation,
         queries: PagedRetentionQueryLimits {
@@ -336,6 +338,7 @@ fn typed_retention_generation_publishes_atomically_and_reopens_from_persistent_m
         plan_external_retention_generation(&sources, policies(), config, &build_resources).unwrap();
     let scrub_resources = RetentionScrubResources::new(memory.clone(), codecs).unwrap();
     let manifest_seed = seed();
+    let deadline = Deadline::after(Duration::from_secs(30));
     let producer = RetentionGenerationWorkspaceProducer::new(
         manifest_seed.clone(),
         RetentionAuthorityBinding {
@@ -348,17 +351,17 @@ fn typed_retention_generation_publishes_atomically_and_reopens_from_persistent_m
             config,
             expected,
             emergency_reserve_bytes: 0,
-            deadline: Deadline::after(Duration::from_secs(30)),
+            deadline,
         },
         build_resources,
         scratch,
         scrub_resources.clone(),
         scrub_config(config),
-        ResourceBudget::new(
-            100_000,
-            512 * 1024 * 1024,
-            Deadline::after(Duration::from_secs(30)),
-        ),
+        cognivium_common::SharedResourceBudget::new(
+            ResourceBudget::new(100_000, 512 * 1024 * 1024, deadline),
+            &memory,
+        )
+        .unwrap(),
     )
     .unwrap();
 

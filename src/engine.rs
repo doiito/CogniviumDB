@@ -1062,11 +1062,6 @@ impl Database {
             .map_err(resource_error)?;
         let page_codecs =
             PageCodecRuntime::with_builtins(page_codec_memory.clone()).map_err(resource_error)?;
-        let retention_runtime = retention_runtime::with_paged_defaults(
-            config.retention_runtime,
-            resource_governor.retained_memory().clone(),
-            page_codecs.clone(),
-        )?;
         let recovery_pack_namespace = Arc::new(RecoveryPackNamespaceCounters::default());
         let mut proof = recovery::RecoveryProof::new_with_resources(
             &config.recovery,
@@ -1185,6 +1180,12 @@ impl Database {
         } else {
             None
         };
+        let retention_runtime = retention_runtime::with_paged_defaults(
+            config.retention_runtime,
+            resource_governor.retained_memory().clone(),
+            page_codecs.clone(),
+            projection_migration.as_ref(),
+        )?;
         if !has_format {
             initialize_directory(
                 &config.data_dir,

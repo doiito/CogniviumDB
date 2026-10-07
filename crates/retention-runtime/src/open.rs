@@ -1,7 +1,7 @@
 use cognivium_common::{
     Deadline, Digest, MemoryReservation, ResourceBudget, Result, SharedMemoryBudget,
 };
-use cognivium_index_api::{ArtifactKey, ArtifactStore};
+use cognivium_index_api::{ArtifactKey, ArtifactManifestSeed, ArtifactStore};
 use cognivium_retention_api::delta::{RetentionDeltaLimits, RetentionDeltaLineage};
 use cognivium_retention_api::{RetentionAuthorityBinding, RetentionVerificationReport};
 use cognivium_types::IndexId;
@@ -64,6 +64,16 @@ impl PreparedRetentionOpen {
         binding: RetentionArtifactOpenBinding<'_>,
         budget: &mut ResourceBudget,
     ) -> Result<OpenedRetentionProvider> {
+        self.open_with_seed(store, binding, budget, None)
+    }
+
+    pub(crate) fn open_with_seed(
+        self,
+        store: &dyn ArtifactStore,
+        binding: RetentionArtifactOpenBinding<'_>,
+        budget: &mut ResourceBudget,
+        seed: Option<&ArtifactManifestSeed>,
+    ) -> Result<OpenedRetentionProvider> {
         budget.check_deadline()?;
         self.deadline.check()?;
         if budget.deadline() > self.deadline || self.algorithm.plan() != &self.plan {
@@ -73,9 +83,7 @@ impl PreparedRetentionOpen {
         if binding.authority.head != self.plan.base_seq.0
             || binding.total_bytes == 0
             || !valid_digest(binding.manifest_digest)
-            || !binding.verification.full_artifact
-            || binding.verification.checked_pages == 0
-            || binding.verification.checked_bytes == 0
+            || !binding.verification.is_publishable()
         {
             return Err(contract("retention published artifact binding is invalid"));
         }
@@ -89,6 +97,11 @@ impl PreparedRetentionOpen {
         let artifact = store.open_range(&key, binding.manifest_digest)?;
         budget.check_deadline()?;
         let manifest = &artifact.manifest;
+        if seed.is_some_and(|expected| expected != &manifest.body.seed) {
+            return Err(contract(
+                "retention final artifact seed differs from frozen build",
+            ));
+        }
         let seed = &manifest.body.seed;
         let expected = &self.plan.descriptor;
         if manifest.manifest_digest != *binding.manifest_digest

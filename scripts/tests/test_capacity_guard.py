@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """No disk filling or compiler required; real owned process trees exercise cleanup."""
 
+import errno
 import json
 import os
 from pathlib import Path
@@ -55,9 +56,32 @@ def running(pid):
     try:
         # A killed grandchild may await its init/subreaper; zombies cannot write.
         stat = Path(f"/proc/{pid}/stat").read_text()
-    except FileNotFoundError:
+    except (FileNotFoundError, ProcessLookupError):
         return False
     return stat.rsplit(")", 1)[1].split()[0] not in ("Z", "X")
+
+
+@unittest.skipUnless(sys.platform == "linux", "Linux ownership contract")
+class ProcessObservationTests(unittest.TestCase):
+    def test_disappearance_during_proc_stat_read_is_stopped(self):
+        for number in (errno.ENOENT, errno.ESRCH):
+            with self.subTest(errno=number), patch.object(
+                    Path, "read_text", side_effect=OSError(number, "process exited")):
+                self.assertFalse(running(123))
+
+    def test_unexpected_read_failures_are_not_reported_as_stopped(self):
+        for number in (errno.EACCES, errno.EPERM, errno.EIO):
+            with self.subTest(errno=number), patch.object(
+                    Path, "read_text", side_effect=OSError(number, "cannot observe")):
+                with self.assertRaises(OSError) as failure:
+                    running(123)
+                self.assertEqual(failure.exception.errno, number)
+
+    def test_only_terminal_proc_states_are_stopped(self):
+        for state in ("R", "S", "D", "T", "I", "Z", "X"):
+            with self.subTest(state=state), patch.object(
+                    Path, "read_text", return_value=f"123 (name with ) spaces) {state} 1"):
+                self.assertEqual(running(123), state not in ("Z", "X"))
 
 
 @unittest.skipUnless(sys.platform == "linux", "Linux ownership contract")

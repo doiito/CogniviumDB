@@ -1,5 +1,4 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::sync::{Arc, Barrier};
 use std::time::Duration;
 
@@ -10,10 +9,8 @@ use cognivium_deletion_api::{
     DeletionDomain, DeletionProof, DeletionProofEvidence, DeletionProofKind, DeletionProofProvider,
     DeletionProofReceipt, DeletionProofRequest, acknowledge_domain,
 };
-use cognivium_external_sort::{DuplicatePolicy, ScratchLimits, ScratchRoot, SortPolicy};
-use cognivium_index_api::{
-    ArtifactKey, ArtifactManifestSeed, ArtifactStore, FormatVersion, IndexWatermark,
-};
+use cognivium_external_sort::{DuplicatePolicy, SortPolicy};
+use cognivium_index_api::{ArtifactKey, ArtifactManifestSeed, FormatVersion, IndexWatermark};
 use cognivium_index_artifact_local::LocalArtifactStore;
 use cognivium_page_codec::{PageCodecKey, PageCodecRuntime};
 use cognivium_retention_api::{
@@ -25,9 +22,8 @@ use cognivium_retention_catalog::{
     RetentionLifecycleState,
 };
 use cognivium_retention_paged::build::{
-    LocatorScratchConfig, LocatorScratchReadLimits, RetentionBuildResources,
-    RetentionExternalGenerationBuildRequest, RetentionExternalGenerationPolicies,
-    RetentionGenerationBuildConfig, RetentionTableBuildConfig, plan_external_retention_generation,
+    LocatorScratchConfig, LocatorScratchReadLimits, RetentionExternalGenerationPolicies,
+    RetentionGenerationBuildConfig, RetentionTableBuildConfig,
 };
 use cognivium_retention_paged::format::{
     DataConfig, DataReadLimits, NodeLimits, PageLimits, RetentionTable, TreeConfig, TreeReadLimits,
@@ -37,9 +33,6 @@ use cognivium_retention_paged::generation::{
 };
 use cognivium_retention_paged::provider::{
     PagedRetentionProviderConfig, PagedRetentionQueryLimits,
-};
-use cognivium_retention_paged::publication::{
-    RetentionGenerationPublicationReceipt, RetentionGenerationWorkspaceProducer,
 };
 use cognivium_retention_paged::query::RetentionRangeLimits;
 use cognivium_storage_api::StorageEngine;
@@ -410,7 +403,13 @@ fn artifact_request(id: &str, retention_until: i64) -> ResourceWriteRequest {
 
 fn runtime(memory: &SharedMemoryBudget) -> ActiveRetentionRuntime {
     let codecs = PageCodecRuntime::with_builtins(memory.clone()).unwrap();
-    super::with_paged_defaults(RetentionRuntimeConfig::default(), memory.clone(), codecs).unwrap()
+    super::with_paged_defaults(
+        RetentionRuntimeConfig::default(),
+        memory.clone(),
+        codecs,
+        None,
+    )
+    .unwrap()
 }
 
 fn commit_catalog(db: &Database, key: &str, operation: IntegrationOperation) -> u64 {
@@ -551,17 +550,26 @@ fn persistent_artifact_is_scrubbed_caught_up_installed_and_reused_without_second
     db.ingest("tenant", "retention-runtime-claim", observation)
         .unwrap();
 
+    // Exercise actual persisted authority reads through already-open handles.
+    db.checkpoint().unwrap();
     let build_memory = SharedMemoryBudget::new(512 * 1024 * 1024);
     let deadline = Deadline::after(Duration::from_secs(10));
-    let source =
-        capture_authority_retention_source(&db.storage, 3, &build_memory, deadline).unwrap();
-    let profiled = cognivium_retention_paged::build::profile_retention_generation_source(
-        source,
-        &build_memory,
-        deadline,
-    )
-    .unwrap();
-    let authority = profiled.authority.clone();
+    let io_operation = db
+        .resource_governor
+        .device_io()
+        .observe_scoped_operation(
+            &build_memory,
+            cognivium_resource_governor::DeviceIoOperationLimits {
+                maximum_admitted_data_bytes: 512 * 1024 * 1024,
+                maximum_metadata_operations: 100_000,
+            },
+            deadline,
+        )
+        .unwrap();
+    let source = io_operation
+        .run(|| capture_authority_retention_source(&db.storage, 3, &build_memory, deadline))
+        .unwrap();
+    let authority = source.authority().clone();
     let configuration = provider_config(PageCodecKey::lz4_fast(), 3);
     let provider_wire = configuration.encode_canonical().unwrap();
     let descriptor = descriptor(&provider_wire);
@@ -582,71 +590,76 @@ fn persistent_artifact_is_scrubbed_caught_up_installed_and_reused_without_second
         },
     };
 
-    let build_codecs = PageCodecRuntime::with_builtins(build_memory.clone()).unwrap();
-    let build_resources = RetentionBuildResources::new(
-        build_memory.clone(),
-        build_codecs.clone(),
-        LocatorScratchReadLimits {
-            maximum_read_calls: 100_000,
-            maximum_read_bytes: 512 * 1024 * 1024,
-        },
-    )
-    .unwrap();
-    let policies = sort_policies();
-    let generation = configuration.generation;
-    let expected = plan_external_retention_generation(
-        &profiled.tables,
-        policies,
-        generation,
-        &build_resources,
-    )
-    .unwrap();
-    let scratch_path = root.path().join("retention-runtime-scratch");
-    fs::create_dir(&scratch_path).unwrap();
-    let scratch = ScratchRoot::open(
-        &scratch_path,
-        db.resource_governor.device_io().clone(),
-        ScratchLimits::default(),
-    )
-    .unwrap();
-    let scrub_resources = cognivium_retention_paged::generation::RetentionScrubResources::new(
+    let build_codecs =
+        PageCodecRuntime::with_builtins(build_memory.child(16 * 1024 * 1024)).unwrap();
+    let resources = cognivium_retention_paged::provider::PagedRetentionResources::new(
         build_memory.clone(),
         build_codecs,
     )
     .unwrap();
-    let producer = RetentionGenerationWorkspaceProducer::new(
-        seed.clone(),
-        authority.clone(),
-        RetentionExternalGenerationBuildRequest {
-            sources: profiled.tables,
-            policies,
-            config: generation,
-            expected,
-            emergency_reserve_bytes: 0,
-            deadline: Deadline::after(Duration::from_secs(30)),
-        },
-        build_resources,
-        scratch,
-        scrub_resources,
-        configuration.verification,
-        ResourceBudget::new(
-            100_000,
-            2 * 1024 * 1024 * 1024,
-            Deadline::after(Duration::from_secs(30)),
-        ),
+    let factory = cognivium_retention_paged::factory::PagedRetentionFactory::new(resources)
+        .unwrap()
+        .with_build_services(
+            cognivium_retention_paged::factory::PagedRetentionBuildServices {
+                scratch: db.projection_migration.as_ref().unwrap().scratch().clone(),
+                policies: sort_policies(),
+                locator_reads: LocatorScratchReadLimits {
+                    maximum_read_calls: 100_000,
+                    maximum_read_bytes: 512 * 1024 * 1024,
+                },
+                emergency_reserve_bytes: 0,
+            },
+        )
+        .unwrap();
+    let mut registry =
+        cognivium_retention_runtime::RetentionFactoryRegistryBuilder::new(&build_memory).unwrap();
+    registry.register(Arc::new(factory)).unwrap();
+    let registry = registry.freeze();
+    let verification = cognivium_common::SharedResourceBudget::new(
+        ResourceBudget::new(100_000, 2 * 1024 * 1024 * 1024, deadline),
+        &build_memory,
     )
     .unwrap();
-    let published = db
-        .artifact_store
-        .publish_workspace(seed, Box::new(producer))
+    let prepared = io_operation
+        .run(|| {
+            registry.prepare_build(
+                cognivium_retention_runtime::RetentionBuildRequest {
+                    descriptor: &descriptor,
+                    provider_config: &provider_wire,
+                    seed: &seed,
+                    source,
+                    delta: RetentionRuntimeConfig::default().delta(),
+                    limits: cognivium_retention_runtime::RetentionBuildLimits {
+                        maximum_workspace_bytes: 4 * 1024 * 1024 * 1024,
+                        maximum_external_scratch_bytes: 1024 * 1024 * 1024,
+                        maximum_combined_device_bytes: 5 * 1024 * 1024 * 1024,
+                        maximum_operation_memory_bytes: 512 * 1024 * 1024,
+                    },
+                    deadline,
+                },
+                verification.clone(),
+            )
+        })
         .unwrap();
-    let manifest = published.manifest.clone();
-    let receipt = published
-        .output
-        .into_receipt::<RetentionGenerationPublicationReceipt>()
+    assert!(io_operation.receipt().unwrap().completed_read_bytes > 0);
+    let published = io_operation
+        .run(|| prepared.publish_and_open(&db.artifact_store))
         .unwrap();
+    let io_receipt = io_operation.seal().unwrap();
+    assert!(io_receipt.completed_write_bytes > 0 && io_receipt.metadata_operations > 0);
+    assert_eq!(io_receipt.completed_unclassified_bytes, 0);
+    assert!(
+        verification
+            .with_budget(|budget| published.opened().provider.verify(budget))
+            .unwrap()
+            .full_artifact
+    );
+    assert_eq!(io_operation.receipt().unwrap(), io_receipt);
+    let manifest = published.manifest().clone();
+    let receipt = published.proof().clone();
     assert_eq!(receipt.authority, authority);
-    assert!(receipt.scrub.full_artifact);
+    assert!(published.opened().verification.full_artifact);
+    assert!(verification.snapshot().unwrap().remaining_io_bytes < 2 * 1024 * 1024 * 1024);
 
     db.upsert_resource(
         "tenant",
@@ -677,17 +690,7 @@ fn persistent_artifact_is_scrubbed_caught_up_installed_and_reused_without_second
         artifact: Some(RetentionArtifactBinding {
             manifest_digest: manifest.manifest_digest,
             total_bytes: manifest.body.total_bytes,
-            verification: RetentionVerificationReport {
-                checked_artifacts: receipt.scrub.checked_artifacts,
-                checked_dependencies: receipt.scrub.checked_dependencies,
-                checked_pages: receipt.scrub.checked_pages,
-                checked_bytes: receipt
-                    .scrub
-                    .sequential_read_bytes
-                    .checked_add(receipt.scrub.relationship_read_bytes)
-                    .unwrap(),
-                full_artifact: receipt.scrub.full_artifact,
-            },
+            verification: receipt.verification,
             authority: receipt.authority,
             publication_digest: receipt.publication_digest,
         }),

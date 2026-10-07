@@ -138,6 +138,22 @@ impl DeviceIoOperationObserver {
         self.0.deadline
     }
 
+    pub(super) fn shares_account(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
+    pub(super) fn check_available(&self) -> Result<()> {
+        self.0.deadline.check().map_err(|_| deadline_error())?;
+        let state = self.0.counters.lock().map_err(|_| state_error())?;
+        if state.invalid {
+            return Err(state_error());
+        }
+        if state.sealed {
+            return Err(sealed_error());
+        }
+        Ok(())
+    }
+
     pub(super) fn require_write_allowed(&self) -> Result<()> {
         self.0.deadline.check().map_err(|_| deadline_error())?;
         if self.0.read_only {
@@ -232,8 +248,9 @@ impl DeviceIoOperationObserver {
 }
 
 impl OperationTicket {
-    pub(super) fn commit(mut self) {
+    pub(super) fn commit(mut self) -> DeviceIoOperationObserver {
         self.committed = true;
+        self.observer.clone()
     }
 }
 

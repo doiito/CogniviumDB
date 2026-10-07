@@ -6,7 +6,7 @@ use cognivium_retention_api::delta::{RetentionDeltaLimits, RetentionMutableProvi
 use cognivium_retention_api::{RetentionDescriptor, RetentionVerificationReport};
 use cognivium_types::{CommitSeq, ProviderId};
 
-use crate::{contract, limit};
+use crate::{RetentionBindRequest, RetentionConfiguration, contract, limit};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RetentionOpenMemoryPlan {
@@ -77,9 +77,21 @@ pub trait RetentionOpenAlgorithm: Send + std::fmt::Debug {
 
 /// Preparation must not perform artifact/source I/O. The registry prepays its
 /// bounded metadata; larger private plans must reserve the same parent pool.
-pub trait RetentionOpenFactory: Send + Sync + std::fmt::Debug {
+pub trait RetentionGenerationFactory: Send + Sync + std::fmt::Debug {
     fn provider_id(&self) -> &ProviderId;
     fn shares_parent_memory(&self, memory: &SharedMemoryBudget) -> bool;
+    /// Static validation precedes governed source profiling; preparation must
+    /// not create scratch or final artifacts.
+    fn prepare_build(
+        &self,
+        request: &crate::RetentionBuildRequest<'_>,
+    ) -> Result<Box<dyn crate::RetentionBuildAlgorithm>>;
+    /// Normalize identity-free options and bind only the server-supplied head
+    /// and generation. No source/artifact I/O is allowed during this call.
+    fn bind_configuration(
+        &self,
+        request: &RetentionBindRequest<'_>,
+    ) -> Result<RetentionConfiguration>;
     fn prepare_open(
         &self,
         request: &RetentionOpenRequest<'_>,

@@ -20,6 +20,7 @@ use cognivium_types::{CommitSeq, Generation, IndexId, ProviderId};
 
 use super::*;
 
+mod bind;
 mod returned;
 
 const CONFIG: &[u8] = b"canonical-test-config";
@@ -41,12 +42,30 @@ struct ProbeFactory {
     mode: Mode,
 }
 
-impl RetentionOpenFactory for ProbeFactory {
+impl RetentionGenerationFactory for ProbeFactory {
+    fn prepare_build(
+        &self,
+        _: &RetentionBuildRequest<'_>,
+    ) -> Result<Box<dyn RetentionBuildAlgorithm>> {
+        Err(contract("open-only test probe cannot build"))
+    }
     fn provider_id(&self) -> &ProviderId {
         &self.id
     }
     fn shares_parent_memory(&self, memory: &SharedMemoryBudget) -> bool {
         self.memory.shares_account(memory)
+    }
+    fn bind_configuration(
+        &self,
+        request: &RetentionBindRequest<'_>,
+    ) -> Result<RetentionConfiguration> {
+        self.calls.fetch_add(1, Ordering::Relaxed);
+        let mut descriptor = descriptor(self.id.as_str());
+        descriptor.generation = request.generation;
+        Ok(RetentionConfiguration {
+            descriptor,
+            provider_config: CONFIG.to_vec(),
+        })
     }
     fn prepare_open(
         &self,
@@ -363,6 +382,7 @@ fn invalid_published_binding_and_deadline_extension_do_not_open_store() {
         }
         if variant == 2 {
             verification.checked_pages = 0;
+            verification.checked_artifacts = 1;
         }
         let bad_authority = RetentionAuthorityBinding {
             head: 4,

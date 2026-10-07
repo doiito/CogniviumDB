@@ -12,7 +12,9 @@ pub mod read_observer;
 pub mod stream_io;
 
 mod memory;
+mod shared_budget;
 pub use memory::{MemoryReservation, MemoryUsage, Retained, SharedMemoryBudget};
+pub use shared_budget::{ResourceBudgetSnapshot, SharedResourceBudget};
 mod exclusive;
 pub use exclusive::{ExclusiveGate, ExclusivePermit};
 

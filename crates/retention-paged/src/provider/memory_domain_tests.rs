@@ -3,7 +3,7 @@ use cognivium_page_codec::PageCodecRuntime;
 
 use super::PagedRetentionResources;
 use crate::build::{LocatorScratchReadLimits, RetentionBuildResources};
-use crate::factory::PagedRetentionOpenFactory;
+use crate::factory::PagedRetentionFactory;
 use crate::generation::RetentionScrubResources;
 
 #[test]
@@ -26,7 +26,7 @@ fn retention_resources_accept_codec_child_but_reject_siblings_and_unrelated_acco
         assert!(RetentionBuildResources::new(wrong.clone(), codecs.clone(), reads).is_err());
         assert!(RetentionScrubResources::new(wrong, codecs.clone()).is_err());
     }
-    let factory = PagedRetentionOpenFactory::new(resources).unwrap();
+    let factory = PagedRetentionFactory::new(resources).unwrap();
     assert!(root.usage().used > 0);
     assert_eq!(codec_pool.usage().used, 0);
     assert_eq!(codecs.memory_snapshot().sessions.used, 0);
