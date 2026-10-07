@@ -306,3 +306,48 @@ cold/warm/mixed 和原生 ARM64 的独立报告仍是硬门禁。
 
 每一步分别报告已设计、已实现、分支专项、完整组合和生产认证，不将本 ADR 的完整接口目标缩减为容易
 通过的单个 smoke。物理/原生基础设施不足时继续做可执行的软件工作，但对应硬门禁保持未完成。
+
+## 当前工作树进展（未提交实现，2026-10-07）
+
+设计先以 `d1a2684c` 提交并推送。随后仅在主线工作树编写第 2 步的首部分：独立 `retention-catalog/read.rs`
+提供 checked next-generation 和借用式 artifact inventory visitor，备份改用 visitor，保持整个复制期间的
+一致性锁。未改变 Catalog 状态转换、持久 wire 或 reaper；分页/revision/计数/父预算和公开控制面尚未交付。
+
+已编写 8 项目录测试及 2 项持久目录备份测试，覆盖 generation 溢出、Failed/Reclaimed 的 inventory 边界、
+借用身份、visitor 失败/panic/poison、Failed binding 的复制/恢复及缺失制品拒绝。后两项使用 Catalog 专用
+fixture，只证明备份引用集合，不替代真实分页 runtime 验收。
+
+修正一处格式后，所改 Rust 模块的 rustfmt 检查通过；架构/工具链/行数和正式文档检查通过。
+**新代码尚未编译或执行上述测试，亦未提交/推送；不是已验收软件。** 为保持正在运行的 `c9f652ff`
+正式30对模型实验的负载边界，本轮不同时启动 Cargo 或重负载测试，也未修改受测分支。
+该实验取得终态后，先执行 retention-catalog 单测、Engine retention_catalog_tests 和真实 retention_runtime
+专项，再执行严格 Clippy、固定 GCC ARM64 交叉及完整组合门禁；结果必须绑定届时实际源码/产物。
+
+## 11. Catalog 分页/统计的先行细化
+
+在实现下一部分前冻结如下内部合同，HTTP wire 仍由独立 control 层接通：
+
+- `summary()` 返回固定大小 Copy 值：revision、total、六种 lifecycle 数量、provider config 的逻辑字节总数、
+  未 Reclaimed artifact 的引用字节总数。字节是逻辑 inventory，不是 allocator/RSS 或空间删除证明。
+  每次成功 Catalog mutation 只增加一次 revision（批量回收亦然）；先在局部副本 checked 计算全部统计，
+  再一起更新记录/active/统计。失败和只读操作均不改变它；WAL 顺序重放确定性重建同一统计。
+- `page(request, memory, work)` 默认返回64条、最多检查256条；硬上限返回256条、检查4,096条。
+  检查数含筛选掉的记录，逐条消费同一个 ResourceBudget 的 candidate/deadline，避免结果上限冒充工作上限。
+- 返回的 metadata 行仅含固定大小 generation/state/target/base/delta、可选 artifact 字节和生命周期 commit，
+  以及 has_failure；不复制 config、完整 descriptor、摘要字符串或 failure 文本。详情通过单代 get 查询。
+  行的紧凑 JSON 数组编码有独立、测试冻结的保守字节上界；不把该值称为整个 HTTP envelope 的实际字节数。
+- page 在分配 Vec 前从调用者父池预留实际计划容量及固定控制开销，返回的不可 Clone page 拥有 reservation。
+  rows 只借用访问，不提供丢失 reservation 的 into-Vec 接口；不足一行编码上界的请求拒绝，而不是返回永不
+  前进的空续页。分页容量取条数与编码字节预算的较小值。
+- continuation 绑定不可伪造的进程内 Catalog 实例标识、revision、筛选条件和最后完成检查的位置。
+  标识是独立 Arc identity，移动 Catalog 不改变身份；cursor 无 Deserialize/public constructor，不能用于另一
+  Catalog，即使 revision 和记录相同。它是进程内迭代合同，不是 HTTP 授权凭证；未来 HTTP 必须用有界
+  continuation 服务绑定数据库/管理身份，不能直接把该 cursor 当作可跨进程 token。
+- 无命中页面仍按已检查条数推进；通过最大 generation 判断是否还有后缀，不偷读额外一条而漏记工作。
+  到达返回上限后不额外消费下一条。异常不返回部分页，但真实已检查数量仍从共享预算扣除，所有 page
+  内存释放。跨 mutation 的旧 cursor 明确冲突，不能混合两版目录。
+
+测试须覆盖六态统计/回收多项只增一次 revision、失败原子性/计数溢出、跨 Catalog/过滤/修订号拒绝、
+稀疏命中与零命中连续分页、检查/输出/字节三重边界、parent/child 生命周期、deadline/工作不足、
+最大整数与全部状态的 JSON 上界。Catalog 常驻历史 metadata 的整体父预算准入仍属后续未完成项，
+不能用 page 的内存治理声称整个 Catalog 已受治理。
