@@ -1,7 +1,7 @@
 # 固定 Retention 源与预算域修复集成计划及验收
 
 - 日期：2026-10-07
-- 状态：按7d363f52先行计划合并为59e37fe5；新组合待验，不移记专项或旧软件整链成绩
+- 状态：受测 b33c907b 的完整基础软件链于 2026-10-07 14:19:33 UTC 退出 0；不包括后续分支、显式真实模型专项或生产认证
 - 主线输入：`5b276fc0`，含 ADR-0392 实现 `a9126e7c` 及 239 项专项证据
 - 分支输入：`feat/retention-runtime-spi`，ADR-0391 实现 `88f91021` 及 138 项专项证据
 
@@ -49,3 +49,36 @@ capture模块，旧文件仍可从Git历史恢复，不删除用户数据或构�
 新证据根为`target/verification/integration-0392/persistent.PufKFL/`，入口run-software.sh。
 该入口绑定本次记录提交后的完整HEAD；阶段、命令、源码和真实产物摘要单独保存。
 启动后包括文档在内冻结，只有实际终态后回填通过/失败；执行日志先于本静态记录更新。
+
+## 5. 完整基础软件链终态
+
+受测 HEAD 为 b33c907bc7f524a2987bc2f6e01560304dab13e9，12:28:10～14:19:33 UTC，
+COMPLETE software-chain / TERMINAL exit=0。所有阶段顺序执行，逐阶段及链末源码摘要
+复核通过；终态后再次核对 source-files.sha256。用户 .gitignore 摘要与原记录一致，未暂存。
+
+| 检查 | 实际结果 |
+|---|---|
+| fmt / 架构 / 正式文档 / gate-tools / 全 workspace 严格 Clippy | 全部退出 0 |
+| 完整 workspace/all-target/all-feature | 13:12:22 UTC 退出 0；主库 514 通过/5 忽略，77.74 秒 |
+| 完整 soak 功能 | 99 通过/6 忽略，204.26 秒 |
+| 既有 660 场进程故障矩阵 | 13 项通过，1108.66 秒；不是 24h/7d/30d 长稳 |
+| 固定 GCC ARM64 全目标/全特性交叉 | 13:12:38 UTC 退出 0，不是原生执行 |
+| production 全目标/全特性构建 | 14:09:49 UTC 退出 0 |
+| 五语言 SDK / C ABI / MCP 合同 | 全部退出 0；ABI 包含 C11/C++17、shared/static、ASan/UBSan 和 LSan=1 |
+| SDK E2E | 14:18:10 UTC 退出 0 |
+| daemon 八配置 E2E | 全部退出 0，最后一组 14:19:32 UTC 完成 |
+| MCP E2E | 14:19:33 UTC 退出 0 |
+
+daemon 矩阵保留 auto/portable CRC、Raw/Zstandard/LZ4、受限页缓存及过滤/WAL 轮转配置；
+没有降低规模、提高超时或修改内存上限。既有 1af82bb7 的 codec 会话域失败原样保留，
+新结果证明本次修复与固定源组合通过，不将旧失败改写为成功。
+
+实际产物清单由 Cargo JSON 解析，分别为 workspace-build-artifacts.sha256 与
+production-artifacts.sha256；后续 ABI/SDK/E2E 使用各自的实际 Cargo 产物入口。
+production 构建阶段记录的 daemon SHA256 为
+`4f8515ef383e90a3811b1487926c773e30f3d6e501b400e689a6c1f6e46691c5`，MCP 为
+`d765d76c6a7e2c94ce321b9553db87f3e43ce89bf26f8d0c74ce900de269f487`。
+
+上述软件成绩不含分支 ADR-0393/0394 或尚在开发的 ADR-0395，不包含显式忽略的真实模型
+专项、新 policy 的正式配对性能、原生双架构、物理 HDD、安全及长稳认证。完整生产目标
+仍未完成，execution_ready=false。第 3 节的待验内容保留为启动时边界，本节提供终态。
