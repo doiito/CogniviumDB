@@ -1,6 +1,6 @@
 # ADR-0388：正式配对功能与 wall 时限双门禁
 
-- 状态：Accepted / design only
+- 状态：Accepted / implemented；分支61f861ae通过专项/完整soak及质量门禁，实际模型性能未通过
 - 日期：2026-10-07
 - 依据：`c9f652ff` 正式 30 对完整采样的两个超 60 秒反例
 - 关联：ADR-0384、ADR-0386；[完整证据](../SPARSE_FORMAL_REPEAT_VERIFICATION.md)
@@ -42,3 +42,9 @@
 这是功能控制测试，不是实际模型性能通过。launcher 用伪造成功 summary 加超标样本证明拒绝，
 并保留现有截断/多帧/容量/源码制品身份门禁。专项、全 soak、strict Clippy、ARM64 交叉和静态检查后
 才提交实现；新真实模型 pilot/30 对、完整软件组合和非功能认证仍须另验。
+
+## 当前实现证据
+
+设计efd332c2先提交，随后在隔离构建中证明旧成功收据接受60秒+1ns的反例，再实现61f861ae。
+配对27项、完整soak99项/6忽略、Python9项、严格Clippy、ARM64交叉、静态与完整工具门禁通过；
+见[双门禁验证](../PAIRED_WALL_ACCEPTANCE_VERIFICATION.md)。源码尚未合入主线，原正式采样性能失败仍成立。
