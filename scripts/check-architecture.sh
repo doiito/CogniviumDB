@@ -104,7 +104,8 @@ gate_reject_matches 'architecture violation: retention logical API depends on a 
   crates/retention-api/Cargo.toml crates/retention-api/src
 gate_reject_matches 'architecture violation: pure retention projection depends on a physical implementation' \
   -n 'cognivium_retention_paged|cognivium_persistent_map|cognivium_page_codec' \
-  src/engine/retention_projection/source.rs src/engine/retention_projection/delta.rs
+  src/engine/retention_projection/source.rs src/engine/retention_projection/delta.rs \
+  src/engine/retention_projection/catch_up.rs
 
 gate_reject_matches 'architecture violation: unsafe escaped RaBitQ architecture adapters' \
   -n 'unsafe[[:space:]]*\{|unsafe[[:space:]]+fn|unsafe[[:space:]]+extern|unsafe[[:space:]]+impl|unsafe[[:space:]]+trait' \

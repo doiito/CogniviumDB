@@ -16,6 +16,21 @@ use crate::{Error, Result};
 
 type CanonicalKey = (RetentionTable, Vec<u8>);
 
+/// Old/new authority projections and canonical-key maps are caller-owned.
+/// Canonical preparation and persistent provider nodes are charged separately.
+pub(in crate::engine) fn projection_scratch_bytes(
+    maximum_mutations: usize,
+) -> cognivium_common::Result<usize> {
+    cognivium_retention_api::delta::retention_delta_preparation_bytes(maximum_mutations)?
+        .checked_mul(2)
+        .ok_or_else(|| {
+            cognivium_common::StableError::new(
+                "RETENTION_DELTA_LIMIT",
+                "retention projection scratch overflows",
+            )
+        })
+}
+
 pub(in crate::engine) fn project_delta_batch(
     record: &DurableRecord,
     before: &dyn AuthorityReadSnapshot,

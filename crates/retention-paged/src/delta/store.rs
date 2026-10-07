@@ -1,58 +1,20 @@
-use std::collections::BTreeSet;
-use std::mem::size_of;
-use std::sync::RwLock;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{RwLock, TryLockError};
 
 use cognivium_common::{
-    Digest, MemoryReservation, MemoryUsage, ResourceBudget, Result, SharedMemoryBudget, StableError,
+    Deadline, MemoryReservation, MemoryUsage, ResourceBudget, Result, SharedMemoryBudget,
+    StableError,
 };
 use cognivium_types::CommitSeq;
 
-use crate::format::{RetentionKey, RetentionRecord, RetentionTable, ScheduleValue};
+use crate::format::{RetentionKey, RetentionTable};
+use cognivium_retention_api::delta::{
+    PreparedRetentionDeltaBatch, RetentionDeltaLineage, RetentionDeltaTarget, validate_record,
+};
 
-use super::config::{RetentionDeltaConfig, contract, corrupt, limit, sequence};
-use super::model::{RetentionDeltaBatch, RetentionDeltaMutation};
+use super::config::{RetentionDeltaConfig, contract, corrupt, limit};
+use super::model::RetentionDeltaBatch;
 use super::state::{RetentionDeltaSnapshot, RetentionDeltaState};
-
-const ALLOCATION_OVERHEAD: usize = 4 * size_of::<usize>();
-const LINEAGE_CONTEXT: &[u8] = b"cognivium.retention.delta.lineage.v1\0";
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RetentionDeltaLineage {
-    watermark: CommitSeq,
-    digest: [u8; 32],
-}
-
-impl RetentionDeltaLineage {
-    pub fn initial(base_seq: CommitSeq) -> Self {
-        let mut hasher = blake3::Hasher::new();
-        hasher.update(LINEAGE_CONTEXT);
-        hasher.update(&base_seq.0.to_be_bytes());
-        Self {
-            watermark: base_seq,
-            digest: *hasher.finalize().as_bytes(),
-        }
-    }
-
-    pub const fn watermark(self) -> CommitSeq {
-        self.watermark
-    }
-
-    pub fn digest(self) -> Digest {
-        Digest::from_blake3_bytes(self.digest)
-    }
-
-    pub fn advance(self, batch: &RetentionDeltaBatch) -> Result<Self> {
-        validate_sequence(self.watermark, batch)?;
-        let mut prepared = prepare_batch(batch)?;
-        prepared.sort_by(|left, right| {
-            left.table
-                .cmp(&right.table)
-                .then_with(|| left.encoded_key.cmp(&right.encoded_key))
-        });
-        advance_prepared_lineage(self, batch, &prepared)
-    }
-}
 
 #[derive(Debug)]
 pub struct RetentionDeltaStore {
@@ -78,8 +40,7 @@ impl RetentionDeltaStore {
             parent_memory: parent_memory.clone(),
             watermark: AtomicU64::new(base_seq.0),
             state: RwLock::new(RetentionDeltaState::empty(
-                base_seq,
-                RetentionDeltaLineage::initial(base_seq).digest,
+                RetentionDeltaLineage::initial(base_seq),
                 memory.clone(),
             )),
             memory,
@@ -111,66 +72,58 @@ impl RetentionDeltaStore {
     }
 
     pub fn lineage(&self) -> Result<RetentionDeltaLineage> {
-        let state = self.read()?;
-        Ok(RetentionDeltaLineage {
-            watermark: state.watermark(),
-            digest: state.lineage_digest(),
-        })
+        Ok(self.read()?.lineage())
     }
 
     pub fn apply(&self, batch: &RetentionDeltaBatch) -> Result<CommitSeq> {
-        if batch.mutations.len() > self.config.maximum_batch_mutations {
+        let deadline = Deadline::unbounded();
+        let prepared = PreparedRetentionDeltaBatch::prepare(
+            batch,
+            self.config.maximum_batch_mutations,
+            &self.parent_memory,
+            deadline,
+        )?;
+        self.apply_prepared(prepared, deadline)
+    }
+
+    fn apply_prepared_batch(
+        &self,
+        batch: PreparedRetentionDeltaBatch,
+        deadline: Deadline,
+    ) -> Result<CommitSeq> {
+        deadline.check()?;
+        if !batch.shares_parent_memory(&self.parent_memory) {
+            return Err(contract(
+                "retention delta preparation uses a different parent memory",
+            ));
+        }
+        if batch.len() > self.config.maximum_batch_mutations {
             return Err(limit("retention delta batch exceeds its mutation limit"));
         }
-        let mut current = self.write()?;
-        validate_sequence(current.watermark(), batch)?;
-        let _scratch = self
-            .parent_memory
-            .reserve(self.config.apply_scratch_bytes(batch.mutations.len())?)?;
-        let mut prepared = prepare_batch(batch)?;
-        prepared.sort_by(|left, right| {
-            left.table
-                .cmp(&right.table)
-                .then_with(|| left.encoded_key.cmp(&right.encoded_key))
-        });
-        let next_lineage = advance_prepared_lineage(
-            RetentionDeltaLineage {
-                watermark: current.watermark(),
-                digest: current.lineage_digest(),
-            },
-            batch,
-            &prepared,
-        )?;
-        let new_entries = prepared
-            .iter()
-            .filter(|mutation| {
-                current
-                    .table(mutation.table)
-                    .get(&mutation.encoded_key)
-                    .is_none()
-            })
-            .count();
-        let final_entries = current
-            .len()
-            .checked_add(new_entries)
-            .ok_or_else(|| limit("retention delta entry count overflow"))?;
-        if final_entries > self.config.maximum_entries {
-            return Err(limit("retention delta overlay exceeds its entry limit"));
-        }
-
+        let mut current = self.write_for(deadline)?;
+        let next_lineage = current.lineage().advance(&batch, deadline)?;
+        let commit_seq = batch.commit_seq();
+        let mut final_entries = current.len();
         let mut shadow = current.clone();
-        for mutation in prepared {
-            let table = shadow.table_mut(mutation.table);
-            let key = mutation.encoded_key;
-            let heap_bytes = mutation.heap_bytes;
-            let record = mutation.record;
-            table.try_insert_with(key, heap_bytes, || record)?;
-        }
-        shadow.set_watermark(batch.commit_seq);
-        shadow.set_lineage_digest(next_lineage.digest);
+        batch.visit_owned(|table, key, record, heap_bytes| {
+            deadline.check()?;
+            if shadow.table(table).get(&key).is_none() {
+                final_entries = final_entries
+                    .checked_add(1)
+                    .ok_or_else(|| limit("retention delta entry count overflow"))?;
+                if final_entries > self.config.maximum_entries {
+                    return Err(limit("retention delta overlay exceeds its entry limit"));
+                }
+            }
+            shadow
+                .table_mut(table)
+                .try_insert_with(key, heap_bytes, || record)
+        })?;
+        deadline.check()?;
+        shadow.set_lineage(next_lineage);
         *current = shadow;
-        self.watermark.store(batch.commit_seq.0, Ordering::Release);
-        Ok(batch.commit_seq)
+        self.watermark.store(commit_seq.0, Ordering::Release);
+        Ok(commit_seq)
     }
 
     pub fn verify(&self, budget: &mut ResourceBudget) -> Result<()> {
@@ -240,214 +193,61 @@ impl RetentionDeltaStore {
             .map_err(|_| StableError::new("LOCK_POISONED", "retention delta lock poisoned"))
     }
 
-    fn write(&self) -> Result<std::sync::RwLockWriteGuard<'_, RetentionDeltaState>> {
-        self.state
-            .write()
-            .map_err(|_| StableError::new("LOCK_POISONED", "retention delta lock poisoned"))
-    }
-}
-
-#[derive(Debug)]
-struct PreparedMutation {
-    table: RetentionTable,
-    encoded_key: Vec<u8>,
-    encoded_value: Option<Vec<u8>>,
-    record: Option<RetentionRecord>,
-    heap_bytes: usize,
-}
-
-fn validate_sequence(current: CommitSeq, batch: &RetentionDeltaBatch) -> Result<()> {
-    let next = current
-        .0
-        .checked_add(1)
-        .ok_or_else(|| sequence("retention delta sequence is exhausted"))?;
-    if batch.expected_previous != current || batch.commit_seq != CommitSeq(next) {
-        return Err(sequence(
-            "retention delta batch is not the exact next durable commit",
-        ));
-    }
-    Ok(())
-}
-
-fn prepare_batch(batch: &RetentionDeltaBatch) -> Result<Vec<PreparedMutation>> {
-    let mut prepared = Vec::new();
-    prepared
-        .try_reserve_exact(batch.mutations.len())
-        .map_err(|_| limit("retention delta preflight allocation failed"))?;
-    let mut keys = BTreeSet::new();
-    for mutation in &batch.mutations {
-        let item = prepare_mutation(mutation, batch.commit_seq)?;
-        if !keys.insert((item.table, item.encoded_key.clone())) {
-            return Err(contract("retention delta batch contains a duplicate key"));
+    fn write_for(
+        &self,
+        deadline: Deadline,
+    ) -> Result<std::sync::RwLockWriteGuard<'_, RetentionDeltaState>> {
+        // Already committed synchronous updates must not fence readiness merely
+        // because a reader is briefly cloning a snapshot. Preserve their
+        // unbounded wait; finite candidate work retains nonblocking admission.
+        if deadline == Deadline::unbounded() {
+            return self
+                .state
+                .write()
+                .map_err(|_| StableError::new("LOCK_POISONED", "retention delta lock poisoned"));
         }
-        prepared.push(item);
-    }
-    Ok(prepared)
-}
-
-fn prepare_mutation(
-    mutation: &RetentionDeltaMutation,
-    commit_seq: CommitSeq,
-) -> Result<PreparedMutation> {
-    let (table, encoded_key, encoded_value, record, owned_allocations) = match mutation {
-        RetentionDeltaMutation::Put(record) => {
-            validate_record(record, commit_seq)?;
-            let encoded_key = record.encode_key()?;
-            let encoded_value = record.encode_value()?;
-            let canonical = RetentionRecord::decode(record.table(), &encoded_key, &encoded_value)?;
-            if &canonical != record {
-                return Err(contract("retention delta record is not canonical"));
+        deadline.check()?;
+        self.state.try_write().map_err(|error| match error {
+            TryLockError::WouldBlock => StableError {
+                code: "RETENTION_DELTA_BUSY".into(),
+                message: "retention delta is busy".into(),
+                retryable: true,
+            },
+            TryLockError::Poisoned(_) => {
+                StableError::new("LOCK_POISONED", "retention delta lock poisoned")
             }
-            let allocations = record_owned_allocations(&canonical)?;
-            (
-                canonical.table(),
-                encoded_key,
-                Some(encoded_value),
-                Some(canonical),
-                allocations,
-            )
-        }
-        RetentionDeltaMutation::Delete(key) => {
-            let encoded_key = key.encode()?;
-            if RetentionKey::decode(key.table(), &encoded_key)? != *key {
-                return Err(contract("retention delta delete key is not canonical"));
-            }
-            (key.table(), encoded_key, None, None, (0, 0))
-        }
-    };
-    let heap_bytes = encoded_key
-        .capacity()
-        .checked_add(owned_allocations.0)
-        .and_then(|value| value.checked_add(owned_allocations.1.checked_mul(ALLOCATION_OVERHEAD)?))
-        .ok_or_else(|| limit("retention delta entry memory overflow"))?;
-    Ok(PreparedMutation {
-        table,
-        encoded_key,
-        encoded_value,
-        record,
-        heap_bytes,
-    })
-}
-
-fn advance_prepared_lineage(
-    current: RetentionDeltaLineage,
-    batch: &RetentionDeltaBatch,
-    prepared: &[PreparedMutation],
-) -> Result<RetentionDeltaLineage> {
-    validate_sequence(current.watermark, batch)?;
-    let count = u64::try_from(prepared.len())
-        .map_err(|_| limit("retention delta lineage mutation count exceeds u64"))?;
-    let mut hasher = blake3::Hasher::new();
-    hasher.update(LINEAGE_CONTEXT);
-    hasher.update(&current.digest);
-    hasher.update(&batch.expected_previous.0.to_be_bytes());
-    hasher.update(&batch.commit_seq.0.to_be_bytes());
-    hasher.update(&count.to_be_bytes());
-    for mutation in prepared {
-        hasher.update(&[mutation.table as u8]);
-        update_lineage_bytes(&mut hasher, &mutation.encoded_key)?;
-        match &mutation.encoded_value {
-            Some(value) => {
-                hasher.update(&[1]);
-                update_lineage_bytes(&mut hasher, value)?;
-            }
-            None => {
-                hasher.update(&[0]);
-            }
-        }
-    }
-    Ok(RetentionDeltaLineage {
-        watermark: batch.commit_seq,
-        digest: *hasher.finalize().as_bytes(),
-    })
-}
-
-fn update_lineage_bytes(hasher: &mut blake3::Hasher, bytes: &[u8]) -> Result<()> {
-    let length = u64::try_from(bytes.len())
-        .map_err(|_| limit("retention delta lineage field exceeds u64"))?;
-    hasher.update(&length.to_be_bytes());
-    hasher.update(bytes);
-    Ok(())
-}
-
-fn validate_record(record: &RetentionRecord, watermark: CommitSeq) -> Result<()> {
-    record.encode_key()?;
-    record.encode_value()?;
-    let latest = match record {
-        RetentionRecord::Schedule { value, .. } => value.artifact_system_from,
-        RetentionRecord::Chunk { value, .. } => value.chunk_system_from,
-        RetentionRecord::Evidence { value, .. } => {
-            value.artifact_system_from.max(value.evidence_system_from)
-        }
-        RetentionRecord::Claim { value, .. } => value.claim_system_from,
-    };
-    if latest > watermark.0 {
-        return Err(contract(
-            "retention delta record contains a future authority version",
-        ));
-    }
-    Ok(())
-}
-
-fn record_owned_allocations(record: &RetentionRecord) -> Result<(usize, usize)> {
-    let key = record.key();
-    let (key_bytes, key_allocations) = match key {
-        RetentionKey::Schedule {
-            tenant,
-            artifact_id,
-            ..
-        } => (add(tenant.capacity(), artifact_id.capacity())?, 2),
-        RetentionKey::Chunk {
-            tenant,
-            artifact_id,
-            chunk_id,
-        } => (
-            add(
-                add(tenant.capacity(), artifact_id.capacity())?,
-                chunk_id.capacity(),
-            )?,
-            3,
-        ),
-        RetentionKey::Evidence {
-            tenant,
-            artifact_id,
-            evidence_id,
-        } => (
-            add(
-                add(tenant.capacity(), artifact_id.capacity())?,
-                evidence_id.capacity(),
-            )?,
-            3,
-        ),
-        RetentionKey::Claim {
-            tenant,
-            evidence_id,
-            claim_id,
-        } => (
-            add(
-                add(tenant.capacity(), evidence_id.capacity())?,
-                claim_id.capacity(),
-            )?,
-            3,
-        ),
-    };
-    if let RetentionRecord::Schedule {
-        value: ScheduleValue {
-            retention_class, ..
-        },
-        ..
-    } = record
-    {
-        Ok((
-            add(key_bytes, retention_class.capacity())?,
-            key_allocations + 1,
-        ))
-    } else {
-        Ok((key_bytes, key_allocations))
+        })
     }
 }
 
-fn add(left: usize, right: usize) -> Result<usize> {
-    left.checked_add(right)
-        .ok_or_else(|| limit("retention delta owned memory overflow"))
+impl RetentionDeltaTarget for RetentionDeltaStore {
+    fn base_seq(&self) -> CommitSeq {
+        self.base_seq()
+    }
+    fn watermark(&self) -> CommitSeq {
+        self.watermark()
+    }
+    fn lineage(&self) -> Result<RetentionDeltaLineage> {
+        self.lineage()
+    }
+    fn shares_parent_memory(&self, memory: &SharedMemoryBudget) -> bool {
+        self.shares_parent_memory(memory)
+    }
+    fn maximum_batch_mutations(&self) -> usize {
+        self.config.maximum_batch_mutations
+    }
+    fn apply_prepared(
+        &self,
+        batch: PreparedRetentionDeltaBatch,
+        deadline: Deadline,
+    ) -> Result<CommitSeq> {
+        self.apply_prepared_batch(batch, deadline)
+    }
+    fn verify_delta(&self, budget: &mut ResourceBudget) -> Result<()> {
+        self.verify(budget)
+    }
 }
+
+#[cfg(test)]
+#[path = "store_tests.rs"]
+mod tests;

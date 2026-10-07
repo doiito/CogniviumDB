@@ -1,14 +1,16 @@
 use std::sync::{Arc, RwLock};
 
+use cognivium_common::Deadline;
 use cognivium_index_api::ArtifactStore;
 use cognivium_retention_api::RetentionProvider;
+use cognivium_retention_api::delta::{PreparedRetentionDeltaBatch, RetentionMutableProvider};
 use cognivium_retention_catalog::{RetentionCatalog, RetentionGenerationRecord};
 use cognivium_retention_paged::provider::{PagedRetentionOverlayProvider, PagedRetentionResources};
 use cognivium_types::{CommitSeq, Generation};
 use serde::Serialize;
 
 use crate::engine::authority::AuthorityRepository;
-use crate::engine::retention_projection::delta::project_delta_batch;
+use crate::engine::retention_projection::delta::{project_delta_batch, projection_scratch_bytes};
 use crate::model::{DurableRecord, IntegrationOperation};
 use crate::{Error, Result};
 
@@ -200,6 +202,14 @@ impl ActiveRetentionRuntime {
             (installed.provider.clone(), installed.catalog_record.clone())
         };
 
+        let _projection_charge = self
+            .resources
+            .memory()
+            .reserve(
+                projection_scratch_bytes(self.config.maximum_delta_mutations_per_commit)
+                    .map_err(runtime_error)?,
+            )
+            .map_err(runtime_error)?;
         let before = repository.capture_authority(commit_seq.0, commit_seq.0 - 1)?;
         let after = repository.capture_authority(commit_seq.0, commit_seq.0)?;
         let batch = project_delta_batch(
@@ -209,7 +219,18 @@ impl ActiveRetentionRuntime {
             self.config.maximum_delta_mutations_per_commit,
         )?;
         let mutation_count = u64::try_from(batch.mutations.len()).unwrap_or(u64::MAX);
-        provider.delta().apply(&batch).map_err(runtime_error)?;
+        let deadline = Deadline::unbounded();
+        let prepared = PreparedRetentionDeltaBatch::prepare(
+            &batch,
+            self.config.maximum_delta_mutations_per_commit,
+            self.resources.memory(),
+            deadline,
+        )
+        .map_err(runtime_error)?;
+        provider
+            .delta_target()
+            .apply_prepared(prepared, deadline)
+            .map_err(runtime_error)?;
 
         let mut state = self.write()?;
         let Some(installed) = state.installed.as_mut() else {

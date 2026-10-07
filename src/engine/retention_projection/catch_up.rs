@@ -1,11 +1,13 @@
 use std::mem::size_of;
 
 use cognivium_common::{Deadline, Digest, ResourceBudget, SharedMemoryBudget, StableError};
-use cognivium_retention_paged::delta::{RetentionDeltaLineage, RetentionDeltaStore};
-use cognivium_retention_paged::publication::RetentionAuthorityBinding;
+use cognivium_retention_api::RetentionAuthorityBinding;
+use cognivium_retention_api::delta::{
+    PreparedRetentionDeltaBatch, RetentionDeltaLineage, RetentionDeltaTarget,
+};
 use cognivium_types::CommitSeq;
 
-use super::delta::project_delta_batch;
+use super::delta::{project_delta_batch, projection_scratch_bytes};
 use crate::engine::authority::{AuthorityProjectionSourceDigest, AuthorityRepository};
 use crate::engine::persistence::corrupt_message;
 use crate::model::DurableRecord;
@@ -21,10 +23,10 @@ pub(in crate::engine) struct RetentionCatchUpConfig {
 }
 
 impl RetentionCatchUpConfig {
-    fn validate(self, store: &RetentionDeltaStore) -> Result<()> {
+    fn validate(self, store: &dyn RetentionDeltaTarget) -> Result<()> {
         if self.maximum_commits == 0
             || self.maximum_mutations_per_commit == 0
-            || self.maximum_mutations_per_commit > store.config().maximum_batch_mutations
+            || self.maximum_mutations_per_commit > store.maximum_batch_mutations()
             || self.durable_record_batch_rows == 0
             || self.durable_record_batch_rows > MAX_DURABLE_RECORD_BATCH_ROWS
         {
@@ -35,18 +37,17 @@ impl RetentionCatchUpConfig {
         Ok(())
     }
 
-    fn scratch_bytes(self, store: &RetentionDeltaStore) -> Result<usize> {
-        let projection = store
-            .config()
-            .apply_scratch_bytes(self.maximum_mutations_per_commit)
-            .map_err(common_error)?;
+    fn scratch_bytes(self) -> Result<usize> {
+        // Old/new authority projections and canonical-key maps are caller-owned.
+        // PreparedRetentionDeltaBatch separately owns its one preparation charge.
+        let projection =
+            projection_scratch_bytes(self.maximum_mutations_per_commit).map_err(common_error)?;
         let batch_keys = self
             .durable_record_batch_rows
             .checked_mul(size_of::<String>() + 64)
             .ok_or_else(|| Error::InvalidInput("retention catch-up scratch overflows".into()))?;
         projection
-            .checked_mul(2)
-            .and_then(|value| value.checked_add(batch_keys))
+            .checked_add(batch_keys)
             .ok_or_else(|| Error::InvalidInput("retention catch-up scratch overflows".into()))
     }
 }
@@ -66,7 +67,7 @@ pub(in crate::engine) struct RetentionCatchUpReport {
 #[allow(clippy::too_many_arguments)]
 pub(in crate::engine) fn catch_up_retention_delta(
     repository: &dyn AuthorityRepository,
-    store: &RetentionDeltaStore,
+    store: &dyn RetentionDeltaTarget,
     memory: &SharedMemoryBudget,
     base_authority: &RetentionAuthorityBinding,
     durable_head: CommitSeq,
@@ -101,7 +102,7 @@ pub(in crate::engine) fn catch_up_retention_delta(
         ));
     }
     let _scratch = memory
-        .reserve(config.scratch_bytes(store)?)
+        .reserve(config.scratch_bytes()?)
         .map_err(common_error)?;
     let base_digest = decode_blake3_digest(&base_authority.source_digest)?;
     let base = repository.capture_authority(durable_head.0, store.base_seq().0)?;
@@ -153,7 +154,16 @@ pub(in crate::engine) fn catch_up_retention_delta(
             budget
                 .consume_candidates(batch.mutations.len())
                 .map_err(common_error)?;
-            expected_lineage = expected_lineage.advance(&batch).map_err(common_error)?;
+            let prepared = PreparedRetentionDeltaBatch::prepare(
+                &batch,
+                config.maximum_mutations_per_commit,
+                memory,
+                deadline,
+            )
+            .map_err(common_error)?;
+            expected_lineage = expected_lineage
+                .advance(&prepared, deadline)
+                .map_err(common_error)?;
             if CommitSeq(seq) <= previous_delta_seq {
                 if CommitSeq(seq) == previous_delta_seq && expected_lineage != actual_start_lineage
                 {
@@ -163,7 +173,9 @@ pub(in crate::engine) fn catch_up_retention_delta(
                 }
                 return Ok(());
             }
-            store.apply(&batch).map_err(common_error)?;
+            store
+                .apply_prepared(prepared, deadline)
+                .map_err(common_error)?;
             if store.lineage().map_err(common_error)? != expected_lineage {
                 return Err(corrupt_message(
                     "retention delta lineage changed during catch-up",
@@ -191,7 +203,7 @@ pub(in crate::engine) fn catch_up_retention_delta(
             "retention catch-up coverage, source digest, watermark, or lineage disagrees",
         ));
     }
-    store.verify(budget).map_err(common_error)?;
+    store.verify_delta(budget).map_err(common_error)?;
     Ok(RetentionCatchUpReport {
         base_seq: store.base_seq(),
         previous_delta_seq,

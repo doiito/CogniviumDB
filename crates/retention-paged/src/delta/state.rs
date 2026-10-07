@@ -1,4 +1,5 @@
 use cognivium_persistent_map::{Cursor, PersistentMap, SharedEntry};
+use cognivium_retention_api::delta::RetentionDeltaLineage;
 use cognivium_types::CommitSeq;
 
 use crate::format::{RetentionRecord, RetentionTable};
@@ -8,8 +9,7 @@ type Entries = PersistentMap<Vec<u8>, Option<RetentionRecord>>;
 
 #[derive(Debug, Clone)]
 pub(super) struct RetentionDeltaState {
-    watermark: CommitSeq,
-    lineage_digest: [u8; 32],
+    lineage: RetentionDeltaLineage,
     schedule: Entries,
     chunk: Entries,
     evidence: Entries,
@@ -18,13 +18,11 @@ pub(super) struct RetentionDeltaState {
 
 impl RetentionDeltaState {
     pub(super) fn empty(
-        watermark: CommitSeq,
-        lineage_digest: [u8; 32],
+        lineage: RetentionDeltaLineage,
         memory: cognivium_common::SharedMemoryBudget,
     ) -> Self {
         Self {
-            watermark,
-            lineage_digest,
+            lineage,
             schedule: Entries::new(memory.clone()),
             chunk: Entries::new(memory.clone()),
             evidence: Entries::new(memory.clone()),
@@ -33,19 +31,15 @@ impl RetentionDeltaState {
     }
 
     pub(super) const fn watermark(&self) -> CommitSeq {
-        self.watermark
+        self.lineage.watermark()
     }
 
-    pub(super) fn set_watermark(&mut self, watermark: CommitSeq) {
-        self.watermark = watermark;
+    pub(super) const fn lineage(&self) -> RetentionDeltaLineage {
+        self.lineage
     }
 
-    pub(super) const fn lineage_digest(&self) -> [u8; 32] {
-        self.lineage_digest
-    }
-
-    pub(super) fn set_lineage_digest(&mut self, digest: [u8; 32]) {
-        self.lineage_digest = digest;
+    pub(super) fn set_lineage(&mut self, lineage: RetentionDeltaLineage) {
+        self.lineage = lineage;
     }
 
     pub(super) fn table(&self, table: RetentionTable) -> &Entries {

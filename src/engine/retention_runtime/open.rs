@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use cognivium_common::{Deadline, ResourceBudget, StableError};
 use cognivium_index_api::{ArtifactKey, ArtifactStore};
+use cognivium_retention_api::delta::RetentionMutableProvider;
 use cognivium_retention_api::{RetentionProvider, RetentionVerificationReport};
 use cognivium_retention_catalog::{RetentionGenerationRecord, RetentionLifecycleState};
 use cognivium_retention_paged::delta::RetentionDeltaStore;
@@ -108,7 +109,7 @@ pub(super) fn open_active_candidate(
     let provider = Arc::new(opened.provider);
     let catch_up = catch_up_retention_delta(
         repository,
-        provider.delta(),
+        provider.delta_target(),
         resources.memory(),
         &artifact_binding.authority,
         durable_head,
