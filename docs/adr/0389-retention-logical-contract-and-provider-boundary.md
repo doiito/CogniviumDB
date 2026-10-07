@@ -88,3 +88,11 @@ API 全组件和真实分页 golden/树/外排/overlay/发布测试必须一起�
 
 先提交本文。随后按依赖顺序实施规范模型/source/batch 的实际下沉，准备/lineage/mutable SPI，
 最后工厂和 Engine 接线；每步记录实现、未完成项和真实测试证据。当前全部为设计，尚未迁移代码。
+
+### 迁移审查补充：共享 Reader 的诊断边界
+
+首轮逻辑迁移组件12项、分页73项、跨crate合同2项通过，但严格Clippy于06:39:54 UTC退出101：
+Reader 从模块私有变为跨crate共享后缺少 Debug。该编译门禁失败保留，不压低 lint 级别。
+先冻结修正合同：Reader 的 Debug 仅输出输入长度和当前位置，不输出原始 key/value bytes，
+避免简单 derive 新增数据外泄面。新增诊断测试验证前进前后的位置及敏感内容不出现，再完整复测。
+此补充不修改编码、解码或运行时资源合同；原始证据为 `target/verification/adr-0389/logical.xPM0eA/`。
