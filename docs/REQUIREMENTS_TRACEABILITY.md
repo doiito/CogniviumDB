@@ -21,6 +21,12 @@ resident源工作预算、额度耗尽后清理恢复、Ready前恢复、历史�
 ADR-0395的30对选择器CPU分项不是数据库端到端性能认证；原生ARM64、物理HDD、真实模型、
 新policy配对性能、安全与长稳门禁独立未关闭，完整生产profile仍为execution_ready=false。
 
+独立分支新增ADR-0396：先设计680dc2a4/26a5c55d，再以d19ae33b接通固定源的累计物理
+输入扫描准入，覆盖纯内存、历史、删除和不匹配类型；profile与实际排序重放不刷新额度。
+下层176项和真实Engine27项专项、严格Clippy/ARM64交叉/静态与工具门禁通过，见
+[源工作验证](RETENTION_SOURCE_WORK_VERIFICATION.md)。尚未合入，不移记主线整链；
+公开控制面强制接入、投影展开/排序CPU及清理恢复仍开放。
+
 ### 历史基线与逐项证据
 
 先行集成计划 `11673a3f` 后，主线以 `609f7c2d` 合并分支 `fd4c8f39`，纳入 ADR-0373/0376～0386/0388 的实现，并保留主线 `d8268777` 的 Retention 基础合同。以下专项成绩仍绑定原受测源码；受测59457c3b的持久盘workspace/ARM64交叉/production/SDK/ABI/MCP合同及SDK/daemon/MCP E2E基础软件整链已于08:29:31 UTC退出0；真实模型专项和性能独立记账，见[集成记录](INTEGRATION_0388_VERIFICATION.md)。
@@ -64,6 +70,7 @@ production全目标/全特性构建于11:17:31 UTC退出0；SDK、C ABI及SDK/da
 | Retention静态登记绑定 ADR-0393 | ef8df145/c444f1d5先行设计，独立分支8f1f15df实现；同一注册表、无身份注入选项、规范配置及静态构建布局复核；255项专项、严格Clippy/ARM64交叉通过，见[验证](RETENTION_CONFIGURATION_BINDING_VERIFICATION.md) | 已随9d6eae04合入，新完整组合待验；两项旧布局反例失败保留。内部build执行/同步I/O分别由ADR-0394/0395专项验证；resident工作预算、Ready恢复、共享lease及HTTP/SDK/MCP公开生命周期仍待实现 |
 | Retention构建工厂与最终验证 ADR-0394 | 0fea1be0/a867e310/2cf066ae先设计，3d3a6fd2实现中立prepare/publish/final-open及共享校验账本、真实四表/空代际/篡改/预算/只读/所有权边界；302项专项、严格Clippy/ARM64交叉及工具门禁通过，见[验证](RETENTION_BUILD_FACTORY_VERIFICATION.md) | 已随9d6eae04合入，新完整组合待验；首轮Clippy、空代反例和工具procfs竞态失败均保留，后者先设计再以b56b345f修复。source/sort/构建写入同步I/O账本由ADR-0395专项覆盖；控制面强制接入、resident源工作预算、Ready前恢复、历史预算、共享lease及完整公开生命周期仍未完成；不移记主线整链或生产认证 |
 | 跨阶段同步构建I/O ADR-0395 | 629014e7先设计，7d6637e6实现共享作用域，b91082fa补充production 30对选择器CPU分项；459项专项、严格Clippy/ARM64交叉/工具门禁通过，见[验证](SCOPED_BUILD_IO_VERIFICATION.md) | 已随9d6eae04合入，新完整组合待验；公开控制面强制接入、resident源工作量、耗尽清理恢复矩阵未完成；无observer选择器平均增加约1.57 ns/次，不等于端到端回归结论；原生双架构/物理HDD/性能/生产认证仍开放 |
+| 固定源累计工作准入 ADR-0396 | 680dc2a4/26a5c55d先设计，d19ae33b实现；固定源共享账本、完整物理输入预准入、期限收紧与实际profile/排序拒绝发布；storage 176项、Engine 27项及严格Clippy/ARM64交叉/静态与工具门禁通过，见[验证](RETENTION_SOURCE_WORK_VERIFICATION.md) | 独立分支未合入；提前停止仍按整次扫描保守计费，不是实际CPU计数。原无用端口、trait导入和无到期夹具三次失败保留；公开控制强制接线、投影/排序CPU、耗尽恢复、原生双架构/物理HDD与性能门禁仍开放 |
 | 全产品生产验收 | 未完成，完整profile仍为 `execution_ready=false` | 原生ARM64/双向互换、物理HDD、真实模型质量/RSS/尾延迟、故障与24h/7d/30d长稳、独立安全门禁等仍开放 |
 
 ADR-0387设计以`d1a2684c`提交并推送，`e69461bc`先行细化分页/统计合同。主线`d8268777`已实现Catalog next-generation、
