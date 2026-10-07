@@ -1064,7 +1064,7 @@ impl Database {
             PageCodecRuntime::with_builtins(page_codec_memory.clone()).map_err(resource_error)?;
         let retention_runtime = retention_runtime::with_paged_defaults(
             config.retention_runtime,
-            page_codec_memory,
+            resource_governor.retained_memory().clone(),
             page_codecs.clone(),
         )?;
         let recovery_pack_namespace = Arc::new(RecoveryPackNamespaceCounters::default());

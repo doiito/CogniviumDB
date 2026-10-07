@@ -61,6 +61,22 @@ impl SharedMemoryBudget {
         Arc::ptr_eq(&self.0, &other.0)
     }
 
+    /// Every new reservation here also debits `ancestor` through actual parent
+    /// links (or this is the same account). Prepaid sponsorship is not a link:
+    /// it already owns a fixed charge and does not debit the sponsor per reserve.
+    pub fn charges_to(&self, ancestor: &Self) -> bool {
+        let mut current = self;
+        loop {
+            if current.shares_account(ancestor) {
+                return true;
+            }
+            match current.0.parent.as_ref() {
+                Some(parent) => current = parent,
+                None => return false,
+            }
+        }
+    }
+
     /// True only when this budget or an ancestor owns a prior reservation.
     pub fn is_prepaid(&self) -> bool {
         self.prepaid_capacity().is_some()
@@ -272,6 +288,40 @@ mod tests {
         assert!(root.shares_account(&root.clone()));
         assert!(!root.shares_account(&root.child(1024)));
         assert!(!root.shares_account(&SharedMemoryBudget::new(1024)));
+    }
+
+    #[test]
+    fn charge_ancestry_matches_real_debits_and_stops_at_prepaid_sponsorship() {
+        let root = SharedMemoryBudget::new(128);
+        let middle = root.child(96);
+        let leaf = middle.child(64);
+        let sibling = root.child(96);
+        assert!(leaf.charges_to(&leaf.clone()));
+        assert!(leaf.charges_to(&middle));
+        assert!(leaf.charges_to(&root));
+        assert!(!root.charges_to(&leaf));
+        assert!(!leaf.charges_to(&sibling));
+        assert!(!leaf.charges_to(&SharedMemoryBudget::new(128)));
+        let owned = leaf.reserve(64).unwrap();
+        assert_eq!(root.usage().used, 64);
+        assert_eq!(middle.usage().used, 64);
+        assert!(leaf.reserve(1).is_err());
+        assert_eq!(root.usage().used, 64);
+        drop(owned);
+        assert_eq!(root.usage().used, 0);
+
+        let prepaid = root.reserve(32).unwrap().into_prepaid_budget();
+        let prepaid_child = prepaid.child(32);
+        assert!(prepaid_child.charges_to(&prepaid));
+        assert!(!prepaid.charges_to(&root));
+        assert!(!prepaid_child.charges_to(&root));
+        let allocation = prepaid_child.reserve(16).unwrap();
+        assert_eq!(root.usage().used, 32);
+        drop(prepaid);
+        drop(prepaid_child);
+        assert_eq!(root.usage().used, 32);
+        drop(allocation);
+        assert_eq!(root.usage().used, 0);
     }
 
     #[test]

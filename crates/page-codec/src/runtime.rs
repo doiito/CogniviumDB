@@ -116,6 +116,12 @@ impl PageCodecRuntime {
         self.memory.budget.shares_account(budget)
     }
 
+    /// Session reservations debit the aggregate parent while retaining their
+    /// own smaller cap and session-only accounting. Siblings are not parents.
+    pub fn session_memory_charges_to(&self, parent: &SharedMemoryBudget) -> bool {
+        self.memory.budget.charges_to(parent)
+    }
+
     pub fn register(&mut self, codec: Arc<dyn PageCodec>) -> Result<()> {
         Arc::get_mut(&mut self.registry)
             .ok_or_else(|| {
@@ -218,6 +224,35 @@ mod tests {
         fn should_attempt(&self, _: &[u8]) -> bool {
             true
         }
+    }
+
+    #[test]
+    fn sessions_keep_their_cap_and_metrics_while_charging_aggregate_parent_once() {
+        let root = SharedMemoryBudget::new(128);
+        let sessions = root.child(64);
+        let runtime = PageCodecRuntime::with_builtins(sessions.clone()).unwrap();
+        assert!(runtime.session_memory_charges_to(&root));
+        assert!(runtime.shares_session_memory(&sessions));
+        assert!(!runtime.shares_session_memory(&root));
+        assert!(!runtime.session_memory_charges_to(&root.child(64)));
+        assert!(!runtime.session_memory_charges_to(&SharedMemoryBudget::new(128)));
+        let retained = root.reserve(32).unwrap();
+        assert_eq!(runtime.memory_snapshot().sessions.used, 0);
+        let session = runtime.reserve_session(64).unwrap();
+        assert_eq!(root.usage().used, 96);
+        assert_eq!(runtime.memory_snapshot().sessions.used, 64);
+        assert!(runtime.reserve_session(1).is_err());
+        assert_eq!(root.usage().used, 96);
+        drop(session);
+        assert_eq!(runtime.memory_snapshot().sessions.used, 0);
+        assert_eq!(root.usage().used, 32);
+        let competing = root.reserve(64).unwrap();
+        assert!(runtime.reserve_session(64).is_err());
+        assert_eq!(root.usage().used, 96);
+        assert_eq!(runtime.memory_snapshot().sessions.used, 0);
+        drop(competing);
+        drop(retained);
+        assert_eq!(root.usage().used, 0);
     }
 
     #[test]

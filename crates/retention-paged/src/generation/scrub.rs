@@ -35,10 +35,10 @@ pub struct RetentionScrubResources {
 
 impl RetentionScrubResources {
     pub fn new(memory: SharedMemoryBudget, codecs: PageCodecRuntime) -> Result<Self> {
-        if !codecs.shares_session_memory(&memory) {
+        if !codecs.session_memory_charges_to(&memory) {
             return Err(StableError::new(
                 "PAGED_RETENTION_GENERATION_CONTRACT",
-                "retention scrub and codec sessions must share one memory account",
+                "retention scrub codec sessions must debit the aggregate memory account",
             ));
         }
         Ok(Self { memory, codecs })

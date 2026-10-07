@@ -32,9 +32,9 @@ pub struct PagedRetentionResources {
 
 impl PagedRetentionResources {
     pub fn new(memory: SharedMemoryBudget, codecs: PageCodecRuntime) -> Result<Self> {
-        if !codecs.shares_session_memory(&memory) {
+        if !codecs.session_memory_charges_to(&memory) {
             return Err(contract(
-                "paged retention provider and codec sessions must share one memory account",
+                "paged retention codec sessions must debit the aggregate memory account",
             ));
         }
         Ok(Self { memory, codecs })

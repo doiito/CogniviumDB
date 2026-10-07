@@ -9,6 +9,8 @@ mod table;
 
 #[cfg(test)]
 mod config_tests;
+#[cfg(test)]
+mod memory_domain_tests;
 
 pub use admission::{
     PAGED_RETENTION_PROVIDER_ID, PagedRetentionOpenPlan, plan_paged_retention_open,

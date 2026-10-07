@@ -477,6 +477,10 @@ fn checkpoint_and_reopen_charge_page_codec_sessions_to_the_process_root() {
     config.resources.page_codec_session_hard_bytes = 16 * 1024 * 1024;
 
     let db = Database::open(config.clone()).unwrap();
+    let root_budget = db.resource_governor.retained_memory().clone();
+    let startup = db.metrics().unwrap();
+    assert_eq!(startup.page_codec_memory.sessions.used, 0);
+    assert!(startup.resource_governor.retained_memory.used > 0);
     db.ingest("tenant-codec-memory", "write-1", input())
         .unwrap();
     db.checkpoint().unwrap();
@@ -499,7 +503,10 @@ fn checkpoint_and_reopen_charge_page_codec_sessions_to_the_process_root() {
     );
     drop(db);
 
+    assert_eq!(root_budget.usage().used, 0);
+
     let reopened = Database::open(config).unwrap();
+    let reopened_budget = reopened.resource_governor.retained_memory().clone();
     let opened = reopened.metrics().unwrap();
     assert_eq!(opened.page_codec_memory.sessions.used, 0);
     assert!(opened.page_codec_memory.sessions.peak > 0);
@@ -515,6 +522,8 @@ fn checkpoint_and_reopen_charge_page_codec_sessions_to_the_process_root() {
             .len(),
         1
     );
+    drop(reopened);
+    assert_eq!(reopened_budget.usage().used, 0);
 }
 
 #[derive(Debug)]

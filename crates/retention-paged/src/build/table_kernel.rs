@@ -29,9 +29,9 @@ impl RetentionBuildResources {
         scratch_reads: LocatorScratchReadLimits,
     ) -> Result<Self> {
         scratch_reads.validate()?;
-        if !codecs.shares_session_memory(&memory) {
+        if !codecs.session_memory_charges_to(&memory) {
             return Err(contract(
-                "retention build and codec sessions must share one memory account",
+                "retention build codec sessions must debit the aggregate memory account",
             ));
         }
         Ok(Self {
