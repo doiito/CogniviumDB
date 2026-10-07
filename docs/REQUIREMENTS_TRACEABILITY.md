@@ -6,7 +6,7 @@
 
 本节是当前状态；下方历史推进保留原失败及旧基线，不能用旧通过替代新源码验收。分支通过不等于已合入。
 
-先行集成计划 `11673a3f` 后，主线合并分支 `fd4c8f39`，纳入 ADR-0373/0376～0386/0388 的实现，并保留主线 `d8268777` 的 Retention 基础合同。以下专项成绩仍绑定原受测源码；新组合待独立 target 全量验收，见[集成记录](INTEGRATION_0388_VERIFICATION.md)。
+先行集成计划 `11673a3f` 后，主线以 `609f7c2d` 合并分支 `fd4c8f39`，纳入 ADR-0373/0376～0386/0388 的实现，并保留主线 `d8268777` 的 Retention 基础合同。以下专项成绩仍绑定原受测源码；新组合静态/工具/严格Clippy已通过，测试编译因容量保护中止，持久盘隔离重验待执行，见[集成记录](INTEGRATION_0388_VERIFICATION.md)。
 
 核对基线：当前为 Retention `d8268777` 与分支 `fd4c8f39` 的合并组合，尚未完整验收；最近完整软件整链基线仍为 `75d95455`，
 包含第八槽合并、ADR-0374隐私准入/HTTP夹具和ADR-0375边界修复，其通过不移记新源码。
@@ -37,7 +37,7 @@ production全目标/全特性构建于11:17:31 UTC退出0；SDK、C ABI及SDK/da
 | 原生稀疏推理期限取消 ADR-0386 | 先设计dba256e1/68efcade，再实现d9c721d2；4a511f6f设计预算修正后a0c4d5e3将控制开销纳入原驻留总额。33项adapter单元/1项隐私进程、Engine指标、Clippy/ARM64交叉/静态门禁通过；持久ext4真实取消三次及session复用、原模型数值/Engine生命周期、文档复用数值/生命周期均通过，见[验证记录](NATIVE_SPARSE_CANCELLATION_VERIFICATION.md) | 已合入，新组合待验收；首轮Engine内存拒绝保留。协作取消不是硬实时保证或吞吐优化；771ffb90的production固定快照pilot两臂52.475/25.762秒通过且资源归零；新完整workspace/SDK/ABI/HTTP/MCP组合、正式配对、原生ARM64/物理HDD/RSS/P99/长稳仍开放；原60秒/4 GiB不变 |
 | Retention可扩展公开代际控制 ADR-0387 | 先行设计d1a2684c/e69461bc/e43ca14a后，d8268777实现有界目录分页/原子统计/借用式备份枚举/非阻塞准入；Catalog32项、Engine目录与备份5项、真实分页runtime1项、严格Clippy/固定GCC ARM64交叉及静态门禁通过，见[验证记录](RETENTION_CATALOG_READ_VERIFICATION.md) | 公开生命周期仍为Design only；常驻历史父预算、provider工厂/控制面/共享lease/HTTP/SDK/MCP及目录性能待实现或验收。完整新组合与非功能认证未关闭，execution_ready=false |
 | 配对build wall双门禁 ADR-0388 | 先设计efd332c2，再以61f861ae实现固定60秒policy、功能/wall分别计数、综合失败现场保留和启动器逐帧校验；隔离旧反例确定性失败，新配对27项、持久盘完整soak99项/6忽略、Python9项、严格Clippy/ARM64交叉/静态与工具门禁通过，见[验证记录](PAIRED_WALL_ACCEPTANCE_VERIFICATION.md) | 已合入，新组合待验收；首次共享target编译失败单独保留，不冒充负例。修复判定不是性能优化；新版真实模型pilot/30对、构建阶段归因、完整新组合与原生双架构/物理HDD/RSS/P99/长稳仍开放 |
-| 本次主线组合 | 先设计后合并；源码已集成，独立构建及完整软件重验待执行 | 不继承旧基线或分支的组合通过；实际进度见[集成记录](INTEGRATION_0388_VERIFICATION.md) |
+| 本次主线组合 `609f7c2d` | 按先行计划11673a3f完成合并并推送；隔离构建的fmt/架构/正式文档/gate-tools/全workspace严格Clippy通过 | 测试编译于02:23:35 UTC触发8 GiB容量保护、退出75，测试及其后阶段未执行；经批准只清理旧incremental缓存，改用持久盘全新主线target重验。该提交CI run37561380935因账户限制steps=0，不能记双原生通过，见[集成记录](INTEGRATION_0388_VERIFICATION.md) |
 | 全产品生产验收 | 未完成，完整profile仍为 `execution_ready=false` | 原生ARM64/双向互换、物理HDD、真实模型质量/RSS/尾延迟、故障与24h/7d/30d长稳、独立安全门禁等仍开放 |
 
 ADR-0387设计以`d1a2684c`提交并推送，`e69461bc`先行细化分页/统计合同。主线`d8268777`已实现Catalog next-generation、
