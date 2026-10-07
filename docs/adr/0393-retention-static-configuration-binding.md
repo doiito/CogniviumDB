@@ -1,6 +1,6 @@
 # ADR-0393：Retention 登记配置的静态绑定
 
-- 状态：Accepted / design only
+- 状态：Implemented `8f1f15df`；255项专项、严格Clippy/ARM64交叉通过，尚未合入主线
 - 日期：2026-10-07
 - 基线：b33c907b；ADR-0391 第二步的登记前置合同，ADR-0387 公开生命周期仍待完成
 
@@ -68,3 +68,6 @@ locator 上限须在登记时拒绝。再在分页 binder 内调用同一原 pla
 codec encoder 和 locator 容量不一致。默认 locator 允许上限改为 8 GiB，实际计划仍使用
 原公式精确 4,301,783,296 B，不立即预留或分配该空间；不改现有数据库、会话或设备配额，
 不降低最大页数。精确源 sort 计划及物理累计 I/O 仍属后续构建阶段。
+
+两项反例在旧实现确定性失败，修复后完整专项链于12:50:27 UTC退出0，见
+[配置绑定验证](../RETENTION_CONFIGURATION_BINDING_VERIFICATION.md)。不关闭完整build/公开控制门禁。
