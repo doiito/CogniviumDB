@@ -43,6 +43,9 @@ source pull 内，不能进一步断言是某个 fsync、设备、线程调度�
 整组不通过。再细化 source/sort/final/publish/reopen/commit 的预算和阶段观测，保持 60 秒/4 GiB，
 不在已耐久提交后伪造回滚或把成功事务改成“未发生”。此验收修正本身不是性能优化或 SLA 通过。
 
+后续进展：ADR-0388已以61f861ae实现双门禁，确定性旧反例、新配对专项/完整soak与质量检查通过，
+见[验收修正验证](PAIRED_WALL_ACCEPTANCE_VERIFICATION.md)。未重跑新版真实模型采样，不覆盖本报告的性能失败。
+
 ## 证据与限制
 
 独立分支目录：
