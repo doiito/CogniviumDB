@@ -195,4 +195,5 @@ ci-run.json/ci-annotations.txt不是有效证据。没有修改账户、消费�
 2026-10-07 00:21:14 UTC，771ffb90的production优化严格pilot复核已通过：关闭/恢复填充复用
 分别52.475/25.762秒、均256条/gen3/head1496、六阶段完整、关闭后资源账本归零，
 summary两臂all_passed=true且production_certified=false。见[原生取消验证](NATIVE_SPARSE_CANCELLATION_VERIFICATION.md)
-的产物/日志/介质边界；这不覆盖dc9854b1旧失败，不证明性能改善或完整60秒SLA，正式30对仍待执行。
+的产物/日志/介质边界；这不覆盖dc9854b1旧失败，不证明性能改善或完整60秒SLA。
+正式30对由独立运行收据追踪，尚无完成终态；不能把运行中或不完整采样记作通过。
