@@ -1,7 +1,7 @@
 # Retention 逻辑、可变 SPI 和打开工厂主线集成
 
 - 日期：2026-10-07
-- 状态：按先行计划`a1e670a5`以`39ab5add`合入；新组合完整验收待执行，未预记通过
+- 状态：`1af82bb7`完整workspace失败（11:19:46 UTC，exit=101）；按ADR-0392修复预算域，后续阶段未执行
 - 输入：主线`f4b26fde`；独立分支`f3f3d6f5`
 - 相关设计：ADR-0387、0389、0390；缓存隔离ADR-0253
 
@@ -55,3 +55,9 @@ RSS/P99/质量、安全和长稳仍开放，production-complete.execution_ready�
 `run-software.sh`；冻结受测HEAD写入`source.txt`，阶段状态见`software-stages.log`。
 开始后文档也保持冻结，只有实际终态才补充通过/失败结果；旧`59457c3b`整链及分支
 130项专项不替代新组合。此前并行的两条验证链均已终态，无同target编译竞争。
+
+首轮`persistent.SfupiB/`的静态/工具/严格Clippy和完整测试编译通过。workspace主库为
+510通过/1失败/5忽略：checkpoint/reopen的codec会话used为5279 B而不是0。
+原因是Retention常驻收费被装配到codec专属子池；保留原断言，按ADR-0392进行实际预算
+分域。workspace于11:19:46 UTC退出101，ARM64交叉及production/SDK/ABI/E2E未执行。
+终态后tracked源码摘要仍匹配，用户`.gitignore`未改变；不再表述为验收在途。
