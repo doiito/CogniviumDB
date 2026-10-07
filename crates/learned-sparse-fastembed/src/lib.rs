@@ -76,7 +76,7 @@ impl FastEmbedSpladeConfig {
             || self.maximum_session_waiters > MAX_SESSION_WAITERS
             || self.maximum_materialized_model_bytes == 0
             || self.maximum_tokenizer_file_bytes == 0
-            || self.resident_memory_reservation_bytes == 0
+            || self.resident_memory_reservation_bytes <= deadline_watchdog::RESERVED_BYTES as u64
         {
             return Err(adapter_error("SPLADE runtime configuration is invalid"));
         }
@@ -128,16 +128,16 @@ impl FastEmbedSpladeProducer {
             })?;
         let pool_materialized_bytes =
             checked_pool_materialized_bytes(total, config.session_pool_size)?;
-        if total > config.maximum_materialized_model_bytes
-            || pool_materialized_bytes > config.resident_memory_reservation_bytes
-        {
+        if total > config.maximum_materialized_model_bytes {
             return Err(adapter_error(
                 "SPLADE bundle exceeds the materialized model limit",
             ));
         }
+        let resident_bytes = resident_model_budget(
+            config.resident_memory_reservation_bytes,
+            pool_materialized_bytes,
+        )?;
         io_budget.ensure_io(pool_materialized_bytes)?;
-        let resident_bytes = usize::try_from(config.resident_memory_reservation_bytes)
-            .map_err(|_| adapter_error("SPLADE memory reservation exceeds this architecture"))?;
         let resident_memory = memory.reserve(resident_bytes)?;
         let deadlines = DeadlineWatchdog::new(usize::from(config.session_pool_size), memory)?;
 
@@ -290,6 +290,17 @@ fn create_runtime(
         &bundle.manifest().onnx,
         bundle.manifest().identity.vocabulary_size,
     )
+}
+
+fn resident_model_budget(total: u64, materialized: u64) -> Result<usize> {
+    let model = total
+        .checked_sub(deadline_watchdog::RESERVED_BYTES as u64)
+        .filter(|&model| model > 0 && materialized <= model)
+        .ok_or_else(|| {
+            adapter_error("SPLADE model and cancellation control exceed the resident limit")
+        })?;
+    usize::try_from(model)
+        .map_err(|_| adapter_error("SPLADE memory reservation exceeds this architecture"))
 }
 
 fn checked_pool_materialized_bytes(bytes_per_session: u64, sessions: u16) -> Result<u64> {
@@ -654,6 +665,49 @@ mod tests {
         assert!(validate_tensor_contract(&contract).is_err());
         assert_eq!(checked_pool_materialized_bytes(17, 3).unwrap(), 51);
         assert!(checked_pool_materialized_bytes(u64::MAX, 2).is_err());
+    }
+
+    #[test]
+    fn resident_envelope_includes_model_and_cancellation_at_exact_parent_boundary() {
+        const MODEL: usize = 1024;
+        let total = MODEL + deadline_watchdog::RESERVED_BYTES;
+        let bytes = resident_model_budget(total as u64, MODEL as u64).unwrap();
+        assert_eq!(bytes, MODEL);
+        let parent = SharedMemoryBudget::new(total);
+        let child = parent.child(total);
+        let model = child.reserve(bytes).unwrap();
+        let watch = DeadlineWatchdog::<ort::session::RunOptions>::new(1, &child).unwrap();
+        assert_eq!(parent.usage().used, total);
+        assert_eq!(child.usage().used, total);
+        drop(watch);
+        assert_eq!(parent.usage().used, MODEL);
+        drop(model);
+        assert_eq!(parent.usage().used, 0);
+        assert_eq!(child.usage().used, 0);
+        let short = SharedMemoryBudget::new(total - 1);
+        let model = short.reserve(bytes).unwrap();
+        assert!(DeadlineWatchdog::<ort::session::RunOptions>::new(1, &short).is_err());
+        drop(model);
+        assert_eq!(short.usage().used, 0);
+    }
+
+    #[test]
+    fn resident_split_rejects_underflow_and_materialized_pool_overflow() {
+        let overhead = deadline_watchdog::RESERVED_BYTES as u64;
+        for total in [0, overhead - 1, overhead] {
+            assert!(resident_model_budget(total, 1).is_err());
+            assert!(
+                FastEmbedSpladeConfig {
+                    resident_memory_reservation_bytes: total,
+                    ..Default::default()
+                }
+                .validate()
+                .is_err()
+            );
+        }
+        assert!(resident_model_budget(overhead + 1024, 1025).is_err());
+        assert!(resident_model_budget(overhead + 1024, u64::MAX).is_err());
+        assert_eq!(resident_model_budget(overhead + 1, 1).unwrap(), 1);
     }
 
     #[test]

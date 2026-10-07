@@ -8,7 +8,7 @@ use cognivium_common::{Deadline, MemoryReservation, Result, SharedMemoryBudget, 
 
 pub(crate) const MAX_RUNS: usize = 64;
 const STACK_BYTES: usize = 512 * 1024;
-const RESERVED_BYTES: usize = STACK_BYTES + 64 * 1024;
+pub(crate) const RESERVED_BYTES: usize = STACK_BYTES + 64 * 1024;
 
 pub(crate) trait Cancellation: Send + Sync + 'static {
     fn cancel(&self) -> Result<()>;
