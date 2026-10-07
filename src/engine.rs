@@ -54,7 +54,6 @@ use cognivium_recovery_pack_local::{
     RecoveryPackCapacityCounters, RecoveryPackConfig, RecoveryPackNamespaceCounters,
 };
 use cognivium_resource_governor::{IoContext, ResourceGovernor, ResourceGovernorConfig};
-use cognivium_retention_paged::provider::PagedRetentionResources;
 use cognivium_semantic::{
     CompiledOntology, CompiledProjectionSet, CompiledShapeSet, SEMANTIC_EXPORT_PROFILE,
     SemanticLimits, ShapeTarget, canonical_json, canonical_json_digest, compile_context,
@@ -1063,10 +1062,10 @@ impl Database {
             .map_err(resource_error)?;
         let page_codecs =
             PageCodecRuntime::with_builtins(page_codec_memory.clone()).map_err(resource_error)?;
-        let retention_runtime = retention_runtime::ActiveRetentionRuntime::new(
+        let retention_runtime = retention_runtime::with_paged_defaults(
             config.retention_runtime,
-            PagedRetentionResources::new(page_codec_memory, page_codecs.clone())
-                .map_err(resource_error)?,
+            page_codec_memory,
+            page_codecs.clone(),
         )?;
         let recovery_pack_namespace = Arc::new(RecoveryPackNamespaceCounters::default());
         let mut proof = recovery::RecoveryProof::new_with_resources(

@@ -1,12 +1,14 @@
 use cognivium_common::{Result, StableError};
 use cognivium_types::CommitSeq;
 
+mod limits;
 mod lineage;
 mod mutable;
 mod prepare;
 #[cfg(test)]
 mod tests;
 
+pub use limits::RetentionDeltaLimits;
 pub use lineage::RetentionDeltaLineage;
 pub use mutable::{RetentionDeltaTarget, RetentionMutableProvider};
 pub use prepare::{

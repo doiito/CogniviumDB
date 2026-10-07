@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 
 use cognivium_common::{Deadline, ResourceBudget};
 use cognivium_retention_api::{
-    ArtifactRetentionCandidate, RetentionDependency, RetentionDependencyLimits, RetentionProvider,
+    ArtifactRetentionCandidate, RetentionDependency, RetentionDependencyLimits,
     validate_dependency_stream, validate_due_page,
 };
 use cognivium_types::{CommitSeq, TenantId};

@@ -956,10 +956,21 @@ dependencies = [
  "cognivium-persistent-map",
  "cognivium-resource-governor",
  "cognivium-retention-api",
+ "cognivium-retention-runtime",
  "cognivium-types",
  "serde",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "cognivium-retention-runtime"
+version = "0.1.0"
+dependencies = [
+ "cognivium-common",
+ "cognivium-index-api",
+ "cognivium-retention-api",
+ "cognivium-types",
 ]
 
 [[package]]
@@ -1252,6 +1263,7 @@ dependencies = [
  "cognivium-retention-api",
  "cognivium-retention-catalog",
  "cognivium-retention-paged",
+ "cognivium-retention-runtime",
  "cognivium-scalar",
  "cognivium-semantic",
  "cognivium-soak-certification",

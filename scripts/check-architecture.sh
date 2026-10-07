@@ -107,6 +107,13 @@ gate_reject_matches 'architecture violation: pure retention projection depends o
   src/engine/retention_projection/source.rs src/engine/retention_projection/delta.rs \
   src/engine/retention_projection/catch_up.rs
 
+gate_reject_matches 'architecture violation: retention runtime depends on a physical implementation or catalog' \
+  -n 'cognivium[-_](retention[-_](paged|catalog)|page[-_]codec|persistent[-_]map|storage[-_]local)' \
+  crates/retention-runtime/Cargo.toml crates/retention-runtime/src
+gate_reject_matches 'architecture violation: retention Engine state/config/open must use the factory SPI' \
+  -n 'cognivium_retention_paged|PagedRetention' \
+  src/engine/retention_runtime/state.rs src/engine/retention_runtime/config.rs src/engine/retention_runtime/open.rs
+
 gate_reject_matches 'architecture violation: unsafe escaped RaBitQ architecture adapters' \
   -n 'unsafe[[:space:]]*\{|unsafe[[:space:]]+fn|unsafe[[:space:]]+extern|unsafe[[:space:]]+impl|unsafe[[:space:]]+trait' \
   crates/vector-rabitq-kernel/src/lib.rs \

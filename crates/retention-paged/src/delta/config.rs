@@ -13,6 +13,16 @@ pub struct RetentionDeltaConfig {
     pub maximum_overlay_bytes: usize,
 }
 
+impl From<cognivium_retention_api::delta::RetentionDeltaLimits> for RetentionDeltaConfig {
+    fn from(limits: cognivium_retention_api::delta::RetentionDeltaLimits) -> Self {
+        Self {
+            maximum_entries: limits.maximum_entries,
+            maximum_batch_mutations: limits.maximum_batch_mutations,
+            maximum_overlay_bytes: limits.maximum_overlay_bytes,
+        }
+    }
+}
+
 impl RetentionDeltaConfig {
     pub fn validate(self) -> Result<()> {
         if self.maximum_entries == 0

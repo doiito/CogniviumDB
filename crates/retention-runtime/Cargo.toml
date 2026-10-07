@@ -1,0 +1,15 @@
+[package]
+name = "cognivium-retention-runtime"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+rust-version = "1.98.1"
+
+[dependencies]
+cognivium-common = { path = "../common" }
+cognivium-index-api = { path = "../index-api" }
+cognivium-retention-api = { path = "../retention-api" }
+cognivium-types = { path = "../types" }
+
+[lints]
+workspace = true

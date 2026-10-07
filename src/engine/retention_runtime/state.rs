@@ -2,10 +2,9 @@ use std::sync::{Arc, RwLock};
 
 use cognivium_common::Deadline;
 use cognivium_index_api::ArtifactStore;
-use cognivium_retention_api::RetentionProvider;
 use cognivium_retention_api::delta::{PreparedRetentionDeltaBatch, RetentionMutableProvider};
 use cognivium_retention_catalog::{RetentionCatalog, RetentionGenerationRecord};
-use cognivium_retention_paged::provider::{PagedRetentionOverlayProvider, PagedRetentionResources};
+use cognivium_retention_runtime::RetentionFactoryRegistry;
 use cognivium_types::{CommitSeq, Generation};
 use serde::Serialize;
 
@@ -44,7 +43,7 @@ pub struct RetentionRuntimeSnapshot {
 struct InstalledRetention {
     catalog_record: RetentionGenerationRecord,
     durable_head: CommitSeq,
-    provider: Arc<PagedRetentionOverlayProvider>,
+    provider: Arc<dyn RetentionMutableProvider>,
     verified_pages: u64,
     verified_bytes: u64,
     examined_commits: u64,
@@ -72,7 +71,7 @@ struct RuntimeState {
 #[derive(Debug)]
 pub(in crate::engine) struct ActiveRetentionRuntime {
     config: RetentionRuntimeConfig,
-    resources: PagedRetentionResources,
+    registry: RetentionFactoryRegistry,
     state: RwLock<RuntimeState>,
 }
 
@@ -86,12 +85,12 @@ pub(in crate::engine) enum RetentionCommitSync {
 impl ActiveRetentionRuntime {
     pub(in crate::engine) fn new(
         config: RetentionRuntimeConfig,
-        resources: PagedRetentionResources,
+        registry: RetentionFactoryRegistry,
     ) -> Result<Self> {
         config.validate()?;
         Ok(Self {
             config,
-            resources,
+            registry,
             state: RwLock::new(RuntimeState::default()),
         })
     }
@@ -102,7 +101,7 @@ impl ActiveRetentionRuntime {
         durable_head: CommitSeq,
         artifact_store: &dyn ArtifactStore,
         repository: &dyn AuthorityRepository,
-    ) -> Result<Option<Arc<PagedRetentionOverlayProvider>>> {
+    ) -> Result<Option<Arc<dyn RetentionMutableProvider>>> {
         let record = catalog.active().map_err(runtime_error)?;
         self.restore_active_snapshot(record, durable_head, artifact_store, repository, || {
             Ok((catalog.active().map_err(runtime_error)?, durable_head))
@@ -116,7 +115,7 @@ impl ActiveRetentionRuntime {
         artifact_store: &dyn ArtifactStore,
         repository: &dyn AuthorityRepository,
         revalidate: F,
-    ) -> Result<Option<Arc<PagedRetentionOverlayProvider>>>
+    ) -> Result<Option<Arc<dyn RetentionMutableProvider>>>
     where
         F: FnOnce() -> Result<(Option<RetentionGenerationRecord>, CommitSeq)>,
     {
@@ -136,7 +135,7 @@ impl ActiveRetentionRuntime {
             durable_head,
             artifact_store,
             repository,
-            &self.resources,
+            &self.registry,
             self.config,
         ) {
             Ok(candidate) => candidate,
@@ -203,7 +202,7 @@ impl ActiveRetentionRuntime {
         };
 
         let _projection_charge = self
-            .resources
+            .registry
             .memory()
             .reserve(
                 projection_scratch_bytes(self.config.maximum_delta_mutations_per_commit)
@@ -223,7 +222,7 @@ impl ActiveRetentionRuntime {
         let prepared = PreparedRetentionDeltaBatch::prepare(
             &batch,
             self.config.maximum_delta_mutations_per_commit,
-            self.resources.memory(),
+            self.registry.memory(),
             deadline,
         )
         .map_err(runtime_error)?;
@@ -264,7 +263,7 @@ impl ActiveRetentionRuntime {
     #[cfg(test)]
     pub(in crate::engine) fn active_provider(
         &self,
-    ) -> Result<Option<Arc<PagedRetentionOverlayProvider>>> {
+    ) -> Result<Option<Arc<dyn RetentionMutableProvider>>> {
         let state = self.read()?;
         if state.fenced_code.is_some() || state.opening.is_some() {
             return Ok(None);
@@ -280,7 +279,7 @@ impl ActiveRetentionRuntime {
     pub(in crate::engine) fn active_provider_at(
         &self,
         durable_head: CommitSeq,
-    ) -> Result<Arc<PagedRetentionOverlayProvider>> {
+    ) -> Result<Arc<dyn RetentionMutableProvider>> {
         let state = self.read()?;
         if let Some(code) = &state.fenced_code {
             return Err(Error::RecoveryRequired {
@@ -347,7 +346,7 @@ impl ActiveRetentionRuntime {
         &self,
         record: &RetentionGenerationRecord,
         durable_head: CommitSeq,
-    ) -> Result<Option<Arc<PagedRetentionOverlayProvider>>> {
+    ) -> Result<Option<Arc<dyn RetentionMutableProvider>>> {
         let state = self.read()?;
         if let Some(code) = &state.fenced_code {
             return Err(Error::RecoveryRequired {
@@ -396,7 +395,7 @@ impl ActiveRetentionRuntime {
         &self,
         attempt: u64,
         candidate: OpenedRetentionCandidate,
-    ) -> Result<Arc<PagedRetentionOverlayProvider>> {
+    ) -> Result<Arc<dyn RetentionMutableProvider>> {
         let mut state = self.write()?;
         if state.opening.as_ref().map(|value| value.attempt) != Some(attempt) {
             return Err(Error::Conflict(
