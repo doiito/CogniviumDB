@@ -212,6 +212,16 @@ pub struct RetentionVerificationReport {
     pub full_artifact: bool,
 }
 
+impl RetentionVerificationReport {
+    /// Empty generations still verify physical headers, but contain no pages.
+    pub const fn is_publishable(self) -> bool {
+        self.full_artifact
+            && self.checked_bytes > 0
+            && (self.checked_pages > 0
+                || (self.checked_artifacts == 0 && self.checked_dependencies == 0))
+    }
+}
+
 pub trait RetentionDependencySink {
     fn emit(&mut self, dependency: RetentionDependency) -> Result<()>;
 }

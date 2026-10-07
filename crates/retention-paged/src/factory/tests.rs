@@ -21,7 +21,7 @@ fn registry(memory: &SharedMemoryBudget) -> RetentionFactoryRegistry {
     builder.freeze()
 }
 
-fn delta() -> RetentionDeltaLimits {
+pub(super) fn delta() -> RetentionDeltaLimits {
     RetentionDeltaLimits {
         maximum_entries: 1024,
         maximum_batch_mutations: 32,

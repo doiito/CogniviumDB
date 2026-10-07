@@ -1,4 +1,4 @@
-use cognivium_common::{Digest, ResourceBudget, Result, StableError};
+use cognivium_common::{Digest, Result, SharedResourceBudget, StableError};
 use cognivium_external_sort::ScratchRoot;
 use cognivium_index_api::{
     ArtifactBuildWorkspace, ArtifactManifestSeed, ArtifactWorkspaceBuildOutput,
@@ -32,7 +32,7 @@ pub struct RetentionGenerationWorkspaceProducer {
     scratch: ScratchRoot,
     scrub_resources: RetentionScrubResources,
     scrub_config: RetentionGenerationScrubConfig,
-    verification_budget: ResourceBudget,
+    verification_budget: SharedResourceBudget,
 }
 
 impl RetentionGenerationWorkspaceProducer {
@@ -45,11 +45,18 @@ impl RetentionGenerationWorkspaceProducer {
         scratch: ScratchRoot,
         scrub_resources: RetentionScrubResources,
         scrub_config: RetentionGenerationScrubConfig,
-        verification_budget: ResourceBudget,
+        verification_budget: SharedResourceBudget,
     ) -> Result<Self> {
         authority.validate()?;
         request.expected.generation.workspace_plan().validate()?;
         scrub_config.validate()?;
+        if !verification_budget.shares_parent_memory(build_resources.memory())
+            || verification_budget.snapshot()?.deadline != request.deadline
+        {
+            return Err(contract(
+                "retention publication verification account or deadline disagrees",
+            ));
+        }
         if request.config != scrub_config.generation
             || authority.head != request.expected.generation.base_seq
             || seed.key.generation.0 != request.expected.generation.generation
@@ -91,7 +98,7 @@ impl ArtifactWorkspaceProducer for RetentionGenerationWorkspaceProducer {
     }
 
     fn produce(
-        mut self: Box<Self>,
+        self: Box<Self>,
         workspace: &mut dyn ArtifactBuildWorkspace,
     ) -> Result<ArtifactWorkspaceBuildOutput> {
         let plan = self.request.expected.generation.workspace_plan();
@@ -101,12 +108,9 @@ impl ArtifactWorkspaceProducer for RetentionGenerationWorkspaceProducer {
             &self.scratch,
             workspace,
         )?;
-        let scrub = scrub_retention_workspace(
-            workspace,
-            &self.scrub_resources,
-            self.scrub_config,
-            &mut self.verification_budget,
-        )?;
+        let scrub = self.verification_budget.with_budget(|budget| {
+            scrub_retention_workspace(workspace, &self.scrub_resources, self.scrub_config, budget)
+        })?;
         if !scrub.full_artifact
             || scrub.checked_files != plan.final_file_count
             || scrub.checked_records != build.generation.records
@@ -139,7 +143,7 @@ impl ArtifactWorkspaceProducer for RetentionGenerationWorkspaceProducer {
     }
 }
 
-fn publication_digest(
+pub(crate) fn publication_digest(
     seed: &ArtifactManifestSeed,
     authority: &RetentionAuthorityBinding,
     build: &RetentionExternalGenerationBuildReceipt,

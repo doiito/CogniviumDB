@@ -1,11 +1,15 @@
 //! Physical registration/opening adapter; the registry does not interpret pages.
 
+mod build;
 mod options;
+pub use build::PagedRetentionBuildServices;
 pub use options::{
     PagedRetentionOptions, RetentionDataOptions, RetentionLocatorOptions, RetentionTreeOptions,
     RetentionVerificationOptions,
 };
 
+#[cfg(test)]
+mod build_tests;
 #[cfg(test)]
 mod tests;
 
@@ -35,10 +39,16 @@ use crate::provider::{
 pub struct PagedRetentionFactory {
     provider_id: ProviderId,
     resources: PagedRetentionResources,
+    build: Option<PagedRetentionBuildServices>,
     _reservation: MemoryReservation,
 }
 
 impl PagedRetentionFactory {
+    pub fn with_build_services(mut self, services: PagedRetentionBuildServices) -> Result<Self> {
+        services.validate()?;
+        self.build = Some(services);
+        Ok(self)
+    }
     pub fn new(resources: PagedRetentionResources) -> Result<Self> {
         let reservation = resources
             .memory()
@@ -46,12 +56,25 @@ impl PagedRetentionFactory {
         Ok(Self {
             provider_id: ProviderId::parse(PAGED_RETENTION_PROVIDER_ID)?,
             resources,
+            build: None,
             _reservation: reservation,
         })
     }
 }
 
 impl RetentionGenerationFactory for PagedRetentionFactory {
+    fn prepare_build(
+        &self,
+        request: &cognivium_retention_runtime::RetentionBuildRequest<'_>,
+    ) -> Result<Box<dyn cognivium_retention_runtime::RetentionBuildAlgorithm>> {
+        let services = self.build.as_ref().ok_or_else(|| {
+            StableError::new(
+                "RETENTION_BUILD_UNAVAILABLE",
+                "retention build services are not installed",
+            )
+        })?;
+        build::prepare(&self.resources, services, request)
+    }
     fn provider_id(&self) -> &ProviderId {
         &self.provider_id
     }

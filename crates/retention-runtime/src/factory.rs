@@ -80,6 +80,12 @@ pub trait RetentionOpenAlgorithm: Send + std::fmt::Debug {
 pub trait RetentionGenerationFactory: Send + Sync + std::fmt::Debug {
     fn provider_id(&self) -> &ProviderId;
     fn shares_parent_memory(&self, memory: &SharedMemoryBudget) -> bool;
+    /// Static validation precedes governed source profiling; preparation must
+    /// not create scratch or final artifacts.
+    fn prepare_build(
+        &self,
+        request: &crate::RetentionBuildRequest<'_>,
+    ) -> Result<Box<dyn crate::RetentionBuildAlgorithm>>;
     /// Normalize identity-free options and bind only the server-supplied head
     /// and generation. No source/artifact I/O is allowed during this call.
     fn bind_configuration(

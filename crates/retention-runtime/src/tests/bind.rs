@@ -89,6 +89,12 @@ struct DriftingBindingFactory {
 }
 
 impl RetentionGenerationFactory for DriftingBindingFactory {
+    fn prepare_build(
+        &self,
+        request: &RetentionBuildRequest<'_>,
+    ) -> Result<Box<dyn RetentionBuildAlgorithm>> {
+        self.inner.prepare_build(request)
+    }
     fn provider_id(&self) -> &ProviderId {
         &self.inner.id
     }

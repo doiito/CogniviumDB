@@ -128,6 +128,30 @@ fn ready_requires_exact_authority_artifact_and_production_capabilities() {
 }
 
 #[test]
+fn empty_generation_requires_real_header_verification_without_fabricated_pages() {
+    let catalog = RetentionCatalog::default();
+    let mut record = ready(1, 10, 10);
+    record.artifact.as_mut().unwrap().verification = RetentionVerificationReport {
+        checked_artifacts: 0,
+        checked_dependencies: 0,
+        checked_pages: 0,
+        checked_bytes: 2048,
+        full_artifact: true,
+    };
+    catalog.publish_ready(record).unwrap();
+    for case in 0..3 {
+        let mut invalid = ready(2, 10, 10);
+        let proof = &mut invalid.artifact.as_mut().unwrap().verification;
+        match case {
+            0 => proof.checked_pages = 0,
+            1 => proof.checked_bytes = 0,
+            _ => proof.full_artifact = false,
+        }
+        assert!(catalog.publish_ready(invalid).is_err());
+    }
+}
+
+#[test]
 fn lifecycle_uses_cas_and_only_verified_transitions_advance_watermarks() {
     let catalog = RetentionCatalog::default();
     catalog.publish_ready(ready(1, 10, 10)).unwrap();

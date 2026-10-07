@@ -43,6 +43,12 @@ struct ProbeFactory {
 }
 
 impl RetentionGenerationFactory for ProbeFactory {
+    fn prepare_build(
+        &self,
+        _: &RetentionBuildRequest<'_>,
+    ) -> Result<Box<dyn RetentionBuildAlgorithm>> {
+        Err(contract("open-only test probe cannot build"))
+    }
     fn provider_id(&self) -> &ProviderId {
         &self.id
     }
@@ -376,6 +382,7 @@ fn invalid_published_binding_and_deadline_extension_do_not_open_store() {
         }
         if variant == 2 {
             verification.checked_pages = 0;
+            verification.checked_artifacts = 1;
         }
         let bad_authority = RetentionAuthorityBinding {
             head: 4,

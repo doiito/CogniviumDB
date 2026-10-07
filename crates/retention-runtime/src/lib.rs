@@ -1,11 +1,18 @@
 #![forbid(unsafe_code)]
 
 mod bind;
+mod build;
+mod build_contract;
 mod factory;
 mod open;
 mod registry;
 
 pub use bind::{BoundRetentionConfiguration, RetentionBindRequest, RetentionConfiguration};
+pub use build::{PreparedRetentionBuild, VerifiedRetentionBuild};
+pub use build_contract::{
+    RetentionBuildAlgorithm, RetentionBuildLimits, RetentionBuildOperation, RetentionBuildPlan,
+    RetentionBuildRequest, RetentionPublicationNormalizer, RetentionPublicationProof,
+};
 pub use factory::{
     OpenedRetentionProvider, RetentionGenerationFactory, RetentionOpenAlgorithm,
     RetentionOpenMemoryPlan, RetentionOpenPlan, RetentionOpenRequest,

@@ -457,9 +457,7 @@ fn validate_ready(record: &RetentionGenerationRecord) -> Result<()> {
         || record.watermark.base_seq.0 != artifact.authority.head
         || record.watermark.delta_seq < record.target_seq
         || artifact.total_bytes == 0
-        || !artifact.verification.full_artifact
-        || artifact.verification.checked_pages == 0
-        || artifact.verification.checked_bytes == 0
+        || !artifact.verification.is_publishable()
         || !valid_digest(&artifact.manifest_digest)
         || !valid_digest(&artifact.publication_digest)
         || record.activated_at.is_some()
