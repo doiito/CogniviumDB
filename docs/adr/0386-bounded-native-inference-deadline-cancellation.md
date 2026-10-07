@@ -18,7 +18,9 @@ ONNX Runtime提供跨线程RunOptionsSetTerminate；固定ort 2.0.0-rc.13提供�
 新增adapter私有、后端无关的deadline_watchdog模块，以小型Cancellation接口隔离原生依赖。
 每producer一个拥有生命周期的工作线程，不逐请求spawn；固定最多64个slot，实际可用数量
 绑定已准入session_pool_size。条件变量等待最早绝对deadline，无固定频率轮询或无限队列。
-线程栈显式512 KiB，连同固定表和控制对象预留额外64 KiB，先向同一父memory准入，再启动线程。
+线程栈显式512 KiB，连同固定表和控制对象预留64 KiB；从既有resident_memory_reservation_bytes
+总额内划分576 KiB控制预算及其余模型预算，分别向同一memory准入，再启动线程。不能在总额之外叠加。
+完整pool materialized bytes必须能装入划分后的模型预算，checked subtraction/架构转换在读模型前完成。
 该逻辑上界不是OS RSS硬限制；模型/native allocator仍受原有独立预留与RSS验收边界约束。
 
 每次native run创建独立RunOptions，登记的Arc只指向取消句柄，不引用Database、模型、输入或session。
@@ -51,3 +53,11 @@ execution快照增加固定大小cancellation字段，计登记、当前登记�
 
 参考接口：[官方RunOptions](https://onnxruntime.ai/docs/api/c/struct_ort_1_1_run_options.html)、
 [固定Rust绑定](https://docs.rs/ort/2.0.0-rc.13/ort/session/struct.RunOptions.html)。
+
+## 首轮实测后的预算修正设计
+
+实现d9c721d2、入口95402d79：31项组件/1项隐私进程、Clippy/ARM64交叉/静态门禁通过；
+真实模型3次取消后同session复用通过，数值oracle也通过，但Engine::open返回MEMORY_BUDGET_EXCEEDED。
+原因是推理child硬上限与resident总额同为3 GiB，额外576 KiB被正确拒绝；不能扩大child或父池来修测试。
+按上面的总额分割设计修正，新增精确总额、少1字节、模型物化无法装入及drop归零测试；
+从而监控资源仍显式记账而非隐藏在未治理的进程分配中。旧失败日志保留，不记作完整真实模型通过。
