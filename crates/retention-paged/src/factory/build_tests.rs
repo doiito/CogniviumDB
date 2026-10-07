@@ -26,6 +26,7 @@ use crate::publication::tests::{
 };
 
 mod frozen;
+mod recovery;
 mod scoped_io;
 
 #[derive(Debug)]
@@ -206,9 +207,10 @@ impl Fixture {
                 _reservation: memory.reserve(4096).unwrap(),
             }),
             store: Store {
-                inner: LocalArtifactStore::open_with_governor(
+                inner: LocalArtifactStore::open_with_resources(
                     root.path().join("artifacts"),
                     governor,
+                    cognivium_index_artifact_local::ArtifactLoadMemory::new(memory.clone()),
                 )
                 .unwrap()
                 .with_capacity_emergency_reserve_bytes(0),

@@ -3,6 +3,7 @@
 mod capacity;
 mod config;
 mod context;
+pub mod directory_io;
 mod filesystem;
 mod io;
 mod registry;

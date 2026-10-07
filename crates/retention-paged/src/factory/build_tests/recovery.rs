@@ -1,0 +1,211 @@
+use std::collections::BTreeSet;
+use std::path::Path;
+use std::sync::OnceLock;
+
+use cognivium_index_artifact_local::ArtifactLoadMemory;
+use cognivium_resource_governor::{DeviceIoOperationLimits, DeviceIoOperationReceipt};
+
+use super::*;
+
+fn limits(metadata: u64) -> DeviceIoOperationLimits {
+    DeviceIoOperationLimits {
+        maximum_admitted_data_bytes: 512 * 1024 * 1024,
+        maximum_metadata_operations: metadata,
+    }
+}
+
+fn debt(root: &Path, prefix: &str) -> usize {
+    std::fs::read_dir(root)
+        .unwrap()
+        .filter(|entry| {
+            entry
+                .as_ref()
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(prefix)
+        })
+        .count()
+}
+
+fn preserve_generation(fixture: &Fixture) -> ArtifactManifest {
+    let mut seed = fixture.seed.clone();
+    seed.key.index_id = cognivium_types::IndexId::parse("preserved").unwrap();
+    fixture
+        .store
+        .inner
+        .publish(
+            seed,
+            BTreeMap::from([("data.bin".into(), b"keep".to_vec())]),
+        )
+        .unwrap()
+}
+
+fn recover(fixture: &Fixture, preserved: &ArtifactManifest) {
+    let scratch = &fixture.factory.build.as_ref().unwrap().scratch;
+    let was_published = fixture.store.contains(&fixture.seed.key).unwrap();
+    let small = fixture
+        .governor
+        .observe_scoped_operation(&fixture.memory, limits(1), fixture.deadline)
+        .unwrap();
+    assert_eq!(
+        small
+            .run(|| scratch.reconcile(&fixture.memory))
+            .unwrap_err()
+            .code,
+        "IO_OPERATION_LIMIT"
+    );
+    assert_eq!(small.seal().unwrap().metadata_operations, 1);
+    let recovery = fixture
+        .governor
+        .observe_scoped_operation(&fixture.memory, limits(10_000), fixture.deadline)
+        .unwrap();
+    let (scratch_report, store) = recovery
+        .run(|| {
+            let report = scratch.reconcile(&fixture.memory)?;
+            let store = LocalArtifactStore::open_with_resources(
+                fixture._root.path().join("artifacts"),
+                fixture.governor.clone(),
+                ArtifactLoadMemory::new(fixture.memory.clone()),
+            )?;
+            Ok((report, store))
+        })
+        .unwrap();
+    let receipt = recovery.seal().unwrap();
+    assert!(receipt.metadata_operations > 1 && receipt.metadata_operations <= 10_000);
+    assert_eq!(receipt.completed_unclassified_bytes, 0);
+    assert_eq!(scratch_report.validation_passes, 1);
+    assert_eq!(scratch_report.mutation_passes, 1);
+    assert_eq!(
+        debt(&fixture._root.path().join("scratch"), ".cognivium-sort-"),
+        0
+    );
+    assert_eq!(
+        debt(&fixture._root.path().join("artifacts/staging"), "build-"),
+        0
+    );
+    assert_eq!(store.contains(&fixture.seed.key).unwrap(), was_published);
+    assert_eq!(
+        store
+            .open(&preserved.body.seed.key, &preserved.manifest_digest)
+            .unwrap()
+            .files["data.bin"],
+        b"keep"
+    );
+    assert_eq!(
+        recovery.receipt().unwrap(),
+        receipt,
+        "subsequent ordinary reads do not alter the cleanup receipt"
+    );
+}
+
+#[test]
+fn exhausted_metadata_builds_leave_owned_debt_then_reconcile_under_a_new_account() {
+    let reference = super::scoped_io::build_receipt();
+    let limits = (1..=32)
+        .chain([64, 128, 256, reference.metadata_operations - 1])
+        .filter(|limit| *limit < reference.metadata_operations)
+        .collect::<BTreeSet<_>>();
+    let mut staging_seen = false;
+    let mut scratch_seen = false;
+    let mut published_seen = false;
+    for metadata in limits {
+        let fixture = Fixture::new(false, 64 * 1024 * 1024);
+        let preserved = preserve_generation(&fixture);
+        let operation = fixture
+            .governor
+            .observe_scoped_operation(&fixture.memory, self::limits(metadata), fixture.deadline)
+            .unwrap();
+        let result = operation.run(|| fixture.prepare()?.publish_and_open(&fixture.store));
+        assert!(
+            result.is_err(),
+            "metadata cutoff {metadata} cannot complete"
+        );
+        let original = operation.seal().unwrap();
+        assert!(original.metadata_operations <= metadata);
+        assert!(original.admitted_data_bytes <= 512 * 1024 * 1024);
+        staging_seen |= debt(&fixture._root.path().join("artifacts/staging"), "build-") > 0;
+        scratch_seen |= debt(&fixture._root.path().join("scratch"), ".cognivium-sort-") > 0;
+        published_seen |= fixture.store.contains(&fixture.seed.key).unwrap();
+        recover(&fixture, &preserved);
+        assert_eq!(operation.receipt().unwrap(), original);
+        let memory = fixture.memory.clone();
+        drop((result, operation, fixture));
+        assert_eq!(memory.usage().used, 0, "cutoff {metadata}");
+    }
+    assert!(
+        staging_seen && scratch_seen,
+        "exercise actual owned cleanup debt, not only preflight failures"
+    );
+    assert!(
+        published_seen,
+        "late final-open failure must not lead cleanup to delete a published generation"
+    );
+}
+
+#[derive(Debug)]
+struct DelayedReplay {
+    source: Arc<Source>,
+    calls: AtomicUsize,
+    expiry: OnceLock<Deadline>,
+}
+
+impl RetentionGenerationSource for DelayedReplay {
+    fn authority(&self) -> &RetentionAuthorityBinding {
+        self.source.authority()
+    }
+    fn shares_parent_memory(&self, memory: &SharedMemoryBudget) -> bool {
+        self.source.shares_parent_memory(memory)
+    }
+    fn scan_table(
+        &self,
+        table: RetentionTable,
+        deadline: Deadline,
+        sink: &mut RetentionExternalRecordSink<'_>,
+    ) -> Result<()> {
+        if self.calls.fetch_add(1, Ordering::Relaxed) == 4 {
+            let expiry = self.expiry.get().expect("set after profile");
+            while expiry.check().is_ok() {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        self.source.scan_table(table, deadline, sink)
+    }
+}
+
+#[test]
+fn actual_build_scope_expiry_keeps_debt_recoverable_without_extending_the_old_deadline() {
+    let fixture = Fixture::new(false, 64 * 1024 * 1024);
+    let preserved = preserve_generation(&fixture);
+    let source = Arc::new(DelayedReplay {
+        source: fixture.source.clone(),
+        calls: AtomicUsize::new(0),
+        expiry: OnceLock::new(),
+    });
+    let mut request = fixture.request();
+    request.source = source.clone();
+    let prepared = fixture
+        .registry
+        .prepare_build(request, fixture.verification.clone())
+        .unwrap();
+    assert_eq!(source.calls.load(Ordering::Relaxed), 4);
+    let deadline = Deadline::after(Duration::from_secs(1));
+    source.expiry.set(deadline).unwrap();
+    let operation = fixture
+        .governor
+        .observe_scoped_operation(&fixture.memory, limits(100_000), deadline)
+        .unwrap();
+    let result = operation.run(|| prepared.publish_and_open(&fixture.store));
+    assert!(result.is_err());
+    assert!(source.calls.load(Ordering::Relaxed) > 4);
+    let original: DeviceIoOperationReceipt = operation.seal().unwrap();
+    assert!(original.metadata_operations > 0);
+    assert!(debt(&fixture._root.path().join("artifacts/staging"), "build-") > 0);
+    assert!(debt(&fixture._root.path().join("scratch"), ".cognivium-sort-") > 0);
+    assert!(!fixture.store.contains(&fixture.seed.key).unwrap());
+    recover(&fixture, &preserved);
+    assert_eq!(operation.receipt().unwrap(), original);
+    let memory = fixture.memory.clone();
+    drop((source, result, operation, fixture));
+    assert_eq!(memory.usage().used, 0);
+}
