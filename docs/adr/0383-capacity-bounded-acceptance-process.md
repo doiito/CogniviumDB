@@ -53,3 +53,13 @@ TERM宽限（0.1至10秒），默认分别8 GiB、1秒、2秒。使用statvfs的
 每一阶段由保护器包装，独立记录源码/dirty、工具链、路径、原命令日志和终态；失败即停止。
 既有空间中止记录和debug期限失败原样保留。仍需ADR-0382完整软件链、严格配对性能以及
 物理HDD/双原生/RSS/尾延迟/长稳等生产门禁，不改变execution_ready=false。
+
+## 进程观察竞态修复设计（2026-10-07）
+
+ADR-0394 的 final.5nA6c8 工具自检于 13:54:38 UTC 退出 1：真实后代已经退出，
+测试 running(pid) 在读取 `/proc/<pid>/stat` 时得到 ESRCH（ProcessLookupError），
+而原 helper 只处理 ENOENT（FileNotFoundError）。该失败保留，不能重跑覆盖原终态。
+
+先增加确定性 ENOENT/ESRCH、仍存活/僵尸状态和权限/EIO 错误传播测试，再将已消失
+判定限于上述两个异常。不得 catch 全部 OSError、增加等待期限或取消 leader 已回收、
+后代停止、无关进程仍存活的断言。修复仅在验收测试观察器，生产清理逻辑和容量策略不变。
