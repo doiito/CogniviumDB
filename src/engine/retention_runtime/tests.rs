@@ -554,6 +554,9 @@ fn persistent_artifact_is_scrubbed_caught_up_installed_and_reused_without_second
     db.checkpoint().unwrap();
     let build_memory = SharedMemoryBudget::new(512 * 1024 * 1024);
     let deadline = Deadline::after(Duration::from_secs(10));
+    let source_work =
+        super::super::retention_projection::capture::test_source_work(&build_memory, deadline);
+    let initial_source_work = source_work.snapshot().unwrap().remaining_candidates;
     let io_operation = db
         .resource_governor
         .device_io()
@@ -567,7 +570,15 @@ fn persistent_artifact_is_scrubbed_caught_up_installed_and_reused_without_second
         )
         .unwrap();
     let source = io_operation
-        .run(|| capture_authority_retention_source(&db.storage, 3, &build_memory, deadline))
+        .run(|| {
+            capture_authority_retention_source(
+                &db.storage,
+                3,
+                &build_memory,
+                deadline,
+                source_work.clone(),
+            )
+        })
         .unwrap();
     let authority = source.authority().clone();
     let configuration = provider_config(PageCodecKey::lz4_fast(), 3);
@@ -642,10 +653,61 @@ fn persistent_artifact_is_scrubbed_caught_up_installed_and_reused_without_second
         })
         .unwrap();
     assert!(io_operation.receipt().unwrap().completed_read_bytes > 0);
+    let after_profile = source_work.snapshot().unwrap().remaining_candidates;
+    assert!(after_profile < initial_source_work - 1);
+    // A budget that covers capture + profile exactly cannot be refreshed when
+    // the prepared producer replays the same pinned authority during sorting.
+    let exhausted_work = cognivium_common::SharedResourceBudget::new(
+        ResourceBudget::new(initial_source_work - after_profile, 0, deadline),
+        &build_memory,
+    )
+    .unwrap();
+    let exhausted_source = io_operation
+        .run(|| {
+            capture_authority_retention_source(
+                &db.storage,
+                3,
+                &build_memory,
+                deadline,
+                exhausted_work.clone(),
+            )
+        })
+        .unwrap();
+    let exhausted = io_operation
+        .run(|| {
+            registry.prepare_build(
+                cognivium_retention_runtime::RetentionBuildRequest {
+                    descriptor: &descriptor,
+                    provider_config: &provider_wire,
+                    seed: &seed,
+                    source: exhausted_source,
+                    delta: RetentionRuntimeConfig::default().delta(),
+                    limits: cognivium_retention_runtime::RetentionBuildLimits {
+                        maximum_workspace_bytes: 4 * 1024 * 1024 * 1024,
+                        maximum_external_scratch_bytes: 1024 * 1024 * 1024,
+                        maximum_combined_device_bytes: 5 * 1024 * 1024 * 1024,
+                        maximum_operation_memory_bytes: 512 * 1024 * 1024,
+                    },
+                    deadline,
+                },
+                verification.clone(),
+            )
+        })
+        .unwrap();
+    assert_eq!(exhausted_work.snapshot().unwrap().remaining_candidates, 0);
+    assert_eq!(
+        io_operation
+            .run(|| exhausted.publish_and_open(&db.artifact_store))
+            .unwrap_err()
+            .code,
+        "BUDGET_EXCEEDED"
+    );
+    assert!(!cognivium_index_api::ArtifactStore::contains(&db.artifact_store, &seed.key).unwrap());
     let published = io_operation
         .run(|| prepared.publish_and_open(&db.artifact_store))
         .unwrap();
     let io_receipt = io_operation.seal().unwrap();
+    assert!(source_work.snapshot().unwrap().remaining_candidates < after_profile);
     assert!(io_receipt.completed_write_bytes > 0 && io_receipt.metadata_operations > 0);
     assert_eq!(io_receipt.completed_unclassified_bytes, 0);
     assert!(

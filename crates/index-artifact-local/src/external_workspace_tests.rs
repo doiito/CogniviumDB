@@ -885,12 +885,18 @@ fn device_capacity_rejects_before_staging_or_source_consumption_and_releases() {
 #[test]
 fn final_readback_memory_rejects_without_publishing_and_releases_staging() {
     let root = tempfile::tempdir().unwrap();
+    let memory = cognivium_common::SharedMemoryBudget::new(1024 * 1024);
     let store = LocalArtifactStore::open_with_resources(
         root.path(),
         DeviceIoGovernor::new(Default::default()).unwrap(),
-        crate::ArtifactLoadMemory::isolated(crate::file_source::VERIFY_WORKING_MEMORY_BYTES - 1),
+        crate::ArtifactLoadMemory::new(memory.clone()),
     )
     .unwrap();
+    // The live staging owner holds prepaid cleanup memory throughout readback.
+    let available = crate::file_source::VERIFY_WORKING_MEMORY_BYTES - 1
+        + cognivium_resource_governor::directory_cleanup::FLAT_CLEANUP_MEMORY_BYTES;
+    let pressure = memory.reserve(memory.usage().limit - available).unwrap();
+    assert_eq!(memory.usage().limit - memory.usage().used, available);
     let seed = seed(31);
     let mut source = source(vec![delta(7, "a")]);
     let error = store
@@ -909,6 +915,7 @@ fn final_readback_memory_rejects_without_publishing_and_releases_staging() {
             .count(),
         0
     );
+    drop(pressure);
     assert_eq!(store.load_memory_snapshot().memory.used, 0);
     assert_eq!(store.load_memory_snapshot().verification_admissions, 0);
 }

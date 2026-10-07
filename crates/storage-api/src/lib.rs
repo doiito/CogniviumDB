@@ -6,6 +6,8 @@ use cognivium_types::{CommitSeq, ResourceId};
 use serde::{Deserialize, Serialize};
 mod checkpoint;
 pub use checkpoint::{CheckpointRange, RangeCheckpoint, RangeCheckpointStats};
+mod type_scan;
+pub use type_scan::TypeScanOptions;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Mutation {
@@ -206,6 +208,21 @@ pub trait SnapshotReader: Send + Sync {
         visitor: &mut SnapshotBatchVisitor<'_>,
     ) -> Result<()>;
 
+    /// Must enforce cumulative physical-source admission, not count only
+    /// emitted rows. An older provider cannot silently emulate this contract.
+    fn scan_type_batches_with_options(
+        &self,
+        _type_url: &str,
+        _batch_rows: usize,
+        _options: &TypeScanOptions,
+        _visitor: &mut SnapshotBatchVisitor<'_>,
+    ) -> Result<()> {
+        Err(StableError::new(
+            "UNSUPPORTED_STORAGE_OPERATION",
+            "provider does not implement governed type scans",
+        ))
+    }
+
     fn scan_type(&self, type_url: &str) -> Result<Vec<(ResourceId, Vec<u8>)>> {
         let mut rows = Vec::new();
         self.scan_type_batches(type_url, 1_024, &mut |batch| {
@@ -287,6 +304,32 @@ mod tests {
         ) -> Result<()> {
             Ok(())
         }
+    }
+
+    #[test]
+    fn governed_type_scan_default_refuses_instead_of_falling_back() {
+        let reader = FallbackReader::default();
+        let memory = cognivium_common::SharedMemoryBudget::new(4096);
+        let deadline = Deadline::unbounded();
+        let options = TypeScanOptions {
+            deadline,
+            work: cognivium_common::SharedResourceBudget::new(
+                cognivium_common::ResourceBudget::new(10, 0, deadline),
+                &memory,
+            )
+            .unwrap(),
+        };
+        assert_eq!(
+            reader
+                .scan_type_batches_with_options("test", 1, &options, &mut |_| panic!("no fallback"))
+                .unwrap_err()
+                .code,
+            "UNSUPPORTED_STORAGE_OPERATION"
+        );
+        assert_eq!(options.work.snapshot().unwrap().remaining_candidates, 10);
+        assert_eq!(reader.calls.load(Ordering::Relaxed), 0);
+        drop(options);
+        assert_eq!(memory.usage().used, 0);
     }
 
     #[test]

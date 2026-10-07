@@ -1,5 +1,5 @@
-use std::ffi::{OsStr, OsString};
-use std::fs::{self, File, OpenOptions, ReadDir};
+use std::ffi::OsStr;
+use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -8,9 +8,11 @@ use std::sync::Arc;
 
 use cognivium_common::checksum;
 use cognivium_common::{ExclusiveGate, ExclusivePermit, Result, SharedMemoryBudget};
-use cognivium_resource_governor::stream_io::{
-    GovernedReader, GovernedWriter, metadata_operation, metadata_result_operation,
+use cognivium_resource_governor::directory_cleanup::{
+    CleanupEvent, FlatCleanupPolicy, remove_flat_directory,
 };
+use cognivium_resource_governor::directory_io::GovernedDirectory;
+use cognivium_resource_governor::stream_io::{GovernedReader, GovernedWriter, metadata_operation};
 use cognivium_resource_governor::{DeviceIoGovernor, IoContext};
 use uuid::Uuid;
 
@@ -23,9 +25,7 @@ const OWNER_FILE: &str = "owner.cgm";
 const OWNER_TEMPORARY: &str = "owner.cgm.tmp";
 const OWNER_MAGIC: &[u8; 8] = b"CGXSOWN1";
 const OWNER_BYTES: usize = 68;
-const DIRECTORY_ENTRY_QUANTUM: usize = 64;
 const RECONCILE_MEMORY_BYTES: usize = 512 * 1024;
-const MAX_ENTRY_NAME_BYTES: usize = 255;
 const MAX_ROOT_PATH_BYTES: usize = 4 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -132,15 +132,16 @@ impl ScratchRoot {
 
     pub fn reconcile(&self, memory: &SharedMemoryBudget) -> Result<ScratchReconcileReport> {
         let _permit = self.acquire()?;
-        let _memory = memory.reserve(RECONCILE_MEMORY_BYTES)?;
+        let memory = memory
+            .reserve(RECONCILE_MEMORY_BYTES)?
+            .into_prepaid_budget();
         validate_root(&self.0.root, &self.0.governor)?;
         let context = IoContext::maintenance();
-        let validated = scan_root(self, context, false)?;
-        let removed = scan_root(self, context, true)?;
-        if removed.workspaces > 0 {
-            sync_directory(&self.0.root, &self.0.governor, context)?;
-            self.hit(FaultPoint::ReconcileRootSynced)?;
-        }
+        let validated = scan_root(self, context, false, &memory)?;
+        let removed = scan_root(self, context, true, &memory)?;
+        // Also repair a prior rmdir whose parent sync was interrupted.
+        sync_directory(&self.0.root, &self.0.governor, context)?;
+        self.hit(FaultPoint::ReconcileRootSynced)?;
         Ok(ScratchReconcileReport {
             validation_passes: 1,
             mutation_passes: 1,
@@ -164,6 +165,44 @@ impl ScratchRoot {
 
     pub(crate) fn hit(&self, point: FaultPoint) -> Result<()> {
         self.0.hooks.hit(point)
+    }
+
+    /// Called with an existing exclusive workspace permit, including Drop.
+    pub(crate) fn cleanup_owned_workspace(
+        &self,
+        path: &Path,
+        memory: &SharedMemoryBudget,
+        context: IoContext,
+        telemetry: &ExternalSortIoTelemetry,
+    ) -> Result<()> {
+        let name = path
+            .file_name()
+            .and_then(OsStr::to_str)
+            .ok_or_else(|| invalid("owned workspace name is invalid"))?;
+        let id = parse_workspace_name(name)?
+            .ok_or_else(|| invalid("owned workspace prefix is invalid"))?;
+        if path.parent() != Some(self.root()) {
+            return Err(invalid("owned workspace has a foreign parent"));
+        }
+        validate_workspace(self, path, id, context, memory)?;
+        remove_flat_directory(
+            path,
+            self.governor(),
+            context,
+            memory,
+            FlatCleanupPolicy {
+                maximum_entries: self.limits().maximum_entries_per_workspace as usize,
+                marker_last: Some(OsStr::new(OWNER_FILE)),
+            },
+            |event| {
+                if event == CleanupEvent::DirectoryRemoved {
+                    telemetry.workspace_removed();
+                }
+                Ok(())
+            },
+        )
+        .map_err(directory_error)?;
+        Ok(())
     }
 
     pub(crate) fn sync_root(
@@ -249,24 +288,22 @@ struct ScanCounts {
     entries: u64,
 }
 
-#[derive(Debug)]
-struct EntryInfo {
-    name: OsString,
-    path: PathBuf,
-    kind: fs::FileType,
-}
-
-fn scan_root(root: &ScratchRoot, context: IoContext, remove: bool) -> Result<ScanCounts> {
+fn scan_root(
+    root: &ScratchRoot,
+    context: IoContext,
+    remove: bool,
+    memory: &SharedMemoryBudget,
+) -> Result<ScanCounts> {
     let governor = root.governor();
-    let mut iterator = metadata_operation(governor, context, || fs::read_dir(root.root()))?;
+    let mut iterator =
+        GovernedDirectory::open(root.root(), governor, context, memory).map_err(directory_error)?;
     let mut counts = ScanCounts::default();
-    loop {
-        let (entries, finished) = read_chunk(&mut iterator, governor, context)?;
-        for entry in entries {
-            let name = match entry.name.to_str() {
+    while let Some(entries) = iterator.next_batch().map_err(directory_error)? {
+        for entry in entries.entries() {
+            let name = match entry.name().to_str() {
                 Some(name) => name,
                 None if entry
-                    .name
+                    .name()
                     .as_bytes()
                     .starts_with(WORKSPACE_PREFIX.as_bytes()) =>
                 {
@@ -279,7 +316,7 @@ fn scan_root(root: &ScratchRoot, context: IoContext, remove: bool) -> Result<Sca
             let Some(id) = parse_workspace_name(name)? else {
                 continue;
             };
-            if !entry.kind.is_dir() || entry.kind.is_symlink() {
+            if !entry.file_type().is_dir() || entry.file_type().is_symlink() {
                 return Err(corrupt("external sort workspace is not a real directory"));
             }
             counts.workspaces = counts
@@ -289,19 +326,44 @@ fn scan_root(root: &ScratchRoot, context: IoContext, remove: bool) -> Result<Sca
             if counts.workspaces > u64::from(root.limits().maximum_workspaces) {
                 return Err(limit("external sort workspace count exceeds its limit"));
             }
-            let workspace_entries = validate_workspace(root, &entry.path, id, context)?;
+            let path = root.root().join(entry.name());
+            let workspace_entries = validate_workspace(root, &path, id, context, memory)?;
             counts.entries = counts
                 .entries
                 .checked_add(workspace_entries)
                 .ok_or_else(|| limit("external sort workspace entry count overflows"))?;
             if remove {
                 root.hit(FaultPoint::BeforeReconcileWorkspaceRemove)?;
-                metadata_operation(governor, context, || fs::remove_dir_all(&entry.path))?;
-                root.hit(FaultPoint::ReconcileWorkspaceRemoved)?;
+                remove_flat_directory(
+                    &path,
+                    governor,
+                    context,
+                    memory,
+                    FlatCleanupPolicy {
+                        maximum_entries: root.limits().maximum_entries_per_workspace as usize,
+                        marker_last: Some(OsStr::new(OWNER_FILE)),
+                    },
+                    |event| {
+                        root.hit(match event {
+                            CleanupEvent::BeforeMemberRemove => {
+                                FaultPoint::BeforeReconcileMemberRemove
+                            }
+                            CleanupEvent::MemberRemoved => FaultPoint::ReconcileMemberRemoved,
+                            CleanupEvent::MembersSynced => FaultPoint::ReconcileMembersSynced,
+                            CleanupEvent::BeforeMarkerRemove => {
+                                FaultPoint::BeforeReconcileOwnerRemove
+                            }
+                            CleanupEvent::MarkerRemoved => FaultPoint::ReconcileOwnerRemoved,
+                            CleanupEvent::EmptyDirectorySynced => {
+                                FaultPoint::ReconcileEmptyDirectorySynced
+                            }
+                            CleanupEvent::DirectoryRemoved => FaultPoint::ReconcileWorkspaceRemoved,
+                            CleanupEvent::ParentSynced => FaultPoint::ReconcileParentSynced,
+                        })
+                    },
+                )
+                .map_err(directory_error)?;
             }
-        }
-        if finished {
-            break;
         }
     }
     Ok(counts)
@@ -312,31 +374,32 @@ fn validate_workspace(
     directory: &Path,
     id: Uuid,
     context: IoContext,
+    memory: &SharedMemoryBudget,
 ) -> Result<u64> {
     let governor = root.governor();
     let metadata = metadata_operation(governor, context, || fs::symlink_metadata(directory))?;
     if !metadata.file_type().is_dir() || metadata.file_type().is_symlink() {
         return Err(corrupt("external sort workspace identity changed"));
     }
-    let mut iterator = metadata_operation(governor, context, || fs::read_dir(directory))?;
+    let mut iterator =
+        GovernedDirectory::open(directory, governor, context, memory).map_err(directory_error)?;
     let mut entries = 0_u64;
     let mut owner = false;
     let mut temporary = false;
     let mut runs = 0_u64;
-    loop {
-        let (chunk, finished) = read_chunk(&mut iterator, governor, context)?;
-        for entry in chunk {
+    while let Some(chunk) = iterator.next_batch().map_err(directory_error)? {
+        for entry in chunk.entries() {
             entries = entries
                 .checked_add(1)
                 .ok_or_else(|| limit("external sort workspace entries overflow"))?;
             if entries > u64::from(root.limits().maximum_entries_per_workspace) {
                 return Err(limit("external sort workspace entries exceed their limit"));
             }
-            if !entry.kind.is_file() || entry.kind.is_symlink() {
+            if !entry.file_type().is_file() || entry.file_type().is_symlink() {
                 return Err(corrupt("external sort workspace contains a special entry"));
             }
             let name = entry
-                .name
+                .name()
                 .to_str()
                 .ok_or_else(|| corrupt("external sort workspace entry name is invalid"))?;
             match name {
@@ -344,7 +407,7 @@ fn validate_workspace(
                     if owner {
                         return Err(corrupt("external sort workspace repeats its owner marker"));
                     }
-                    verify_owner(&entry.path, id, governor, context)?;
+                    verify_owner(&directory.join(entry.name()), id, governor, context)?;
                     owner = true;
                 }
                 OWNER_TEMPORARY => {
@@ -352,7 +415,7 @@ fn validate_workspace(
                         return Err(corrupt("external sort workspace repeats owner temporary"));
                     }
                     let bytes = metadata_operation(governor, context, || {
-                        fs::metadata(&entry.path).map(|metadata| metadata.len())
+                        fs::metadata(directory.join(entry.name())).map(|metadata| metadata.len())
                     })?;
                     if bytes > OWNER_BYTES as u64 {
                         return Err(corrupt("external sort owner temporary is oversized"));
@@ -365,9 +428,6 @@ fn validate_workspace(
                 }
             }
         }
-        if finished {
-            break;
-        }
     }
     if (owner && temporary) || (!owner && runs != 0) {
         return Err(corrupt(
@@ -377,30 +437,16 @@ fn validate_workspace(
     Ok(entries)
 }
 
-fn read_chunk(
-    iterator: &mut ReadDir,
-    governor: &DeviceIoGovernor,
-    context: IoContext,
-) -> Result<(Vec<EntryInfo>, bool)> {
-    metadata_result_operation(governor, context, || {
-        let mut entries = Vec::with_capacity(DIRECTORY_ENTRY_QUANTUM);
-        while entries.len() < DIRECTORY_ENTRY_QUANTUM {
-            let Some(entry) = iterator.next().transpose().map_err(io_error)? else {
-                return Ok((entries, true));
-            };
-            let name = entry.file_name();
-            if name.as_bytes().is_empty() || name.as_bytes().len() > MAX_ENTRY_NAME_BYTES {
-                return Err(corrupt("external sort scratch entry name is invalid"));
-            }
-            let kind = entry.file_type().map_err(io_error)?;
-            entries.push(EntryInfo {
-                name,
-                path: entry.path(),
-                kind,
-            });
-        }
-        Ok((entries, false))
-    })
+fn directory_error(mut error: cognivium_common::StableError) -> cognivium_common::StableError {
+    if error.code == "IO_ERROR" {
+        error.code = "EXTERNAL_SORT_IO".into();
+        error.retryable = true;
+    } else if error.code == "DIRECTORY_LIMIT" {
+        error.code = "EXTERNAL_SORT_LIMIT".into();
+    } else if error.code == "DIRECTORY_CLEANUP_INVALID" {
+        error.code = "EXTERNAL_SORT_CORRUPT".into();
+    }
+    error
 }
 
 fn parse_workspace_name(name: &str) -> Result<Option<Uuid>> {
@@ -499,6 +545,8 @@ pub(crate) fn sync_directory(
 
 #[cfg(test)]
 mod tests {
+    mod cleanup;
+    use std::ffi::OsString;
     use std::os::unix::ffi::OsStringExt;
 
     use cognivium_resource_governor::IoGovernorConfig;

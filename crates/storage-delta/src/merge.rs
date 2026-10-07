@@ -8,6 +8,13 @@ use cognivium_types::ResourceId;
 use crate::DeltaSnapshot;
 use crate::cursor::{LazyMergeCursor, PhysicalMergeCursor};
 
+mod type_scan_budget;
+pub use type_scan_budget::TypeScanBudget;
+
+fn check_deadline(deadline: Option<Deadline>) -> Result<()> {
+    deadline.map_or(Ok(()), |deadline| deadline.check())
+}
+
 pub fn visible_rows(
     base: Option<&SegmentReader>,
     delta: &DeltaSnapshot,
@@ -113,6 +120,20 @@ pub fn visit_visible_puts_of_type_readers(
     batch_rows: usize,
     visitor: &mut dyn FnMut(&[PhysicalRow]) -> Result<bool>,
 ) -> Result<()> {
+    visit_visible_puts_of_type_readers_with_budget(
+        readers, delta, type_url, snapshot, batch_rows, None, visitor,
+    )
+}
+
+pub fn visit_visible_puts_of_type_readers_with_budget(
+    readers: &[&SegmentReader],
+    delta: &DeltaSnapshot,
+    type_url: &str,
+    snapshot: CommitSeq,
+    batch_rows: usize,
+    budget: Option<TypeScanBudget<'_>>,
+    visitor: &mut dyn FnMut(&[PhysicalRow]) -> Result<bool>,
+) -> Result<()> {
     if type_url.trim().is_empty()
         || batch_rows == 0
         || readers
@@ -124,10 +145,14 @@ pub fn visit_visible_puts_of_type_readers(
             "type URL and a batch size within lazy materialization limits are required",
         ));
     }
-    if can_stream_unique_type(readers, delta, type_url, snapshot) {
-        return visit_unique_type_rows(readers, snapshot, batch_rows, visitor);
+    if let Some(budget) = budget {
+        budget.admit(readers, delta)?;
     }
-    let mut cursor = LazyMergeCursor::new(readers, delta.cursor())?;
+    let deadline = budget.map(|budget| budget.deadline);
+    if can_stream_unique_type(readers, delta, type_url, snapshot) {
+        return visit_unique_type_rows(readers, snapshot, batch_rows, deadline, visitor);
+    }
+    let mut cursor = LazyMergeCursor::new_with_deadline(readers, delta.cursor(), deadline)?;
     let mut batch = Vec::with_capacity(batch_rows.min(65_536));
     let mut current_id = None;
     let mut visible = None;
@@ -135,7 +160,14 @@ pub fn visit_visible_puts_of_type_readers(
         if current_id
             .as_ref()
             .is_some_and(|id| id != &row.header().resource_id)
-            && emit_visible(&mut visible, type_url, batch_rows, &mut batch, visitor)?
+            && emit_visible(
+                &mut visible,
+                type_url,
+                batch_rows,
+                &mut batch,
+                deadline,
+                visitor,
+            )?
         {
             return Ok(());
         }
@@ -146,14 +178,23 @@ pub fn visit_visible_puts_of_type_readers(
             visible = Some(row);
         }
     }
-    if emit_visible(&mut visible, type_url, batch_rows, &mut batch, visitor)? {
+    if emit_visible(
+        &mut visible,
+        type_url,
+        batch_rows,
+        &mut batch,
+        deadline,
+        visitor,
+    )? {
         return Ok(());
     }
     if !batch.is_empty() {
+        check_deadline(deadline)?;
         let materialized = LazyPhysicalRow::materialize_batch(batch)?;
+        check_deadline(deadline)?;
         let _ = visitor(&materialized)?;
     }
-    Ok(())
+    check_deadline(deadline)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -260,14 +301,17 @@ fn visit_unique_type_rows(
     readers: &[&SegmentReader],
     snapshot: CommitSeq,
     batch_rows: usize,
+    deadline: Option<Deadline>,
     visitor: &mut dyn FnMut(&[PhysicalRow]) -> Result<bool>,
 ) -> Result<()> {
-    let mut cursor = PhysicalMergeCursor::through(readers, Vec::new(), snapshot)?;
+    let mut cursor = PhysicalMergeCursor::through_with_deadline(readers, snapshot, deadline)?;
     let mut batch = Vec::with_capacity(batch_rows.min(65_536));
     while let Some(row) = cursor.next_row()? {
         batch.push(row);
         if batch.len() == batch_rows {
-            if !visitor(&batch)? {
+            let continuing = visitor(&batch)?;
+            check_deadline(deadline)?;
+            if !continuing {
                 return Ok(());
             }
             batch.clear();
@@ -276,7 +320,7 @@ fn visit_unique_type_rows(
     if !batch.is_empty() {
         let _ = visitor(&batch)?;
     }
-    Ok(())
+    check_deadline(deadline)
 }
 
 fn readers<'a>(
@@ -291,6 +335,7 @@ fn emit_visible(
     type_url: &str,
     batch_rows: usize,
     batch: &mut Vec<LazyPhysicalRow>,
+    deadline: Option<Deadline>,
     visitor: &mut dyn FnMut(&[PhysicalRow]) -> Result<bool>,
 ) -> Result<bool> {
     if let Some(row) = visible.take()
@@ -299,8 +344,11 @@ fn emit_visible(
     {
         batch.push(row);
         if batch.len() == batch_rows {
+            check_deadline(deadline)?;
             let materialized = LazyPhysicalRow::materialize_batch(std::mem::take(batch))?;
+            check_deadline(deadline)?;
             let keep_going = visitor(&materialized)?;
+            check_deadline(deadline)?;
             return Ok(!keep_going);
         }
     }

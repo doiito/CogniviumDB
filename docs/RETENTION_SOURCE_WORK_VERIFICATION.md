@@ -2,7 +2,7 @@
 
 - 日期：2026-10-07
 - 先行设计：ADR-0396 680dc2a4，期限收紧语义26a5c55d
-- 实现：d19ae33b，独立分支feat/retention-runtime-spi；尚未合入主线
+- 实现：d19ae33b，独立分支feat/retention-runtime-spi；本次专项时尚未合入主线
 - 状态：下层176项、真实Engine相关27项与严格/交叉门禁通过；不是完整workspace或生产认证
 
 ## 1. 交付与边界
@@ -70,3 +70,7 @@ Rust1.98.1、GCC14.2.0和原ARM64 musl链、分支独占target、持久ext4/TMPD
 实现9f2e64ea；有界目录与同步耗尽清理恢复323项专项通过，见
 [验证记录](BOUNDED_DIRECTORY_RECOVERY_VERIFICATION.md)。递归删除内部进程终止/断电、
 公开控制强制预算与其他生产门禁继续开放。完整生产目标未完成，execution_ready=false。
+
+2026-10-08集成回填：按c3ab4855先行计划将ADR-0396～0398合入主线；ADR-0398另行
+覆盖逐成员治理及真实进程终止恢复，真实设备断电仍开放。新完整组合独立待验，见
+[集成记录](INTEGRATION_0399_VERIFICATION.md)，不将本报告203项专项记作整链通过。

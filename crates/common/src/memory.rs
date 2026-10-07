@@ -143,6 +143,31 @@ impl MemoryReservation {
         self.bytes
     }
 
+    /// Transfers an existing charge without releasing or re-admitting accounts.
+    /// Actual ancestor tokens are split as well, so both owners retain lineage.
+    pub fn split_off(&mut self, bytes: usize) -> Result<Self> {
+        if bytes > self.bytes {
+            return Err(StableError::new(
+                "MEMORY_RESERVATION_SPLIT",
+                "split exceeds owned bytes",
+            ));
+        }
+        Ok(self.split_exact(bytes))
+    }
+
+    fn split_exact(&mut self, bytes: usize) -> Self {
+        let parent = self
+            ._parent
+            .as_mut()
+            .map(|owner| Box::new(owner.split_exact(bytes)));
+        self.bytes -= bytes;
+        Self {
+            budget: self.budget.clone(),
+            bytes,
+            _parent: parent,
+        }
+    }
+
     /// Delegates this already-charged capacity to a bounded subledger. The
     /// original charge outlives every clone, child and allocation of the new
     /// budget; downstream reservations do not charge its original parent twice.
@@ -261,6 +286,9 @@ impl<T> Deref for Retained<T> {
         &self.value
     }
 }
+
+#[cfg(test)]
+mod split_tests;
 
 #[cfg(test)]
 mod tests {

@@ -2,7 +2,7 @@
 
 - 更新日期：2026-10-08（Asia/Shanghai；下列日志时间为UTC）
 - 先行设计：ADR-0397，2962b38d；峰值预算细化cc4ccee2，阶段内存夹具ece71f21
-- 实现：9f2e64ea，feat/retention-runtime-spi；尚未合入主线
+- 实现：9f2e64ea，feat/retention-runtime-spi；本次专项时尚未合入主线
 - 状态：323项专项、全workspace严格Clippy、ARM64交叉与静态门禁通过
 
 ## 实现与实际覆盖
@@ -54,3 +54,11 @@ Rust1.98.1、GCC14.2.0及原ARM64 musl链、独占target、持久ext4/TMPDIR、8
 
 本次功能时间不作为性能提升证据；双原生、物理HDD、真实模型质量/RSS/P99、安全及
 24h/7d/30d长稳未关闭，完整生产profile仍为execution_ready=false。
+
+2026-10-08后续：上述递归清理缺口已按ADR-0398先设计再实现ee4ed7a1，所有实际启动/
+Drop改为逐成员治理及owner-last；428项专项含真实信号中断通过，见
+[逐成员清理验证](MEMBER_GOVERNED_CLEANUP_VERIFICATION.md)。本记录仍绑定9f2e64ea，
+后续代码不是本轮旧证据的覆盖；真实设备断电和完整生产门禁继续开放。
+
+2026-10-08集成回填：按c3ab4855先行计划将ADR-0396～0398合入主线；新完整组合
+独立待验，见[集成记录](INTEGRATION_0399_VERIFICATION.md)，本报告323项不移记为整链通过。

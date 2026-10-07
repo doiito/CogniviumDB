@@ -61,6 +61,10 @@ pub struct LocalArtifactStore {
     read_only: bool,
     #[cfg(test)]
     failure: Mutex<Option<PublishFailure>>,
+    #[cfg(test)]
+    cleanup_fault: cognivium_testkit::fault::FaultController<
+        cognivium_resource_governor::directory_cleanup::CleanupEvent,
+    >,
 }
 
 #[cfg(test)]
@@ -184,6 +188,8 @@ impl LocalArtifactStore {
             read_only,
             #[cfg(test)]
             failure: Mutex::new(None),
+            #[cfg(test)]
+            cleanup_fault: Default::default(),
         };
         if !read_only {
             store.initialize_staging()?;
@@ -945,7 +951,7 @@ mod tests {
 
         let governor = DeviceIoGovernor::new(IoGovernorConfig::default()).unwrap();
         let manifest_rejected = ArtifactLoadMemory::isolated(1);
-        let store = LocalArtifactStore::open_with_resources(
+        let store = LocalArtifactStore::open_existing_read_only_with_resources(
             directory.path(),
             governor.clone(),
             manifest_rejected.clone(),
@@ -969,7 +975,7 @@ mod tests {
 
         let manifest_charge = memory::manifest_working_charge(manifest_bytes).unwrap();
         let snapshot_rejected = ArtifactLoadMemory::isolated(manifest_charge);
-        let store = LocalArtifactStore::open_with_resources(
+        let store = LocalArtifactStore::open_existing_read_only_with_resources(
             directory.path(),
             governor.clone(),
             snapshot_rejected.clone(),
@@ -999,9 +1005,12 @@ mod tests {
         .unwrap();
         let parent = SharedMemoryBudget::new(charge);
         let admitted = ArtifactLoadMemory::new(parent.child(charge));
-        let store =
-            LocalArtifactStore::open_with_resources(directory.path(), governor, admitted.clone())
-                .unwrap();
+        let store = LocalArtifactStore::open_existing_read_only_with_resources(
+            directory.path(),
+            governor,
+            admitted.clone(),
+        )
+        .unwrap();
         let snapshot = store
             .open(&artifact_key(1), &manifest.manifest_digest)
             .unwrap();
@@ -1201,7 +1210,7 @@ mod tests {
         let parent = SharedMemoryBudget::new(peak);
         let load_memory = ArtifactLoadMemory::new(parent.child(peak));
         let governor = DeviceIoGovernor::new(Default::default()).unwrap();
-        let store = LocalArtifactStore::open_with_resources(
+        let store = LocalArtifactStore::open_existing_read_only_with_resources(
             directory.path(),
             governor,
             load_memory.clone(),
@@ -1263,7 +1272,7 @@ mod tests {
         .unwrap();
         let governor = DeviceIoGovernor::new(Default::default()).unwrap();
         let rejected_memory = ArtifactLoadMemory::isolated(peak - 1);
-        let rejected = LocalArtifactStore::open_with_resources(
+        let rejected = LocalArtifactStore::open_existing_read_only_with_resources(
             directory.path(),
             governor.clone(),
             rejected_memory.clone(),

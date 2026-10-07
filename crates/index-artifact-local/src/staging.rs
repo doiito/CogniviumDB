@@ -2,7 +2,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use cognivium_common::Result;
+use cognivium_common::SharedMemoryBudget;
 use cognivium_resource_governor::IoContext;
+use cognivium_resource_governor::directory_cleanup::{
+    CleanupEvent, FLAT_CLEANUP_MEMORY_BYTES, FlatCleanupPolicy, remove_flat_directory,
+};
 use uuid::Uuid;
 
 use crate::{
@@ -17,14 +21,23 @@ const LAYOUT_MARKER_DIRECTORY: &str = ".layout-v1";
 const MAX_STAGING_DIRECTORIES: usize = 4_096;
 const MAX_STAGING_MEMBER_ENTRIES: usize = MAX_ARTIFACT_FILES + 1;
 
+mod reconcile;
+#[cfg(test)]
+use reconcile::validate_candidate_name;
+
 pub(crate) struct OwnedStaging<'a> {
     store: &'a LocalArtifactStore,
     pub(crate) path: PathBuf,
     context: IoContext,
+    cleanup_memory: SharedMemoryBudget,
 }
 
 impl<'a> OwnedStaging<'a> {
     pub(crate) fn create(store: &'a LocalArtifactStore, context: IoContext) -> Result<Self> {
+        let cleanup_memory = store
+            .load_memory
+            .reserve_reconcile(FLAT_CLEANUP_MEMORY_BYTES)?
+            .into_prepaid_budget();
         let parent = store.root.join(DIRECTORY);
         let path = parent.join(format!("{BUILD_PREFIX}{}", Uuid::now_v7()));
         crate::io::metadata(&store.device_io, context, || fs::create_dir(&path))?;
@@ -32,6 +45,7 @@ impl<'a> OwnedStaging<'a> {
             store,
             path,
             context,
+            cleanup_memory,
         };
         crate::io::sync_directory(&parent, &store.device_io, context)?;
         Ok(staging)
@@ -40,54 +54,19 @@ impl<'a> OwnedStaging<'a> {
 
 impl Drop for OwnedStaging<'_> {
     fn drop(&mut self) {
-        if crate::io::metadata(
-            &self.store.device_io,
+        let _ = cleanup_directory(
+            &self.path,
+            self.store,
             self.context,
-            || match fs::remove_dir_all(&self.path) {
-                Ok(()) => Ok(true),
-                Err(value) if value.kind() == std::io::ErrorKind::NotFound => Ok(false),
-                Err(value) => Err(value),
-            },
-        )
-        .unwrap_or(false)
-        {
-            let _ = crate::io::sync_directory(
-                &self.store.root.join(DIRECTORY),
-                &self.store.device_io,
-                self.context,
-            );
-        }
+            &self.cleanup_memory,
+            |_| Ok(()),
+        );
     }
 }
 
 impl LocalArtifactStore {
     pub(crate) fn initialize_staging(&self) -> Result<()> {
-        let context = self.io_context();
-        let staging = self.root.join(DIRECTORY);
-        let generations = self.root.join("generations");
-        let marker = staging.join(LAYOUT_MARKER_DIRECTORY);
-
-        let marker_exists = validate_optional_empty_directory(&marker, context, self)?;
-        if !marker_exists {
-            reconcile_candidates(
-                &generations,
-                LEGACY_PREFIX,
-                false,
-                self.max_generation_bytes,
-                self,
-                context,
-            )?;
-            crate::io::metadata(&self.device_io, context, || fs::create_dir(&marker))?;
-            crate::io::sync_directory(&staging, &self.device_io, context)?;
-        }
-        reconcile_candidates(
-            &staging,
-            BUILD_PREFIX,
-            true,
-            self.max_generation_bytes,
-            self,
-            context,
-        )
+        reconcile::initialize(self)
     }
 
     pub(crate) fn install_staging(
@@ -133,140 +112,43 @@ impl LocalArtifactStore {
     }
 }
 
-fn reconcile_candidates(
-    parent: &Path,
-    prefix: &str,
-    reject_unknown: bool,
-    maximum_generation_bytes: u64,
-    store: &LocalArtifactStore,
-    context: IoContext,
-) -> Result<()> {
-    let entries = crate::io::metadata(&store.device_io, context, || {
-        fs::read_dir(parent)?.collect::<std::io::Result<Vec<_>>>()
-    })?;
-    let mut candidates = Vec::new();
-    for entry in entries {
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else {
-            if reject_unknown {
-                return Err(staging_corrupt("staging entry name is not UTF-8"));
-            }
-            continue;
-        };
-        if reject_unknown && name == LAYOUT_MARKER_DIRECTORY {
-            validate_optional_empty_directory(&entry.path(), context, store)?;
-            continue;
-        }
-        if !name.starts_with(prefix) {
-            if reject_unknown {
-                return Err(staging_corrupt("staging contains an unknown entry"));
-            }
-            continue;
-        }
-        if candidates.len() >= MAX_STAGING_DIRECTORIES {
-            return Err(staging_corrupt("staging directory count exceeds its limit"));
-        }
-        validate_candidate_name(name, prefix)?;
-        validate_candidate(&entry.path(), maximum_generation_bytes, store, context)?;
-        candidates.push(entry.path());
-    }
-    candidates.sort();
-    for candidate in candidates {
-        crate::io::metadata(&store.device_io, context, || fs::remove_dir_all(candidate))?;
-    }
-    crate::io::sync_directory(parent, &store.device_io, context)
-}
-
-fn validate_candidate_name(name: &str, prefix: &str) -> Result<()> {
-    let suffix = name
-        .strip_prefix(prefix)
-        .ok_or_else(|| staging_corrupt("staging name prefix is invalid"))?;
-    let id = Uuid::parse_str(suffix)
-        .map_err(|_| staging_corrupt("staging name does not contain a UUID"))?;
-    if id.get_version_num() != 7 || id.to_string() != suffix {
-        return Err(staging_corrupt("staging name is not a canonical UUIDv7"));
-    }
-    Ok(())
-}
-
-fn validate_candidate(
-    path: &Path,
-    maximum_generation_bytes: u64,
-    store: &LocalArtifactStore,
-    context: IoContext,
-) -> Result<()> {
-    let maximum_bytes = maximum_generation_bytes
-        .checked_add(MAX_MANIFEST_BYTES as u64)
-        .ok_or_else(|| staging_corrupt("staging byte limit overflows"))?;
-    let root = crate::io::metadata(&store.device_io, context, || fs::symlink_metadata(path))?;
-    if root.file_type().is_symlink() || !root.is_dir() {
-        return Err(staging_corrupt("staging candidate is not a real directory"));
-    }
-    let entries = crate::io::metadata(&store.device_io, context, || {
-        fs::read_dir(path)?.collect::<std::io::Result<Vec<_>>>()
-    })?;
-    if entries.len() > MAX_STAGING_MEMBER_ENTRIES {
-        return Err(staging_corrupt("staging candidate has too many members"));
-    }
-    let mut total = 0_u64;
-    for entry in entries {
-        let name = entry.file_name();
-        let name = name
-            .to_str()
-            .ok_or_else(|| staging_corrupt("staging member name is not UTF-8"))?;
-        if name != MANIFEST_FILE && validate_filename(name).is_err() {
-            return Err(staging_corrupt("staging member name is invalid"));
-        }
-        let metadata = crate::io::metadata(&store.device_io, context, || {
-            fs::symlink_metadata(entry.path())
-        })?;
-        if metadata.file_type().is_symlink() || !metadata.is_file() {
-            return Err(staging_corrupt("staging member is not a regular file"));
-        }
-        total = total
-            .checked_add(metadata.len())
-            .ok_or_else(|| staging_corrupt("staging member bytes overflow"))?;
-        if total > maximum_bytes {
-            return Err(staging_corrupt("staging candidate exceeds its byte limit"));
-        }
-    }
-    Ok(())
-}
-
-fn validate_optional_empty_directory(
-    path: &Path,
-    context: IoContext,
-    store: &LocalArtifactStore,
-) -> Result<bool> {
-    let metadata = crate::io::metadata(&store.device_io, context, || {
-        match fs::symlink_metadata(path) {
-            Ok(value) => Ok(Some(value)),
-            Err(value) if value.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(value) => Err(value),
-        }
-    })?;
-    if metadata
-        .as_ref()
-        .is_some_and(|value| value.file_type().is_symlink() || !value.is_dir())
-    {
-        return Err(staging_corrupt("staging migration marker is invalid"));
-    }
-    if metadata.is_some()
-        && !crate::io::metadata(&store.device_io, context, || {
-            Ok(fs::read_dir(path)?.next().transpose()?.is_none())
-        })?
-    {
-        return Err(staging_corrupt("staging migration marker is not empty"));
-    }
-    Ok(metadata.is_some())
-}
-
 fn staging_corrupt(message: impl Into<String>) -> cognivium_common::StableError {
     error("ARTIFACT_STAGING_CORRUPT", message)
 }
 
+fn cleanup_directory(
+    path: &Path,
+    store: &LocalArtifactStore,
+    context: IoContext,
+    memory: &SharedMemoryBudget,
+    event: impl FnMut(CleanupEvent) -> Result<()>,
+) -> Result<()> {
+    remove_flat_directory(
+        path,
+        &store.device_io,
+        context,
+        memory,
+        FlatCleanupPolicy {
+            maximum_entries: MAX_STAGING_MEMBER_ENTRIES,
+            marker_last: None,
+        },
+        event,
+    )
+    .map_err(|mut error| {
+        if error.code == "IO_ERROR" {
+            error.code = "ARTIFACT_IO".into();
+        } else if error.code == "DIRECTORY_CLEANUP_INVALID" {
+            error.code = "ARTIFACT_STAGING_CORRUPT".into();
+        }
+        error
+    })?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
+    mod crash;
+    mod governed;
     use super::*;
     use std::fs::File;
 

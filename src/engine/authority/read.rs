@@ -386,6 +386,7 @@ impl LocalAuthoritySnapshot {
     fn visit_current<T: AuthorityObject>(
         &self,
         deadline: Deadline,
+        options: Option<&cognivium_storage_api::TypeScanOptions>,
         visitor: &mut dyn FnMut(&T) -> Result<bool>,
     ) -> Result<()> {
         const BATCH_ROWS: usize = 256;
@@ -396,26 +397,36 @@ impl LocalAuthoritySnapshot {
         }
         deadline.check().map_err(authority_read_error)?;
         let mut error = None;
-        self.objects
-            .scan_type_batches(T::TYPE_URL, BATCH_ROWS, &mut |batch| {
-                for row in batch {
-                    let result = (|| {
-                        deadline.check().map_err(authority_read_error)?;
-                        let object = self.decode::<T>(row)?;
-                        visitor(&object)
-                    })();
-                    match result {
-                        Ok(true) => {}
-                        Ok(false) => return Ok(false),
-                        Err(cause) => {
-                            error = Some(cause);
-                            return Ok(false);
-                        }
+        let mut visit = |batch: &[cognivium_storage_api::SnapshotRow]| {
+            for row in batch {
+                let result = (|| {
+                    deadline.check().map_err(authority_read_error)?;
+                    let object = self.decode::<T>(row)?;
+                    visitor(&object)
+                })();
+                match result {
+                    Ok(true) => {}
+                    Ok(false) => return Ok(false),
+                    Err(cause) => {
+                        error = Some(cause);
+                        return Ok(false);
                     }
                 }
-                Ok(true)
-            })
-            .map_err(authority_read_error)?;
+            }
+            Ok(true)
+        };
+        match options {
+            Some(options) => self.objects.scan_type_batches_with_options(
+                T::TYPE_URL,
+                BATCH_ROWS,
+                options,
+                &mut visit,
+            ),
+            None => self
+                .objects
+                .scan_type_batches(T::TYPE_URL, BATCH_ROWS, &mut visit),
+        }
+        .map_err(authority_read_error)?;
         if let Some(error) = error {
             return Err(error);
         }
@@ -445,15 +456,7 @@ impl AuthorityReadSnapshot for LocalAuthoritySnapshot {
         deadline: Deadline,
         visitor: &mut AuthorityResourceVisitor<'_>,
     ) -> Result<()> {
-        self.visit_current(deadline, visitor)
-    }
-
-    fn visit_current_evidence(
-        &self,
-        deadline: Deadline,
-        visitor: &mut AuthorityEvidenceVisitor<'_>,
-    ) -> Result<()> {
-        self.visit_current(deadline, visitor)
+        self.visit_current(deadline, None, visitor)
     }
 
     fn visit_current_claims(
@@ -461,7 +464,31 @@ impl AuthorityReadSnapshot for LocalAuthoritySnapshot {
         deadline: Deadline,
         visitor: &mut AuthorityClaimVisitor<'_>,
     ) -> Result<()> {
-        self.visit_current(deadline, visitor)
+        self.visit_current(deadline, None, visitor)
+    }
+
+    fn visit_current_resources_with_budget(
+        &self,
+        options: &cognivium_storage_api::TypeScanOptions,
+        visitor: &mut AuthorityResourceVisitor<'_>,
+    ) -> Result<()> {
+        self.visit_current(options.deadline, Some(options), visitor)
+    }
+
+    fn visit_current_evidence_with_budget(
+        &self,
+        options: &cognivium_storage_api::TypeScanOptions,
+        visitor: &mut AuthorityEvidenceVisitor<'_>,
+    ) -> Result<()> {
+        self.visit_current(options.deadline, Some(options), visitor)
+    }
+
+    fn visit_current_claims_with_budget(
+        &self,
+        options: &cognivium_storage_api::TypeScanOptions,
+        visitor: &mut AuthorityClaimVisitor<'_>,
+    ) -> Result<()> {
+        self.visit_current(options.deadline, Some(options), visitor)
     }
 
     fn visit_durable_records(
@@ -582,6 +609,16 @@ impl AuthorityReadSnapshot for LocalAuthoritySnapshot {
 pub(super) fn authority_read_error(error: cognivium_common::StableError) -> Error {
     if error.code == "DEADLINE_EXCEEDED" {
         Error::DeadlineExceeded
+    } else if error.code == "BUDGET_EXCEEDED" {
+        Error::Backpressure {
+            code: error.code,
+            message: error.message,
+        }
+    } else if matches!(
+        error.code.as_str(),
+        "UNSUPPORTED_STORAGE_OPERATION" | "SCAN_BUDGET_CONTRACT"
+    ) {
+        Error::Conflict(format!("{}: {}", error.code, error.message))
     } else {
         storage_error(error)
     }

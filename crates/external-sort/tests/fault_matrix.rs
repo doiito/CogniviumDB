@@ -16,6 +16,9 @@ const CHILD_ENV: &str = "COGNIVIUM_SORT_FAULT_CHILD";
 const ROOT_ENV: &str = "COGNIVIUM_SORT_FAULT_ROOT";
 const INDEX_ENV: &str = "COGNIVIUM_SORT_FAULT_INDEX";
 
+#[path = "fault_matrix/member_cleanup.rs"]
+mod member_cleanup;
+
 fn persistent_root(prefix: &str) -> tempfile::TempDir {
     tempfile::Builder::new()
         .prefix(prefix)

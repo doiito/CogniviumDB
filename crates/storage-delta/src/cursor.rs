@@ -1,7 +1,7 @@
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 
-use cognivium_common::{Result, StableError};
+use cognivium_common::{Deadline, Result, StableError};
 use cognivium_storage_columnar::{
     LazyPhysicalRow, LazyReadOperationObserver, LazyRowCursor, PhysicalRow, RowHeader,
     SegmentCursor, SegmentReader,
@@ -56,6 +56,7 @@ pub struct PhysicalMergeCursor {
     heap: BinaryHeap<HeapEntry>,
     previous: Option<(ResourceId, CommitSeq)>,
     upper_commit: Option<CommitSeq>,
+    deadline: Option<Deadline>,
 }
 
 impl PhysicalMergeCursor {
@@ -72,7 +73,7 @@ impl PhysicalMergeCursor {
                 None => SourceCursor::Segment(Box::new(input.reader.cursor())),
             })
             .collect();
-        Self::from_cursors(sources, None)
+        Self::from_cursors(sources, None, None)
     }
 
     pub fn new(readers: &[&SegmentReader], tail: Vec<PhysicalRow>) -> Result<Self> {
@@ -85,6 +86,19 @@ impl PhysicalMergeCursor {
         upper_commit: CommitSeq,
     ) -> Result<Self> {
         Self::with_upper_commit(readers, tail, Some(upper_commit))
+    }
+
+    pub(crate) fn through_with_deadline(
+        readers: &[&SegmentReader],
+        upper_commit: CommitSeq,
+        deadline: Option<Deadline>,
+    ) -> Result<Self> {
+        check_deadline(deadline)?;
+        let sources = readers
+            .iter()
+            .map(|reader| SourceCursor::Segment(Box::new(reader.cursor())))
+            .collect();
+        Self::from_cursors(sources, Some(upper_commit), deadline)
     }
 
     fn with_upper_commit(
@@ -118,26 +132,34 @@ impl PhysicalMergeCursor {
             .map(|reader| SourceCursor::Segment(Box::new(reader.cursor())))
             .collect::<Vec<_>>();
         sources.push(tail);
-        Self::from_cursors(sources, upper_commit)
+        Self::from_cursors(sources, upper_commit, None)
     }
 
-    fn from_cursors(sources: Vec<SourceCursor>, upper_commit: Option<CommitSeq>) -> Result<Self> {
+    fn from_cursors(
+        sources: Vec<SourceCursor>,
+        upper_commit: Option<CommitSeq>,
+        deadline: Option<Deadline>,
+    ) -> Result<Self> {
         let mut cursor = Self {
             sources,
             heap: BinaryHeap::new(),
             previous: None,
             upper_commit,
+            deadline,
         };
         for source in 0..cursor.sources.len() {
+            check_deadline(deadline)?;
             if let Some(row) = cursor.sources[source].next_row()? {
                 cursor.heap.push(HeapEntry { row, source });
             }
+            check_deadline(deadline)?;
         }
         Ok(cursor)
     }
 
     pub fn next_row(&mut self) -> Result<Option<PhysicalRow>> {
         loop {
+            check_deadline(self.deadline)?;
             let Some(entry) = self.heap.pop() else {
                 return Ok(None);
             };
@@ -147,6 +169,7 @@ impl PhysicalMergeCursor {
                     source: entry.source,
                 });
             }
+            check_deadline(self.deadline)?;
             let key = (entry.row.resource_id.clone(), entry.row.commit_seq);
             if self.previous.as_ref() == Some(&key) {
                 return Err(StableError::new(
@@ -283,11 +306,16 @@ pub(crate) struct LazyMergeCursor {
     sources: Vec<LazySourceCursor>,
     heap: BinaryHeap<LazyHeapEntry>,
     previous: Option<(ResourceId, CommitSeq)>,
+    deadline: Option<Deadline>,
 }
 
 impl LazyMergeCursor {
-    pub(crate) fn new(readers: &[&SegmentReader], tail: DeltaCursor) -> Result<Self> {
-        Self::new_with_lower(readers, tail, None, None)
+    pub(crate) fn new_with_deadline(
+        readers: &[&SegmentReader],
+        tail: DeltaCursor,
+        deadline: Option<Deadline>,
+    ) -> Result<Self> {
+        Self::new_with_lower(readers, tail, None, None, deadline)
     }
 
     pub(crate) fn from_lower_bound(
@@ -296,7 +324,7 @@ impl LazyMergeCursor {
         lower: &ResourceId,
         operation: Option<&LazyReadOperationObserver>,
     ) -> Result<Self> {
-        Self::new_with_lower(readers, tail, Some(lower), operation)
+        Self::new_with_lower(readers, tail, Some(lower), operation, None)
     }
 
     fn new_with_lower(
@@ -304,7 +332,9 @@ impl LazyMergeCursor {
         tail: DeltaCursor,
         lower: Option<&ResourceId>,
         operation: Option<&LazyReadOperationObserver>,
+        deadline: Option<Deadline>,
     ) -> Result<Self> {
+        check_deadline(deadline)?;
         let mut sources = readers
             .iter()
             .map(|reader| {
@@ -324,16 +354,20 @@ impl LazyMergeCursor {
             sources,
             heap: BinaryHeap::new(),
             previous: None,
+            deadline,
         };
         for source in 0..cursor.sources.len() {
+            check_deadline(deadline)?;
             if let Some(row) = cursor.sources[source].next_row()? {
                 cursor.heap.push(LazyHeapEntry { row, source });
             }
+            check_deadline(deadline)?;
         }
         Ok(cursor)
     }
 
     pub(crate) fn next_row(&mut self) -> Result<Option<LazyPhysicalRow>> {
+        check_deadline(self.deadline)?;
         let Some(entry) = self.heap.pop() else {
             return Ok(None);
         };
@@ -343,6 +377,7 @@ impl LazyMergeCursor {
                 source: entry.source,
             });
         }
+        check_deadline(self.deadline)?;
         let key = (
             entry.row.header().resource_id.clone(),
             entry.row.header().commit_seq,
@@ -370,4 +405,8 @@ impl LazyMergeCursor {
 
 fn lazy_row_key(row: &RowHeader) -> (&ResourceId, CommitSeq) {
     (&row.resource_id, row.commit_seq)
+}
+
+fn check_deadline(deadline: Option<Deadline>) -> Result<()> {
+    deadline.map_or(Ok(()), |deadline| deadline.check())
 }

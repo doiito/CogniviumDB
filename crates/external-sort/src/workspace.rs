@@ -5,6 +5,7 @@ use std::sync::Arc;
 use cognivium_common::stream_io::BorrowedBufWriter;
 use cognivium_common::{Deadline, MemoryReservation, Result, SharedMemoryBudget};
 use cognivium_page_codec::PageCodecRuntime;
+use cognivium_resource_governor::directory_cleanup::FLAT_CLEANUP_MEMORY_BYTES;
 use cognivium_resource_governor::stream_io::{
     GovernedReader, GovernedWriter, metadata_operation, metadata_result_operation,
 };
@@ -64,6 +65,7 @@ pub(crate) struct OwnedWorkspace {
     capacity: Vec<DeviceCapacityPermit>,
     telemetry: ExternalSortIoTelemetry,
     codecs: RunCodecCapability,
+    cleanup_memory: SharedMemoryBudget,
     _exclusive: ScratchPermit,
 }
 
@@ -75,6 +77,7 @@ impl OwnedWorkspace {
         emergency_reserve_bytes: u64,
         telemetry: ExternalSortIoTelemetry,
         codecs: RunCodecCapability,
+        cleanup_memory: SharedMemoryBudget,
     ) -> Result<Self> {
         let context = IoContext::maintenance();
         if !exclusive.belongs_to(scratch) {
@@ -111,10 +114,8 @@ impl OwnedWorkspace {
             return Err(error);
         }
         if let Err(error) = scratch.publish_owner(&directory, id, plan, &telemetry) {
-            let _ = telemetry.metadata(|| {
-                metadata_operation(&governor, context, || fs::remove_dir_all(&directory))
-            });
-            let _ = telemetry.directory_sync(|| sync_directory(root, &governor, context));
+            let _ =
+                scratch.cleanup_owned_workspace(&directory, &cleanup_memory, context, &telemetry);
             return Err(error);
         }
         Ok(Self {
@@ -132,6 +133,7 @@ impl OwnedWorkspace {
             capacity: vec![capacity],
             telemetry,
             codecs,
+            cleanup_memory,
             _exclusive: exclusive,
         })
     }
@@ -351,17 +353,14 @@ impl OwnedWorkspace {
 
 impl Drop for OwnedWorkspace {
     fn drop(&mut self) {
-        if self
-            .telemetry
-            .metadata(|| {
-                metadata_operation(&self.governor, self.context, || {
-                    fs::remove_dir_all(&self.directory)
-                })
-            })
-            .is_ok()
-        {
-            self.telemetry.workspace_removed();
-        }
+        let _ = self.telemetry.metadata(|| {
+            self.scratch.cleanup_owned_workspace(
+                &self.directory,
+                &self.cleanup_memory,
+                self.context,
+                &self.telemetry,
+            )
+        });
         let _ = self
             .telemetry
             .directory_sync(|| sync_directory(&self.root, &self.governor, self.context));
@@ -433,7 +432,10 @@ impl ExternalSorter {
         let plan = admission.sort;
         let memory_bytes = usize::try_from(admission.main_memory_bytes)
             .map_err(|_| limit("external sort memory plan exceeds address space"))?;
-        let reservation = memory.reserve(memory_bytes)?;
+        let mut reservation = memory.reserve(memory_bytes)?;
+        let cleanup_memory = reservation
+            .split_off(FLAT_CLEANUP_MEMORY_BYTES)?
+            .into_prepaid_budget();
         let telemetry = ExternalSortIoTelemetry::new();
         let codecs = RunCodecCapability::new_metered(admission, runtime, telemetry.clone())?;
         let exclusive = scratch.acquire()?;
@@ -444,6 +446,7 @@ impl ExternalSorter {
             emergency_reserve_bytes,
             telemetry,
             codecs,
+            cleanup_memory,
         )?;
         Ok(Self {
             plan,
@@ -801,11 +804,15 @@ impl SortedOutput {
         let next_plan = next_admission.sort;
         let next_memory_bytes = usize::try_from(next_admission.main_memory_bytes)
             .map_err(|_| limit("pipeline memory plan exceeds address space"))?;
-        let next_memory = memory.reserve(next_memory_bytes)?;
+        let mut next_memory = memory.reserve(next_memory_bytes)?;
+        let cleanup_memory = next_memory
+            .split_off(FLAT_CLEANUP_MEMORY_BYTES)?
+            .into_prepaid_budget();
         let source_codecs = workspace.codecs.clone();
         let next_codecs =
             RunCodecCapability::new_metered(next_admission, runtime, workspace.telemetry.clone())?;
         workspace.extend_for_pipeline(next_plan, next_codecs, scratch, emergency_reserve_bytes)?;
+        workspace.cleanup_memory = cleanup_memory;
         let mut source_reader = source_run
             .as_ref()
             .map(|run| workspace.open_run_for(run, source_plan, source_codecs.clone()))
