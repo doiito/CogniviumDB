@@ -1,6 +1,6 @@
 # ADR-0387：可扩展 Retention 代际控制面与有界发布
 
-- 状态：Accepted / design only；本 ADR 的新增接口、注册表及优化尚未实现
+- 状态：Accepted；公开接口/注册表仍为 design only，Catalog 基础代码已编写待验证（见当前工作树进展）
 - 日期：2026-10-07
 - 关联：原始方案 23.5；ADR-0134～0154、ADR-0350
 - 审查基线：主线软件 `75d95455`；独立开发分支 `c9f652ff` 的相关 Retention 模块同样缺少公开代际控制面
@@ -315,10 +315,12 @@ visitor，保持整个复制期间的一致性锁；`page.rs` 实现三重有界
 内存所有权；`statistics.rs` 为原状态转换维护原子统计/revision。未改变允许的生命周期转换或持久 wire，
 Catalog 常驻历史整体父预算、工厂 SPI 和公开控制面仍未交付。
 
-已编写 25 项新增目录测试及 2 项持久目录备份测试，覆盖 generation 溢出、Failed/Reclaimed 的 inventory 边界、
+已编写 28 项新增目录测试及 2 项持久目录备份测试，覆盖 generation 溢出、Failed/Reclaimed 的 inventory 边界、
 借用身份、visitor 失败/panic/poison、分页的三重上限/游标/parent-child内存、全状态统计/失败原子性/溢出、
 Failed binding 的复制/恢复及缺失制品拒绝。既有checkpoint/重启/backup测试增加统计一致性断言；两项新增
 备份测试使用 Catalog 专用 fixture，只证明备份引用集合，不替代真实分页 runtime 验收。
+`e43ca14a`先行细化非阻塞准入后，再实现锁忙 retryable 拒绝及 poison 区分；新增竞争测试保证释放 writer，
+六态完整目录在 336 种过滤/检查数/输出数/编码上限组合下做对照。以上仅为测试源码，尚无运行结果。
 
 修正一处格式后，所改 Rust 模块的 rustfmt 检查通过；架构/工具链/行数和正式文档检查通过。
 **新代码尚未编译或执行上述测试，亦未提交/推送；不是已验收软件。** 为保持正在运行的 `c9f652ff`

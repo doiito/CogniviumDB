@@ -34,12 +34,14 @@ production全目标/全特性构建于11:17:31 UTC退出0；SDK、C ABI及SDK/da
 | 严格配对准入、执行与资源观察 ADR-0384 | 先设计9bf72eb2/c57adba0/b4e7a938/8a805937；6e5e9fe6准入/资源观察、9f1591b3执行/同步收据/失败保留后，85a65442/0e325e36接通源Manifest冻结、完整provenance、实际产物及原生持久根/容量准入的真实入口；新源码tmpfs备份18项、配对26项、工具门禁、全workspace严格Clippy/固定GCC ARM64交叉/静态门禁通过，完整soak功能95通过/6忽略（35.50秒），见[配对验证](SPARSE_PAIRED_ACCEPTANCE_VERIFICATION.md) | 未合入；真实入口在持久卷零可用空间下被SPARSE_PAIR_CAPACITY拒绝（退出2），未启动编译或模型；dc9854b1的production优化真实pilot已于2026-10-06 23:51:53 UTC退出101：关闭复用60.173秒、240/256条后DEADLINE_EXCEEDED；恢复填充复用29.333秒、256/256条通过，两臂关闭后资源账本归零，整组失败且现场保留；后续771ffb90严格pilot两臂52.475/25.762秒通过、资源归零，不能覆盖旧失败或证明SLA；正式30对由独立运行收据追踪，尚无完成终态。旧完整soak71通过/17容量失败/5忽略原样保留，tmpfs功能复核不替代持久盘失败。本次资源账本归零不等于RSS回收；新完整组合/正式配对/双原生/物理HDD/质量/RSS/P99/长稳均未关闭 |
 | SDK Memory类型化响应 ADR-0385 | 先设计737e64ac，75badab1实现独立模型/共通wire校验/十一项Python sync+async及TypeScript helper；44fae97d修正真实TTL夹具后Rust wire对拍、Python53项/TypeScript15项单元、严格类型/可复现制品、Clippy/ARM64交叉及dev-profile持久ext4双SDK服务E2E通过；verify valid=true、head22，见[验证记录](SDK_TYPED_MEMORY_VERIFICATION.md) | 未合入；初次监听权限及两次TTL夹具失败保留。其他领域typed接口/typed request、最低运行时、production五SDK/C ABI/MCP完整组合、原生ARM64、性能/物理HDD/安全仍开放；不移记主线或全产品认证 |
 | 原生稀疏推理期限取消 ADR-0386 | 先设计dba256e1/68efcade，再实现d9c721d2；4a511f6f设计预算修正后a0c4d5e3将控制开销纳入原驻留总额。33项adapter单元/1项隐私进程、Engine指标、Clippy/ARM64交叉/静态门禁通过；持久ext4真实取消三次及session复用、原模型数值/Engine生命周期、文档复用数值/生命周期均通过，见[验证记录](NATIVE_SPARSE_CANCELLATION_VERIFICATION.md) | 未合入；首轮Engine内存拒绝保留。协作取消不是硬实时保证或吞吐优化；771ffb90的production固定快照pilot两臂52.475/25.762秒通过且资源归零；新完整workspace/SDK/ABI/HTTP/MCP组合、正式配对、原生ARM64/物理HDD/RSS/P99/长稳仍开放；原60秒/4 GiB不变 |
-| Retention可扩展公开代际控制 ADR-0387 | [细节设计](adr/0387-extensible-retention-generation-control.md)已完成：明确逻辑SPI/工厂注册表、短锁登记/锁外构建、发布恢复、激活/回滚/CAS、有界目录/共享lease/回收、HTTP/SDK/MCP及性能/故障门禁；核对了现有四表、Catalog、runtime、reaper和备份代码 | Design only；新增公开生命周期尚未实现。现有runtime绑定具体分页类型、备份克隆全部目录等缺口已纳入计划；不把私有fixture、空reaper或已存在底层内核记作公开功能完成。完整profile保持execution_ready=false，正式性能运行期间不修改受测c9f652ff分支 |
+| Retention可扩展公开代际控制 ADR-0387 | [细节设计](adr/0387-extensible-retention-generation-control.md)已完成：明确逻辑SPI/工厂注册表、短锁登记/锁外构建、发布恢复、激活/回滚/CAS、有界目录/共享lease/回收、HTTP/SDK/MCP及性能/故障门禁；目录分页/统计/借用式备份枚举及非阻塞分页准入已在主线工作树编写，未提交、未编译测试 | 公开生命周期仍为Design only，不能把基础代码待验证记为功能完成。runtime仍绑定具体分页类型；备份枚举优化待回归，不代表整个BackupPlan已受预算治理。完整profile保持execution_ready=false，正式性能运行期间不修改受测c9f652ff分支 |
 | 全产品生产验收 | 未完成，完整profile仍为 `execution_ready=false` | 原生ARM64/双向互换、物理HDD、真实模型质量/RSS/尾延迟、故障与24h/7d/30d长稳、独立安全门禁等仍开放 |
 
 ADR-0387设计以`d1a2684c`提交并推送，`e69461bc`先行细化分页/统计合同。主线工作树已编写Catalog next-generation、
 借用式制品枚举/备份接线、检查/输出/编码字节三重有界分页、实例/修订号绑定续页、返回页内存所有权和原子状态统计；
-新增25项目录测试及2项备份回归，并增强恢复统计断言。仅静态检查通过，尚未编译/执行测试、未提交实现，不移记为软件通过。
+`e43ca14a`先设计非阻塞分页准入和有界竞争测试后，补充锁忙/poison及336组合完整目录对照；
+现在共新增28项目录测试及2项备份回归，并增强恢复统计断言。此前静态检查通过不代表新代码编译或测试通过；
+上述实现及测试仍未提交、未编译/执行，不移记为软件通过。
 正式模型30对受测分支仍固定c9f652ff，未因这项独立工作更改；新增测试将在该采样终态后顺序执行。
 
 ADR-0375按设计`729bf651`补充反例后实现：修复unbounded自反比较，冻结公平夹具期限并以mutex内登记状态同步。
@@ -58,7 +60,8 @@ ADR-0375按设计`729bf651`补充反例后实现：修复unbounded自反比较�
 截至本次核查仍在运行，尚无summary/entry/launcher完成终态。阶段性样本数量以该运行收据为准，不作为整组通过。
 详见ADR-0384与ADR-0386验证记录；原容量拒绝是历史证据，不再表述为当前尚未重跑。
 分支dc9854b1对应CI运行37547961230的审计/x86-64/ARM64任务因账户付款或额度限制未启动，
-互换任务跳过；不是代码测试失败，也不能将旧原生CI通过移记当前提交。完整产品仍未生产认证。
+后续771ffb90对应运行37551059864同样未启动、互换任务跳过，见[原生取消验证记录](NATIVE_SPARSE_CANCELLATION_VERIFICATION.md)。
+这是已核实历史CI，不声称最新HEAD已经执行CI；不是代码测试失败，也不能将旧原生CI通过移记当前提交。完整产品仍未生产认证。
 
 ## 历史推进与证据边界
 
