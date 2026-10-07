@@ -2,7 +2,7 @@
 
 - 日期：2026-10-07
 - 先行设计：ADR-0393 `ef8df145`；构建布局补强 `c444f1d5`
-- 实现：`8f1f15df`，独立分支 `feat/retention-runtime-spi`，尚未合入主线
+- 实现：`8f1f15df`，原独立分支 `feat/retention-runtime-spi`；已随9d6eae04合入，新组合整链另验
 - 状态：255 项专项及静态/严格 Clippy/ARM64 交叉通过；不是完整 build 或公开生命周期
 
 ## 1. 实际交付
