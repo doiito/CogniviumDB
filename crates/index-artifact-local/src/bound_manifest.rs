@@ -15,13 +15,29 @@ pub(crate) fn load(
     directory: &Path,
     key: &ArtifactKey,
     expected: &Digest,
+    budget: Option<&mut ResourceBudget>,
+) -> Result<BoundManifest> {
+    let operation = io::OperationIo {
+        governor: &store.device_io,
+        context: store.io_context(),
+        deadline: budget.as_ref().map(|budget| budget.deadline()),
+    };
+    load_with_operation(store, directory, key, expected, budget, operation)
+}
+
+pub(crate) fn load_with_operation(
+    store: &LocalArtifactStore,
+    directory: &Path,
+    key: &ArtifactKey,
+    expected: &Digest,
     mut budget: Option<&mut ResourceBudget>,
+    operation: io::OperationIo<'_>,
 ) -> Result<BoundManifest> {
     validate_digest(expected)?;
-    let deadline = budget.as_ref().map(|budget| budget.deadline());
-    let context = store.io_context();
+    let deadline = operation.deadline;
+    let context = operation.context;
     let path = directory.join(MANIFEST_FILE);
-    let observed = io::metadata_with_deadline(&store.device_io, context, deadline, || {
+    let observed = io::metadata_with_deadline(operation.governor, context, deadline, || {
         fs::symlink_metadata(&path)
     })?;
     if observed.file_type().is_symlink()
@@ -49,7 +65,7 @@ pub(crate) fn load(
     let bytes = io::read_manifest_accounted(
         &path,
         &observed,
-        &store.device_io,
+        operation.governor,
         context,
         &memory,
         deadline,

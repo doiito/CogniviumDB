@@ -33,8 +33,10 @@ mod memory;
 mod memory_budget_tests;
 #[cfg(test)]
 mod performance;
+mod protected_directory;
 mod quarantine;
 mod quarantine_inventory;
+mod quarantine_namespace;
 mod quarantine_preparation;
 #[cfg(test)]
 mod quarantine_tests;
@@ -43,6 +45,7 @@ mod range_open;
 mod reclamation_claim;
 #[cfg(any(test, feature = "fault-injection"))]
 mod reclamation_faults;
+mod reclamation_recovery;
 mod staging;
 mod stream_publish;
 pub use capacity::{ArtifactCapacityKind, ArtifactCapacityPlan, ArtifactCapacitySnapshot};
@@ -556,6 +559,19 @@ impl ArtifactStore for LocalArtifactStore {
             ));
         }
         let quarantine = self.root.join("quarantine");
+        let namespace_memory = self
+            .load_memory
+            .reserve_reconcile(quarantine_namespace::QuarantineNamespace::charge(self)?)?;
+        let device_io = self.device_io.capture_write_operation()?;
+        let namespace = quarantine_namespace::QuarantineNamespace::acquire(
+            self,
+            io::OperationIo {
+                governor: &device_io,
+                context,
+                deadline: None,
+            },
+            namespace_memory.bytes(),
+        )?;
         let mut entries = Vec::new();
         let mut scanned = 0u32;
         for entry in fs::read_dir(&quarantine).map_err(io_error)? {
@@ -590,7 +606,7 @@ impl ArtifactStore for LocalArtifactStore {
             )?;
             let bytes = checked_tree_bytes(&path)?;
             io::metadata(&self.device_io, context, || fs::remove_dir_all(path))?;
-            io::sync_directory(&quarantine, &self.device_io, context)?;
+            namespace.sync_quarantine(self)?;
             purged = purged.saturating_add(1);
             purged_bytes = purged_bytes
                 .checked_add(bytes)
@@ -601,6 +617,15 @@ impl ArtifactStore for LocalArtifactStore {
             purged,
             purged_bytes,
         })
+    }
+
+    fn begin_reclamation_recovery<'a>(
+        &'a self,
+        budget: &'a mut cognivium_common::ResourceBudget,
+    ) -> Result<Box<dyn cognivium_index_api::ArtifactReclamationRecovery + 'a>> {
+        Ok(Box::new(reclamation_recovery::RecoverySession::begin(
+            self, budget,
+        )?))
     }
 }
 

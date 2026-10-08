@@ -44,7 +44,9 @@ pub(super) fn move_generation_with_memory(
     let memory = match prepaid {
         Some(memory) => memory,
         None => store.load_memory.reserve_generation_guard(
-            crate::generation_lock::GenerationProtection::charge(&source)?,
+            crate::generation_lock::GenerationProtection::charge_exclusive_path_bytes(
+                source.as_os_str().len(),
+            )?,
         )?,
     };
     let claim = crate::generation_lock::GenerationProtection::acquire_prepaid(
@@ -78,9 +80,30 @@ fn move_generation_locked(
     source: &Path,
     claim: &crate::generation_lock::GenerationProtection,
 ) -> Result<ArtifactQuarantineReceipt> {
+    let namespace = crate::quarantine_namespace::QuarantineNamespace::acquire(
+        store,
+        io::OperationIo {
+            governor: claim.device_io(),
+            context: claim.context(),
+            deadline: claim.deadline(),
+        },
+        claim.reserved_memory_bytes(),
+    )?;
+    move_generation_in_namespace(store, key, reason, source, claim, &namespace)
+}
+
+pub(crate) fn move_generation_in_namespace(
+    store: &LocalArtifactStore,
+    key: &ArtifactKey,
+    reason: &str,
+    source: &Path,
+    claim: &crate::generation_lock::GenerationProtection,
+    namespace: &crate::quarantine_namespace::QuarantineNamespace,
+) -> Result<ArtifactQuarantineReceipt> {
     let context = claim.context();
     let device_io = claim.device_io();
     claim.revalidate_exclusive(source)?;
+    namespace.revalidate()?;
     let deadline = claim.deadline();
     let inventory = deadline
         .map(|deadline| crate::quarantine_inventory::bytes(device_io, source, context, deadline))
@@ -102,45 +125,31 @@ fn move_generation_locked(
         .ok_or_else(|| error("QUARANTINE_EXISTS", "quarantine target already exists"))?;
     #[cfg(any(test, feature = "fault-injection"))]
     store.hit_reclamation_fault(crate::ReclamationFaultPoint::Renamed)?;
-    io::sync_directory_before(
-        &store.root.join("generations"),
-        device_io,
-        context,
-        deadline,
-        || {
-            #[cfg(any(test, feature = "fault-injection"))]
-            store.hit_reclamation_fault(crate::ReclamationFaultPoint::BeforeGenerationsSync)?;
-            Ok(())
-        },
-    )?;
-    #[cfg(any(test, feature = "fault-injection"))]
-    store.hit_reclamation_fault(crate::ReclamationFaultPoint::GenerationsSynced)?;
-    io::sync_directory_before(
-        &store.root.join("quarantine"),
-        device_io,
-        context,
-        deadline,
-        || {
-            #[cfg(any(test, feature = "fault-injection"))]
-            store.hit_reclamation_fault(crate::ReclamationFaultPoint::BeforeQuarantineSync)?;
-            Ok(())
-        },
-    )?;
-    #[cfg(any(test, feature = "fault-injection"))]
-    store.hit_reclamation_fault(crate::ReclamationFaultPoint::QuarantineSynced)?;
+    namespace.sync_both(store)?;
     // Moving corrupt content succeeds even when its bounded byte inventory cannot be certified.
     let moved_bytes = inventory.unwrap_or_else(|| checked_tree_bytes(&destination).unwrap_or(0));
     Ok(ArtifactQuarantineReceipt { moved_bytes })
 }
 
 pub(super) fn uncertain_publish(store: &LocalArtifactStore, final_path: &Path, context: IoContext) {
-    let Ok(_claim) = crate::generation_lock::GenerationProtection::acquire(
+    let Ok(claim) = crate::generation_lock::GenerationProtection::acquire(
         store,
         final_path,
         cognivium_file_lock::FileLockMode::Exclusive,
         context,
     ) else {
         // Preserve uncertainty rather than moving content pinned by a reader.
+        return;
+    };
+    let Ok(namespace) = crate::quarantine_namespace::QuarantineNamespace::acquire(
+        store,
+        io::OperationIo {
+            governor: claim.device_io(),
+            context,
+            deadline: None,
+        },
+        claim.reserved_memory_bytes(),
+    ) else {
         return;
     };
     let result = io::rename_no_replace_with_target(final_path, &store.device_io, context, || {
@@ -150,8 +159,7 @@ pub(super) fn uncertain_publish(store: &LocalArtifactStore, final_path: &Path, c
             .join(format!("uncertain-{}", Uuid::now_v7())))
     });
     if matches!(result, Ok(Some(_))) {
-        let _ = io::sync_directory(&store.root.join("generations"), &store.device_io, context);
-        let _ = io::sync_directory(&store.root.join("quarantine"), &store.device_io, context);
+        let _ = namespace.sync_both(store);
     }
 }
 

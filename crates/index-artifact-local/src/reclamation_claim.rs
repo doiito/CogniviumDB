@@ -12,7 +12,7 @@ pub(crate) struct BoundReclamationClaim<'a> {
     store: &'a LocalArtifactStore,
     key: ArtifactKey,
     digest: Digest,
-    guard: std::sync::Arc<GenerationProtection>,
+    pub(crate) guard: std::sync::Arc<GenerationProtection>,
 }
 
 impl<'a> BoundReclamationClaim<'a> {
@@ -26,6 +26,26 @@ impl<'a> BoundReclamationClaim<'a> {
         crate::validate_key(key)?;
         crate::validate_digest(digest)?;
         budget.consume_candidates(1)?;
+        Self::acquire_admitted(
+            store,
+            key,
+            digest,
+            budget,
+            crate::io::OperationIo {
+                governor: &store.device_io,
+                context: store.io_context(),
+                deadline: Some(budget.deadline()),
+            },
+        )
+    }
+
+    pub(crate) fn acquire_admitted(
+        store: &'a LocalArtifactStore,
+        key: &ArtifactKey,
+        digest: &Digest,
+        budget: &mut ResourceBudget,
+        operation: crate::io::OperationIo<'_>,
+    ) -> Result<Self> {
         budget.ensure_io(1)?;
         let path_bytes = GenerationProtection::path_bytes_bound(store)?;
         let working = path_bytes
@@ -45,17 +65,25 @@ impl<'a> BoundReclamationClaim<'a> {
         let memory = store.load_memory.reserve_generation_guard(bytes)?;
         // All path/hash/key/digest/Box/Arc allocations follow parent admission.
         let directory = store.generation_path(key)?;
-        let guard = GenerationProtection::acquire_prepaid_until(
-            store,
+        let guard = GenerationProtection::acquire_prepaid_with_io(
             &directory,
             FileLockMode::Exclusive,
-            store.io_context(),
             memory,
-            budget.deadline(),
+            operation,
         )?;
-        let manifest = crate::bound_manifest::load(store, &directory, key, digest, Some(budget))?;
+        let manifest = crate::bound_manifest::load_with_operation(
+            store,
+            &directory,
+            key,
+            digest,
+            Some(budget),
+            operation,
+        )?;
         drop(manifest);
         budget.check_deadline()?;
+        if let Some(deadline) = operation.deadline {
+            deadline.check()?;
+        }
         #[cfg(any(test, feature = "fault-injection"))]
         store.hit_reclamation_fault(crate::ReclamationFaultPoint::ClaimBound)?;
         Ok(Self {

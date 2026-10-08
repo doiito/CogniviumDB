@@ -9,6 +9,7 @@ pub mod partitioning;
 pub mod quantization;
 mod quarantine_preparation;
 mod reclamation_claim;
+mod reclamation_recovery;
 pub mod segmented_quantization;
 pub mod sparse;
 mod tracked_workspace;
@@ -31,6 +32,7 @@ pub use external_build::{
 };
 pub use quarantine_preparation::ArtifactQuarantinePreparation;
 pub use reclamation_claim::ArtifactReclamationClaim;
+pub use reclamation_recovery::{ArtifactReclamationOutcome, ArtifactReclamationRecovery};
 pub use tracked_workspace::{ArtifactWorkspaceUsage, TrackedArtifactBuildWorkspace};
 pub use workspace_publish::{
     ArtifactWorkspaceBuildOutput, ArtifactWorkspacePlan, ArtifactWorkspaceProducer,
@@ -851,6 +853,18 @@ pub trait ArtifactStore: Send + Sync + std::fmt::Debug {
     }
 
     fn sweep_quarantine(&self, before_unix_millis: u64, limit: u32) -> Result<ArtifactSweepReport>;
+
+    /// Establishes protected two-parent durability before classifying absent
+    /// sources. The budget remains exclusively borrowed until the owner drops.
+    fn begin_reclamation_recovery<'a>(
+        &'a self,
+        _budget: &'a mut ResourceBudget,
+    ) -> Result<Box<dyn ArtifactReclamationRecovery + 'a>> {
+        Err(StableError::new(
+            "ARTIFACT_RECLAMATION_RECOVERY_UNSUPPORTED",
+            "artifact store does not support protected reclamation recovery",
+        ))
+    }
 }
 
 pub trait Index: Send + Sync + std::fmt::Debug {

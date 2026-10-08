@@ -15,6 +15,14 @@ use cognivium_resource_governor::{
 
 use crate::{error, io_error, memory::ArtifactLoadReservation};
 
+/// Borrowed original operation identity; never allocates a replacement scope.
+#[derive(Clone, Copy)]
+pub(crate) struct OperationIo<'a> {
+    pub(crate) governor: &'a DeviceIoGovernor,
+    pub(crate) context: IoContext,
+    pub(crate) deadline: Option<Deadline>,
+}
+
 pub(crate) fn read_bounded_accounted(
     path: &Path,
     maximum: u64,

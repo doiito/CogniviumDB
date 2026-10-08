@@ -1,5 +1,5 @@
 //! Shared physical protection across Store handles and cooperating processes.
-use std::fs::{self, File, TryLockError};
+use std::fs::{self, TryLockError};
 use std::mem::size_of;
 use std::path::Path;
 use std::sync::Arc;
@@ -8,6 +8,7 @@ use cognivium_common::{Deadline, Result};
 use cognivium_file_lock::{FileLockMode, OwnedFileLock};
 use cognivium_resource_governor::{DeviceIoGovernor, IoContext};
 
+use crate::protected_directory::{open as open_directory, same as same_directory};
 use crate::{LocalArtifactStore, error, io, io_error, memory::ArtifactLoadReservation};
 
 #[derive(Debug)]
@@ -43,6 +44,23 @@ impl GenerationProtection {
             .ok_or_else(|| error("ARTIFACT_MEMORY_SIZE", "generation guard charge overflows"))
     }
 
+    pub(crate) fn charge_exclusive_path_bytes(bytes: usize) -> Result<usize> {
+        Self::charge_path_bytes(bytes)?
+            .checked_add(
+                crate::quarantine_namespace::QuarantineNamespace::charge_path_bytes(bytes)?,
+            )
+            .ok_or_else(|| error("ARTIFACT_MEMORY_SIZE", "exclusive control charge overflows"))
+    }
+
+    fn charge_mode(directory: &Path, mode: FileLockMode) -> Result<usize> {
+        match mode {
+            FileLockMode::Shared => Self::charge(directory),
+            FileLockMode::Exclusive => {
+                Self::charge_exclusive_path_bytes(directory.as_os_str().len())
+            }
+        }
+    }
+
     pub(crate) fn acquire(
         store: &LocalArtifactStore,
         directory: &Path,
@@ -52,7 +70,7 @@ impl GenerationProtection {
         // Admission must precede every filesystem/locking operation.
         let memory = store
             .load_memory
-            .reserve_generation_guard(Self::charge(directory)?)?;
+            .reserve_generation_guard(Self::charge_mode(directory, mode)?)?;
         Self::acquire_prepaid(store, directory, mode, context, memory)
     }
 
@@ -63,37 +81,35 @@ impl GenerationProtection {
         context: IoContext,
         memory: ArtifactLoadReservation,
     ) -> Result<Arc<Self>> {
-        Self::acquire_prepaid_impl(store, directory, mode, context, memory, None)
+        Self::acquire_prepaid_with_io(
+            directory,
+            mode,
+            memory,
+            io::OperationIo {
+                governor: &store.device_io,
+                context,
+                deadline: None,
+            },
+        )
     }
 
-    pub(crate) fn acquire_prepaid_until(
-        store: &LocalArtifactStore,
+    pub(crate) fn acquire_prepaid_with_io(
         directory: &Path,
         mode: FileLockMode,
-        context: IoContext,
         memory: ArtifactLoadReservation,
-        deadline: Deadline,
+        operation: io::OperationIo<'_>,
     ) -> Result<Arc<Self>> {
-        Self::acquire_prepaid_impl(store, directory, mode, context, memory, Some(deadline))
-    }
-
-    fn acquire_prepaid_impl(
-        store: &LocalArtifactStore,
-        directory: &Path,
-        mode: FileLockMode,
-        context: IoContext,
-        memory: ArtifactLoadReservation,
-        deadline: Option<Deadline>,
-    ) -> Result<Arc<Self>> {
-        if memory.bytes() < Self::charge(directory)? {
+        if memory.bytes() < Self::charge_mode(directory, mode)? {
             return Err(error(
                 "ARTIFACT_MEMORY",
                 "prepaid generation guard is insufficient",
             ));
         }
+        let context = operation.context;
+        let deadline = operation.deadline;
         let device_io = match mode {
-            FileLockMode::Exclusive => store.device_io.capture_write_operation()?,
-            FileLockMode::Shared => store.device_io.clone(),
+            FileLockMode::Exclusive => operation.governor.capture_write_operation()?,
+            FileLockMode::Shared => operation.governor.clone(),
         };
         let named = io::metadata_with_deadline(&device_io, context, deadline, || {
             fs::symlink_metadata(directory)
@@ -191,43 +207,6 @@ impl GenerationProtection {
         }
         Ok(())
     }
-}
-
-#[cfg(unix)]
-fn open_directory(path: &Path) -> std::io::Result<File> {
-    rustix::fs::open(
-        path,
-        rustix::fs::OFlags::RDONLY
-            | rustix::fs::OFlags::DIRECTORY
-            | rustix::fs::OFlags::NOFOLLOW
-            | rustix::fs::OFlags::CLOEXEC,
-        rustix::fs::Mode::empty(),
-    )
-    .map(File::from)
-    .map_err(std::io::Error::from)
-}
-
-#[cfg(not(unix))]
-fn open_directory(_path: &Path) -> std::io::Result<File> {
-    Err(std::io::Error::new(
-        std::io::ErrorKind::Unsupported,
-        "artifact generation directory protection is unsupported",
-    ))
-}
-
-#[cfg(unix)]
-fn same_directory(opened: &fs::Metadata, named: &fs::Metadata) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    opened.is_dir()
-        && named.is_dir()
-        && !named.file_type().is_symlink()
-        && opened.dev() == named.dev()
-        && opened.ino() == named.ino()
-}
-
-#[cfg(not(unix))]
-fn same_directory(_opened: &fs::Metadata, _named: &fs::Metadata) -> bool {
-    false
 }
 
 #[cfg(test)]

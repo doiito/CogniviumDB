@@ -22,7 +22,7 @@ impl<'a> PreparedQuarantine<'a> {
         crate::validate_key(key)?;
         // Bound the canonical path without allocating its hash or PathBuf.
         let path_bytes = GenerationProtection::path_bytes_bound(store)?;
-        let bytes = GenerationProtection::charge_path_bytes(path_bytes)?
+        let bytes = GenerationProtection::charge_exclusive_path_bytes(path_bytes)?
             .checked_add(size_of::<Self>() + 128)
             .and_then(|bytes| bytes.checked_add(key.index_id.as_str().len()))
             .ok_or_else(|| {

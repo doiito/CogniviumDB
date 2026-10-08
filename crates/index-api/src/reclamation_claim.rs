@@ -72,5 +72,14 @@ mod tests {
         );
         assert_eq!(budget.remaining_candidates(), 1);
         assert_eq!(budget.remaining_io_bytes(), 64);
+        assert_eq!(
+            adapter
+                .begin_reclamation_recovery(&mut budget)
+                .unwrap_err()
+                .code,
+            "ARTIFACT_RECLAMATION_RECOVERY_UNSUPPORTED"
+        );
+        assert_eq!(budget.remaining_candidates(), 1);
+        assert_eq!(budget.remaining_io_bytes(), 64);
     }
 }
