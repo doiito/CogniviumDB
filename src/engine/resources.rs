@@ -590,6 +590,11 @@ impl Database {
         }
         let state = self.state.read().map_err(lock_error)?;
         let seq = next_sequence(&state)?;
+        retention_catalog::preflight_terminal_transition(
+            &state.catalog.retention_catalog,
+            &operation,
+            seq,
+        )?;
         drop(state);
         let now = now_millis();
         let audit = AuditEvent {

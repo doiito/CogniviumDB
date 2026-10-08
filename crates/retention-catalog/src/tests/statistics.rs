@@ -108,7 +108,7 @@ fn multi_generation_reclaim_changes_revision_once() {
     assert_eq!(catalog.summary().unwrap(), before);
     assert_eq!(catalog.records().unwrap(), records);
     catalog
-        .reclaim(&[Generation(2), Generation(1)], CommitSeq(20))
+        .reclaim(&[Generation(1), Generation(2)], CommitSeq(20))
         .unwrap();
     check(&catalog, 7);
     let summary = catalog.summary().unwrap();

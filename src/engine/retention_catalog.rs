@@ -134,6 +134,7 @@ pub(super) fn reclaim(
     reclamation: &RetentionReclamation,
     commit_seq: u64,
 ) -> Result<(String, u64)> {
+    reclamation.validate().map_err(integration_corruption)?;
     if reclamation.commit_seq != CommitSeq(commit_seq) {
         return Err(corruption(
             "retention reclamation commit disagrees with the durable record",
@@ -151,6 +152,39 @@ pub(super) fn reclaim(
         "retention-reclamation".into(),
         u64::try_from(reclamation.generations.len()).unwrap_or(u64::MAX),
     ))
+}
+
+/// Caller holds the database commit gate; no storage preparation or WAL append
+/// may precede this borrowed terminal-transition preflight.
+pub(super) fn preflight_terminal_transition(
+    catalog: &RetentionCatalog,
+    operation: &crate::model::IntegrationOperation,
+    commit_seq: u64,
+) -> Result<()> {
+    use crate::model::IntegrationOperation;
+    match operation {
+        IntegrationOperation::ReclaimRetentionGenerations { reclamation } => {
+            if reclamation.commit_seq != CommitSeq(commit_seq) {
+                return Err(corruption(
+                    "retention reclamation commit differs from next durable sequence",
+                ));
+            }
+            catalog
+                .validate_reclamation(reclamation)
+                .map_err(integration_corruption)
+        }
+        IntegrationOperation::DiscardFailedRetentionGenerations { discard } => {
+            if discard.commit_seq != CommitSeq(commit_seq) {
+                return Err(corruption(
+                    "failed retention discard commit differs from next durable sequence",
+                ));
+            }
+            catalog
+                .validate_failed_discard(discard)
+                .map_err(integration_corruption)
+        }
+        _ => Ok(()),
+    }
 }
 
 pub(super) fn discard_failed(

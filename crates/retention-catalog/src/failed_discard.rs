@@ -8,7 +8,8 @@ use super::{
     transition, validate_bound_artifact, validate_failure_code, validate_record,
 };
 
-pub const MAX_RETENTION_FAILED_DISCARD_GENERATIONS: usize = 256;
+pub const MAX_RETENTION_FAILED_DISCARD_GENERATIONS: usize =
+    super::generation_batch::MAX_GENERATIONS;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -19,21 +20,19 @@ pub struct RetentionFailedDiscard {
 
 impl RetentionFailedDiscard {
     pub fn validate(&self) -> Result<()> {
-        if self.commit_seq.0 == 0
-            || self.generations.is_empty()
-            || self.generations.len() > MAX_RETENTION_FAILED_DISCARD_GENERATIONS
-            || self.generations[0].0 == 0
-            || self.generations.windows(2).any(|pair| pair[0] >= pair[1])
-        {
-            return Err(transition(
-                "failed retention discard requires a bounded ordered unique set and commit",
-            ));
-        }
-        Ok(())
+        super::generation_batch::validate(&self.generations, self.commit_seq)
     }
 }
 
 impl RetentionCatalog {
+    /// Borrowed preflight without copying the already-owned request payload.
+    pub fn validate_failed_discard(&self, discard: &RetentionFailedDiscard) -> Result<()> {
+        discard.validate()?;
+        let state = self.read()?;
+        prepared_summary(&state, discard)?;
+        Ok(())
+    }
+
     /// Read-only preflight, not a revision/lease authorization. Hold the owner's
     /// mutation gate across this call, durable commit and actual application.
     pub fn prepare_failed_discard(
@@ -76,17 +75,12 @@ fn bounded_discard(
     generations: &[Generation],
     commit_seq: CommitSeq,
 ) -> Result<RetentionFailedDiscard> {
-    // Reject the bound before copying any caller-controlled collection.
-    if generations.len() > MAX_RETENTION_FAILED_DISCARD_GENERATIONS {
-        return Err(transition(
-            "failed retention discard exceeds its batch limit",
-        ));
-    }
+    // Reject all malformed borrowed inputs before allocating a receipt.
+    super::generation_batch::validate(generations, commit_seq)?;
     let discard = RetentionFailedDiscard {
         generations: generations.to_vec(),
         commit_seq,
     };
-    discard.validate()?;
     Ok(discard)
 }
 

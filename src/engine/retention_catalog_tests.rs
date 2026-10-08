@@ -10,6 +10,7 @@ use super::*;
 
 mod backup_inventory;
 mod failed_discard;
+mod reclamation;
 
 fn descriptor(generation: u64, config: &[u8]) -> RetentionDescriptor {
     RetentionDescriptor {
