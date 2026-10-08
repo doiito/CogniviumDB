@@ -40,6 +40,12 @@ DurableRecord.commit_seq，generation集合不在重放时重排修正。Engine�
 Storage authority路径一致，没有独立状态文件。旧reader未知variant失败关闭，本项目
 没有正式release，不增加猜测式版本兼容分支，也不改变既有已知variant规范字节。
 
+Catalog同时提供只读prepare_failed_discard，复用同一形状/逐项/统计算法；调用方必须
+持有原mutation gate跨准备、WAL与应用，载荷自身不证明当前revision或artifact lease。
+不能直接调用既有底层commit_integration才在WAL追加后发现批次非法。真实Engine夹具
+在commit guard内先幂等检查、精确next head与prepare，再追加耐久事件；重放仍全量
+复核原Failed前置，不能把prepare成功当成可反序列化的状态授权。
+
 该耐久操作只释放Catalog备份引用，不自动quarantine/purge、不报告回收物理空间。
 在原WAL/Storage/replay路径中必须先有Fail事件再有Discard事件。Reclaimed tombstone
 继续保留，checkpoint/tail重放及backup恢复必须保持来源和统计。Failed有binding在
