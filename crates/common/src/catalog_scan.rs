@@ -45,6 +45,7 @@ impl<K, C> CatalogScanProgress<K, C> {
 /// Concrete adapters bound cloneable key/context heap before calling this.
 /// The range must be (cursor.after, cursor.upper] on continuation. The visitor
 /// borrows each record only during the call and must not do I/O or reenter.
+#[derive(Debug)]
 pub struct CatalogScanRequest<'a, K, C> {
     pub identity: &'a Arc<()>,
     pub after: Option<&'a CatalogScanCursor<K, C>>,

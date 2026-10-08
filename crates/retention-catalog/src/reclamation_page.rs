@@ -14,6 +14,7 @@ pub struct RetentionReclamationFilter {
 
 pub type RetentionReclamationCursor = CatalogScanCursor<Generation, RetentionReclamationFilter>;
 
+#[derive(Debug)]
 pub struct RetentionReclamationPageRequest<'a> {
     pub after: Option<&'a RetentionReclamationCursor>,
     pub filter: &'a RetentionReclamationFilter,

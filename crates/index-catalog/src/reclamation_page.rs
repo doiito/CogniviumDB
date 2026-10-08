@@ -19,6 +19,7 @@ pub struct IndexReclamationFilter {
 
 pub type IndexReclamationCursor = CatalogScanCursor<(IndexId, Generation), IndexReclamationFilter>;
 
+#[derive(Debug)]
 pub struct IndexReclamationPageRequest<'a> {
     pub after: Option<&'a IndexReclamationCursor>,
     pub filter: &'a IndexReclamationFilter,
