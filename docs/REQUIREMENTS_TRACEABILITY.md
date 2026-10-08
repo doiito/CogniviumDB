@@ -4,6 +4,14 @@
 
 ## 当前状态摘要（2026-10-09）
 
+ADR-0420按cf435c61先设计，03d12110实现共通目录原累计candidate/deadline窗口：
+逐尝试扣费、首次EOF收费、零预算/过期零推进、句柄期限不可延长、错误fence。
+首runner jq选择器失败保留，复用同源码成功构建后，新8/原目录7/清理6/
+staging18/排序namespace5共44项、三包strict和静态于17:31:26 UTC通过，见
+[目录窗口证据](DIRECTORY_WINDOW_VERIFICATION.md)。这是purge前置，旧Local
+全目录Vec/sort、递归计数/remove_dir_all和Engine调用仍未替换；实际清理
+状态机、L3/N未关闭，未合入主线，不宣称全局bounded purge完成。
+
 ADR-0418按392e8972先设计，b4c07951实现共通borrowed window及两个Catalog
 分页。150项通过/4忽略，公开请求Debug的strict失败保留；2fc3871a仅修正
 声明后三个crate严格/静态补缺于16:09:29 UTC通过，没有重跑150项，见
@@ -271,6 +279,7 @@ production全目标/全特性构建于11:17:31 UTC退出0；SDK、C ABI及SDK/da
 | 原账户恢复会话/Engine双父屏障 ADR-0417 | Partial：共通namespace try-lock、原费用/累计预算/捕获期限、FD身份与双sync、AbsentAfterBarrier及Catalog-bound原位claim已实现；原专项及失败见[验证](RECLAMATION_RECOVERY_SESSION_VERIFICATION.md)；0418/0419补齐借用分页、全局Index/Retention启动/维护续跑、历史Index原父费及锁外IO，并有实际专项/消费者/原cross证据 | 原Retired消费者期限失败根因仍开放；本轮12项通过不关闭旧失败。未合入；bounded purge、常驻历史预算、Ready/公开控制及新L3/N未完成，旧源反例/失败不移记 |
 | 借用式回收分页 ADR-0418 | Partial：固定upper/完整context/实例identity、256 examined上限、原父费用游标及两个Catalog实际借用实现；150通过/4忽略，2fc3871a Debug修正strict/静态补缺通过，见[验证](BORROWED_RECLAMATION_WINDOW_VERIFICATION.md)；实际Engine消费者按0419接线验证 | 不以基础SPI替代全部产品；原Debug失败保留，未重跑无关workspace/SDK/生产N；历史常驻预算与bounded purge仍开放 |
 | 全局制品债务协调 ADR-0419 | Partial：真实双域公平续页、可写启动/无rebuild维护/有界scoped槽、只读完整页与governed presence、锁外FS、真实worker unwind重试及费用释放；专项/直接消费者/两种strict与原cross通过，见[验证](ENGINE_GLOBAL_ARTIFACT_DEBT_VERIFICATION.md) | 原编译、五页启动准入、poison反例与default lint失败均保留；be74c872仅cfg补缺，不重跑已通过项。未合入/无完整L3/N，quarantine全目录Vec/sort及递归purge仍必须实现 |
+| 累计预算目录窗口 ADR-0420 | Partial：共通reader显式句柄期限和1..=64累计candidate窗口，前扣费/EOF/拒绝零推进/执行错误fence；03d12110专项及直接消费者44项、strict/静态通过，见[验证](DIRECTORY_WINDOW_VERIFICATION.md) | 仅有界purge前置；首runner失败保留，没有重编/重复通过用例。Local/Engine旧sweep尚未替换，嵌套树清理、实际公平续跑/收据、双原生/物理HDD及L3/N仍开放 |
 | 风险分层回归策略 ADR-0405 | d0ea3b59先行设计；落地L0/L1小改动、L2功能单元、L3稳定批次及N认证调度，见[策略](REGRESSION_STRATEGY.md)；原纯文档差异/引用/链接检查通过。本次复核补充功能批次清单、失败后的影响重测和候选去重规则，本次L0差异/正式文档/链接目标检查通过 | 按468b9b52计划以063d3308合入；本次只细化策略/根规则/追踪，不修改workflow或产品源码，不启动新全量链。CI仍每次push/PR跑双原生quality，自动触发/分片/影响分析待实施；实际节约比例未测量，原测试门槛与全部生产未关闭项不变 |
 | 有界Retired回收与实际WAL前预检 ADR-0406 | 505f2dfb先行设计，4952cbaf实现；Catalog48/runtime12及修正夹具后的Engine新2项通过；后续6d2fc4ae默认3轮通过，见[验证](RETENTION_RECLAMATION_PREFLIGHT_VERIFICATION.md) | 随本批次合入，新组合L3待验；旧默认39通过/3失败/1忽略及单独10秒期限失败保留；共享lease/grace/物理删除未关闭 |
 | 成功清理/安装耐久I/O去重 ADR-0407 | 2ddbf42d/bb08efe6先设计，789d67ac旧反例101后6d2fc4ae实施；组件/故障/consumer41及strict/cross通过，默认Retention共3轮42/1忽略，metadata382→369，见[验证](RETENTION_DURABILITY_IO_VERIFICATION.md) | 随本批次合入，新组合L3待验；两个初始0项过滤器不记覆盖，已正确补齐；原失败不抹除，正式性能/双原生/HDD/长稳仍开放 |
