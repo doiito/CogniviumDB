@@ -62,3 +62,21 @@ I/O/deadline、只读scope、WAL不确定、隔离失败pending和精确Index收
 在稳定功能节点，稳定主线批次再L3，不为中间补丁重跑全产品。
 全局债务的有界恢复/遍历、现有Index策略全历史预算、公开Retention HTTP/SDK/
 MCP、Ready-before-WAL及双原生/HDD/性能/安全/長稳认证仍独立开放。
+
+## Stage3补充的真实组合合同
+
+ef73e544首轮专项/模块及选中消费者已通过，详细证据随后独立登记；不能把
+Failed的真实Manifest夹具当作健康Active Retention分页运行时。补充验证须
+复用既有真实四表build factory，连续发布/激活三代，实际两个Retired加一
+个健康Active，在第二Retired独立source忙时整批零提交；释放后相同key回收，
+Active仍查询正确，checkpoint/reopen/backup/restore只保留真正live绑定。
+
+原Storage.publish存在可选post-WAL freeze失败但返回逻辑success的路径；
+健康判断不能只取Engine的atomic ready旗标，还须纳入Storage/WAL健康，复用
+Database.is_ready共通判定。用真实publication fault注入检验Index公开响应
+仍记录已提交head、零quarantined bytes和精确pending，不立刻二次协调刚提交
+集合，不重复指标。若反例失败先保留，再修复；不提高deadline/cap或移除断言。
+
+后续只执行新增/受影响反例及首轮遗漏的通用写入口消费者，再取得本功能
+稳定节点的固定ARM64 cross。首轮未受影响模块证据继续绑定ef73e544；不将
+不同源码的局部结果声称为新HEAD完整workspace或全产品L3/N通过。
