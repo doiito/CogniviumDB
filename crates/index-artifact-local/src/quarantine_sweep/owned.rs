@@ -74,9 +74,23 @@ impl SweepOwner<'static> {
             cutoff: owner.cutoff,
             limit: owner.limit,
             phase: owner.phase,
+            mode: owner.mode,
+            root_eof: owner.root_eof,
+            deferred_busy: owner.deferred_busy,
             fenced: owner.fenced,
             report: owner.report,
             memory: owner.memory,
         })
+    }
+
+    pub(crate) fn begin_background(
+        store: &LocalArtifactStore,
+        cutoff: u64,
+        limit: u32,
+        budget: &mut ResourceBudget,
+    ) -> Result<Self> {
+        let mut owner = Self::begin_owned(store, cutoff, limit, budget)?;
+        owner.mode = super::Mode::Background;
+        Ok(owner)
     }
 }

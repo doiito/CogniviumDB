@@ -5,7 +5,7 @@ use cognivium_common::{ResourceBudget, Result};
 use cognivium_file_lock::FileLockMode;
 use cognivium_resource_governor::tree_cleanup::TreeCleanup;
 
-use super::{Active, Phase, SweepOwner};
+use super::{Active, Mode, Phase, SweepOwner};
 use crate::{
     MANIFEST_FILE, MAX_ARTIFACT_FILES, error, generation_lock::GenerationProtection, io,
     quarantine_namespace::QuarantineNamespace, quarantine_purge::map_error,
@@ -17,10 +17,19 @@ impl SweepOwner<'_> {
         namespace: &QuarantineNamespace,
         budget: &mut ResourceBudget,
     ) -> Result<()> {
+        let mut protected = None;
         if self.active.is_none() {
             budget.consume_candidates(1)?;
             let Some(candidate) = self.selected.last() else {
-                self.phase = Phase::Complete;
+                if self.mode == Mode::Background && !self.root_eof {
+                    // Reuse the emptied candidate allocation for the next
+                    // bounded batch, without restarting the root cursor.
+                    self.heap =
+                        std::collections::BinaryHeap::from(std::mem::take(&mut self.selected));
+                    self.phase = Phase::Scanning;
+                } else {
+                    self.phase = Phase::Complete;
+                }
                 return Ok(());
             };
             let path = self.root.join(&candidate.name);
@@ -33,6 +42,17 @@ impl SweepOwner<'_> {
                     "ARTIFACT_GENERATION_CHANGED",
                     "sweep candidate identity changed",
                 ));
+            }
+            if self.mode == Mode::Background {
+                match self.protect(&path, budget) {
+                    Ok(guard) => protected = Some(guard),
+                    Err(error) if error.code == "ARTIFACT_GENERATION_BUSY" => {
+                        self.defer_busy()?;
+                        self.selected.pop();
+                        return Ok(());
+                    }
+                    Err(error) => return Err(error),
+                }
             }
             let cleanup = TreeCleanup::new(
                 &path,
@@ -51,27 +71,29 @@ impl SweepOwner<'_> {
             }
         }
         let active = self.active.as_ref().expect("active tree");
-        let present = self.named(&active.path, budget)?;
-        let _guard = if let Some(metadata) = present {
+        let _guard = if let Some(guard) = protected {
+            Some(guard)
+        } else if let Some(metadata) = self.named(&active.path, budget)? {
             if !active.candidate.identity.matches(&metadata) {
                 return Err(error(
                     "ARTIFACT_GENERATION_CHANGED",
                     "active tree identity changed",
                 ));
             }
-            let memory = self.store.load_memory.reserve_generation_guard(
-                GenerationProtection::charge_exclusive_path_bytes(active.path.as_os_str().len())?,
-            )?;
-            Some(GenerationProtection::acquire_prepaid_with_io(
-                &active.path,
-                FileLockMode::Exclusive,
-                memory,
-                io::OperationIo {
-                    governor: &self.governor,
-                    context: self.context,
-                    deadline: Some(budget.deadline()),
-                },
-            )?)
+            match self.protect(&active.path, budget) {
+                Ok(guard) => Some(guard),
+                Err(error)
+                    if self.mode == Mode::Background
+                        && error.code == "ARTIFACT_GENERATION_BUSY"
+                        && active.cleanup.progress().removed_members == 0
+                        && !active.cleanup.progress().removed_directory =>
+                {
+                    self.defer_busy()?;
+                    self.active = None;
+                    return Ok(());
+                }
+                Err(error) => return Err(error),
+            }
         } else {
             // A retained RootRemoved/ParentSync owner must finish its barrier,
             // not reacquire a vanished root or invent a new deletion receipt.
@@ -108,6 +130,30 @@ impl SweepOwner<'_> {
             self.active = None;
         }
         Ok(())
+    }
+
+    fn defer_busy(&mut self) -> Result<()> {
+        self.deferred_busy = self
+            .deferred_busy
+            .checked_add(1)
+            .ok_or_else(|| error("ARTIFACT_LIMIT", "busy count overflows"))?;
+        Ok(())
+    }
+
+    fn protect(&self, path: &Path, budget: &ResourceBudget) -> Result<GenerationProtection> {
+        let memory = self.store.load_memory.reserve_generation_guard(
+            GenerationProtection::charge_exclusive_path_bytes(path.as_os_str().len())?,
+        )?;
+        GenerationProtection::acquire_prepaid_with_io(
+            path,
+            FileLockMode::Exclusive,
+            memory,
+            io::OperationIo {
+                governor: &self.governor,
+                context: self.context,
+                deadline: Some(budget.deadline()),
+            },
+        )
     }
 
     fn named(&self, path: &Path, budget: &ResourceBudget) -> Result<Option<fs::Metadata>> {

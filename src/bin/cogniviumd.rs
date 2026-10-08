@@ -13,6 +13,8 @@ use cogniviumdb::{
 use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
 
+#[path = "cogniviumd/artifact_purge_options.rs"]
+mod artifact_purge_options;
 #[path = "shared/generation_options.rs"]
 mod generation_options;
 #[path = "shared/learned_sparse_options.rs"]
@@ -911,6 +913,8 @@ struct StorageTuning {
         default_value_t = 1024_u64 * 1024 * 1024
     )]
     index_artifact_emergency_reserve_bytes: u64,
+    #[command(flatten)]
+    artifact_purge: artifact_purge_options::ArtifactPurgeOptions,
     #[arg(
         long,
         env = "COGNIVIUM_INDEX_SCRUB_IO_BUDGET_BYTES",
@@ -1546,6 +1550,7 @@ fn database_config(
     config.index_artifact_max_file_bytes = tuning.index_artifact_max_file_bytes;
     config.index_artifact_max_generation_bytes = tuning.index_artifact_max_generation_bytes;
     config.index_artifact_emergency_reserve_bytes = tuning.index_artifact_emergency_reserve_bytes;
+    config.artifact_purge = tuning.artifact_purge.config()?;
     config.index_scrub_io_budget_bytes = tuning.index_scrub_io_budget_bytes;
     config.index_scrub_timeout_millis = tuning.index_scrub_timeout_millis;
     config.backup_capacity_emergency_reserve_bytes = tuning.backup_capacity_emergency_reserve_bytes;

@@ -745,6 +745,7 @@ impl Database {
         }
         // Debt recovery continues even when no rebuild task is queued.
         self.recover_artifact_debt_window()?;
+        self.run_artifact_purge_window()?;
         let pending = {
             // Admit queue changes under the same gate, then release it before
             // build/activate acquire their own commit capabilities.

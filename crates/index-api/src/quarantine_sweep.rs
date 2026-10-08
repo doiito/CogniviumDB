@@ -9,6 +9,9 @@ pub struct ArtifactSweepProgress {
     pub scan_complete: bool,
     /// All selected candidates finished; not proof that the whole namespace is empty.
     pub complete: bool,
+    /// Cumulative busy observations deferred to a later background cycle.
+    /// Not a unique live pending gauge; strict oldest sweeps always report zero.
+    pub deferred_busy: u32,
     /// Cumulative since this owner began. Consumers must not count it per window.
     pub report: ArtifactSweepReport,
 }

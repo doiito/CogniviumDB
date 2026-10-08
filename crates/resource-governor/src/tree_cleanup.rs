@@ -150,6 +150,12 @@ impl TreeCleanup {
         self._memory.bytes()
     }
 
+    /// Pure syscall progress observation. Removed bytes are not a durable
+    /// receipt until complete; observing never admits I/O or clears a fence.
+    pub fn progress(&self) -> TreeCleanupReport {
+        self.report
+    }
+
     /// Each call borrows the original cumulative budget. A partial result is
     /// progress, not a durable generation receipt. No scope or quota is refilled.
     pub fn advance(

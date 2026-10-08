@@ -615,6 +615,20 @@ impl ArtifactStore for LocalArtifactStore {
         )?))
     }
 
+    fn begin_background_quarantine_sweep(
+        &self,
+        before_unix_millis: u64,
+        batch_limit: u32,
+        budget: &mut cognivium_common::ResourceBudget,
+    ) -> Result<Box<dyn cognivium_index_api::ArtifactQuarantineSweep + 'static>> {
+        Ok(Box::new(quarantine_sweep::SweepOwner::begin_background(
+            self,
+            before_unix_millis,
+            batch_limit,
+            budget,
+        )?))
+    }
+
     fn begin_reclamation_recovery<'a>(
         &'a self,
         budget: &'a mut cognivium_common::ResourceBudget,
@@ -847,6 +861,15 @@ mod tests {
         assert_eq!(
             reader
                 .begin_owned_quarantine_sweep(0, 1, &mut owned_budget)
+                .unwrap_err()
+                .code,
+            "ARTIFACT_READ_ONLY"
+        );
+        assert_eq!(owned_budget.remaining_candidates(), 1);
+        assert_eq!(reader.device_io.snapshot(), before);
+        assert_eq!(
+            reader
+                .begin_background_quarantine_sweep(0, 1, &mut owned_budget)
                 .unwrap_err()
                 .code,
             "ARTIFACT_READ_ONLY"

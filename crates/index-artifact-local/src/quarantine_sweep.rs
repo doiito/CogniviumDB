@@ -17,6 +17,8 @@ use crate::{
     LocalArtifactStore, MAX_SWEEP_ENTRIES, error, io, quarantine_purge, system_time_millis,
 };
 
+#[cfg(test)]
+mod background_tests;
 mod deletion;
 mod owned;
 #[cfg(test)]
@@ -35,6 +37,12 @@ enum Phase {
     Sorting,
     Deleting,
     Complete,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Oldest,
+    Background,
 }
 
 #[derive(Debug)]
@@ -60,6 +68,9 @@ pub(crate) struct SweepOwner<'a> {
     cutoff: u64,
     limit: usize,
     phase: Phase,
+    mode: Mode,
+    root_eof: bool,
+    deferred_busy: u32,
     fenced: bool,
     report: ArtifactSweepReport,
     // Every allocation, path, cursor and retained plan drops before this fee.
@@ -117,6 +128,9 @@ impl<'a> SweepOwner<'a> {
             cutoff,
             limit: limit as usize,
             phase: Phase::Opening,
+            mode: Mode::Oldest,
+            root_eof: false,
+            deferred_busy: 0,
             fenced: false,
             report: ArtifactSweepReport {
                 scanned: 0,
@@ -135,11 +149,9 @@ impl ArtifactQuarantineSweep for SweepOwner<'_> {
 
     fn progress(&self) -> ArtifactSweepProgress {
         ArtifactSweepProgress {
-            scan_complete: matches!(
-                self.phase,
-                Phase::Sorting | Phase::Deleting | Phase::Complete
-            ),
+            scan_complete: self.root_eof,
             complete: self.phase == Phase::Complete,
+            deferred_busy: self.deferred_busy,
             report: self.report,
         }
     }

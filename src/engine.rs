@@ -94,6 +94,8 @@ mod admission;
 #[cfg(all(test, not(feature = "fault-injection")))]
 mod admission_bench;
 mod artifact_debt;
+mod artifact_purge;
+pub use artifact_purge::ArtifactPurgeConfig;
 mod artifact_evidence;
 #[cfg(test)]
 mod artifact_evidence_tests;
@@ -297,6 +299,7 @@ pub struct DatabaseConfig {
     pub ordered_identity_provider: OrderedIdentityProviderKey,
     pub projection_migration: ProjectionMigrationConfig,
     pub retention_runtime: RetentionRuntimeConfig,
+    pub artifact_purge: ArtifactPurgeConfig,
     pub index_artifact_max_file_bytes: u64,
     pub index_artifact_max_generation_bytes: u64,
     pub index_artifact_emergency_reserve_bytes: u64,
@@ -340,6 +343,7 @@ impl DatabaseConfig {
             ordered_identity_provider: OrderedIdentityProviderKey::builtin(),
             projection_migration: ProjectionMigrationConfig::default(),
             retention_runtime: RetentionRuntimeConfig::default(),
+            artifact_purge: ArtifactPurgeConfig::default(),
             index_artifact_max_file_bytes: DEFAULT_MAX_ARTIFACT_FILE_BYTES,
             index_artifact_max_generation_bytes: DEFAULT_MAX_ARTIFACT_GENERATION_BYTES,
             index_artifact_emergency_reserve_bytes: DEFAULT_ARTIFACT_EMERGENCY_RESERVE_BYTES,
@@ -808,6 +812,7 @@ pub struct Database {
     index_registry: Arc<IndexRegistry>,
     artifact_store: LocalArtifactStore,
     artifact_debt: Mutex<artifact_debt::Coordinator>,
+    artifact_purge: Mutex<artifact_purge::Coordinator>,
     index_memory: IndexMemoryRuntime,
     query_result_memory: query::result_memory::QueryResultMemory,
     query_wire_memory: query_wire::QueryWireMemory,
@@ -894,6 +899,7 @@ impl Database {
         config.storage.validate().map_err(resource_error)?;
         config.recovery.validate()?;
         config.retention_runtime.validate()?;
+        config.artifact_purge.validate()?;
         config.observation_quarantine.validate()?;
         learned_sparse::validate_config(config.learned_sparse.as_ref(), &config.resources)?;
         config
@@ -1426,6 +1432,7 @@ impl Database {
             index_registry: indexes.registry,
             artifact_store,
             artifact_debt: Mutex::new(artifact_debt),
+            artifact_purge: Mutex::new(artifact_purge::Coordinator::default()),
             index_memory,
             query_result_memory,
             query_wire_memory,

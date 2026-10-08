@@ -898,6 +898,21 @@ pub trait ArtifactStore: Send + Sync + std::fmt::Debug {
         ))
     }
 
+    /// Single root traversal with bounded batches and busy deferral before
+    /// mutation. Ordering is within batches, not globally oldest-first. A late
+    /// root error may leave a valid durable prefix, observable via progress.
+    fn begin_background_quarantine_sweep(
+        &self,
+        _before_unix_millis: u64,
+        _batch_limit: u32,
+        _budget: &mut ResourceBudget,
+    ) -> Result<Box<dyn ArtifactQuarantineSweep + 'static>> {
+        Err(StableError::new(
+            "ARTIFACT_BACKGROUND_QUARANTINE_SWEEP_UNSUPPORTED",
+            "artifact store does not support background quarantine cycles",
+        ))
+    }
+
     /// Establishes protected two-parent durability before classifying absent
     /// sources. The budget remains exclusively borrowed until the owner drops.
     fn begin_reclamation_recovery<'a>(

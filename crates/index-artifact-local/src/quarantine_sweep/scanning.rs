@@ -3,7 +3,7 @@ use std::fs;
 use cognivium_common::{ResourceBudget, Result};
 use cognivium_resource_governor::directory_io::{GovernedDirectory, MAX_DIRECTORY_PATH_BYTES};
 
-use super::{Phase, SweepOwner, selection};
+use super::{Mode, Phase, SweepOwner, selection};
 use crate::{error, io, protected_directory::DirectoryIdentity, quarantine};
 
 impl SweepOwner<'_> {
@@ -66,6 +66,9 @@ impl SweepOwner<'_> {
                 self.pending = None;
                 self.pending_index = 0;
             }
+            if self.mode == Mode::Background && self.heap.len() == self.limit {
+                self.phase = Phase::Sorting;
+            }
             return Ok(());
         }
         let batch = self
@@ -77,6 +80,7 @@ impl SweepOwner<'_> {
             self.pending = Some(batch);
         } else {
             self.reader = None;
+            self.root_eof = true;
             self.phase = Phase::Sorting;
         }
         Ok(())
