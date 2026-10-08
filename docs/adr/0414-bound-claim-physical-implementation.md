@@ -1,7 +1,7 @@
 # ADR-0414：绑定claim的物理实现细节
 
 - 日期：2026-10-08
-- 状态：先行细节设计，实施ADR-0412 Stage1；逻辑控制面仍未接线
+- 状态：先行设计后Stage1已实现；模块/消费者及补充strict/cross通过，generic逻辑反例仍失败
 - 基线：0a094e4a；复用已验证的ADR-0413期限工具
 
 ## 模块与身份
@@ -52,3 +52,5 @@ exclusive guard持有该handle和原IoContext，隔离即使换线程/退出TLS�
 扣原账本；新scope若与原observer冲突则拒绝，不静默切换。最后Drop释放
 observer真实父内存。readonly scope不得取得回收exclusive或发生rename。
 现有shared默认路径不额外捕获observer，不改变escaped reader旧生命周期。
+
+真实phase及保留失败见[验证记录](../BOUND_RECLAMATION_CLAIM_VERIFICATION.md)。

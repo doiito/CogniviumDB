@@ -55,3 +55,24 @@ generic Retired/Failed/Index接线、有界集合/债务、公开控制/SDK/MCP�
 恢复及全部原始N门禁仍开放。下一步先增加真实generic Failed混合集合面对
 独立逃逸source仍提交的反例，保留旧失败，再实现WAL前all-or-error接线。
 主线ab409263完整L3的RecoveryPack准入失败未被本专项关闭。
+
+## 真实generic逻辑反例（仍失败，不忽略）
+
+6999b34c增加独立Store的真正逃逸fixture.bin source，混合无绑定Failed 1和
+绑定Failed 2，经实际generic integration/discard、原commit gate和真实Catalog/
+WAL/Storage提交。初次adr-0412.logical-negative.n5hu8hJ4实际handle35146
+于12:45:48 UTC构建101，仅因测试把根Error当成adapter StableError访问字段；
+没有执行反例。8aeeaf3c修正为根typed Backpressure断言，没有修改生产逻辑。
+
+adr-0412.logical-case.59oIkibL实际handle79692于12:48:17 UTC终态101：
+真实root Cargo JSON构建/实际程序绑定成功，精确inventory匹配一项测试，
+实际执行0通过/1失败/0忽略。失败明确为独立source还活着却返回真实
+ManagedWriteResponse commit_seq=7，而预期在原head=6前整批拒绝。
+这证明generic WAL前claim接线缺口仍存在；不是预算错误、零匹配或构建失败。
+源文件/runner/实际程序终态摘要复核通过，所有初次失败日志均保留。
+
+该反例继续启用、不改expected、不标ignored；后续实现必须让原失败处拒绝，
+并真正执行后续WAL/Storage/Catalog/delivery/幂等/全盘字节零副作用、last-drop
+后同key成功与replay、绑定generation隔离/Ready保护断言。旧逻辑在expect_err
+已失败，后续断言未执行，不能宣称这些合同已通过。目前feature不得合入
+主线或声称完整L2/L3闭环；Stage1模块证据仍绑定各自原源码。

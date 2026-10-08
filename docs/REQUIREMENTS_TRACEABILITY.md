@@ -4,6 +4,16 @@
 
 ## 当前状态摘要（2026-10-08）
 
+独立分支按5916906d/8ddea44e先细节设计，再f30af05c实现真实绑定key/
+canonical Manifest的exclusive claim、共享Manifest parser、原deadline/
+escaped scoped账本及消费不自锁的有界平面隔离inventory。f30af05c模块/
+实际消费者374通过/9忽略，strict表达式失败保留；40b9877b仅补充3项
+边界和缺失strict/原ARM64 cross于12:35:15 UTC通过，未重复完整回归。
+随后8aeeaf3c精确generic Failed混合批次反例于12:48:17 UTC真实失败：
+独立逃逸source仍活着却提交seq7。初次反例构建101也保留；后续零副作用/
+重试/隔离断言未执行。逻辑WAL前接线未完成、feature不得合入或宣称生产
+完整通过，见[绑定claim与逻辑缺口](BOUND_RECLAMATION_CLAIM_VERIFICATION.md)。
+
 独立feat/retention-runtime-spi按3510499f先设计、5bb883d4实现共通绝对
 deadline reader/metadata，b0c679d6修正测试spy类型；实际模块及直接消费者
 217通过/10忽略、四模块strict于12:06:20 UTC终态0。首次构建101保留；
