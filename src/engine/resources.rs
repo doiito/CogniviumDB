@@ -671,9 +671,7 @@ impl Database {
         let report = reclamation.map_or_else(ArtifactReconcileReport::default, |batch| {
             batch.finish(
                 self,
-                !index_sync_failed
-                    && !retention_sync_failed
-                    && self.metrics.ready.load(Ordering::Acquire),
+                !index_sync_failed && !retention_sync_failed && self.is_ready(),
             )
         });
         Ok((
