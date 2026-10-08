@@ -21,7 +21,12 @@ fn escaped_range_source_blocks_quarantine_across_independent_stores() {
     assert_eq!(rejected.code, "ARTIFACT_GENERATION_BUSY");
     assert!(rejected.retryable);
     assert!(other.contains(&artifact_key(1)).unwrap());
-    assert_eq!(fs::read_dir(directory.path().join("quarantine")).unwrap().count(), 0);
+    assert_eq!(
+        fs::read_dir(directory.path().join("quarantine"))
+            .unwrap()
+            .count(),
+        0
+    );
     // The independently retained source must keep both disk protection and
     // the original parent reservation, not merely a still-open descriptor.
     assert!(parent.usage().used > 0);

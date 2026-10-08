@@ -131,3 +131,11 @@ fn component_io_error(value: StableError) -> StableError {
         value
     }
 }
+
+pub(crate) fn metadata_result<T>(
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+    operation: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    metadata_result_operation(governor, context, operation).map_err(component_io_error)
+}

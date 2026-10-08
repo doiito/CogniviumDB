@@ -1,6 +1,7 @@
 use std::fs::{self, File};
 use std::io::{Error, ErrorKind};
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use cognivium_common::positioned_io::{PositionedReadReceipt, read_exact_at};
@@ -18,6 +19,7 @@ pub(crate) const VERIFY_WORKING_MEMORY_BYTES: usize = 2 * VERIFY_BUFFER_BYTES;
 
 #[derive(Debug)]
 pub(crate) struct GovernedArtifactSource {
+    _owner: Option<Arc<dyn std::fmt::Debug + Send + Sync>>,
     file: File,
     length: u64,
     device_io: DeviceIoGovernor,
@@ -59,6 +61,7 @@ impl GovernedArtifactSource {
             ));
         }
         Ok(Self {
+            _owner: None,
             file,
             length: expected_length,
             device_io,
@@ -71,6 +74,14 @@ impl GovernedArtifactSource {
             backend_interrupts: AtomicU64::new(0),
             backend_short_progress: AtomicU64::new(0),
         })
+    }
+
+    pub(crate) fn with_owner<T: std::fmt::Debug + Send + Sync + 'static>(
+        mut self,
+        owner: Arc<T>,
+    ) -> Self {
+        self._owner = Some(owner);
+        self
     }
 
     pub(crate) fn verify_digest(&self, expected: &Digest) -> Result<()> {

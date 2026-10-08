@@ -1,4 +1,4 @@
-//! Metadata-only snapshot export. The caller must pin generations until copying ends.
+//! Metadata-only snapshot export. Hold this owned view until copying ends.
 use super::*;
 use cognivium_common::stream_io::FileIntegrity;
 
@@ -8,6 +8,7 @@ pub struct ArtifactExportView {
     /// Names are relative to this artifact store root, not the database root.
     pub files: BTreeMap<String, (PathBuf, FileIntegrity)>,
     pub(crate) manifest_encoded_bytes: usize,
+    pub(crate) _generation_guard: Arc<crate::generation_lock::GenerationProtection>,
 }
 
 impl LocalArtifactStore {
@@ -19,6 +20,12 @@ impl LocalArtifactStore {
         let context = self.io_context();
         let directory = self.generation_path(key)?;
         validate_digest(expected_manifest)?;
+        let generation_guard = crate::generation_lock::GenerationProtection::acquire(
+            self,
+            &directory,
+            cognivium_file_lock::FileLockMode::Shared,
+            context,
+        )?;
         let directory_metadata = fs::symlink_metadata(&directory).map_err(io_error)?;
         if directory_metadata.file_type().is_symlink() || !directory_metadata.is_dir() {
             return Err(error(
@@ -174,6 +181,7 @@ impl LocalArtifactStore {
             manifest,
             files,
             manifest_encoded_bytes: manifest_bytes.len(),
+            _generation_guard: generation_guard,
         })
     }
 }

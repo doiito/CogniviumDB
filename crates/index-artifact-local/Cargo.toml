@@ -8,6 +8,7 @@ license = "Apache-2.0"
 [dependencies]
 blake3 = "1.8.5"
 cognivium-common = { path = "../common" }
+cognivium-file-lock = { path = "../file-lock" }
 cognivium-resource-governor = { path = "../resource-governor" }
 cognivium-types = { path = "../types" }
 cognivium-index-api = { path = "../index-api" }

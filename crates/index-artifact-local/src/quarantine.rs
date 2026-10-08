@@ -32,6 +32,12 @@ pub(super) fn move_generation(
             "quarantine source is not a real directory",
         ));
     }
+    let _claim = crate::generation_lock::GenerationProtection::acquire(
+        store,
+        &source,
+        cognivium_file_lock::FileLockMode::Exclusive,
+        context,
+    )?;
     let index = Digest::blake3(key.index_id.as_str().as_bytes());
     let reason = Digest::blake3(reason.as_bytes());
     let destination =
@@ -53,6 +59,15 @@ pub(super) fn move_generation(
 }
 
 pub(super) fn uncertain_publish(store: &LocalArtifactStore, final_path: &Path, context: IoContext) {
+    let Ok(_claim) = crate::generation_lock::GenerationProtection::acquire(
+        store,
+        final_path,
+        cognivium_file_lock::FileLockMode::Exclusive,
+        context,
+    ) else {
+        // Preserve uncertainty rather than moving content pinned by a reader.
+        return;
+    };
     let result = io::rename_no_replace_with_target(final_path, &store.device_io, context, || {
         Ok(store
             .root
