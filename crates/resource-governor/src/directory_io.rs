@@ -3,9 +3,14 @@ use std::ffi::{OsStr, OsString};
 use std::fs::{self, FileType, ReadDir};
 use std::path::Path;
 
-use cognivium_common::{MemoryReservation, Result, SharedMemoryBudget, StableError};
+use cognivium_common::{
+    Deadline, MemoryReservation, ResourceBudget, Result, SharedMemoryBudget, StableError,
+};
 
-use crate::stream_io::{metadata_operation, metadata_result_operation};
+use crate::stream_io::{
+    metadata_operation, metadata_operation_until, metadata_result_operation,
+    metadata_result_operation_until,
+};
 use crate::{DeviceIoGovernor, IoContext};
 
 pub const DIRECTORY_BATCH_ENTRIES: usize = 64;
@@ -59,6 +64,7 @@ pub struct GovernedDirectory {
     governor: DeviceIoGovernor,
     context: IoContext,
     memory: SharedMemoryBudget,
+    deadline: Option<Deadline>,
     finished: bool,
     failed: bool,
     _reservation: MemoryReservation,
@@ -69,6 +75,7 @@ impl std::fmt::Debug for GovernedDirectory {
         f.debug_struct("GovernedDirectory")
             .field("finished", &self.finished)
             .field("failed", &self.failed)
+            .field("deadline", &self.deadline)
             .finish_non_exhaustive()
     }
 }
@@ -82,18 +89,47 @@ impl GovernedDirectory {
         context: IoContext,
         memory: &SharedMemoryBudget,
     ) -> Result<Self> {
+        Self::open_inner(path, governor, context, memory, None)
+    }
+
+    /// Retains the caller's absolute deadline for the whole reader lifetime.
+    /// Later windows cannot extend it. Admission preserves stricter I/O scopes.
+    pub fn open_with_deadline(
+        path: &Path,
+        governor: &DeviceIoGovernor,
+        context: IoContext,
+        memory: &SharedMemoryBudget,
+        deadline: Deadline,
+    ) -> Result<Self> {
+        deadline.check()?;
+        Self::open_inner(path, governor, context, memory, Some(deadline))
+    }
+
+    fn open_inner(
+        path: &Path,
+        governor: &DeviceIoGovernor,
+        context: IoContext,
+        memory: &SharedMemoryBudget,
+        deadline: Option<Deadline>,
+    ) -> Result<Self> {
         if path.as_os_str().is_empty()
             || path.as_os_str().as_encoded_bytes().len() > MAX_DIRECTORY_PATH_BYTES
         {
             return Err(limit("directory path is empty or exceeds its byte limit"));
         }
         let reservation = memory.reserve(DIRECTORY_HANDLE_MEMORY_BYTES)?;
-        let reader = metadata_operation(governor, context, || fs::read_dir(path))?;
+        let reader = match deadline {
+            Some(deadline) => {
+                metadata_operation_until(governor, context, deadline, || fs::read_dir(path))?
+            }
+            None => metadata_operation(governor, context, || fs::read_dir(path))?,
+        };
         Ok(Self {
             reader,
             governor: governor.clone(),
             context,
             memory: memory.clone(),
+            deadline,
             finished: false,
             failed: false,
             _reservation: reservation,
@@ -104,30 +140,87 @@ impl GovernedDirectory {
     /// not one per OS syscall. Errors fence the cursor; a partial batch is never
     /// skipped by retrying. Retained batches keep charging their actual parent.
     pub fn next_batch(&mut self) -> Result<Option<DirectoryBatch>> {
-        if self.failed {
+        self.check_cursor()?;
+        if let Some(deadline) = self.deadline {
+            deadline.check()?;
+        }
+        self.read_and_fence(DIRECTORY_BATCH_ENTRIES, self.deadline, || Ok(()))
+    }
+
+    /// No uncharged lookahead: each attempted `ReadDir::next`, including the
+    /// first EOF probe, costs one candidate before advancing the OS cursor.
+    /// A full window need not prove EOF. Preflight refusal does not advance or
+    /// fence the reader; an execution error fences possibly partial progress.
+    pub fn next_batch_with_budget(
+        &mut self,
+        maximum_entries: usize,
+        budget: &mut ResourceBudget,
+    ) -> Result<Option<DirectoryBatch>> {
+        self.check_cursor()?;
+        if maximum_entries == 0 || maximum_entries > DIRECTORY_BATCH_ENTRIES {
+            return Err(limit("directory window entry limit is outside 1..=64"));
+        }
+        budget.check_deadline()?;
+        let deadline = self
+            .deadline
+            .map_or(budget.deadline(), |value| value.min(budget.deadline()));
+        deadline.check()?;
+        if budget.remaining_candidates() == 0 {
             return Err(StableError::new(
-                "DIRECTORY_READ_FAILED",
-                "directory cursor is fenced",
+                "BUDGET_EXCEEDED",
+                "directory window requires a candidate allowance",
             ));
         }
+        let maximum_entries = maximum_entries.min(budget.remaining_candidates());
+        self.read_and_fence(maximum_entries, Some(deadline), || {
+            budget.consume_candidates(1)
+        })
+    }
+
+    fn check_cursor(&self) -> Result<()> {
+        if self.failed {
+            Err(StableError::new(
+                "DIRECTORY_READ_FAILED",
+                "directory cursor is fenced",
+            ))
+        } else {
+            Ok(())
+        }
+    }
+
+    fn read_and_fence(
+        &mut self,
+        maximum_entries: usize,
+        deadline: Option<Deadline>,
+        before_entry: impl FnMut() -> Result<()>,
+    ) -> Result<Option<DirectoryBatch>> {
         if self.finished {
             return Ok(None);
         }
-        let result = self.read_batch();
+        let result = self.read_batch(maximum_entries, deadline, before_entry);
         if result.is_err() {
             self.failed = true;
         }
         result
     }
 
-    fn read_batch(&mut self) -> Result<Option<DirectoryBatch>> {
+    fn read_batch(
+        &mut self,
+        maximum_entries: usize,
+        deadline: Option<Deadline>,
+        mut before_entry: impl FnMut() -> Result<()>,
+    ) -> Result<Option<DirectoryBatch>> {
         let reservation = self.memory.reserve(DIRECTORY_BATCH_MEMORY_BYTES)?;
         let mut entries = Vec::new();
         entries
             .try_reserve_exact(DIRECTORY_BATCH_ENTRIES)
             .map_err(|_| limit("directory batch allocation failed"))?;
-        let finished = metadata_result_operation(&self.governor, self.context, || {
-            while entries.len() < DIRECTORY_BATCH_ENTRIES {
+        let read = || {
+            while entries.len() < maximum_entries {
+                if let Some(deadline) = deadline {
+                    deadline.check()?;
+                }
+                before_entry()?;
                 let Some(entry) = self.reader.next().transpose().map_err(io_error)? else {
                     return Ok(true);
                 };
@@ -139,7 +232,13 @@ impl GovernedDirectory {
                 entries.push(DirectoryEntry { name, kind });
             }
             Ok(false)
-        })?;
+        };
+        let finished = match deadline {
+            Some(deadline) => {
+                metadata_result_operation_until(&self.governor, self.context, deadline, read)?
+            }
+            None => metadata_result_operation(&self.governor, self.context, read)?,
+        };
         self.finished = finished;
         if entries.is_empty() {
             Ok(None)
@@ -162,3 +261,5 @@ fn io_error(error: std::io::Error) -> StableError {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod window_tests;
