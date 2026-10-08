@@ -95,3 +95,17 @@ Engine和后续阶段未执行。实际分页测试程序SHA66aae87a…4922f933�
 该轮与主线编译重叠；下一轮先完成Engine编译和新角色专项，再在其他构建链结束后
 运行原完整组件，仍使用原deadline及默认测试并发，不改生产cap或删除失败/切点。
 隔离功能复核不能替代真实并发性能、尾延迟或完整生产认证。
+
+## 6. 真实构建夹具的冻结布局
+
+checked.MYxH3Hbt于05:18:44 UTC退出101，新候选专项1通过/1失败；坏角色及调用方
+预算的请求级零I/O证据通过，真实Ready场景在prepare_build的静态布局准入处拒绝，
+错误为PAGED_RETENTION_BUILD_FACTORY_CONTRACT，尚未执行发布或角色打开。
+原源码、实际Engine产物和完整失败日志保留，后续组件/严格/交叉未执行。
+
+最小options虽合法，其默认每表data/tree上限为4/1 GiB，四表总上限至少20 GiB，
+不能与夹具4 GiB workspace限额搭配。下一步使用父模块既有table_config的有界
+data/tree/locator布局，通过公开PagedRetentionOptions字段编码规范options；generation/
+base仍由真实registry绑定，不手工修改provider_config或绕过静态plan验证。
+文件、工作区、父内存、请求I/O及原30秒期限不增大；成功仍必须真实构建、最终
+FullArtifact重开和实际Catalog生命周期转换。该修正不是生产默认布局或性能优化。
