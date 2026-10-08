@@ -38,6 +38,7 @@ mod quarantine;
 mod quarantine_inventory;
 mod quarantine_namespace;
 mod quarantine_preparation;
+mod quarantine_purge;
 #[cfg(test)]
 mod quarantine_tests;
 mod range_metrics;
@@ -83,6 +84,10 @@ pub struct LocalArtifactStore {
     #[cfg(test)]
     cleanup_fault: cognivium_testkit::fault::FaultController<
         cognivium_resource_governor::directory_cleanup::CleanupEvent,
+    >,
+    #[cfg(test)]
+    tree_cleanup_fault: cognivium_testkit::fault::FaultController<
+        cognivium_resource_governor::tree_cleanup::TreeCleanupEvent,
     >,
 }
 
@@ -211,6 +216,8 @@ impl LocalArtifactStore {
             failure: Mutex::new(None),
             #[cfg(test)]
             cleanup_fault: Default::default(),
+            #[cfg(test)]
+            tree_cleanup_fault: Default::default(),
         };
         if !read_only {
             store.initialize_staging()?;
@@ -625,21 +632,33 @@ impl ArtifactStore for LocalArtifactStore {
             }
         }
         entries.sort_by(|left, right| left.0.cmp(&right.0).then_with(|| left.1.cmp(&right.1)));
+        let mut work = quarantine_purge::budget(self, limit)?;
         let mut purged = 0_u32;
         let mut purged_bytes = 0_u64;
         for (modified, _, path) in entries {
             if modified > before_unix_millis || purged >= limit {
                 continue;
             }
-            let _claim = generation_lock::GenerationProtection::acquire(
-                self,
+            work.check_deadline()?;
+            let memory = self.load_memory.reserve_generation_guard(
+                generation_lock::GenerationProtection::charge_exclusive_path_bytes(
+                    path.as_os_str().len(),
+                )?,
+            )?;
+            let _claim = generation_lock::GenerationProtection::acquire_prepaid_with_io(
                 &path,
                 cognivium_file_lock::FileLockMode::Exclusive,
-                context,
+                memory,
+                io::OperationIo {
+                    governor: &device_io,
+                    context,
+                    deadline: Some(work.deadline()),
+                },
             )?;
-            let bytes = checked_tree_bytes(&path)?;
-            io::metadata(&self.device_io, context, || fs::remove_dir_all(path))?;
+            namespace.revalidate()?;
+            let bytes = quarantine_purge::remove(self, &path, &device_io, &mut work)?;
             namespace.sync_quarantine(self)?;
+            work.check_deadline()?;
             purged = purged.saturating_add(1);
             purged_bytes = purged_bytes
                 .checked_add(bytes)

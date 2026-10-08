@@ -89,7 +89,7 @@ impl GovernedDirectory {
         context: IoContext,
         memory: &SharedMemoryBudget,
     ) -> Result<Self> {
-        Self::open_inner(path, governor, context, memory, None)
+        Self::open_inner(path, governor, context, memory, None, None)
     }
 
     /// Retains the caller's absolute deadline for the whole reader lifetime.
@@ -102,7 +102,28 @@ impl GovernedDirectory {
         deadline: Deadline,
     ) -> Result<Self> {
         deadline.check()?;
-        Self::open_inner(path, governor, context, memory, Some(deadline))
+        Self::open_inner(
+            path,
+            governor,
+            context,
+            memory,
+            Some(deadline),
+            Some(deadline),
+        )
+    }
+
+    /// Bounds opening by the current window, without imposing that window's
+    /// expiry on a lifecycle reader. Later reads still need their own budget.
+    /// Explicitly captured I/O accounts are never replaced or detached.
+    pub fn open_for_window(
+        path: &Path,
+        governor: &DeviceIoGovernor,
+        context: IoContext,
+        memory: &SharedMemoryBudget,
+        deadline: Deadline,
+    ) -> Result<Self> {
+        deadline.check()?;
+        Self::open_inner(path, governor, context, memory, Some(deadline), None)
     }
 
     fn open_inner(
@@ -110,6 +131,7 @@ impl GovernedDirectory {
         governor: &DeviceIoGovernor,
         context: IoContext,
         memory: &SharedMemoryBudget,
+        open_deadline: Option<Deadline>,
         deadline: Option<Deadline>,
     ) -> Result<Self> {
         if path.as_os_str().is_empty()
@@ -118,7 +140,7 @@ impl GovernedDirectory {
             return Err(limit("directory path is empty or exceeds its byte limit"));
         }
         let reservation = memory.reserve(DIRECTORY_HANDLE_MEMORY_BYTES)?;
-        let reader = match deadline {
+        let reader = match open_deadline {
             Some(deadline) => {
                 metadata_operation_until(governor, context, deadline, || fs::read_dir(path))?
             }
