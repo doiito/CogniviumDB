@@ -19,8 +19,8 @@ deadline reader/metadata，b0c679d6修正测试spy类型；实际模块及直接
 217通过/10忽略、四模块strict于12:06:20 UTC终态0。首次构建101保留；
 单次原程序诊断通过不关闭主线间歇性失败。见[共通期限验证](SHARED_DEADLINE_STREAM_VERIFICATION.md)。
 主线48540a1e只更新失败状态文档，以45138a8e无冲突合入feature；本工具
-尚未合入主线，不是全产品通过。ADR-0412的绑定exclusive claim和generic
-WAL前all-or-error接线仍开放，不能用基础工具通过标记其完成。
+尚未合入主线，不是全产品通过。工具阶段没有实现claim；现在物理Stage1
+按上方记录通过，但generic WAL前all-or-error接线仍开放，不能混同完成。
 
 最新完整软件L3受测ab409263，真实handle7291于11:49:29 UTC终态101。
 fmt/architecture/formal/gate-tools/全workspace strict与no-run build通过；
