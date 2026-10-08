@@ -64,3 +64,8 @@ assert!(!cfg!(debug_assertions))触发assertions_on_constants。原期限定向/
 Retention、交叉和工具门禁尚未执行。实际源码/程序SHA均在终态复核通过；下一轮
 只把production-only检查恢复为既有if cfg!(debug_assertions) panic写法，不删除
 该检查或放宽任何产品期限/预算，再独立冻结重验，原失败目录完整保留。
+
+修正d579c912已提交并推送。rechecked.BhY2Ig2W在提交尚未完成时捕获b00ef04b，
+fmt后发现HEAD已经变化，07:28:25 UTC主动退出1；未执行编译/测试/严格或后续
+门禁，不是产品回归失败，也不能作有效冻结验证。记录完整保留；下一轮必须先
+确认提交命令终态且worktree干净，再启动独立runner，不在冻结期提交文档或源码。
