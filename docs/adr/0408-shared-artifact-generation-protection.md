@@ -1,7 +1,7 @@
 # ADR-0408：共通制品代际读保护与独占物理回收
 
 - 日期：2026-10-08
-- 状态：先行设计；生产实现及验证尚未执行
+- 状态：5fe73630先行设计，c68a678f物理基础已实现；13项L1及受影响严格检查通过，备份所有权接线继续实施，L2未完成
 - 基线：74e5d6ab；主线同一源码L3独立冻结运行，不修改它
 - 关联：ADR-0387共享lease目标；全部公开生命周期及生产认证目标保持不变
 
@@ -65,3 +65,22 @@ clone、两个reader、错误/unwind释放、NOFOLLOW/身份改变、内存拒�
 故障矩阵与严格检查；目录锁跨进程退出/kill及原ARM64交叉分开记账。主线0407
 运行期间不并行做同盘重型故障/性能测量；本轮小迭代只L0/L1，合适节点一次L2。
 正式双原生、物理HDD、性能配对、安全与长期门禁独立，不能用软件模块通过替代。
+
+## 备份所有权细化（在对应实现之前）
+
+实际publisher消费BackupPlan后逐文件复制，Engine原export view会在构建清单时
+销毁，不能只在PhysicalBackupPlan外层放pin而让可被移动的plan丢失保护。
+新增backup-local独立source_owners模块：BackupPlan拥有可选的有界类型擦除
+Arc owner集合，最多原max_files（硬上限65,536），不反向依赖制品算法或Engine。
+调用者显式提供已有父预算；没有父预算的计划拒绝附加owner，不生成独立预算。
+
+集合容量增长在分配前预约旧Vec与新Vec重叠峰值，fallible reserve后按实际capacity
+复核保留费用；错误/unwind释放，完整复制/目标复核/最终发布之前不drop owners。
+原BackupSource及磁盘Manifest wire不改。ExportView提供只读opaque source_owner
+克隆接口，无法拿出lock/file或改保护身份；Engine构建清单先把该owner放入plan，
+再加入真实文件。仍保留原commit guard、一致性语义和外部Storage/replication leases。
+
+L1新增集合上限/无父预算/内存拒绝/实际capacity/Drop及publisher复制错误/验证
+panic所有权释放；Engine真实清单在导出局部view已销毁后仍能拒绝另一Store隔离，
+计划drop后才允许。完整备份恢复、Retention与索引消费者及真实故障属于后续L2；
+不在这一局部迭代重跑主线workspace、production或多配置E2E。
