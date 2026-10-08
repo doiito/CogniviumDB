@@ -80,6 +80,7 @@ fn move_generation_locked(
     source: &Path,
     claim: &crate::generation_lock::GenerationProtection,
 ) -> Result<ArtifactQuarantineReceipt> {
+    claim.require_exclusive_mode()?;
     let namespace = crate::quarantine_namespace::QuarantineNamespace::acquire(
         store,
         io::OperationIo {

@@ -155,13 +155,18 @@ impl GenerationProtection {
         Self::validate_path_impl(&store.device_io, directory, lock, context, None)
     }
 
-    pub(crate) fn revalidate_exclusive(&self, directory: &Path) -> Result<()> {
+    pub(crate) fn require_exclusive_mode(&self) -> Result<()> {
         if self.mode != FileLockMode::Exclusive {
             return Err(error(
                 "ARTIFACT_CLAIM_MODE",
                 "quarantine requires an exclusive directory claim",
             ));
         }
+        Ok(())
+    }
+
+    pub(crate) fn revalidate_exclusive(&self, directory: &Path) -> Result<()> {
+        self.require_exclusive_mode()?;
         Self::validate_path_impl(
             &self.device_io,
             directory,

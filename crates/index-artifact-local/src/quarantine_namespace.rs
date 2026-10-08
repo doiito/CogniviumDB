@@ -17,6 +17,7 @@ use std::{
 pub(crate) struct QuarantineNamespace {
     quarantine: OwnedFileLock,
     generations: File,
+    identities: [protected_directory::DirectoryIdentity; 2],
     quarantine_path: PathBuf,
     generations_path: PathBuf,
     device_io: DeviceIoGovernor,
@@ -79,9 +80,25 @@ impl QuarantineNamespace {
             io::metadata_with_deadline(&device_io, operation.context, operation.deadline, || {
                 protected_directory::open(&generations_path)
             })?;
+        let mut capture = |file: &File| -> Result<_> {
+            let metadata = io::metadata_with_deadline(
+                &device_io,
+                operation.context,
+                operation.deadline,
+                || file.metadata(),
+            )?;
+            protected_directory::DirectoryIdentity::from_opened(&metadata).ok_or_else(|| {
+                error(
+                    "ARTIFACT_CORRUPT",
+                    "namespace protection requires real directories",
+                )
+            })
+        };
+        let identities = [capture(quarantine.as_file())?, capture(&generations)?];
         let namespace = Self {
             quarantine,
             generations,
+            identities,
             quarantine_path,
             generations_path,
             device_io,
@@ -103,19 +120,15 @@ impl QuarantineNamespace {
     pub(crate) fn revalidate(&self) -> Result<()> {
         self.device_io
             .write_operation_deadline(self.deadline.unwrap_or(Deadline::unbounded()))?;
-        for (file, path) in [
-            (self.quarantine.as_file(), &self.quarantine_path),
-            (&self.generations, &self.generations_path),
+        for (identity, path) in [
+            (self.identities[0], &self.quarantine_path),
+            (self.identities[1], &self.generations_path),
         ] {
-            let opened =
-                io::metadata_with_deadline(&self.device_io, self.context, self.deadline, || {
-                    file.metadata()
-                })?;
             let named =
                 io::metadata_with_deadline(&self.device_io, self.context, self.deadline, || {
                     fs::symlink_metadata(path)
                 })?;
-            if !protected_directory::same(&opened, &named) {
+            if !identity.matches(&named) {
                 return Err(error(
                     "ARTIFACT_NAMESPACE_CHANGED",
                     "artifact parent directory identity changed",

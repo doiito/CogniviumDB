@@ -471,12 +471,13 @@ fn exact_inventory_cap_and_one_extra_entry_preserve_bounded_receipts_and_quanta(
             expected
         );
         let after = fixture.store.device_io.snapshot().unwrap();
-        // Two inode checks + open + ceil(4097/64) batches + rename + two syncs.
+        // Namespace open/lock/initial identities (7), source identity (2),
+        // three namespace checks (6), inventory open, rename and two syncs.
         let batches = (crate::MAX_ARTIFACT_FILES + 1).div_ceil(64) as u64;
         assert_eq!(
             after.classes[&IoClass::Maintenance].metadata_admitted_total
                 - before.classes[&IoClass::Maintenance].metadata_admitted_total,
-            batches + 6
+            batches + 19
         );
         assert_eq!(fixture.bytes_read(), before_read);
         fixture.quiet();
