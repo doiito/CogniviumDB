@@ -115,6 +115,49 @@ fn candidate_memory_is_bounded_by_limit_not_root_cardinality() {
 }
 
 #[test]
+fn bounded_heap_matches_a_full_age_and_name_oracle_across_window_sizes() {
+    for allowance in [1, 7, 64] {
+        let (_root, store, parent) = fixture(0);
+        let mut oracle = Vec::new();
+        for id in (1..=256).rev() {
+            let age = id * 37 % 11 + 1;
+            let name = name(id, age);
+            let path = store.root.join("quarantine").join(&name);
+            fs::create_dir(&path).unwrap();
+            fs::write(path.join("data"), b"bytes").unwrap();
+            if age <= 7 {
+                oracle.push((age, name));
+            }
+        }
+        oracle.sort();
+        let expected = oracle
+            .into_iter()
+            .take(9)
+            .map(|(_, name)| name)
+            .collect::<std::collections::BTreeSet<_>>();
+        let mut owner = SweepOwner::begin(&store, 7, 9, &mut work(allowance)).unwrap();
+        let progress = finish(&mut owner, allowance);
+        assert_eq!(
+            (
+                progress.report.scanned,
+                progress.report.purged,
+                progress.report.purged_bytes
+            ),
+            (256, 9, 45)
+        );
+        for id in 1..=256 {
+            let name = name(id, id * 37 % 11 + 1);
+            assert_eq!(
+                store.root.join("quarantine").join(&name).exists(),
+                !expected.contains(&name)
+            );
+        }
+        drop(owner);
+        assert_eq!(parent.usage().used, 0);
+    }
+}
+
+#[test]
 fn preflight_refusals_do_not_allocate_or_admit_metadata() {
     let (_root, store, parent) = fixture(1);
     let peak_before = parent.usage().peak;
