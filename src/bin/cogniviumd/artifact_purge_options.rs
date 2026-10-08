@@ -4,29 +4,33 @@ use cogniviumdb::ArtifactPurgeConfig;
 #[derive(Debug, Clone, Args)]
 pub(super) struct ArtifactPurgeOptions {
     /// Enable bounded physical quarantine cleanup on maintenance ticks.
-    #[arg(long = "artifact-purge-enabled", env = "COGNIVIUM_ARTIFACT_PURGE_ENABLED",
+    #[arg(id = "artifact_purge_enabled", long = "artifact-purge-enabled", env = "COGNIVIUM_ARTIFACT_PURGE_ENABLED",
         default_value_t = false, action = clap::ArgAction::Set)]
     enabled: bool,
     /// Global cutoff; lowering this can make old quarantine eligible sooner.
     #[arg(
+        id = "artifact_purge_grace_seconds",
         long = "artifact-purge-grace-seconds",
         env = "COGNIVIUM_ARTIFACT_PURGE_GRACE_SECONDS",
         default_value_t = 31_536_000
     )]
     grace_seconds: u64,
     #[arg(
+        id = "artifact_purge_window_candidates",
         long = "artifact-purge-window-candidates",
         env = "COGNIVIUM_ARTIFACT_PURGE_WINDOW_CANDIDATES",
         default_value_t = 256
     )]
     window_candidates: usize,
     #[arg(
+        id = "artifact_purge_batch_limit",
         long = "artifact-purge-batch-limit",
         env = "COGNIVIUM_ARTIFACT_PURGE_BATCH_LIMIT",
         default_value_t = 16
     )]
     batch_limit: u32,
     #[arg(
+        id = "artifact_purge_cycle_interval_millis",
         long = "artifact-purge-cycle-interval-millis",
         env = "COGNIVIUM_ARTIFACT_PURGE_CYCLE_INTERVAL_MILLIS",
         default_value_t = 60_000
