@@ -1,7 +1,7 @@
 # ADR-0417：有界回收恢复会话及命名空间耐久屏障
 
 - 日期：2026-10-08
-- 状态：Accepted / 先行设计，实现和验证待执行
+- 状态：Accepted / Local会话已验证；Engine接线先行设计，全局分页续跑待实现
 - 基线：retention-runtime-spi a434ec13；继承0412/0415/0416
 - 最终范围：有界全局债务恢复；按底层会话、Catalog分页、Engine续跑逐步交付
 
@@ -99,3 +99,35 @@ source identity2，三组namespace复核6，inventory open1，rename1，双sync2
 原测试改为该逐项审计的精确19，不改任何运行quota/cap/deadline或inventory
 4097边界/64-entry量子。定点重跑两个原失败，再补未执行API/strict；新session
 测试因共享identity工具改动再次验证。未受影响105项继续绑定原实际候选。
+
+## Engine接线细化（实现前）
+
+Local c63bc314实际handle65654于14:53:47 UTC终态0，源码/runner/两个程序SHA
+复核一致：恢复11通过/1 child忽略，原失败2通过，直接消费者31通过/1 child
+忽略，API44通过，组件strict通过；不将其记为Engine、全局债务或L3/N通过。
+
+先添加真实公共Index两代回收的反例：Renamed处panic，WAL/Storage/Catalog已
+commit，第一代已移动未sync、第二代仍在原处。随后注入BeforeGenerationsSync
+错误，要求恢复报告pending=2、新隔离count/bytes=0，第二代仍原位；原实现
+会跳过第一代并移动第二代后才sync失败，不能将其记作恢复完成。保存实际
+失败后才接线，不以人工构造Catalog或伪receipt替代真实耐久请求。
+
+把历史Index恢复提取为indexes/reclamation_recovery独立模块，保留原入口。
+只读模式继续contains检测且绝不启动write session。写模式先筛选Reclaimed
+且artifact存在的记录，保留index filter和fresh excluded_commit；空集不做
+sync。非空集启动一个借用预算的session，begin错误令整个选择集pending，
+不进入逐项move；成功后逐项传Catalog原key/digest，只计Quarantined精确
+receipt，AbsentAfterBarrier不计新bytes。unsupported适配器失败关闭，不
+回退旧无绑定quarantine。Manifest不符/reader忙/窗口耗尽均保留pending。
+
+两个真实调用方显式传绝对Deadline：启动和历史请求分别用原governor
+default_wait_millis建立一次窗口；Local捕获原outer observer取更紧值。
+预算candidate等于本次已选择的实际记录数量，I/O checked_mul实际数量与
+现有MAX_MANIFEST_BYTES+1，不引入无限allowance或每项重置。超过整数范围
+返回稳定错误。当前all_records的历史clone、state读锁跨I/O、扫描成本仍
+明确开放，在第3步借用分页/父收费选择集合中消除，不能宣称全局有界完成。
+
+L1先跑上述原反例，再验证digest拒绝、独立reader busy、deadline拒绝和
+不可变零写、无债务零sync。稳定L2覆盖原8个batch、Retired/Failed相关合同、
+0416真实fault/process矩阵、启动与immutable consumers，root严格default/
+all-features及固定ARM64 cross。不重复全workspace/production/全SDK/E2E。
