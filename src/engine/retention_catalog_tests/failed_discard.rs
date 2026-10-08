@@ -128,8 +128,10 @@ fn mixed_failed_discard_with_independent_escaped_source_is_atomic_before_wal() {
     // reject the whole set before ANY durable or idempotency side effect.
     let error = discard(&db, "discard-shared-pin", &[Generation(1), Generation(2)])
         .expect_err("generic discard committed while an independent escaped source was live");
-    assert_eq!(error.code, "ARTIFACT_GENERATION_BUSY");
-    assert!(error.retryable);
+    assert!(
+        matches!(&error, Error::Backpressure { code, .. } if code == "ARTIFACT_GENERATION_BUSY"),
+        "{error:?}"
+    );
     assert_eq!(db.wal.lock().unwrap().snapshot().head, 6);
     assert_eq!(db.storage.head().unwrap(), CommitSeq(6));
     assert_eq!(state_snapshot(), original_state);
