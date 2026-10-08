@@ -1,13 +1,13 @@
 use std::{
     fs::{File, OpenOptions},
     io::{Read, Write},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 use cognivium_common::{Result, StableError};
 use cognivium_resource_governor::{
     DeviceIoGovernor, IoContext,
-    stream_io::{GovernedReader, GovernedWriter, metadata_operation},
+    stream_io::{GovernedReader, GovernedWriter, metadata_operation, metadata_result_operation},
 };
 
 use crate::{error, io_error, memory::ArtifactLoadReservation};
@@ -81,19 +81,39 @@ pub(crate) fn rename_no_replace(
     governor: &DeviceIoGovernor,
     context: IoContext,
 ) -> Result<bool> {
-    metadata(governor, context, || {
-        match rustix::fs::renameat_with(
-            rustix::fs::CWD,
-            source,
-            rustix::fs::CWD,
-            target,
-            rustix::fs::RenameFlags::NOREPLACE,
-        ) {
-            Ok(()) => Ok(true),
-            Err(rustix::io::Errno::EXIST | rustix::io::Errno::NOTEMPTY) => Ok(false),
-            Err(value) => Err(std::io::Error::from_raw_os_error(value.raw_os_error())),
+    metadata(governor, context, || rename_no_replace_raw(source, target))
+}
+
+/// Samples destination identity only after metadata admission, never during wait.
+pub(crate) fn rename_no_replace_with_target(
+    source: &Path,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+    target: impl FnOnce() -> Result<PathBuf>,
+) -> Result<Option<PathBuf>> {
+    metadata_result_operation(governor, context, || {
+        let target = target()?;
+        if rename_no_replace_raw(source, &target).map_err(io_error)? {
+            Ok(Some(target))
+        } else {
+            Ok(None)
         }
     })
+    .map_err(component_io_error)
+}
+
+fn rename_no_replace_raw(source: &Path, target: &Path) -> std::io::Result<bool> {
+    match rustix::fs::renameat_with(
+        rustix::fs::CWD,
+        source,
+        rustix::fs::CWD,
+        target,
+        rustix::fs::RenameFlags::NOREPLACE,
+    ) {
+        Ok(()) => Ok(true),
+        Err(rustix::io::Errno::EXIST | rustix::io::Errno::NOTEMPTY) => Ok(false),
+        Err(value) => Err(std::io::Error::from_raw_os_error(value.raw_os_error())),
+    }
 }
 
 pub(crate) fn metadata<T>(
