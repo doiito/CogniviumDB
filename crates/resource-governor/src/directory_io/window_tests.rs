@@ -255,6 +255,79 @@ fn a_retained_lifetime_deadline_cannot_be_extended_by_either_batch_api() {
 }
 
 #[test]
+fn a_window_open_deadline_does_not_expire_the_lifecycle_reader() {
+    let root = root(1);
+    let memory = SharedMemoryBudget::new(1024 * 1024);
+    let governor = DeviceIoGovernor::new(Default::default()).unwrap();
+    let scope = operation(&governor, 100, Deadline::unbounded());
+    // A fixture-only opening deadline, not an extension of a product deadline.
+    let opening = Deadline::after(Duration::from_secs(1));
+    let mut reader = scope
+        .run(|| {
+            GovernedDirectory::open_for_window(
+                root.path(),
+                &governor,
+                IoContext::maintenance(),
+                &memory,
+                opening,
+            )
+        })
+        .unwrap();
+    assert!(reader.deadline.is_none());
+    while opening.check().is_ok() {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let before = scope.receipt().unwrap();
+    let mut expired = ResourceBudget::new(2, 0, opening);
+    assert_eq!(
+        scope
+            .run(|| reader.next_batch_with_budget(64, &mut expired))
+            .unwrap_err()
+            .code,
+        "DEADLINE_EXCEEDED"
+    );
+    assert_eq!(expired.remaining_candidates(), 2);
+    assert_eq!(scope.receipt().unwrap(), before);
+    let mut next = work(2);
+    let batch = scope
+        .run(|| reader.next_batch_with_budget(64, &mut next))
+        .unwrap()
+        .unwrap();
+    assert_eq!(batch.entries().len(), 1);
+    assert_eq!(batch.entries()[0].name(), OsStr::new("file-0000"));
+    assert_eq!(next.remaining_candidates(), 0, "entry and admitted EOF");
+    assert!(reader.finished);
+    let receipt = scope.seal().unwrap();
+    assert_eq!(receipt.metadata_operations, 2, "no reopening or prefix rescan");
+    assert_eq!(receipt.completed_read_bytes, 0);
+    drop((batch, reader));
+    assert_eq!(memory.usage().used, 0);
+}
+
+#[test]
+fn expired_window_open_refuses_before_memory_or_metadata_admission() {
+    let root = root(1);
+    let memory = SharedMemoryBudget::new(0);
+    let governor = DeviceIoGovernor::new(Default::default()).unwrap();
+    let scope = operation(&governor, 100, Deadline::unbounded());
+    assert_eq!(
+        scope
+            .run(|| GovernedDirectory::open_for_window(
+                root.path(),
+                &governor,
+                IoContext::maintenance(),
+                &memory,
+                Deadline::after(Duration::ZERO),
+            ))
+            .unwrap_err()
+            .code,
+        "DEADLINE_EXCEEDED"
+    );
+    assert_eq!(scope.seal().unwrap().metadata_operations, 0);
+    assert_eq!(memory.usage().peak, 0);
+}
+
+#[test]
 fn a_metadata_refusal_fences_the_budgeted_reader_without_advancing_candidates() {
     let root = root(65);
     let memory = SharedMemoryBudget::new(1024 * 1024);
