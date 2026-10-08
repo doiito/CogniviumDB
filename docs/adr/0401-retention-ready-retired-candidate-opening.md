@@ -72,3 +72,18 @@ Active包装保持原默认cap及配置验证，创建原启动预算后委托�
 共通artifact lease/原子reclaim、Ready前WAL恢复/历史父预算、公开控制及quarantine树
 清理、真实模型/质量/RSS/P99、配对性能、双原生/互换、物理HDD/断电、安全与长稳
 继续独立推进；原始方案的所有功能目标不变，production-complete execution_ready=false。
+
+## 5. 首轮实际失败与观测细化
+
+checked.C4bK7SPf组件156项通过，Engine夹具回调漏包装Result，04:05:33 UTC编译退出101；
+原源码/新文件归档/命令/日志及终态保留，不计Engine通过。包装后checked.CV0gKrxC组件
+156项通过且Engine编译通过；两项新候选测试于04:10:43 UTC均失败：options缺少必填
+version，另一个全设备metadata计数在观测期间增加6。完整原快照保留，后续阶段未执行。
+
+实际最小options是{"version":1}，使用工厂已验证的规范输入，不绕过parser接受{}。
+db.metrics会独立观察各域容量；其他数据库/线程还可能共享真实设备governor，设备总量
+不能证明一个请求的零I/O。夹具改用既有实际DeviceIoScopedOperation：只把候选调用
+包在run内，seal后断言该同账户请求metadata/data为零；指标读取在scope外，不修改
+生产准入或用独立假governor。Observer自身内存从原同一父池计费，压力在它创建后
+占满剩余预算，释放observer与压力后恢复原baseline。预算仍由原调用方逐阶段共享。
+零I/O断言不删除、不放宽为允许少量metadata，三类生命周期真实成功场景不改为mock。
