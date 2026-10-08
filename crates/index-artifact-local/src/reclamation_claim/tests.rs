@@ -376,6 +376,21 @@ fn claim_parent_rejection_precedes_metadata_and_invalid_identity_precedes_charge
 #[test]
 fn readonly_and_exhausted_metadata_scopes_cannot_acquire_mutating_claims() {
     let fixture = Fixture::new();
+    let reader = LocalArtifactStore::open_existing_read_only_with_resources(
+        fixture.root.path(),
+        fixture.store.device_io.clone(),
+        ArtifactLoadMemory::new(fixture.parent.clone()),
+    )
+    .unwrap();
+    let before = fixture.store.device_io.snapshot().unwrap();
+    assert_eq!(
+        reader
+            .claim_reclamation(&artifact_key(1), fixture.digest(), &mut fixture.budget())
+            .unwrap_err()
+            .code,
+        "ARTIFACT_READ_ONLY"
+    );
+    assert_eq!(fixture.store.device_io.snapshot().unwrap(), before);
     let memory = SharedMemoryBudget::new(OPERATION_OBSERVER_MEMORY_BYTES);
     let limits = DeviceIoOperationLimits {
         maximum_admitted_data_bytes: fixture.manifest_len() + 1,
@@ -422,6 +437,50 @@ fn readonly_and_exhausted_metadata_scopes_cannot_acquire_mutating_claims() {
     assert_eq!(fixture.bytes_read(), before);
     fixture.no_quarantine();
     fixture.quiet();
+}
+
+#[test]
+fn exact_inventory_cap_and_one_extra_entry_preserve_bounded_receipts_and_quanta() {
+    for (extra, certifiable) in [
+        (crate::MAX_ARTIFACT_FILES - 2, true),
+        (crate::MAX_ARTIFACT_FILES - 1, false),
+    ] {
+        let fixture = Fixture::new();
+        // Three original entries; zero-length extra files exercise the exact
+        // flat-inventory limit without reading or retaining a payload corpus.
+        for index in 0..extra {
+            fs::write(fixture.directory().join(format!("extra-{index:05}")), []).unwrap();
+        }
+        let claim = fixture
+            .store
+            .claim_reclamation(&artifact_key(1), fixture.digest(), &mut fixture.budget())
+            .unwrap();
+        let expected = if certifiable {
+            fixture.manifest_len()
+                + files()
+                    .values()
+                    .map(|bytes| bytes.len() as u64)
+                    .sum::<u64>()
+        } else {
+            0
+        };
+        let before = fixture.store.device_io.snapshot().unwrap();
+        let before_read = fixture.bytes_read();
+        assert_eq!(
+            claim.quarantine("inventory-boundary").unwrap().moved_bytes,
+            expected
+        );
+        let after = fixture.store.device_io.snapshot().unwrap();
+        // Two inode checks + open + ceil(4097/64) batches + rename + two syncs.
+        let batches = (crate::MAX_ARTIFACT_FILES + 1).div_ceil(64) as u64;
+        assert_eq!(
+            after.classes[&IoClass::Maintenance].metadata_admitted_total
+                - before.classes[&IoClass::Maintenance].metadata_admitted_total,
+            batches + 6
+        );
+        assert_eq!(fixture.bytes_read(), before_read);
+        fixture.quiet();
+    }
 }
 
 #[test]

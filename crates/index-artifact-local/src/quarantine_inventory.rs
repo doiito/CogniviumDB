@@ -24,7 +24,7 @@ pub(crate) fn bytes(
                     let Some(entry) = reader.next().transpose().map_err(io_error)? else {
                         return Ok((count, bytes, true, true));
                     };
-                    if entries + count >= MAX_ARTIFACT_FILES + 1 {
+                    if entries + count > MAX_ARTIFACT_FILES {
                         return Ok((count, 0, true, false));
                     }
                     let metadata = std::fs::symlink_metadata(entry.path()).map_err(io_error)?;
