@@ -86,3 +86,8 @@ TreeCleanup须在首次有效advance保留原governor handle；以后先校验sh
 不同域/显式绑定拒绝零I/O/零candidate，原owner仍可继续。保存base句柄时依原合法TLS
 窗口计量，保存captured句柄时保留原账户，sealed后即使reader已释放也不能换回base绕过。
 此字段是原预付控制结构的一部分，不创建observer、scope或新的设备域/无限预算。
+
+补充真实进程门禁：MemberRemoved第65次、MarkerRemoved、RootRemoved三个边界，
+各执行独立Exit/SIGTERM/SIGKILL，共9场；用testkit ChildGuard、30秒原有等待与
+真实signal/wait回收。父复核剩余成员/marker、实际重开sweep、外部generation哨兵
+和费用归零；已rmdir的场景不虚报新purged/bytes。此项不是物理断电或根候选恢复完成。
