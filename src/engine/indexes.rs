@@ -166,6 +166,10 @@ impl Database {
                 artifact,
             } => {
                 published_key = Some(key.clone());
+                #[cfg(test)]
+                super::index_artifact_memory_tests::after_publication(
+                    self.artifact_store.load_memory_budget(),
+                );
                 let reopened = match open_published_generation(
                     &self.artifact_store,
                     &self.index_memory,

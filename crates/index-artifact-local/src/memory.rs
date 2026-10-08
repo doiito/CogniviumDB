@@ -70,6 +70,10 @@ impl ArtifactLoadMemory {
         Self::new(SharedMemoryBudget::new(limit))
     }
 
+    pub(crate) fn budget(&self) -> &SharedMemoryBudget {
+        &self.budget
+    }
+
     pub fn snapshot(&self) -> ArtifactLoadMemorySnapshot {
         ArtifactLoadMemorySnapshot {
             memory: self.budget.usage(),

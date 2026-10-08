@@ -4,6 +4,10 @@ use std::path::Path;
 
 use super::*;
 
+mod publication_pressure;
+use publication_pressure::PublicationPressure;
+pub(super) use publication_pressure::after_publication;
+
 fn input() -> ObservationInput {
     ObservationInput {
         subject: "entity:artifact-memory-a".into(),
@@ -101,13 +105,41 @@ fn artifact_load_charge_is_visible_and_released_after_provider_open() {
 }
 
 #[test]
-fn online_memory_rejection_returns_backpressure_without_catalog_commit() {
+fn empty_startup_rejects_one_byte_artifact_pool_without_bypassing_cleanup() {
     let directory = tempfile::tempdir().unwrap();
     let mut config = DatabaseConfig::new(directory.path());
     config.resources.index_artifact_load_hard_bytes = 1;
+    assert!(matches!(
+        Database::open(config),
+        Err(Error::Backpressure { ref code, .. }) if code == "ARTIFACT_MEMORY"
+    ));
+    let reopened = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+    assert_eq!(reopened.metrics().unwrap().commit_seq, 0);
+    assert!(
+        reopened
+            .index_generations("system", "claim-fulltext")
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn online_memory_rejection_returns_backpressure_without_catalog_commit() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut config = DatabaseConfig::new(directory.path());
+    config.resources.index_artifact_load_hard_bytes = 4 * 1024 * 1024;
     let db = Database::open(config).unwrap();
     db.ingest("tenant-a", "artifact-memory-rejection", input())
         .unwrap();
+    let head_before = db.metrics().unwrap().commit_seq;
+    let wal_head_before = db.wal.lock().unwrap().snapshot().head;
+    let parent = db.resource_governor.retained_memory().clone();
+    let pressure = PublicationPressure::arm(
+        db.artifact_store.load_memory_budget().clone(),
+        parent.clone(),
+    );
+    // Arming must not charge before real staging and publication finish.
+    assert_eq!(db.artifact_store.load_memory_budget().usage().used, 0);
 
     let error = db
         .build_index_generation(
@@ -124,6 +156,9 @@ fn online_memory_rejection_returns_backpressure_without_catalog_commit() {
         error,
         Error::Backpressure { ref code, .. } if code == "ARTIFACT_MEMORY"
     ));
+    assert_eq!(pressure.triggers(), 1);
+    assert_eq!(db.metrics().unwrap().commit_seq, head_before);
+    assert_eq!(db.wal.lock().unwrap().snapshot().head, wal_head_before);
     assert_eq!(
         db.index_generations("system", "claim-fulltext")
             .unwrap()
@@ -131,14 +166,30 @@ fn online_memory_rejection_returns_backpressure_without_catalog_commit() {
         0
     );
     let metrics = db.metrics().unwrap();
-    assert_eq!(metrics.index_artifact_load_memory.used, 0);
+    assert_eq!(metrics.index_artifact_load_memory.used, pressure.bytes());
+    assert_eq!(
+        metrics.index_artifact_load_memory.limit - metrics.index_artifact_load_memory.used,
+        1
+    );
     assert_eq!(metrics.index_artifact_load_memory_rejections, 1);
     assert_eq!(metrics.index_artifact_manifest_memory_admissions_total, 0);
     assert_eq!(metrics.index_artifact_snapshot_memory_admissions_total, 0);
     assert!(!entry_names(&directory.path().join("index-artifacts/quarantine")).is_empty());
+    assert!(entry_names(&directory.path().join("index-artifacts/generations")).is_empty());
+    let parent_before_release = parent.usage().used;
+    let pressure_bytes = pressure.bytes();
+    drop(pressure);
+    assert_eq!(db.metrics().unwrap().index_artifact_load_memory.used, 0);
+    assert_eq!(parent.usage().used, parent_before_release - pressure_bytes);
     drop(db);
+    assert_eq!(parent.usage().used, 0);
 
     let reopened = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+    assert_eq!(reopened.metrics().unwrap().commit_seq, head_before);
+    assert_eq!(
+        reopened.wal.lock().unwrap().snapshot().head,
+        wal_head_before
+    );
     reopened
         .build_index_generation(
             "system",

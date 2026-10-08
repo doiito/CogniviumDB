@@ -28,6 +28,8 @@ mod file_source;
 mod io;
 mod memory;
 #[cfg(test)]
+mod memory_budget_tests;
+#[cfg(test)]
 mod performance;
 mod quarantine;
 #[cfg(test)]
@@ -216,6 +218,14 @@ impl LocalArtifactStore {
 
     pub fn load_memory_snapshot(&self) -> ArtifactLoadMemorySnapshot {
         self.load_memory.snapshot()
+    }
+
+    /// Borrows the fixed account used by actual artifact load admissions.
+    /// Reservations also debit its existing ancestors; this does not create,
+    /// replace or resize a pool. External workload reservations are visible in
+    /// memory usage but do not increment artifact stage admission counters.
+    pub fn load_memory_budget(&self) -> &cognivium_common::SharedMemoryBudget {
+        self.load_memory.budget()
     }
 
     pub fn capacity_snapshot(&self) -> ArtifactCapacitySnapshot {
