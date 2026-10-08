@@ -14,7 +14,9 @@ const MARKS: u64 = 8;
 #[test]
 #[ignore = "production-profile CPU measurement; requires persistent COGNIVIUM_BUILD_PHASE_REPORT"]
 fn actual_build_phase_observer_cpu_ab() {
-    assert!(!cfg!(debug_assertions), "requires production profile");
+    if cfg!(debug_assertions) {
+        panic!("requires production profile");
+    }
     let (file, environment) = report_from_env("COGNIVIUM_BUILD_PHASE_REPORT").unwrap();
     let fixture = Fixture::new();
     let baseline_memory = fixture.memory.usage().used;

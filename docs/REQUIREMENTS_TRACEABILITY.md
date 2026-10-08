@@ -57,8 +57,10 @@ ADR-0401按db3cc384先设计后以1b87e2dc实现，并按c97645d6先行集成计
 catch-up，借用调用方原预算/绝对期限，不伪造Active、不自动安装或提交；230项
 专项及严格/交叉/静态/工具门禁于05:36:45 UTC退出0，见[候选验证](RETENTION_CANDIDATE_OPEN_VERIFICATION.md)。
 前四轮实际失败保留，未以放宽期限、增cap或删除零I/O断言换取通过。合并后完整软件
-新组合将按[先行计划](INTEGRATION_0401_VERIFICATION.md)冻结重验；本摘要提交时尚未
-启动，专项与已合入不等于完整链或生产完成，公开生命周期和共享lease仍开放。
+新组合按[先行计划](INTEGRATION_0401_VERIFICATION.md)以ff9cc1b8冻结重验；独立
+software.pgRORgPw完整workspace于07:13:01 UTC退出0、原ARM64交叉07:13:30 UTC
+通过，目前进入production构建，后续SDK/ABI/E2E尚未执行。主线文档在整链期间保持
+冻结，此为分支时点观察，不是完整链或生产完成；公开生命周期和共享lease仍开放。
 
 ### 历史基线与逐项证据
 
@@ -70,6 +72,12 @@ Catalog43/paged105/跨crate2/runtime12项通过。两轮默认Retention均32通�
 固定ARM64交叉/静态/工具补充门禁于06:38:08 UTC退出0，见[废弃验证](RETENTION_FAILED_DISCARD_VERIFICATION.md)。
 尚未合入，不记为公开生命周期或物理删除完成；主线ff9cc1b8完整链独立
 冻结运行，不包含本实现，也不能以本分支失败或通过替代它的实际结果。
+
+ADR-0404按9dfd5d33先设计、b00ef04b实现共通固定栈阶段记录器与原构建夹具的
+实际账本观察，原10秒/512 MiB/I/O/预算耗尽反例和默认并发不变。共通4项及实际
+账本4项通过；首轮严格Clippy07:25:19 UTC退出101，CPU夹具常量断言写法修正后
+须独立重验。原期限/默认回归及production CPU30对尚未执行，详见[阶段设计](adr/0404-bounded-build-phase-diagnostics.md)。
+未合入，不替代ADR-0403回归失败或主线完整链；全产品execution_ready=false。
 
 分支ADR-0401的230项专项覆盖原分支源码，现已随0149b599合入；主线ADR-0402的
 220项专项和3dc95d0c完整链失败分别记账，新合并不改写原终态或相加冒充全workspace。
@@ -126,6 +134,7 @@ production全目标/全特性构建于11:17:31 UTC退出0；SDK、C ABI及SDK/da
 | 单样本容量语义 ADR-0402 | e25f6f7c先行设计，4a2ab512实现唯一checked转换；220项专项、严格Clippy、原ARM64交叉及静态/工具门禁通过，见[验证](FILESYSTEM_CAPACITY_OBSERVATION_VERIFICATION.md) | 新完整组合待验；真实两个公开API和absent path仍执行；不缓存旧样本、不放宽容量/ENOSPC或性能门禁 |
 | 真实生命周期候选 ADR-0401 | db3cc384先行设计，1b87e2dc实现并以0149b599合入a4a34005；230项专项与严格Clippy/固定ARM64交叉/静态/工具门禁通过，见[验证](RETENTION_CANDIDATE_OPEN_VERIFICATION.md) | 新完整组合待验；不是完整公开控制面，shared lease、Ready恢复/历史父预算、verified-prefix和HTTP/SDK/MCP lifecycle仍开放 |
 | 失败代际耐久废弃 ADR-0403 | 2bf68cc9/a00d4b61先行设计，4bd4ba0e实现；新Catalog6/真实Engine3、完整组件及41项补充回归/严格Clippy/原ARM64交叉/静态/工具门禁通过，见[验证](RETENTION_FAILED_DISCARD_VERIFICATION.md) | 独立分支未合入；两轮默认Retention32通过/1期限失败，定向通过不抵消失败；公开控制/lease/物理协调及完整新组合待实现或验收 |
+| 有界构建阶段诊断 ADR-0404 | 9dfd5d33先设计，b00ef04b实现；共通4/实际账本4项通过，不新建资源池或重置期限 | 首轮严格Clippy失败已保留，原期限/默认Retention与production CPU30对待重验；未合入，不记产品性能或原回归失败已关闭 |
 | 全产品生产验收 | 未完成，完整profile仍为 `execution_ready=false` | 原生ARM64/双向互换、物理HDD、真实模型质量/RSS/尾延迟、故障与24h/7d/30d长稳、独立安全门禁等仍开放 |
 
 ADR-0387设计以`d1a2684c`提交并推送，`e69461bc`先行细化分页/统计合同。主线`d8268777`已实现Catalog next-generation、
