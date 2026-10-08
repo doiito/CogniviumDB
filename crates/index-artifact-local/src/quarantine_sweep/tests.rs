@@ -12,11 +12,11 @@ use cognivium_testkit::fault::FaultAction;
 use super::*;
 use crate::{ArtifactLoadMemory, generation_lock::GenerationProtection};
 
-fn work(n: usize) -> ResourceBudget {
+pub(super) fn work(n: usize) -> ResourceBudget {
     ResourceBudget::new(n, 17, Deadline::unbounded())
 }
 
-fn name(id: u64, age: u64) -> String {
+pub(super) fn name(id: u64, age: u64) -> String {
     format!(
         "q-{}-g-{id:020}-{}-t-{age:020}",
         "a".repeat(64),
@@ -24,7 +24,7 @@ fn name(id: u64, age: u64) -> String {
     )
 }
 
-fn fixture(n: u64) -> (tempfile::TempDir, LocalArtifactStore, SharedMemoryBudget) {
+pub(super) fn fixture(n: u64) -> (tempfile::TempDir, LocalArtifactStore, SharedMemoryBudget) {
     let root = tempfile::tempdir().unwrap();
     let parent = SharedMemoryBudget::new(4 * 1024 * 1024);
     let store = LocalArtifactStore::open_with_resources(

@@ -601,6 +601,20 @@ impl ArtifactStore for LocalArtifactStore {
         )?))
     }
 
+    fn begin_owned_quarantine_sweep(
+        &self,
+        before_unix_millis: u64,
+        limit: u32,
+        budget: &mut cognivium_common::ResourceBudget,
+    ) -> Result<Box<dyn cognivium_index_api::ArtifactQuarantineSweep + 'static>> {
+        Ok(Box::new(quarantine_sweep::SweepOwner::begin_owned(
+            self,
+            before_unix_millis,
+            limit,
+            budget,
+        )?))
+    }
+
     fn begin_reclamation_recovery<'a>(
         &'a self,
         budget: &'a mut cognivium_common::ResourceBudget,
@@ -827,6 +841,18 @@ mod tests {
             "ARTIFACT_READ_ONLY"
         );
         assert_eq!(std::fs::read(manifest_path).unwrap(), before);
+        let mut owned_budget =
+            cognivium_common::ResourceBudget::new(1, 0, cognivium_common::Deadline::unbounded());
+        let before = reader.device_io.snapshot();
+        assert_eq!(
+            reader
+                .begin_owned_quarantine_sweep(0, 1, &mut owned_budget)
+                .unwrap_err()
+                .code,
+            "ARTIFACT_READ_ONLY"
+        );
+        assert_eq!(owned_budget.remaining_candidates(), 1);
+        assert_eq!(reader.device_io.snapshot(), before);
         assert!(!reader.generation_path(&artifact_key(2)).unwrap().exists());
     }
 

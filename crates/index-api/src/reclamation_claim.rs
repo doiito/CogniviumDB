@@ -91,4 +91,19 @@ mod tests {
         assert_eq!(budget.remaining_candidates(), 1);
         assert_eq!(budget.remaining_io_bytes(), 64);
     }
+
+    #[test]
+    fn legacy_adapter_cannot_fallback_to_an_owned_sweep_or_consume_budget() {
+        let adapter: &dyn ArtifactStore = &LegacyAdapter;
+        let mut budget = ResourceBudget::new(1, 64, Deadline::unbounded());
+        assert_eq!(
+            adapter
+                .begin_owned_quarantine_sweep(42, 1, &mut budget)
+                .unwrap_err()
+                .code,
+            "ARTIFACT_OWNED_QUARANTINE_SWEEP_UNSUPPORTED"
+        );
+        assert_eq!(budget.remaining_candidates(), 1);
+        assert_eq!(budget.remaining_io_bytes(), 64);
+    }
 }

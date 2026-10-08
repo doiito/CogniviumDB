@@ -883,6 +883,21 @@ pub trait ArtifactStore: Send + Sync + std::fmt::Debug {
         ))
     }
 
+    /// Creates an independently owned cursor with the same bounded sweep
+    /// semantics. Retained handles must share the original resource domains;
+    /// ownership never extends or replaces a captured operation account.
+    fn begin_owned_quarantine_sweep(
+        &self,
+        _before_unix_millis: u64,
+        _limit: u32,
+        _budget: &mut ResourceBudget,
+    ) -> Result<Box<dyn ArtifactQuarantineSweep + 'static>> {
+        Err(StableError::new(
+            "ARTIFACT_OWNED_QUARANTINE_SWEEP_UNSUPPORTED",
+            "artifact store does not support owned bounded quarantine sweeps",
+        ))
+    }
+
     /// Establishes protected two-parent durability before classifying absent
     /// sources. The budget remains exclusively borrowed until the owner drops.
     fn begin_reclamation_recovery<'a>(

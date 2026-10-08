@@ -18,5 +18,8 @@ pub struct ArtifactSweepProgress {
 /// Captured operation accounts cannot be replaced after expiry or sealing.
 pub trait ArtifactQuarantineSweep: std::fmt::Debug + Send {
     fn reserved_memory_bytes(&self) -> usize;
+    /// Pure observation, including after errors/unwind. Reports only completed
+    /// durability barriers; it does not authorize further I/O or clear a fence.
+    fn progress(&self) -> ArtifactSweepProgress;
     fn advance(&mut self, budget: &mut ResourceBudget) -> Result<ArtifactSweepProgress>;
 }

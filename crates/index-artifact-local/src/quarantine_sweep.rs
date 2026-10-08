@@ -18,10 +18,14 @@ use crate::{
 };
 
 mod deletion;
+mod owned;
+#[cfg(test)]
+mod owned_tests;
 mod scanning;
 mod selection;
 #[cfg(test)]
 mod tests;
+use owned::StoreOwner;
 use selection::Candidate;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,7 +46,7 @@ struct Active {
 
 #[derive(Debug)]
 pub(crate) struct SweepOwner<'a> {
-    store: &'a LocalArtifactStore,
+    store: StoreOwner<'a>,
     governor: DeviceIoGovernor,
     context: IoContext,
     root: PathBuf,
@@ -99,7 +103,7 @@ impl<'a> SweepOwner<'a> {
         heap.try_reserve_exact(limit as usize)
             .map_err(|_| error("ARTIFACT_MEMORY", "sweep candidate allocation failed"))?;
         Ok(Self {
-            store,
+            store: StoreOwner::Borrowed(store),
             governor,
             context: store.io_context(),
             root: store.root.join("quarantine"),
@@ -122,6 +126,12 @@ impl<'a> SweepOwner<'a> {
             memory,
         })
     }
+}
+
+impl ArtifactQuarantineSweep for SweepOwner<'_> {
+    fn reserved_memory_bytes(&self) -> usize {
+        self.memory.bytes()
+    }
 
     fn progress(&self) -> ArtifactSweepProgress {
         ArtifactSweepProgress {
@@ -133,13 +143,6 @@ impl<'a> SweepOwner<'a> {
             report: self.report,
         }
     }
-}
-
-impl ArtifactQuarantineSweep for SweepOwner<'_> {
-    fn reserved_memory_bytes(&self) -> usize {
-        self.memory.bytes()
-    }
-
     fn advance(&mut self, budget: &mut ResourceBudget) -> Result<ArtifactSweepProgress> {
         preflight(budget)?;
         let deadline = self.governor.write_operation_deadline(budget.deadline())?;
@@ -150,7 +153,7 @@ impl ArtifactQuarantineSweep for SweepOwner<'_> {
             return Ok(self.progress());
         }
         let namespace = QuarantineNamespace::acquire(
-            self.store,
+            &self.store,
             io::OperationIo {
                 governor: &self.governor,
                 context: self.context,

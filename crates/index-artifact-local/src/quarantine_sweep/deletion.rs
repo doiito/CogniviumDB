@@ -91,7 +91,7 @@ impl SweepOwner<'_> {
             })
             .map_err(map_error)?;
         if report.complete {
-            namespace.sync_quarantine(self.store)?;
+            namespace.sync_quarantine(&self.store)?;
             budget.check_deadline()?;
             let purged = self
                 .report
