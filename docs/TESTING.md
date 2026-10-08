@@ -13,6 +13,13 @@
 执行前按[日常执行卡](REGRESSION_STRATEGY.md#日常执行卡)选择范围并登记升级理由；
 模块闭环运行受影响E2E，稳定集成才运行全客户端/全配置矩阵。
 
+ADR-0424后台purge专项覆盖Local `quarantine_sweep::background_tests`、API可选
+能力拒绝、Engine `artifact_purge::tests`、daemon `artifact_purge_options::tests`，
+以及`tests/background_purge_e2e.rs`的真实daemon HTTP/重启/自动worker。
+实际新增21/相关59项分阶段取得有效结果，见[后台专项记录](BACKGROUND_ARTIFACT_PURGE_VERIFICATION.md)；
+只补原失败和受影响范围，不将其称为全workspace/production/L3或性能认证。
+默认disabled和全部N边界见[运维](BACKGROUND_ARTIFACT_PURGE.md)。
+
 长期隔离清理游标按[ADR-0423专项](OWNED_QUARANTINE_SWEEP_VERIFICATION.md)验证
 原store释放后的Send/'static续跑、原父extra fee准入与释放、共享故障hook、
 累计完整屏障收据和sealed账户拒绝；借用/sync及实际Engine消费者执行一次L2。

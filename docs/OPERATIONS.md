@@ -246,6 +246,12 @@ Claim 图逻辑索引名为 `claim-graph`。生产环境应显式 build/activate
 
 持久全文/向量 delta 超限后，已确认写入仍保留在权威存储，失败 channel 会立即切到精确 oracle 并进入 rebuild queue。用 system 身份读取 `GET /v1/indexes/health` 检查实际 runtime/catalog generation、reason 和 retry 时间；`POST /v1/indexes/maintenance/run` 可执行一个有界任务。服务默认每 1,000ms 调度一次，可用 `COGNIVIUM_INDEX_MAINTENANCE_INTERVAL_MS=0` 禁用自动 tick 以配合人工维护窗口。持续 `blocked` 表示 provider config 与当前数据不兼容，需要构建显式新配置；不要反复重启规避。
 
+ADR-0424可在同一维护入口显式启用[后台隔离清理](BACKGROUND_ARTIFACT_PURGE.md)。
+默认关闭、grace默认一年；每tick只推进一窗，空rebuild队列也能推进。
+缩短全局grace会提前删除旧隔离目标，不是持久逐代保留承诺。响应中的
+attempted/success仍是rebuild结果，不表示purge全根完成；pending累计尝试不作
+live generation gauge。只读拒绝物理维护，完整生命周期与生产认证仍待完成。
+
 受管只读副本服务必须同时设置`COGNIVIUM_ACCESS_MODE=read-only-replica`与`COGNIVIUM_MANAGED_REPLICA=true`，此时`COGNIVIUM_DATA_DIR`指向由 `cognivium-replica-admin seed` 建立的受管副本根，而不是其中的数据库目录。服务取得独立服务锁、解析并完整验证 CURRENT generation；内核拒绝所有提交、checkpoint 和维护发布，服务不会启动
 索引维护 tick；`/health/ready` 只表示可读，是否可写必须查看 metrics 的 `writable`。`READ_ONLY_REPLICA`
 是非重试冲突，不能通过重复请求或重启绕过。服务默认每1,000ms只读取一次有界CURRENT指针，可用

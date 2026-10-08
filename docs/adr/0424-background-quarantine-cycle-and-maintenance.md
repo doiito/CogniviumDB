@@ -1,7 +1,7 @@
 # ADR-0424：后台隔离清理周期、公平候选与真实维护接线
 
 - 日期：2026-10-09
-- 状态：Accepted / 先行设计，实现及验证待完成
+- 状态：Accepted / opt-in 后台接线及专项已完成；完整生命周期与 L3/N 待验
 - 基线：6bd057b8；ADR-0420～0423 窗口/树/根/owned 能力
 
 ## 完整目标与计划
@@ -98,3 +98,12 @@ Local mode/scan/delete/background 子模块；Engine artifact_purge/config/coord
 冻结候选及实际程序SHA绑定到真实handle终态，命令/输入/环境/编译wall分列。
 原1ms及Retired并发根因、历史费用、旧fallback、公开控制和完整N仍开放，
 execution_ready=false，不缩减全产品目标。
+
+## 实际落地
+
+按本设计以d5bf6596实施；252e5069修正独立CLI参数身份后，最终真实daemon
+两项受限E2E经批准本机loopback于2026-10-08 23:34:10 UTC终态0。
+新21项及59项受影响覆盖分别取得有效结果，不拼接为全产品L3；所有编译、
+夹具、CLI及权限失败保留，修正只补受影响范围。见[专项证据](../BACKGROUND_ARTIFACT_PURGE_VERIFICATION.md)
+及[运维边界](../BACKGROUND_ARTIFACT_PURGE.md)。默认仍显式关闭，部分删除后
+长期busy的in-flight公平调度、持久逐代grace和完整生产认证未完成。
