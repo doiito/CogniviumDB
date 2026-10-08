@@ -11,6 +11,14 @@ pub struct ArtifactExportView {
     pub(crate) _generation_guard: Arc<crate::generation_lock::GenerationProtection>,
 }
 
+impl ArtifactExportView {
+    /// Opaque owned pin for copying the validated source inventory. It cannot
+    /// expose a descriptor, unlock the guard or change its physical identity.
+    pub fn source_owner(&self) -> Arc<dyn std::fmt::Debug + Send + Sync> {
+        self._generation_guard.clone()
+    }
+}
+
 impl LocalArtifactStore {
     pub fn export_view(
         &self,

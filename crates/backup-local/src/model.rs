@@ -103,6 +103,7 @@ pub struct BackupSource {
 pub struct BackupPlan {
     pub(crate) sources: BTreeMap<String, BackupSource>,
     pub(crate) limits: BackupLimits,
+    pub(crate) source_owners: Option<crate::source_owners::SourceOwners>,
 }
 
 #[derive(Debug, Clone)]
@@ -159,7 +160,34 @@ impl BackupPlan {
         Ok(Self {
             sources: BTreeMap::new(),
             limits,
+            source_owners: None,
         })
+    }
+
+    /// Enables opaque source ownership using the caller's existing parent.
+    /// This does not replace the caller's snapshot-consistency protocol.
+    pub fn with_source_owner_memory(
+        mut self,
+        parent: &cognivium_common::SharedMemoryBudget,
+    ) -> Result<Self> {
+        if self.source_owners.is_some() {
+            return Err(limit("backup source owner memory is already configured"));
+        }
+        self.source_owners = Some(crate::source_owners::SourceOwners::new(
+            parent,
+            self.limits.max_files,
+        )?);
+        Ok(self)
+    }
+
+    pub fn retain_source_owner(
+        &mut self,
+        owner: std::sync::Arc<dyn fmt::Debug + Send + Sync>,
+    ) -> Result<()> {
+        self.source_owners
+            .as_mut()
+            .ok_or_else(|| limit("backup source owner memory is not configured"))?
+            .push(owner)
     }
     pub fn add(&mut self, relative: String, source: BackupSource) -> Result<()> {
         validate_name(&relative, &self.limits)?;

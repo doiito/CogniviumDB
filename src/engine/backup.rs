@@ -109,6 +109,8 @@ fn add_artifact_generation(
             retryable,
         })
     })?;
+    plan.retain_source_owner(view.source_owner())
+        .map_err(backup_error)?;
     for (relative, (source, integrity)) in view.files {
         add_source(
             plan,
@@ -171,6 +173,7 @@ pub(super) fn backup_error(error: StableError) -> Error {
 
 #[cfg(test)]
 mod tests {
+    mod generation_pins;
     use std::time::Duration;
 
     use cognivium_common::{Deadline, SharedMemoryBudget};

@@ -28,7 +28,11 @@ impl Database {
             (wal.backup_files()?, snapshot, wal.recovery_memory().clone())
         };
         let storage_backup = self.storage.backup_view().map_err(storage_error)?;
-        let mut plan = BackupPlan::new(BackupLimits::default()).map_err(backup_error)?;
+        let mut plan = BackupPlan::new(BackupLimits::default())
+            .and_then(|plan| {
+                plan.with_source_owner_memory(self.artifact_store.load_memory_budget())
+            })
+            .map_err(backup_error)?;
         add_fixed_files(self, &mut plan)?;
         add_wal_files(self, &mut plan, &wal_snapshot, wal_files)?;
         add_storage_files(
