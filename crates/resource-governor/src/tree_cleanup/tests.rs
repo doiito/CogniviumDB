@@ -516,6 +516,18 @@ fn a_captured_reader_cannot_escape_its_sealed_operation_account() {
             )
             .unwrap_err()
             .code,
+        "TREE_CLEANUP_ACCOUNT"
+    );
+    assert_eq!(
+        cleaner
+            .advance(
+                &captured,
+                IoContext::maintenance(),
+                &mut work(1),
+                |_| Ok(())
+            )
+            .unwrap_err()
+            .code,
         "IO_OPERATION_SEALED"
     );
     assert_eq!(cleaner.report.removed_members, 0);

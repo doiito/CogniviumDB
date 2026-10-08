@@ -7,6 +7,9 @@ use cognivium_testkit::fault::FaultAction;
 
 use crate::{LocalArtifactStore, MANIFEST_FILE};
 
+#[cfg(unix)]
+mod process;
+
 fn fixture(files: usize) -> (tempfile::TempDir, LocalArtifactStore, std::path::PathBuf) {
     let root = tempfile::tempdir().unwrap();
     let store = LocalArtifactStore::open(root.path()).unwrap();
