@@ -207,7 +207,7 @@ required-features = ["hdd-benchmark"]
 
 [features]
 default = []
-fault-injection = ["cognivium-external-sort/fault-injection", "cognivium-storage-local/fault-injection", "cognivium-wal/fault-injection", "cognivium-backup-local/fault-injection", "cognivium-recovery-pack-local/fault-injection", "cognivium-replication-local/fault-injection", "cognivium-soak-certification/fault-injection", "dep:cognivium-testkit"]
+fault-injection = ["cognivium-external-sort/fault-injection", "cognivium-storage-local/fault-injection", "cognivium-index-artifact-local/fault-injection", "cognivium-wal/fault-injection", "cognivium-backup-local/fault-injection", "cognivium-recovery-pack-local/fault-injection", "cognivium-replication-local/fault-injection", "cognivium-soak-certification/fault-injection", "dep:cognivium-testkit"]
 hdd-benchmark = ["cognivium-replication-local/fault-injection", "dep:cognivium-testkit"]
 
 [dependencies]

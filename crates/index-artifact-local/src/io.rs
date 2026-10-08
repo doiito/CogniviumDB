@@ -170,8 +170,25 @@ pub(crate) fn sync_directory_with_deadline(
     context: IoContext,
     deadline: Option<Deadline>,
 ) -> Result<()> {
-    metadata_with_deadline(governor, context, deadline, || {
-        OpenOptions::new().read(true).open(path)?.sync_all()
+    sync_directory_before(path, governor, context, deadline, || Ok(()))
+}
+
+/// Runs the callback only inside the original metadata admission. Default
+/// callers use an empty callback; fault builds can exercise syscall refusal.
+pub(crate) fn sync_directory_before(
+    path: &Path,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+    deadline: Option<Deadline>,
+    before: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    metadata_result_with_deadline(governor, context, deadline, || {
+        before()?;
+        OpenOptions::new()
+            .read(true)
+            .open(path)
+            .and_then(|directory| directory.sync_all())
+            .map_err(io_error)
     })
 }
 

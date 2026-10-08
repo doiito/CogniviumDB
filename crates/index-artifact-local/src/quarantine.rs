@@ -89,6 +89,8 @@ fn move_generation_locked(
     let reason = Digest::blake3(reason.as_bytes());
     let destination =
         io::rename_no_replace_with_target_deadline(source, device_io, context, deadline, || {
+            #[cfg(any(test, feature = "fault-injection"))]
+            store.hit_reclamation_fault(crate::ReclamationFaultPoint::BeforeRename)?;
             let millis = system_time_millis(SystemTime::now())?;
             Ok(store.root.join("quarantine").join(format!(
                 "q-{}-g-{:020}-{}-t-{millis:020}",
@@ -98,13 +100,34 @@ fn move_generation_locked(
             )))
         })?
         .ok_or_else(|| error("QUARANTINE_EXISTS", "quarantine target already exists"))?;
-    io::sync_directory_with_deadline(
+    #[cfg(any(test, feature = "fault-injection"))]
+    store.hit_reclamation_fault(crate::ReclamationFaultPoint::Renamed)?;
+    io::sync_directory_before(
         &store.root.join("generations"),
         device_io,
         context,
         deadline,
+        || {
+            #[cfg(any(test, feature = "fault-injection"))]
+            store.hit_reclamation_fault(crate::ReclamationFaultPoint::BeforeGenerationsSync)?;
+            Ok(())
+        },
     )?;
-    io::sync_directory_with_deadline(&store.root.join("quarantine"), device_io, context, deadline)?;
+    #[cfg(any(test, feature = "fault-injection"))]
+    store.hit_reclamation_fault(crate::ReclamationFaultPoint::GenerationsSynced)?;
+    io::sync_directory_before(
+        &store.root.join("quarantine"),
+        device_io,
+        context,
+        deadline,
+        || {
+            #[cfg(any(test, feature = "fault-injection"))]
+            store.hit_reclamation_fault(crate::ReclamationFaultPoint::BeforeQuarantineSync)?;
+            Ok(())
+        },
+    )?;
+    #[cfg(any(test, feature = "fault-injection"))]
+    store.hit_reclamation_fault(crate::ReclamationFaultPoint::QuarantineSynced)?;
     // Moving corrupt content succeeds even when its bounded byte inventory cannot be certified.
     let moved_bytes = inventory.unwrap_or_else(|| checked_tree_bytes(&destination).unwrap_or(0));
     Ok(ArtifactQuarantineReceipt { moved_bytes })

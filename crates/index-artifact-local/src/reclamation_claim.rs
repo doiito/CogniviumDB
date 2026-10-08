@@ -56,6 +56,8 @@ impl<'a> BoundReclamationClaim<'a> {
         let manifest = crate::bound_manifest::load(store, &directory, key, digest, Some(budget))?;
         drop(manifest);
         budget.check_deadline()?;
+        #[cfg(any(test, feature = "fault-injection"))]
+        store.hit_reclamation_fault(crate::ReclamationFaultPoint::ClaimBound)?;
         Ok(Self {
             store,
             key: key.clone(),

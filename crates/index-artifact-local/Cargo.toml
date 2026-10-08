@@ -5,7 +5,12 @@ edition = "2024"
 rust-version = "1.98.1"
 license = "Apache-2.0"
 
+[features]
+default = []
+fault-injection = ["dep:cognivium-testkit"]
+
 [dependencies]
+cognivium-testkit = { path = "../testkit", optional = true }
 blake3 = "1.8.5"
 cognivium-common = { path = "../common" }
 cognivium-file-lock = { path = "../file-lock" }

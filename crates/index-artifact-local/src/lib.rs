@@ -41,12 +41,16 @@ mod quarantine_tests;
 mod range_metrics;
 mod range_open;
 mod reclamation_claim;
+#[cfg(any(test, feature = "fault-injection"))]
+mod reclamation_faults;
 mod staging;
 mod stream_publish;
 pub use capacity::{ArtifactCapacityKind, ArtifactCapacityPlan, ArtifactCapacitySnapshot};
 pub use export::ArtifactExportView;
 pub use memory::{ArtifactLoadMemory, ArtifactLoadMemorySnapshot};
 pub use range_metrics::ArtifactRangeReadSnapshot;
+#[cfg(any(test, feature = "fault-injection"))]
+pub use reclamation_faults::{ReclamationFaultController, ReclamationFaultPoint};
 
 const MANIFEST_FILE: &str = "MANIFEST.json";
 pub const MAX_MANIFEST_BYTES: usize = 4 * 1024 * 1024;
@@ -69,6 +73,8 @@ pub struct LocalArtifactStore {
     load_memory: ArtifactLoadMemory,
     fallback_io_context: IoContext,
     read_only: bool,
+    #[cfg(any(test, feature = "fault-injection"))]
+    reclamation_faults: ReclamationFaultController,
     #[cfg(test)]
     failure: Mutex<Option<PublishFailure>>,
     #[cfg(test)]
@@ -196,6 +202,8 @@ impl LocalArtifactStore {
             load_memory,
             fallback_io_context,
             read_only,
+            #[cfg(any(test, feature = "fault-injection"))]
+            reclamation_faults: Default::default(),
             #[cfg(test)]
             failure: Mutex::new(None),
             #[cfg(test)]

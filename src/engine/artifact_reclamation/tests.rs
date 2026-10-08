@@ -3,6 +3,13 @@ use super::*;
 use cognivium_common::SharedMemoryBudget;
 use cognivium_resource_governor::DeviceIoOperationLimits;
 
+#[cfg(feature = "fault-injection")]
+mod fault_fixture;
+#[cfg(all(unix, feature = "fault-injection"))]
+mod process;
+#[cfg(feature = "fault-injection")]
+mod quarantine_faults;
+
 fn bound_failed_db(path: &Path) -> Database {
     let db = Database::open(test_config::bounded_database_fixture(path)).unwrap();
     db.ingest("tenant-a", "base", super::super::tests::input())
