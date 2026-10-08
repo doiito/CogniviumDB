@@ -26,17 +26,12 @@ impl<'a> BoundReclamationClaim<'a> {
         crate::validate_key(key)?;
         crate::validate_digest(digest)?;
         budget.consume_candidates(1)?;
-        Self::acquire_admitted(
-            store,
-            key,
-            digest,
-            budget,
-            crate::io::OperationIo {
-                governor: &store.device_io,
-                context: store.io_context(),
-                deadline: Some(budget.deadline()),
-            },
-        )
+        let operation = crate::io::OperationIo {
+            governor: &store.device_io,
+            context: store.io_context(),
+            deadline: Some(budget.deadline()),
+        };
+        Self::acquire_admitted(store, key, digest, budget, operation)
     }
 
     pub(crate) fn acquire_admitted(
