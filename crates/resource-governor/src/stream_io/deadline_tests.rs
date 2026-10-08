@@ -280,7 +280,7 @@ fn reader_deadline_does_not_replace_scoped_byte_and_metadata_caps() {
                     &governor,
                     IoContext::maintenance(),
                     deadline(),
-                    || { panic!("cap rejection must precede closure") }
+                    || -> Result<()> { panic!("cap rejection must precede closure") }
                 )
                 .unwrap_err()
                 .code,
@@ -429,9 +429,12 @@ fn explicit_deadline_cannot_bypass_scoped_domain_or_observer_identity() {
     scope
         .run(|| {
             assert_eq!(
-                metadata_operation_until(&foreign, IoContext::maintenance(), deadline(), || {
-                    panic!("foreign operation must not execute")
-                })
+                metadata_operation_until(
+                    &foreign,
+                    IoContext::maintenance(),
+                    deadline(),
+                    || -> io::Result<()> { panic!("foreign operation must not execute") }
+                )
                 .unwrap_err()
                 .code,
                 "IO_OPERATION_DOMAIN"
@@ -441,7 +444,7 @@ fn explicit_deadline_cannot_bypass_scoped_domain_or_observer_identity() {
                     &conflicting,
                     IoContext::maintenance(),
                     deadline(),
-                    || { panic!("conflicting operation must not execute") }
+                    || -> io::Result<()> { panic!("conflicting operation must not execute") }
                 )
                 .unwrap_err()
                 .code,
