@@ -44,7 +44,8 @@ fn disk_files(root: &std::path::Path) -> BTreeMap<std::path::PathBuf, Digest> {
 #[test]
 fn terminal_invalid_writes_reject_before_wal_storage_delivery_and_idempotency() {
     let directory = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
-    let db = Database::open(test_config::bounded_database_fixture(directory.path())).unwrap();
+    let config = test_config::bounded_database_fixture(directory.path());
+    let db = Database::open(config.clone()).unwrap();
     db.ingest("tenant-a", "base", super::super::tests::input())
         .unwrap();
     commit(
@@ -66,6 +67,11 @@ fn terminal_invalid_writes_reject_before_wal_storage_delivery_and_idempotency() 
             },
         },
     );
+    // These are real Catalog/WAL fixture artifacts, not a valid paged runtime.
+    // Preserve the post-activation fence; recover before the next catalog write.
+    assert!(!db.metrics().unwrap().ready);
+    drop(db);
+    let db = Database::open(config.clone()).unwrap();
     commit(
         &db,
         "ready-next",
@@ -85,6 +91,9 @@ fn terminal_invalid_writes_reject_before_wal_storage_delivery_and_idempotency() 
             },
         },
     );
+    assert!(!db.metrics().unwrap().ready);
+    drop(db);
+    let db = Database::open(config).unwrap();
     let records = db
         .state
         .read()
