@@ -298,7 +298,10 @@ fn a_window_open_deadline_does_not_expire_the_lifecycle_reader() {
     assert_eq!(next.remaining_candidates(), 0, "entry and admitted EOF");
     assert!(reader.finished);
     let receipt = scope.seal().unwrap();
-    assert_eq!(receipt.metadata_operations, 2, "no reopening or prefix rescan");
+    assert_eq!(
+        receipt.metadata_operations, 2,
+        "no reopening or prefix rescan"
+    );
     assert_eq!(receipt.completed_read_bytes, 0);
     drop((batch, reader));
     assert_eq!(memory.usage().used, 0);
