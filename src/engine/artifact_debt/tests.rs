@@ -1,6 +1,6 @@
 use super::*;
 use cognivium_index_api::{
-    CapabilitySet, ConsistencyCapability, IndexVerificationReport, QueryCapability,
+    CapabilitySet, ConsistencyCapability, IndexVerificationReport, IndexWatermark, QueryCapability,
 };
 use cognivium_index_artifact_local::ArtifactLoadMemory;
 use cognivium_index_catalog::GenerationRecord;
