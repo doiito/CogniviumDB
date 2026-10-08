@@ -167,7 +167,7 @@ impl Database {
             .fetch_add(report.physical_pending, Ordering::Relaxed);
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "fault-injection"))]
     pub(super) fn recover_index_debt_for_test(
         &self,
         id: &IndexId,
