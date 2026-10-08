@@ -83,3 +83,19 @@ reclamation/startup/immutable consumers及strict/default/cross；中间修改先
 新namespace协议需实际并发/跨进程验证，保留原deadline/cap/并发和有限场景数。
 性能仅先记录固定sync与metadata工作量；双原生/HDD/混合干扰与原30对N认证
 仍开放，没有测量不宣称固定收益。全部原始生产目标保持，execution_ready=false。
+
+## 首轮模块反例后的细化
+
+d942544f新恢复11项/1 child忽略通过，但原Local模块105通过/2失败/4忽略：
+shared guard的ARTIFACT_CLAIM_MODE被namespace费用检查遮蔽；旧inventory精确
+计量仍为65+6，而新协议实际65+25。先保持失败/源码/程序证据，再修复：
+claim的只读mode验证提前且不做I/O；随后仍在namespace下复核source inode。
+
+私有父目录FD不会被替换/提取；open阶段各取一次dev/inode存成固定identity，
+后续只治理named metadata并比较该identity，不重复fstat不变FD。两父路径每次
+revalidate仍2次准入，错误/替换失败关闭；保留before rename及每次sync复核。
+消除6次重复fstat，消费单项共65+19：namespace open/try-lock/首次identity7，
+source identity2，三组namespace复核6，inventory open1，rename1，双sync2。
+原测试改为该逐项审计的精确19，不改任何运行quota/cap/deadline或inventory
+4097边界/64-entry量子。定点重跑两个原失败，再补未执行API/strict；新session
+测试因共享identity工具改动再次验证。未受影响105项继续绑定原实际候选。
