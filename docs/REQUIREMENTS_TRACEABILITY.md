@@ -70,14 +70,18 @@ Catalog43/paged105/跨crate2/runtime12项通过。两轮默认Retention均32通�
 分别06:21:33和06:28:04 UTC退出101；原Active fixture最终重开在原10秒期限拒绝。
 相同程序的单用例定向通过不能覆盖默认并发失败；41项资源/内存/索引/幂等及严格/
 固定ARM64交叉/静态/工具补充门禁于06:38:08 UTC退出0，见[废弃验证](RETENTION_FAILED_DISCARD_VERIFICATION.md)。
+ADR-0404新源码ecb01b5b默认Retention37项（含4个诊断测试）及废弃3、组件/41项
+回归和严格/交叉/工具于07:46:19 UTC通过；旧源码两轮失败不抹除或宣称根因修复。
 尚未合入，不记为公开生命周期或物理删除完成；主线ff9cc1b8完整链独立
 冻结运行，不包含本实现，也不能以本分支失败或通过替代它的实际结果。
 
 ADR-0404按9dfd5d33先设计、b00ef04b实现共通固定栈阶段记录器与原构建夹具的
 实际账本观察，原10秒/512 MiB/I/O/预算耗尽反例和默认并发不变。共通4项及实际
-账本4项通过；首轮严格Clippy07:25:19 UTC退出101，CPU夹具常量断言写法修正后
-须独立重验。原期限/默认回归及production CPU30对尚未执行，详见[阶段设计](adr/0404-bounded-build-phase-diagnostics.md)。
-未合入，不替代ADR-0403回归失败或主线完整链；全产品execution_ready=false。
+账本4项通过；首轮严格Clippy07:25:19 UTC退出101与冻结漂移拒绝保留。先按
+c6b51b97细化静态快照后以ecb01b5b实施，原期限/默认37、组件/41项回归及严格/
+交叉/工具07:46:19 UTC通过，见[阶段验证](RETENTION_BUILD_PHASE_VERIFICATION.md)。
+同程序3轮默认重复与production CPU30对待执行；未合入，不声称旧期限失败根因
+修复或主线完整链已通过，全产品execution_ready=false。
 
 分支ADR-0401的230项专项覆盖原分支源码，现已随0149b599合入；主线ADR-0402的
 220项专项和3dc95d0c完整链失败分别记账，新合并不改写原终态或相加冒充全workspace。
@@ -133,8 +137,8 @@ production全目标/全特性构建于11:17:31 UTC退出0；SDK、C ABI及SDK/da
 | 本轮完整组合 / 受测3dc95d0c | 静态/工具/严格Clippy及全workspace测试编译通过；workspace已停止，见[终态](INTEGRATION_0400_VERIFICATION.md) | 04:10:48 UTC阶段/runner退出101，容量夹具跨采样相等断言失败；resource-governor 66通过/1失败/4忽略；主库及后续交叉/production/SDK/ABI/MCP/E2E未执行 |
 | 单样本容量语义 ADR-0402 | e25f6f7c先行设计，4a2ab512实现唯一checked转换；220项专项、严格Clippy、原ARM64交叉及静态/工具门禁通过，见[验证](FILESYSTEM_CAPACITY_OBSERVATION_VERIFICATION.md) | 新完整组合待验；真实两个公开API和absent path仍执行；不缓存旧样本、不放宽容量/ENOSPC或性能门禁 |
 | 真实生命周期候选 ADR-0401 | db3cc384先行设计，1b87e2dc实现并以0149b599合入a4a34005；230项专项与严格Clippy/固定ARM64交叉/静态/工具门禁通过，见[验证](RETENTION_CANDIDATE_OPEN_VERIFICATION.md) | 新完整组合待验；不是完整公开控制面，shared lease、Ready恢复/历史父预算、verified-prefix和HTTP/SDK/MCP lifecycle仍开放 |
-| 失败代际耐久废弃 ADR-0403 | 2bf68cc9/a00d4b61先行设计，4bd4ba0e实现；新Catalog6/真实Engine3、完整组件及41项补充回归/严格Clippy/原ARM64交叉/静态/工具门禁通过，见[验证](RETENTION_FAILED_DISCARD_VERIFICATION.md) | 独立分支未合入；两轮默认Retention32通过/1期限失败，定向通过不抵消失败；公开控制/lease/物理协调及完整新组合待实现或验收 |
-| 有界构建阶段诊断 ADR-0404 | 9dfd5d33先设计，b00ef04b实现；共通4/实际账本4项通过，不新建资源池或重置期限 | 首轮严格Clippy失败已保留，原期限/默认Retention与production CPU30对待重验；未合入，不记产品性能或原回归失败已关闭 |
+| 失败代际耐久废弃 ADR-0403 | 2bf68cc9/a00d4b61先行设计，4bd4ba0e实现；新合同/组件及41项回归通过；ADR-0404新源码ecb01b5b原期限/默认37及新废弃3和全部专项07:46:19 UTC通过，见[阶段验证](RETENTION_BUILD_PHASE_VERIFICATION.md) | 独立分支未合入；旧两轮默认32通过/1失败保留，不宣称根因修复；公开控制/lease/物理协调、默认重复及完整新组合待实现或验收 |
+| 有界构建阶段诊断 ADR-0404 | 9dfd5d33先设计，b00ef04b/ecb01b5b实施；共通4/实际账本4、原期限定向/默认37、组件/41项回归及严格/交叉/工具通过，不新建池或重置期限 | 首轮Clippy及冻结漂移拒绝保留；默认3轮重复与production CPU30对待执行；未合入，不记产品性能或原失败根因已关闭 |
 | 全产品生产验收 | 未完成，完整profile仍为 `execution_ready=false` | 原生ARM64/双向互换、物理HDD、真实模型质量/RSS/尾延迟、故障与24h/7d/30d长稳、独立安全门禁等仍开放 |
 
 ADR-0387设计以`d1a2684c`提交并推送，`e69461bc`先行细化分页/统计合同。主线`d8268777`已实现Catalog next-generation、
