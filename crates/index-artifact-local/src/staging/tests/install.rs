@@ -33,8 +33,7 @@ fn successful_install_guard_does_not_reenter_cleanup_or_sync() {
     // Install boundary fixture, not a forged public artifact or runtime.
     observation
         .run(|| {
-            store.install_staging(&staging.path, &target, IoContext::maintenance())?;
-            drop(staging);
+            staging.install(&target)?;
             Ok::<(), cognivium_common::StableError>(())
         })
         .unwrap();

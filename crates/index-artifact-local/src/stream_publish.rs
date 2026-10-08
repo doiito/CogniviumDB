@@ -173,7 +173,7 @@ impl LocalArtifactStore {
                 &self.device_io,
                 context,
             )?;
-            self.install_staging(&staging.path, &final_path, context)?;
+            staging.install(&final_path)?;
             Ok(manifest)
         })()
     }
