@@ -1,7 +1,10 @@
 use std::fs;
+#[cfg(feature = "fault-injection")]
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
+#[cfg(feature = "fault-injection")]
 use cognivium_index_artifact_local::ReclamationFaultPoint;
+#[cfg(feature = "fault-injection")]
 use cognivium_testkit::fault::FaultAction;
 
 use super::*;
@@ -184,6 +187,7 @@ fn permissions_readonly_and_private_busy_are_not_bypassed() {
 }
 
 #[test]
+#[cfg(feature = "fault-injection")]
 fn actual_purge_sync_error_retains_owner_uses_backoff_and_retries_without_double_bytes() {
     let (_root, db) = fixture();
     tree(&db, 1, 100);
@@ -227,6 +231,7 @@ fn actual_purge_sync_error_retains_owner_uses_backoff_and_retries_without_double
 }
 
 #[test]
+#[cfg(feature = "fault-injection")]
 fn worker_unwind_recovers_only_cursor_poison_and_finishes_the_original_barrier() {
     let (_root, db) = fixture();
     tree(&db, 1, 100);

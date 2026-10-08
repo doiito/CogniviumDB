@@ -94,11 +94,11 @@ impl Server {
                 "daemon exited; log {}",
                 server.log.display()
             );
-            let bytes = File::open(&server.log)
+            let mut bytes = Vec::new();
+            File::open(&server.log)
                 .unwrap()
                 .take(2 * 1024 * 1024)
-                .bytes()
-                .collect::<std::io::Result<Vec<_>>>()
+                .read_to_end(&mut bytes)
                 .unwrap();
             let own_ready = bytes.split(|byte| *byte == b'\n').any(|line| {
                 serde_json::from_slice::<Value>(line).is_ok_and(|event| {
@@ -195,7 +195,9 @@ fn real_http_maintenance_enforces_auth_preserves_default_grace_and_restarts_with
         assert_eq!(status, 200, "{response}");
         assert_eq!(response["attempted"], false);
         assert_eq!(response["success"], true);
-        if !old.exists() {
+        if server.request("GET", "/metrics", "purge-system").unwrap().1["index_quarantine_purged_total"]
+            == 1
+        {
             break;
         }
     }
@@ -212,7 +214,9 @@ fn real_http_maintenance_enforces_auth_preserves_default_grace_and_restarts_with
             .request("POST", "/v1/indexes/maintenance/run", "purge-system")
             .unwrap();
         assert_eq!(status, 200, "{response}");
-        if !recent.exists() {
+        if server.request("GET", "/metrics", "purge-system").unwrap().1["index_quarantine_purged_total"]
+            == 1
+        {
             break;
         }
     }
