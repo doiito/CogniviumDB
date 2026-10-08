@@ -1,7 +1,7 @@
 # ADR-0407：Retention构建耐久I/O归因与优化
 
 - 日期：2026-10-08
-- 状态：诊断结束，以下安全去重细化先于实现；模块及性能验证待执行
+- 状态：6d2fc4ae已实现，模块/消费者/故障/原期限3轮通过；完整集成与性能认证另验
 - 基线：0d9d2cf6；原始全部生产目标与ADR-0405调度规则不变
 
 ## 问题与顺序
@@ -56,7 +56,7 @@ owner5次0.323419秒、排序目录35次1.881791秒、artifact staging25次1.439
    必须已完成MembersSynced→marker-last→EmptyDirectorySynced→rmdir→ParentSynced。
    此后无新变更，原Drop无条件再sync_root是重复。改为只有cleanup Err才保持
    原best-effort root同步；包括rmdir已完成而parent sync失败的修复，不改变
-   原错误处理/归属/额度。成功不再花额外一个metadata admission和一次fsync。
+   原错误处理/归属/额度。成功不再花额外open/sync两个metadata admission和一次fsync。
 2. OwnedStaging新增已安装状态及消费式install(final_path)。只有原install_staging
    已完成staging目录同步→no-replace rename→generations父同步→staging父同步
    后才标成功。成功Drop不对已搬离且已耐久的旧路径再次metadata/open/sync。
@@ -72,10 +72,16 @@ owner5次0.323419秒、排序目录35次1.881791秒、artifact staging25次1.439
 
 - 新反例先在旧实现失败：成功cleanup后第二次root sync冗余；成功安装消耗式guard
   不得再I/O。保留cleanup失败的root修复与安装不确定性行为，错误/unwind释放。
-- 实际作用域账本证明每个排序workspace成功Drop少一个metadata；staging安装后
+- 实际作用域账本证明每个排序workspace成功Drop少两个metadata；staging安装后
   无额外三次metadata。任何同步拒绝/失败不得标installed或成功发布。
 - L2：external-sort全目标/故障进程矩阵、共通目录cleanup、artifact-local全目标
   全故障点、Retention paged/runtime及Engine相关原默认并发/期限；受影响target
   strict与固定ARM64交叉。生产证据冻结后一次执行，不为文档重复。
 - 新模块均小于3000行。配对性能、双原生与物理HDD认证独立保留，不以一次trace
   或移除几个冗余调用宣称全产品生产性能通过。
+
+已先以789d67ac证明两条旧反例101，再6d2fc4ae实现；模块及实际消费者补齐、
+三个实际故障矩阵和原默认Retention共3轮通过，完整记录见
+[耐久I/O验证](../RETENTION_DURABILITY_IO_VERIFICATION.md)。初始两个过滤器0项
+明确不记覆盖；相同实际程序补齐41项，不重建/重跑无关组件。原账本metadata
+382→369、读写字节与父peak不变；不是旧超时根因修复或正式性能认证。
