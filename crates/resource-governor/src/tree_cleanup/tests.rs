@@ -93,7 +93,14 @@ fn nested_multibatch_tree_completes_in_one_work_unit_windows_without_recursion()
                     assert_eq!(fs::read(root.path().join("sentinel")).unwrap(), b"keep");
                     return Ok(());
                 }
-                assert!(tree.is_dir());
+                if report.removed_directory {
+                    assert!(!tree.exists());
+                    assert_eq!(cleaner.phase, Phase::ParentSync);
+                    assert!(!report.complete, "rmdir is not a durable parent receipt");
+                    assert_eq!((report.removed_members, report.removed_bytes), (133, 655));
+                } else {
+                    assert!(tree.is_dir());
+                }
             }
             panic!("bounded fixture did not finish");
         })
