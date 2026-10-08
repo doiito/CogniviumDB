@@ -151,9 +151,10 @@ fn process_case(mode: &str) {
         fs::read(moved[0].join(MANIFEST_FILE)).unwrap(),
         original_manifest
     );
-    for (name, contents) in verified.files {
-        assert_eq!(fs::read(moved[0].join(name)).unwrap(), contents);
+    for (name, contents) in &verified.files {
+        assert_eq!(&fs::read(moved[0].join(name)).unwrap(), contents);
     }
+    drop(verified);
     assert_eq!(reclaimer.load_memory_snapshot().memory.used, 0);
 }
 
