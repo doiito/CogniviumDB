@@ -4,7 +4,7 @@ use cognivium_common::{Deadline, ResourceBudget, StableError};
 use cognivium_index_api::ArtifactStore;
 use cognivium_retention_api::RetentionVerificationReport;
 use cognivium_retention_api::delta::RetentionMutableProvider;
-use cognivium_retention_catalog::{RetentionGenerationRecord, RetentionLifecycleState};
+use cognivium_retention_catalog::{RetentionGenerationRecord, RetentionOpenState};
 use cognivium_retention_runtime::{
     RetentionArtifactOpenBinding, RetentionFactoryRegistry, RetentionOpenRequest,
 };
@@ -39,9 +39,62 @@ pub(super) fn open_active_candidate(
     config: RetentionRuntimeConfig,
 ) -> Result<OpenedRetentionCandidate> {
     config.validate()?;
-    validate_active_record(record, durable_head)?;
-
     let deadline = Deadline::after(config.timeout());
+    let mut budget = ResourceBudget::new(
+        config.open_candidate_budget,
+        config.open_io_budget_bytes,
+        deadline,
+    );
+    open_candidate(
+        RetentionCandidateRequest {
+            record,
+            expected: RetentionOpenState::Active,
+            durable_head,
+            config,
+        },
+        artifact_store,
+        repository,
+        registry,
+        &mut budget,
+    )
+}
+
+pub(super) struct RetentionCandidateRequest<'a> {
+    pub record: &'a RetentionGenerationRecord,
+    pub expected: RetentionOpenState,
+    pub durable_head: CommitSeq,
+    pub config: RetentionRuntimeConfig,
+}
+
+/// Opens an isolated candidate; never installs it or changes durable lifecycle.
+/// All phases debit the caller's original ledger and absolute deadline.
+pub(super) fn open_candidate(
+    request: RetentionCandidateRequest<'_>,
+    artifact_store: &dyn ArtifactStore,
+    repository: &dyn AuthorityRepository,
+    registry: &RetentionFactoryRegistry,
+    budget: &mut ResourceBudget,
+) -> Result<OpenedRetentionCandidate> {
+    let RetentionCandidateRequest {
+        record,
+        expected,
+        durable_head,
+        config,
+    } = request;
+    config.validate()?;
+    record
+        .validate_for_open(expected, durable_head)
+        .map_err(runtime_error)?;
+    budget.check_deadline().map_err(runtime_error)?;
+    let deadline = budget.deadline();
+    if budget.remaining_candidates() > config.open_candidate_budget
+        || budget.remaining_io_bytes() > config.open_io_budget_bytes
+        || deadline > Deadline::after(config.timeout())
+    {
+        return Err(Error::InvalidInput(
+            "retention candidate budget exceeds its configured limits".into(),
+        ));
+    }
     let prepared = registry
         .prepare_open(RetentionOpenRequest {
             descriptor: &record.descriptor,
@@ -54,12 +107,7 @@ pub(super) fn open_active_candidate(
     let artifact_binding = record
         .artifact
         .as_ref()
-        .ok_or_else(|| corrupt("active retention generation has no artifact binding"))?;
-    let mut budget = ResourceBudget::new(
-        config.open_candidate_budget,
-        config.open_io_budget_bytes,
-        deadline,
-    );
+        .ok_or_else(|| corrupt("retention candidate has no artifact binding"))?;
     let opened = prepared
         .open(
             artifact_store,
@@ -69,7 +117,7 @@ pub(super) fn open_active_candidate(
                 authority: &artifact_binding.authority,
                 verification: &artifact_binding.verification,
             },
-            &mut budget,
+            budget,
         )
         .map_err(runtime_error)?;
     let provider = opened.provider;
@@ -81,7 +129,7 @@ pub(super) fn open_active_candidate(
         durable_head,
         config.catch_up(),
         deadline,
-        &mut budget,
+        budget,
     )?;
     if provider.watermark().delta_seq != durable_head {
         return Err(corrupt(
@@ -95,23 +143,6 @@ pub(super) fn open_active_candidate(
         verification: opened.verification,
         catch_up,
     })
-}
-
-fn validate_active_record(
-    record: &RetentionGenerationRecord,
-    durable_head: CommitSeq,
-) -> Result<()> {
-    if record.state != RetentionLifecycleState::Active
-        || record.activated_at.is_none()
-        || record.activated_at != Some(record.watermark.delta_seq)
-        || record.watermark.base_seq != record.target_seq
-        || record.watermark.delta_seq > durable_head
-    {
-        return Err(corrupt(
-            "retention runtime requires one fully activated catalog generation not ahead of durable head",
-        ));
-    }
-    Ok(())
 }
 
 pub(in crate::engine) fn runtime_error(error: StableError) -> Error {

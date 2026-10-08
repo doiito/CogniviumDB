@@ -7,6 +7,7 @@ use cognivium_types::ProviderId;
 
 use super::*;
 
+mod open_records;
 mod page_contracts;
 mod pages;
 mod reads;
