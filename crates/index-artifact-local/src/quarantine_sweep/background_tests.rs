@@ -180,6 +180,9 @@ fn mutated_active_plan_is_never_discarded_when_a_later_lease_is_busy() {
 fn late_root_error_keeps_the_completed_prefix_and_fences_the_remaining_reader() {
     let (_root, store, parent) = fixture(20);
     let mut owner = SweepOwner::begin_background(&store, 100, 1, &mut work(1)).unwrap();
+    owner.advance(&mut work(1)).unwrap(); // Open, without reading any entry.
+    owner.advance(&mut work(20)).unwrap(); // Explicitly retain a paid root batch.
+    assert_eq!(owner.pending.as_ref().unwrap().entries().len(), 20);
     while owner.report.purged == 0 {
         owner.advance(&mut work(1)).unwrap();
     }
