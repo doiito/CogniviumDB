@@ -33,6 +33,7 @@ mod memory_budget_tests;
 #[cfg(test)]
 mod performance;
 mod quarantine;
+mod quarantine_preparation;
 #[cfg(test)]
 mod quarantine_tests;
 mod range_metrics;
@@ -502,6 +503,15 @@ impl ArtifactStore for LocalArtifactStore {
     fn quarantine(&self, key: &ArtifactKey, reason: &str) -> Result<ArtifactQuarantineReceipt> {
         self.require_writable()?;
         quarantine::move_generation(self, key, reason)
+    }
+
+    fn prepare_quarantine(
+        &self,
+        key: &ArtifactKey,
+    ) -> Result<Box<dyn cognivium_index_api::ArtifactQuarantinePreparation + '_>> {
+        Ok(Box::new(quarantine_preparation::PreparedQuarantine::new(
+            self, key,
+        )?))
     }
 
     fn sweep_quarantine(&self, before_unix_millis: u64, limit: u32) -> Result<ArtifactSweepReport> {

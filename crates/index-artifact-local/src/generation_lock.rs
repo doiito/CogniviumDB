@@ -20,9 +20,11 @@ impl GenerationProtection {
     pub(crate) fn charge(directory: &Path) -> Result<usize> {
         // Includes the Arc header, owned lock, reservation and bounded path/
         // metadata working space. No per-generation global table is allocated.
-        directory
-            .as_os_str()
-            .len()
+        Self::charge_path_bytes(directory.as_os_str().len())
+    }
+
+    pub(crate) fn charge_path_bytes(bytes: usize) -> Result<usize> {
+        bytes
             .checked_mul(2)
             .and_then(|bytes| bytes.checked_add(size_of::<Self>() + 512))
             .ok_or_else(|| error("ARTIFACT_MEMORY_SIZE", "generation guard charge overflows"))
@@ -38,6 +40,22 @@ impl GenerationProtection {
         let memory = store
             .load_memory
             .reserve_generation_guard(Self::charge(directory)?)?;
+        Self::acquire_prepaid(store, directory, mode, context, memory)
+    }
+
+    pub(crate) fn acquire_prepaid(
+        store: &LocalArtifactStore,
+        directory: &Path,
+        mode: FileLockMode,
+        context: IoContext,
+        memory: ArtifactLoadReservation,
+    ) -> Result<Arc<Self>> {
+        if memory.bytes() < Self::charge(directory)? {
+            return Err(error(
+                "ARTIFACT_MEMORY",
+                "prepaid generation guard is insufficient",
+            ));
+        }
         let named = io::metadata(&store.device_io, context, || {
             fs::symlink_metadata(directory)
         })?;

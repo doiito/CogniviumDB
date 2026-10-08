@@ -368,15 +368,15 @@ fn validate_mutation_key_order(
     Ok(())
 }
 
-pub(super) fn prepare_generation(
+pub(super) fn prepare_generation<'a>(
     state: &State,
     index_memory: &IndexMemoryRuntime,
-    artifact_store: &dyn ArtifactStore,
+    artifact_store: &'a dyn ArtifactStore,
     provider: &dyn IndexProvider,
     descriptor: IndexDescriptor,
     provider_config: &[u8],
     runtime: &learned_sparse::LearnedSparseRuntime,
-) -> Result<PreparedIndexGeneration> {
+) -> Result<PreparedIndexGeneration<'a>> {
     runtime.require_provider_config(provider_config)?;
     let producer = runtime.producer()?;
     if provider.build_mode() != cognivium_index_api::IndexBuildMode::External {
@@ -403,6 +403,9 @@ pub(super) fn prepare_generation(
         schema_generation: Generation(0),
         policy_generation: Generation(0),
     };
+    let quarantine = artifact_store
+        .prepare_quarantine(&key)
+        .map_err(super::index_error)?;
     let published = index_memory
         .build_external_and_publish(
             provider,
@@ -422,6 +425,7 @@ pub(super) fn prepare_generation(
         .map_err(super::index_error)?;
     Ok(PreparedIndexGeneration::Published {
         key,
+        quarantine,
         manifest_digest: published.manifest.manifest_digest.clone(),
         artifact: GenerationArtifact {
             manifest_digest: published.manifest.manifest_digest,

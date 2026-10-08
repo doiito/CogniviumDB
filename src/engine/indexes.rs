@@ -157,15 +157,16 @@ impl Database {
             descriptor.clone(),
             &config,
         )?;
-        let mut published_key = None;
+        let mut cleanup = None;
         let (index, artifact) = match prepared {
             PreparedIndexGeneration::NonPersistent(index) => (index, None),
             PreparedIndexGeneration::Published {
                 key,
                 manifest_digest,
                 artifact,
+                quarantine,
             } => {
-                published_key = Some(key.clone());
+                cleanup = Some(quarantine);
                 #[cfg(test)]
                 super::index_artifact_memory_tests::after_publication(
                     self.artifact_store.load_memory_budget(),
@@ -187,7 +188,10 @@ impl Database {
                             } else {
                                 "post-publish index open or verify failed"
                             };
-                        self.quarantine_artifact(&key, reason);
+                        self.quarantine_prepared_artifact(
+                            cleanup.take().expect("published cleanup"),
+                            reason,
+                        );
                         return Err(index_error(error));
                     }
                 };
@@ -211,8 +215,12 @@ impl Database {
                 .map_err(index_error)
         };
         if let Err(error) = ready {
-            if let Some(key) = &published_key {
-                self.quarantine_artifact(key, "post-publish catch-up or verification failed");
+            drop(index);
+            if let Some(cleanup) = cleanup.take() {
+                self.quarantine_prepared_artifact(
+                    cleanup,
+                    "post-publish catch-up or verification failed",
+                );
             }
             return Err(error);
         }
@@ -248,8 +256,8 @@ impl Database {
                 .lock()
                 .map_err(lock_error)?
                 .remove(&(index_id, Generation(generation)));
-            if let Some(key) = published_key {
-                self.quarantine_artifact(&key, "catalog commit failed");
+            if let Some(cleanup) = cleanup.take() {
+                self.quarantine_prepared_artifact(cleanup, "catalog commit failed");
             }
         }
         result
@@ -1001,6 +1009,22 @@ impl Database {
         if self.artifact_store.quarantine(key, reason).is_ok() {
             self.metrics
                 .index_artifact_quarantines
+                .fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    fn quarantine_prepared_artifact(
+        &self,
+        cleanup: Box<dyn cognivium_index_api::ArtifactQuarantinePreparation + '_>,
+        reason: &str,
+    ) {
+        if cleanup.quarantine(reason).is_ok() {
+            self.metrics
+                .index_artifact_quarantines
+                .fetch_add(1, Ordering::Relaxed);
+        } else {
+            self.metrics
+                .index_artifact_physical_pending
                 .fetch_add(1, Ordering::Relaxed);
         }
     }
@@ -1845,12 +1869,13 @@ pub(super) fn build_shadow_index(
         .map_err(index_error)
 }
 
-enum PreparedIndexGeneration {
+enum PreparedIndexGeneration<'a> {
     NonPersistent(Arc<dyn MutableIndex>),
     Published {
         key: ArtifactKey,
         manifest_digest: Digest,
         artifact: GenerationArtifact,
+        quarantine: Box<dyn cognivium_index_api::ArtifactQuarantinePreparation + 'a>,
     },
 }
 
@@ -1861,13 +1886,13 @@ struct GenerationBuildServices<'a> {
     learned_sparse_runtime: Option<&'a learned_sparse::LearnedSparseRuntime>,
 }
 
-fn prepare_index_generation(
+fn prepare_index_generation<'a>(
     state: &State,
-    services: &GenerationBuildServices<'_>,
+    services: &GenerationBuildServices<'a>,
     provider: &dyn IndexProvider,
     descriptor: IndexDescriptor,
     provider_config: &[u8],
-) -> Result<PreparedIndexGeneration> {
+) -> Result<PreparedIndexGeneration<'a>> {
     if descriptor.id.as_str() == "claim-sparse" {
         let runtime = services.learned_sparse_runtime.ok_or_else(|| {
             Error::InvalidInput("claim-sparse requires the offline learned-sparse runtime".into())
@@ -1911,6 +1936,10 @@ fn prepare_index_generation(
             index_id: descriptor.id.clone(),
             generation: descriptor.generation,
         };
+        let quarantine = services
+            .artifact_store
+            .prepare_quarantine(&key)
+            .map_err(index_error)?;
         let published = services
             .index_memory
             .build_external_and_publish(
@@ -1931,6 +1960,7 @@ fn prepare_index_generation(
             .map_err(index_error)?;
         return Ok(PreparedIndexGeneration::Published {
             key,
+            quarantine,
             manifest_digest: published.manifest.manifest_digest.clone(),
             artifact: GenerationArtifact {
                 manifest_digest: published.manifest.manifest_digest,
@@ -1959,6 +1989,10 @@ fn prepare_index_generation(
         generation: descriptor.generation,
     };
     let watermark = output.watermark();
+    let quarantine = services
+        .artifact_store
+        .prepare_quarantine(&key)
+        .map_err(index_error)?;
     let published = output
         .publish(
             services.artifact_store,
@@ -1974,6 +2008,7 @@ fn prepare_index_generation(
         .map_err(index_error)?;
     Ok(PreparedIndexGeneration::Published {
         key,
+        quarantine,
         manifest_digest: published.manifest.manifest_digest.clone(),
         artifact: GenerationArtifact {
             manifest_digest: published.manifest.manifest_digest,

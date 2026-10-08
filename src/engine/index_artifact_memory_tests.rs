@@ -157,6 +157,10 @@ fn online_memory_rejection_returns_backpressure_without_catalog_commit() {
         Error::Backpressure { ref code, .. } if code == "ARTIFACT_MEMORY"
     ));
     assert_eq!(pressure.triggers(), 1);
+    assert!(
+        pressure.preexisting_bytes() > 0,
+        "cleanup must be prepaid before pressure"
+    );
     assert_eq!(db.metrics().unwrap().commit_seq, head_before);
     assert_eq!(db.wal.lock().unwrap().snapshot().head, wal_head_before);
     assert_eq!(
@@ -169,7 +173,7 @@ fn online_memory_rejection_returns_backpressure_without_catalog_commit() {
     assert_eq!(metrics.index_artifact_load_memory.used, pressure.bytes());
     assert_eq!(
         metrics.index_artifact_load_memory.limit - metrics.index_artifact_load_memory.used,
-        1
+        pressure.preexisting_bytes() + 1
     );
     assert_eq!(metrics.index_artifact_load_memory_rejections, 1);
     assert_eq!(metrics.index_artifact_manifest_memory_admissions_total, 0);
