@@ -1,7 +1,7 @@
 # 隔离年龄与分阶段内存边界集成计划及验收
 
 - 日期：2026-10-08
-- 状态：按d7276bfe先行计划以4a0f3cf5合入ADR-0399；3065e17d实现ADR-0400，151项专项通过，新完整组合待验
+- 状态：按d7276bfe先行计划以4a0f3cf5合入ADR-0399；3065e17d实现ADR-0400，151项专项通过；受测3dc95d0c完整workspace于04:10:48 UTC失败
 - 输入：主线753e4742首轮workspace失败；分支6135a7fd含隔离年龄修复c4de2038及443项专项
 
 ## 先行顺序与边界
@@ -42,3 +42,16 @@ Rust1.98.1、/usr/local/gcc-14.2.0、/base-devp/rust-builder-linux-musl-14.2.0�
 新链证据根为target/verification/integration-0400.KxZRYfHY/；本记录先提交后冻结，
 完整受测HEAD和逐阶段实际终态写入独立runner证据，运行期间不修改主线源码/文档。
 本记录提交时尚未启动新完整链，不提前标记运行中或通过。
+
+## 新组合首轮实际终态
+
+受测3dc95d0c5a39eab7887993af7d3f9e1b0e659f64，software.FZQxelF0于03:47:02 UTC
+启动；静态/工具/严格Clippy及全workspace测试编译通过（编译03:55:26 UTC退出0）。
+workspace于03:59:33 UTC启动，04:10:48 UTC阶段和runner均退出101，已停止。
+resource-governor组件66通过、1失败、4忽略：filesystem容量夹具比较两个独立statvfs
+样本，free bytes相差4096；不是已修复的在线制品内存用例失败，主库尚未执行。
+后续soak/660场Core矩阵、ARM64交叉、production/五SDK/C ABI/MCP及全部E2E未执行。
+
+源码SHA和主线只有用户.gitignore改动已复核，原命令/日志/实际Cargo JSON与阶段制品
+SHA保留。按ADR-0402先设计单样本checked算法和真实采样夹具，再实现并独立重验，
+不将缓存、重试到相等、放宽容量保护或分支通过作为完整组合验收。

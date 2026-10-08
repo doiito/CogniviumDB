@@ -46,7 +46,9 @@ ADR-0400按d7276bfe先设计后以3065e17d实现；同一实际制品账本借�
 压力及独立空库启动拒绝已验证，见[内存边界验证](ARTIFACT_MEMORY_BOUNDARY_VERIFICATION.md)。
 151项专项和严格/交叉/静态/工具门禁通过；零Catalog/WAL提交、隔离、费用释放与同key
 重试断言保留。按[新集成计划](INTEGRATION_0400_VERIFICATION.md)冻结后独立重验新组合，
-本状态提交时尚未启动新完整链，不以专项替代完整workspace/production/SDK/E2E通过。
+新完整链受测3dc95d0c已于04:10:48 UTC退出101：resource-governor容量夹具错误比较
+两个独立采样，66通过/1失败/4忽略；主库及后续交叉/production/SDK/E2E尚未执行。
+现按ADR-0402先设计再修正；原151项专项不移记为该链通过，原失败与源码/产物保留。
 
 ### 历史基线与逐项证据
 
@@ -98,6 +100,8 @@ production全目标/全特性构建于11:17:31 UTC退出0；SDK、C ABI及SDK/da
 | 当前主线组合 ADR-0396～0398 | 按c3ab4855先行计划以b486fa9e合入分支9954a616；受测753e4742静态/工具/严格Clippy与完整测试编译通过，workspace主库518通过/1失败/5忽略，见[集成记录](INTEGRATION_0399_VERIFICATION.md) | 01:14:45 UTC workspace退出101，后续交叉/production/SDK/ABI/MCP/E2E未执行；ADR-0400以3065e17d修复并通过专项，新完整组合待重验，不继承8a7559d4旧整链通过 |
 | 隔离转换年龄 ADR-0399 | 547e2a83先设计，191b2e6a确定性反例，c4de2038实现；443项专项、全workspace严格Clippy、ARM64交叉及静态/工具门禁通过，见[验证](ARTIFACT_QUARANTINE_AGE_VERIFICATION.md) | 已按INTEGRATION_0400以4a0f3cf5合入6135a7fd，新组合待验；旧mtime反例退出101保留。不改变Manifest/Catalog/分页格式；quarantine有界扫描/内存/树删除、债务报告、共享lease及完整组合/生产门禁仍开放 |
 | 分阶段真实制品内存边界 ADR-0400 | d7276bfe先行设计，3065e17d实现；151项专项、全workspace严格Clippy、固定ARM64交叉及静态/工具门禁通过，见[验证](ARTIFACT_MEMORY_BOUNDARY_VERIFICATION.md)和[新集成计划](INTEGRATION_0400_VERIFICATION.md) | 新完整组合待验；不提高生产cap、不移除实际1字节拒绝、隔离、零提交及同key重试断言；生产认证和非功能门禁独立开放 |
+| 本轮完整组合 / 受测3dc95d0c | 静态/工具/严格Clippy及全workspace测试编译通过；workspace已停止，见[终态](INTEGRATION_0400_VERIFICATION.md) | 04:10:48 UTC阶段/runner退出101，容量夹具跨采样相等断言失败；resource-governor 66通过/1失败/4忽略；主库及后续交叉/production/SDK/ABI/MCP/E2E未执行 |
+| 单样本容量语义 ADR-0402 | 先行设计提取共通checked转换、保留两个公开API真实采样及absent path拒绝，见[设计](adr/0402-filesystem-capacity-snapshot-semantics.md) | 待实现/专项/新完整组合；不缓存旧样本、不放宽容量/ENOSPC或性能门禁 |
 | 全产品生产验收 | 未完成，完整profile仍为 `execution_ready=false` | 原生ARM64/双向互换、物理HDD、真实模型质量/RSS/尾延迟、故障与24h/7d/30d长稳、独立安全门禁等仍开放 |
 
 ADR-0387设计以`d1a2684c`提交并推送，`e69461bc`先行细化分页/统计合同。主线`d8268777`已实现Catalog next-generation、
