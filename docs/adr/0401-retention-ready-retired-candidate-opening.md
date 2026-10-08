@@ -1,0 +1,74 @@
+# ADR-0401：Retention候选按真实生命周期验证与共享预算打开
+
+- 日期：2026-10-08
+- 状态：Accepted / design only；先提交设计再实施
+- 基线：3dc95d0c；ADR-0387/0390/0394公开代际控制的必要前置
+
+## 1. 已核实缺口与交付顺序
+
+engine/retention_runtime/open.rs只有open_active_candidate，验证要求Active及activated_at。
+Ready激活准备、Retired回滚准备和独立scrub不能调用它；把记录临时改为Active会丢失
+实际生命周期证据。现有Catalog validate_record对Active/Retired只检查artifact存在，
+不能单独证明时序、authority、capability及publication绑定完整。
+
+先提交本设计，再增加Catalog层可复用且只读的openability合同；Engine核心统一准备、
+实际FullArtifact打开及连续authority catch-up，Active启动仍经过严格Active入口。
+先做真实Ready/Retired、坏状态零I/O、调用方预算和原Active回归，最后严格/交叉验收。
+主线3dc95d0c完整链在独立target执行；此分支单独开发，不改主线冻结源码和文档。
+
+本步是完整register/build/activate/rollback/catch-up/scrub/reclaim控制面的依赖，不将
+候选SPI记为HTTP/SDK/MCP或完整公开生命周期完成。后续控制面仍必须复核Catalog修订、
+实际read lease、短提交锁和控制提交自身的verified_through。
+
+## 2. Catalog共通验证合同
+
+retention-catalog新增独立open_record模块，公开非wire的RetentionOpenState三态类型
+Ready/Active/Retired及RetentionGenerationRecord::validate_for_open(expected, durable_head)。
+只借用记录，不修改Catalog、不clone config、不构造伪Active，不序列化候选角色。
+复用现有validate_record/validate_ready及digest算法，新增检查不复制算法实现。
+
+所有角色都要求实际record.state与expected完全相同；Building/Failed/Reclaimed不能
+打开。合法descriptor/config、production capabilities、base_seq=target_seq=authority.head、
+publishable FullArtifact报告、非零total_bytes、规范Manifest/publication digest、无failure/
+reclaimed_at、base<=delta<=固定durable_head必须在工厂及制品I/O前成立。
+
+Ready严格复用validate_ready：没有activation/retirement时间，不新增假证明。
+Active要求activated_at=watermark.delta_seq、base<=activated_at<=head且retired_at=None。
+Retired保留原activated_at=旧delta水位，要求activated_at<retired_at<=head；不能拿
+retirement提交当作已catch-up的delta水位。回滚后的新activation继续使用Catalog原语。
+方法证明结构及角色可打开，不证明该clone仍是当前Catalog记录或绑定的文件真实存在；
+这些分别由上层修订复核及原实际artifact/provider验证负责。
+
+## 3. Engine模块与资源边界
+
+open.rs保留Active专用包装，新增共通open_candidate。请求上下文含record、expected
+角色、固定durable_head及配置；Store、AuthorityRepository、FactoryRegistry仍为SPI。
+调用方传入同一个&mut ResourceBudget；核心不创建新budget、不补充候选/I/O额度、不
+刷新原deadline，prepare_open、FullArtifact与catch-up使用该原deadline及账本。
+调用方剩余预算不得超过config固定上界，deadline不得是unbounded或超过config最大
+timeout；不因为候选被部分打开而恢复已经消费的费用。
+
+Active包装保持原默认cap及配置验证，创建原启动预算后委托共通核心；生产runtime安装
+继续只接受严格Active记录，不因增加Ready/Retired能力自动安装、切换或提交候选。
+核心返回原catalog_record原样、固定head、实际provider、完整验证及catch-up报告。
+打开或追平失败释放实际实例/原父链费用；已消费的工作预算不回滚，Catalog/WAL不变。
+原DeviceIo治理与外层请求I/O作用域保留；本步不冒充公开控制面强制I/O准入已完成。
+
+## 4. 验证与可复用夹具
+
+1. Catalog真实publish/activate/replace/rollback产生的Ready/Active/Retired记录接受正确角色；
+   错角色、不可打开状态、错误时序及每个绑定/上界反例拒绝，记录和统计完全不变。
+2. 实际持久四表制品及连续权威历史：Ready打开后仍Ready、没有activation，Retired打开
+   后仍Retired且保留原activation/retirement时间；实际FullArtifact+catch-up到固定head。
+   不以fake provider、仅改state或手工伪造Active作为成功证据。
+3. 实际工厂和Store证明坏生命周期/超额或过期请求在制品metadata前拒绝；零候选/I/O
+   准入失败不提交或安装，工作预算不刷新；完整打开消费原同一账本，释放费用归零。
+4. 启动Active、幂等、Retention delta/构建/backup/资源回归；原Rust1.98.1/GCC14.2.0/
+   ARM64链及独占分支target、持久TMPDIR、8 GiB门禁。先静态、组件与Engine专项，再
+   全workspace严格Clippy及ARM64交叉；新组合另独立全量重验。
+5. Catalog验证/Engine候选/夹具各独立模块，源文件不超过3000行；未证明性能收益，
+   不改变算法/压缩/默认cap，不把专项或交叉当成全产品、原生ARM64或物理HDD认证。
+
+共通artifact lease/原子reclaim、Ready前WAL恢复/历史父预算、公开控制及quarantine树
+清理、真实模型/质量/RSS/P99、配对性能、双原生/互换、物理HDD/断电、安全与长稳
+继续独立推进；原始方案的所有功能目标不变，production-complete execution_ready=false。
