@@ -117,6 +117,7 @@ fn candidate_memory_is_bounded_by_limit_not_root_cardinality() {
 #[test]
 fn preflight_refusals_do_not_allocate_or_admit_metadata() {
     let (_root, store, parent) = fixture(1);
+    let peak_before = parent.usage().peak;
     let account_memory = SharedMemoryBudget::new(4096);
     let scope = store
         .device_io
@@ -163,7 +164,7 @@ fn preflight_refusals_do_not_allocate_or_admit_metadata() {
                 "DEADLINE_EXCEEDED"
             );
             assert_eq!(parent.usage().used, 0);
-            assert_eq!(parent.usage().peak, 0);
+            assert_eq!(parent.usage().peak, peak_before);
             let pressure = parent.reserve(parent.usage().limit)?;
             assert_eq!(
                 store

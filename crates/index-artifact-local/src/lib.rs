@@ -811,6 +811,21 @@ mod tests {
             reader.sweep_quarantine(0, 1).unwrap_err().code,
             "ARTIFACT_READ_ONLY"
         );
+        assert_eq!(
+            reader
+                .begin_quarantine_sweep(
+                    0,
+                    1,
+                    &mut cognivium_common::ResourceBudget::new(
+                        1,
+                        0,
+                        cognivium_common::Deadline::unbounded(),
+                    ),
+                )
+                .unwrap_err()
+                .code,
+            "ARTIFACT_READ_ONLY"
+        );
         assert_eq!(std::fs::read(manifest_path).unwrap(), before);
         assert!(!reader.generation_path(&artifact_key(2)).unwrap().exists());
     }
