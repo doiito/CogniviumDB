@@ -1,7 +1,7 @@
 # ADR-0413：共通同步流的绝对deadline准入
 
 - 日期：2026-10-08
-- 状态：先行设计，ADR-0412的基础工具；未接入逻辑回收
+- 状态：3510499f先行设计后实现；b0c679d6模块/直接消费者217通过、10忽略及strict，未接入逻辑回收
 - 基线：e0206007；不修改原产品deadline、设备wait上限和命名门禁
 
 ## 当前证据与边界
@@ -37,3 +37,5 @@ deadline/byte/metadata cap、错误/unwind释放及默认reader行为。使用�
 共通工具完成后执行resource-governor一次模块回归和strict，随后按0412接入
 真实Manifest/目录claim及Engine原子批；工具通过不代表这些消费者已经实现。
 上述主线失败须另行精确复现/诊断，其原失败和未执行L3/N保持开放。
+
+实际终态及首次构建失败见[验证记录](../SHARED_DEADLINE_STREAM_VERIFICATION.md)。
