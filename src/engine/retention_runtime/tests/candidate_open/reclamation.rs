@@ -2,6 +2,7 @@
 use super::*;
 use crate::engine::ArtifactReconcileReport;
 use crate::model::ManagedWriteResponse;
+use cognivium_index_api::ArtifactStore;
 
 fn key(generation: u64) -> ArtifactKey {
     ArtifactKey {
