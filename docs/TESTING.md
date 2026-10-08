@@ -5,6 +5,14 @@
 下文列出各领域的覆盖合同和命令，不要求每次小提交全部重跑；原期限/预算、
 默认并发、样本数量和双原生/物理介质认证要求不降低。
 
+日常迭代先跑精确单元/原失败；局部收敛后补受影响target严格检查，不在每次
+编辑后跑整个crate或verify.sh。高风险功能的直接消费者仍及时验证。
+当前CI仍每次push/PR执行完整双原生quality，自动分层尚未实施；不要把手工
+调度策略误认为workflow已自动减少运行次数。
+
+执行前按[日常执行卡](REGRESSION_STRATEGY.md#日常执行卡)选择范围并登记升级理由；
+模块闭环运行受影响E2E，稳定集成才运行全客户端/全配置矩阵。
+
 ADR-0367真实模型服务专项与Engine专项共用显式入口：
 `bash scripts/test-sparse-real-model.sh ABSOLUTE_ASSET_DIR EXISTING_PERSISTENT_TEST_ROOT`。
 ADR-0374要求原生加载前完整退出遥测，脚本为子进程设置`ORT_DISABLE_TELEMETRY=1`；手动运行任何真实模型
