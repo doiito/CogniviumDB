@@ -75,3 +75,14 @@ L2：共通directory_io/tree_cleanup及原flat cleanup；Local quarantine年龄/
 strict在功能收敛后执行，原交叉在接线验收补齐；不跑workspace/production/全SDK/E2E。
 Rust1.98.1、GCC14.2.0/原musl链、默认并发、jobs2、持久TMPDIR及8GiB保护不变。
 物理HDD/真实断电、双原生、配对性能/长稳与最终L3/N仍为硬门禁，execution_ready=false。
+
+## 调度域/显式账户反例后的细化（实现修复前）
+
+ee87e38b真实反例在17:58:15 UTC退出101：已经完整校验、reader释放后，传入另一套
+独立DeviceIoGovernor仍实际删除1个成员/5字节。不是编译失败，原失败必须保留。
+TreeCleanup须在首次有效advance保留原governor handle；以后先校验shares_domain及
+显式账户绑定相同，再做任何candidate/metadata操作，不能仅依赖仍在的ReadDir owner。
+共通I/O内核只增加crate-private绑定比较，None/None一致，Some须shares_account。
+不同域/显式绑定拒绝零I/O/零candidate，原owner仍可继续。保存base句柄时依原合法TLS
+窗口计量，保存captured句柄时保留原账户，sealed后即使reader已释放也不能换回base绕过。
+此字段是原预付控制结构的一部分，不创建observer、scope或新的设备域/无限预算。
