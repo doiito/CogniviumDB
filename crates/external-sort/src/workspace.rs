@@ -24,6 +24,10 @@ use crate::{
 
 pub type SortedRecordVisitor<'a> = dyn FnMut(&[SortRecord]) -> Result<bool> + 'a;
 
+#[cfg(test)]
+#[path = "workspace/drop_sync_tests.rs"]
+mod drop_sync_tests;
+
 pub trait SortedRecordMapper {
     fn map(&mut self, source: &SortRecord, sink: &mut TransformSink<'_>) -> Result<()>;
 

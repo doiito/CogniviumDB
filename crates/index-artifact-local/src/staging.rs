@@ -149,6 +149,7 @@ fn cleanup_directory(
 mod tests {
     mod crash;
     mod governed;
+    mod install;
     use super::*;
     use std::fs::File;
 
