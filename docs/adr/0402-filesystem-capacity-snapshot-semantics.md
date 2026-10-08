@@ -1,8 +1,10 @@
 # ADR-0402：容量观测按单次采样验证，不假设跨调用稳定
 
 - 日期：2026-10-08
-- 状态：Accepted / design only；先记录原失败再实施
+- 状态：按e25f6f7c先行设计以4a2ab512实现；220项专项和严格/交叉门禁通过，新完整组合待验
 - 基线：3dc95d0c；INTEGRATION_0400新组合首轮workspace终止
+
+原失败、实际源码/产物与逐阶段结果见[容量观测验证](../FILESYSTEM_CAPACITY_OBSERVATION_VERIFICATION.md)。
 
 ## 1. 原失败与实际语义
 
