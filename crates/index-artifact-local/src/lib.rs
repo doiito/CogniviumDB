@@ -29,6 +29,9 @@ mod io;
 mod memory;
 #[cfg(test)]
 mod performance;
+mod quarantine;
+#[cfg(test)]
+mod quarantine_tests;
 mod range_metrics;
 mod range_open;
 mod staging;
@@ -292,18 +295,7 @@ impl LocalArtifactStore {
     }
 
     fn quarantine_uncertain_publish(&self, final_path: &Path, context: IoContext) {
-        let destination = self
-            .root
-            .join("quarantine")
-            .join(format!("uncertain-{}", Uuid::now_v7()));
-        if io::metadata(&self.device_io, context, || {
-            fs::rename(final_path, destination)
-        })
-        .is_ok()
-        {
-            let _ = io::sync_directory(&self.root.join("generations"), &self.device_io, context);
-            let _ = io::sync_directory(&self.root.join("quarantine"), &self.device_io, context);
-        }
+        quarantine::uncertain_publish(self, final_path, context);
     }
 }
 
@@ -495,38 +487,7 @@ impl ArtifactStore for LocalArtifactStore {
 
     fn quarantine(&self, key: &ArtifactKey, reason: &str) -> Result<ArtifactQuarantineReceipt> {
         self.require_writable()?;
-        let context = self.io_context();
-        if reason.trim().is_empty() || reason.len() > 1024 {
-            return Err(error("INVALID_QUARANTINE", "bounded reason is required"));
-        }
-        let source = self.generation_path(key)?;
-        if !source.exists() {
-            return Err(error(
-                "ARTIFACT_NOT_FOUND",
-                "artifact generation is missing",
-            ));
-        }
-        let reason_digest = Digest::blake3(reason.as_bytes());
-        let destination = self.root.join("quarantine").join(format!(
-            "q-{}-g-{:020}-{}",
-            Digest::blake3(key.index_id.as_str().as_bytes()).value,
-            key.generation.0,
-            &reason_digest.value[..16]
-        ));
-        if destination.exists() {
-            return Err(error(
-                "QUARANTINE_EXISTS",
-                "quarantine target already exists",
-            ));
-        }
-        io::metadata(&self.device_io, context, || {
-            fs::rename(source, &destination)
-        })?;
-        io::sync_directory(&self.root.join("generations"), &self.device_io, context)?;
-        io::sync_directory(&self.root.join("quarantine"), &self.device_io, context)?;
-        // The namespace transition is authoritative even when a corrupt tree cannot be sized.
-        let moved_bytes = checked_tree_bytes(&destination).unwrap_or(0);
-        Ok(ArtifactQuarantineReceipt { moved_bytes })
+        quarantine::move_generation(self, key, reason)
     }
 
     fn sweep_quarantine(&self, before_unix_millis: u64, limit: u32) -> Result<ArtifactSweepReport> {
@@ -547,8 +508,12 @@ impl ArtifactStore for LocalArtifactStore {
         }
         let quarantine = self.root.join("quarantine");
         let mut entries = Vec::new();
+        let mut scanned = 0u32;
         for entry in fs::read_dir(&quarantine).map_err(io_error)? {
             let entry = entry.map_err(io_error)?;
+            scanned = scanned
+                .checked_add(1)
+                .ok_or_else(|| error("ARTIFACT_LIMIT", "quarantine entry count overflow"))?;
             let metadata = fs::symlink_metadata(entry.path()).map_err(io_error)?;
             if metadata.file_type().is_symlink() || !metadata.is_dir() {
                 return Err(error(
@@ -556,11 +521,12 @@ impl ArtifactStore for LocalArtifactStore {
                     "quarantine contains an unsafe entry",
                 ));
             }
-            let modified = system_time_millis(metadata.modified().map_err(io_error)?)?;
-            entries.push((modified, entry.file_name(), entry.path()));
+            // Unknown age cannot certify that the independent grace has elapsed.
+            if let Some(age) = quarantine::transition_millis(&entry.file_name()) {
+                entries.push((age, entry.file_name(), entry.path()));
+            }
         }
         entries.sort_by(|left, right| left.0.cmp(&right.0).then_with(|| left.1.cmp(&right.1)));
-        let scanned = u32::try_from(entries.len()).unwrap_or(u32::MAX);
         let mut purged = 0_u32;
         let mut purged_bytes = 0_u64;
         for (modified, _, path) in entries {
@@ -699,14 +665,14 @@ mod tests {
     use cognivium_resource_governor::IoClass;
     use cognivium_types::{CommitSeq, Generation, IndexId, ProviderId};
 
-    fn artifact_key(generation: u64) -> ArtifactKey {
+    pub(super) fn artifact_key(generation: u64) -> ArtifactKey {
         ArtifactKey {
             index_id: IndexId::parse("search-primary").unwrap(),
             generation: Generation(generation),
         }
     }
 
-    fn seed(generation: u64) -> ArtifactManifestSeed {
+    pub(super) fn seed(generation: u64) -> ArtifactManifestSeed {
         ArtifactManifestSeed {
             format: FormatVersion { major: 1, minor: 0 },
             key: artifact_key(generation),
@@ -722,7 +688,7 @@ mod tests {
         }
     }
 
-    fn files() -> BTreeMap<String, Vec<u8>> {
+    pub(super) fn files() -> BTreeMap<String, Vec<u8>> {
         BTreeMap::from([
             ("dictionary.bin".to_owned(), b"alpha\nbeta".to_vec()),
             ("postings.bin".to_owned(), vec![1, 2, 3, 5, 8]),
