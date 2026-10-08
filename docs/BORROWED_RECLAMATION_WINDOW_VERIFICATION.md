@@ -2,7 +2,7 @@
 
 - 日期：2026-10-09；独立分支，未合入主线
 - 设计：392e8972 / ADR-0418；实现与测试：b4c07951；Debug修正：2fc3871a
-- 状态：两个Catalog与共通分页基础通过，Engine全局债务接线仍待交付
+- 状态：本报告绑定两个Catalog与共通分页基础；后续Engine接线见[全局债务验证](ENGINE_GLOBAL_ARTIFACT_DEBT_VERIFICATION.md)
 
 证据根target/verification/adr-0418.catalog-windows.vJdgRv6b，实际handle97512
 于2026-10-08 16:06:01 UTC退出101。fmt/build、新增6+4+3项、排除新增项后的

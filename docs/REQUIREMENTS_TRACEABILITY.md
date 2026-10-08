@@ -8,11 +8,17 @@ ADR-0418按392e8972先设计，b4c07951实现共通borrowed window及两个Catal
 分页。150项通过/4忽略，公开请求Debug的strict失败保留；2fc3871a仅修正
 声明后三个crate严格/静态补缺于16:09:29 UTC通过，没有重跑150项，见
 [分页基础证据](BORROWED_RECLAMATION_WINDOW_VERIFICATION.md)。
-ADR-0419按89ae7840先设计，现接线可写启动/历史Index/空队列维护、两个域
-固定upper游标、原父identity费用及累计预算、只读完整分页与budgeted presence。
-已移除恢复路径的全历史Record clone与State读锁跨I/O；本候选尚未验收，
-不能宣称全局债务、L2、L3或生产完成。bounded purge、历史常驻预算、公开
-生命周期、原主线1ms与Retired并发超时及全部N仍开放，execution_ready=false。
+ADR-0419按89ae7840先设计，9b8aac3f接线可写启动/历史Index/空队列维护、
+两个域固定upper游标、原父identity费用/累计预算、只读完整分页与budgeted
+presence。原编译及五页启动准入失败保留；8d6cbf5f修正后五页5、原屏障5、
+启动/请求/维护22、Retention12、制品内存7及strict/静态通过。真实worker
+rename unwind反例c27e4264保留，c6e1d21b修复后runtime5/1 child忽略、
+公开消费者2、all-feature strict/default23通过；be74c872仅收紧故障helper
+cfg，补default strict/静态/原cross于17:03:18 UTC通过，见[全局债务证据](ENGINE_GLOBAL_ARTIFACT_DEBT_VERIFICATION.md)。
+已移除恢复路径的全历史Record clone与State锁跨I/O，本功能专项已验证；
+不同阶段不拼整链，不宣称全局purge、L3或生产完成。bounded purge、历史
+常驻预算、公开生命周期、原主线1ms/Retired并发超时根因及全部N仍开放，
+execution_ready=false；仍未合入主线，不继承旧主线完整软件成绩。
 
 以下为前一实际受测候选的证据和未关闭失败，不移记为本轮接线通过。
 
@@ -262,7 +268,9 @@ production全目标/全特性构建于11:17:31 UTC退出0；SDK、C ABI及SDK/da
 | 有界构建阶段诊断 ADR-0404 | 9dfd5d33先设计，b00ef04b/ecb01b5b实施；共通4/实际账本4、原期限/默认37、组件/41项回归及严格/交叉/工具通过；ed4a1c29默认3轮及production CPU30对终态0，平均增量66.9627775 ns/条 | 随本批次合入，新组合L3待验；首轮Clippy及冻结漂移拒绝保留；相对简单基线增加3120.4833%，不记产品性能或旧根因关闭 |
 | 全产品生产验收 | 未完成，完整profile仍为 `execution_ready=false` | 原生ARM64/双向互换、物理HDD、真实模型质量/RSS/尾延迟、故障与24h/7d/30d长稳、独立安全门禁等仍开放 |
 | WAL前绑定回收整批准入 ADR-0412/0415/0416 | Partial：83b13ed0统一generic Retired/Failed/Index claim、原父费用、借用选择及精确receipt；35f9ae69关闭真实Storage fence错误隔离；ADR-0416七边界88场分阶段覆盖，7fdb574a的84场/20项消费者/Local107项+4忽略及all-feature strict通过，9783c573补缺default strict/soak3项/原cross通过，见[整批准入](RECLAMATION_BATCH_ADMISSION_VERIFICATION.md)及[实际矩阵](RECLAMATION_TRANSITION_MATRIX_VERIFICATION.md) | 独立分支未合入；其他生命周期组合、物理pending持久账本/双父sync恢复、有界全局债务/历史预算、Ready收养、公开HTTP/SDK/MCP及主线L3/N待完成；全部历史真实错误、夹具和default strict失败保留，不以不同源码零散成功替代完整生产认证 |
-| 原账户恢复会话/Engine双父屏障 ADR-0417 | Partial：共通namespace try-lock、原费用/累计预算/捕获期限、FD身份与双sync、AbsentAfterBarrier及Catalog-bound原位claim已实现；c63bc314组件专项通过；815c319b新合同5、原batch及完整88场矩阵14/1忽略、Retention11通过；补缺启动16/default18/strict与原cross通过，见[验证](RECLAMATION_RECOVERY_SESSION_VERIFICATION.md) | 原Retired消费者12项组合1期限失败仍开放，单项诊断0不关闭；原编译、Local权限/计量、Engine pending反例保留。未合入；全历史clone/读锁跨I/O、全局Retention债务、借用分页/原父费/续跑、bounded purge、Ready/公开控制及新L3/N未完成 |
+| 原账户恢复会话/Engine双父屏障 ADR-0417 | Partial：共通namespace try-lock、原费用/累计预算/捕获期限、FD身份与双sync、AbsentAfterBarrier及Catalog-bound原位claim已实现；原专项及失败见[验证](RECLAMATION_RECOVERY_SESSION_VERIFICATION.md)；0418/0419补齐借用分页、全局Index/Retention启动/维护续跑、历史Index原父费及锁外IO，并有实际专项/消费者/原cross证据 | 原Retired消费者期限失败根因仍开放；本轮12项通过不关闭旧失败。未合入；bounded purge、常驻历史预算、Ready/公开控制及新L3/N未完成，旧源反例/失败不移记 |
+| 借用式回收分页 ADR-0418 | Partial：固定upper/完整context/实例identity、256 examined上限、原父费用游标及两个Catalog实际借用实现；150通过/4忽略，2fc3871a Debug修正strict/静态补缺通过，见[验证](BORROWED_RECLAMATION_WINDOW_VERIFICATION.md)；实际Engine消费者按0419接线验证 | 不以基础SPI替代全部产品；原Debug失败保留，未重跑无关workspace/SDK/生产N；历史常驻预算与bounded purge仍开放 |
+| 全局制品债务协调 ADR-0419 | Partial：真实双域公平续页、可写启动/无rebuild维护/有界scoped槽、只读完整页与governed presence、锁外FS、真实worker unwind重试及费用释放；专项/直接消费者/两种strict与原cross通过，见[验证](ENGINE_GLOBAL_ARTIFACT_DEBT_VERIFICATION.md) | 原编译、五页启动准入、poison反例与default lint失败均保留；be74c872仅cfg补缺，不重跑已通过项。未合入/无完整L3/N，quarantine全目录Vec/sort及递归purge仍必须实现 |
 | 风险分层回归策略 ADR-0405 | d0ea3b59先行设计；落地L0/L1小改动、L2功能单元、L3稳定批次及N认证调度，见[策略](REGRESSION_STRATEGY.md)；原纯文档差异/引用/链接检查通过。本次复核补充功能批次清单、失败后的影响重测和候选去重规则，本次L0差异/正式文档/链接目标检查通过 | 按468b9b52计划以063d3308合入；本次只细化策略/根规则/追踪，不修改workflow或产品源码，不启动新全量链。CI仍每次push/PR跑双原生quality，自动触发/分片/影响分析待实施；实际节约比例未测量，原测试门槛与全部生产未关闭项不变 |
 | 有界Retired回收与实际WAL前预检 ADR-0406 | 505f2dfb先行设计，4952cbaf实现；Catalog48/runtime12及修正夹具后的Engine新2项通过；后续6d2fc4ae默认3轮通过，见[验证](RETENTION_RECLAMATION_PREFLIGHT_VERIFICATION.md) | 随本批次合入，新组合L3待验；旧默认39通过/3失败/1忽略及单独10秒期限失败保留；共享lease/grace/物理删除未关闭 |
 | 成功清理/安装耐久I/O去重 ADR-0407 | 2ddbf42d/bb08efe6先设计，789d67ac旧反例101后6d2fc4ae实施；组件/故障/consumer41及strict/cross通过，默认Retention共3轮42/1忽略，metadata382→369，见[验证](RETENTION_DURABILITY_IO_VERIFICATION.md) | 随本批次合入，新组合L3待验；两个初始0项过滤器不记覆盖，已正确补齐；原失败不抹除，正式性能/双原生/HDD/长稳仍开放 |

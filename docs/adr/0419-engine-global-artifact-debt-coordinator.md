@@ -1,8 +1,10 @@
 # ADR-0419：Engine全局制品债务协调与原预算窗口
 
 - 日期：2026-10-09
-- 状态：Accepted / 实现前设计
+- 状态：Engine接线及专项/直接消费者/原cross已验证；bounded purge与L3/N继续开放
 - 基线：2fc3871a；承接0417/0418，完整生产目标不变
+
+实际失败、修复、两个配置及终态见[全局债务验证](../ENGINE_GLOBAL_ARTIFACT_DEBT_VERIFICATION.md)。
 
 ## 范围、计划与模块
 

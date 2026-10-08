@@ -27,8 +27,10 @@ Engine历史Index恢复抽成84行indexes/reclamation_recovery模块。只读路
 bytes。候选/Manifest I/O预算checked算自实际选择数，两个调用方传原配置
 窗口，Local取outer更紧值。不回退旧无绑定quarantine或contains=false跳过。
 
-当前Engine仍all_records clone且持State读锁跨I/O；全局Retention债务、
-有界Catalog分页/续跑和历史父费、bounded sweep仍待交付，不能说全局有界完成。
+上述受测Engine仍all_records clone且持State读锁跨I/O。后续0418/0419已按
+[全局债务验证](ENGINE_GLOBAL_ARTIFACT_DEBT_VERIFICATION.md)接线借用页、原父费和
+锁外Index/Retention续跑；这些新结果不移记为本报告旧候选通过。
+常驻历史费用与bounded sweep仍待交付，不能说全产品有界完成。
 
 ## 全部实际阶段（UTC，失败不删除）
 
