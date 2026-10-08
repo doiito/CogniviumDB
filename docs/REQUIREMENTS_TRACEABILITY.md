@@ -4,6 +4,14 @@
 
 ## 当前状态摘要（2026-10-08）
 
+最新分支增量：ADR-0406先以505f2dfb设计，再4952cbaf实现有界Retired回收和实际
+integration在storage/WAL前的Retired/Failed借用预检；Catalog48/runtime12通过。
+Engine默认39通过/3失败/1忽略保留；夹具按584e2169设计/d2bf9bab修正后新2项
+通过，旧persistent单独仍期限失败，candidate单独及严格/交叉补充通过。
+见[回收预检验证](RETENTION_RECLAMATION_PREFLIGHT_VERIFICATION.md)；未合入，不记
+完整功能或生产验收完成。主线受测ff9cc1b8完整软件链08:28:35 UTC终态0，后续
+纯文档4754985b已采用分层策略，不含本分支代码，也不关闭原期限/生产未完成项。
+
 本节是当前状态；下方历史推进保留原失败及旧基线，不能用旧通过替代新源码验收。分支通过不等于已合入。
 
 上一主线组合以9d6eae04合入分支d2c51baa，遵循先行计划b0a4d561：ADR-0393静态登记绑定、
@@ -142,6 +150,7 @@ production全目标/全特性构建于11:17:31 UTC退出0；SDK、C ABI及SDK/da
 | 失败代际耐久废弃 ADR-0403 | 2bf68cc9/a00d4b61先行设计，4bd4ba0e实现；新合同/组件及41项回归通过；ADR-0404新源码原期限/默认37、新废弃3及专项通过，后续3轮默认重复亦通过，见[阶段验证](RETENTION_BUILD_PHASE_VERIFICATION.md) | 独立分支未合入；旧两轮默认32通过/1失败保留，不宣称根因修复；公开控制/lease/物理协调及完整新组合待实现或验收 |
 | 有界构建阶段诊断 ADR-0404 | 9dfd5d33先设计，b00ef04b/ecb01b5b实施；共通4/实际账本4、原期限/默认37、组件/41项回归及严格/交叉/工具通过；ed4a1c29默认3轮及production CPU30对终态0，平均增量66.9627775 ns/条 | 首轮Clippy及冻结漂移拒绝保留；相对简单基线增加3120.4833%，不记产品性能或旧根因关闭；未合入，完整新组合待验 |
 | 全产品生产验收 | 未完成，完整profile仍为 `execution_ready=false` | 原生ARM64/双向互换、物理HDD、真实模型质量/RSS/尾延迟、故障与24h/7d/30d长稳、独立安全门禁等仍开放 |
+| 有界Retired回收与实际WAL前预检 ADR-0406 | 505f2dfb先行设计，4952cbaf实现；Catalog48/runtime12及修正夹具后的Engine新2项通过，严格/固定交叉补充通过，见[验证](RETENTION_RECLAMATION_PREFLIGHT_VERIFICATION.md) | 未合入；默认39通过/3失败/1忽略保留，旧构建用例单独仍10秒期限失败；共享lease/grace/物理删除及完整功能验收未关闭 |
 | 风险分层回归策略 ADR-0405 | d0ea3b59先行设计；独立feat/regression-policy落地L0/L1小改动、L2功能单元、L3稳定批次及N认证调度，见[策略](REGRESSION_STRATEGY.md)；本次纯文档差异/引用/链接检查通过 | 尚未合入；CI自动触发/分片/影响分析另行实施，实际节约比例未测量；原测试门槛与全部生产未关闭项不变 |
 
 ADR-0387设计以`d1a2684c`提交并推送，`e69461bc`先行细化分页/统计合同。主线`d8268777`已实现Catalog next-generation、

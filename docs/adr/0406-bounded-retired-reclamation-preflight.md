@@ -75,3 +75,7 @@ persistent_artifact为PAGED_RETENTION_BUILD_CLEANUP，构建与scratch清理同�
 exhausted-publish累计6.610610084秒、publish-open失败10.582445378秒，真实账本
 保留。修正只改新增夹具；按ADR0405先单独失败用例与受影响target严格检查，
 再在稳定节点重验原并发，不从workspace/production起点重跑。全部旧失败保留。
+
+上述修正以d2bf9bab实施，两个实际新测试通过；旧persistent单独仍失败，说明
+仅隔离测试并发未解决原期限问题。原candidate单独及严格/固定交叉补充通过，
+默认模块失败仍未关闭，详见[实际验证](../RETENTION_RECLAMATION_PREFLIGHT_VERIFICATION.md)。
