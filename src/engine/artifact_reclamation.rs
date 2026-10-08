@@ -291,4 +291,4 @@ fn bounded_vec<T>(count: usize) -> Result<Vec<T>> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(in crate::engine) mod tests;

@@ -514,6 +514,39 @@ impl ArtifactStore for LocalArtifactStore {
         }
     }
 
+    fn contains_with_budget(
+        &self,
+        key: &ArtifactKey,
+        budget: &mut cognivium_common::ResourceBudget,
+    ) -> Result<bool> {
+        validate_key(key)?;
+        budget.consume_candidates(1)?;
+        let charge = generation_lock::GenerationProtection::path_bytes_bound(self)?
+            .checked_add(1024)
+            .ok_or_else(|| error("ARTIFACT_MEMORY_SIZE", "presence working charge overflows"))?;
+        let _memory = self.load_memory.reserve_reconcile(charge)?;
+        let path = self.generation_path(key)?;
+        let present = io::metadata_with_deadline(
+            &self.device_io,
+            self.io_context(),
+            Some(budget.deadline()),
+            || match fs::symlink_metadata(&path) {
+                Ok(metadata) => Ok(Some(metadata)),
+                Err(value) if value.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(value) => Err(value),
+            },
+        )?;
+        budget.check_deadline()?;
+        match present {
+            Some(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => Ok(true),
+            Some(_) => Err(error(
+                "ARTIFACT_CORRUPT",
+                "generation is not a real directory",
+            )),
+            None => Ok(false),
+        }
+    }
+
     fn quarantine(&self, key: &ArtifactKey, reason: &str) -> Result<ArtifactQuarantineReceipt> {
         self.require_writable()?;
         quarantine::move_generation(self, key, reason)

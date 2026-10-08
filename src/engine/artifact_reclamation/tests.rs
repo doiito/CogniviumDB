@@ -12,7 +12,7 @@ mod quarantine_faults;
 #[cfg(feature = "fault-injection")]
 mod recovery_barrier;
 
-fn bound_failed_db(path: &Path) -> Database {
+pub(in crate::engine) fn bound_failed_db(path: &Path) -> Database {
     let db = Database::open(test_config::bounded_database_fixture(path)).unwrap();
     db.ingest("tenant-a", "base", super::super::tests::input())
         .unwrap();
@@ -305,7 +305,7 @@ fn readonly_scope_cannot_commit_and_sealed_claims_become_pending_not_success() {
     );
 }
 
-fn persistent_retired_indexes(path: &Path) -> Database {
+pub(in crate::engine) fn persistent_retired_indexes(path: &Path) -> Database {
     persistent_retired_indexes_config(test_config::bounded_database_fixture(path))
 }
 

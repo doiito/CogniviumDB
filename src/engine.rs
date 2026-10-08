@@ -93,6 +93,7 @@ use crate::wal::{self, Wal};
 mod admission;
 #[cfg(all(test, not(feature = "fault-injection")))]
 mod admission_bench;
+mod artifact_debt;
 mod artifact_evidence;
 #[cfg(test)]
 mod artifact_evidence_tests;
@@ -806,6 +807,7 @@ pub struct Database {
     memory_temporal_index: RwLock<Arc<dyn MutableIndex>>,
     index_registry: Arc<IndexRegistry>,
     artifact_store: LocalArtifactStore,
+    artifact_debt: Mutex<artifact_debt::Coordinator>,
     index_memory: IndexMemoryRuntime,
     query_result_memory: query::result_memory::QueryResultMemory,
     query_wire_memory: query_wire::QueryWireMemory,
@@ -1258,16 +1260,17 @@ impl Database {
         } else {
             IndexStartupMode::ImmutableReplica
         };
-        let artifact_recovery = reconcile_reclaimed_artifacts(
-            &state,
-            &artifact_store,
-            None,
-            index_startup_mode,
-            Deadline::after(Duration::from_millis(
-                resource_governor.config().io.default_wait_millis,
-            )),
-        )
-        .map_err(index_error)?;
+        let mut artifact_debt = artifact_debt::Coordinator::new();
+        let artifact_recovery = artifact_debt
+            .startup(
+                &artifact_debt::CatalogView::from_state(&state),
+                &artifact_store,
+                index_startup_mode,
+                Deadline::after(Duration::from_millis(
+                    resource_governor.config().io.default_wait_millis,
+                )),
+            )
+            .map_err(index_error)?;
         let segmented_quantizers = Arc::new(SegmentedVectorQuantizerRegistry::default());
         segmented_quantizers
             .register(Arc::new(SegmentedRaBitQ4::with_kernel_policy(
@@ -1422,6 +1425,7 @@ impl Database {
             memory_temporal_index: RwLock::new(indexes.memory_temporal),
             index_registry: indexes.registry,
             artifact_store,
+            artifact_debt: Mutex::new(artifact_debt),
             index_memory,
             query_result_memory,
             query_wire_memory,

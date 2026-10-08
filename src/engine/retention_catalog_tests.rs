@@ -50,7 +50,11 @@ fn building(generation: u64, target: u64) -> RetentionGenerationRecord {
     }
 }
 
-fn ready(generation: u64, target: u64, delta: u64) -> RetentionGenerationRecord {
+pub(in crate::engine) fn ready(
+    generation: u64,
+    target: u64,
+    delta: u64,
+) -> RetentionGenerationRecord {
     let mut record = building(generation, target);
     record.state = RetentionLifecycleState::Ready;
     record.watermark = RetentionWatermark {

@@ -2,7 +2,19 @@
 
 状态：Living document。每个 `Complete` 必须同时有实现、自动化测试和运维边界；只有 SPI 或设计不得标记完成。
 
-## 当前状态摘要（2026-10-08）
+## 当前状态摘要（2026-10-09）
+
+ADR-0418按392e8972先设计，b4c07951实现共通borrowed window及两个Catalog
+分页。150项通过/4忽略，公开请求Debug的strict失败保留；2fc3871a仅修正
+声明后三个crate严格/静态补缺于16:09:29 UTC通过，没有重跑150项，见
+[分页基础证据](BORROWED_RECLAMATION_WINDOW_VERIFICATION.md)。
+ADR-0419按89ae7840先设计，现接线可写启动/历史Index/空队列维护、两个域
+固定upper游标、原父identity费用及累计预算、只读完整分页与budgeted presence。
+已移除恢复路径的全历史Record clone与State读锁跨I/O；本候选尚未验收，
+不能宣称全局债务、L2、L3或生产完成。bounded purge、历史常驻预算、公开
+生命周期、原主线1ms与Retired并发超时及全部N仍开放，execution_ready=false。
+
+以下为前一实际受测候选的证据和未关闭失败，不移记为本轮接线通过。
 
 独立分支按ADR-0417 f35669d6/25909ed1先设计，5c0be914/1586b8b7实现原父
 收费、捕获原账户的恢复session与所有quarantine写路径共通双父namespace

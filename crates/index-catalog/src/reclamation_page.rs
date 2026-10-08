@@ -27,6 +27,11 @@ pub struct IndexReclamationPageRequest<'a> {
 }
 
 impl IndexCatalog {
+    /// Fixed-size count for an immutable startup work plan; no record clones.
+    pub fn generation_count(&self) -> Result<usize> {
+        Ok(self.read()?.entries.len())
+    }
+
     /// No filesystem work or Catalog reentry is allowed in the visitor. Its
     /// borrowed digest is not a lease. Failed pages return no new cursor.
     pub fn visit_reclamation_page(

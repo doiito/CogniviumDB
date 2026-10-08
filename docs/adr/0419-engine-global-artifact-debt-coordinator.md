@@ -27,8 +27,9 @@ attempt（上限512），I/O最多256*(MAX_MANIFEST_BYTES+1)，同一绝对期�
 
 页集合懒分配：首个实际匹配前预付固定Vec容量；每个key/digest字符串在
 clone前按实际有界长度支付同一个Store原load memory父池。持有字段先Drop、
-费用最后Drop；没有匹配不分配Vec。游标沿用0418自己的父费用，状态控制
-大小计入协调器原父费。只有无heap的固定Catalog Arc owner可借用共享。
+费用最后Drop；没有匹配不分配Vec。游标沿用0418自己的父费用；协调器控制
+字段内联在Database，无新增heap，不伪造额外费用。scoped槽的id及其控制
+费用随实际owner保留，扫完即释放。无heap的固定Catalog Arc owner借用共享。
 
 所有扫描以耐久Reclaimed+原digest为准，不把Failed/Retired直接当债务。
 新产生较早键及upper后的键在下一轮覆盖；0 matched页仍前进。选页错误不

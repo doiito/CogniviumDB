@@ -825,6 +825,19 @@ pub trait ArtifactStore: Send + Sync + std::fmt::Debug {
 
     fn contains(&self, key: &ArtifactKey) -> Result<bool>;
 
+    /// Metadata-only presence under the caller's original cumulative budget.
+    /// Unknown stores must not silently fall back to an ungoverned check.
+    fn contains_with_budget(
+        &self,
+        _key: &ArtifactKey,
+        _budget: &mut ResourceBudget,
+    ) -> Result<bool> {
+        Err(StableError::new(
+            "ARTIFACT_PRESENCE_UNSUPPORTED",
+            "artifact store does not support budgeted presence checks",
+        ))
+    }
+
     fn quarantine(&self, key: &ArtifactKey, reason: &str) -> Result<ArtifactQuarantineReceipt>;
 
     /// Reserves cleanup ownership before publication, without filesystem I/O.

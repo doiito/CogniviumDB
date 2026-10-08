@@ -8,13 +8,7 @@ fn recovery(
     mode: indexes::IndexStartupMode,
     deadline: Deadline,
 ) -> cognivium_common::Result<ArtifactReconcileReport> {
-    indexes::reconcile_reclaimed_artifacts(
-        &db.state.read().unwrap(),
-        &db.artifact_store,
-        Some(&IndexId::parse("claim-fulltext").unwrap()),
-        mode,
-        deadline,
-    )
+    db.recover_index_debt_for_test(&IndexId::parse("claim-fulltext").unwrap(), mode, deadline)
 }
 
 fn window(db: &Database) -> Deadline {
@@ -73,14 +67,13 @@ fn empty_selection_has_no_barrier_and_expired_debt_has_no_io_or_mutation() {
         .arm(Point::BeforeGenerationsSync, 1, FaultAction::Error)
         .unwrap();
     let io = db.resource_governor.device_io().snapshot().unwrap();
-    let report = recovery(
+    let error = recovery(
         &db,
         indexes::IndexStartupMode::WritableRecovery,
         Deadline::after(Duration::ZERO),
     )
-    .unwrap();
-    assert_eq!(report.physical_pending, 0);
-    assert_eq!(report.quarantined, 0);
+    .unwrap_err();
+    assert_eq!(error.code, "DEADLINE_EXCEEDED");
     assert!(!faults.was_triggered());
     assert_eq!(
         db.resource_governor.device_io().snapshot().unwrap().classes,
@@ -94,15 +87,13 @@ fn empty_selection_has_no_barrier_and_expired_debt_has_no_io_or_mutation() {
     let disk =
         super::super::super::retention_catalog_tests::reclamation::disk_files(debt_root.path());
     let io = db.resource_governor.device_io().snapshot().unwrap();
-    let report = recovery(
+    let error = recovery(
         &db,
         indexes::IndexStartupMode::WritableRecovery,
         Deadline::after(Duration::ZERO),
     )
-    .unwrap();
-    assert_eq!(report.physical_pending, 2);
-    assert_eq!(report.quarantined, 0);
-    assert_eq!(report.quarantined_bytes, 0);
+    .unwrap_err();
+    assert_eq!(error.code, "DEADLINE_EXCEEDED");
     assert_eq!(snapshot(&db), before);
     assert_eq!(
         super::super::super::retention_catalog_tests::reclamation::disk_files(debt_root.path()),
@@ -293,16 +284,15 @@ fn missing_source_with_failed_parent_barrier_keeps_entire_index_debt_pending() {
     faults
         .arm(Point::BeforeGenerationsSync, 1, FaultAction::Error)
         .unwrap();
-    let report = indexes::reconcile_reclaimed_artifacts(
-        &db.state.read().unwrap(),
-        &db.artifact_store,
-        Some(&id),
-        indexes::IndexStartupMode::WritableRecovery,
-        Deadline::after(Duration::from_millis(
-            db.resource_governor.config().io.default_wait_millis,
-        )),
-    )
-    .unwrap();
+    let report = db
+        .recover_index_debt_for_test(
+            &id,
+            indexes::IndexStartupMode::WritableRecovery,
+            Deadline::after(Duration::from_millis(
+                db.resource_governor.config().io.default_wait_millis,
+            )),
+        )
+        .unwrap();
     assert!(faults.was_triggered());
     assert_eq!(report.physical_pending, 2);
     assert_eq!(report.quarantined, 0);
@@ -315,16 +305,15 @@ fn missing_source_with_failed_parent_barrier_keeps_entire_index_debt_pending() {
     );
     quiet(&db);
 
-    let report = indexes::reconcile_reclaimed_artifacts(
-        &db.state.read().unwrap(),
-        &db.artifact_store,
-        Some(&id),
-        indexes::IndexStartupMode::WritableRecovery,
-        Deadline::after(Duration::from_millis(
-            db.resource_governor.config().io.default_wait_millis,
-        )),
-    )
-    .unwrap();
+    let report = db
+        .recover_index_debt_for_test(
+            &id,
+            indexes::IndexStartupMode::WritableRecovery,
+            Deadline::after(Duration::from_millis(
+                db.resource_governor.config().io.default_wait_millis,
+            )),
+        )
+        .unwrap();
     assert_eq!(report.physical_pending, 0);
     assert_eq!(report.quarantined, 1);
     assert_eq!(report.quarantined_bytes, bytes_for(&original, 3));

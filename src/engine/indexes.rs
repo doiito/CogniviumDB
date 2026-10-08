@@ -5,7 +5,6 @@ mod external_source;
 mod graph_analytics;
 mod memory;
 mod rebuild_state;
-mod reclamation_recovery;
 #[path = "indexes/learned_sparse.rs"]
 pub(super) mod sparse_generation;
 mod sync;
@@ -15,8 +14,6 @@ use external_source::EngineExternalDeltaSource;
 pub(in crate::engine) use memory::MemoryIndexAttempt;
 pub(in crate::engine) use memory::build_memory_fallback;
 use memory::memory_index_delta;
-pub(super) use reclamation_recovery::reconcile_reclaimed_artifacts;
-use reclamation_recovery::reconcile_reclaimed_artifacts_except;
 use sync::sync_indexes;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -566,19 +563,10 @@ impl Database {
         quarantine_grace_seconds: u64,
         initial: Option<ArtifactReconcileReport>,
     ) -> Result<IndexReclaimResponse> {
-        let state = self.state.read().map_err(lock_error)?;
-        let mut reconciliation = reconcile_reclaimed_artifacts_except(
-            &state,
-            &self.artifact_store,
-            Some(index_id),
-            IndexStartupMode::WritableRecovery,
+        let mut reconciliation = self.recover_scoped_index_debt(
+            index_id,
             initial.as_ref().map(|_| CommitSeq(transaction.commit_seq)),
-            Deadline::after(Duration::from_millis(
-                self.resource_governor.config().io.default_wait_millis,
-            )),
-        )
-        .map_err(index_error)?;
-        drop(state);
+        )?;
         self.metrics
             .index_artifact_quarantines
             .fetch_add(reconciliation.quarantined, Ordering::Relaxed);
@@ -755,6 +743,8 @@ impl Database {
         if tenant != "system" {
             return Err(Error::Forbidden);
         }
+        // Debt recovery continues even when no rebuild task is queued.
+        self.recover_artifact_debt_window()?;
         let pending = {
             // Admit queue changes under the same gate, then release it before
             // build/activate acquire their own commit capabilities.
