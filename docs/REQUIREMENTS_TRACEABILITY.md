@@ -4,6 +4,15 @@
 
 ## 当前状态摘要（2026-10-09）
 
+ADR-0425按4e946059先设计，1e1d9a57真实旧路径反例metadata=24而非26；
+2a71fc9f统一普通/绑定隔离的rename前flat扫描，保留原账户/可选期限，删除
+唯一checked_tree_bytes调用及树Vec实现。d6d806a5仅修拒绝夹具边界，新增5及
+相关48项分阶段通过，实际handle11901于2026-10-08 23:55:07 UTC终态0，
+两种strict/static/原cross通过，见[统一清单证据](QUARANTINE_INVENTORY_VERIFICATION.md)。
+原类型编译、真实漏计及夹具失败保留；未重跑无关后台/SDK/完整产品链。
+旧普通moved_bytes未治理树回退已移除，不代表历史常驻父费、完整公平清理、
+公开生命周期、原主线根因或L3/N关闭。未合入主线，execution_ready=false。
+
 ADR-0424按3d1a58ff先设计，d5bf6596接线后台可选SPI/单遍分批/原账户owner、
 Engine空rebuild维护及真实daemon串行worker，252e5069修正独立CLI参数身份。
 新21及受影响59项分别取得有效结果，最后两项实际daemon E2E经批准本机
@@ -11,7 +20,7 @@ loopback于2026-10-08 23:34:10 UTC终态0；四组件两种strict/static/原cros
 通过，见[后台专项证据](BACKGROUND_ARTIFACT_PURGE_VERIFICATION.md)及[运维](BACKGROUND_ARTIFACT_PURGE.md)。
 失败及跨阶段范围保留，不拼为同一HEAD全产品L3。默认显式关闭；未修改busy
 候选延后不挡后续批次，但部分删除后长期busy的in-flight调度、完整账户
-生命周期、持久逐代grace、公开Retention HTTP/SDK/MCP、旧fallback/历史
+生命周期、持久逐代grace、公开Retention HTTP/SDK/MCP、历史
 预算/Ready恢复、原主线根因及新L3/N仍开放。未合入主线，execution_ready=false。
 
 ADR-0423按7582a428先设计，5daa195b实现Send+'static owned sweep SPI、
@@ -329,7 +338,8 @@ production全目标/全特性构建于11:17:31 UTC退出0；SDK、C ABI及SDK/da
 | 单树治理后序清理 ADR-0421 | Partial：完整嵌套校验后逐成员unlink/rmdir、原父费/累计预算、marker最后/父sync完整收据；Local实际删除分支替换递归计数及remove_dir_all，原域/显式账户绑定；db2受影响19项（含9真实进程中断）、strict/static/原cross，后续期限/只读3项及default strict补缺通过，见[验证](QUARANTINE_TREE_CLEANUP_VERIFICATION.md) | 首夹具/真实域反例/格式失败及归档纠正保留，不相加为当前整链。后续根owner见ADR-0422；旧moved_bytes fallback/后台公平purge、公开控制、原主线1ms/Retired并发根因、双原生/真实HDD/断电/L3/N仍开放；未合入主线 |
 | 有界隔离根owner ADR-0422 | Partial：原父费O(limit)最老候选堆、ReadDir/pending累计窗口、完整根安全校验后删除、父/候选identity、逐窗口释放保护、同owner ParentSync收据续跑；真实旧sweep已替换全N候选驻留和未治理读取，12新合同及19消费者分段通过，两种strict/static/原cross通过，见[验证](QUARANTINE_ROOT_SWEEP_VERIFICATION.md) | 原历史peak夹具失败保留；无全workspace/production/N。owned能力后续见ADR-0423；后台账户生命周期、busy公平周期/backoff、grace、公开Retention控制、旧fallback/历史预算、原间歇性根因、双原生/真实HDD/断电/L3/N仍开放；未合入主线 |
 | 长期隔离游标操作句柄 ADR-0423 | Partial：先行设计7582a428后5daa195b实现可选 owned SPI、原父预付私有句柄和纯累计progress，store drop/跨线程续跑、extra fee拒绝、Error/panic父屏障、sealed和两窗口账户；38项新/受影响及真实Engine消费者、两种strict/static/原cross通过，见[验证](OWNED_QUARANTINE_SWEEP_VERIFICATION.md) | 后台长期槽、分批busy延后/backoff、全局grace与维护接线后续见ADR-0424，不把static能力当作全部后台能力完成；公开控制/旧fallback/历史预算、原间歇性根因、双原生/真实HDD/断电/L3/N仍开放；未合入主线 |
-| 后台隔离清理与真实维护接线 ADR-0424 | Partial：3d1a58ff先设计，d5bf6596实施；单遍有限批次、未修改busy延后、原账户owned coordinator/纯progress差额、空rebuild维护、五项严格配置和实际daemon worker；新21/相关59项分别通过，四组件两种strict/static/原cross通过，最后实际daemon两项E2E于23:34:10 UTC终态0，见[验证](BACKGROUND_ARTIFACT_PURGE_VERIFICATION.md) | 默认disabled，失败保留且跨阶段不拼全产品通过；部分删除后长期busy/in-flight调度、cancel/reset、持久逐代grace、公开Retention HTTP/SDK/MCP、旧fallback/历史预算/Ready、原间歇性根因、新L3/production/N仍开放；未合入主线，execution_ready=false |
+| 后台隔离清理与真实维护接线 ADR-0424 | Partial：3d1a58ff先设计，d5bf6596实施；单遍有限批次、未修改busy延后、原账户owned coordinator/纯progress差额、空rebuild维护、五项严格配置和实际daemon worker；新21/相关59项分别通过，四组件两种strict/static/原cross通过，最后实际daemon两项E2E于23:34:10 UTC终态0，见[验证](BACKGROUND_ARTIFACT_PURGE_VERIFICATION.md) | 默认disabled，失败保留且跨阶段不拼全产品通过；部分删除后长期busy/in-flight调度、cancel/reset、持久逐代grace、公开Retention HTTP/SDK/MCP、历史预算/Ready、原间歇性根因、新L3/production/N仍开放；旧fallback后续见ADR-0425；未合入主线，execution_ready=false |
+| 统一治理隔离字节清单 ADR-0425 | Partial：4e946059先设计、1e1d9a57旧漏计反例、2a71fc9f统一rename前64项quantum/4097上限/原账户与可选期限；删除旧树遍历及错误吞没，精确flat或未认证0；新5/相关48分别通过、两种strict/static/原cross通过，最终23:55:07 UTC终态0，见[验证](QUARANTINE_INVENTORY_VERIFICATION.md) | 旧类型/真实反例/夹具失败保留，不拼为全workspace；无deadline仍是原每次准入语义，完整父预算/生命周期/原间歇性根因及新L3/production/N待完成；未合入主线，execution_ready=false |
 | 风险分层回归策略 ADR-0405 | d0ea3b59先行设计；落地L0/L1小改动、L2功能单元、L3稳定批次及N认证调度，见[策略](REGRESSION_STRATEGY.md)；原纯文档差异/引用/链接检查通过。本次复核补充功能批次清单、失败后的影响重测和候选去重规则，本次L0差异/正式文档/链接目标检查通过 | 按468b9b52计划以063d3308合入；本次只细化策略/根规则/追踪，不修改workflow或产品源码，不启动新全量链。CI仍每次push/PR跑双原生quality，自动触发/分片/影响分析待实施；实际节约比例未测量，原测试门槛与全部生产未关闭项不变 |
 | 有界Retired回收与实际WAL前预检 ADR-0406 | 505f2dfb先行设计，4952cbaf实现；Catalog48/runtime12及修正夹具后的Engine新2项通过；后续6d2fc4ae默认3轮通过，见[验证](RETENTION_RECLAMATION_PREFLIGHT_VERIFICATION.md) | 随本批次合入，新组合L3待验；旧默认39通过/3失败/1忽略及单独10秒期限失败保留；共享lease/grace/物理删除未关闭 |
 | 成功清理/安装耐久I/O去重 ADR-0407 | 2ddbf42d/bb08efe6先设计，789d67ac旧反例101后6d2fc4ae实施；组件/故障/consumer41及strict/cross通过，默认Retention共3轮42/1忽略，metadata382→369，见[验证](RETENTION_DURABILITY_IO_VERIFICATION.md) | 随本批次合入，新组合L3待验；两个初始0项过滤器不记覆盖，已正确补齐；原失败不抹除，正式性能/双原生/HDD/长稳仍开放 |

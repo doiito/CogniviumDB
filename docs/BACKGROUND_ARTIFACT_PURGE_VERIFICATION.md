@@ -82,10 +82,14 @@ runner、程序 SHA 通过，才更新说明文档，文档 HEAD 不冒充实际
 
 默认仍 disabled；新 opt-in 后台单元有专项证据，不等于所有对抗性公平性。
 部分删除后长期 busy 的 in-flight 公平调度、完整账户生命周期/cancel/reset、
-持久逐代 grace、公开 Retention HTTP/SDK/MCP、旧 moved_bytes 递归 fallback、
+持久逐代 grace、公开 Retention HTTP/SDK/MCP、
 历史常驻父预算与 Ready 恢复仍开放。原主线 namespace 1ms、Retired 并发超时
 根因不因本专项通过而关闭。
 
 尚无本批次完整 workspace/production、全客户端/配置矩阵 L3，也没有新默认
 30 对性能、RSS/P99、原生双架构/互换、真实 HDD、断电、安全及 24h/7d/30d
 长稳认证。未合入主线，`execution_ready=false`，完整原始生产目标保持不变。
+
+本专项之后，旧普通moved_bytes树遍历已按ADR-0425移除并通过相关验证，见
+[统一隔离清单](QUARANTINE_INVENTORY_VERIFICATION.md)；不回写本轮旧成绩。
+自有部分历史程序后来无损压缩，原SHA及恢复方式见[归档](VERIFICATION_ARCHIVE_STORAGE.md)。

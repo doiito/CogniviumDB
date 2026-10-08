@@ -20,6 +20,11 @@ ADR-0424后台purge专项覆盖Local `quarantine_sweep::background_tests`、API�
 只补原失败和受影响范围，不将其称为全workspace/production/L3或性能认证。
 默认disabled和全部N边界见[运维](BACKGROUND_ARTIFACT_PURGE.md)。
 
+ADR-0425使用Local `quarantine_inventory::tests`验证普通隔离计量、rename前拒绝、
+损坏拓扑/期限/sealed账户；配合原claim/preparation/recovery与实际Engine债务、
+回收及损坏索引启动消费者。新增5/相关48项取得有效结果，见[清单验证](QUARANTINE_INVENTORY_VERIFICATION.md)。
+原2048后台专项、全CLI/SDK和完整产品链不因这个局部修正重跑；L3/N仍按批次验收。
+
 长期隔离清理游标按[ADR-0423专项](OWNED_QUARANTINE_SWEEP_VERIFICATION.md)验证
 原store释放后的Send/'static续跑、原父extra fee准入与释放、共享故障hook、
 累计完整屏障收据和sealed账户拒绝；借用/sync及实际Engine消费者执行一次L2。
