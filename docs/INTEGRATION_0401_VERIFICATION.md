@@ -1,7 +1,7 @@
 # 候选生命周期与容量观测修正集成计划及验收
 
 - 日期：2026-10-08
-- 状态：已按c97645d6先行计划以0149b599合入a4a34005；新完整软件链尚未启动
+- 状态：按c97645d6先行计划合入；受测ff9cc1b8完整软件链08:28:35 UTC终态0
 - 输入：主线d0a04bfe，ADR-0402实现4a2ab512及220项专项；分支ADR-0401实现1b87e2dc及230项专项
 
 ## 先计划再合入
@@ -42,3 +42,31 @@ RSS/P99、新policy重复性能、双原生/互换、物理HDD/断电、安全�
 分支a4a34005、真实候选实现1b87e2dc与主线容量修正4a2ab512；原失败及各专项
 范围全部保留。用户.gitignore原摘要不变且未暂存；主线正式文档已记录已合入与
 新完整链待验，不称运行中。本状态提交后创建独立software证据根并冻结新HEAD。
+
+## 实际完整软件终态
+
+software.pgRORgPw冻结ff9cc1b89610170c504d40801c156bbee2dae41e，于2026-10-08
+08:28:35 UTC（北京时间16:28:35）COMPLETE software-chain及TERMINAL exit=0；
+实际handle96695已返回exit=0。各阶段源码、HEAD及新增文件集合守卫均通过，
+终态后源码摘要再次复核通过。完整命令、Cargo JSON与workspace-build/production
+实际程序SHA保存在target/verification/integration-0401/software.pgRORgPw/。
+
+| 阶段 | 实际终态UTC与范围 |
+|---|---|
+| 格式/架构/正式文档/工具/严格Clippy | 05:52:00前全部exit=0；全workspace、all-targets、all-features |
+| workspace测试编译与默认回归 | 编译06:00:28、测试07:13:01 exit=0；主库524通过/5忽略，soak142通过/16忽略；完整实际Core矩阵13项通过，包含660场实际进程场景 |
+| ARM64交叉 | 原GCC14.2.0链07:13:30 exit=0；不是原生ARM64 |
+| production | 全workspace/all-targets/all-features 08:11:17 exit=0 |
+| 五SDK/C ABI/MCP合同 | 分别08:13:37/08:21:38/08:21:58 exit=0 |
+| SDK E2E | 08:25:39 exit=0 |
+| 八配置daemon E2E | normal、zstd、lz4、portable、portable-zstd、portable-lz4、filtered、filtered-portable全部exit=0，最后08:28:32 |
+| MCP E2E | 08:28:35 exit=0 |
+
+workspace阶段62分49秒、production57分47秒；阶段wall不代表查询/模型SLA。
+明确ignored的真实模型/性能/长稳等测试不能记为通过。旧753e4742及3dc95d0c
+失败仍保留，不删除或移记为新候选失败。结果不覆盖后续独立分支ADR-0403/0404/
+0406，也不覆盖原生ARM64、物理HDD、真实模型质量/RSS/P99、安全及长稳。
+
+随后纯文档按REGRESSION_POLICY_INTEGRATION先行计划集成ADR-0405策略，仅L0
+验证，不因文档HEAD改变重跑L3；软件结果仍精确绑定ff9cc1b8。全部生产目标及
+未关闭项不变，完整产品execution_ready=false。
