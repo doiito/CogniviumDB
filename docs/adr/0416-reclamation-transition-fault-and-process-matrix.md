@@ -1,7 +1,7 @@
 # ADR-0416：绑定回收的真实目录转换故障与进程矩阵
 
 - 日期：2026-10-08
-- 状态：Accepted / 先行设计，实现与验证待执行
+- 状态：Accepted / 本有限矩阵及模块验证通过；全局债务和完整生产认证仍开放
 - 基线：retention-runtime-spi 1acf1d71；继承ADR-0412/0414/0415
 - 功能边界：真实整批回收的异常释放、逻辑耐久及物理收据；不替代全局债务恢复
 
@@ -90,3 +90,9 @@ default_constructed_unit_structs。cross尚未执行，不能把该链记作全�
 默认构建和两个直接test consumers。此改动不修改Root library、回收生产输入
 或矩阵夹具，先前实际库测试继续绑定7fdb574a，不重复全部矩阵/Local模块。
 之后补齐default strict和原cross，再登记各阶段证据，不拼成新HEAD完整L3。
+
+实际9b937963首轮保留1通过/5失败/1忽略，读者4场通过；7fdb574a只修正
+Failed3与另一Index成员oracle，失败5项的84场、20项消费者及Local107项/
+4忽略、all-feature strict通过，但default strict失败保留。9783c573补缺后
+default strict、默认soak3项及原cross于14:11:47 UTC通过；详见
+[实际矩阵验证](../RECLAMATION_TRANSITION_MATRIX_VERIFICATION.md)。

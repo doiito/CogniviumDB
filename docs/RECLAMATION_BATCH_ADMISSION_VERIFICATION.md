@@ -100,8 +100,9 @@ health.lFlZpLT4       df4e750aa0cb2972f27b73098e3f7a0c619b2a558a41df9c2f9e9812af
 
 ## 仍未关闭
 
-generic批次独立进程退出/强杀和真实rename/sync故障的组合矩阵仍需补齐；WAL
-Error/Panic与sealed scope不替代这些场景或真实断电。有界全局quarantine债务/
+随后ADR-0416补齐generic Failed的实际退出/TERM/KILL、七目录边界Error/Panic
+及公共Index Error、独立reader四种结束，见[实际矩阵](RECLAMATION_TRANSITION_MATRIX_VERIFICATION.md)。
+该有限覆盖不替代所有生命周期组合或真实断电。有界全局quarantine债务/
 恢复、旧Index政策全历史选择预算、Catalog常驻历史父预算、Ready-before-WAL
 收养/恢复及公开Retention HTTP/SDK/MCP生命周期仍未完整交付。
 原主线ab409263完整L3的RecoveryPack 1ms准入失败未关闭；新稳定主线组合的
