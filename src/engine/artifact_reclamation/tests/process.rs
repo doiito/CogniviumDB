@@ -168,7 +168,7 @@ fn writer_matrix(action: &str) {
                 assert_eq!(snapshot(&reopened), before);
             }
             // Verify the actual canonical binding and contents after all child
-            // FDs were abandoned, including the protected Ready generation.
+            // FDs were abandoned, including the unselected Failed generation.
             for generation in 1..=3 {
                 if !moved.contains(&generation) {
                     let artifact = reopened

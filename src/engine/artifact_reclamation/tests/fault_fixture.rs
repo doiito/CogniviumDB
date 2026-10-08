@@ -43,9 +43,7 @@ pub(super) fn assert_failed_terminal(db: &Database, committed: bool) {
             .get(Generation(generation))
             .unwrap()
             .unwrap();
-        let expected = if generation == 3 {
-            RetentionLifecycleState::Ready
-        } else if committed {
+        let expected = if committed && generation < 3 {
             RetentionLifecycleState::Reclaimed
         } else {
             RetentionLifecycleState::Failed

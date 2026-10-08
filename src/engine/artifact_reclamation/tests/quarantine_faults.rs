@@ -138,7 +138,7 @@ fn public_index_real_transition_error_matrix_reports_only_known_receipts() {
                 assert_eq!(response.physical_pending, 1);
                 assert_eq!(
                     response.quarantined_bytes,
-                    bytes_for(&original, 5 - occurrence as u64)
+                    bytes_for(&original, 4 - occurrence as u64)
                 );
                 assert_eq!(response.quarantine_purged, 0);
                 let after = db.metrics().unwrap();
@@ -153,7 +153,7 @@ fn public_index_real_transition_error_matrix_reports_only_known_receipts() {
                 // Observe before replay/startup can retry historical debt.
                 let (_, moved) = inventory(directory.path(), "claim-fulltext");
                 let expected = if point == Point::BeforeRename {
-                    BTreeSet::from([5 - occurrence as u64])
+                    BTreeSet::from([4 - occurrence as u64])
                 } else {
                     BTreeSet::from([2, 3])
                 };
