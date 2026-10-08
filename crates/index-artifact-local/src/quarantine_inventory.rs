@@ -4,6 +4,9 @@ use cognivium_resource_governor::{DeviceIoGovernor, IoContext};
 
 use crate::{MAX_ARTIFACT_FILES, io, io_error};
 
+#[cfg(test)]
+mod tests;
+
 pub(crate) fn bytes(
     device_io: &DeviceIoGovernor,
     root: &std::path::Path,
