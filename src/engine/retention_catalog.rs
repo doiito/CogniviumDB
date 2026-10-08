@@ -3,8 +3,8 @@
 //! Runtime handles and volatile delta state deliberately do not live here.
 
 use cognivium_retention_catalog::{
-    RetentionActivation, RetentionCatalog, RetentionGenerationRecord, RetentionLifecycleState,
-    RetentionReclamation,
+    RetentionActivation, RetentionCatalog, RetentionFailedDiscard, RetentionGenerationRecord,
+    RetentionLifecycleState, RetentionReclamation,
 };
 use cognivium_types::{CommitSeq, Generation};
 
@@ -134,6 +134,7 @@ pub(super) fn reclaim(
     reclamation: &RetentionReclamation,
     commit_seq: u64,
 ) -> Result<(String, u64)> {
+    reclamation.validate().map_err(integration_corruption)?;
     if reclamation.commit_seq != CommitSeq(commit_seq) {
         return Err(corruption(
             "retention reclamation commit disagrees with the durable record",
@@ -150,6 +151,64 @@ pub(super) fn reclaim(
     Ok((
         "retention-reclamation".into(),
         u64::try_from(reclamation.generations.len()).unwrap_or(u64::MAX),
+    ))
+}
+
+/// Caller holds the database commit gate; no storage preparation or WAL append
+/// may precede this borrowed terminal-transition preflight.
+pub(super) fn preflight_terminal_transition(
+    catalog: &RetentionCatalog,
+    operation: &crate::model::IntegrationOperation,
+    commit_seq: u64,
+) -> Result<()> {
+    use crate::model::IntegrationOperation;
+    match operation {
+        IntegrationOperation::ReclaimRetentionGenerations { reclamation } => {
+            if reclamation.commit_seq != CommitSeq(commit_seq) {
+                return Err(corruption(
+                    "retention reclamation commit differs from next durable sequence",
+                ));
+            }
+            catalog
+                .validate_reclamation(reclamation)
+                .map_err(integration_corruption)
+        }
+        IntegrationOperation::DiscardFailedRetentionGenerations { discard } => {
+            if discard.commit_seq != CommitSeq(commit_seq) {
+                return Err(corruption(
+                    "failed retention discard commit differs from next durable sequence",
+                ));
+            }
+            catalog
+                .validate_failed_discard(discard)
+                .map_err(integration_corruption)
+        }
+        _ => Ok(()),
+    }
+}
+
+pub(super) fn discard_failed(
+    catalog: &RetentionCatalog,
+    discard: &RetentionFailedDiscard,
+    commit_seq: u64,
+) -> Result<(String, u64)> {
+    discard.validate().map_err(integration_corruption)?;
+    if discard.commit_seq != CommitSeq(commit_seq) {
+        return Err(corruption(
+            "failed retention discard commit differs from durable record",
+        ));
+    }
+    let actual = catalog
+        .discard_failed(&discard.generations, discard.commit_seq)
+        .map_err(integration_corruption)?;
+    if actual != *discard {
+        return Err(corruption(
+            "failed retention discard payload differs from transition",
+        ));
+    }
+    Ok((
+        "retention-failed-discard".into(),
+        u64::try_from(discard.generations.len()).unwrap_or(u64::MAX),
     ))
 }
 

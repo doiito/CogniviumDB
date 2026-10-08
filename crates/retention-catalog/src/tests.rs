@@ -7,10 +7,12 @@ use cognivium_types::ProviderId;
 
 use super::*;
 
+mod failed_discard;
 mod open_records;
 mod page_contracts;
 mod pages;
 mod reads;
+mod reclamation;
 mod statistics;
 
 fn descriptor(generation: u64, config: &[u8]) -> RetentionDescriptor {

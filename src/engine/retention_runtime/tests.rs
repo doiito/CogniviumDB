@@ -47,6 +47,7 @@ use crate::model::{ArtifactRetentionReapRequest, ResourcePayload, ResourceWriteR
 
 use super::{ActiveRetentionRuntime, RetentionRuntimeConfig};
 
+mod build_diagnostics;
 mod candidate_open;
 
 fn govern_deletion_over_http(
@@ -571,15 +572,26 @@ fn persistent_artifact_is_scrubbed_caught_up_installed_and_reused_without_second
             deadline,
         )
         .unwrap();
-    let source = io_operation
-        .run(|| {
-            capture_authority_retention_source(
-                &db.storage,
-                3,
-                &build_memory,
-                deadline,
-                source_work.clone(),
-            )
+    let mut diagnostics = build_diagnostics::BuildDiagnostics::new(&build_memory).unwrap();
+    let accounts = build_diagnostics::BuildAccounts {
+        memory: &build_memory,
+        deadline,
+        io: &io_operation,
+        source_work: &source_work,
+        verification: None,
+    };
+    diagnostics.record("initial", accounts, false);
+    let source = diagnostics
+        .observe("capture", accounts, || {
+            io_operation.run(|| {
+                capture_authority_retention_source(
+                    &db.storage,
+                    3,
+                    &build_memory,
+                    deadline,
+                    source_work.clone(),
+                )
+            })
         })
         .unwrap();
     let authority = source.authority().clone();
@@ -633,25 +645,31 @@ fn persistent_artifact_is_scrubbed_caught_up_installed_and_reused_without_second
         &build_memory,
     )
     .unwrap();
-    let prepared = io_operation
-        .run(|| {
-            registry.prepare_build(
-                cognivium_retention_runtime::RetentionBuildRequest {
-                    descriptor: &descriptor,
-                    provider_config: &provider_wire,
-                    seed: &seed,
-                    source,
-                    delta: RetentionRuntimeConfig::default().delta(),
-                    limits: cognivium_retention_runtime::RetentionBuildLimits {
-                        maximum_workspace_bytes: 4 * 1024 * 1024 * 1024,
-                        maximum_external_scratch_bytes: 1024 * 1024 * 1024,
-                        maximum_combined_device_bytes: 5 * 1024 * 1024 * 1024,
-                        maximum_operation_memory_bytes: 512 * 1024 * 1024,
+    let accounts = build_diagnostics::BuildAccounts {
+        verification: Some(&verification),
+        ..accounts
+    };
+    let prepared = diagnostics
+        .observe("profile", accounts, || {
+            io_operation.run(|| {
+                registry.prepare_build(
+                    cognivium_retention_runtime::RetentionBuildRequest {
+                        descriptor: &descriptor,
+                        provider_config: &provider_wire,
+                        seed: &seed,
+                        source,
+                        delta: RetentionRuntimeConfig::default().delta(),
+                        limits: cognivium_retention_runtime::RetentionBuildLimits {
+                            maximum_workspace_bytes: 4 * 1024 * 1024 * 1024,
+                            maximum_external_scratch_bytes: 1024 * 1024 * 1024,
+                            maximum_combined_device_bytes: 5 * 1024 * 1024 * 1024,
+                            maximum_operation_memory_bytes: 512 * 1024 * 1024,
+                        },
+                        deadline,
                     },
-                    deadline,
-                },
-                verification.clone(),
-            )
+                    verification.clone(),
+                )
+            })
         })
         .unwrap();
     assert!(io_operation.receipt().unwrap().completed_read_bytes > 0);
@@ -664,60 +682,75 @@ fn persistent_artifact_is_scrubbed_caught_up_installed_and_reused_without_second
         &build_memory,
     )
     .unwrap();
-    let exhausted_source = io_operation
-        .run(|| {
-            capture_authority_retention_source(
-                &db.storage,
-                3,
-                &build_memory,
-                deadline,
-                exhausted_work.clone(),
-            )
+    let exhausted_accounts = build_diagnostics::BuildAccounts {
+        source_work: &exhausted_work,
+        ..accounts
+    };
+    let exhausted_source = diagnostics
+        .observe("exhausted-capture", exhausted_accounts, || {
+            io_operation.run(|| {
+                capture_authority_retention_source(
+                    &db.storage,
+                    3,
+                    &build_memory,
+                    deadline,
+                    exhausted_work.clone(),
+                )
+            })
         })
         .unwrap();
-    let exhausted = io_operation
-        .run(|| {
-            registry.prepare_build(
-                cognivium_retention_runtime::RetentionBuildRequest {
-                    descriptor: &descriptor,
-                    provider_config: &provider_wire,
-                    seed: &seed,
-                    source: exhausted_source,
-                    delta: RetentionRuntimeConfig::default().delta(),
-                    limits: cognivium_retention_runtime::RetentionBuildLimits {
-                        maximum_workspace_bytes: 4 * 1024 * 1024 * 1024,
-                        maximum_external_scratch_bytes: 1024 * 1024 * 1024,
-                        maximum_combined_device_bytes: 5 * 1024 * 1024 * 1024,
-                        maximum_operation_memory_bytes: 512 * 1024 * 1024,
+    let exhausted = diagnostics
+        .observe("exhausted-profile", exhausted_accounts, || {
+            io_operation.run(|| {
+                registry.prepare_build(
+                    cognivium_retention_runtime::RetentionBuildRequest {
+                        descriptor: &descriptor,
+                        provider_config: &provider_wire,
+                        seed: &seed,
+                        source: exhausted_source,
+                        delta: RetentionRuntimeConfig::default().delta(),
+                        limits: cognivium_retention_runtime::RetentionBuildLimits {
+                            maximum_workspace_bytes: 4 * 1024 * 1024 * 1024,
+                            maximum_external_scratch_bytes: 1024 * 1024 * 1024,
+                            maximum_combined_device_bytes: 5 * 1024 * 1024 * 1024,
+                            maximum_operation_memory_bytes: 512 * 1024 * 1024,
+                        },
+                        deadline,
                     },
-                    deadline,
-                },
-                verification.clone(),
-            )
+                    verification.clone(),
+                )
+            })
         })
         .unwrap();
     assert_eq!(exhausted_work.snapshot().unwrap().remaining_candidates, 0);
     assert_eq!(
-        io_operation
-            .run(|| exhausted.publish_and_open(&db.artifact_store))
+        diagnostics
+            .observe("exhausted-publish", exhausted_accounts, || {
+                io_operation.run(|| exhausted.publish_and_open(&db.artifact_store))
+            })
             .unwrap_err()
             .code,
         "BUDGET_EXCEEDED"
     );
     assert!(!cognivium_index_api::ArtifactStore::contains(&db.artifact_store, &seed.key).unwrap());
-    let published = io_operation
-        .run(|| prepared.publish_and_open(&db.artifact_store))
+    let published = diagnostics
+        .observe("publish-open", accounts, || {
+            io_operation.run(|| prepared.publish_and_open(&db.artifact_store))
+        })
         .unwrap();
     let io_receipt = io_operation.seal().unwrap();
     assert!(source_work.snapshot().unwrap().remaining_candidates < after_profile);
     assert!(io_receipt.completed_write_bytes > 0 && io_receipt.metadata_operations > 0);
     assert_eq!(io_receipt.completed_unclassified_bytes, 0);
     assert!(
-        verification
-            .with_budget(|budget| published.opened().provider.verify(budget))
+        diagnostics
+            .observe("full-verify", accounts, || {
+                verification.with_budget(|budget| published.opened().provider.verify(budget))
+            })
             .unwrap()
             .full_artifact
     );
+    drop(diagnostics);
     assert_eq!(io_operation.receipt().unwrap(), io_receipt);
     let manifest = published.manifest().clone();
     let receipt = published.proof().clone();

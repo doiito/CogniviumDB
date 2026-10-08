@@ -1,16 +1,21 @@
 #![forbid(unsafe_code)]
 
+mod failed_discard;
+mod generation_batch;
 mod open_record;
 mod page;
 mod read;
+mod reclamation;
 mod statistics;
 
+pub use failed_discard::{MAX_RETENTION_FAILED_DISCARD_GENERATIONS, RetentionFailedDiscard};
 pub use open_record::RetentionOpenState;
 pub use page::{
     MAX_RETENTION_PAGE_EXAMINED, MAX_RETENTION_PAGE_ROWS, RETENTION_ROW_JSON_UPPER_BYTES,
     RetentionCatalogCursor, RetentionCatalogPage, RetentionCatalogPageRequest,
     RetentionGenerationMetadata,
 };
+pub use reclamation::{MAX_RETENTION_RECLAMATION_GENERATIONS, RetentionReclamation};
 pub use statistics::{RetentionCatalogSummary, RetentionLifecycleCounts};
 
 use std::collections::BTreeMap;
@@ -65,12 +70,6 @@ pub struct RetentionActivation {
     pub current: Generation,
     pub commit_seq: CommitSeq,
     pub verified_through: CommitSeq,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct RetentionReclamation {
-    pub generations: Vec<Generation>,
-    pub commit_seq: CommitSeq,
 }
 
 #[derive(Debug, Default)]
@@ -287,56 +286,6 @@ impl RetentionCatalog {
         })
     }
 
-    pub fn reclaim(
-        &self,
-        generations: &[Generation],
-        commit_seq: CommitSeq,
-    ) -> Result<RetentionReclamation> {
-        if commit_seq.0 == 0 || generations.is_empty() {
-            return Err(transition("retention reclamation is empty or unsequenced"));
-        }
-        let mut ordered = generations.to_vec();
-        ordered.sort();
-        ordered.dedup();
-        if ordered.len() != generations.len() {
-            return Err(transition(
-                "retention reclamation generations must be unique",
-            ));
-        }
-        let mut state = self.write()?;
-        let mut summary = state.summary.next_revision()?;
-        for generation in &ordered {
-            let record = state.entries.get(generation).ok_or_else(missing)?;
-            if state.active == Some(*generation)
-                || record.state != RetentionLifecycleState::Retired
-                || record
-                    .retired_at
-                    .is_none_or(|retired| retired >= commit_seq)
-            {
-                return Err(transition(
-                    "only an older retired retention generation can be reclaimed",
-                ));
-            }
-            summary = summary.transitioned(
-                RetentionLifecycleState::Retired,
-                RetentionLifecycleState::Reclaimed,
-            )?;
-            if let Some(artifact) = &record.artifact {
-                summary = summary.remove_artifact(artifact.total_bytes)?;
-            }
-        }
-        for generation in &ordered {
-            let record = entry_mut(&mut state, *generation)?;
-            record.state = RetentionLifecycleState::Reclaimed;
-            record.reclaimed_at = Some(commit_seq);
-        }
-        state.summary = summary;
-        Ok(RetentionReclamation {
-            generations: ordered,
-            commit_seq,
-        })
-    }
-
     pub fn active(&self) -> Result<Option<RetentionGenerationRecord>> {
         let state = self.read()?;
         Ok(state
@@ -426,20 +375,13 @@ fn validate_record(record: &RetentionGenerationRecord) -> Result<()> {
             validate_ready(record)?;
         }
         RetentionLifecycleState::Failed => {
-            if record
-                .failure_code
-                .as_deref()
-                .is_none_or(|code| code.is_empty())
-                || record.activated_at.is_some()
-                || record.retired_at.is_some()
-                || record.reclaimed_at.is_some()
-            {
+            failed_discard::validate_failed_origin(record)?;
+            if record.reclaimed_at.is_some() {
                 return Err(invalid("failed retention generation is invalid"));
             }
         }
-        RetentionLifecycleState::Active
-        | RetentionLifecycleState::Retired
-        | RetentionLifecycleState::Reclaimed => {
+        RetentionLifecycleState::Reclaimed => failed_discard::validate_reclaimed(record)?,
+        RetentionLifecycleState::Active | RetentionLifecycleState::Retired => {
             if record.artifact.is_none() || record.failure_code.is_some() {
                 return Err(invalid("live retention generation lacks its artifact"));
             }

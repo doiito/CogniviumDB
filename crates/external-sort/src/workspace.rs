@@ -24,6 +24,10 @@ use crate::{
 
 pub type SortedRecordVisitor<'a> = dyn FnMut(&[SortRecord]) -> Result<bool> + 'a;
 
+#[cfg(test)]
+#[path = "workspace/drop_sync_tests.rs"]
+mod drop_sync_tests;
+
 pub trait SortedRecordMapper {
     fn map(&mut self, source: &SortRecord, sink: &mut TransformSink<'_>) -> Result<()>;
 
@@ -353,7 +357,7 @@ impl OwnedWorkspace {
 
 impl Drop for OwnedWorkspace {
     fn drop(&mut self) {
-        let _ = self.telemetry.metadata(|| {
+        let cleanup = self.telemetry.metadata(|| {
             self.scratch.cleanup_owned_workspace(
                 &self.directory,
                 &self.cleanup_memory,
@@ -361,9 +365,13 @@ impl Drop for OwnedWorkspace {
                 &self.telemetry,
             )
         });
-        let _ = self
-            .telemetry
-            .directory_sync(|| sync_directory(&self.root, &self.governor, self.context));
+        // Successful common cleanup already completed ParentSynced. Keep the
+        // original best-effort repair only for interrupted/failed cleanup.
+        if cleanup.is_err() {
+            let _ = self
+                .telemetry
+                .directory_sync(|| sync_directory(&self.root, &self.governor, self.context));
+        }
     }
 }
 

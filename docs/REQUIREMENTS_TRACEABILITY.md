@@ -4,19 +4,27 @@
 
 ## 当前状态摘要（2026-10-08）
 
-本节是当前状态；下方历史推进保留原失败及旧基线，不能用旧通过替代新源码验收。分支通过不等于已合入。
+本节是当前状态；下方历史推进保留原失败及旧基线，不能用旧通过替代新源码验收。
 
-当前主线完整软件基线受测ff9cc1b8：software.pgRORgPw已于2026-10-08 08:28:35 UTC
+按4147e144先行计划集成分支1a888847，纳入ADR-0403/0404/0406/0407四项相关
+终态合同、测试诊断及耐久I/O改动；新组合L3尚未启动，见
+[本批次集成记录](INTEGRATION_0407_VERIFICATION.md)。实际生产实现6d2fc4ae的
+组件/故障矩阵/consumer41及严格/交叉通过，默认Retention共3轮各42通过/1忽略；
+metadata382→369，读写/父peak不变，非性能认证。两个初始过滤器0项不记覆盖，
+已按实际inventory补齐，见[耐久I/O验证](RETENTION_DURABILITY_IO_VERIFICATION.md)。
+4952cbaf的Catalog48及新2项写前拒绝、旧默认39通过/3失败/1忽略与单独10秒
+期限失败均保留，后续通过绑定新源码，不证明旧阻塞根因消失；见
+[回收预检验证](RETENTION_RECLAMATION_PREFLIGHT_VERIFICATION.md)。逻辑回收不
+等于物理删除，公开控制、shared lease及全部非功能未关闭项不变。
+
+最近已通过的主线完整软件基线受测ff9cc1b8：software.pgRORgPw已于2026-10-08 08:28:35 UTC
 退出0，完整workspace/严格检查、固定ARM64交叉、production、五SDK/C ABI/MCP合同
 及SDK/八配置daemon/MCP E2E全部通过，见[组合终态](INTEGRATION_0401_VERIFICATION.md)。
 主库524通过/5忽略、soak142通过/16忽略；ignored非功能门禁不计通过。
 按先行计划468b9b52，以063d3308合入ADR-0405回归策略，仅文档/开发规则；不修改
 CI自动触发，未重跑全量，结果仍绑定原受测源码。完整产品execution_ready=false。
-独立分支ADR-0403/0404/0406尚未合入：逻辑Failed废弃与阶段诊断专项已结束，
-Retired有界回收及真实WAL前预检已设计实现；4952cbaf的Catalog48/runtime12通过，
-Engine默认39通过/3失败/1忽略保留。d2bf9bab夹具修正后新2项通过，旧构建单独
-仍10秒期限失败，候选单独及严格/交叉补充通过；报告0d9d2cf6，不移记主线或
-完整模块验收。下一步定位实际阻塞I/O，不放宽原期限或重启全量。
+该完整通过不覆盖新增ADR-0403/0404/0406/0407；新组合冻结后集中一次L3，不为
+每个补丁重跑全产品，也不继承旧整链成绩。CI自动分层仍待实施。
 
 ### 合入与失败历史（保持原受测身份）
 
@@ -71,10 +79,32 @@ ADR-0401按db3cc384先设计后以1b87e2dc实现，并按c97645d6先行集成计
 catch-up，借用调用方原预算/绝对期限，不伪造Active、不自动安装或提交；230项
 专项及严格/交叉/静态/工具门禁于05:36:45 UTC退出0，见[候选验证](RETENTION_CANDIDATE_OPEN_VERIFICATION.md)。
 前四轮实际失败保留，未以放宽期限、增cap或删除零I/O断言换取通过。合并后完整软件
-新组合将按[先行计划](INTEGRATION_0401_VERIFICATION.md)冻结重验；本摘要提交时尚未
-启动，专项与已合入不等于完整链或生产完成，公开生命周期和共享lease仍开放。
+新组合按[先行计划](INTEGRATION_0401_VERIFICATION.md)以ff9cc1b8冻结重验；独立
+software.pgRORgPw已于08:28:35 UTC完整软件链终态0，主线文档在整链期间保持
+冻结。它不覆盖之后新增的本批次源码，不是全产品生产完成；公开生命周期和共享lease仍开放。
 
 ### 历史基线与逐项证据
+
+独立feat/retention-runtime-spi按ADR-0403先设计后以4bd4ba0e实现有界Failed→Reclaimed
+逻辑合同、只读preflight及独立WAL事件；新增Catalog6项/真实耐久3项通过，完整组件
+Catalog43/paged105/跨crate2/runtime12项通过。两轮默认Retention均32通过/1失败，
+分别06:21:33和06:28:04 UTC退出101；原Active fixture最终重开在原10秒期限拒绝。
+相同程序的单用例定向通过不能覆盖默认并发失败；41项资源/内存/索引/幂等及严格/
+固定ARM64交叉/静态/工具补充门禁于06:38:08 UTC退出0，见[废弃验证](RETENTION_FAILED_DISCARD_VERIFICATION.md)。
+ADR-0404新源码ecb01b5b默认Retention37项（含4个诊断测试）及废弃3、组件/41项
+回归和严格/交叉/工具于07:46:19 UTC通过；旧源码两轮失败不抹除或宣称根因修复。
+尚未合入，不记为公开生命周期或物理删除完成；主线ff9cc1b8完整链独立
+冻结运行，不包含本实现，也不能以本分支失败或通过替代它的实际结果。
+
+ADR-0404按9dfd5d33先设计、b00ef04b实现共通固定栈阶段记录器与原构建夹具的
+实际账本观察，原10秒/512 MiB/I/O/预算耗尽反例和默认并发不变。共通4项及实际
+账本4项通过；首轮严格Clippy07:25:19 UTC退出101与冻结漂移拒绝保留。先按
+c6b51b97细化静态快照后以ecb01b5b实施，原期限/默认37、组件/41项回归及严格/
+交叉/工具07:46:19 UTC通过，见[阶段验证](RETENTION_BUILD_PHASE_VERIFICATION.md)。
+ed4a1c29冻结的cpu.7vtP1fjB默认3轮37通过/1忽略及production CPU30对07:58:16 UTC
+退出0；平均观察增量66.9627775 ns/条，相对简单调用方基线增加3120.4833%，不是
+数据库端到端性能认证。未合入，不声称旧期限失败根因
+修复或主线完整链已通过，全产品execution_ready=false。
 
 分支ADR-0401的230项专项覆盖原分支源码，现已随0149b599合入；主线ADR-0402的
 220项专项和3dc95d0c完整链失败分别记账，新合并不改写原终态或相加冒充全workspace。
@@ -130,8 +160,12 @@ production全目标/全特性构建于11:17:31 UTC退出0；SDK、C ABI及SDK/da
 | 本轮完整组合 / 受测3dc95d0c | 静态/工具/严格Clippy及全workspace测试编译通过；workspace已停止，见[终态](INTEGRATION_0400_VERIFICATION.md) | 04:10:48 UTC阶段/runner退出101，容量夹具跨采样相等断言失败；resource-governor 66通过/1失败/4忽略；主库及后续交叉/production/SDK/ABI/MCP/E2E未执行 |
 | 单样本容量语义 ADR-0402 | e25f6f7c先行设计，4a2ab512实现唯一checked转换；220项专项、严格Clippy、原ARM64交叉及静态/工具门禁通过，见[验证](FILESYSTEM_CAPACITY_OBSERVATION_VERIFICATION.md) | 新完整组合待验；真实两个公开API和absent path仍执行；不缓存旧样本、不放宽容量/ENOSPC或性能门禁 |
 | 真实生命周期候选 ADR-0401 | db3cc384先行设计，1b87e2dc实现并以0149b599合入a4a34005；230项专项与严格Clippy/固定ARM64交叉/静态/工具门禁通过，见[验证](RETENTION_CANDIDATE_OPEN_VERIFICATION.md) | 新完整组合待验；不是完整公开控制面，shared lease、Ready恢复/历史父预算、verified-prefix和HTTP/SDK/MCP lifecycle仍开放 |
+| 失败代际耐久废弃 ADR-0403 | 2bf68cc9/a00d4b61先行设计，4bd4ba0e实现；新合同/组件及41项回归通过；后续6d2fc4ae默认Retention3轮各42/1忽略通过，见[耐久I/O验证](RETENTION_DURABILITY_IO_VERIFICATION.md) | 随本批次合入，新组合L3待验；旧两轮默认32通过/1失败保留，不宣称根因修复；公开控制/lease/物理协调仍开放 |
+| 有界构建阶段诊断 ADR-0404 | 9dfd5d33先设计，b00ef04b/ecb01b5b实施；共通4/实际账本4、原期限/默认37、组件/41项回归及严格/交叉/工具通过；ed4a1c29默认3轮及production CPU30对终态0，平均增量66.9627775 ns/条 | 随本批次合入，新组合L3待验；首轮Clippy及冻结漂移拒绝保留；相对简单基线增加3120.4833%，不记产品性能或旧根因关闭 |
 | 全产品生产验收 | 未完成，完整profile仍为 `execution_ready=false` | 原生ARM64/双向互换、物理HDD、真实模型质量/RSS/尾延迟、故障与24h/7d/30d长稳、独立安全门禁等仍开放 |
 | 风险分层回归策略 ADR-0405 | d0ea3b59先行设计；落地L0/L1小改动、L2功能单元、L3稳定批次及N认证调度，见[策略](REGRESSION_STRATEGY.md)；纯文档差异/引用/链接检查通过 | 按468b9b52计划以063d3308合入；CI自动触发/分片/影响分析另行实施，实际节约比例未测量；原测试门槛与全部生产未关闭项不变 |
+| 有界Retired回收与实际WAL前预检 ADR-0406 | 505f2dfb先行设计，4952cbaf实现；Catalog48/runtime12及修正夹具后的Engine新2项通过；后续6d2fc4ae默认3轮通过，见[验证](RETENTION_RECLAMATION_PREFLIGHT_VERIFICATION.md) | 随本批次合入，新组合L3待验；旧默认39通过/3失败/1忽略及单独10秒期限失败保留；共享lease/grace/物理删除未关闭 |
+| 成功清理/安装耐久I/O去重 ADR-0407 | 2ddbf42d/bb08efe6先设计，789d67ac旧反例101后6d2fc4ae实施；组件/故障/consumer41及strict/cross通过，默认Retention共3轮42/1忽略，metadata382→369，见[验证](RETENTION_DURABILITY_IO_VERIFICATION.md) | 随本批次合入，新组合L3待验；两个初始0项过滤器不记覆盖，已正确补齐；原失败不抹除，正式性能/双原生/HDD/长稳仍开放 |
 
 ADR-0387设计以`d1a2684c`提交并推送，`e69461bc`先行细化分页/统计合同。主线`d8268777`已实现Catalog next-generation、
 借用式制品枚举/备份接线、检查/输出/编码字节三重有界分页、实例/修订号绑定续页、返回页内存所有权和原子状态统计；

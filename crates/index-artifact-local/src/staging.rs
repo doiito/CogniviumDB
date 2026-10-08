@@ -30,6 +30,7 @@ pub(crate) struct OwnedStaging<'a> {
     pub(crate) path: PathBuf,
     context: IoContext,
     cleanup_memory: SharedMemoryBudget,
+    installed: bool,
 }
 
 impl<'a> OwnedStaging<'a> {
@@ -46,14 +47,28 @@ impl<'a> OwnedStaging<'a> {
             path,
             context,
             cleanup_memory,
+            installed: false,
         };
         crate::io::sync_directory(&parent, &store.device_io, context)?;
         Ok(staging)
+    }
+
+    /// Consumes the owning guard only after both namespace parents are durable.
+    /// On any error the original Drop cleanup remains armed, including rename
+    /// uncertainty and failure of either parent synchronization.
+    pub(crate) fn install(mut self, final_path: &Path) -> Result<()> {
+        self.store
+            .install_staging(&self.path, final_path, self.context)?;
+        self.installed = true;
+        Ok(())
     }
 }
 
 impl Drop for OwnedStaging<'_> {
     fn drop(&mut self) {
+        if self.installed {
+            return;
+        }
         let _ = cleanup_directory(
             &self.path,
             self.store,
@@ -69,12 +84,7 @@ impl LocalArtifactStore {
         reconcile::initialize(self)
     }
 
-    pub(crate) fn install_staging(
-        &self,
-        staging: &Path,
-        final_path: &Path,
-        context: IoContext,
-    ) -> Result<()> {
+    fn install_staging(&self, staging: &Path, final_path: &Path, context: IoContext) -> Result<()> {
         #[cfg(test)]
         self.maybe_fail(crate::PublishFailurePoint::TemporaryDirectorySync)?;
         crate::io::sync_directory(staging, &self.device_io, context)?;
@@ -149,6 +159,7 @@ fn cleanup_directory(
 mod tests {
     mod crash;
     mod governed;
+    mod install;
     use super::*;
     use std::fs::File;
 

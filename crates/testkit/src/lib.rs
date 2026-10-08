@@ -2,6 +2,7 @@
 
 pub mod benchmark;
 pub mod fault;
+pub mod phase;
 pub mod process;
 pub mod syscall_audit;
 pub mod wal_fixture;

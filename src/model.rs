@@ -23,8 +23,8 @@ pub use cognivium_resource_api::{
     ResourceFilter, ResourceObject, ResourcePayload, ResourceSearchRequest, ResourceWriteRequest,
 };
 pub use cognivium_retention_catalog::{
-    RetentionActivation, RetentionArtifactBinding, RetentionGenerationRecord,
-    RetentionLifecycleState, RetentionReclamation,
+    RetentionActivation, RetentionArtifactBinding, RetentionFailedDiscard,
+    RetentionGenerationRecord, RetentionLifecycleState, RetentionReclamation,
 };
 pub use cognivium_semantic::ProcessedDocument;
 pub use cognivium_semantic::{
@@ -889,6 +889,9 @@ pub enum IntegrationOperation {
     },
     ReclaimRetentionGenerations {
         reclamation: RetentionReclamation,
+    },
+    DiscardFailedRetentionGenerations {
+        discard: RetentionFailedDiscard,
     },
     UpsertSemanticDocument {
         document: Box<SemanticDocumentRecord>,
