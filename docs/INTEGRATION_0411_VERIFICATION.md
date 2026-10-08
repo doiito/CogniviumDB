@@ -1,7 +1,7 @@
 # 共通物理读保护、备份所有权与预付清理稳定批次集成
 
 - 日期：2026-10-08
-- 状态：先行计划，待合入/冻结后执行一次L3；新组合尚未验收
+- 状态：bea47efb先行计划后753e18a0无冲突合入；冻结后执行一次L3，新组合尚未验收
 - 输入：主线0183f5aa，分支b5a4f998（实际L2源码52c4b019），共同祖先0183f5aa
 
 ## 范围与原证据
@@ -32,3 +32,8 @@ Cargo JSON实际程序统一绑定；每组产物初次绑定一次，整链结�
 公开Retention生命周期、逻辑回收WAL前all-or-error共享claim、历史预算、
 Ready恢复和有界quarantine债务仍开放；物理pin不是该逻辑claim。全部原始
 生产范围保持，execution_ready=false；不得以本批次验收替代全产品完成。
+
+实际merge未改用户.gitignore，SHA仍为
+0d7f73ddf983cc08b44324b082c168f61a3e55ebff9ae958ca698517edeef55e。
+唯一证据根为integration-0411/software.94hY3NWU；提交当前正式状态后绑定
+最终HEAD再启动，运行期间报告冻结，阶段/终态以原日志及实际handle核实。

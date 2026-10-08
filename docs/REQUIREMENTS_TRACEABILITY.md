@@ -4,21 +4,22 @@
 
 ## 当前状态摘要（2026-10-08）
 
-独立分支ADR-0408按5fe73630/740aad98先设计，再c68a678f/c21f5519实现共通目录
+按bea47efb先行集成计划以753e18a0合入分支b5a4f998。ADR-0408按5fe73630/740aad98先设计，再c68a678f/c21f5519实现共通目录
 shared/exclusive物理保护、独立range source真实内存保留和BackupPlan父预算
 owner持有。旧逃逸source反例101保留；物理13项、备份7项L1及strict分别通过，
-见[共享保护验证](SHARED_ARTIFACT_PROTECTION_VERIFICATION.md)。未合入，模块/
+见[共享保护验证](SHARED_ARTIFACT_PROTECTION_VERIFICATION.md)。已合入，模块/
 跨进程与实际消费者L2现已完成；双原生及全产品未关闭项不变，不替代逻辑preWAL claim。
 按8f937781先设计并66e04d78组合主线收据修复，真实退出/exit/SIGKILL通过；
 首轮artifact88/1失败及补充Engine110/1失败保留。ADR-0410修正真实瞬时费用
 夹具；ADR-0411按1a0552e1设计、52c4b019实现原父池预付隔离SPI，修复1字节
 压力下二次申请清理内存的真实缺口。52c4b019模块/消费者共283通过/5忽略、
 strict/原ARM64交叉11:19:31 UTC终态0；完整新组合L3待验，不拼旧成绩。
-下方为分支共同基线状态。主线新组合74e5d6ab已于10:29:21 UTC workspace退出101
+冻结候选后一次完整软件链，见[本批次计划](INTEGRATION_0411_VERIFICATION.md)。
+下方保留原主线失败。主线新组合74e5d6ab已于10:29:21 UTC workspace退出101
 （528通过/5迁移失败/6忽略）；b9bc978e按ADR-0409修复真实清理完成账本，主线
 排序36/Authority42+1忽略/实际故障3及strict/cross专项通过，原脚本误计ignored
-终态1保留并只补未执行项。本分支按8f937781先行计划纳入0183f5aa修复，
-新组合尚未验证，不能继承或拼成完整组合通过；见[模块闭环计划](SHARED_ARTIFACT_L2_PLAN.md)。
+终态1保留并只补未执行项。0408按8f937781先行计划纳入0183f5aa修复，
+模块组合283通过不替代完整软件L3；见[模块闭环计划](SHARED_ARTIFACT_L2_PLAN.md)。
 
 本节是当前状态；下方历史推进保留原失败及旧基线，不能用旧通过替代新源码验收。
 
