@@ -1,5 +1,10 @@
 # 测试与发布门禁
 
+测试触发频率及影响范围遵循[分层回归策略](REGRESSION_STRATEGY.md)与ADR-0405：
+小改动L0/L1、功能单元L2、稳定功能批次/发布L3，非功能门禁按相关风险集中验收。
+下文列出各领域的覆盖合同和命令，不要求每次小提交全部重跑；原期限/预算、
+默认并发、样本数量和双原生/物理介质认证要求不降低。
+
 ADR-0367真实模型服务专项与Engine专项共用显式入口：
 `bash scripts/test-sparse-real-model.sh ABSOLUTE_ASSET_DIR EXISTING_PERSISTENT_TEST_ROOT`。
 ADR-0374要求原生加载前完整退出遥测，脚本为子进程设置`ORT_DISABLE_TELEMETRY=1`；手动运行任何真实模型
@@ -182,6 +187,9 @@ WAL单元测试覆盖normal/rotation计划、Manifest与64 KiB元数据envelope�
 - 非功能：固定数据集的写入和查询吞吐、P50/P95/P99、恢复时间与数据库尺寸；`cognivium-query-access-bench`、关系/时态/图基准分别对拍authority oracle；`cognivium-columnar-storage-bench`在生产数据所在持久介质路径以100k/1m MVCC行验证publish/freeze/多层compaction/run reopen/point/k-way scan/checkpoint/pinned lease/reclaim/Base reopen/base+delta、v3 source/lazy I/O指标、物理放大和digest oracle，并可显式扫描row-group、16/32/64 KiB page、extent、raw/adaptive压缩、可压缩/确定性随机payload与1%/100%选择率。`/tmp`/tmpfs结果只能作算法对照，不能替代HDD/NVMe认证。所有基准逐轮校验结果、实际算子、候选或结构访问量，而不只计时。
 
 ## 合并门禁
+
+本节的完整覆盖在策略规定的集成/发布节点执行；局部修改先做影响分析和相关
+反例/模块验证。轻量检查不代表完整合并验收，不把旧通过移记给新源码。
 
 ADR-0048 的 CRC 测试用独立逐 bit IEEE oracle 对拍 auto/portable/可用 hardware，覆盖标准向量、翻转、0～32 字节偏移、短 tail、16/32/64 KiB 与 1 MiB 边界、流式分段/clone/线程传递、不可变配置和缺失 capability。页测试分别破坏 encoded/decoded CRC、Raw 长度、版本、未知 codec、压缩流与膨胀上限；eager/lazy 共享 decoder，已有 fixed digest、损坏文件/延迟页检测继续阻断。CLI 拒绝未知 kernel；两个原生 quality job 均运行 auto/portable × Raw/adaptive 四次完整 E2E，portable 服务必须报告该 backend，跨架构备份消费者强制 portable 读取 auto 生产的制品。架构脚本禁止存储绕过 common 直接依赖 CRC 实现。
 
