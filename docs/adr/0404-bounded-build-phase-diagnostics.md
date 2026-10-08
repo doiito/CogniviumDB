@@ -1,7 +1,7 @@
 # ADR-0404：有界构建阶段诊断，不改变实际资源合同
 
 - 日期：2026-10-08
-- 状态：Accepted / design only
+- 状态：Implemented / 共通与实际账本8项通过，首轮严格Clippy失败，尚未验收或合入
 - 基线：90a00e33；ADR-0403两轮默认Retention期限失败尚未关闭
 
 ## 1. 证据与目标
@@ -54,3 +54,13 @@ Rust1.98.1、GCC14.2.0及原musl链、jobs2、独占target、持久ext4 TMPDIR�
 保护不变。默认失败或诊断通过不能关闭公开生命周期、shared lease、Ready恢复/
 历史预算/verified-prefix、有界隔离树及原生双架构、物理HDD、真实模型/质量/RSS/
 P99、故障、安全与24h/7d/30d长稳；全产品execution_ready=false。
+
+## 5. 首轮实际结果（不改写失败）
+
+checked.6ylJIG2X冻结设计9dfd5d33加实际实现patch/新文件归档；静态及实际Engine/
+testkit编译通过。共通4项、实际账本4项通过；CPU专项明确ignored，未记性能通过。
+全workspace严格Clippy于07:25:19 UTC阶段及runner退出101：新CPU夹具使用
+assert!(!cfg!(debug_assertions))触发assertions_on_constants。原期限定向/默认
+Retention、交叉和工具门禁尚未执行。实际源码/程序SHA均在终态复核通过；下一轮
+只把production-only检查恢复为既有if cfg!(debug_assertions) panic写法，不删除
+该检查或放宽任何产品期限/预算，再独立冻结重验，原失败目录完整保留。

@@ -1,0 +1,112 @@
+//! Test-only marks of the original accounts, never a replacement budget.
+use std::{io::Write, mem::size_of, time::Duration};
+
+use cognivium_common::{
+    Deadline, MemoryReservation, MemoryUsage, ResourceBudgetSnapshot, Result, SharedMemoryBudget,
+    SharedResourceBudget,
+};
+use cognivium_resource_governor::{DeviceIoOperationReceipt, DeviceIoScopedOperation};
+use cognivium_testkit::phase::PhaseTimeline;
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct BuildAccounts<'a> {
+    pub memory: &'a SharedMemoryBudget,
+    pub deadline: Deadline,
+    pub io: &'a DeviceIoScopedOperation,
+    pub source_work: &'a SharedResourceBudget,
+    pub verification: Option<&'a SharedResourceBudget>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct BuildSnapshot {
+    failed: bool,
+    deadline_remaining: Duration,
+    memory: MemoryUsage,
+    io: Option<DeviceIoOperationReceipt>,
+    source_work: Option<ResourceBudgetSnapshot>,
+    verification: Option<ResourceBudgetSnapshot>,
+}
+
+#[derive(Debug)]
+pub(super) struct BuildDiagnostics {
+    timeline: PhaseTimeline<BuildSnapshot, 8>,
+    capture_failed: bool,
+    _reservation: MemoryReservation,
+}
+
+const _: () = assert!(size_of::<BuildDiagnostics>() <= 4096);
+
+impl BuildDiagnostics {
+    pub(super) fn new(memory: &SharedMemoryBudget) -> Result<Self> {
+        let reservation = memory.reserve(size_of::<Self>())?;
+        Ok(Self {
+            timeline: PhaseTimeline::new(),
+            capture_failed: false,
+            _reservation: reservation,
+        })
+    }
+
+    pub(super) fn record(
+        &mut self,
+        label: &'static str,
+        accounts: BuildAccounts<'_>,
+        failed: bool,
+    ) {
+        let result = self.timeline.capture(label, || BuildSnapshot {
+            failed,
+            deadline_remaining: accounts.deadline.remaining(),
+            memory: accounts.memory.usage(),
+            io: accounts.io.receipt().ok(),
+            source_work: accounts.source_work.snapshot().ok(),
+            verification: accounts
+                .verification
+                .and_then(|budget| budget.snapshot().ok()),
+        });
+        self.capture_failed |= result.is_err();
+    }
+
+    pub(super) fn observe<T>(
+        &mut self,
+        label: &'static str,
+        accounts: BuildAccounts<'_>,
+        operation: impl FnOnce() -> Result<T>,
+    ) -> Result<T> {
+        let result = operation();
+        self.record(label, accounts, result.is_err());
+        result
+    }
+
+    fn write_to(&self, writer: &mut impl Write) -> std::io::Result<()> {
+        writeln!(
+            writer,
+            "RETENTION_BUILD_PHASES capture_failed={}",
+            self.capture_failed
+        )?;
+        for mark in self.timeline.marks() {
+            // These are already-owned copies. Output never reads live accounts.
+            let snapshot = mark.snapshot;
+            writeln!(
+                writer,
+                "phase={} elapsed={:?} capture={:?} failed={} remaining={:?} memory={:?} io={:?} source={:?} verification={:?}",
+                mark.label,
+                mark.elapsed,
+                mark.capture_elapsed,
+                snapshot.failed,
+                snapshot.deadline_remaining,
+                snapshot.memory,
+                snapshot.io,
+                snapshot.source_work,
+                snapshot.verification
+            )?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for BuildDiagnostics {
+    fn drop(&mut self) {
+        let _ = self.write_to(&mut std::io::stderr().lock());
+    }
+}
+
+mod tests;
