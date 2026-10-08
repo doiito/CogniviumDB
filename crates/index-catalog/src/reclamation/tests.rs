@@ -8,10 +8,20 @@ fn retired_catalog() -> (IndexCatalog, IndexId) {
         let mut record = ready(
             id.as_str(),
             generation,
-            10,
+            10 + generation,
             ConsistencyCapability::Synchronous,
         );
         record.provider_config = vec![b'x'; 64 * 1024];
+        record.descriptor.config_digest = Digest::blake3(&record.provider_config);
+        record.artifact = Some(GenerationArtifact {
+            manifest_digest: Digest::blake3(&generation.to_be_bytes()),
+            watermark: record.watermark,
+            total_bytes: 1,
+            verification: IndexVerificationReport {
+                checked_files: 1,
+                ..Default::default()
+            },
+        });
         catalog.publish_ready(record).unwrap();
         catalog
             .activate(

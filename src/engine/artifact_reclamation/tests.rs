@@ -208,8 +208,7 @@ fn zero_candidate_io_deadline_and_original_parent_memory_refuse_before_fs() {
             .is_err()
         );
         let next = db.resource_governor.device_io().snapshot().unwrap();
-        assert_eq!(next.metadata_operations, prior.metadata_operations);
-        assert_eq!(next.data_operations, prior.data_operations);
+        assert_eq!(next.classes, prior.classes);
         assert_eq!(snapshot(&db), before);
         assert_eq!(
             super::super::retention_catalog_tests::reclamation::disk_files(directory.path()),
@@ -229,12 +228,8 @@ fn zero_candidate_io_deadline_and_original_parent_memory_refuse_before_fs() {
     .unwrap_err();
     assert!(matches!(error, Error::Backpressure { code, .. } if code == "ARTIFACT_MEMORY"));
     assert_eq!(
-        db.resource_governor
-            .device_io()
-            .snapshot()
-            .unwrap()
-            .metadata_operations,
-        prior.metadata_operations
+        db.resource_governor.device_io().snapshot().unwrap().classes,
+        prior.classes
     );
     drop(held);
     assert_eq!(memory.usage().used, used);
