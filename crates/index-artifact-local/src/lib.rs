@@ -639,51 +639,6 @@ impl ArtifactStore for LocalArtifactStore {
     }
 }
 
-fn checked_tree_bytes(root: &Path) -> Result<u64> {
-    let metadata = fs::symlink_metadata(root).map_err(io_error)?;
-    if metadata.file_type().is_symlink() || !metadata.is_dir() {
-        return Err(error(
-            "ARTIFACT_CORRUPT",
-            "artifact tree root is not a regular directory",
-        ));
-    }
-    let mut pending = vec![root.to_owned()];
-    let mut total = 0_u64;
-    let mut entries = 0_usize;
-    while let Some(directory) = pending.pop() {
-        for entry in fs::read_dir(directory).map_err(io_error)? {
-            let entry = entry.map_err(io_error)?;
-            entries = entries.saturating_add(1);
-            if entries > MAX_ARTIFACT_FILES.saturating_add(1) {
-                return Err(error(
-                    "ARTIFACT_LIMIT",
-                    "artifact tree contains too many entries",
-                ));
-            }
-            let metadata = fs::symlink_metadata(entry.path()).map_err(io_error)?;
-            if metadata.file_type().is_symlink() {
-                return Err(error(
-                    "ARTIFACT_CORRUPT",
-                    "artifact tree contains a symbolic link",
-                ));
-            }
-            if metadata.is_dir() {
-                pending.push(entry.path());
-            } else if metadata.is_file() {
-                total = total
-                    .checked_add(metadata.len())
-                    .ok_or_else(|| error("ARTIFACT_LIMIT", "artifact byte count overflow"))?;
-            } else {
-                return Err(error(
-                    "ARTIFACT_CORRUPT",
-                    "artifact tree contains a special file",
-                ));
-            }
-        }
-    }
-    Ok(total)
-}
-
 fn system_time_millis(value: SystemTime) -> Result<u64> {
     value
         .duration_since(UNIX_EPOCH)

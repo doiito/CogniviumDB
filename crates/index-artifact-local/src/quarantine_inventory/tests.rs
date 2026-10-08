@@ -2,7 +2,9 @@ use std::{fs, path::PathBuf, time::Duration};
 
 use cognivium_common::{Deadline, SharedMemoryBudget};
 use cognivium_index_api::ArtifactStore;
-use cognivium_resource_governor::{DeviceIoOperationLimits, OPERATION_OBSERVER_MEMORY_BYTES};
+use cognivium_resource_governor::{
+    DeviceIoOperationLimits, IoContext, OPERATION_OBSERVER_MEMORY_BYTES,
+};
 
 use crate::{
     LocalArtifactStore,
@@ -164,4 +166,61 @@ fn corrupt_nested_or_linked_members_are_not_traversed_or_certified_empty() {
         assert_eq!(fs::read(outside).unwrap(), b"preserved outside");
         fixture.quiet();
     }
+}
+
+#[test]
+fn explicit_expired_inventory_deadline_admits_no_filesystem_operation() {
+    let fixture = Fixture::new();
+    let before = fixture.store.device_io.snapshot().unwrap();
+    let error = super::bytes(
+        &fixture.store.device_io,
+        &fixture.source(),
+        IoContext::maintenance(),
+        Some(Deadline::after(Duration::ZERO)),
+    )
+    .unwrap_err();
+    assert_eq!(error.code, "IO_ADMISSION_TIMEOUT");
+    let after = fixture.store.device_io.snapshot().unwrap();
+    let admissions = |snapshot: &cognivium_resource_governor::DeviceIoSnapshot| {
+        snapshot
+            .classes
+            .values()
+            .map(|class| class.metadata_admitted_total)
+            .sum::<u64>()
+    };
+    assert_eq!(admissions(&after), admissions(&before));
+    assert!(fixture.source().is_dir());
+    fixture.quiet();
+}
+
+#[test]
+fn optional_deadline_does_not_escape_a_sealed_original_account() {
+    let fixture = Fixture::new();
+    let memory = SharedMemoryBudget::new(OPERATION_OBSERVER_MEMORY_BYTES);
+    let scope = fixture
+        .store
+        .device_io
+        .observe_scoped_operation(
+            &memory,
+            DeviceIoOperationLimits {
+                maximum_admitted_data_bytes: 1,
+                maximum_metadata_operations: 1,
+            },
+            Deadline::after(Duration::from_secs(10)),
+        )
+        .unwrap();
+    let captured = scope
+        .run(|| fixture.store.device_io.capture_write_operation())
+        .unwrap();
+    let observed = scope.seal().unwrap();
+    assert_eq!(observed.metadata_operations, 0);
+    assert_eq!(observed.admitted_data_bytes, 0);
+    let error =
+        super::bytes(&captured, &fixture.source(), IoContext::maintenance(), None).unwrap_err();
+    assert_eq!(error.code, "IO_OPERATION_SEALED");
+    assert!(fixture.source().is_dir());
+    drop(captured);
+    drop(scope);
+    assert_eq!(memory.usage().used, 0);
+    fixture.quiet();
 }

@@ -11,16 +11,15 @@ pub(crate) fn bytes(
     device_io: &DeviceIoGovernor,
     root: &std::path::Path,
     context: IoContext,
-    deadline: Deadline,
+    deadline: Option<Deadline>,
 ) -> Result<u64> {
-    let mut reader = io::metadata_with_deadline(device_io, context, Some(deadline), || {
-        std::fs::read_dir(root)
-    })?;
+    let mut reader =
+        io::metadata_with_deadline(device_io, context, deadline, || std::fs::read_dir(root))?;
     let mut entries = 0_usize;
     let mut total = 0_u64;
     loop {
         let (count, bytes, finished, certifiable) =
-            io::metadata_result_with_deadline(device_io, context, Some(deadline), || {
+            io::metadata_result_with_deadline(device_io, context, deadline, || {
                 let mut count = 0;
                 let mut bytes = 0_u64;
                 for _ in 0..64 {

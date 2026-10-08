@@ -106,29 +106,28 @@ pub(crate) fn move_generation_in_namespace(
     claim.revalidate_exclusive(source)?;
     namespace.revalidate()?;
     let deadline = claim.deadline();
-    let inventory = deadline
-        .map(|deadline| crate::quarantine_inventory::bytes(device_io, source, context, deadline))
-        .transpose()?;
+    // Certify only bounded flat metadata before the namespace mutation. Even
+    // legacy callers retain their captured account; never traverse an
+    // ungoverned tree or swallow an admission failure after rename.
+    let moved_bytes = crate::quarantine_inventory::bytes(device_io, source, context, deadline)?;
     let index = Digest::blake3(key.index_id.as_str().as_bytes());
     let reason = Digest::blake3(reason.as_bytes());
-    let destination =
-        io::rename_no_replace_with_target_deadline(source, device_io, context, deadline, || {
-            #[cfg(any(test, feature = "fault-injection"))]
-            store.hit_reclamation_fault(crate::ReclamationFaultPoint::BeforeRename)?;
-            let millis = system_time_millis(SystemTime::now())?;
-            Ok(store.root.join("quarantine").join(format!(
-                "q-{}-g-{:020}-{}-t-{millis:020}",
-                index.value,
-                key.generation.0,
-                &reason.value[..16]
-            )))
-        })?
-        .ok_or_else(|| error("QUARANTINE_EXISTS", "quarantine target already exists"))?;
+    io::rename_no_replace_with_target_deadline(source, device_io, context, deadline, || {
+        #[cfg(any(test, feature = "fault-injection"))]
+        store.hit_reclamation_fault(crate::ReclamationFaultPoint::BeforeRename)?;
+        let millis = system_time_millis(SystemTime::now())?;
+        Ok(store.root.join("quarantine").join(format!(
+            "q-{}-g-{:020}-{}-t-{millis:020}",
+            index.value,
+            key.generation.0,
+            &reason.value[..16]
+        )))
+    })?
+    .ok_or_else(|| error("QUARANTINE_EXISTS", "quarantine target already exists"))?;
     #[cfg(any(test, feature = "fault-injection"))]
     store.hit_reclamation_fault(crate::ReclamationFaultPoint::Renamed)?;
     namespace.sync_both(store)?;
-    // Moving corrupt content succeeds even when its bounded byte inventory cannot be certified.
-    let moved_bytes = inventory.unwrap_or_else(|| checked_tree_bytes(&destination).unwrap_or(0));
+    // Zero means uncertified for corrupt/oversized topology, not certified empty.
     Ok(ArtifactQuarantineReceipt { moved_bytes })
 }
 
