@@ -2,7 +2,7 @@
 
 - 日期：2026-10-09；独立feat/retention-runtime-spi，未合入主线
 - 先行设计：cf435c61 / ADR-0420；受测实现：03d12110
-- 状态：共通枚举前置及直接消费者通过；实际bounded purge尚未实现
+- 状态：本受测候选共通枚举前置及直接消费者通过；后续单树接线见ADR-0421，全局bounded purge仍未完成
 
 ## 实现与合同
 
@@ -17,9 +17,13 @@ next_batch_with_budget(maximum_entries, &mut ResourceBudget)。保留原open/nex
 不重新扫描已经读取的前缀。执行错误fence可能已有部分进度的cursor，不能跳过部分批。
 父内存和批次生命周期不变，零payload读取；生产模块265行，新增测试327行。
 
-这是以后purge状态机的前置，不是新purge：Local旧sweep仍全目录Vec/sort、
+这是受测03d12110的purge前置，不是新purge：当时Local旧sweep仍全目录Vec/sort、
 checked_tree_bytes递归和remove_dir_all，Engine请求仍调用它。未关闭合法嵌套树的
 后序删除、清理cursor/公平性、grace政策、实际物理收据及背景purge接线。
+
+后续ADR-0421已替换实际删除分支的递归计数/删除，见
+[单树清理验证](QUARANTINE_TREE_CLEANUP_VERIFICATION.md)；原根候选全量
+收集/排序及quarantine moved_bytes递归fallback仍开放。后续成绩不移记本候选。
 
 ## 实际执行与首失败（2026-10-08 UTC）
 

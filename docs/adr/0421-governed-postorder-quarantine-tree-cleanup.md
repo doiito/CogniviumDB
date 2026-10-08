@@ -1,12 +1,12 @@
 # ADR-0421：隔离树先校验、后序逐成员治理清理
 
 - 日期：2026-10-09
-- 状态：先行细节设计，先闭环单棵树；根候选续跑/背景接线仍待实现
+- 状态：Accepted / 单树及实际Local删除分支已实现、专项/消费者通过；根候选续跑/背景接线仍待实现
 - 前置：ADR-0398扁平清理、ADR-0399年龄、ADR-0420累计目录窗口
 
 ## 范围和实施顺序
 
-Local旧sweep用checked_tree_bytes递归计数后，以一个metadata操作包住remove_dir_all。
+设计输入时Local旧sweep用checked_tree_bytes递归计数后，以一个metadata操作包住remove_dir_all。
 原合法目录树不能缩减成仅扁平目录。本次先在resource-governor实现可复用
 TreeCleanup，再真实接入旧sweep的删除分支，消除该分支递归删除/先行递归计数。
 先提交本设计，再实现，最后L1/L2专项。根目录Vec/sort及无窗口枚举仍开放，
@@ -91,3 +91,13 @@ TreeCleanup须在首次有效advance保留原governor handle；以后先校验sh
 各执行独立Exit/SIGTERM/SIGKILL，共9场；用testkit ChildGuard、30秒原有等待与
 真实signal/wait回收。父复核剩余成员/marker、实际重开sweep、外部generation哨兵
 和费用归零；已rmdir的场景不虚报新purged/bytes。此项不是物理断电或根候选恢复完成。
+
+## 实际实现与验收
+
+1f301019/9aad89ea先行设计、693558fc实现；真实调度域反例ee87e38b失败后，
+8e288203先补绑定设计，再f8b5d264修复。db2cbc3b受影响19项（含9场真实进程
+中断）、all-feature strict/static/原cross通过。cdb1906b仅新增目录打开窗口期限
+合同，2项及原实际Local只读1项补缺通过，三组件default strict通过。
+夹具/真实反例/格式首失败及分段源码、归档纠正记录见
+[逐成员清理证据](../QUARANTINE_TREE_CLEANUP_VERIFICATION.md)。
+未执行L3/N，根全量候选和旧moved_bytes递归fallback仍开放，不宣称全局有界。

@@ -11,7 +11,7 @@
 
 原方案9.6恢复、25章后台维护及HDD设计13.1/13.5/17章要求恢复与目录工作有界，
 同设备共享调度，引用解除后异步物理清理，不以递归删除冒充原子事务。
-LocalArtifactStore::sweep_quarantine仍全目录Vec/sort，checked_tree_bytes递归扫描，
+设计输入时LocalArtifactStore::sweep_quarantine仍全目录Vec/sort，checked_tree_bytes递归扫描，
 remove_dir_all用一次metadata准入覆盖多次删除。它们均未被ADR-0419解决。
 
 共通GovernedDirectory虽每批最多64项并持有原父费用，但调用方不能传入剩余
@@ -30,8 +30,9 @@ remove_dir_all用一次metadata准入覆盖多次删除。它们均未被ADR-041
 4. 接入实际Engine请求和维护，验证进程中断恢复、直接消费者、严格检查与固定交叉链。
    稳定组合做L3；真实HDD、双原生和性能/长稳N独立保留。
 
-后续状态机不是本次已有实现；旧sweep/递归计数/递归删除仍开放。不能把本次
-共通组件通过记成Local/Engine bounded purge通过。
+后续状态机不是本受测候选已有实现，不能把本次共通组件通过记成Local/Engine
+bounded purge通过。后续ADR-0421已实现单树及实际删除分支，见
+[清理证据](../QUARANTINE_TREE_CLEANUP_VERIFICATION.md)；根候选及背景接线仍开放。
 
 ## 共通接口细节
 
