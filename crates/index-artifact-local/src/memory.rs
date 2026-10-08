@@ -19,6 +19,7 @@ pub struct ArtifactLoadMemory {
     range_snapshot_admissions: Arc<AtomicU64>,
     verification_admissions: Arc<AtomicU64>,
     reconcile_admissions: Arc<AtomicU64>,
+    generation_guard_admissions: Arc<AtomicU64>,
     rejections: Arc<AtomicU64>,
 }
 
@@ -30,6 +31,7 @@ pub struct ArtifactLoadMemorySnapshot {
     pub range_snapshot_admissions: u64,
     pub verification_admissions: u64,
     pub reconcile_admissions: u64,
+    pub generation_guard_admissions: u64,
     pub rejections: u64,
 }
 
@@ -62,6 +64,7 @@ impl ArtifactLoadMemory {
             range_snapshot_admissions: Arc::new(AtomicU64::new(0)),
             verification_admissions: Arc::new(AtomicU64::new(0)),
             reconcile_admissions: Arc::new(AtomicU64::new(0)),
+            generation_guard_admissions: Arc::new(AtomicU64::new(0)),
             rejections: Arc::new(AtomicU64::new(0)),
         }
     }
@@ -82,6 +85,7 @@ impl ArtifactLoadMemory {
             range_snapshot_admissions: self.range_snapshot_admissions.load(Ordering::Relaxed),
             verification_admissions: self.verification_admissions.load(Ordering::Relaxed),
             reconcile_admissions: self.reconcile_admissions.load(Ordering::Relaxed),
+            generation_guard_admissions: self.generation_guard_admissions.load(Ordering::Relaxed),
             rejections: self.rejections.load(Ordering::Relaxed),
         }
     }
@@ -104,6 +108,10 @@ impl ArtifactLoadMemory {
 
     pub(crate) fn reserve_reconcile(&self, bytes: usize) -> Result<ArtifactLoadReservation> {
         self.reserve(bytes, &self.reconcile_admissions)
+    }
+
+    pub(crate) fn reserve_generation_guard(&self, bytes: usize) -> Result<ArtifactLoadReservation> {
+        self.reserve(bytes, &self.generation_guard_admissions)
     }
 
     fn reserve(&self, bytes: usize, admissions: &AtomicU64) -> Result<ArtifactLoadReservation> {

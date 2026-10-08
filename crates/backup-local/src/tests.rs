@@ -3,7 +3,7 @@ use cognivium_common::Digest;
 use std::{fs, path::Path};
 mod validation;
 
-fn plan(root: &Path) -> BackupPlan {
+pub(super) fn plan(root: &Path) -> BackupPlan {
     let mut plan = BackupPlan::new(BackupLimits::default()).unwrap();
     for (name, data) in [
         ("empty", b"".as_slice()),

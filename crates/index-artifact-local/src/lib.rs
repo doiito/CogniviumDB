@@ -25,6 +25,7 @@ mod export;
 mod external_usage;
 mod external_workspace;
 mod file_source;
+mod generation_lock;
 mod io;
 mod memory;
 #[cfg(test)]
@@ -32,6 +33,7 @@ mod memory_budget_tests;
 #[cfg(test)]
 mod performance;
 mod quarantine;
+mod quarantine_preparation;
 #[cfg(test)]
 mod quarantine_tests;
 mod range_metrics;
@@ -447,6 +449,7 @@ impl ArtifactStore for LocalArtifactStore {
         let ArtifactExportView {
             manifest,
             files: export_files,
+            _generation_guard: generation_guard,
             ..
         } = view;
         drop(export_files);
@@ -467,6 +470,8 @@ impl ArtifactStore for LocalArtifactStore {
             }
             files.insert(name.clone(), bytes);
         }
+        // Eager payloads are now completely owned and verified in memory.
+        drop(generation_guard);
         Ok(ArtifactSnapshot::with_memory_owner(
             manifest,
             files,
@@ -498,6 +503,15 @@ impl ArtifactStore for LocalArtifactStore {
     fn quarantine(&self, key: &ArtifactKey, reason: &str) -> Result<ArtifactQuarantineReceipt> {
         self.require_writable()?;
         quarantine::move_generation(self, key, reason)
+    }
+
+    fn prepare_quarantine(
+        &self,
+        key: &ArtifactKey,
+    ) -> Result<Box<dyn cognivium_index_api::ArtifactQuarantinePreparation + '_>> {
+        Ok(Box::new(quarantine_preparation::PreparedQuarantine::new(
+            self, key,
+        )?))
     }
 
     fn sweep_quarantine(&self, before_unix_millis: u64, limit: u32) -> Result<ArtifactSweepReport> {
@@ -543,6 +557,12 @@ impl ArtifactStore for LocalArtifactStore {
             if modified > before_unix_millis || purged >= limit {
                 continue;
             }
+            let _claim = generation_lock::GenerationProtection::acquire(
+                self,
+                &path,
+                cognivium_file_lock::FileLockMode::Exclusive,
+                context,
+            )?;
             let bytes = checked_tree_bytes(&path)?;
             io::metadata(&self.device_io, context, || fs::remove_dir_all(path))?;
             io::sync_directory(&quarantine, &self.device_io, context)?;
@@ -669,6 +689,9 @@ fn error(code: impl Into<String>, message: impl Into<String>) -> StableError {
 
 #[cfg(test)]
 mod tests {
+    mod generation_pins;
+    #[cfg(unix)]
+    mod generation_process;
     use super::*;
     use cognivium_common::SharedMemoryBudget;
     use cognivium_index_api::{ArtifactManifestSeed, FormatVersion, IndexWatermark};
@@ -945,12 +968,17 @@ mod tests {
             baseline
         );
         assert_eq!(manifest_rejected.snapshot().rejections, 1);
+        assert_eq!(manifest_rejected.snapshot().generation_guard_admissions, 0);
         assert_eq!(manifest_rejected.snapshot().manifest_admissions, 0);
         assert_eq!(manifest_rejected.snapshot().snapshot_admissions, 0);
         assert_eq!(manifest_rejected.snapshot().memory.used, 0);
 
         let manifest_charge = memory::manifest_working_charge(manifest_bytes).unwrap();
-        let snapshot_rejected = ArtifactLoadMemory::isolated(manifest_charge);
+        let guard_charge = generation_lock::GenerationProtection::charge(
+            &store.generation_path(&artifact_key(1)).unwrap(),
+        )
+        .unwrap();
+        let snapshot_rejected = ArtifactLoadMemory::isolated(manifest_charge + guard_charge);
         let store = LocalArtifactStore::open_existing_read_only_with_resources(
             directory.path(),
             governor.clone(),
@@ -969,6 +997,7 @@ mod tests {
             manifest_bytes as u64
         );
         assert_eq!(snapshot_rejected.snapshot().rejections, 1);
+        assert_eq!(snapshot_rejected.snapshot().generation_guard_admissions, 1);
         assert_eq!(snapshot_rejected.snapshot().manifest_admissions, 1);
         assert_eq!(snapshot_rejected.snapshot().snapshot_admissions, 0);
         assert_eq!(snapshot_rejected.snapshot().memory.used, 0);
@@ -979,8 +1008,36 @@ mod tests {
             manifest.body.files.len(),
         )
         .unwrap();
-        let parent = SharedMemoryBudget::new(charge);
-        let admitted = ArtifactLoadMemory::new(parent.child(charge));
+        let open_peak = charge + guard_charge;
+        let one_short = ArtifactLoadMemory::isolated(open_peak - 1);
+        let rejected = LocalArtifactStore::open_existing_read_only_with_resources(
+            directory.path(),
+            governor.clone(),
+            one_short.clone(),
+        )
+        .unwrap();
+        let baseline =
+            governor.snapshot().unwrap().classes[&IoClass::Maintenance].completed_bytes_total;
+        assert_eq!(
+            rejected
+                .open(&artifact_key(1), &manifest.manifest_digest)
+                .unwrap_err()
+                .code,
+            "ARTIFACT_MEMORY"
+        );
+        assert_eq!(
+            governor.snapshot().unwrap().classes[&IoClass::Maintenance].completed_bytes_total
+                - baseline,
+            manifest_bytes as u64,
+        );
+        assert_eq!(one_short.snapshot().generation_guard_admissions, 1);
+        assert_eq!(one_short.snapshot().manifest_admissions, 1);
+        assert_eq!(one_short.snapshot().snapshot_admissions, 0);
+        assert_eq!(one_short.snapshot().rejections, 1);
+        assert_eq!(one_short.snapshot().memory.used, 0);
+
+        let parent = SharedMemoryBudget::new(open_peak);
+        let admitted = ArtifactLoadMemory::new(parent.child(open_peak));
         let store = LocalArtifactStore::open_existing_read_only_with_resources(
             directory.path(),
             governor,
@@ -991,6 +1048,8 @@ mod tests {
             .open(&artifact_key(1), &manifest.manifest_digest)
             .unwrap();
         assert_eq!(snapshot.files, files());
+        assert_eq!(admitted.snapshot().generation_guard_admissions, 1);
+        assert_eq!(admitted.snapshot().memory.peak, open_peak);
         assert_eq!(admitted.snapshot().memory.used, charge);
         assert_eq!(admitted.snapshot().manifest_admissions, 1);
         assert_eq!(admitted.snapshot().snapshot_admissions, 1);
@@ -1176,13 +1235,19 @@ mod tests {
             .len(),
         )
         .unwrap();
-        let retained = memory::range_snapshot_charge(manifest_bytes, payloads.len()).unwrap();
+        let guard_charge = generation_lock::GenerationProtection::charge(
+            &writer.generation_path(&artifact_key(1)).unwrap(),
+        )
+        .unwrap();
+        let retained =
+            memory::range_snapshot_charge(manifest_bytes, payloads.len()).unwrap() + guard_charge;
         let peak = memory::range_open_peak_charge(
             manifest_bytes,
             payloads.len(),
             file_source::VERIFY_WORKING_MEMORY_BYTES,
         )
-        .unwrap();
+        .unwrap()
+            + guard_charge;
         let parent = SharedMemoryBudget::new(peak);
         let load_memory = ArtifactLoadMemory::new(parent.child(peak));
         let governor = DeviceIoGovernor::new(Default::default()).unwrap();
@@ -1245,7 +1310,11 @@ mod tests {
             manifest.body.files.len(),
             file_source::VERIFY_WORKING_MEMORY_BYTES,
         )
-        .unwrap();
+        .unwrap()
+            + generation_lock::GenerationProtection::charge(
+                &writer.generation_path(&artifact_key(1)).unwrap(),
+            )
+            .unwrap();
         let governor = DeviceIoGovernor::new(Default::default()).unwrap();
         let rejected_memory = ArtifactLoadMemory::isolated(peak - 1);
         let rejected = LocalArtifactStore::open_existing_read_only_with_resources(
@@ -1285,7 +1354,7 @@ mod tests {
     }
 
     #[test]
-    fn open_range_file_handle_survives_namespace_quarantine() {
+    fn open_range_file_handle_prevents_namespace_quarantine_until_released() {
         let directory = tempfile::tempdir().unwrap();
         let store = LocalArtifactStore::open(directory.path()).unwrap();
         let payloads = files();
@@ -1293,8 +1362,14 @@ mod tests {
         let snapshot = store
             .open_range(&artifact_key(1), &manifest.manifest_digest)
             .unwrap();
-        store.quarantine(&artifact_key(1), "retired").unwrap();
-        assert!(!store.contains(&artifact_key(1)).unwrap());
+        assert_eq!(
+            store
+                .quarantine(&artifact_key(1), "retired")
+                .unwrap_err()
+                .code,
+            "ARTIFACT_GENERATION_BUSY"
+        );
+        assert!(store.contains(&artifact_key(1)).unwrap());
         for (name, expected) in payloads {
             let mut actual = vec![0; expected.len()];
             snapshot.files[&name]
@@ -1303,6 +1378,9 @@ mod tests {
                 .unwrap();
             assert_eq!(actual, expected);
         }
+        drop(snapshot);
+        store.quarantine(&artifact_key(1), "retired").unwrap();
+        assert!(!store.contains(&artifact_key(1)).unwrap());
     }
 
     #[cfg(unix)]

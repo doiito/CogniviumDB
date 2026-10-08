@@ -13,6 +13,7 @@ struct State {
     parent: SharedMemoryBudget,
     reservation: Option<MemoryReservation>,
     triggers: usize,
+    preexisting_bytes: usize,
 }
 
 // Rc makes the owner !Send: its thread-local arm must be disarmed on this thread.
@@ -26,6 +27,7 @@ impl PublicationPressure {
             parent,
             reservation: None,
             triggers: 0,
+            preexisting_bytes: 0,
         }));
         ARMED.with(|slot| {
             let mut slot = slot.borrow_mut();
@@ -45,6 +47,10 @@ impl PublicationPressure {
             .reservation
             .as_ref()
             .map_or(0, MemoryReservation::bytes)
+    }
+
+    pub(super) fn preexisting_bytes(&self) -> usize {
+        self.0.borrow().preexisting_bytes
     }
 }
 
@@ -74,6 +80,7 @@ pub(in crate::engine) fn after_publication(actual: &SharedMemoryBudget) {
             return;
         }
         let usage = actual.usage();
+        state.preexisting_bytes = usage.used;
         let bytes = usage
             .limit
             .checked_sub(usage.used)

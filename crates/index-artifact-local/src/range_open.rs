@@ -9,6 +9,12 @@ use cognivium_index_api::{
 use crate::file_source::{GovernedArtifactSource, VERIFY_WORKING_MEMORY_BYTES};
 use crate::{LocalArtifactStore, memory};
 
+#[derive(Debug)]
+struct RangeOwner {
+    _generation_guard: Arc<crate::generation_lock::GenerationProtection>,
+    _memory: crate::memory::ArtifactLoadReservation,
+}
+
 impl LocalArtifactStore {
     pub(crate) fn open_range_snapshot(
         &self,
@@ -28,27 +34,35 @@ impl LocalArtifactStore {
         )?;
         let mut reservation = self.load_memory.reserve_range_snapshot(peak)?;
         let directory = self.generation_path(key)?;
-        let mut files = BTreeMap::new();
+        let mut sources = BTreeMap::new();
         for (name, metadata) in &view.manifest.body.files {
-            let source = Arc::new(GovernedArtifactSource::open(
+            let source = GovernedArtifactSource::open(
                 &directory.join(name),
                 metadata.bytes,
                 self.device_io.clone(),
                 context,
                 self.range_read_metrics.clone(),
-            )?);
+            )?;
             source.verify_digest(&metadata.digest)?;
-            let source: Arc<dyn ArtifactByteSource> = source;
-            files.insert(
-                name.clone(),
-                ArtifactRangeFile::new(metadata.clone(), source),
-            );
+            sources.insert(name.clone(), (metadata.clone(), source));
         }
         reservation.shrink_to(retained)?;
+        let owner = Arc::new(RangeOwner {
+            _generation_guard: view._generation_guard,
+            _memory: reservation,
+        });
+        let files = sources
+            .into_iter()
+            .map(|(name, (metadata, source))| {
+                let source: Arc<dyn ArtifactByteSource> =
+                    Arc::new(source.with_owner(owner.clone()));
+                (name, ArtifactRangeFile::new(metadata, source))
+            })
+            .collect();
         Ok(ArtifactRangeSnapshot::with_memory_owner(
             view.manifest,
             files,
-            reservation,
+            owner,
         ))
     }
 }

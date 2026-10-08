@@ -10,6 +10,7 @@ mod model;
 mod paths;
 mod publisher;
 mod seed;
+mod source_owners;
 mod verifier;
 pub use capacity::BackupCapacityPlan;
 #[cfg(any(test, feature = "fault-injection"))]

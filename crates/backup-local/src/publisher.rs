@@ -104,6 +104,9 @@ fn publish_inner(
     if plan.sources.is_empty() {
         return Err(corrupt("empty backup plan"));
     }
+    // The sources map is consumed below; owners must survive until copying,
+    // readback, semantic validation and final durable publication all finish.
+    let _source_owners = plan.source_owners;
     let parent = paths::parent(output)?;
     paths::directory_chain(parent)?;
     match fs::symlink_metadata(output) {

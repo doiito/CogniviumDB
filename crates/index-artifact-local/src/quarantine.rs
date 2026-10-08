@@ -8,6 +8,15 @@ pub(super) fn move_generation(
     key: &ArtifactKey,
     reason: &str,
 ) -> Result<ArtifactQuarantineReceipt> {
+    move_generation_with_memory(store, key, reason, None)
+}
+
+pub(super) fn move_generation_with_memory(
+    store: &LocalArtifactStore,
+    key: &ArtifactKey,
+    reason: &str,
+    prepaid: Option<crate::memory::ArtifactLoadReservation>,
+) -> Result<ArtifactQuarantineReceipt> {
     if reason.trim().is_empty() || reason.len() > 1024 {
         return Err(error("INVALID_QUARANTINE", "bounded reason is required"));
     }
@@ -32,6 +41,19 @@ pub(super) fn move_generation(
             "quarantine source is not a real directory",
         ));
     }
+    let memory = match prepaid {
+        Some(memory) => memory,
+        None => store.load_memory.reserve_generation_guard(
+            crate::generation_lock::GenerationProtection::charge(&source)?,
+        )?,
+    };
+    let _claim = crate::generation_lock::GenerationProtection::acquire_prepaid(
+        store,
+        &source,
+        cognivium_file_lock::FileLockMode::Exclusive,
+        context,
+        memory,
+    )?;
     let index = Digest::blake3(key.index_id.as_str().as_bytes());
     let reason = Digest::blake3(reason.as_bytes());
     let destination =
@@ -53,6 +75,15 @@ pub(super) fn move_generation(
 }
 
 pub(super) fn uncertain_publish(store: &LocalArtifactStore, final_path: &Path, context: IoContext) {
+    let Ok(_claim) = crate::generation_lock::GenerationProtection::acquire(
+        store,
+        final_path,
+        cognivium_file_lock::FileLockMode::Exclusive,
+        context,
+    ) else {
+        // Preserve uncertainty rather than moving content pinned by a reader.
+        return;
+    };
     let result = io::rename_no_replace_with_target(final_path, &store.device_io, context, || {
         Ok(store
             .root

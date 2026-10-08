@@ -7,6 +7,7 @@ mod external_build;
 pub mod memory;
 pub mod partitioning;
 pub mod quantization;
+mod quarantine_preparation;
 pub mod segmented_quantization;
 pub mod sparse;
 mod tracked_workspace;
@@ -27,6 +28,7 @@ pub use external_build::{
     ExternalPublishedArtifacts, ExternalWorkspaceUsage, IndexBuildMode, IndexDeltaSource,
     ScratchArtifact, ScratchId,
 };
+pub use quarantine_preparation::ArtifactQuarantinePreparation;
 pub use tracked_workspace::{ArtifactWorkspaceUsage, TrackedArtifactBuildWorkspace};
 pub use workspace_publish::{
     ArtifactWorkspaceBuildOutput, ArtifactWorkspacePlan, ArtifactWorkspaceProducer,
@@ -820,6 +822,17 @@ pub trait ArtifactStore: Send + Sync + std::fmt::Debug {
     fn contains(&self, key: &ArtifactKey) -> Result<bool>;
 
     fn quarantine(&self, key: &ArtifactKey, reason: &str) -> Result<ArtifactQuarantineReceipt>;
+
+    /// Reserves cleanup ownership before publication, without filesystem I/O.
+    fn prepare_quarantine(
+        &self,
+        _key: &ArtifactKey,
+    ) -> Result<Box<dyn ArtifactQuarantinePreparation + '_>> {
+        Err(StableError::new(
+            "ARTIFACT_QUARANTINE_PREPARATION_UNSUPPORTED",
+            "artifact store does not support prepaid quarantine",
+        ))
+    }
 
     fn sweep_quarantine(&self, before_unix_millis: u64, limit: u32) -> Result<ArtifactSweepReport>;
 }
