@@ -1258,9 +1258,16 @@ impl Database {
         } else {
             IndexStartupMode::ImmutableReplica
         };
-        let artifact_recovery =
-            reconcile_reclaimed_artifacts(&state, &artifact_store, None, index_startup_mode)
-                .map_err(index_error)?;
+        let artifact_recovery = reconcile_reclaimed_artifacts(
+            &state,
+            &artifact_store,
+            None,
+            index_startup_mode,
+            Deadline::after(Duration::from_millis(
+                resource_governor.config().io.default_wait_millis,
+            )),
+        )
+        .map_err(index_error)?;
         let segmented_quantizers = Arc::new(SegmentedVectorQuantizerRegistry::default());
         segmented_quantizers
             .register(Arc::new(SegmentedRaBitQ4::with_kernel_policy(

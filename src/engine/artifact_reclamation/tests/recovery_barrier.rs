@@ -46,6 +46,9 @@ fn missing_source_with_failed_parent_barrier_keeps_entire_index_debt_pending() {
         &db.artifact_store,
         Some(&id),
         indexes::IndexStartupMode::WritableRecovery,
+        Deadline::after(Duration::from_millis(
+            db.resource_governor.config().io.default_wait_millis,
+        )),
     )
     .unwrap();
     assert!(faults.was_triggered());
@@ -65,6 +68,9 @@ fn missing_source_with_failed_parent_barrier_keeps_entire_index_debt_pending() {
         &db.artifact_store,
         Some(&id),
         indexes::IndexStartupMode::WritableRecovery,
+        Deadline::after(Duration::from_millis(
+            db.resource_governor.config().io.default_wait_millis,
+        )),
     )
     .unwrap();
     assert_eq!(report.physical_pending, 0);

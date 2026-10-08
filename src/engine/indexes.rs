@@ -5,6 +5,7 @@ mod external_source;
 mod graph_analytics;
 mod memory;
 mod rebuild_state;
+mod reclamation_recovery;
 #[path = "indexes/learned_sparse.rs"]
 pub(super) mod sparse_generation;
 mod sync;
@@ -14,6 +15,8 @@ use external_source::EngineExternalDeltaSource;
 pub(in crate::engine) use memory::MemoryIndexAttempt;
 pub(in crate::engine) use memory::build_memory_fallback;
 use memory::memory_index_delta;
+pub(super) use reclamation_recovery::reconcile_reclaimed_artifacts;
+use reclamation_recovery::reconcile_reclaimed_artifacts_except;
 use sync::sync_indexes;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -570,6 +573,9 @@ impl Database {
             Some(index_id),
             IndexStartupMode::WritableRecovery,
             initial.as_ref().map(|_| CommitSeq(transaction.commit_seq)),
+            Deadline::after(Duration::from_millis(
+                self.resource_governor.config().io.default_wait_millis,
+            )),
         )
         .map_err(index_error)?;
         drop(state);
@@ -1182,62 +1188,6 @@ pub(in crate::engine) fn open_published_generation(
             index_memory.open_range(provider, descriptor, provider_config, artifact)
         }
     }
-}
-
-pub(super) fn reconcile_reclaimed_artifacts(
-    state: &State,
-    artifact_store: &dyn ArtifactStore,
-    index_id: Option<&IndexId>,
-    mode: IndexStartupMode,
-) -> cognivium_common::Result<ArtifactReconcileReport> {
-    reconcile_reclaimed_artifacts_except(state, artifact_store, index_id, mode, None)
-}
-
-fn reconcile_reclaimed_artifacts_except(
-    state: &State,
-    artifact_store: &dyn ArtifactStore,
-    index_id: Option<&IndexId>,
-    mode: IndexStartupMode,
-    excluded_commit: Option<CommitSeq>,
-) -> cognivium_common::Result<ArtifactReconcileReport> {
-    let mut report = ArtifactReconcileReport::default();
-    for record in state
-        .catalog
-        .index_catalog
-        .all_records()?
-        .into_iter()
-        .filter(|record| {
-            record.state == LifecycleState::Reclaimed
-                && record.artifact.is_some()
-                && index_id.is_none_or(|id| id == &record.descriptor.id)
-                && excluded_commit.is_none_or(|seq| record.reclaimed_at != Some(seq))
-        })
-    {
-        let key = ArtifactKey {
-            index_id: record.descriptor.id,
-            generation: record.descriptor.generation,
-        };
-        match artifact_store.contains(&key) {
-            Ok(true) if mode == IndexStartupMode::ImmutableReplica => {
-                return Err(cognivium_common::StableError::new(
-                    "INDEX_RECLAIMED_ARTIFACT_PRESENT",
-                    "immutable replica contains a catalog-reclaimed index artifact",
-                ));
-            }
-            Ok(true) => match artifact_store.quarantine(&key, "catalog reclaimed") {
-                Ok(receipt) => {
-                    report.quarantined = report.quarantined.saturating_add(1);
-                    report.quarantined_bytes =
-                        report.quarantined_bytes.saturating_add(receipt.moved_bytes);
-                }
-                Err(_) => report.physical_pending = report.physical_pending.saturating_add(1),
-            },
-            Ok(false) => {}
-            Err(error) if mode == IndexStartupMode::ImmutableReplica => return Err(error),
-            Err(_) => report.physical_pending = report.physical_pending.saturating_add(1),
-        }
-    }
-    Ok(report)
 }
 
 pub(super) fn build_exact_claim_fallback(
