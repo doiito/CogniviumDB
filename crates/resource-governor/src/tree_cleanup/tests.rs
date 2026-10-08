@@ -8,6 +8,55 @@ use super::*;
 use crate::{DeviceIoOperationLimits, DeviceIoScopedOperation};
 mod events;
 
+#[test]
+fn a_validated_plan_cannot_switch_to_an_independent_device_domain() {
+    let (_root, tree) = fixture(1);
+    let memory = SharedMemoryBudget::new(4 * 1024 * 1024);
+    let governor = DeviceIoGovernor::new(Default::default()).unwrap();
+    let foreign = DeviceIoGovernor::new(Default::default()).unwrap();
+    assert!(!governor.shares_domain(&foreign));
+    let mut cleaner = cleanup(&tree, &memory);
+    assert_eq!(
+        cleaner
+            .advance(
+                &governor,
+                IoContext::maintenance(),
+                &mut work(1000),
+                |event| {
+                    if event == TreeCleanupEvent::BeforeMemberRemove {
+                        Err(StableError::new("PLANNED_TEST", "stop before unlink"))
+                    } else {
+                        Ok(())
+                    }
+                }
+            )
+            .unwrap_err()
+            .code,
+        "PLANNED_TEST"
+    );
+    assert!(
+        cleaner.reader.is_none(),
+        "fully validated plan has released its reader"
+    );
+    assert_eq!(cleaner.report.removed_members, 0);
+    let scope = operation(&foreign, 1000, Deadline::unbounded());
+    let mut budget = work(1);
+    assert_eq!(
+        scope
+            .run(|| cleaner.advance(&foreign, IoContext::maintenance(), &mut budget, |_| Ok(())))
+            .unwrap_err()
+            .code,
+        "TREE_CLEANUP_DOMAIN"
+    );
+    assert_eq!(scope.seal().unwrap().metadata_operations, 0);
+    assert_eq!(budget.remaining_candidates(), 1);
+    assert!(tree.join("a/b/f-0000").is_file());
+    assert!(tree.join("MANIFEST.json").is_file());
+    assert_eq!(finish(&mut cleaner, &governor).removed_bytes, 10);
+    drop(cleaner);
+    assert_eq!(memory.usage().used, 0);
+}
+
 fn operation(
     governor: &DeviceIoGovernor,
     metadata: u64,
