@@ -9,6 +9,8 @@ mod fault_fixture;
 mod process;
 #[cfg(feature = "fault-injection")]
 mod quarantine_faults;
+#[cfg(feature = "fault-injection")]
+mod recovery_barrier;
 
 fn bound_failed_db(path: &Path) -> Database {
     let db = Database::open(test_config::bounded_database_fixture(path)).unwrap();
