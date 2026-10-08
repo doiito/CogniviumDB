@@ -31,6 +31,12 @@ ADR-0398 ee4ed7a1同时合入逐成员治理、owner-last及预付Drop清理，4
 ADR-0395的30对选择器CPU分项不是数据库端到端性能认证；原生ARM64、物理HDD、真实模型、
 新policy配对性能、安全与长稳门禁独立未关闭，完整生产profile仍为execution_ready=false。
 
+ADR-0399在独立分支按547e2a83/191b2e6a先设计并证明旧实现刚隔离即删除的反例，再以
+c4de2038修复稳定转换年龄、未知年龄保留及原子无覆盖rename。443项专项和严格/交叉
+门禁于01:09:20 UTC退出0，见[隔离年龄验证](ARTIFACT_QUARANTINE_AGE_VERIFICATION.md)。
+尚未合入；主线冻结753e4742的完整软件链不含本实现。quarantine有界扫描/父预算/
+逐成员树删除、未知年龄债务报告和共享lease仍待实现；7项定向复核不重复计入443项。
+
 ### 历史基线与逐项证据
 
 先行集成计划 `11673a3f` 后，主线以 `609f7c2d` 合并分支 `fd4c8f39`，纳入 ADR-0373/0376～0386/0388 的实现，并保留主线 `d8268777` 的 Retention 基础合同。以下专项成绩仍绑定原受测源码；受测59457c3b的持久盘workspace/ARM64交叉/production/SDK/ABI/MCP合同及SDK/daemon/MCP E2E基础软件整链已于08:29:31 UTC退出0；真实模型专项和性能独立记账，见[集成记录](INTEGRATION_0388_VERIFICATION.md)。
@@ -79,6 +85,7 @@ production全目标/全特性构建于11:17:31 UTC退出0；SDK、C ABI及SDK/da
 | 最近完整软件基线 ADR-0393～0395 / 受测8a7559d4 | 完整workspace、严格Clippy、ARM64交叉、production、五SDK/C ABI/MCP合同及SDK/八配置daemon/MCP E2E通过，17:04:10 UTC退出0，见[集成记录](INTEGRATION_0395_VERIFICATION.md) | 不覆盖本轮新增ADR-0396～0398；真实模型、新policy配对性能、双原生/物理HDD、安全与长稳仍开放 |
 | 逐成员owner-last清理 ADR-0398 | 40ecf359/36e225f7/e3746f13先设计，ee4ed7a1实现共通扁平清理、祖先token拆分、实际启动/创建失败/Drop接线；428项专项、严格Clippy/ARM64交叉及静态/工具门禁通过，见[验证](MEMBER_GOVERNED_CLEANUP_VERIFICATION.md) | 已按INTEGRATION_0399计划合入；新完整组合待验。原编译、两golden及旧切点失败保留；81个真实进程矩阵场景不等于设备断电。公开控制与非功能门禁仍开放 |
 | 当前主线组合 ADR-0396～0398 | 按c3ab4855先行计划以b486fa9e合入分支9954a616；保留主线0395完整终态及分支各阶段专项/失败，见[集成记录](INTEGRATION_0399_VERIFICATION.md) | 新完整workspace/production/SDK/ABI/MCP/E2E待独立验收；不继承8a7559d4旧整链通过 |
+| 隔离转换年龄 ADR-0399 | 547e2a83先设计，191b2e6a确定性反例，c4de2038实现；443项专项、全workspace严格Clippy、ARM64交叉及静态/工具门禁通过，见[验证](ARTIFACT_QUARANTINE_AGE_VERIFICATION.md) | 独立分支尚未合入；旧mtime反例退出101保留。不改变Manifest/Catalog/分页格式；quarantine有界扫描/内存/树删除、债务报告、共享lease及完整组合/生产门禁仍开放 |
 | 全产品生产验收 | 未完成，完整profile仍为 `execution_ready=false` | 原生ARM64/双向互换、物理HDD、真实模型质量/RSS/尾延迟、故障与24h/7d/30d长稳、独立安全门禁等仍开放 |
 
 ADR-0387设计以`d1a2684c`提交并推送，`e69461bc`先行细化分页/统计合同。主线`d8268777`已实现Catalog next-generation、
