@@ -140,7 +140,11 @@ impl SweepOwner<'_> {
         Ok(())
     }
 
-    fn protect(&self, path: &Path, budget: &ResourceBudget) -> Result<GenerationProtection> {
+    fn protect(
+        &self,
+        path: &Path,
+        budget: &ResourceBudget,
+    ) -> Result<std::sync::Arc<GenerationProtection>> {
         let memory = self.store.load_memory.reserve_generation_guard(
             GenerationProtection::charge_exclusive_path_bytes(path.as_os_str().len())?,
         )?;
