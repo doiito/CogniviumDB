@@ -4,6 +4,14 @@
 
 ## 当前状态摘要（2026-10-08）
 
+最新完整软件L3受测ab409263，真实handle7291于11:49:29 UTC终态101。
+fmt/architecture/formal/gate-tools/全workspace strict与no-run build通过；
+实际执行前缀68 target为1006通过/1失败/29忽略。RecoveryPack namespace
+成功路径出现IO_ADMISSION_TIMEOUT，原1毫秒夹具期限保持，根因尚未证明。
+后续cross/production/SDK/ABI/MCP/E2E未执行，不算完整通过、不继承旧成绩；
+见[本批次实际终态](INTEGRATION_0411_VERIFICATION.md)。独立分支的新claim/
+deadline工具不属于此受测源码；公开控制面和全部未关闭生产门禁保持开放。
+
 按bea47efb先行集成计划以753e18a0合入分支b5a4f998。ADR-0408按5fe73630/740aad98先设计，再c68a678f/c21f5519实现共通目录
 shared/exclusive物理保护、独立range source真实内存保留和BackupPlan父预算
 owner持有。旧逃逸source反例101保留；物理13项、备份7项L1及strict分别通过，
@@ -13,7 +21,7 @@ owner持有。旧逃逸source反例101保留；物理13项、备份7项L1及stri
 首轮artifact88/1失败及补充Engine110/1失败保留。ADR-0410修正真实瞬时费用
 夹具；ADR-0411按1a0552e1设计、52c4b019实现原父池预付隔离SPI，修复1字节
 压力下二次申请清理内存的真实缺口。52c4b019模块/消费者共283通过/5忽略、
-strict/原ARM64交叉11:19:31 UTC终态0；完整新组合L3待验，不拼旧成绩。
+strict/原ARM64交叉11:19:31 UTC终态0；完整新组合L3已失败，不拼旧成绩。
 冻结候选后一次完整软件链，见[本批次计划](INTEGRATION_0411_VERIFICATION.md)。
 下方保留原主线失败。主线新组合74e5d6ab已于10:29:21 UTC workspace退出101
 （528通过/5迁移失败/6忽略）；b9bc978e按ADR-0409修复真实清理完成账本，主线

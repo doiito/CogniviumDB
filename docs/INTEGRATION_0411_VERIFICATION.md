@@ -1,7 +1,7 @@
 # 共通物理读保护、备份所有权与预付清理稳定批次集成
 
 - 日期：2026-10-08
-- 状态：bea47efb先行计划后753e18a0无冲突合入；冻结后执行一次L3，新组合尚未验收
+- 状态：bea47efb先行计划后753e18a0无冲突合入；ab409263一次L3已失败，未验收
 - 输入：主线0183f5aa，分支b5a4f998（实际L2源码52c4b019），共同祖先0183f5aa
 
 ## 范围与原证据
@@ -37,3 +37,19 @@ Ready恢复和有界quarantine债务仍开放；物理pin不是该逻辑claim。
 0d7f73ddf983cc08b44324b082c168f61a3e55ebff9ae958ca698517edeef55e。
 唯一证据根为integration-0411/software.94hY3NWU；提交当前正式状态后绑定
 最终HEAD再启动，运行期间报告冻结，阶段/终态以原日志及实际handle核实。
+
+## 实际终态（保留失败）
+
+真实handle7291已确认2026-10-08 11:49:29 UTC退出101。受测源码ab409263，
+源文件及runner摘要复核通过，用户.gitignore仍为原SHA。fmt/architecture/
+formal/gate-tools/全workspace严格Clippy及workspace no-run build通过；
+workspace实际执行68个target：1006通过、1失败、29忽略。这是失败前缀的
+实际计数，不是完整workspace通过，忽略项不计覆盖。
+
+失败为RecoveryPack namespace::tests::inventory_is_streaming_gap_safe_quantized_and_retryable，
+在成功路径unwrap得到IO_ADMISSION_TIMEOUT，夹具default_wait_millis=1。
+其受测程序SHA为ce8560819f78f035c0118a549a4ef5cc1aa3c815d7356df75f6d7383bc9893f5。
+后续ARM64 cross/production/SDK/ABI/MCP及所有E2E未执行；不能继承旧基线。
+保留workspace.stdout/stderr、software-stages.log和所有原输入/产物绑定。
+不重启旧runner、不放宽1毫秒期限；先做精确用例诊断，再决定受影响验证。
+独立分支ADR-0412/0413的新设计与实现不属于本次失败源码，另行验收。
