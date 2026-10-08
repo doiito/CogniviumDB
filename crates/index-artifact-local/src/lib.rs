@@ -49,7 +49,7 @@ pub use memory::{ArtifactLoadMemory, ArtifactLoadMemorySnapshot};
 pub use range_metrics::ArtifactRangeReadSnapshot;
 
 const MANIFEST_FILE: &str = "MANIFEST.json";
-const MAX_MANIFEST_BYTES: usize = 4 * 1024 * 1024;
+pub const MAX_MANIFEST_BYTES: usize = 4 * 1024 * 1024;
 const MAX_ARTIFACT_FILES: usize = 4_096;
 const MAX_SWEEP_ENTRIES: u32 = 4_096;
 pub const DEFAULT_ARTIFACT_LOAD_MEMORY_BYTES: usize = 1024 * 1024 * 1024 + 8 * 1024 * 1024;

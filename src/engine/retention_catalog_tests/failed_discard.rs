@@ -36,7 +36,7 @@ fn key(generation: u64) -> ArtifactKey {
     }
 }
 
-fn mixed_db(path: &std::path::Path) -> Database {
+pub(in crate::engine) fn mixed_db(path: &std::path::Path) -> Database {
     let db = Database::open(test_config::bounded_database_fixture(path)).unwrap();
     db.ingest("tenant-a", "base", super::super::tests::input())
         .unwrap();
@@ -218,8 +218,9 @@ fn failed_discard_checkpoint_tail_restart_and_backup_keep_exact_origin_and_refer
     assert_eq!(response.id, "retention-failed-discard");
     assert_eq!(response.version, 2);
     assert_tombstones_and_replay(&db, &response);
-    // Logical discard cannot claim physical deletion: the original artifact still exists.
-    assert!(db.artifact_store.contains(&key(2)).unwrap());
+    // The generic path now consumes its pre-WAL bound claim after the durable
+    // discard. Quarantine preserves bytes; it is not physical purge/free space.
+    assert!(!db.artifact_store.contains(&key(2)).unwrap());
     let records = db
         .state
         .read()

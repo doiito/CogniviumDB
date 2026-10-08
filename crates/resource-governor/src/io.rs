@@ -318,6 +318,20 @@ impl DeviceIoGovernor {
         Ok(Self(self.0.clone(), observer))
     }
 
+    /// Intersects a caller's single absolute deadline with the actual current
+    /// write operation. Does not create an observer or refill its allowances.
+    pub fn write_operation_deadline(&self, requested: Deadline) -> Result<Deadline> {
+        let observer = scoped_operation::resolve(self)?;
+        let deadline = if let Some(observer) = observer {
+            observer.require_write_allowed()?;
+            requested.min(observer.deadline())
+        } else {
+            requested
+        };
+        deadline.check()?;
+        Ok(deadline)
+    }
+
     pub(crate) fn check_operation_available(&self) -> Result<()> {
         scoped_operation::resolve(self)?
             .as_ref()

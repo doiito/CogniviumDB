@@ -9,8 +9,8 @@ use cognivium_retention_api::{
 use super::*;
 
 mod backup_inventory;
-mod failed_discard;
-mod reclamation;
+pub(in crate::engine) mod failed_discard;
+pub(in crate::engine) mod reclamation;
 
 fn descriptor(generation: u64, config: &[u8]) -> RetentionDescriptor {
     RetentionDescriptor {
@@ -76,7 +76,7 @@ fn ready(generation: u64, target: u64, delta: u64) -> RetentionGenerationRecord 
     record
 }
 
-fn ready_with_artifact(
+pub(in crate::engine) fn ready_with_artifact(
     db: &Database,
     generation: u64,
     target: u64,
@@ -115,7 +115,11 @@ fn ready_with_artifact(
     record
 }
 
-fn commit(db: &Database, key: &str, operation: IntegrationOperation) -> ManagedWriteResponse {
+pub(in crate::engine) fn commit(
+    db: &Database,
+    key: &str,
+    operation: IntegrationOperation,
+) -> ManagedWriteResponse {
     let _guard = db.lock_commit().unwrap();
     db.commit_integration(
         "system",

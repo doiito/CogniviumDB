@@ -1,6 +1,58 @@
 use super::*;
 
 #[test]
+fn selected_inventory_is_canonical_borrowed_and_preserves_unbound_members() {
+    let catalog = RetentionCatalog::default();
+    catalog.register(building(1, 10)).unwrap();
+    catalog.publish_ready(ready(2, 10, 10)).unwrap();
+    catalog.publish_ready(ready(3, 10, 10)).unwrap();
+    let digest = {
+        let state = catalog.read().unwrap();
+        std::ptr::from_ref(
+            &state.entries[&Generation(2)]
+                .artifact
+                .as_ref()
+                .unwrap()
+                .manifest_digest,
+        )
+    };
+    let mut visited = Vec::new();
+    catalog
+        .visit_selected_bindings(&[Generation(1), Generation(2)], |generation, binding| {
+            visited.push(generation);
+            match generation.0 {
+                1 => assert!(binding.is_none()),
+                2 => assert!(std::ptr::eq(binding.unwrap(), digest)),
+                _ => panic!("unselected member"),
+            }
+            Ok::<_, ()>(())
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(visited, [Generation(1), Generation(2)]);
+    for generations in [
+        vec![],
+        vec![Generation(0)],
+        vec![Generation(2), Generation(1)],
+        vec![Generation(1), Generation(1)],
+        vec![Generation(1), Generation(4)],
+        (1..=257).map(Generation).collect(),
+    ] {
+        assert!(
+            catalog
+                .visit_selected_bindings::<()>(&generations, |_, _| panic!(
+                    "invalid before visitor"
+                ))
+                .is_err()
+        );
+    }
+    let result = catalog
+        .visit_selected_bindings(&[Generation(1), Generation(2)], |_, _| Err("stop"))
+        .unwrap();
+    assert_eq!(result, Err("stop"));
+}
+
+#[test]
 fn next_generation_is_monotonic_across_failed_and_reclaimed_records() {
     let catalog = RetentionCatalog::default();
     assert_eq!(catalog.next_generation().unwrap(), Generation(1));

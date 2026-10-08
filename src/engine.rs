@@ -96,6 +96,7 @@ mod admission_bench;
 mod artifact_evidence;
 #[cfg(test)]
 mod artifact_evidence_tests;
+mod artifact_reclamation;
 mod artifact_retention;
 mod authority;
 mod backup;

@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 
 mod frontier;
+mod reclamation;
+pub use reclamation::MAX_INDEX_RECLAMATION_GENERATIONS;
 #[cfg(test)]
 mod frontier_bench;
 #[cfg(test)]
@@ -363,26 +365,7 @@ impl IndexCatalog {
             ));
         }
         let mut state = self.write()?;
-        for generation in &ordered {
-            let record = state
-                .entries
-                .get(&(index_id.clone(), *generation))
-                .ok_or_else(|| {
-                    StableError::new("GENERATION_NOT_FOUND", "index generation is missing")
-                })?;
-            if record.state != LifecycleState::Retired
-                || record.retired_at.is_none_or(|value| value >= commit_seq)
-                || record.reclaimed_at.is_some()
-            {
-                return Err(invalid_transition(
-                    "only a previously retired generation can be reclaimed",
-                ));
-            }
-            state.live.require_membership(
-                &(index_id.clone(), *generation),
-                Some(record.descriptor.capabilities.consistency),
-            )?;
-        }
+        reclamation::require_retired(&state, index_id, &ordered, commit_seq)?;
         for generation in &ordered {
             let record = entry_mut(&mut state, index_id, *generation)?;
             let consistency = record.descriptor.capabilities.consistency;

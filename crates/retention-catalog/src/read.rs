@@ -6,6 +6,45 @@ use cognivium_types::Generation;
 use super::{RetentionCatalog, RetentionCatalogSummary, RetentionLifecycleState};
 
 impl RetentionCatalog {
+    /// Visits only a canonical bounded selection, borrowing even large records.
+    /// Includes unbound members as None. No physical I/O or catalog reentry is
+    /// allowed in the visitor. This is not lifecycle validation or a lease.
+    pub fn visit_selected_bindings<E>(
+        &self,
+        generations: &[Generation],
+        mut visitor: impl FnMut(Generation, Option<&Digest>) -> std::result::Result<(), E>,
+    ) -> Result<std::result::Result<(), E>> {
+        if generations.is_empty()
+            || generations.len() > super::generation_batch::MAX_GENERATIONS
+            || generations[0].0 == 0
+            || generations.windows(2).any(|pair| pair[0] >= pair[1])
+        {
+            return Err(super::transition(
+                "selected bindings require a bounded canonical set",
+            ));
+        }
+        let state = self.read()?;
+        // Reject a missing later member before invoking any visitor.
+        for generation in generations {
+            if !state.entries.contains_key(generation) {
+                return Err(super::missing());
+            }
+        }
+        for generation in generations {
+            let record = &state.entries[generation];
+            if let Err(error) = visitor(
+                *generation,
+                record
+                    .artifact
+                    .as_ref()
+                    .map(|binding| &binding.manifest_digest),
+            ) {
+                return Ok(Err(error));
+            }
+        }
+        Ok(Ok(()))
+    }
+
     /// Returns fixed-size inventory maintained by successful catalog mutations.
     pub fn summary(&self) -> Result<RetentionCatalogSummary> {
         Ok(self.read()?.summary)

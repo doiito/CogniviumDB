@@ -12,6 +12,68 @@ fn limits(bytes: u64, metadata: u64) -> DeviceIoOperationLimits {
     }
 }
 
+#[test]
+fn write_operation_deadline_intersects_without_refilling_or_new_accounts() {
+    let governor = governor();
+    let memory = SharedMemoryBudget::new(4096);
+    let outer = Deadline::after(Duration::from_secs(30));
+    let earlier = Deadline::after(Duration::from_secs(10));
+    let operation = governor
+        .observe_scoped_operation(&memory, limits(1, 1), outer)
+        .unwrap();
+    let used = memory.usage().used;
+    operation
+        .run(|| {
+            assert_eq!(
+                governor.write_operation_deadline(Deadline::unbounded())?,
+                outer
+            );
+            assert_eq!(governor.write_operation_deadline(earlier)?, earlier);
+            assert_eq!(
+                governor
+                    .write_operation_deadline(Deadline::after(Duration::ZERO))
+                    .unwrap_err()
+                    .code,
+                "DEADLINE_EXCEEDED"
+            );
+            let captured = governor.capture_write_operation()?;
+            assert_eq!(
+                captured.write_operation_deadline(Deadline::unbounded())?,
+                outer
+            );
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(memory.usage().used, used);
+    assert_eq!(
+        operation.seal().unwrap(),
+        DeviceIoOperationReceipt::default()
+    );
+    assert_eq!(
+        operation
+            .bound
+            .write_operation_deadline(earlier)
+            .unwrap_err()
+            .code,
+        "IO_OPERATION_SEALED"
+    );
+    let readonly = governor
+        .observe_scoped_read_operation(&memory, limits(1, 1), outer)
+        .unwrap();
+    readonly
+        .run(|| {
+            assert_eq!(
+                governor.write_operation_deadline(earlier).unwrap_err().code,
+                "IO_OPERATION_READ_ONLY"
+            );
+            Ok(())
+        })
+        .unwrap();
+    drop(readonly);
+    drop(operation);
+    assert_eq!(memory.usage().used, 0);
+}
+
 fn governor() -> DeviceIoGovernor {
     DeviceIoGovernor::new(IoGovernorConfig::default()).unwrap()
 }

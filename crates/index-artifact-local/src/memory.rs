@@ -39,6 +39,10 @@ pub struct ArtifactLoadMemorySnapshot {
 pub(crate) struct ArtifactLoadReservation(MemoryReservation);
 
 impl ArtifactLoadReservation {
+    pub(crate) fn into_memory(self) -> MemoryReservation {
+        self.0
+    }
+
     pub(crate) fn into_prepaid_budget(self) -> SharedMemoryBudget {
         self.0.into_prepaid_budget()
     }
@@ -52,6 +56,17 @@ impl ArtifactLoadReservation {
             return Err(memory_size_overflow());
         }
         self.0.shrink(self.0.bytes() - bytes)
+    }
+}
+
+impl crate::LocalArtifactStore {
+    /// Charges batch identities/owners against this store's original load pool
+    /// and its actual process parent, not a freshly created child account.
+    pub fn reserve_reclamation_batch_memory(&self, bytes: usize) -> Result<MemoryReservation> {
+        self.require_writable()?;
+        self.load_memory
+            .reserve_reconcile(bytes)
+            .map(ArtifactLoadReservation::into_memory)
     }
 }
 

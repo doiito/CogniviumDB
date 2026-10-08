@@ -468,6 +468,7 @@ impl Database {
                 Vec::new(),
                 0,
                 request.quarantine_grace_seconds,
+                None,
             );
         }
 
@@ -508,12 +509,15 @@ impl Database {
         drop(handles);
         let commit_seq = next_sequence(&state)?;
         drop(state);
+        // Durable apply returns canonical ascending order. Do not append a
+        // descending policy selection and only discover the mismatch afterward.
+        eligible.sort_unstable();
         let reclamation = IndexReclamation {
             index_id: index_id.clone(),
             generations: eligible.clone(),
             commit_seq: CommitSeq(commit_seq),
         };
-        let transaction = self.commit_integration_with_request_digest(
+        let (transaction, physical_report) = self.commit_integration_with_reclamation_receipt(
             tenant,
             idempotency_key,
             request_digest,
@@ -544,9 +548,11 @@ impl Database {
             leased,
             retained_by_policy,
             request.quarantine_grace_seconds,
+            Some(physical_report),
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn finish_index_reclamation(
         &self,
         transaction: ManagedWriteResponse,
@@ -555,13 +561,15 @@ impl Database {
         leased_generations: Vec<u64>,
         retained_by_policy: usize,
         quarantine_grace_seconds: u64,
+        initial: Option<ArtifactReconcileReport>,
     ) -> Result<IndexReclaimResponse> {
         let state = self.state.read().map_err(lock_error)?;
-        let reconciliation = reconcile_reclaimed_artifacts(
+        let mut reconciliation = reconcile_reclaimed_artifacts_except(
             &state,
             &self.artifact_store,
             Some(index_id),
             IndexStartupMode::WritableRecovery,
+            initial.as_ref().map(|_| CommitSeq(transaction.commit_seq)),
         )
         .map_err(index_error)?;
         drop(state);
@@ -571,6 +579,19 @@ impl Database {
         self.metrics
             .index_artifact_physical_pending
             .fetch_add(reconciliation.physical_pending, Ordering::Relaxed);
+        // Fresh receipts have already updated metrics in the common batch.
+        // Their members were excluded above, including failed quarantine debt.
+        if let Some(initial) = initial {
+            reconciliation.quarantined = reconciliation
+                .quarantined
+                .saturating_add(initial.quarantined);
+            reconciliation.quarantined_bytes = reconciliation
+                .quarantined_bytes
+                .saturating_add(initial.quarantined_bytes);
+            reconciliation.physical_pending = reconciliation
+                .physical_pending
+                .saturating_add(initial.physical_pending);
+        }
         let now = u64::try_from(now_millis()).unwrap_or(0);
         let before = now.saturating_sub(quarantine_grace_seconds.saturating_mul(1_000));
         let (quarantine_purged, purged_bytes, sweep_pending) = self
@@ -1169,6 +1190,16 @@ pub(super) fn reconcile_reclaimed_artifacts(
     index_id: Option<&IndexId>,
     mode: IndexStartupMode,
 ) -> cognivium_common::Result<ArtifactReconcileReport> {
+    reconcile_reclaimed_artifacts_except(state, artifact_store, index_id, mode, None)
+}
+
+fn reconcile_reclaimed_artifacts_except(
+    state: &State,
+    artifact_store: &dyn ArtifactStore,
+    index_id: Option<&IndexId>,
+    mode: IndexStartupMode,
+    excluded_commit: Option<CommitSeq>,
+) -> cognivium_common::Result<ArtifactReconcileReport> {
     let mut report = ArtifactReconcileReport::default();
     for record in state
         .catalog
@@ -1179,6 +1210,7 @@ pub(super) fn reconcile_reclaimed_artifacts(
             record.state == LifecycleState::Reclaimed
                 && record.artifact.is_some()
                 && index_id.is_none_or(|id| id == &record.descriptor.id)
+                && excluded_commit.is_none_or(|seq| record.reclaimed_at != Some(seq))
         })
     {
         let key = ArtifactKey {

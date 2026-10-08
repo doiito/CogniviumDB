@@ -529,6 +529,32 @@ impl Database {
             tenant,
             Some(request_digest),
         )
+        .map(|(response, _)| response)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn commit_integration_with_reclamation_receipt(
+        &self,
+        tenant: &str,
+        idempotency_key: &str,
+        request_digest: String,
+        operation: IntegrationOperation,
+        action: &str,
+        event_type: &str,
+        aggregate_id: &str,
+        version: u64,
+    ) -> Result<(ManagedWriteResponse, ArtifactReconcileReport)> {
+        self.commit_integration_as_with_request_digest(
+            tenant,
+            idempotency_key,
+            operation,
+            action,
+            event_type,
+            aggregate_id,
+            version,
+            tenant,
+            Some(request_digest),
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -554,6 +580,7 @@ impl Database {
             audit_subject,
             None,
         )
+        .map(|(response, _)| response)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -568,7 +595,7 @@ impl Database {
         version: u64,
         audit_subject: &str,
         request_digest: Option<String>,
-    ) -> Result<ManagedWriteResponse> {
+    ) -> Result<(ManagedWriteResponse, ArtifactReconcileReport)> {
         if audit_subject.trim() != audit_subject
             || audit_subject.is_empty()
             || audit_subject.len() > 512
@@ -590,12 +617,9 @@ impl Database {
         }
         let state = self.state.read().map_err(lock_error)?;
         let seq = next_sequence(&state)?;
-        retention_catalog::preflight_terminal_transition(
-            &state.catalog.retention_catalog,
-            &operation,
-            seq,
-        )?;
         drop(state);
+        let reclamation =
+            artifact_reclamation::ReclamationBatch::prepare_default(self, &operation, seq)?;
         let now = now_millis();
         let audit = AuditEvent {
             id: resource_id(tenant, "audit"),
@@ -628,23 +652,40 @@ impl Database {
         };
         let durable = DurableRecord::Integration(Box::new(record.clone()));
         let prepared = self.prepare_storage_record(&durable)?;
+        if let Some(batch) = &reclamation {
+            batch.check_ready()?;
+        }
         self.append_wal_record(&durable)?;
         self.publish_prepared_record(prepared, seq);
         let mut state = self.state.write().map_err(lock_error)?;
-        apply_integration_record(&mut state, record)?;
+        if let Err(error) = apply_integration_record(&mut state, record) {
+            self.metrics.ready.store(false, Ordering::Release);
+            return Err(error);
+        }
         let index_sync_failed = self.synchronize_indexes_after_commit(&state, seq).is_err();
         drop(state);
         let retention_sync_failed = !self.synchronize_retention_after_commit(&durable, seq);
         if index_sync_failed || retention_sync_failed {
             self.metrics.ready.store(false, Ordering::Release);
         }
-        Ok(ManagedWriteResponse {
-            id: aggregate_id.to_owned(),
-            version,
-            commit_seq: seq,
-            trace_id: audit.id,
-            idempotent_replay: false,
-        })
+        let report = reclamation.map_or_else(ArtifactReconcileReport::default, |batch| {
+            batch.finish(
+                self,
+                !index_sync_failed
+                    && !retention_sync_failed
+                    && self.metrics.ready.load(Ordering::Acquire),
+            )
+        });
+        Ok((
+            ManagedWriteResponse {
+                id: aggregate_id.to_owned(),
+                version,
+                commit_seq: seq,
+                trace_id: audit.id,
+                idempotent_replay: false,
+            },
+            report,
+        ))
     }
 }
 
