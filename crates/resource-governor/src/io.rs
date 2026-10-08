@@ -307,6 +307,14 @@ impl DeviceIoGovernor {
         &self.0.config
     }
 
+    pub(crate) fn check_operation_available(&self) -> Result<()> {
+        scoped_operation::resolve(self)?
+            .as_ref()
+            .map(DeviceIoOperationObserver::check_available)
+            .transpose()?;
+        Ok(())
+    }
+
     pub(crate) fn require_write_allowed(&self) -> Result<()> {
         scoped_operation::resolve(self)?
             .as_ref()
