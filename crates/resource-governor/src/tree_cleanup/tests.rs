@@ -5,8 +5,25 @@ use std::time::Duration;
 use cognivium_common::Deadline;
 
 use super::*;
-use crate::directory_io::tests::operation;
+use crate::{DeviceIoOperationLimits, DeviceIoScopedOperation};
 mod events;
+
+fn operation(
+    governor: &DeviceIoGovernor,
+    metadata: u64,
+    deadline: Deadline,
+) -> DeviceIoScopedOperation {
+    governor
+        .observe_scoped_operation(
+            &SharedMemoryBudget::new(4096),
+            DeviceIoOperationLimits {
+                maximum_admitted_data_bytes: 1,
+                maximum_metadata_operations: metadata,
+            },
+            deadline,
+        )
+        .unwrap()
+}
 
 fn fixture(files: usize) -> (tempfile::TempDir, PathBuf) {
     let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
