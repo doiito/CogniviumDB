@@ -68,3 +68,19 @@ Catalog同时提供只读prepare_failed_discard，复用同一形状/逐项/统�
 完整公开生命周期、强制预算、共享lease/Ready恢复/历史父预算/verified-prefix、
 有界隔离树、真实模型/质量/RSS/P99、重复性能、原生双架构/互换、物理HDD/断电、
 独立安全及24h/7d/30d长稳仍开放；原始完整目标不变，execution_ready=false。
+
+## 5. 首轮实际终态与继续验证顺序
+
+checked.8e3E2LiL受测a00d4b61及完整工作区patch/新文件归档；静态与实际Engine/
+组件编译通过，新增耐久3项及完整Catalog43/paged105/跨crate2/runtime12项通过。
+原Retention回归32通过/1失败，06:21:33 UTC阶段及runner退出101；后续资源/内存/
+索引/幂等/严格Clippy/交叉/工具尚未执行，源码与实际产物SHA已复核，原现场保留。
+
+原persistent_artifact_is_scrubbed_caught_up_installed_and_reused_without_second_open
+在tests.rs:710的最终publish_and_open收到DEADLINE_EXCEEDED；该夹具实际只有10秒，
+覆盖固定源捕获、profile、预算耗尽反例及正常发布/最终重开，不是新失败废弃测试。
+不将它改为30秒、不重置阶段期限、不删反例。新三项已证明实际checkpoint/tail/
+backup恢复和非法请求零WAL，但不能抵消完整回归失败；主线ff9cc1b8完整链仍在独立
+target运行，不改变其冻结源码。下一步以同一实际程序先定向诊断原用例，再独立执行
+未覆盖的资源/严格/交叉门禁；完整默认并发Retention仍须在独立整轮重验通过。
+定向通过不是并发/性能归因证明，不能把尚在运行的整链或旧通过移记为本次成功。
