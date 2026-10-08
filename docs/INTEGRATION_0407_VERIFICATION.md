@@ -1,7 +1,7 @@
 # Retention终态合同与耐久I/O功能批次集成
 
 - 日期：2026-10-08
-- 状态：先行计划4147e144后以5a83d22d合并分支1a888847；新组合尚未冻结/启动L3
+- 状态：先行计划4147e144后合入；新组合受测74e5d6ab完整workspace于10:29:21 UTC终态101
 - 输入：主线36b71f11；分支1a888847；共同祖先39842729
 
 ## 功能批次及已有证据
@@ -51,3 +51,16 @@ Ready恢复/历史父预算/verified-prefix、有界隔离树、真实模型质�
 主线ff9cc1b8整链终态、已采用ADR-0405策略及本批次所有原失败/新专项成绩。
 没有生产代码冲突，没有重跑组件或把旧组合成功移记新源码。正式状态提交后
 创建唯一证据根，冻结新HEAD再启动一次完整软件链。
+
+## 实际新组合失败终态
+
+唯一software.ypH7uZYx冻结74e5d6ab00f5e17747bde42c07d06fff9f78d9f5，实际handle17407
+已经退出101；10:29:21 UTC阶段与runner终态一致。静态/工具/严格workspace检查
+与全目标全特性测试编译通过，主库528通过/5失败/6忽略，66.09秒；整个workspace
+在该失败停止，不记完整workspace通过。五项authority migration均报
+projection external-sort I/O receipt violates its frozen plans；后续交叉/production/
+SDK/ABI/MCP/E2E未执行。源码终态后复核通过，证据和实际程序SHA保留于原证据根。
+
+ADR-0409先核实旧directory_sync_calls>=3错误依赖已消除的重复wrapper，设计
+新增真实ParentSynced完成账本，不简单降低断言后宣称耐久通过。按分层策略先
+修复失败用例与受影响消费者，再做模块闭环；不立即重复整条全产品链。
