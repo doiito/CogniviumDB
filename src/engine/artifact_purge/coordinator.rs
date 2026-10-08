@@ -2,7 +2,7 @@ use super::*;
 use cognivium_index_api::{ArtifactQuarantineSweep, ArtifactSweepReport};
 
 #[derive(Debug, Default)]
-pub(super) struct Coordinator {
+pub(in crate::engine) struct Coordinator {
     pub(super) owner: Option<Box<dyn ArtifactQuarantineSweep + 'static>>,
     credited: Option<ArtifactSweepProgress>,
     pub(super) next_cycle: Option<Instant>,
