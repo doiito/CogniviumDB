@@ -76,3 +76,17 @@ Retention terminal/runtime及Index reclamation直接消费者；Root和Local严�
 全局隔离债务有界遍历、已移动未同步债务的耐久恢复/指标、Retention全局协调、
 历史选择预算、Ready收养/恢复、公开Retention API/SDK/MCP及完整L3/N仍开放。
 若本矩阵暴露违约，先保存真实反例，再以独立细化设计修复，不降低断言。
+
+## 默认特性严格检查的补充设计
+
+7fdb574a已完成84场新矩阵的5项、既有终态/真实Retired20项和Local模块107项/
+4忽略、all-feature strict；随后default all-target strict真实失败：既有soak
+test consumers对无feature的unit WorkerFaultRuntime调用Default，触发两处
+default_constructed_unit_structs。cross尚未执行，不能把该链记作全部通过。
+
+只把该无feature类型改成空字段struct，并将原from_args构造写成Self {}；
+保持零大小、没有控制器/故障branch/环境开关、不引入新抽象或屏蔽lint。
+补充默认分支零大小及空hook行为单元测试，再运行受影响soak target strict/
+默认构建和两个直接test consumers。此改动不修改Root library、回收生产输入
+或矩阵夹具，先前实际库测试继续绑定7fdb574a，不重复全部矩阵/Local模块。
+之后补齐default strict和原cross，再登记各阶段证据，不拼成新HEAD完整L3。
