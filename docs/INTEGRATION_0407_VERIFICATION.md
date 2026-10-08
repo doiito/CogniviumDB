@@ -64,3 +64,9 @@ SDK/ABI/MCP/E2E未执行。源码终态后复核通过，证据和实际程序SH
 ADR-0409先核实旧directory_sync_calls>=3错误依赖已消除的重复wrapper，设计
 新增真实ParentSynced完成账本，不简单降低断言后宣称耐久通过。按分层策略先
 修复失败用例与受影响消费者，再做模块闭环；不立即重复整条全产品链。
+
+先行设计4b9be23d后以b9bc978e修复，排序36、默认Authority42/1性能忽略和真实
+排序故障矩阵3通过，strict/原ARM64交叉10:41:27 UTC补充终态0。原模块脚本因
+将ignored误算应通过而终态1，产品测试阶段0；仅补未执行范围，全部失败保留。
+见[专项记录](SORT_CLEANUP_COMPLETION_VERIFICATION.md)。该L2不替代新源码L3；
+原74e5d6ab完整链仍记失败，未重跑workspace/production或多配置E2E。
