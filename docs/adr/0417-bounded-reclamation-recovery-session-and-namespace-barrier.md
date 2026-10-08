@@ -1,7 +1,7 @@
 # ADR-0417：有界回收恢复会话及命名空间耐久屏障
 
 - 日期：2026-10-08
-- 状态：Accepted / Local会话已验证；Engine接线先行设计，全局分页续跑待实现
+- 状态：Accepted / Local及Engine接线已实现，组合消费者期限失败仍开放；全局分页续跑待实现
 - 基线：retention-runtime-spi a434ec13；继承0412/0415/0416
 - 最终范围：有界全局债务恢复；按底层会话、Catalog分页、Engine续跑逐步交付
 
@@ -131,3 +131,10 @@ L1先跑上述原反例，再验证digest拒绝、独立reader busy、deadline�
 不可变零写、无债务零sync。稳定L2覆盖原8个batch、Retired/Failed相关合同、
 0416真实fault/process矩阵、启动与immutable consumers，root严格default/
 all-features及固定ARM64 cross。不重复全workspace/production/全SDK/E2E。
+
+实际按25909ed1先设计、234aceaf验证旧pending=1/2反例101，再3a0da8fc接线。
+815c319b新合同5和原batch/88场矩阵14通过/1 child忽略，Retention11通过/
+1期限失败；精确原程序单项诊断通过不能关闭原默认并发组合失败。补缺16项
+启动/请求、18项默认消费者、strict/default及原cross终态0；具体受测身份、
+全部真实失败与未执行项见[验证记录](../RECLAMATION_RECOVERY_SESSION_VERIFICATION.md)。
+本设计第3步仍待实现，不声明有界全局债务或全产品完成。

@@ -5,6 +5,11 @@
 - 实现：9b937963；新夹具修正7fdb574a；默认工具修正9783c573
 - 状态：本功能范围L1/L2及strict/cross通过；独立分支未合入，非全产品L3/N
 
+本页是0416历史基线。后续[ADR-0417验证](RECLAMATION_RECOVERY_SESSION_VERIFICATION.md)
+已实现Local双父sync恢复session和Engine历史Index接线，815c319b重新运行
+全部88场通过；健康Retired组合消费者超时仍开放，不把补缺通过当完整闭环。
+Retention全局债务和有界history/quarantine续跑仍待交付。
+
 ## 真实边界与覆盖
 
 LocalArtifactStore新增独立reclamation_faults模块，可选feature转发到Root。
