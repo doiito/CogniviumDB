@@ -396,6 +396,14 @@ impl ActiveRetentionRuntime {
         attempt: u64,
         candidate: OpenedRetentionCandidate,
     ) -> Result<Arc<dyn RetentionMutableProvider>> {
+        if let Err(error) = candidate.catalog_record.validate_for_open(
+            cognivium_retention_catalog::RetentionOpenState::Active,
+            candidate.durable_head,
+        ) {
+            let error = runtime_error(error);
+            self.finish_failure(attempt, &error)?;
+            return Err(error);
+        }
         let mut state = self.write()?;
         if state.opening.as_ref().map(|value| value.attempt) != Some(attempt) {
             return Err(Error::Conflict(

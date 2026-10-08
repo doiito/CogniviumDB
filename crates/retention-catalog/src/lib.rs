@@ -1,9 +1,11 @@
 #![forbid(unsafe_code)]
 
+mod open_record;
 mod page;
 mod read;
 mod statistics;
 
+pub use open_record::RetentionOpenState;
 pub use page::{
     MAX_RETENTION_PAGE_EXAMINED, MAX_RETENTION_PAGE_ROWS, RETENTION_ROW_JSON_UPPER_BYTES,
     RetentionCatalogCursor, RetentionCatalogPage, RetentionCatalogPageRequest,
@@ -447,6 +449,20 @@ fn validate_record(record: &RetentionGenerationRecord) -> Result<()> {
 }
 
 fn validate_ready(record: &RetentionGenerationRecord) -> Result<()> {
+    validate_bound_artifact(record)?;
+    if record.activated_at.is_some()
+        || record.retired_at.is_some()
+        || record.reclaimed_at.is_some()
+        || record.failure_code.is_some()
+    {
+        return Err(invalid(
+            "ready retention generation is not a fully bound artifact",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_bound_artifact(record: &RetentionGenerationRecord) -> Result<()> {
     let artifact = record
         .artifact
         .as_ref()
@@ -460,10 +476,6 @@ fn validate_ready(record: &RetentionGenerationRecord) -> Result<()> {
         || !artifact.verification.is_publishable()
         || !valid_digest(&artifact.manifest_digest)
         || !valid_digest(&artifact.publication_digest)
-        || record.activated_at.is_some()
-        || record.retired_at.is_some()
-        || record.reclaimed_at.is_some()
-        || record.failure_code.is_some()
     {
         return Err(invalid(
             "ready retention generation is not a fully bound artifact",

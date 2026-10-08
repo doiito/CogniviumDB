@@ -47,6 +47,8 @@ use crate::model::{ArtifactRetentionReapRequest, ResourcePayload, ResourceWriteR
 
 use super::{ActiveRetentionRuntime, RetentionRuntimeConfig};
 
+mod candidate_open;
+
 fn govern_deletion_over_http(
     db: Arc<Database>,
     deletion_id: &str,
