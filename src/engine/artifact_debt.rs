@@ -74,6 +74,26 @@ pub(super) fn work_budget(
 }
 
 impl Database {
+    fn artifact_debt_guard(&self) -> Result<std::sync::MutexGuard<'_, Coordinator>> {
+        match self.artifact_debt.try_lock() {
+            Ok(guard) => Ok(guard),
+            Err(std::sync::TryLockError::WouldBlock) => Err(index_error(StableError {
+                code: "ARTIFACT_RECOVERY_BUSY".into(),
+                message: "artifact debt coordinator is busy".into(),
+                retryable: true,
+            })),
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => {
+                // Only private scan policy is protected here. Progress is
+                // promoted AFTER physical consume returns; unwind preserves
+                // the old cursor. Retrying still needs a real durable barrier.
+                // Never clear commit, WAL or Storage health fences here.
+                let guard = poisoned.into_inner();
+                self.artifact_debt.clear_poison();
+                Ok(guard)
+            }
+        }
+    }
+
     fn artifact_debt_view(&self) -> Result<CatalogView> {
         let state = self.state.read().map_err(lock_error)?;
         Ok(CatalogView::from_state(&state))
@@ -83,13 +103,7 @@ impl Database {
         // Check the original admission contract, then release commit before FS.
         drop(self.lock_commit()?);
         let view = self.artifact_debt_view()?;
-        let mut coordinator = self.artifact_debt.try_lock().map_err(|_| {
-            index_error(StableError {
-                code: "ARTIFACT_RECOVERY_BUSY".into(),
-                message: "artifact debt coordinator is busy".into(),
-                retryable: true,
-            })
-        })?;
+        let mut coordinator = self.artifact_debt_guard()?;
         let deadline = Deadline::after(Duration::from_millis(
             self.resource_governor.config().io.default_wait_millis,
         ));
@@ -118,13 +132,7 @@ impl Database {
         excluded: Option<CommitSeq>,
     ) -> Result<ArtifactReconcileReport> {
         let view = self.artifact_debt_view()?;
-        let mut coordinator = self.artifact_debt.try_lock().map_err(|_| {
-            index_error(StableError {
-                code: "ARTIFACT_RECOVERY_BUSY".into(),
-                message: "artifact debt coordinator is busy".into(),
-                retryable: true,
-            })
-        })?;
+        let mut coordinator = self.artifact_debt_guard()?;
         let deadline = Deadline::after(Duration::from_millis(
             self.resource_governor.config().io.default_wait_millis,
         ));
