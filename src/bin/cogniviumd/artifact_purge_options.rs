@@ -35,7 +35,7 @@ pub(super) struct ArtifactPurgeOptions {
 }
 
 impl ArtifactPurgeOptions {
-    pub(super) fn config(&self) -> anyhow::Result<ArtifactPurgeConfig> {
+    pub(super) fn config(&self) -> cognivium_common::Result<ArtifactPurgeConfig> {
         let config = ArtifactPurgeConfig {
             enabled: self.enabled,
             grace_seconds: self.grace_seconds,
@@ -43,7 +43,9 @@ impl ArtifactPurgeOptions {
             batch_limit: self.batch_limit,
             cycle_interval_millis: self.cycle_interval_millis,
         };
-        config.validate()?;
+        config.validate().map_err(|error| {
+            cognivium_common::StableError::new("INVALID_ARTIFACT_PURGE_POLICY", error.to_string())
+        })?;
         Ok(config)
     }
 }
@@ -54,7 +56,7 @@ mod tests {
     use clap::Parser;
     use cogniviumdb::ArtifactPurgeConfig;
 
-    fn parse(extra: &[&str]) -> anyhow::Result<ArtifactPurgeConfig> {
+    fn parse(extra: &[&str]) -> Result<ArtifactPurgeConfig, Box<dyn std::error::Error>> {
         let mut args = vec!["cogniviumd", "verify", "--data-dir", "unused"];
         args.extend_from_slice(extra);
         let Command::Verify { data_dir, storage } = Cli::try_parse_from(args)?.command else {
