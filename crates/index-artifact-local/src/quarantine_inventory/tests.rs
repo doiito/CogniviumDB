@@ -94,7 +94,10 @@ fn inventory_cap_failure_is_before_rename_and_preserves_all_original_content() {
             &memory,
             DeviceIoOperationLimits {
                 maximum_admitted_data_bytes: 1,
-                maximum_metadata_operations: 22,
+                // Source/claim=6, namespace admission=7, source and parent
+                // identities=4, inventory open=1. Refuse its first quantum,
+                // not a later post-rename parent barrier.
+                maximum_metadata_operations: 18,
             },
             Deadline::after(Duration::from_secs(10)),
         )
@@ -115,7 +118,7 @@ fn inventory_cap_failure_is_before_rename_and_preserves_all_original_content() {
         0
     );
     let observed = scope.seal().unwrap();
-    assert_eq!(observed.metadata_operations, 22);
+    assert_eq!(observed.metadata_operations, 18);
     assert_eq!(observed.admitted_data_bytes, 0);
     drop(scope);
     assert_eq!(memory.usage().used, 0);
