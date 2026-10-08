@@ -148,7 +148,7 @@ fn recovery_binds_and_moves_source_without_self_lock_then_reports_absence_withou
             .classes
             .values()
             .map(|class| class.completed_bytes_total)
-            .sum()
+            .sum::<u64>()
     );
     drop(session);
     assert_eq!(budget.remaining_candidates(), 0);
@@ -364,7 +364,7 @@ fn cumulative_candidate_and_manifest_allowances_do_not_refill_between_members() 
         before
             .values()
             .map(|class| class.completed_bytes_total)
-            .sum()
+            .sum::<u64>()
     );
     assert_eq!(
         session
