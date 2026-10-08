@@ -188,6 +188,46 @@ fn real_namespace_barrier_failure_keeps_window_for_retry_and_does_not_move_more_
 #[cfg(unix)]
 const CHILD: &str = "engine::artifact_debt::tests::runtime::debt_worker_child_harness";
 
+#[test]
+fn real_worker_rename_unwind_retries_same_coordinator_without_poison_busy_or_double_bytes() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    let root = directory();
+    let db = bound_failed_db(root.path());
+    leave_failed_debt(&db);
+    let before = db.metrics().unwrap();
+    db.artifact_store
+        .reclamation_faults()
+        .arm(Point::Renamed, 1, FaultAction::Panic)
+        .unwrap();
+    assert!(catch_unwind(AssertUnwindSafe(|| db.run_index_maintenance("system"))).is_err());
+    assert!(db.artifact_debt.is_poisoned());
+    assert!(!db.artifact_store.contains(&key(1)).unwrap());
+    assert_eq!(db.artifact_store.load_memory_budget().usage().used, 0);
+    // The original commit/Storage health was not involved in this worker panic.
+    assert!(db.is_ready());
+    let report = db.recover_artifact_debt_window().unwrap();
+    assert!(!db.artifact_debt.is_poisoned());
+    assert_eq!(
+        (
+            report.physical.physical_pending,
+            report.physical.quarantined,
+            report.physical.quarantined_bytes
+        ),
+        (0, 0, 0)
+    );
+    assert!(report.scan_complete);
+    let after = db.metrics().unwrap();
+    assert_eq!(after.commit_seq, before.commit_seq);
+    assert_eq!(db.wal.lock().unwrap().snapshot().head, 8);
+    assert_eq!(db.storage.head().unwrap(), CommitSeq(8));
+    assert_eq!(
+        after.index_artifact_quarantines_total,
+        before.index_artifact_quarantines_total
+    );
+    assert_eq!(db.artifact_store.load_memory_budget().usage().used, 0);
+    assert!(db.artifact_store.contains(&key(3)).unwrap());
+}
+
 #[cfg(unix)]
 #[test]
 #[ignore = "explicit owned child proves writer progress during paused real namespace I/O"]

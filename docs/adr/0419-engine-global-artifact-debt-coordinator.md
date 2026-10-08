@@ -72,3 +72,20 @@ Failed背景重试/只读拒绝/启动补偿/双sync失败与真实暂停子进�
 64/256KiB可用；峰值扣除同一长期压力基数，所有游标/页费用仍扣原父池。
 这不改变任何产品cap或跳过启动清理。原失败保留，只重测五项修正夹具并
 补后续未执行的消费者/strict；不重复已通过四项真实场景。
+
+## 后台线程unwind后的协调器所有权
+
+8d6cbf5f的五页/原屏障5、启动请求维护22、Retention12、制品内存和strict/
+静态门禁通过。原Retired并发超时根因未关闭，不移记为已修复。
+代码审查发现try_lock把Poisoned与WouldBlock合并为busy，worker在实际rename
+之后panic会永久失去同实例续跑能力。先提交真实Renamed panic反例：保持
+WAL/Storage head=8，原位与quarantine联合集合完整；要求下一轮双sync后
+Absent，不计重复bytes、不改逻辑，不通过清除测试锁来掩盖问题。
+
+修复只作用于私有债务协调锁：WouldBlock仍立即retryable；Poisoned取回已
+独占guard，再清除poison。协调器没有生命周期/提交权限，head/filter和
+轮次只是扫描策略，两个新cursor在整次consume返回后才提升，panic保留旧
+cursor。临时页/FD/费用由真实unwind释放，重试仍通过原namespace双sync。
+因此不丢掉游标、不重建预算、不清除WAL/Storage/commit锁的任何健康fence。
+L1真实反例；L2只补受影响runtime与两个实际维护/回收消费者及补缺default/
+strict/cross。不因该锁修正重复未受影响12项Retired构建、全88场或全产品。
