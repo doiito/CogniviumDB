@@ -66,8 +66,9 @@ catch-up，借用调用方原预算/绝对期限，不伪造Active、不自动�
 逻辑合同、只读preflight及独立WAL事件；新增Catalog6项/真实耐久3项通过，完整组件
 Catalog43/paged105/跨crate2/runtime12项通过。两轮默认Retention均32通过/1失败，
 分别06:21:33和06:28:04 UTC退出101；原Active fixture最终重开在原10秒期限拒绝。
-相同程序的单用例定向通过不能覆盖默认并发失败；此前未运行的资源/严格/交叉补充
-门禁待验。尚未合入，不记为公开生命周期或物理删除完成；主线ff9cc1b8完整链独立
+相同程序的单用例定向通过不能覆盖默认并发失败；41项资源/内存/索引/幂等及严格/
+固定ARM64交叉/静态/工具补充门禁于06:38:08 UTC退出0，见[废弃验证](RETENTION_FAILED_DISCARD_VERIFICATION.md)。
+尚未合入，不记为公开生命周期或物理删除完成；主线ff9cc1b8完整链独立
 冻结运行，不包含本实现，也不能以本分支失败或通过替代它的实际结果。
 
 分支ADR-0401的230项专项覆盖原分支源码，现已随0149b599合入；主线ADR-0402的
@@ -124,6 +125,7 @@ production全目标/全特性构建于11:17:31 UTC退出0；SDK、C ABI及SDK/da
 | 本轮完整组合 / 受测3dc95d0c | 静态/工具/严格Clippy及全workspace测试编译通过；workspace已停止，见[终态](INTEGRATION_0400_VERIFICATION.md) | 04:10:48 UTC阶段/runner退出101，容量夹具跨采样相等断言失败；resource-governor 66通过/1失败/4忽略；主库及后续交叉/production/SDK/ABI/MCP/E2E未执行 |
 | 单样本容量语义 ADR-0402 | e25f6f7c先行设计，4a2ab512实现唯一checked转换；220项专项、严格Clippy、原ARM64交叉及静态/工具门禁通过，见[验证](FILESYSTEM_CAPACITY_OBSERVATION_VERIFICATION.md) | 新完整组合待验；真实两个公开API和absent path仍执行；不缓存旧样本、不放宽容量/ENOSPC或性能门禁 |
 | 真实生命周期候选 ADR-0401 | db3cc384先行设计，1b87e2dc实现并以0149b599合入a4a34005；230项专项与严格Clippy/固定ARM64交叉/静态/工具门禁通过，见[验证](RETENTION_CANDIDATE_OPEN_VERIFICATION.md) | 新完整组合待验；不是完整公开控制面，shared lease、Ready恢复/历史父预算、verified-prefix和HTTP/SDK/MCP lifecycle仍开放 |
+| 失败代际耐久废弃 ADR-0403 | 2bf68cc9/a00d4b61先行设计，4bd4ba0e实现；新Catalog6/真实Engine3、完整组件及41项补充回归/严格Clippy/原ARM64交叉/静态/工具门禁通过，见[验证](RETENTION_FAILED_DISCARD_VERIFICATION.md) | 独立分支未合入；两轮默认Retention32通过/1期限失败，定向通过不抵消失败；公开控制/lease/物理协调及完整新组合待实现或验收 |
 | 全产品生产验收 | 未完成，完整profile仍为 `execution_ready=false` | 原生ARM64/双向互换、物理HDD、真实模型质量/RSS/尾延迟、故障与24h/7d/30d长稳、独立安全门禁等仍开放 |
 
 ADR-0387设计以`d1a2684c`提交并推送，`e69461bc`先行细化分页/统计合同。主线`d8268777`已实现Catalog next-generation、
