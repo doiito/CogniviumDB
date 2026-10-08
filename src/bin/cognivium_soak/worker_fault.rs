@@ -368,12 +368,12 @@ pub use enabled::{WorkerFaultArgs, WorkerFaultRuntime};
 
 #[cfg(not(feature = "fault-injection"))]
 #[derive(Debug, Default)]
-pub struct WorkerFaultRuntime;
+pub struct WorkerFaultRuntime {}
 
 #[cfg(not(feature = "fault-injection"))]
 impl WorkerFaultRuntime {
     pub fn from_args(_args: &crate::cli::WorkerArgs) -> Result<Self> {
-        Ok(Self)
+        Ok(Self {})
     }
 
     pub fn configure_database(&self, _config: &mut DatabaseConfig) {}
@@ -419,5 +419,24 @@ impl WorkerFaultRuntime {
         Ok(cognivium_backup_local::seed_verified_snapshot(
             source, output, limits,
         )?)
+    }
+}
+
+#[cfg(all(test, not(feature = "fault-injection")))]
+mod default_tests {
+    use super::*;
+
+    #[test]
+    fn default_worker_runtime_is_zero_sized_and_has_no_injected_hooks() {
+        assert_eq!(std::mem::size_of::<WorkerFaultRuntime>(), 0);
+        let runtime = WorkerFaultRuntime::default();
+        runtime.ingest_committed().unwrap();
+        runtime.checkpoint_completed().unwrap();
+        runtime.backup_completed().unwrap();
+        runtime.restore_completed().unwrap();
+        let mut config = DatabaseConfig::new("/unused-soak-default-test");
+        let before = format!("{config:?}");
+        runtime.configure_database(&mut config);
+        assert_eq!(format!("{config:?}"), before);
     }
 }
