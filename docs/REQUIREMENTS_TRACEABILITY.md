@@ -8,7 +8,12 @@
 shared/exclusive物理保护、独立range source真实内存保留和BackupPlan父预算
 owner持有。旧逃逸source反例101保留；物理13项、备份7项L1及strict分别通过，
 见[共享保护验证](SHARED_ARTIFACT_PROTECTION_VERIFICATION.md)。未合入，模块/
-跨进程与实际消费者L2、双原生及全产品未关闭项不变；不替代逻辑preWAL claim。
+跨进程与实际消费者L2现已完成；双原生及全产品未关闭项不变，不替代逻辑preWAL claim。
+按8f937781先设计并66e04d78组合主线收据修复，真实退出/exit/SIGKILL通过；
+首轮artifact88/1失败及补充Engine110/1失败保留。ADR-0410修正真实瞬时费用
+夹具；ADR-0411按1a0552e1设计、52c4b019实现原父池预付隔离SPI，修复1字节
+压力下二次申请清理内存的真实缺口。52c4b019模块/消费者共283通过/5忽略、
+strict/原ARM64交叉11:19:31 UTC终态0；完整新组合L3待验，不拼旧成绩。
 下方为分支共同基线状态。主线新组合74e5d6ab已于10:29:21 UTC workspace退出101
 （528通过/5迁移失败/6忽略）；b9bc978e按ADR-0409修复真实清理完成账本，主线
 排序36/Authority42+1忽略/实际故障3及strict/cross专项通过，原脚本误计ignored
