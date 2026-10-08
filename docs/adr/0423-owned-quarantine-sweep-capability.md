@@ -1,7 +1,7 @@
 # ADR-0423：长期隔离清理游标的预付操作句柄
 
 - 日期：2026-10-09
-- 状态：Accepted / 先行设计，实现与验证待完成
+- 状态：Accepted / owned 能力及专项已实现；后台周期仍待接线
 - 基线：4babe2f9，ADR-0422 有界根扫描及单树删除
 
 ## 目标及推进顺序
@@ -91,3 +91,11 @@ sweep 和 Engine 的回收/维护入口。没有修改 WAL、持久格式、默�
 原主线 RecoveryPack 1ms fixture 与 Retired 默认并发期限的未关闭根因、旧
 moved_bytes 递归 fallback、历史驻留预算、公开控制、Ready 恢复与全部 N
 保持开放。execution_ready=false。
+
+## 实际完成与后续边界
+
+先行设计7582a428后，5daa195b实现可选 owned SPI、私有预付资源句柄及纯 progress。
+handle38201于19:17:15 UTC终态0；9项新增及29项受影响/真实消费者通过，三组件
+两种strict/static/原ARM64 cross通过，详见[验证](../OWNED_QUARANTINE_SWEEP_VERIFICATION.md)。
+未重跑全workspace/production/全配置E2E。下一单元实现可保存owner的后台周期、
+busy公平/grace和维护接线；当前不宣称后台服务完成或全产品可集成/生产就绪。

@@ -13,6 +13,11 @@
 执行前按[日常执行卡](REGRESSION_STRATEGY.md#日常执行卡)选择范围并登记升级理由；
 模块闭环运行受影响E2E，稳定集成才运行全客户端/全配置矩阵。
 
+长期隔离清理游标按[ADR-0423专项](OWNED_QUARANTINE_SWEEP_VERIFICATION.md)验证
+原store释放后的Send/'static续跑、原父extra fee准入与释放、共享故障hook、
+累计完整屏障收据和sealed账户拒绝；借用/sync及实际Engine消费者执行一次L2。
+该专项不启动全产品链，也不证明后台公平周期或物理HDD性能。
+
 ADR-0367真实模型服务专项与Engine专项共用显式入口：
 `bash scripts/test-sparse-real-model.sh ABSOLUTE_ASSET_DIR EXISTING_PERSISTENT_TEST_ROOT`。
 ADR-0374要求原生加载前完整退出遥测，脚本为子进程设置`ORT_DISABLE_TELEMETRY=1`；手动运行任何真实模型
