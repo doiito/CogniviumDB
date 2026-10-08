@@ -1,7 +1,7 @@
 # ADR-0407：Retention构建耐久I/O归因与优化
 
 - 日期：2026-10-08
-- 状态：诊断计划已设计，优化决策待实际证据；尚未实现
+- 状态：诊断结束，以下安全去重细化先于实现；模块及性能验证待执行
 - 基线：0d9d2cf6；原始全部生产目标与ADR-0405调度规则不变
 
 ## 问题与顺序
@@ -39,3 +39,43 @@ ADR-0406模块回归有两个旧原10秒期限失败，其中persistent用例单
 sync的偏序、失败/Drop归属及资源费用。只有证明某个同步点不承载所需耐久边界
 才能去重/延后；若证据指向实际host stall，明确限制且继续其他功能，不用降低
 测试并发、换tmpfs或延长原期限掩盖。优化需独立模块/可复用策略，不复制代码。
+
+## 实际诊断与实现前细化
+
+2ddbf42d先行计划后，trace.Juz0neO0绑定未变的d2bf9bab实际程序，09:19:31 UTC
+阶段/runner退出0，原用例12.45秒；原构建/最终FullArtifact累计3.118903877秒，
+原期限剩余6.881079323秒。跟踪下通过不能覆盖旧失败或认定根因修复。
+完整用例240次fsync/fdatasync累计wall11.706804秒，最大0.240663秒来自备份
+WAL fdatasync；这是全用例，不是原10秒构建窗口。路径分类：排序run4次0.115818秒、
+owner5次0.323419秒、排序目录35次1.881791秒、artifact staging25次1.439982秒，
+其他171次7.945794秒。源代码确认实际冗余，不由这些数字推断旧超时根因或HDD。
+
+本轮不取消run、owner、最终文件或目录的必需同步，只消除已完成边界后的重复：
+
+1. External-sort OwnedWorkspace Drop调用共通remove_flat_directory，成功返回
+   必须已完成MembersSynced→marker-last→EmptyDirectorySynced→rmdir→ParentSynced。
+   此后无新变更，原Drop无条件再sync_root是重复。改为只有cleanup Err才保持
+   原best-effort root同步；包括rmdir已完成而parent sync失败的修复，不改变
+   原错误处理/归属/额度。成功不再花额外一个metadata admission和一次fsync。
+2. OwnedStaging新增已安装状态及消费式install(final_path)。只有原install_staging
+   已完成staging目录同步→no-replace rename→generations父同步→staging父同步
+   后才标成功。成功Drop不对已搬离且已耐久的旧路径再次metadata/open/sync。
+   失败与展开保持原cleanup，尤其两个父同步失败仍隔离不确定发布，不能提前
+   disarm。预付清理预算仍持有到guard结束。四个实际发布路径统一走此拥有型
+   安装方法，不保留绕开状态的调用；原低层install_staging仅供该方法内部使用。
+
+不会增加新I/O策略、平台分支或format，不改变完整文件校验；父预算与deadline
+仍覆盖全部实际必需同步。ExternalSortIoStats不作为所有共通cleanup syscall总数，
+其wrapper计数随真实调用减少；资源governor实际operation receipt仍完整记账。
+
+### 必需验证
+
+- 新反例先在旧实现失败：成功cleanup后第二次root sync冗余；成功安装消耗式guard
+  不得再I/O。保留cleanup失败的root修复与安装不确定性行为，错误/unwind释放。
+- 实际作用域账本证明每个排序workspace成功Drop少一个metadata；staging安装后
+  无额外三次metadata。任何同步拒绝/失败不得标installed或成功发布。
+- L2：external-sort全目标/故障进程矩阵、共通目录cleanup、artifact-local全目标
+  全故障点、Retention paged/runtime及Engine相关原默认并发/期限；受影响target
+  strict与固定ARM64交叉。生产证据冻结后一次执行，不为文档重复。
+- 新模块均小于3000行。配对性能、双原生与物理HDD认证独立保留，不以一次trace
+  或移除几个冗余调用宣称全产品生产性能通过。
