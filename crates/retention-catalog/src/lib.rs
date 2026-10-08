@@ -1,10 +1,12 @@
 #![forbid(unsafe_code)]
 
+mod failed_discard;
 mod open_record;
 mod page;
 mod read;
 mod statistics;
 
+pub use failed_discard::{MAX_RETENTION_FAILED_DISCARD_GENERATIONS, RetentionFailedDiscard};
 pub use open_record::RetentionOpenState;
 pub use page::{
     MAX_RETENTION_PAGE_EXAMINED, MAX_RETENTION_PAGE_ROWS, RETENTION_ROW_JSON_UPPER_BYTES,
@@ -426,20 +428,13 @@ fn validate_record(record: &RetentionGenerationRecord) -> Result<()> {
             validate_ready(record)?;
         }
         RetentionLifecycleState::Failed => {
-            if record
-                .failure_code
-                .as_deref()
-                .is_none_or(|code| code.is_empty())
-                || record.activated_at.is_some()
-                || record.retired_at.is_some()
-                || record.reclaimed_at.is_some()
-            {
+            failed_discard::validate_failed_origin(record)?;
+            if record.reclaimed_at.is_some() {
                 return Err(invalid("failed retention generation is invalid"));
             }
         }
-        RetentionLifecycleState::Active
-        | RetentionLifecycleState::Retired
-        | RetentionLifecycleState::Reclaimed => {
+        RetentionLifecycleState::Reclaimed => failed_discard::validate_reclaimed(record)?,
+        RetentionLifecycleState::Active | RetentionLifecycleState::Retired => {
             if record.artifact.is_none() || record.failure_code.is_some() {
                 return Err(invalid("live retention generation lacks its artifact"));
             }

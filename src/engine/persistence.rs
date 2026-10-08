@@ -1305,6 +1305,13 @@ fn apply_integration_record_with_replay_memory(
                 record.commit_seq,
             )?
         }
+        IntegrationOperation::DiscardFailedRetentionGenerations { discard } => {
+            retention_catalog::discard_failed(
+                &state.catalog.retention_catalog,
+                discard,
+                record.commit_seq,
+            )?
+        }
     };
     let response = ManagedWriteResponse {
         id,

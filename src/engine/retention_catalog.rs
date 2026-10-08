@@ -3,8 +3,8 @@
 //! Runtime handles and volatile delta state deliberately do not live here.
 
 use cognivium_retention_catalog::{
-    RetentionActivation, RetentionCatalog, RetentionGenerationRecord, RetentionLifecycleState,
-    RetentionReclamation,
+    RetentionActivation, RetentionCatalog, RetentionFailedDiscard, RetentionGenerationRecord,
+    RetentionLifecycleState, RetentionReclamation,
 };
 use cognivium_types::{CommitSeq, Generation};
 
@@ -150,6 +150,31 @@ pub(super) fn reclaim(
     Ok((
         "retention-reclamation".into(),
         u64::try_from(reclamation.generations.len()).unwrap_or(u64::MAX),
+    ))
+}
+
+pub(super) fn discard_failed(
+    catalog: &RetentionCatalog,
+    discard: &RetentionFailedDiscard,
+    commit_seq: u64,
+) -> Result<(String, u64)> {
+    discard.validate().map_err(integration_corruption)?;
+    if discard.commit_seq != CommitSeq(commit_seq) {
+        return Err(corruption(
+            "failed retention discard commit differs from durable record",
+        ));
+    }
+    let actual = catalog
+        .discard_failed(&discard.generations, discard.commit_seq)
+        .map_err(integration_corruption)?;
+    if actual != *discard {
+        return Err(corruption(
+            "failed retention discard payload differs from transition",
+        ));
+    }
+    Ok((
+        "retention-failed-discard".into(),
+        u64::try_from(discard.generations.len()).unwrap_or(u64::MAX),
     ))
 }
 
