@@ -21,4 +21,4 @@ workspace = true
 cognivium-testkit = { path = "../testkit" }
 serde_json = "1.0.151"
 tempfile = "3.27.0"
-zstd = { version = "0.13.3", default-features = false }
+zstd = { version = "0.14.0", default-features = false }
