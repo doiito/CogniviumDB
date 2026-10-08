@@ -669,6 +669,7 @@ fn error(code: impl Into<String>, message: impl Into<String>) -> StableError {
 
 #[cfg(test)]
 mod tests {
+    mod generation_pins;
     use super::*;
     use cognivium_common::SharedMemoryBudget;
     use cognivium_index_api::{ArtifactManifestSeed, FormatVersion, IndexWatermark};
