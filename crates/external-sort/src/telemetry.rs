@@ -20,6 +20,8 @@ pub struct ExternalSortIoStats {
     pub directory_sync_calls: u64,
     pub workspaces_created: u64,
     pub workspaces_removed: u64,
+    /// Completed common cleanup parent fsyncs, not logical sync attempts.
+    pub workspace_parent_syncs_completed: u64,
     pub owner_markers_installed: u64,
     pub runs_created: u64,
     pub runs_verified: u64,
@@ -78,6 +80,10 @@ impl ExternalSortIoTelemetry {
 
     pub(crate) fn workspace_removed(&self) {
         self.increment_lossy(|stats| &mut stats.workspaces_removed);
+    }
+
+    pub(crate) fn workspace_parent_synced(&self) -> Result<()> {
+        self.increment(|stats| &mut stats.workspace_parent_syncs_completed)
     }
 
     pub(crate) fn owner_installed(&self) -> Result<()> {

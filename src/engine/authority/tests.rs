@@ -492,6 +492,7 @@ fn epoch2_migration_rebuilds_review_promotion_closure_and_evidence_from_records(
     );
     assert_eq!(io.workspaces_created, 1);
     assert_eq!(io.workspaces_removed, 1);
+    assert_eq!(io.workspace_parent_syncs_completed, 1);
     assert_eq!(io.owner_markers_installed, 1);
     assert!(io.runs_created > 1);
     assert_eq!(io.runs_created, io.runs_verified);
