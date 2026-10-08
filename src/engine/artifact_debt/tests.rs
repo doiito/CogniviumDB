@@ -117,9 +117,11 @@ fn retention_history(view: &CatalogView, count: u64) {
 #[test]
 fn both_domains_advance_bounded_pages_and_original_accounts_without_history_clones() {
     let root = directory();
-    let parent = SharedMemoryBudget::new(256 * 1024);
-    let memory = parent.child(256 * 1024);
+    let parent = SharedMemoryBudget::new(16 * 1024 * 1024);
+    let memory = parent.child(parent.usage().limit);
     let store = store(root.path(), &memory);
+    // Keep actual startup admission intact; apply pressure only afterwards.
+    let pressure = memory.reserve(memory.usage().limit - 256 * 1024).unwrap();
     let view = view();
     index_history(&view, 300, false);
     retention_history(&view, 270);
@@ -159,15 +161,18 @@ fn both_domains_advance_bounded_pages_and_original_accounts_without_history_clon
     }
     assert_eq!((examined, matched), (570, 569));
     drop(coordinator);
+    assert_eq!(parent.usage().used, pressure.bytes());
+    assert!(parent.usage().peak - pressure.bytes() < 160 * 1024);
+    drop(pressure);
     assert_eq!(parent.usage().used, 0);
-    assert!(parent.usage().peak < 160 * 1024);
 }
 
 #[test]
 fn earlier_new_debt_and_appended_tail_wait_for_next_fixed_upper_cycle() {
     let root = directory();
-    let memory = SharedMemoryBudget::new(256 * 1024);
+    let memory = SharedMemoryBudget::new(16 * 1024 * 1024);
     let store = store(root.path(), &memory);
+    let pressure = memory.reserve(memory.usage().limit - 256 * 1024).unwrap();
     let mut view = view();
     index_history(&view, 300, true);
     let mut coordinator = Coordinator::new();
@@ -198,14 +203,16 @@ fn earlier_new_debt_and_appended_tail_wait_for_next_fixed_upper_cycle() {
     let next = run(&view);
     assert_eq!((next.examined, next.matched), (128, 128));
     drop(coordinator);
+    drop(pressure);
     assert_eq!(memory.usage().used, 0);
 }
 
 #[test]
 fn scoped_slot_progresses_and_releases_completed_or_replaced_owners() {
     let root = directory();
-    let memory = SharedMemoryBudget::new(256 * 1024);
+    let memory = SharedMemoryBudget::new(16 * 1024 * 1024);
     let store = store(root.path(), &memory);
+    let pressure = memory.reserve(memory.usage().limit - 256 * 1024).unwrap();
     let view = view();
     index_history(&view, 300, false);
     let mut coordinator = Coordinator::new();
@@ -225,7 +232,7 @@ fn scoped_slot_progresses_and_releases_completed_or_replaced_owners() {
         (first.examined, first.matched, first.scan_complete),
         (256, 256, false)
     );
-    assert!(memory.usage().used > 0);
+    assert!(memory.usage().used > pressure.bytes());
     let mut work = work_budget(256, Deadline::unbounded()).unwrap();
     let last = coordinator
         .scoped(
@@ -241,7 +248,7 @@ fn scoped_slot_progresses_and_releases_completed_or_replaced_owners() {
         (last.examined, last.matched, last.scan_complete),
         (44, 43, true)
     );
-    assert_eq!(memory.usage().used, 0);
+    assert_eq!(memory.usage().used, pressure.bytes());
     let mut work = work_budget(256, Deadline::unbounded()).unwrap();
     coordinator
         .scoped(
@@ -265,14 +272,16 @@ fn scoped_slot_progresses_and_releases_completed_or_replaced_owners() {
         )
         .unwrap();
     assert_eq!((other.examined, other.matched), (0, 0));
+    drop(pressure);
     assert_eq!(memory.usage().used, 0);
 }
 
 #[test]
 fn selection_deadline_candidate_and_parent_refusal_have_zero_physical_io() {
     let root = directory();
-    let memory = SharedMemoryBudget::new(64 * 1024);
+    let memory = SharedMemoryBudget::new(16 * 1024 * 1024);
     let store = store(root.path(), &memory);
+    let pressure = memory.reserve(memory.usage().limit - 64 * 1024).unwrap();
     let view = view();
     index_history(&view, 3, false);
     let mut coordinator = Coordinator::new();
@@ -292,9 +301,11 @@ fn selection_deadline_candidate_and_parent_refusal_have_zero_physical_io() {
                 .is_err()
         );
         assert_eq!(store.range_read_snapshot(), before);
-        assert_eq!(memory.usage().used, 0);
+        assert_eq!(memory.usage().used, pressure.bytes());
     }
-    let held = memory.reserve(memory.usage().limit - 1).unwrap();
+    let held = memory
+        .reserve(memory.usage().limit - memory.usage().used - 1)
+        .unwrap();
     let mut work = work_budget(256, Deadline::unbounded()).unwrap();
     assert_eq!(
         coordinator
@@ -309,14 +320,16 @@ fn selection_deadline_candidate_and_parent_refusal_have_zero_physical_io() {
         "MEMORY_BUDGET_EXCEEDED"
     );
     drop(held);
+    drop(pressure);
     assert_eq!(memory.usage().used, 0);
 }
 
 #[test]
 fn immutable_startup_checks_all_pages_without_writes_or_per_page_budget_refill() {
     let root = directory();
-    let memory = SharedMemoryBudget::new(256 * 1024);
+    let memory = SharedMemoryBudget::new(16 * 1024 * 1024);
     let store = store(root.path(), &memory);
+    let pressure = memory.reserve(memory.usage().limit - 256 * 1024).unwrap();
     let view = view();
     index_history(&view, 600, false);
     retention_history(&view, 270);
@@ -340,7 +353,7 @@ fn immutable_startup_checks_all_pages_without_writes_or_per_page_budget_refill()
         crate::engine::retention_catalog_tests::reclamation::disk_files(root.path()),
         before
     );
-    assert_eq!(memory.usage().used, 0);
+    assert_eq!(memory.usage().used, pressure.bytes());
     let key = ArtifactKey {
         index_id: IndexId::parse("debt-pages").unwrap(),
         generation: Generation(599),
@@ -360,6 +373,7 @@ fn immutable_startup_checks_all_pages_without_writes_or_per_page_budget_refill()
         )
         .unwrap_err();
     assert_eq!(error.code, "INDEX_RECLAIMED_ARTIFACT_PRESENT");
+    drop(pressure);
     assert_eq!(memory.usage().used, 0);
     drop(store);
 }
