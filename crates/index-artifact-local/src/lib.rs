@@ -958,12 +958,17 @@ mod tests {
             baseline
         );
         assert_eq!(manifest_rejected.snapshot().rejections, 1);
+        assert_eq!(manifest_rejected.snapshot().generation_guard_admissions, 0);
         assert_eq!(manifest_rejected.snapshot().manifest_admissions, 0);
         assert_eq!(manifest_rejected.snapshot().snapshot_admissions, 0);
         assert_eq!(manifest_rejected.snapshot().memory.used, 0);
 
         let manifest_charge = memory::manifest_working_charge(manifest_bytes).unwrap();
-        let snapshot_rejected = ArtifactLoadMemory::isolated(manifest_charge);
+        let guard_charge = generation_lock::GenerationProtection::charge(
+            &store.generation_path(&artifact_key(1)).unwrap(),
+        )
+        .unwrap();
+        let snapshot_rejected = ArtifactLoadMemory::isolated(manifest_charge + guard_charge);
         let store = LocalArtifactStore::open_existing_read_only_with_resources(
             directory.path(),
             governor.clone(),
@@ -982,6 +987,7 @@ mod tests {
             manifest_bytes as u64
         );
         assert_eq!(snapshot_rejected.snapshot().rejections, 1);
+        assert_eq!(snapshot_rejected.snapshot().generation_guard_admissions, 1);
         assert_eq!(snapshot_rejected.snapshot().manifest_admissions, 1);
         assert_eq!(snapshot_rejected.snapshot().snapshot_admissions, 0);
         assert_eq!(snapshot_rejected.snapshot().memory.used, 0);
@@ -992,8 +998,36 @@ mod tests {
             manifest.body.files.len(),
         )
         .unwrap();
-        let parent = SharedMemoryBudget::new(charge);
-        let admitted = ArtifactLoadMemory::new(parent.child(charge));
+        let open_peak = charge + guard_charge;
+        let one_short = ArtifactLoadMemory::isolated(open_peak - 1);
+        let rejected = LocalArtifactStore::open_existing_read_only_with_resources(
+            directory.path(),
+            governor.clone(),
+            one_short.clone(),
+        )
+        .unwrap();
+        let baseline =
+            governor.snapshot().unwrap().classes[&IoClass::Maintenance].completed_bytes_total;
+        assert_eq!(
+            rejected
+                .open(&artifact_key(1), &manifest.manifest_digest)
+                .unwrap_err()
+                .code,
+            "ARTIFACT_MEMORY"
+        );
+        assert_eq!(
+            governor.snapshot().unwrap().classes[&IoClass::Maintenance].completed_bytes_total
+                - baseline,
+            manifest_bytes as u64,
+        );
+        assert_eq!(one_short.snapshot().generation_guard_admissions, 1);
+        assert_eq!(one_short.snapshot().manifest_admissions, 1);
+        assert_eq!(one_short.snapshot().snapshot_admissions, 0);
+        assert_eq!(one_short.snapshot().rejections, 1);
+        assert_eq!(one_short.snapshot().memory.used, 0);
+
+        let parent = SharedMemoryBudget::new(open_peak);
+        let admitted = ArtifactLoadMemory::new(parent.child(open_peak));
         let store = LocalArtifactStore::open_existing_read_only_with_resources(
             directory.path(),
             governor,
@@ -1004,6 +1038,8 @@ mod tests {
             .open(&artifact_key(1), &manifest.manifest_digest)
             .unwrap();
         assert_eq!(snapshot.files, files());
+        assert_eq!(admitted.snapshot().generation_guard_admissions, 1);
+        assert_eq!(admitted.snapshot().memory.peak, open_peak);
         assert_eq!(admitted.snapshot().memory.used, charge);
         assert_eq!(admitted.snapshot().manifest_admissions, 1);
         assert_eq!(admitted.snapshot().snapshot_admissions, 1);
