@@ -80,6 +80,79 @@ fn mixed_db(path: &std::path::Path) -> Database {
     db
 }
 
+#[test]
+fn mixed_failed_discard_with_independent_escaped_source_is_atomic_before_wal() {
+    let directory = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let db = mixed_db(directory.path());
+    let digest = db
+        .state
+        .read()
+        .unwrap()
+        .catalog
+        .retention_catalog
+        .get(Generation(2))
+        .unwrap()
+        .unwrap()
+        .artifact
+        .unwrap()
+        .manifest_digest;
+    let independent = LocalArtifactStore::open_existing_read_only_with_resources(
+        directory.path().join("index-artifacts"),
+        cognivium_resource_governor::DeviceIoGovernor::new(Default::default()).unwrap(),
+        cognivium_index_artifact_local::ArtifactLoadMemory::isolated(8 * 1024 * 1024),
+    )
+    .unwrap();
+    let snapshot = independent.open_range(&key(2), &digest).unwrap();
+    let source = snapshot.files["fixture.bin"].source.clone();
+    drop(snapshot);
+    drop(independent);
+    let state_snapshot = || {
+        let state = db.state.read().unwrap();
+        let receipts: BTreeMap<_, _> = state.resource.integration_idempotency.iter().collect();
+        let receipts: Vec<_> = receipts.into_iter().collect();
+        serde_json::to_value((
+            state.commit_seq,
+            state.catalog.retention_catalog.records().unwrap(),
+            state.catalog.retention_catalog.summary().unwrap(),
+            &state.delivery.audits,
+            &state.delivery.outbox,
+            receipts,
+        ))
+        .unwrap()
+    };
+    let original_state = state_snapshot();
+    let original_disk = super::reclamation::disk_files(directory.path());
+    assert_eq!(db.wal.lock().unwrap().snapshot().head, 6);
+    assert_eq!(db.storage.head().unwrap(), CommitSeq(6));
+    // Generation 1 is unbound. The independently pinned second member must
+    // reject the whole set before ANY durable or idempotency side effect.
+    let error = discard(&db, "discard-shared-pin", &[Generation(1), Generation(2)])
+        .expect_err("generic discard committed while an independent escaped source was live");
+    assert_eq!(error.code, "ARTIFACT_GENERATION_BUSY");
+    assert!(error.retryable);
+    assert_eq!(db.wal.lock().unwrap().snapshot().head, 6);
+    assert_eq!(db.storage.head().unwrap(), CommitSeq(6));
+    assert_eq!(state_snapshot(), original_state);
+    assert_eq!(
+        super::reclamation::disk_files(directory.path()),
+        original_disk
+    );
+    let mut payload = [0; b"generation-2".len()];
+    source.read_exact_at(0, &mut payload).unwrap();
+    assert_eq!(&payload, b"generation-2");
+    drop(source);
+    let response = discard(&db, "discard-shared-pin", &[Generation(1), Generation(2)]).unwrap();
+    assert_eq!(response.commit_seq, 7);
+    assert!(!response.idempotent_replay);
+    assert!(!db.artifact_store.contains(&key(2)).unwrap());
+    assert!(db.artifact_store.contains(&key(3)).unwrap());
+    let replay = discard(&db, "discard-shared-pin", &[Generation(1), Generation(2)]).unwrap();
+    assert!(replay.idempotent_replay);
+    assert_eq!(replay.id, response.id);
+    assert_eq!(replay.commit_seq, response.commit_seq);
+    assert_eq!(db.wal.lock().unwrap().snapshot().head, 7);
+}
+
 fn assert_tombstones_and_replay(db: &Database, original: &ManagedWriteResponse) {
     let state = db.state.read().unwrap();
     assert_eq!(state.commit_seq, 7);

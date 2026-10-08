@@ -14,7 +14,7 @@ fn terminal_write(db: &Database, operation: IntegrationOperation) -> Result<Mana
     )
 }
 
-fn disk_files(root: &std::path::Path) -> BTreeMap<std::path::PathBuf, Digest> {
+pub(super) fn disk_files(root: &std::path::Path) -> BTreeMap<std::path::PathBuf, Digest> {
     fn walk(
         root: &std::path::Path,
         path: &std::path::Path,
