@@ -1,7 +1,7 @@
 # ADR-0415：generic回收整批准入与提交后收据细化
 
 - 日期：2026-10-08
-- 状态：Accepted / 先行设计，实施和验证随后登记
+- 状态：Accepted / 整批准入已实现及功能专项通过；部分Stage3故障矩阵和完整生产认证仍开放
 - 基线：已接入最新回归调度规则的retention-runtime-spi分支
 - 范围：ADR-0412 Stage2/3，不以此替代公开控制面及完整生产认证
 
@@ -61,7 +61,7 @@ I/O/deadline、只读scope、WAL不确定、隔离失败pending和精确Index收
 功能闭环后一次Catalog、Artifact及Engine直接消费者L2/严格检查；固定cross
 在稳定功能节点，稳定主线批次再L3，不为中间补丁重跑全产品。
 全局债务的有界恢复/遍历、现有Index策略全历史预算、公开Retention HTTP/SDK/
-MCP、Ready-before-WAL及双原生/HDD/性能/安全/長稳认证仍独立开放。
+MCP、Ready-before-WAL及双原生/HDD/性能/安全/长稳认证仍独立开放。
 
 ## Stage3补充的真实组合合同
 
@@ -80,3 +80,7 @@ Database.is_ready共通判定。用真实publication fault注入检验Index公�
 后续只执行新增/受影响反例及首轮遗漏的通用写入口消费者，再取得本功能
 稳定节点的固定ARM64 cross。首轮未受影响模块证据继续绑定ef73e544；不将
 不同源码的局部结果声称为新HEAD完整workspace或全产品L3/N通过。
+
+实际ef73e544首轮289通过/9忽略及五包strict；55d277bd健康Retired1项通过但
+真实Storage fence1项失败，35f9ae69修复后51项专项/补缺、Root strict及固定
+ARM64 cross通过。各原编译/测试失败保留，详见[验证记录](../RECLAMATION_BATCH_ADMISSION_VERIFICATION.md)。

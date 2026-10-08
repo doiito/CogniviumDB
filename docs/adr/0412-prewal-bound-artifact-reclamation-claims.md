@@ -1,7 +1,7 @@
 # ADR-0412：绑定身份的WAL前共享回收claim及耐久后隔离
 
 - 日期：2026-10-08
-- 状态：Stage1物理claim已实现并验证；generic逻辑反例真实失败，Stage2/3接线与完整控制面未完成
+- 状态：Stage1物理claim及Stage2 generic整批准入已实现；Stage3组合专项通过但退出/物理故障矩阵及完整控制面仍开放
 - 基线：ab409263；该HEAD完整L3实际handle7291已确认11:49:29 UTC终态101，失败保留
 - 关联：ADR-0387、0408、0411；不缩减全部原始生产功能与认证范围
 
@@ -88,3 +88,10 @@ Catalog原Index规范排序须在WAL前拒绝漂移，不先append再发现apply
 消费者通过、9忽略；40b9877b补充3项边界、strict/固定cross通过，原strict
 失败保留。8aeeaf3c真实generic反例仍在独立source活着时提交seq7，未接线。
 详情见[物理claim及逻辑反例验证](../BOUND_RECLAMATION_CLAIM_VERIFICATION.md)。
+
+随后按ADR-0415细化设计实现generic all-or-error整批准入，ef73e544功能单元
+289通过/9忽略及五模块strict。原逻辑反例现在实际拒绝并完成后续断言。
+真实健康Retired组合通过；新Storage fence反例的6,230字节错误隔离保留，
+35f9ae69复用完整is_ready判定后，51项受影响/补缺消费者、strict及原cross
+于13:35:48 UTC通过。未重跑全workspace/L3/N；独立进程退出/真实隔离故障、
+有界全局债务/历史预算和公开控制面仍需交付，见[整批准入验证](../RECLAMATION_BATCH_ADMISSION_VERIFICATION.md)。
