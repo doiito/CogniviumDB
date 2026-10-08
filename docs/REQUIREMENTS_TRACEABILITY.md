@@ -117,6 +117,7 @@ production全目标/全特性构建于11:17:31 UTC退出0；SDK、C ABI及SDK/da
 | 单样本容量语义 ADR-0402 | e25f6f7c先行设计，4a2ab512实现唯一checked转换；220项专项、严格Clippy、原ARM64交叉及静态/工具门禁通过，见[验证](FILESYSTEM_CAPACITY_OBSERVATION_VERIFICATION.md) | 新完整组合待验；真实两个公开API和absent path仍执行；不缓存旧样本、不放宽容量/ENOSPC或性能门禁 |
 | 真实生命周期候选 ADR-0401 | db3cc384先行设计，1b87e2dc实现并以0149b599合入a4a34005；230项专项与严格Clippy/固定ARM64交叉/静态/工具门禁通过，见[验证](RETENTION_CANDIDATE_OPEN_VERIFICATION.md) | 新完整组合待验；不是完整公开控制面，shared lease、Ready恢复/历史父预算、verified-prefix和HTTP/SDK/MCP lifecycle仍开放 |
 | 全产品生产验收 | 未完成，完整profile仍为 `execution_ready=false` | 原生ARM64/双向互换、物理HDD、真实模型质量/RSS/尾延迟、故障与24h/7d/30d长稳、独立安全门禁等仍开放 |
+| 风险分层回归策略 ADR-0405 | d0ea3b59先行设计；独立feat/regression-policy落地L0/L1小改动、L2功能单元、L3稳定批次及N认证调度，见[策略](REGRESSION_STRATEGY.md)；本次纯文档差异/引用/链接检查通过 | 尚未合入；CI自动触发/分片/影响分析另行实施，实际节约比例未测量；原测试门槛与全部生产未关闭项不变 |
 
 ADR-0387设计以`d1a2684c`提交并推送，`e69461bc`先行细化分页/统计合同。主线`d8268777`已实现Catalog next-generation、
 借用式制品枚举/备份接线、检查/输出/编码字节三重有界分页、实例/修订号绑定续页、返回页内存所有权和原子状态统计；
