@@ -2,7 +2,11 @@
 
 mod frontier;
 mod reclamation;
+mod reclamation_page;
 pub use reclamation::MAX_INDEX_RECLAMATION_GENERATIONS;
+pub use reclamation_page::{
+    IndexReclamationCursor, IndexReclamationFilter, IndexReclamationPageRequest,
+};
 #[cfg(test)]
 mod frontier_bench;
 #[cfg(test)]
@@ -11,7 +15,7 @@ mod frontier_tests;
 use frontier::{LiveGenerations, Selection};
 
 use std::collections::BTreeMap;
-use std::sync::RwLock;
+use std::sync::{Arc, RwLock};
 
 use cognivium_common::{Deadline, Digest, Result, StableError};
 use cognivium_index_api::{
@@ -86,6 +90,7 @@ struct State {
 #[derive(Debug, Default)]
 pub struct IndexCatalog {
     state: RwLock<State>,
+    identity: Arc<()>,
 }
 
 impl IndexCatalog {

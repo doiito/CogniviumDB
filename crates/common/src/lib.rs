@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 pub mod cache;
+pub mod catalog_scan;
 pub mod checksum;
 pub mod closed_ranges;
 pub mod io_errors;

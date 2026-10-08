@@ -13,6 +13,7 @@ mod page_contracts;
 mod pages;
 mod reads;
 mod reclamation;
+mod reclamation_pages;
 mod statistics;
 
 fn descriptor(generation: u64, config: &[u8]) -> RetentionDescriptor {

@@ -6,6 +6,7 @@ mod open_record;
 mod page;
 mod read;
 mod reclamation;
+mod reclamation_page;
 mod statistics;
 
 pub use failed_discard::{MAX_RETENTION_FAILED_DISCARD_GENERATIONS, RetentionFailedDiscard};
@@ -16,6 +17,9 @@ pub use page::{
     RetentionGenerationMetadata,
 };
 pub use reclamation::{MAX_RETENTION_RECLAMATION_GENERATIONS, RetentionReclamation};
+pub use reclamation_page::{
+    RetentionReclamationCursor, RetentionReclamationFilter, RetentionReclamationPageRequest,
+};
 pub use statistics::{RetentionCatalogSummary, RetentionLifecycleCounts};
 
 use std::collections::BTreeMap;
