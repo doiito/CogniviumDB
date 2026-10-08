@@ -62,3 +62,15 @@ metadata与有界树后序删除（保留原合法嵌套树语义）、部分清
 
 年龄功能不是HDD性能或设备断电证明，原生双架构、安全、真实模型/质量/RSS/P99、
 配对性能和24h/7d/30d长稳仍开放；完整production-complete保持execution_ready=false。
+
+## 5. 实施前反例与无覆盖细化
+
+真实反例已在547e2a83加新增测试上确定性失败：刚隔离的旧mtime制品purged=1而预期0，
+2026-10-08 00:51:46 UTC退出101。target/verification/adr-0399/negative.7HKmuNyd保留
+受测HEAD、tracked patch、新测试归档与SHA、命令/日志和终态；不是编译失败或测试零执行。
+
+转换复用现有io::rename_no_replace的rustix NOREPLACE算法，新增可在实际metadata
+permit内构造目标的共通入口；原固定目标入口也复用同一个原始rename helper，避免复制
+算法或exists→rename竞争覆盖。普通目标冲突仍为QUARANTINE_EXISTS，uncertain失败
+保留原final path与原发布错误。时间错误仍为ARTIFACT_TIME，不以I/O错误掩盖。
+名字parse只读取ASCII固定身份，不解析Manifest或hash全部文件；非规范名仅保留。

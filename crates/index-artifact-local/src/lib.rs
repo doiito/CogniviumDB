@@ -29,6 +29,8 @@ mod io;
 mod memory;
 #[cfg(test)]
 mod performance;
+#[cfg(test)]
+mod quarantine_tests;
 mod range_metrics;
 mod range_open;
 mod staging;
@@ -699,14 +701,14 @@ mod tests {
     use cognivium_resource_governor::IoClass;
     use cognivium_types::{CommitSeq, Generation, IndexId, ProviderId};
 
-    fn artifact_key(generation: u64) -> ArtifactKey {
+    pub(super) fn artifact_key(generation: u64) -> ArtifactKey {
         ArtifactKey {
             index_id: IndexId::parse("search-primary").unwrap(),
             generation: Generation(generation),
         }
     }
 
-    fn seed(generation: u64) -> ArtifactManifestSeed {
+    pub(super) fn seed(generation: u64) -> ArtifactManifestSeed {
         ArtifactManifestSeed {
             format: FormatVersion { major: 1, minor: 0 },
             key: artifact_key(generation),
@@ -722,7 +724,7 @@ mod tests {
         }
     }
 
-    fn files() -> BTreeMap<String, Vec<u8>> {
+    pub(super) fn files() -> BTreeMap<String, Vec<u8>> {
         BTreeMap::from([
             ("dictionary.bin".to_owned(), b"alpha\nbeta".to_vec()),
             ("postings.bin".to_owned(), vec![1, 2, 3, 5, 8]),
