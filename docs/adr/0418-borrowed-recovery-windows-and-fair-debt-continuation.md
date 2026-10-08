@@ -1,7 +1,7 @@
 # ADR-0418：借用式恢复窗口与公平债务续跑
 
 - 日期：2026-10-08
-- 状态：Accepted / 实现前细节设计
+- 状态：两个Catalog与共通基础已验证；Engine全局接线继续按ADR-0419推进
 - 基线：69affa69；承接ADR-0417第3步，最终目标仍为完整全局债务协调
 
 ## 范围与计划
@@ -16,6 +16,7 @@
    接线、受限purge与对应门禁完成，才声明0417第3步闭环。
 
 本轮先交付必需的两个Catalog实际读取基础，随后继续实际消费者接线。
+实际150项与严格/静态补缺证据见[BORROWED_RECLAMATION_WINDOW_VERIFICATION](../BORROWED_RECLAMATION_WINDOW_VERIFICATION.md)。
 不是用新增SPI替代全局实现；上述其余部分明确保持开放，不收窄原目标。
 原12项Retired组合超时、主线1ms失败及完整L3/N仍开放，不改期限换取通过。
 
