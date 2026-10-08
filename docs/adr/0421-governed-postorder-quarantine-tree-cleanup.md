@@ -58,7 +58,8 @@ payload/Manifest，不将内容存在性当逻辑Ready证明。子目录全部�
 删除分支移除递归计数和remove_dir_all，改为TreeCleanup使用原load parent，根Manifest
 最后删除；一轮sweep创建一个累计预算，所有选中树共享绝对期限，不能逐树刷新。
 期限取原设备default_wait及更严格原scope。该局部预算不是公开控制面的完整预算合同。
-单树work上界按5*(maximum_entries+1)+20规划，最多原limit棵，拒绝溢出。
+单树work上界按8*(maximum_entries+1)+24规划，覆盖目录open/EOF与后序同步单步，
+最多原limit棵，拒绝溢出。
 
 第一版局部scope失败返回原错误、允许留下自身债务；新owner可重新校验剩余树，
 原年龄名称不变。根候选的全量收集仍未收费/限步，旧quarantine moved_bytes中的
