@@ -84,6 +84,7 @@ pub struct TreeCleanup {
     failed: bool,
     report: TreeCleanupReport,
     memory: SharedMemoryBudget,
+    governor: Option<DeviceIoGovernor>,
     // All paths, nodes, readers and batches drop before their fees.
     _memory: MemoryReservation,
 }
@@ -140,6 +141,7 @@ impl TreeCleanup {
             failed: false,
             report: TreeCleanupReport::default(),
             memory: memory.clone(),
+            governor: None,
             _memory: reservation,
         })
     }
@@ -170,14 +172,36 @@ impl TreeCleanup {
                 "tree cleanup requires work allowance",
             ));
         }
+        if let Some(bound) = &self.governor {
+            if !bound.shares_domain(governor) {
+                return Err(StableError::new(
+                    "TREE_CLEANUP_DOMAIN",
+                    "tree cleanup device domain changed",
+                ));
+            }
+            if !bound.shares_operation_binding(governor) {
+                return Err(StableError::new(
+                    "TREE_CLEANUP_ACCOUNT",
+                    "tree cleanup explicit account changed",
+                ));
+            }
+        } else {
+            governor.require_write_allowed()?;
+            self.governor = Some(governor.clone());
+        }
+        let governor = self
+            .governor
+            .as_ref()
+            .expect("first advance bound the device")
+            .clone();
         governor.require_write_allowed()?;
         while self.phase != Phase::Complete && budget.remaining_candidates() != 0 {
             let planning = matches!(self.phase, Phase::Start | Phase::Planning);
             let result = if planning {
-                self.plan_step(governor, context, budget)
+                self.plan_step(&governor, context, budget)
             } else {
                 budget.consume_candidates(1)?;
-                self.delete_step(governor, context, budget.deadline(), &mut event)
+                self.delete_step(&governor, context, budget.deadline(), &mut event)
             };
             if result.is_err() && planning {
                 self.failed = true;

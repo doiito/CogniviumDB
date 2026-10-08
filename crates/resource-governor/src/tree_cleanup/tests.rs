@@ -57,6 +57,74 @@ fn a_validated_plan_cannot_switch_to_an_independent_device_domain() {
     assert_eq!(memory.usage().used, 0);
 }
 
+#[test]
+fn captured_account_stays_bound_after_reader_release_and_cannot_be_replaced() {
+    let (_root, tree) = fixture(1);
+    let memory = SharedMemoryBudget::new(4 * 1024 * 1024);
+    let governor = DeviceIoGovernor::new(Default::default()).unwrap();
+    let scope = operation(&governor, 1000, Deadline::unbounded());
+    let captured = scope.run(|| governor.capture_write_operation()).unwrap();
+    let mut cleaner = cleanup(&tree, &memory);
+    assert_eq!(
+        scope
+            .run(|| cleaner.advance(
+                &captured,
+                IoContext::maintenance(),
+                &mut work(1000),
+                |event| {
+                    if event == TreeCleanupEvent::BeforeMemberRemove {
+                        Err(StableError::new("PLANNED_TEST", "stop before unlink"))
+                    } else {
+                        Ok(())
+                    }
+                }
+            ))
+            .unwrap_err()
+            .code,
+        "PLANNED_TEST"
+    );
+    assert!(cleaner.reader.is_none());
+    let replacement = operation(&governor, 1000, Deadline::unbounded());
+    let foreign_account = replacement
+        .run(|| governor.capture_write_operation())
+        .unwrap();
+    let mut budget = work(1);
+    assert_eq!(
+        cleaner
+            .advance(
+                &foreign_account,
+                IoContext::maintenance(),
+                &mut budget,
+                |_| Ok(())
+            )
+            .unwrap_err()
+            .code,
+        "TREE_CLEANUP_ACCOUNT"
+    );
+    assert_eq!(replacement.seal().unwrap().metadata_operations, 0);
+    assert_eq!(
+        cleaner
+            .advance(&governor, IoContext::maintenance(), &mut budget, |_| Ok(()))
+            .unwrap_err()
+            .code,
+        "TREE_CLEANUP_ACCOUNT"
+    );
+    assert_eq!(budget.remaining_candidates(), 1);
+    let receipt = scope.seal().unwrap();
+    assert_eq!(
+        cleaner
+            .advance(&captured, IoContext::maintenance(), &mut budget, |_| Ok(()))
+            .unwrap_err()
+            .code,
+        "IO_OPERATION_SEALED"
+    );
+    assert_eq!(scope.receipt().unwrap(), receipt);
+    assert_eq!(cleaner.report.removed_members, 0);
+    assert!(tree.join("a/b/f-0000").is_file());
+    drop(cleaner);
+    assert_eq!(memory.usage().used, 0);
+}
+
 fn operation(
     governor: &DeviceIoGovernor,
     metadata: u64,

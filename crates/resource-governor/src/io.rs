@@ -354,6 +354,16 @@ impl DeviceIoGovernor {
         Arc::ptr_eq(&self.0, &other.0)
     }
 
+    /// Lifetime owners must not replace an explicitly captured account. Base
+    /// handles continue to resolve the caller's valid synchronous TLS window.
+    pub(crate) fn shares_operation_binding(&self, other: &Self) -> bool {
+        match (&self.1, &other.1) {
+            (None, None) => true,
+            (Some(left), Some(right)) => left.shares_account(right),
+            _ => false,
+        }
+    }
+
     pub fn acquire_default(&self, request: IoRequest) -> Result<IoPermit> {
         self.acquire(
             request,
