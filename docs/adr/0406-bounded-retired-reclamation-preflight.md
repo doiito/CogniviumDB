@@ -1,7 +1,7 @@
 # ADR-0406：有界Retired回收与写前预检
 
 - 日期：2026-10-08
-- 状态：Accepted / 先行设计，尚未实现
+- 状态：Implemented / 4952cbaf；模块验证失败保留，完整功能验收未完成
 - 基线：99109a4c；生产级生命周期控制按ADR-0387继续推进
 
 ## 计划及真实缺口
@@ -56,3 +56,22 @@ debt协调仍必须完成，未具备前不得开放危险删除或取消backup�
 - 更新追踪记录，失败原样保存；没有物理删除、HDD性能、双原生或产品完成宣称。
 
 所有新文件保持3000行以内；共通校验与角色特定验证分离，原始全部生产目标不变。
+
+## 首轮结果与夹具修正设计（先于修正）
+
+checked.8vocr4J9冻结4952cbaf，源码/实际程序终态复核通过；48项Catalog（含5项
+新增）、12项runtime通过。Engine默认Retention 39通过/3失败/1显式CPU忽略，
+08:47:52 UTC阶段及runner均101，后续strict/交叉未执行。
+新增通用写前拒绝夹具复用旧Catalog fixture.bin制品，不是paged provider格式。
+第一次激活按既有策略成功提交后将runtime围栏，下一写入在commit gate被
+DATABASE_RECOVERY_REQUIRED拒绝，尚未到新增非法请求验证。不能删除围栏断言
+或修改生产readiness来使夹具继续。本夹具只证明真实耐久Catalog/WAL路径，
+修正为沿用已有durable_catalog_events测试的激活后关闭/reopen流程，每次仍
+实际恢复全部WAL；不宣称这些fixture.bin制品是有效paged runtime。
+
+另外两个旧用例在原10秒期限失败：candidate_open真实候选IO_OPERATION_DEADLINE；
+persistent_artifact为PAGED_RETENTION_BUILD_CLEANUP，构建与scratch清理同期限
+耗尽。没有证明其负载/介质根因，不移记为本次回收代码失败或已修复。原诊断
+exhausted-publish累计6.610610084秒、publish-open失败10.582445378秒，真实账本
+保留。修正只改新增夹具；按ADR0405先单独失败用例与受影响target严格检查，
+再在稳定节点重验原并发，不从workspace/production起点重跑。全部旧失败保留。
