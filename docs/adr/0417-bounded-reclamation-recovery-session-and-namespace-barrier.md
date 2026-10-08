@@ -1,0 +1,85 @@
+# ADR-0417：有界回收恢复会话及命名空间耐久屏障
+
+- 日期：2026-10-08
+- 状态：Accepted / 先行设计，实现和验证待执行
+- 基线：retention-runtime-spi a434ec13；继承0412/0415/0416
+- 最终范围：有界全局债务恢复；按底层会话、Catalog分页、Engine续跑逐步交付
+
+## 问题与账本选择
+
+现有Index恢复用contains=false直接跳过，未证明先前rename的两个父目录完成
+sync。Failed/Retired的全局债务协调和旧全历史clone同样尚未闭环。
+Catalog的Reclaimed和原artifact identity本已通过WAL/checkpoint耐久保存，
+可作为恢复债务的权威账本；隔离目录保存物理转换结果。再加每项intent文件
+会增加HDD的write/file-sync/parent-sync以及清理同步，仍需Catalog交叉核对。
+本设计复用现有权威账本，不增加长期lease表、持久格式或新兼容路径。
+
+已移动项的同步债务无需扫描所有quarantine成员或重新hash payload：只要
+在真实独占命名空间保护下完成generations与quarantine两个父sync，先前
+移动可见性就得到耐久补偿。之后原目录缺失只能返回AbsentAfterBarrier，
+不报告新隔离bytes、FullArtifact健康、purge或free space。仍在原处的项须
+取得实际exclusive并复核Catalog key/digest，再隔离。错误保留可重试债务。
+
+## 模块与SPI
+
+新增ArtifactReclamationRecovery SPI，独立文件；ArtifactStore新增默认
+unsupported的begin_reclamation_recovery。返回借用Store和原&mutResourceBudget
+的不可Clone/Deserialize会话；整个会话独占借用预算，调用方不能为每项重置
+candidate/I/O。reconcile(key,digest,reason)消费一次candidate，返回
+Quarantined(receipt)或AbsentAfterBarrier；未知适配器不可假装同步成功。
+
+Local独立reclamation_recovery与quarantine_namespace模块。会话持命名空间
+真实OS exclusive、原captured write governor/context/绝对deadline、原load
+父池费用与&mut预算。普通/预付/bound隔离、uncertain publish、purge均采用
+相同namespace锁协议，不能留下绕过屏障的本地正常写路径。
+
+底层nofollow目录open及dev/inode比较抽成共享protected_directory工具。
+namespace guard保留两个真实父目录FD；sync在原governed metadata闭包中
+作用于已验证FD，不跟随替换后的软链接。before/after hook复用0416实际
+同步边界；并发保护不能替代身份复核或硬件断电证明。
+
+## 资源、锁顺序与期限
+
+会话收费在所有path/Box/FD/I/O前；固定namespace控制和路径费用由原load
+账户reserve_reconcile，保留直到guard及会话释放，不创建新池。
+普通exclusive费用补足namespace/path控制工作；PreparedQuarantine在准备
+阶段一次预付，消费时仅剩1字节仍不再申请namespace内存。Shared reader
+保护费用不增加未使用的quarantine工作域。bound claim既有固定工作包络
+复核足够，仍逐Manifest临时收费，不把费用移到孤立账户。
+
+begin拒绝零candidate、readonly、sealed及过期，再捕获原账户；deadline取
+调用者与原observer更紧值并冻结。所有reconcile、身份读取、rename及sync
+使用同一捕获账户/context/窗口，即使逃逸到另一线程仍不换账户或延长期限。
+共通Manifest parser增加内部operation参数，普通export/claim行为不变。
+
+普通隔离为generation exclusive → namespace exclusive；恢复会话先namespace
+exclusive → generation exclusive。两者均OS try-lock，冲突立即返回retryable
+busy并释放部分owner，不等待另一把锁，避免反向阻塞形成死锁。
+session直接复用已持有namespace的内部move，不重取自身namespace锁。
+所有费用在对应FD/路径/Box释放之后Drop；unwind/进程退出释放保护。
+
+begin成功需两个父目录真正sync完成；任何失败不返回会话/成功屏障。
+reconcile在原预算先扣candidate，治理存在性metadata；缺失时复核父目录
+身份后返回AbsentAfterBarrier；存在时复用已准入candidate的bound factory，
+完整绑定后移动、双sync并返回原精确字节。原目录检测不是无预算contains。
+
+## 分步实现与验证
+
+1. 提交本设计，先实现SPI、namespace协议与捕获账户的Local会话。L1验证
+   真实已移动但原sync失败的屏障重试、4个sync边界Error/Panic、绑定source
+   正常移动/错误digest/独立reader忙、累计candidate/I/O、父池不足零FS、
+   只读/sealed/更紧期限、逃逸账户、namespace竞争和prepared一字节合同。
+2. 用共通SPI替换现有Index writable恢复的contains/quarantine判断，至少
+   证明旧反例：原目录缺失但屏障失败仍pending；成功补偿后不重复bytes。
+   read-only模式仍不创建、rename或sync；不把旧全历史clone声称有界完成。
+3. 继续设计Catalog借用式有界debt page/cursor及父收费选择集合，覆盖Index
+   与Retention Retired/Failed；实现Engine共享后台续跑、重启游标重建、
+   pending重试/准确指标及受限purge。消除全历史clone与无限namespace扫描
+   后才声明有界全局协调完成；公开生命周期控制面仍独立交付。
+
+稳定单元一次L2：Index API/Local、prepared/claim/实际fault矩阵、Engine
+reclamation/startup/immutable consumers及strict/default/cross；中间修改先
+原失败项，不重复workspace/production/全SDK/E2E。后续稳定主线再L3。
+新namespace协议需实际并发/跨进程验证，保留原deadline/cap/并发和有限场景数。
+性能仅先记录固定sync与metadata工作量；双原生/HDD/混合干扰与原30对N认证
+仍开放，没有测量不宣称固定收益。全部原始生产目标保持，execution_ready=false。
