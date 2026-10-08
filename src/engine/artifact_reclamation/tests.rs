@@ -297,7 +297,11 @@ fn readonly_scope_cannot_commit_and_sealed_claims_become_pending_not_success() {
 }
 
 fn persistent_retired_indexes(path: &Path) -> Database {
-    let db = Database::open(test_config::bounded_database_fixture(path)).unwrap();
+    persistent_retired_indexes_config(test_config::bounded_database_fixture(path))
+}
+
+fn persistent_retired_indexes_config(config: DatabaseConfig) -> Database {
+    let db = Database::open(config).unwrap();
     db.ingest("tenant-a", "base", super::super::tests::input())
         .unwrap();
     for generation in 2..=4 {
@@ -323,6 +327,81 @@ fn persistent_retired_indexes(path: &Path) -> Database {
         .unwrap();
     }
     db
+}
+
+#[cfg(feature = "fault-injection")]
+#[test]
+fn post_wal_storage_fence_defers_fresh_index_claims_without_double_counting() {
+    use cognivium_storage_local::{FaultAction, FaultPoint};
+    let directory = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let mut config = test_config::bounded_database_fixture(directory.path());
+    config.storage.freeze_rows = 1;
+    let db = persistent_retired_indexes_config(config.clone());
+    let head = db.metrics().unwrap().commit_seq;
+    let before = db.metrics().unwrap();
+    let fault = db.publication_faults();
+    fault
+        .arm(FaultPoint::BeforeReplace, 1, FaultAction::Error)
+        .unwrap();
+    let policy = IndexReclaimRequest {
+        retain_retired_generations: 0,
+        minimum_retired_commits: 0,
+        max_reclaims: 16,
+        quarantine_grace_seconds: 3600,
+    };
+    let response = db
+        .reclaim_index_generations("system", "claim-fulltext", "publication-pending", &policy)
+        .unwrap();
+    assert!(fault.was_triggered());
+    assert_eq!(response.transaction.commit_seq, head + 1);
+    assert!(!response.transaction.idempotent_replay);
+    assert_eq!(response.reclaimed_generations, [2, 3]);
+    assert!(!db.is_ready());
+    assert_eq!(response.quarantined_bytes, 0);
+    assert_eq!(response.physical_pending, 2);
+    let after = db.metrics().unwrap();
+    assert_eq!(
+        after.index_artifact_quarantines_total,
+        before.index_artifact_quarantines_total
+    );
+    assert_eq!(
+        after.index_artifact_physical_pending_total,
+        before.index_artifact_physical_pending_total + 2
+    );
+    for generation in [2, 3] {
+        let key = ArtifactKey {
+            index_id: IndexId::parse("claim-fulltext").unwrap(),
+            generation: Generation(generation),
+        };
+        assert!(db.artifact_store.contains(&key).unwrap());
+        let record = db
+            .state
+            .read()
+            .unwrap()
+            .catalog
+            .index_catalog
+            .get(&key.index_id, key.generation)
+            .unwrap()
+            .unwrap();
+        drop(
+            db.artifact_store
+                .open_range(&key, &record.artifact.unwrap().manifest_digest)
+                .unwrap(),
+        );
+    }
+    assert!(
+        db.reclaim_index_generations("system", "claim-fulltext", "publication-pending", &policy)
+            .is_err()
+    );
+    drop(db);
+    let reopened = Database::open(config).unwrap();
+    assert!(reopened.is_ready());
+    assert_eq!(reopened.metrics().unwrap().commit_seq, head + 1);
+    let replay = reopened
+        .reclaim_index_generations("system", "claim-fulltext", "publication-pending", &policy)
+        .unwrap();
+    assert!(replay.transaction.idempotent_replay);
+    assert_eq!(replay.transaction.commit_seq, head + 1);
 }
 
 #[test]

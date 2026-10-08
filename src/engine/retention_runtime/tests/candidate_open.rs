@@ -6,6 +6,8 @@ use cognivium_retention_runtime::{
     RetentionFactoryRegistryBuilder,
 };
 
+mod reclamation;
+
 fn bounded_options(base_seq: u64) -> Vec<u8> {
     use cognivium_retention_paged::factory::{
         PagedRetentionOptions, RetentionDataOptions, RetentionLocatorOptions, RetentionTreeOptions,
