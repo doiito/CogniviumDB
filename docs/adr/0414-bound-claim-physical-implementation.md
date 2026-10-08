@@ -42,3 +42,13 @@ I/O/Manifest内存/deadline及更紧outer限制；锁后路径inode变化拒绝�
 payload仍只证明绑定身份。成功字节由实际平面inventory对拍，不当作purge。
 然后一次SPI/Local及实际消费者L2、strict/固定cross；不为每个编辑重跑L3。
 Stage1通过仍不关闭generic Retired/Failed/Index WAL前all-or-error或公开API。
+
+## 逃逸claim的作用域绑定
+
+claim可Send且可能在原scoped operation返回后消费；只保存deadline会丢失
+原outer累积I/O账本。因此共通governor增加capture_write_operation：复用
+实际observer/domain且验证write允许、未sealed/过期，不安装新scope或配额。
+exclusive guard持有该handle和原IoContext，隔离即使换线程/退出TLS也继续
+扣原账本；新scope若与原observer冲突则拒绝，不静默切换。最后Drop释放
+observer真实父内存。readonly scope不得取得回收exclusive或发生rename。
+现有shared默认路径不额外捕获observer，不改变escaped reader旧生命周期。
