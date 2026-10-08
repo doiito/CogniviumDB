@@ -23,7 +23,8 @@ checked_tree_bytes递归和remove_dir_all，Engine请求仍调用它。未关闭
 
 后续ADR-0421已替换实际删除分支的递归计数/删除，见
 [单树清理验证](QUARANTINE_TREE_CLEANUP_VERIFICATION.md)；原根候选全量
-收集/排序及quarantine moved_bytes递归fallback仍开放。后续成绩不移记本候选。
+收集/排序随后由[ADR-0422](QUARANTINE_ROOT_SWEEP_VERIFICATION.md)替换；旧
+moved_bytes递归fallback和后台公平/grace仍开放。后续成绩不移记本候选。
 
 ## 实际执行与首失败（2026-10-08 UTC）
 

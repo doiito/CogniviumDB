@@ -33,7 +33,8 @@ Git历史可恢复；新生产模块181/254/114行起步，最终仍远低于300
 scan_complete只是本次固定upper覆盖，不是全部物理purge/释放空间证明。
 本受测候选sweep仍全目录Vec/sort、递归tree计数及remove_dir_all，必须继续替换。
 后续ADR-0421已替换其单树删除分支，见[清理证据](QUARANTINE_TREE_CLEANUP_VERIFICATION.md)；
-根全量收集/排序、旧quarantine moved_bytes fallback及背景purge仍开放，不移记为本候选成绩。
+根全量候选收集随后由[ADR-0422](QUARANTINE_ROOT_SWEEP_VERIFICATION.md)替换；
+旧quarantine moved_bytes fallback及背景公平purge仍开放，不移记为本候选成绩。
 常驻历史父费用、公开Retention生命周期/HTTP/SDK/MCP等未关闭范围不缩减。
 
 ## 全部实际阶段（2026-10-08 UTC，失败保留）

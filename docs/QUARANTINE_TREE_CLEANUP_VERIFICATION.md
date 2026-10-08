@@ -31,8 +31,12 @@ Error/panic续跑不重复计数。RootRemoved不等于完成；只有父sync返
 实际Local sweep删除分支移除checked_tree_bytes及remove_dir_all，使用同一原
 load父池、预付exclusive保护和一轮累计工作预算，期限取原设备default_wait与
 更严格原scope。它不是新的公开控制预算合同；namespace sync保守保留，未声称
-性能收益。根候选仍原全量read_dir/metadata/Vec/sort；quarantine moved_bytes中的
+性能收益。本受测候选根仍原全量read_dir/metadata/Vec/sort；quarantine moved_bytes中的
 checked_tree_bytes fallback也仍未替换。不能将单树有界记为整个回收有界。
+
+后续ADR-0422已实现根owner及真实旧入口替换，见
+[根游标证据](QUARANTINE_ROOT_SWEEP_VERIFICATION.md)；此处旧记录保持原受测身份，
+后台公平/grace、旧fallback及全产品认证仍未完成。
 
 ## 实际阶段与失败保留（2026-10-08 UTC）
 

@@ -1,7 +1,7 @@
 # ADR-0422：有限候选、原预算推进的隔离根清理所有者
 
 - 日期：2026-10-09
-- 状态：先行细节设计；先实现SPI/Local并替换真实旧入口，再做相关L1/L2
+- 状态：Accepted / SPI、Local及真实旧入口已实现并专项验证；后台公平/控制仍待接线
 - 输入：ADR-0420目录窗口、ADR-0421后序清理、原年龄/lease/limit合同
 
 ## 目标、边界及顺序
@@ -97,3 +97,15 @@ L2：API默认unsupported、Local新模块与旧quarantine年龄/limit/lease、A
 程序身份、冻结源码/文档/新文件集合、真实handle终态与首失败完整保留。
 Rust1.98.1、GCC14.2.0/原musl链、jobs2、8GiB保护及持久TMPDIR保持。
 cross非原生ARM64，Virtual Disk非HDD，算法复杂度不冒充实测性能收益。
+
+## 实际实现与验收
+
+b6adba57先设计、dc3a4981实现。首次新11项10通过1失败，初始化历史peak
+夹具错误保留；5c6801fb只修夹具及补只读断言，原失败/消费者20项、两种
+strict/static/原cross通过。93f009f0仅新增age/name独立oracle，三个窗口
+形状在1项专项内通过，Local两种strict通过，不重复原已通过范围。
+完整身份/真实进程/父费用与未执行项见
+[根游标验证](../QUARANTINE_ROOT_SWEEP_VERIFICATION.md)。
+下一步长期后台owner需先设计安全共享store所有权和原账户生命周期，
+不能把借用SPI强行存入自引用Database，也不能重绑定sealed scope换绿。
+busy公平、grace、moved_bytes fallback、L3/N仍开放，不宣称生产完成。

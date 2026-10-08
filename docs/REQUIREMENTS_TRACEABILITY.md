@@ -4,6 +4,19 @@
 
 ## 当前状态摘要（2026-10-09）
 
+ADR-0422按b6adba57先设计，dc3a4981实现Sweep SPI、原父费有限最大堆/
+ReadDir及pending续跑、根/候选identity复核和逐窗口锁释放；实际旧sweep
+已替换根全量候选Vec/sort与未治理读取，不只是新增未接线工具。首11项
+10通过/1历史peak夹具失败保留；5c6801fb仅修测试后原失败/消费者20项、
+三组件两种strict/static/原cross于18:44:00 UTC通过。93f009f0仅新增
+256项age/name独立oracle，work=1/7/64专项及Local两种strict通过；未重复
+原已通过范围，见[根游标证据](QUARANTINE_ROOT_SWEEP_VERIFICATION.md)。
+相同limit下32/2048目录原父峰值相同且<1MiB；不是allocator RSS/HDD收益。
+后台长期owner与账户生命周期、busy公平轮转/backoff、grace控制、公开
+Retention HTTP/SDK/MCP、旧moved_bytes递归fallback、历史常驻父费、
+原主线1ms/Retired并发超时根因、新L3及全部N仍开放，未合入主线，
+execution_ready=false；不宣称全局公平purge或全产品生产完成。
+
 ADR-0421按1f301019/9aad89ea先设计，693558fc实现原父费/累计预算的单树
 完整校验、后序逐成员治理删除、marker最后及根/父sync；已替换实际Local
 sweep删除分支。真实域切换仍删除1成员/5字节反例ee87e38b保留，8e288203
@@ -12,7 +25,7 @@ Exit/TERM/KILL）、三组件all-feature strict/static/原cross通过；cdb1906b
 仅新增目录打开窗口期限合同，2项及db2实际Local只读1项补缺、三组件
 default strict于18:21:39 UTC通过，见[逐成员清理证据](QUARANTINE_TREE_CLEANUP_VERIFICATION.md)。
 首夹具、真实反例、格式失败及证据归档纠正均保留；分段成绩不拼成全链。
-根目录全量Vec/sort、quarantine moved_bytes递归fallback、实际根游标/
+当时根全量Vec/sort与根游标尚未替换，后续以ADR-0422为准；旧递归fallback、
 公平性/背景purge/公开控制面、新L3及全部N仍开放，未合入主线，
 execution_ready=false；不以单树能力证明全局bounded purge。
 
@@ -22,7 +35,7 @@ ADR-0420按cf435c61先设计，03d12110实现共通目录原累计candidate/dead
 staging18/排序namespace5共44项、三包strict和静态于17:31:26 UTC通过，见
 [目录窗口证据](DIRECTORY_WINDOW_VERIFICATION.md)。这是原purge前置，当时旧Local
 全目录Vec/sort、递归计数/remove_dir_all和Engine调用尚未替换；后续单树实现
-以上方ADR-0421为准。根清理状态机、L3/N未关闭，不宣称全局bounded purge完成。
+以上方ADR-0421/0422为准。后台公平清理、L3/N未关闭，不宣称全局bounded purge完成。
 
 ADR-0418按392e8972先设计，b4c07951实现共通borrowed window及两个Catalog
 分页。150项通过/4忽略，公开请求Debug的strict失败保留；2fc3871a仅修正
@@ -290,9 +303,10 @@ production全目标/全特性构建于11:17:31 UTC退出0；SDK、C ABI及SDK/da
 | WAL前绑定回收整批准入 ADR-0412/0415/0416 | Partial：83b13ed0统一generic Retired/Failed/Index claim、原父费用、借用选择及精确receipt；35f9ae69关闭真实Storage fence错误隔离；ADR-0416七边界88场分阶段覆盖，7fdb574a的84场/20项消费者/Local107项+4忽略及all-feature strict通过，9783c573补缺default strict/soak3项/原cross通过，见[整批准入](RECLAMATION_BATCH_ADMISSION_VERIFICATION.md)及[实际矩阵](RECLAMATION_TRANSITION_MATRIX_VERIFICATION.md) | 独立分支未合入；其他生命周期组合、物理pending持久账本/双父sync恢复、有界全局债务/历史预算、Ready收养、公开HTTP/SDK/MCP及主线L3/N待完成；全部历史真实错误、夹具和default strict失败保留，不以不同源码零散成功替代完整生产认证 |
 | 原账户恢复会话/Engine双父屏障 ADR-0417 | Partial：共通namespace try-lock、原费用/累计预算/捕获期限、FD身份与双sync、AbsentAfterBarrier及Catalog-bound原位claim已实现；原专项及失败见[验证](RECLAMATION_RECOVERY_SESSION_VERIFICATION.md)；0418/0419补齐借用分页、全局Index/Retention启动/维护续跑、历史Index原父费及锁外IO，并有实际专项/消费者/原cross证据 | 原Retired消费者期限失败根因仍开放；本轮12项通过不关闭旧失败。未合入；bounded purge、常驻历史预算、Ready/公开控制及新L3/N未完成，旧源反例/失败不移记 |
 | 借用式回收分页 ADR-0418 | Partial：固定upper/完整context/实例identity、256 examined上限、原父费用游标及两个Catalog实际借用实现；150通过/4忽略，2fc3871a Debug修正strict/静态补缺通过，见[验证](BORROWED_RECLAMATION_WINDOW_VERIFICATION.md)；实际Engine消费者按0419接线验证 | 不以基础SPI替代全部产品；原Debug失败保留，未重跑无关workspace/SDK/生产N；历史常驻预算与bounded purge仍开放 |
-| 全局制品债务协调 ADR-0419 | Partial：真实双域公平续页、可写启动/无rebuild维护/有界scoped槽、只读完整页与governed presence、锁外FS、真实worker unwind重试及费用释放；专项/直接消费者/两种strict与原cross通过，见[验证](ENGINE_GLOBAL_ARTIFACT_DEBT_VERIFICATION.md) | 原编译、五页启动准入、poison反例与default lint失败均保留；be74c872仅cfg补缺，不重跑已通过项。未合入/无完整L3/N，根候选Vec/sort及背景purge仍须实现；单树分支见ADR-0421 |
-| 累计预算目录窗口 ADR-0420 | Partial：共通reader显式句柄期限和1..=64累计candidate窗口，前扣费/EOF/拒绝零推进/执行错误fence；03d12110专项及直接消费者44项、strict/静态通过，见[验证](DIRECTORY_WINDOW_VERIFICATION.md) | 首runner失败保留，没有重编/重复通过用例；后续Local单树接线见ADR-0421。实际根候选/公平续跑/完整收据、背景接线、双原生/物理HDD及L3/N仍开放 |
-| 单树治理后序清理 ADR-0421 | Partial：完整嵌套校验后逐成员unlink/rmdir、原父费/累计预算、marker最后/父sync完整收据；Local实际删除分支替换递归计数及remove_dir_all，原域/显式账户绑定；db2受影响19项（含9真实进程中断）、strict/static/原cross，后续期限/只读3项及default strict补缺通过，见[验证](QUARANTINE_TREE_CLEANUP_VERIFICATION.md) | 首夹具/真实域反例/格式失败及归档纠正保留，不相加为当前整链。根全量候选/旧moved_bytes fallback/公平续跑/背景purge、公开控制、原主线1ms/Retired并发根因、双原生/真实HDD/断电/L3/N仍开放；未合入主线 |
+| 全局制品债务协调 ADR-0419 | Partial：真实双域公平续页、可写启动/无rebuild维护/有界scoped槽、只读完整页与governed presence、锁外FS、真实worker unwind重试及费用释放；专项/直接消费者/两种strict与原cross通过，见[验证](ENGINE_GLOBAL_ARTIFACT_DEBT_VERIFICATION.md) | 原编译、五页启动准入、poison反例与default lint失败均保留；be74c872仅cfg补缺，不重跑已通过项。未合入/无完整L3/N，后台公平purge仍须实现；单树/根候选见ADR-0421/0422 |
+| 累计预算目录窗口 ADR-0420 | Partial：共通reader显式句柄期限和1..=64累计candidate窗口，前扣费/EOF/拒绝零推进/执行错误fence；03d12110专项及直接消费者44项、strict/静态通过，见[验证](DIRECTORY_WINDOW_VERIFICATION.md) | 首runner失败保留，没有重编/重复通过用例；后续Local单树/根接线见ADR-0421/0422。后台公平续跑/完整收据、背景接线、双原生/物理HDD及L3/N仍开放 |
+| 单树治理后序清理 ADR-0421 | Partial：完整嵌套校验后逐成员unlink/rmdir、原父费/累计预算、marker最后/父sync完整收据；Local实际删除分支替换递归计数及remove_dir_all，原域/显式账户绑定；db2受影响19项（含9真实进程中断）、strict/static/原cross，后续期限/只读3项及default strict补缺通过，见[验证](QUARANTINE_TREE_CLEANUP_VERIFICATION.md) | 首夹具/真实域反例/格式失败及归档纠正保留，不相加为当前整链。后续根owner见ADR-0422；旧moved_bytes fallback/后台公平purge、公开控制、原主线1ms/Retired并发根因、双原生/真实HDD/断电/L3/N仍开放；未合入主线 |
+| 有界隔离根owner ADR-0422 | Partial：原父费O(limit)最老候选堆、ReadDir/pending累计窗口、完整根安全校验后删除、父/候选identity、逐窗口释放保护、同owner ParentSync收据续跑；真实旧sweep已替换全N候选驻留和未治理读取，12新合同及19消费者分段通过，两种strict/static/原cross通过，见[验证](QUARANTINE_ROOT_SWEEP_VERIFICATION.md) | 原历史peak夹具失败保留；无全workspace/production/N。后台共享store owner/账户生命周期、busy公平周期/backoff、grace、公开Retention控制、旧fallback/历史预算、原间歇性根因、双原生/真实HDD/断电/L3/N仍开放；未合入主线 |
 | 风险分层回归策略 ADR-0405 | d0ea3b59先行设计；落地L0/L1小改动、L2功能单元、L3稳定批次及N认证调度，见[策略](REGRESSION_STRATEGY.md)；原纯文档差异/引用/链接检查通过。本次复核补充功能批次清单、失败后的影响重测和候选去重规则，本次L0差异/正式文档/链接目标检查通过 | 按468b9b52计划以063d3308合入；本次只细化策略/根规则/追踪，不修改workflow或产品源码，不启动新全量链。CI仍每次push/PR跑双原生quality，自动触发/分片/影响分析待实施；实际节约比例未测量，原测试门槛与全部生产未关闭项不变 |
 | 有界Retired回收与实际WAL前预检 ADR-0406 | 505f2dfb先行设计，4952cbaf实现；Catalog48/runtime12及修正夹具后的Engine新2项通过；后续6d2fc4ae默认3轮通过，见[验证](RETENTION_RECLAMATION_PREFLIGHT_VERIFICATION.md) | 随本批次合入，新组合L3待验；旧默认39通过/3失败/1忽略及单独10秒期限失败保留；共享lease/grace/物理删除未关闭 |
 | 成功清理/安装耐久I/O去重 ADR-0407 | 2ddbf42d/bb08efe6先设计，789d67ac旧反例101后6d2fc4ae实施；组件/故障/consumer41及strict/cross通过，默认Retention共3轮42/1忽略，metadata382→369，见[验证](RETENTION_DURABILITY_IO_VERIFICATION.md) | 随本批次合入，新组合L3待验；两个初始0项过滤器不记覆盖，已正确补齐；原失败不抹除，正式性能/双原生/HDD/长稳仍开放 |

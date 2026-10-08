@@ -1,7 +1,7 @@
 # ADR-0421：隔离树先校验、后序逐成员治理清理
 
 - 日期：2026-10-09
-- 状态：Accepted / 单树及实际Local删除分支已实现、专项/消费者通过；根候选续跑/背景接线仍待实现
+- 状态：Accepted / 单树及实际Local删除分支已实现、专项/消费者通过；后续根owner见ADR-0422，后台公平/控制仍开放
 - 前置：ADR-0398扁平清理、ADR-0399年龄、ADR-0420累计目录窗口
 
 ## 范围和实施顺序
@@ -100,4 +100,6 @@ TreeCleanup须在首次有效advance保留原governor handle；以后先校验sh
 合同，2项及原实际Local只读1项补缺通过，三组件default strict通过。
 夹具/真实反例/格式首失败及分段源码、归档纠正记录见
 [逐成员清理证据](../QUARANTINE_TREE_CLEANUP_VERIFICATION.md)。
-未执行L3/N，根全量候选和旧moved_bytes递归fallback仍开放，不宣称全局有界。
+本候选未执行L3/N；后续根owner/有限候选及真实旧入口替换见
+[ADR-0422证据](../QUARANTINE_ROOT_SWEEP_VERIFICATION.md)。旧moved_bytes递归
+fallback、后台公平/grace及全产品认证仍开放，不宣称全局有界。
