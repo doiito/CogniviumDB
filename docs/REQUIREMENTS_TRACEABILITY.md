@@ -50,9 +50,11 @@ ADR-0400按d7276bfe先设计后以3065e17d实现；同一实际制品账本借�
 
 ### 历史基线与逐项证据
 
-独立feat/retention-runtime-spi新增ADR-0401先行设计：真实Ready/Retired角色验证与同一
-调用方预算的候选打开，作为公开生命周期的必要依赖，不伪造Active、不自动安装或提交。
-此时尚未实现/验证/合入，不增加完成项；主线3dc95d0c完整软件链保持独立冻结。
+独立feat/retention-runtime-spi按ADR-0401先设计后以1b87e2dc实现真实Ready/Retired角色
+验证与调用方原预算候选打开；230项专项及严格/交叉/静态/工具门禁于05:36:45 UTC
+退出0，见[候选验证](RETENTION_CANDIDATE_OPEN_VERIFICATION.md)。尚未合入主线，
+不伪造Active、不自动安装或提交，不记为公开生命周期、完整软件组合或生产验收完成。
+主线最新ADR-0402容量修正及完整链失败由主线独立记录，分支旧主线摘要不覆盖它。
 
 先行集成计划 `11673a3f` 后，主线以 `609f7c2d` 合并分支 `fd4c8f39`，纳入 ADR-0373/0376～0386/0388 的实现，并保留主线 `d8268777` 的 Retention 基础合同。以下专项成绩仍绑定原受测源码；受测59457c3b的持久盘workspace/ARM64交叉/production/SDK/ABI/MCP合同及SDK/daemon/MCP E2E基础软件整链已于08:29:31 UTC退出0；真实模型专项和性能独立记账，见[集成记录](INTEGRATION_0388_VERIFICATION.md)。
 

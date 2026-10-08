@@ -1,7 +1,7 @@
 # ADR-0401：Retention候选按真实生命周期验证与共享预算打开
 
 - 日期：2026-10-08
-- 状态：Accepted / design only；先提交设计再实施
+- 状态：Implemented / 1b87e2dc；230项专项及严格/交叉门禁通过，尚未合入主线
 - 基线：3dc95d0c；ADR-0387/0390/0394公开代际控制的必要前置
 
 ## 1. 已核实缺口与交付顺序
@@ -109,3 +109,9 @@ data/tree/locator布局，通过公开PagedRetentionOptions字段编码规范opt
 base仍由真实registry绑定，不手工修改provider_config或绕过静态plan验证。
 文件、工作区、父内存、请求I/O及原30秒期限不增大；成功仍必须真实构建、最终
 FullArtifact重开和实际Catalog生命周期转换。该修正不是生产默认布局或性能优化。
+
+checked.bUxTQ3mP按本设计修正后于05:36:45 UTC COMPLETE / TERMINAL退出0；
+156项组件与74项不重复Engine/API专项全部通过，严格Clippy、原ARM64交叉及静态/
+工具门禁通过。受测8a42a62b加完整工作区patch/新文件归档，原样提交1b87e2dc，
+详见[候选打开验证](../RETENTION_CANDIDATE_OPEN_VERIFICATION.md)。前四轮失败保留，
+本次功能成功不证明性能归因、完整软件组合或公开生命周期已完成。
