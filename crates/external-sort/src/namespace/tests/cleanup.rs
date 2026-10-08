@@ -36,6 +36,13 @@ fn completed_rmdir_is_counted_even_when_following_parent_sync_is_refused() {
         }
         assert!(!path.exists());
         assert_eq!(telemetry.snapshot().unwrap().workspaces_removed, 1);
+        assert_eq!(
+            telemetry
+                .snapshot()
+                .unwrap()
+                .workspace_parent_syncs_completed,
+            u64::from(!interrupted),
+        );
         drop(permit);
         root.reconcile(&memory).unwrap();
         assert_eq!(scope.receipt().unwrap(), receipt);

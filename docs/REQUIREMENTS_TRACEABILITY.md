@@ -12,12 +12,18 @@ owner持有。旧逃逸source反例101保留；物理13项、备份7项L1及stri
 下方为分支共同基线状态。主线新组合74e5d6ab已于10:29:21 UTC workspace退出101
 （528通过/5迁移失败/6忽略）；b9bc978e按ADR-0409修复真实清理完成账本，主线
 排序36/Authority42+1忽略/实际故障3及strict/cross专项通过，原脚本误计ignored
-终态1保留并只补未执行项。本分支尚未纳入该修复，不能继承或拼成完整组合通过。
+终态1保留并只补未执行项。本分支按8f937781先行计划纳入0183f5aa修复，
+新组合尚未验证，不能继承或拼成完整组合通过；见[模块闭环计划](SHARED_ARTIFACT_L2_PLAN.md)。
 
 本节是当前状态；下方历史推进保留原失败及旧基线，不能用旧通过替代新源码验收。
 
 按4147e144先行计划以5a83d22d集成分支1a888847，纳入ADR-0403/0404/0406/0407四项相关
-终态合同、测试诊断及耐久I/O改动；新组合L3尚未启动，见
+终态合同、测试诊断及耐久I/O改动；新组合受测74e5d6ab workspace于10:29:21 UTC
+阶段/runner终态101：主库528通过/5迁移失败/6忽略，后续交叉/production/SDK/E2E
+未执行。ADR-0409按4b9be23d先设计，再b9bc978e实现真实ParentSynced完成收据；
+排序36、默认Authority42/1忽略及实际故障3、strict/原交叉专项通过。原module
+脚本误计ignored终态1保留，仅补未执行项，新源码完整L3待验；见
+[清理完成验证](SORT_CLEANUP_COMPLETION_VERIFICATION.md)与
 [本批次集成记录](INTEGRATION_0407_VERIFICATION.md)。实际生产实现6d2fc4ae的
 组件/故障矩阵/consumer41及严格/交叉通过，默认Retention共3轮各42通过/1忽略；
 metadata382→369，读写/父peak不变，非性能认证。两个初始过滤器0项不记覆盖，

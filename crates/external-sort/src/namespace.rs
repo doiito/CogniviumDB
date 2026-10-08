@@ -198,6 +198,9 @@ impl ScratchRoot {
                 if event == CleanupEvent::DirectoryRemoved {
                     telemetry.workspace_removed();
                 }
+                if event == CleanupEvent::ParentSynced {
+                    telemetry.workspace_parent_synced()?;
+                }
                 Ok(())
             },
         )

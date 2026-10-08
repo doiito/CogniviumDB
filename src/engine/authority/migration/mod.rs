@@ -5,6 +5,8 @@ use cognivium_external_sort::{
 };
 
 mod event;
+#[cfg(test)]
+mod io_receipt_tests;
 mod physical;
 pub(in crate::engine) use event::MigrationEventShape;
 
@@ -279,7 +281,11 @@ fn validate_external_sort_io(
         || io.peak_live_run_bytes > pipeline_scratch_upper_bytes
         || io.data_write_bytes == 0
         || io.runs_created.checked_add(1) != Some(io.file_sync_calls)
-        || io.directory_sync_calls < 3
+        // Root creation and owner publication use two logical wrappers. The
+        // owner-last common cleanup completes its own physical parent fsync;
+        // the removed redundant Drop wrapper cannot serve as its proof.
+        || io.directory_sync_calls < 2
+        || io.workspace_parent_syncs_completed != 1
         || writer_blocks == 0
         || reader_blocks <= writer_blocks
         || codec.compressed_blocks != codec.compression_accepted
