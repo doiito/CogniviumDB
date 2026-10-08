@@ -2,8 +2,7 @@
 use std::{io::Write, mem::size_of, time::Duration};
 
 use cognivium_common::{
-    Deadline, MemoryReservation, MemoryUsage, ResourceBudgetSnapshot, Result, SharedMemoryBudget,
-    SharedResourceBudget,
+    Deadline, MemoryReservation, MemoryUsage, Result, SharedMemoryBudget, SharedResourceBudget,
 };
 use cognivium_resource_governor::{DeviceIoOperationReceipt, DeviceIoScopedOperation};
 use cognivium_testkit::phase::PhaseTimeline;
@@ -18,13 +17,31 @@ pub(super) struct BuildAccounts<'a> {
 }
 
 #[derive(Debug, Clone, Copy)]
+struct BudgetCounters {
+    remaining_candidates: usize,
+    remaining_io_bytes: u64,
+    deadline_matches: bool,
+}
+
+impl BudgetCounters {
+    fn snapshot(budget: &SharedResourceBudget, deadline: Deadline) -> Option<Self> {
+        let snapshot = budget.snapshot().ok()?;
+        Some(Self {
+            remaining_candidates: snapshot.remaining_candidates,
+            remaining_io_bytes: snapshot.remaining_io_bytes,
+            deadline_matches: snapshot.deadline == deadline,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
 struct BuildSnapshot {
     failed: bool,
     deadline_remaining: Duration,
     memory: MemoryUsage,
     io: Option<DeviceIoOperationReceipt>,
-    source_work: Option<ResourceBudgetSnapshot>,
-    verification: Option<ResourceBudgetSnapshot>,
+    source_work: Option<BudgetCounters>,
+    verification: Option<BudgetCounters>,
 }
 
 #[derive(Debug)]
@@ -57,10 +74,10 @@ impl BuildDiagnostics {
             deadline_remaining: accounts.deadline.remaining(),
             memory: accounts.memory.usage(),
             io: accounts.io.receipt().ok(),
-            source_work: accounts.source_work.snapshot().ok(),
+            source_work: BudgetCounters::snapshot(accounts.source_work, accounts.deadline),
             verification: accounts
                 .verification
-                .and_then(|budget| budget.snapshot().ok()),
+                .and_then(|budget| BudgetCounters::snapshot(budget, accounts.deadline)),
         });
         self.capture_failed |= result.is_err();
     }

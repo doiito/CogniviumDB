@@ -101,6 +101,9 @@ fn observes_actual_accounts_without_consuming_resetting_or_sealing() {
     assert_eq!(result, 123);
     let snapshot = diagnostics.timeline.marks().last().unwrap().snapshot;
     assert_eq!(snapshot.source_work.unwrap().remaining_candidates, 14);
+    assert_eq!(snapshot.source_work.unwrap().remaining_io_bytes, 32);
+    assert!(snapshot.source_work.unwrap().deadline_matches);
+    assert!(snapshot.verification.unwrap().deadline_matches);
     assert_eq!(snapshot.verification.unwrap().remaining_io_bytes, 54);
     assert_eq!(snapshot.io.unwrap().completed_read_bytes, 7);
     assert_eq!(snapshot.io.unwrap().metadata_operations, 0);
@@ -139,6 +142,17 @@ fn saturation_and_unavailable_observation_preserve_original_error_and_deadline()
     assert!(returned.retryable);
     assert!(diagnostics.capture_failed);
     assert_eq!(diagnostics.timeline.marks().count(), 8);
+    assert!(
+        !diagnostics
+            .timeline
+            .marks()
+            .last()
+            .unwrap()
+            .snapshot
+            .source_work
+            .unwrap()
+            .deadline_matches
+    );
     assert_eq!(
         diagnostics
             .timeline
@@ -193,6 +207,7 @@ fn deferred_output_uses_owned_marks_and_writer_errors_are_not_panics() {
     let text = std::str::from_utf8(&output).unwrap();
     assert!(text.contains("phase=owned"));
     assert!(text.contains("remaining_candidates: 16"));
+    assert!(!text.contains("Deadline"));
     struct BrokenWriter;
     impl Write for BrokenWriter {
         fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
