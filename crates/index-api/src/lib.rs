@@ -8,6 +8,7 @@ pub mod memory;
 pub mod partitioning;
 pub mod quantization;
 mod quarantine_preparation;
+mod reclamation_claim;
 pub mod segmented_quantization;
 pub mod sparse;
 mod tracked_workspace;
@@ -29,6 +30,7 @@ pub use external_build::{
     ScratchArtifact, ScratchId,
 };
 pub use quarantine_preparation::ArtifactQuarantinePreparation;
+pub use reclamation_claim::ArtifactReclamationClaim;
 pub use tracked_workspace::{ArtifactWorkspaceUsage, TrackedArtifactBuildWorkspace};
 pub use workspace_publish::{
     ArtifactWorkspaceBuildOutput, ArtifactWorkspacePlan, ArtifactWorkspaceProducer,
@@ -831,6 +833,20 @@ pub trait ArtifactStore: Send + Sync + std::fmt::Debug {
         Err(StableError::new(
             "ARTIFACT_QUARANTINE_PREPARATION_UNSUPPORTED",
             "artifact store does not support prepaid quarantine",
+        ))
+    }
+
+    /// Acquires exclusive physical protection and validates the exact bound
+    /// Manifest identity under the caller's cumulative budget and deadline.
+    fn claim_reclamation(
+        &self,
+        _key: &ArtifactKey,
+        _expected_manifest: &Digest,
+        _budget: &mut ResourceBudget,
+    ) -> Result<Box<dyn ArtifactReclamationClaim + '_>> {
+        Err(StableError::new(
+            "ARTIFACT_RECLAMATION_UNSUPPORTED",
+            "artifact store does not support bound exclusive reclamation claims",
         ))
     }
 

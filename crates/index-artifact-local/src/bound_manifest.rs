@@ -1,0 +1,111 @@
+//! One identity parser shared by export and exclusively held reclamation.
+use cognivium_common::ResourceBudget;
+
+use crate::{memory::ArtifactLoadReservation, *};
+
+pub(crate) struct BoundManifest {
+    pub(crate) manifest: ArtifactManifest,
+    pub(crate) encoded_bytes: usize,
+    pub(crate) encoded_digest: Digest,
+    pub(crate) _memory: ArtifactLoadReservation,
+}
+
+pub(crate) fn load(
+    store: &LocalArtifactStore,
+    directory: &Path,
+    key: &ArtifactKey,
+    expected: &Digest,
+    mut budget: Option<&mut ResourceBudget>,
+) -> Result<BoundManifest> {
+    validate_digest(expected)?;
+    let deadline = budget.as_ref().map(|budget| budget.deadline());
+    let context = store.io_context();
+    let path = directory.join(MANIFEST_FILE);
+    let observed = io::metadata_with_deadline(&store.device_io, context, deadline, || {
+        fs::symlink_metadata(&path)
+    })?;
+    if observed.file_type().is_symlink()
+        || !observed.is_file()
+        || observed.len() > MAX_MANIFEST_BYTES as u64
+    {
+        return Err(error(
+            "ARTIFACT_CORRUPT",
+            "artifact manifest type or length exceeds limit",
+        ));
+    }
+    let encoded_bytes = usize::try_from(observed.len())
+        .map_err(|_| error("ARTIFACT_LIMIT", "artifact manifest exceeds address space"))?;
+    let memory = store
+        .load_memory
+        .reserve_manifest(memory::manifest_working_charge(encoded_bytes)?)?;
+    if let Some(budget) = budget.as_mut() {
+        budget.consume_io(
+            observed
+                .len()
+                .checked_add(1)
+                .ok_or_else(|| error("ARTIFACT_LIMIT", "manifest probe length overflows"))?,
+        )?;
+    }
+    let bytes = io::read_manifest_accounted(
+        &path,
+        &observed,
+        &store.device_io,
+        context,
+        &memory,
+        deadline,
+    )?;
+    let manifest: ArtifactManifest = serde_json::from_slice(&bytes)
+        .map_err(|value| error("ARTIFACT_CORRUPT", value.to_string()))?;
+    if manifest.body.files.is_empty() || manifest.body.files.len() > MAX_ARTIFACT_FILES {
+        return Err(error(
+            "ARTIFACT_CORRUPT",
+            "artifact file count is outside the allowed range",
+        ));
+    }
+    for digest in [
+        &manifest.manifest_digest,
+        &manifest.body.seed.descriptor_digest,
+        &manifest.body.seed.config_digest,
+    ] {
+        validate_digest(digest).map_err(|value| error("ARTIFACT_CORRUPT", value.message))?;
+    }
+    if manifest.body.total_bytes > store.max_generation_bytes {
+        return Err(error(
+            "ARTIFACT_CORRUPT",
+            "artifact generation exceeds limit",
+        ));
+    }
+    let body_bytes = serde_json::to_vec(&manifest.body).map_err(json_error)?;
+    if &manifest.manifest_digest != expected
+        || Digest::blake3(&body_bytes) != manifest.manifest_digest
+        || &manifest.body.seed.key != key
+    {
+        return Err(error(
+            "ARTIFACT_CORRUPT",
+            "artifact manifest identity or digest mismatch",
+        ));
+    }
+    let mut total = 0_u64;
+    for (name, file) in &manifest.body.files {
+        validate_filename(name)?;
+        validate_digest(&file.digest)?;
+        if file.bytes > store.max_file_bytes {
+            return Err(error("ARTIFACT_CORRUPT", "artifact file exceeds limit"));
+        }
+        total = total
+            .checked_add(file.bytes)
+            .ok_or_else(|| error("ARTIFACT_CORRUPT", "artifact size overflow"))?;
+    }
+    if total != manifest.body.total_bytes {
+        return Err(error("ARTIFACT_CORRUPT", "artifact total size mismatch"));
+    }
+    if let Some(budget) = budget {
+        budget.check_deadline()?;
+    }
+    Ok(BoundManifest {
+        manifest,
+        encoded_bytes,
+        encoded_digest: Digest::blake3(&bytes),
+        _memory: memory,
+    })
+}

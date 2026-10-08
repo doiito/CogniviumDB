@@ -21,12 +21,7 @@ impl<'a> PreparedQuarantine<'a> {
         store.require_writable()?;
         crate::validate_key(key)?;
         // Bound the canonical path without allocating its hash or PathBuf.
-        let path_bytes = store
-            .root
-            .as_os_str()
-            .len()
-            .checked_add("/generations/i-".len() + 64 + "-g-".len() + 20)
-            .ok_or_else(|| error("ARTIFACT_MEMORY_SIZE", "cleanup path bound overflows"))?;
+        let path_bytes = GenerationProtection::path_bytes_bound(store)?;
         let bytes = GenerationProtection::charge_path_bytes(path_bytes)?
             .checked_add(size_of::<Self>() + 128)
             .and_then(|bytes| bytes.checked_add(key.index_id.as_str().len()))

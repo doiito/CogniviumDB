@@ -1,0 +1,76 @@
+//! Acquired identity-bound reclamation protection, not a reference-count check.
+use cognivium_common::{Digest, Result};
+
+use crate::{ArtifactKey, ArtifactQuarantineReceipt};
+
+/// The adapter must hold actual exclusive physical protection until this owner
+/// is dropped or consumed. Identity binding is not a current payload scrub.
+/// Consumers acquire the entire batch before WAL and consume only after a
+/// known successful durable logical transition. Errors/uncertainty drop it.
+pub trait ArtifactReclamationClaim: std::fmt::Debug + Send {
+    fn key(&self) -> &ArtifactKey;
+    fn manifest_digest(&self) -> &Digest;
+    fn reserved_memory_bytes(&self) -> usize;
+
+    /// Moves the protected artifact, without reacquiring its own lock. A
+    /// receipt proves quarantine bytes, never physical purge/free disk space.
+    fn quarantine(self: Box<Self>, reason: &str) -> Result<ArtifactQuarantineReceipt>;
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use cognivium_common::{Deadline, ResourceBudget, StableError};
+    use cognivium_types::{Generation, IndexId};
+
+    use super::*;
+    use crate::{
+        ArtifactManifest, ArtifactManifestSeed, ArtifactSnapshot, ArtifactStore,
+        ArtifactSweepReport,
+    };
+
+    #[derive(Debug)]
+    struct LegacyAdapter;
+
+    impl ArtifactStore for LegacyAdapter {
+        fn publish(
+            &self,
+            _: ArtifactManifestSeed,
+            _: BTreeMap<String, Vec<u8>>,
+        ) -> Result<ArtifactManifest> {
+            unreachable!("legacy publication is out of scope")
+        }
+        fn open(&self, _: &ArtifactKey, _: &Digest) -> Result<ArtifactSnapshot> {
+            unreachable!("legacy read must not authorize deletion")
+        }
+        fn contains(&self, _: &ArtifactKey) -> Result<bool> {
+            Ok(true)
+        }
+        fn quarantine(&self, _: &ArtifactKey, _: &str) -> Result<ArtifactQuarantineReceipt> {
+            unreachable!("unsupported claim must never quarantine")
+        }
+        fn sweep_quarantine(&self, _: u64, _: u32) -> Result<ArtifactSweepReport> {
+            Err(StableError::new("UNSUPPORTED", "legacy adapter"))
+        }
+    }
+
+    #[test]
+    fn legacy_adapter_cannot_fake_a_bound_claim_or_consume_request_budget() {
+        let adapter: &dyn ArtifactStore = &LegacyAdapter;
+        let key = ArtifactKey {
+            index_id: IndexId::parse("legacy").unwrap(),
+            generation: Generation(1),
+        };
+        let mut budget = ResourceBudget::new(1, 64, Deadline::unbounded());
+        assert_eq!(
+            adapter
+                .claim_reclamation(&key, &Digest::blake3(b"bound"), &mut budget)
+                .unwrap_err()
+                .code,
+            "ARTIFACT_RECLAMATION_UNSUPPORTED"
+        );
+        assert_eq!(budget.remaining_candidates(), 1);
+        assert_eq!(budget.remaining_io_bytes(), 64);
+    }
+}

@@ -19,6 +19,7 @@ use cognivium_resource_governor::{
 };
 use uuid::Uuid;
 
+mod bound_manifest;
 mod capacity;
 mod emitter_io;
 mod export;
@@ -33,11 +34,13 @@ mod memory_budget_tests;
 #[cfg(test)]
 mod performance;
 mod quarantine;
+mod quarantine_inventory;
 mod quarantine_preparation;
 #[cfg(test)]
 mod quarantine_tests;
 mod range_metrics;
 mod range_open;
+mod reclamation_claim;
 mod staging;
 mod stream_publish;
 pub use capacity::{ArtifactCapacityKind, ArtifactCapacityPlan, ArtifactCapacitySnapshot};
@@ -511,6 +514,20 @@ impl ArtifactStore for LocalArtifactStore {
     ) -> Result<Box<dyn cognivium_index_api::ArtifactQuarantinePreparation + '_>> {
         Ok(Box::new(quarantine_preparation::PreparedQuarantine::new(
             self, key,
+        )?))
+    }
+
+    fn claim_reclamation(
+        &self,
+        key: &ArtifactKey,
+        expected_manifest: &Digest,
+        budget: &mut cognivium_common::ResourceBudget,
+    ) -> Result<Box<dyn cognivium_index_api::ArtifactReclamationClaim + '_>> {
+        Ok(Box::new(reclamation_claim::BoundReclamationClaim::acquire(
+            self,
+            key,
+            expected_manifest,
+            budget,
         )?))
     }
 

@@ -34,75 +34,12 @@ impl LocalArtifactStore {
             cognivium_file_lock::FileLockMode::Shared,
             context,
         )?;
-        let directory_metadata = fs::symlink_metadata(&directory).map_err(io_error)?;
-        if directory_metadata.file_type().is_symlink() || !directory_metadata.is_dir() {
-            return Err(error(
-                "ARTIFACT_CORRUPT",
-                "artifact generation is not a regular directory",
-            ));
-        }
-        let manifest_path = directory.join(MANIFEST_FILE);
-        let manifest_metadata = fs::symlink_metadata(&manifest_path).map_err(io_error)?;
-        if manifest_metadata.file_type().is_symlink() || !manifest_metadata.is_file() {
-            return Err(error(
-                "ARTIFACT_CORRUPT",
-                "artifact manifest is not a regular file",
-            ));
-        }
-        if manifest_metadata.len() > MAX_MANIFEST_BYTES as u64 {
-            return Err(error("ARTIFACT_CORRUPT", "artifact manifest exceeds limit"));
-        }
-        let manifest_charge = memory::manifest_working_charge(
-            usize::try_from(manifest_metadata.len())
-                .map_err(|_| error("ARTIFACT_LIMIT", "artifact manifest exceeds address space"))?,
-        )?;
-        let manifest_reservation = self.load_memory.reserve_manifest(manifest_charge)?;
-        let manifest_bytes = io::read_bounded_accounted(
-            &manifest_path,
-            MAX_MANIFEST_BYTES as u64,
-            &self.device_io,
-            context,
-            &manifest_reservation,
-        )?;
-        if manifest_bytes.len() as u64 != manifest_metadata.len() {
-            return Err(error(
-                "ARTIFACT_CORRUPT",
-                "artifact manifest length changed while reading",
-            ));
-        }
-        if manifest_bytes.len() > MAX_MANIFEST_BYTES {
-            return Err(error("ARTIFACT_CORRUPT", "artifact manifest exceeds limit"));
-        }
-        let manifest: ArtifactManifest = serde_json::from_slice(&manifest_bytes)
-            .map_err(|value| error("ARTIFACT_CORRUPT", value.to_string()))?;
-        if manifest.body.files.is_empty() || manifest.body.files.len() > MAX_ARTIFACT_FILES {
-            return Err(error(
-                "ARTIFACT_CORRUPT",
-                "artifact file count is outside the allowed range",
-            ));
-        }
-        validate_digest(&manifest.manifest_digest)
-            .map_err(|value| error("ARTIFACT_CORRUPT", value.message))?;
-        validate_digest(&manifest.body.seed.descriptor_digest)
-            .map_err(|value| error("ARTIFACT_CORRUPT", value.message))?;
-        validate_digest(&manifest.body.seed.config_digest)
-            .map_err(|value| error("ARTIFACT_CORRUPT", value.message))?;
-        if manifest.body.total_bytes > self.max_generation_bytes {
-            return Err(error(
-                "ARTIFACT_CORRUPT",
-                "artifact generation exceeds limit",
-            ));
-        }
-        let body_bytes = serde_json::to_vec(&manifest.body).map_err(json_error)?;
-        if &manifest.manifest_digest != expected_manifest
-            || Digest::blake3(&body_bytes) != manifest.manifest_digest
-            || &manifest.body.seed.key != key
-        {
-            return Err(error(
-                "ARTIFACT_CORRUPT",
-                "artifact manifest identity or digest mismatch",
-            ));
-        }
+        let crate::bound_manifest::BoundManifest {
+            manifest,
+            encoded_bytes,
+            encoded_digest,
+            _memory: _manifest_memory,
+        } = crate::bound_manifest::load(self, &directory, key, expected_manifest, None)?;
         let mut expected_entries = manifest.body.files.keys().cloned().collect::<BTreeSet<_>>();
         expected_entries.insert(MANIFEST_FILE.to_owned());
         let mut actual_entries = BTreeSet::new();
@@ -180,15 +117,15 @@ impl LocalArtifactStore {
             (
                 path,
                 FileIntegrity {
-                    bytes: manifest_bytes.len() as u64,
-                    digest: Digest::blake3(&manifest_bytes),
+                    bytes: encoded_bytes as u64,
+                    digest: encoded_digest,
                 },
             ),
         );
         Ok(ArtifactExportView {
             manifest,
             files,
-            manifest_encoded_bytes: manifest_bytes.len(),
+            manifest_encoded_bytes: encoded_bytes,
             _generation_guard: generation_guard,
         })
     }

@@ -307,6 +307,17 @@ impl DeviceIoGovernor {
         &self.0.config
     }
 
+    /// Retains the exact current write-capable operation account when an
+    /// acquired owner escapes its synchronous scope or moves to another thread.
+    /// This creates no scope, scheduler, capacity domain or fresh budget.
+    pub fn capture_write_operation(&self) -> Result<Self> {
+        let observer = scoped_operation::resolve(self)?;
+        if let Some(observer) = &observer {
+            observer.require_write_allowed()?;
+        }
+        Ok(Self(self.0.clone(), observer))
+    }
+
     pub(crate) fn check_operation_available(&self) -> Result<()> {
         scoped_operation::resolve(self)?
             .as_ref()

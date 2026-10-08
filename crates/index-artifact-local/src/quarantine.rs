@@ -47,17 +47,48 @@ pub(super) fn move_generation_with_memory(
             crate::generation_lock::GenerationProtection::charge(&source)?,
         )?,
     };
-    let _claim = crate::generation_lock::GenerationProtection::acquire_prepaid(
+    let claim = crate::generation_lock::GenerationProtection::acquire_prepaid(
         store,
         &source,
         cognivium_file_lock::FileLockMode::Exclusive,
         context,
         memory,
     )?;
+    move_generation_locked(store, key, reason, &source, &claim)
+}
+
+pub(super) fn move_generation_with_claim(
+    store: &LocalArtifactStore,
+    key: &ArtifactKey,
+    reason: &str,
+    claim: &crate::generation_lock::GenerationProtection,
+) -> Result<ArtifactQuarantineReceipt> {
+    store.require_writable()?;
+    if reason.trim().is_empty() || reason.len() > 1024 {
+        return Err(error("INVALID_QUARANTINE", "bounded reason is required"));
+    }
+    let source = store.generation_path(key)?;
+    move_generation_locked(store, key, reason, &source, claim)
+}
+
+fn move_generation_locked(
+    store: &LocalArtifactStore,
+    key: &ArtifactKey,
+    reason: &str,
+    source: &Path,
+    claim: &crate::generation_lock::GenerationProtection,
+) -> Result<ArtifactQuarantineReceipt> {
+    let context = claim.context();
+    let device_io = claim.device_io();
+    claim.revalidate_exclusive(source)?;
+    let deadline = claim.deadline();
+    let inventory = deadline
+        .map(|deadline| crate::quarantine_inventory::bytes(device_io, source, context, deadline))
+        .transpose()?;
     let index = Digest::blake3(key.index_id.as_str().as_bytes());
     let reason = Digest::blake3(reason.as_bytes());
     let destination =
-        io::rename_no_replace_with_target(&source, &store.device_io, context, || {
+        io::rename_no_replace_with_target_deadline(source, device_io, context, deadline, || {
             let millis = system_time_millis(SystemTime::now())?;
             Ok(store.root.join("quarantine").join(format!(
                 "q-{}-g-{:020}-{}-t-{millis:020}",
@@ -67,10 +98,15 @@ pub(super) fn move_generation_with_memory(
             )))
         })?
         .ok_or_else(|| error("QUARANTINE_EXISTS", "quarantine target already exists"))?;
-    io::sync_directory(&store.root.join("generations"), &store.device_io, context)?;
-    io::sync_directory(&store.root.join("quarantine"), &store.device_io, context)?;
+    io::sync_directory_with_deadline(
+        &store.root.join("generations"),
+        device_io,
+        context,
+        deadline,
+    )?;
+    io::sync_directory_with_deadline(&store.root.join("quarantine"), device_io, context, deadline)?;
     // Moving corrupt content succeeds even when its bounded byte inventory cannot be certified.
-    let moved_bytes = checked_tree_bytes(&destination).unwrap_or(0);
+    let moved_bytes = inventory.unwrap_or_else(|| checked_tree_bytes(&destination).unwrap_or(0));
     Ok(ArtifactQuarantineReceipt { moved_bytes })
 }
 
