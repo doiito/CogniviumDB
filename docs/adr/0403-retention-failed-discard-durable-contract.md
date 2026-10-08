@@ -1,0 +1,64 @@
+# ADR-0403：失败Retention代际的独立耐久废弃合同
+
+- 日期：2026-10-08
+- 状态：Accepted / design only；先提交设计再实现
+- 基线：ff9cc1b8；原方案23.5和ADR-0387完整公开生命周期的必要依赖
+
+## 1. 已核实缺口与交付顺序
+
+Catalog已有Building/Ready到Failed，已有Retired到Reclaimed；失败绑定仍参与备份，
+但没有Failed到Reclaimed原语或独立WAL事件。不能把Failed塞进原Retired回收事件，
+也不能因构建失败而静默丢失备份引用或删除文件。本轮先交付可复用且有界的逻辑/
+耐久合同及真实恢复验证；随后公开控制面接入同一合同和实际lease/物理协调。
+本轮不把私有耐久接线或逻辑废弃当成HTTP/SDK/MCP和物理空间回收已经完成。
+
+## 2. 模块及原子转换
+
+Catalog新增独立failed_discard模块及RetentionFailedDiscard载荷，含唯一有序generation
+集合和commit_seq；deny_unknown_fields，不复用RetentionReclamation类型。单次1..256
+个严格递增、非零generation，非零commit，非法集合在取得写锁前拒绝。先构造有界
+返回载荷，再取得同一Catalog写锁，复核全部记录及checked summary，最后整体提交。
+不clone provider_config、不扫描历史、不在半批转换后调用可能失败的验证或分配。
+
+全部记录必须为Failed、非active、具有合法failure_code且没有activation/retirement/
+reclamation；commit必须晚于target及原delta。无artifact必须保留Building原零水位；
+有artifact必须复用原完整Ready绑定验证。只改state与reclaimed_at，原failure_code/
+descriptor/config/target/watermark/可选artifact完整保留，不抹掉来源或制造物理字节。
+summary只增加一次revision，Failed数减、Reclaimed数增，扣除原真实binding字节，
+total及历史config计费不减。任何不存在、错状态、时序、统计溢出均不改变任何记录。
+
+validate_record的Reclaimed分支区分两种合法来源：退休回收保留artifact及activation/
+retirement且没有failure；失败废弃保留合法failure，没有activation/retirement，
+有/无artifact各保持原绑定/零水位。共通失败来源校验只保留一份；不得扩大原
+reclaim的Retired前提，不允许通过register/publish直接插入Reclaimed伪造真相。
+
+## 3. 单一WAL真相及备份
+
+IntegrationOperation追加DiscardFailedRetentionGenerations；载荷commit必须精确等于
+DurableRecord.commit_seq，generation集合不在重放时重排修正。Engine独立校验/应用
+入口委托Catalog原子转换并核对实际载荷；与原统一Integration幂等、audit/Outbox及
+Storage authority路径一致，没有独立状态文件。旧reader未知variant失败关闭，本项目
+没有正式release，不增加猜测式版本兼容分支，也不改变既有已知variant规范字节。
+
+该耐久操作只释放Catalog备份引用，不自动quarantine/purge、不报告回收物理空间。
+在原WAL/Storage/replay路径中必须先有Fail事件再有Discard事件。Reclaimed tombstone
+继续保留，checkpoint/tail重放及backup恢复必须保持来源和统计。Failed有binding在
+废弃前仍必须被备份；废弃后该确切generation不再复制，其他binding继续精确复制。
+保持原覆盖复制全程的commit guard，shared lease证明完成前不得缩短它。
+
+## 4. 验证顺序及门禁
+
+1. Catalog：实际Building/Ready→Failed→Reclaimed，有/无绑定及混合批；原字段保留、
+   summary/分页/visitor、1和256边界、空/257/重复/逆序/零/错状态/时序/缺项、
+   统计溢出反例的全批不变；原Retired reclaim拒绝Failed，不能重复废弃。
+2. Wire/Engine：规范variant golden、未知字段/顺序/commit拒绝；真实持久数据库
+   两来源混合批、精确head/原幂等响应重放、checkpoint前后tail/reopen及备份恢复；
+   废弃前绑定仍复制、废弃后不复制且仍可恢复tombstone，没有隐式物理删除。
+3. 保留完整Catalog/retention组件与Engine资源/幂等/内存/backup回归，再严格Clippy、
+   固定ARM64交叉与静态/工具门禁；实现合并另先行计划、冻结主线完整软件链。
+4. Rust1.98.1、GCC14.2.0、原musl交叉链、独占target/jobs2、持久ext4 TMPDIR、
+   8 GiB保护及原期限/cap不变；模块均低于3000行，不改正在验收的主线源码。
+
+完整公开生命周期、强制预算、共享lease/Ready恢复/历史父预算/verified-prefix、
+有界隔离树、真实模型/质量/RSS/P99、重复性能、原生双架构/互换、物理HDD/断电、
+独立安全及24h/7d/30d长稳仍开放；原始完整目标不变，execution_ready=false。
