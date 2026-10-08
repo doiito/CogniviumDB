@@ -52,8 +52,9 @@ Rust1.98.1、GCC14.2.0、原ARM64 musl链、独占target、jobs2及持久TMPDIR/
 ## 未关闭范围
 
 新完整workspace、production、五SDK/C ABI/MCP及全部E2E另冻结重验；220项不代表
-这条完整链已经通过。ADR-0401候选打开仍在独立分支、尚未验收或合入；其原组件/
-Engine夹具失败与同一分页产物的deadline拒绝分别保留，不与本轮220项相加冒充整链。
+这条完整链已经通过。ADR-0401候选打开随后通过独立230项专项并随0149b599合入；
+其原组件/Engine夹具失败与同一分页产物的deadline拒绝分别保留，不与本轮220项
+相加冒充整链，新组合按INTEGRATION_0401冻结完整重验。
 公开Retention生命周期、shared lease/Ready恢复/历史预算、有界隔离树、真实模型/
 质量/RSS/P99、配对性能、原生双架构/互换、物理HDD/断电、安全及24h/7d/30d长稳
 仍未关闭；完整原始功能目标不变，production-complete execution_ready=false。
