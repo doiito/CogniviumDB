@@ -80,7 +80,7 @@ impl QuarantineNamespace {
             io::metadata_with_deadline(&device_io, operation.context, operation.deadline, || {
                 protected_directory::open(&generations_path)
             })?;
-        let mut capture = |file: &File| -> Result<_> {
+        let capture = |file: &File| -> Result<_> {
             let metadata = io::metadata_with_deadline(
                 &device_io,
                 operation.context,
