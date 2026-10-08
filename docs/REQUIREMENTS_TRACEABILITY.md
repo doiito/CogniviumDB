@@ -25,7 +25,11 @@ C ABI/MCP合同及SDK/八配置daemon/MCP E2E于14:19:33 UTC退出0，覆盖ADR-
 和[有界清理验证](BOUNDED_DIRECTORY_RECOVERY_VERIFICATION.md)，不移记为主线整链覆盖。
 ADR-0398 ee4ed7a1同时合入逐成员治理、owner-last及预付Drop清理，428项专项
 （含真实exit/SIGTERM/SIGKILL）和严格/交叉门禁于23:36:57 UTC退出0；见
-[逐成员验证](MEMBER_GOVERNED_CLEANUP_VERIFICATION.md)。新完整组合待独立验收，见
+[逐成员验证](MEMBER_GOVERNED_CLEANUP_VERIFICATION.md)。受测753e4742首轮workspace于
+01:14:45 UTC退出101，主库518通过/1失败/5忽略；原在线1字节内存夹具在新启动清理
+准入处拒绝，后续交叉/production/SDK/ABI/E2E未执行，不再标运行中。按ADR-0400先
+设计分开启动与真实发布后的压力阶段，原生产cap/有效1字节阈值及隔离/同key重试
+断言不放宽。新完整组合失败待修复重验，见
 [本轮集成记录](INTEGRATION_0399_VERIFICATION.md)。内部构建已验证，但公开生命周期、控制面强制预算、
 投影/排序CPU、真实设备断电、Ready前恢复、历史预算及共享lease仍开放。
 ADR-0395的30对选择器CPU分项不是数据库端到端性能认证；原生ARM64、物理HDD、真实模型、
@@ -78,7 +82,7 @@ production全目标/全特性构建于11:17:31 UTC退出0；SDK、C ABI及SDK/da
 | 有界目录与耗尽清理 ADR-0397 | 2962b38d/cc4ccee2/ece71f21先设计，9f2e64ea实现共通64项批次、父内存预付与两遍清理；323项专项、全workspace严格Clippy、ARM64交叉及静态/工具门禁通过，16:43:22 UTC退出0，见[验证](BOUNDED_DIRECTORY_RECOVERY_VERIFICATION.md) | 已按INTEGRATION_0399计划合入；新完整组合待验。同步预算/期限耗尽及部分目录清理重试已覆盖；ADR-0398进一步接通逐成员账本及真实进程中断恢复，不回写本行旧专项成绩。真实设备断电、控制面、Ready恢复及非功能门禁仍开放 |
 | 最近完整软件基线 ADR-0393～0395 / 受测8a7559d4 | 完整workspace、严格Clippy、ARM64交叉、production、五SDK/C ABI/MCP合同及SDK/八配置daemon/MCP E2E通过，17:04:10 UTC退出0，见[集成记录](INTEGRATION_0395_VERIFICATION.md) | 不覆盖本轮新增ADR-0396～0398；真实模型、新policy配对性能、双原生/物理HDD、安全与长稳仍开放 |
 | 逐成员owner-last清理 ADR-0398 | 40ecf359/36e225f7/e3746f13先设计，ee4ed7a1实现共通扁平清理、祖先token拆分、实际启动/创建失败/Drop接线；428项专项、严格Clippy/ARM64交叉及静态/工具门禁通过，见[验证](MEMBER_GOVERNED_CLEANUP_VERIFICATION.md) | 已按INTEGRATION_0399计划合入；新完整组合待验。原编译、两golden及旧切点失败保留；81个真实进程矩阵场景不等于设备断电。公开控制与非功能门禁仍开放 |
-| 当前主线组合 ADR-0396～0398 | 按c3ab4855先行计划以b486fa9e合入分支9954a616；保留主线0395完整终态及分支各阶段专项/失败，见[集成记录](INTEGRATION_0399_VERIFICATION.md) | 新完整workspace/production/SDK/ABI/MCP/E2E待独立验收；不继承8a7559d4旧整链通过 |
+| 当前主线组合 ADR-0396～0398 | 按c3ab4855先行计划以b486fa9e合入分支9954a616；受测753e4742静态/工具/严格Clippy与完整测试编译通过，workspace主库518通过/1失败/5忽略，见[集成记录](INTEGRATION_0399_VERIFICATION.md) | 01:14:45 UTC workspace退出101，后续交叉/production/SDK/ABI/MCP/E2E未执行；ADR-0400夹具设计待实现及新完整重验，不继承8a7559d4旧整链通过 |
 | 全产品生产验收 | 未完成，完整profile仍为 `execution_ready=false` | 原生ARM64/双向互换、物理HDD、真实模型质量/RSS/尾延迟、故障与24h/7d/30d长稳、独立安全门禁等仍开放 |
 
 ADR-0387设计以`d1a2684c`提交并推送，`e69461bc`先行细化分页/统计合同。主线`d8268777`已实现Catalog next-generation、

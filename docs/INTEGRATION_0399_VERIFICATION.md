@@ -1,7 +1,7 @@
 # 累计源预算、有界枚举与逐成员清理集成计划及验收
 
 - 日期：2026-10-08
-- 状态：按先行计划c3ab4855以b486fa9e完成合并；新完整软件组合尚未验收
+- 状态：按先行计划c3ab4855以b486fa9e完成合并；受测753e4742首轮workspace失败终止
 - 主线输入：f4f6c9c7，受测8a7559d4基础软件整链已通过
 - 分支范围：ADR-0396固定源累计工作、ADR-0397有界目录及ADR-0398逐成员owner-last清理
 
@@ -57,5 +57,19 @@ Ready前孤儿处理、Ready/Retired opener、历史父预算、共享代际leas
 完整HEAD，以source.txt和source-files.sha256绑定；开始、各阶段与链末复核HEAD及源码，
 新增未跟踪源码列表亦冻结。容量155,297,476,608 B（合并前观测），仍须逐阶段实时保护。
 
-本轮严格/完整workspace/交叉/production/五SDK/C ABI/MCP及全部E2E尚未执行，不能
-以分支428项或旧8a7559d4通过替代。执行期间包括文档冻结，终态后独立回填实际结果。
+冻结时尚未执行新链，不能以分支428项或旧8a7559d4通过替代；实际终态如下。
+
+## 首轮实际失败与诊断
+
+受测753e47425a92a3772edc84cd3b4283ebaf62014e，00:44:28 UTC启动；fmt/架构/
+正式文档/gate-tools/全workspace严格Clippy及完整测试编译均退出0。workspace阶段
+于01:14:45 UTC退出101，runner随后TERMINAL exit=1（stage用test判断而非传播101）。
+主库518通过/1失败/5忽略，失败是online_memory_rejection_returns_backpressure_without_catalog_commit
+在index_artifact_memory_tests.rs:108的Database::open收到ARTIFACT_MEMORY；原1字节
+夹具不足以支付ADR-0397新增启动清理峰值，尚未到在线构建的原目标阶段。
+
+完整workspace未通过；后续soak/660场Core矩阵、ARM64交叉、production/五SDK/
+C ABI/MCP及全部E2E未执行，不再标记运行中。原命令、stdout/stderr、stage/runner终态
+及源码/产物绑定全部保留；诊断前source-files.sha256复核通过，.gitignore原摘要保持。
+按ADR-0400先设计分阶段真实内存夹具，再依INTEGRATION_0400独立验收，不绕过清理
+收费、增大生产默认cap、删除原隔离/重试断言或覆盖失败日志。
