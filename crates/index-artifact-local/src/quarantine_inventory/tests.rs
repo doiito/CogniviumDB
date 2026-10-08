@@ -45,7 +45,7 @@ impl Fixture {
 
 #[test]
 fn ordinary_quarantine_certifies_flat_bytes_and_charges_each_inventory_quantum() {
-    for extra in [0, 64] {
+    for extra in [0_u64, 64] {
         let fixture = Fixture::new();
         for index in 0..extra {
             fs::write(fixture.source().join(format!("extra-{index:03}")), b"extra").unwrap();
@@ -72,7 +72,7 @@ fn ordinary_quarantine_certifies_flat_bytes_and_charges_each_inventory_quantum()
         let observed = scope.seal().unwrap();
         // Ordinary source/claim/namespace/rename/barriers: 24. Inventory open
         // plus a paid 64-entry quantum including its first EOF: 2 or 3 more.
-        assert_eq!(observed.metadata_operations, 26 + u64::from(extra / 64));
+        assert_eq!(observed.metadata_operations, 26 + extra / 64);
         assert_eq!(observed.admitted_data_bytes, 0);
         drop(scope);
         assert_eq!(memory.usage().used, 0);
