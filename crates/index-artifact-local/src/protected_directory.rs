@@ -38,7 +38,7 @@ pub(crate) fn same(_opened: &Metadata, _named: &Metadata) -> bool {
 
 /// An immutable private directory FD retains its identity for its lifetime.
 /// Named metadata still needs fresh governance/validation before every use.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct DirectoryIdentity {
     device: u64,
     inode: u64,

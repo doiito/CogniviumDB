@@ -117,6 +117,10 @@ impl QuarantineNamespace {
         }
     }
 
+    pub(crate) fn quarantine_identity(&self) -> protected_directory::DirectoryIdentity {
+        self.identities[0]
+    }
+
     pub(crate) fn revalidate(&self) -> Result<()> {
         self.device_io
             .write_operation_deadline(self.deadline.unwrap_or(Deadline::unbounded()))?;

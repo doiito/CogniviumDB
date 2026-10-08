@@ -8,6 +8,7 @@ pub mod memory;
 pub mod partitioning;
 pub mod quantization;
 mod quarantine_preparation;
+mod quarantine_sweep;
 mod reclamation_claim;
 mod reclamation_recovery;
 pub mod segmented_quantization;
@@ -31,6 +32,7 @@ pub use external_build::{
     ScratchArtifact, ScratchId,
 };
 pub use quarantine_preparation::ArtifactQuarantinePreparation;
+pub use quarantine_sweep::{ArtifactQuarantineSweep, ArtifactSweepProgress};
 pub use reclamation_claim::ArtifactReclamationClaim;
 pub use reclamation_recovery::{ArtifactReclamationOutcome, ArtifactReclamationRecovery};
 pub use tracked_workspace::{ArtifactWorkspaceUsage, TrackedArtifactBuildWorkspace};
@@ -866,6 +868,20 @@ pub trait ArtifactStore: Send + Sync + std::fmt::Debug {
     }
 
     fn sweep_quarantine(&self, before_unix_millis: u64, limit: u32) -> Result<ArtifactSweepReport>;
+
+    /// Creates a charged lifecycle owner. Unsupported adapters must not fall
+    /// back to ungoverned traversal or pretend a partial sweep is complete.
+    fn begin_quarantine_sweep<'a>(
+        &'a self,
+        _before_unix_millis: u64,
+        _limit: u32,
+        _budget: &mut ResourceBudget,
+    ) -> Result<Box<dyn ArtifactQuarantineSweep + 'a>> {
+        Err(StableError::new(
+            "ARTIFACT_QUARANTINE_SWEEP_UNSUPPORTED",
+            "artifact store does not support bounded quarantine sweeps",
+        ))
+    }
 
     /// Establishes protected two-parent durability before classifying absent
     /// sources. The budget remains exclusively borrowed until the owner drops.

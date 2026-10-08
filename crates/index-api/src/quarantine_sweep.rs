@@ -1,0 +1,22 @@
+//! Single-owner bounded root traversal and cumulative physical purge progress.
+use cognivium_common::{ResourceBudget, Result};
+
+use crate::ArtifactSweepReport;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ArtifactSweepProgress {
+    /// Observed directory EOF, not an atomic snapshot of concurrent additions.
+    pub scan_complete: bool,
+    /// All selected candidates finished; not proof that the whole namespace is empty.
+    pub complete: bool,
+    /// Cumulative since this owner began. Consumers must not count it per window.
+    pub report: ArtifactSweepReport,
+}
+
+/// Retains charged traversal and cleanup state, never namespace locks between
+/// calls. The caller supplies each original window budget without per-tree refill.
+/// Captured operation accounts cannot be replaced after expiry or sealing.
+pub trait ArtifactQuarantineSweep: std::fmt::Debug + Send {
+    fn reserved_memory_bytes(&self) -> usize;
+    fn advance(&mut self, budget: &mut ResourceBudget) -> Result<ArtifactSweepProgress>;
+}

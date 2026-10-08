@@ -39,6 +39,7 @@ mod quarantine_inventory;
 mod quarantine_namespace;
 mod quarantine_preparation;
 mod quarantine_purge;
+mod quarantine_sweep;
 #[cfg(test)]
 mod quarantine_tests;
 mod range_metrics;
@@ -583,92 +584,21 @@ impl ArtifactStore for LocalArtifactStore {
     }
 
     fn sweep_quarantine(&self, before_unix_millis: u64, limit: u32) -> Result<ArtifactSweepReport> {
-        self.require_writable()?;
-        let context = self.io_context();
-        if limit == 0 || limit > MAX_SWEEP_ENTRIES {
-            return Err(error(
-                "INVALID_SWEEP_LIMIT",
-                "quarantine sweep limit is outside the allowed range",
-            ));
-        }
-        let now = system_time_millis(SystemTime::now())?;
-        if before_unix_millis > now {
-            return Err(error(
-                "INVALID_SWEEP_TIME",
-                "quarantine sweep boundary is in the future",
-            ));
-        }
-        let quarantine = self.root.join("quarantine");
-        let namespace_memory = self
-            .load_memory
-            .reserve_reconcile(quarantine_namespace::QuarantineNamespace::charge(self)?)?;
-        let device_io = self.device_io.capture_write_operation()?;
-        let namespace = quarantine_namespace::QuarantineNamespace::acquire(
+        quarantine_sweep::legacy(self, before_unix_millis, limit)
+    }
+
+    fn begin_quarantine_sweep<'a>(
+        &'a self,
+        before_unix_millis: u64,
+        limit: u32,
+        budget: &mut cognivium_common::ResourceBudget,
+    ) -> Result<Box<dyn cognivium_index_api::ArtifactQuarantineSweep + 'a>> {
+        Ok(Box::new(quarantine_sweep::SweepOwner::begin(
             self,
-            io::OperationIo {
-                governor: &device_io,
-                context,
-                deadline: None,
-            },
-            namespace_memory.bytes(),
-        )?;
-        let mut entries = Vec::new();
-        let mut scanned = 0u32;
-        for entry in fs::read_dir(&quarantine).map_err(io_error)? {
-            let entry = entry.map_err(io_error)?;
-            scanned = scanned
-                .checked_add(1)
-                .ok_or_else(|| error("ARTIFACT_LIMIT", "quarantine entry count overflow"))?;
-            let metadata = fs::symlink_metadata(entry.path()).map_err(io_error)?;
-            if metadata.file_type().is_symlink() || !metadata.is_dir() {
-                return Err(error(
-                    "ARTIFACT_CORRUPT",
-                    "quarantine contains an unsafe entry",
-                ));
-            }
-            // Unknown age cannot certify that the independent grace has elapsed.
-            if let Some(age) = quarantine::transition_millis(&entry.file_name()) {
-                entries.push((age, entry.file_name(), entry.path()));
-            }
-        }
-        entries.sort_by(|left, right| left.0.cmp(&right.0).then_with(|| left.1.cmp(&right.1)));
-        let mut work = quarantine_purge::budget(self, limit)?;
-        let mut purged = 0_u32;
-        let mut purged_bytes = 0_u64;
-        for (modified, _, path) in entries {
-            if modified > before_unix_millis || purged >= limit {
-                continue;
-            }
-            work.check_deadline()?;
-            let memory = self.load_memory.reserve_generation_guard(
-                generation_lock::GenerationProtection::charge_exclusive_path_bytes(
-                    path.as_os_str().len(),
-                )?,
-            )?;
-            let _claim = generation_lock::GenerationProtection::acquire_prepaid_with_io(
-                &path,
-                cognivium_file_lock::FileLockMode::Exclusive,
-                memory,
-                io::OperationIo {
-                    governor: &device_io,
-                    context,
-                    deadline: Some(work.deadline()),
-                },
-            )?;
-            namespace.revalidate()?;
-            let bytes = quarantine_purge::remove(self, &path, &device_io, &mut work)?;
-            namespace.sync_quarantine(self)?;
-            work.check_deadline()?;
-            purged = purged.saturating_add(1);
-            purged_bytes = purged_bytes
-                .checked_add(bytes)
-                .ok_or_else(|| error("ARTIFACT_LIMIT", "purged byte count overflow"))?;
-        }
-        Ok(ArtifactSweepReport {
-            scanned,
-            purged,
-            purged_bytes,
-        })
+            before_unix_millis,
+            limit,
+            budget,
+        )?))
     }
 
     fn begin_reclamation_recovery<'a>(

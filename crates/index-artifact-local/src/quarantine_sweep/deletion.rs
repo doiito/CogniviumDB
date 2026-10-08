@@ -1,0 +1,125 @@
+use std::fs;
+use std::path::Path;
+
+use cognivium_common::{ResourceBudget, Result};
+use cognivium_file_lock::FileLockMode;
+use cognivium_resource_governor::tree_cleanup::TreeCleanup;
+
+use super::{Active, Phase, SweepOwner};
+use crate::{
+    MANIFEST_FILE, MAX_ARTIFACT_FILES, error, generation_lock::GenerationProtection, io,
+    quarantine_namespace::QuarantineNamespace, quarantine_purge::map_error,
+};
+
+impl SweepOwner<'_> {
+    pub(super) fn delete_step(
+        &mut self,
+        namespace: &QuarantineNamespace,
+        budget: &mut ResourceBudget,
+    ) -> Result<()> {
+        if self.active.is_none() {
+            budget.consume_candidates(1)?;
+            let Some(candidate) = self.selected.last() else {
+                self.phase = Phase::Complete;
+                return Ok(());
+            };
+            let path = self.root.join(&candidate.name);
+            let Some(metadata) = self.named(&path, budget)? else {
+                self.selected.pop();
+                return Ok(());
+            };
+            if !candidate.identity.matches(&metadata) {
+                return Err(error(
+                    "ARTIFACT_GENERATION_CHANGED",
+                    "sweep candidate identity changed",
+                ));
+            }
+            let cleanup = TreeCleanup::new(
+                &path,
+                MAX_ARTIFACT_FILES + 1,
+                Some(MANIFEST_FILE.as_ref()),
+                self.store.load_memory.budget(),
+            )
+            .map_err(map_error)?;
+            self.active = Some(Active {
+                candidate: self.selected.pop().expect("candidate remained selected"),
+                path,
+                cleanup,
+            });
+            if budget.remaining_candidates() == 0 {
+                return Ok(());
+            }
+        }
+        let active = self.active.as_ref().expect("active tree");
+        let present = self.named(&active.path, budget)?;
+        let _guard = if let Some(metadata) = present {
+            if !active.candidate.identity.matches(&metadata) {
+                return Err(error(
+                    "ARTIFACT_GENERATION_CHANGED",
+                    "active tree identity changed",
+                ));
+            }
+            let memory = self.store.load_memory.reserve_generation_guard(
+                GenerationProtection::charge_exclusive_path_bytes(active.path.as_os_str().len())?,
+            )?;
+            Some(GenerationProtection::acquire_prepaid_with_io(
+                &active.path,
+                FileLockMode::Exclusive,
+                memory,
+                io::OperationIo {
+                    governor: &self.governor,
+                    context: self.context,
+                    deadline: Some(budget.deadline()),
+                },
+            )?)
+        } else {
+            // A retained RootRemoved/ParentSync owner must finish its barrier,
+            // not reacquire a vanished root or invent a new deletion receipt.
+            None
+        };
+        namespace.revalidate()?;
+        let active = self.active.as_mut().expect("retained active tree");
+        let report = active
+            .cleanup
+            .advance(&self.governor, self.context, budget, |_event| {
+                #[cfg(test)]
+                self.store
+                    .tree_cleanup_fault
+                    .hit(_event)
+                    .map_err(crate::io_error)?;
+                Ok(())
+            })
+            .map_err(map_error)?;
+        if report.complete {
+            namespace.sync_quarantine(self.store)?;
+            budget.check_deadline()?;
+            let purged = self
+                .report
+                .purged
+                .checked_add(u32::from(report.removed_directory))
+                .ok_or_else(|| error("ARTIFACT_LIMIT", "purged count overflows"))?;
+            let bytes = self
+                .report
+                .purged_bytes
+                .checked_add(report.removed_bytes)
+                .ok_or_else(|| error("ARTIFACT_LIMIT", "purged bytes overflow"))?;
+            self.report.purged = purged;
+            self.report.purged_bytes = bytes;
+            self.active = None;
+        }
+        Ok(())
+    }
+
+    fn named(&self, path: &Path, budget: &ResourceBudget) -> Result<Option<fs::Metadata>> {
+        io::metadata_with_deadline(
+            &self.governor,
+            self.context,
+            Some(budget.deadline()),
+            || match fs::symlink_metadata(path) {
+                Ok(metadata) => Ok(Some(metadata)),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(error) => Err(error),
+            },
+        )
+    }
+}
