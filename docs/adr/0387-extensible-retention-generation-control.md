@@ -8,8 +8,10 @@
 ## 1. 问题与目标
 
 2026-10-09后续ADR-0428已交付可传输续页及紧凑Catalog读取前置，新14/相关94
-通过，见[验证](../RETENTION_READ_FOUNDATION_VERIFICATION.md)。HTTP/SDK/MCP、专属
-鉴权及输出wire尚未接线，下面的完整生命周期目标和未关闭前提仍保持不变。
+通过，见[验证](../RETENTION_READ_FOUNDATION_VERIFICATION.md)。后续ADR-0429已接通
+专属鉴权、公共Engine/HTTP list/get/health和父费用wire，新26/相关107及真实
+daemon重启调用通过，见[公开读取验证](../RETENTION_PUBLIC_READ_VERIFICATION.md)。
+SDK/MCP及完整写生命周期尚未接线；下面的完整目标和未关闭前提保持不变。
 
 保留策略已有四表分页制品、External Sort、强校验发布、Catalog WAL 事件、连续 delta、active runtime、
 Artifact/Chunk/Claim 原子删除和 Deletion Ledger。它们不能等同于完整可用的产品生命周期：

@@ -1,12 +1,13 @@
 # ADR-0428：Retention公共读取控制面的可传输基础
 
 - 日期：2026-10-09
-- 状态：Accepted；760eaf31先设计、00ee277d实现及读取基础L2通过；公共接线未交付
+- 状态：Accepted；760eaf31先设计、00ee277d实现及读取基础L2通过；当时公共接线未交付
+- 后续：ADR-0429已交付Engine/HTTP只读接线及真实daemon专项，SDK/MCP仍待完成
 - 基线：fc398d4b；关联ADR-0387/0418，完整生命周期目标不变
 
 ## 审查与交付顺序
 
-公共生命周期仍缺Engine/HTTP/SDK/MCP接线。现有Catalog.page有检查/行数/
+本ADR基线的公共生命周期缺Engine/HTTP/SDK/MCP接线。现有Catalog.page有检查/行数/
 编码字节/父内存边界，但continuation是含私有Arc身份的进程内对象，不能
 直接作为HTTP跨请求合同。get会复制包含最大64KiB配置的完整记录，不适合
 公共get/health。目录历史常驻父预算、Ready恢复及耐久写控制仍未全部完成，

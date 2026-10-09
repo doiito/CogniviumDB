@@ -1,7 +1,7 @@
 # ADR-0429：Retention公共读取接口、鉴权及受治理wire
 
 - 日期：2026-10-09
-- 状态：Proposed；先提交本计划及设计，再开发与验证
+- 状态：Accepted（Engine/HTTP专项通过）；f094bd75先设计、548432da实现；SDK/MCP未交付
 - 基线：1386da87；承接ADR-0387/0428，完整生命周期及生产目标不缩减
 
 ## 交付计划与依赖
@@ -64,3 +64,18 @@ sync+async/TypeScript及默认关闭的MCP管理读取工具，并做真实daemo
 
 当前未关闭1ms/Retired原失败、Ready恢复、历史常驻预算、全部公共写接口、
 完整组合及生产认证继续保持Partial和execution_ready=false。
+
+## 实际验收
+
+新26与相关107项通过；真实daemon重放目录、跨页、正常TERM及重启后旧
+token409通过，handle34404于02:14:33 UTC终态0。两种strict/static/原cross
+通过，不是原生ARM64/production证据。进程夹具编译失败和沙箱bind拒绝
+保留；27791a6c仅测试修正，获准后复用原编译产物续跑，未重跑新25或全
+产品。详见[验证](../RETENTION_PUBLIC_READ_VERIFICATION.md)与
+[用法](../RETENTION_PUBLIC_READ.md)。
+
+具体下一依赖：客户端typed映射、共享endpoint/fixture、整数精度与响应
+读取边界、MCP显式allowlist，再执行真实客户端/daemon调用。独立1MiB
+读取池为上限，同时取process父cap的较小值；不会因既有较小父池配置
+增加无法准入的默认限制。新增ResourceBudget只收紧deadline供此直接
+消费者使用，原账户额度及原消费者行为保持不变。

@@ -13,6 +13,13 @@
 执行前按[日常执行卡](REGRESSION_STRATEGY.md#日常执行卡)选择范围并登记升级理由；
 模块闭环运行受影响E2E，稳定集成才运行全客户端/全配置矩阵。
 
+ADR-0429公共读取新26/相关107通过，具体分层、源码与首次失败保留见
+[验证](RETENTION_PUBLIC_READ_VERIFICATION.md)。真实进程用例为
+`api::retention::tests::process::actual_daemon_serves_replayed_catalog_and_rejects_prior_process_cursor`，
+普通运行ignored；须提供同冻结源码Cargo JSON绑定的实际daemon到
+COGNIVIUM_RETENTION_READ_DAEMON，以`--ignored --exact`显式执行才能记通过。
+本轮是test/dev功能证据，不代替production、SDK/MCP、性能N或原生ARM64。
+
 ADR-0428使用逻辑`lifecycle::tests`、Catalog `tests::continuations`及MAC固定
 字段oracle、Engine `retention_catalog_tests::public_read_foundation`验证读取
 基础；新14/相关94通过、1 child入口ignored，两种strict/static/原cross

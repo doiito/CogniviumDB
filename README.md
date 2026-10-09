@@ -2,6 +2,12 @@
 
 CogniviumDB 是面向 Agent 的证据优先知识数据库。它把实体、原子事实、证据、来源、双时态和检索轨迹放在同一提交序列中，为应用提供可恢复、可审计、可复现的知识读写服务。
 
+Retention目录已增加Engine/HTTP有界分页、单代metadata和health读取，要求
+专属`retention.read`及system scope，续页绑定授权身份，输出保留父内存费用。
+用法见[公共读取](docs/RETENTION_PUBLIC_READ.md)，范围与真实daemon重启证据见
+[验证](docs/RETENTION_PUBLIC_READ_VERIFICATION.md)。SDK/MCP及完整生命周期写
+控制、双原生/物理HDD等生产认证仍未完成，不将只读接口称为全产品生产就绪。
+
 图分析格式 v2 已接通模块化生产 External 流水线：受治理 run/merge、全局 ordinal 双路 join、磁盘 PageRank/PPR/WCC/社区/中心性/相似度、逐 tenant 有界执行、score/membership 在线 compaction、六文件写后全量回读与 control 封印，以及连续 extent 的 verified range-open/query。[ADR-0206](docs/adr/0206-engine-graph-v2-lifecycle-integration.md)进一步将V2注册到正式Engine与OpenAPI，完成build/activate、stale维护重建、查询I/O硬预算、restart和backup/restore，同时保留V1代际兼容。CRC-32 通过同字节格式的 x86-64/ARM64/portable runtime dispatch，页压缩由版本化 Raw/LZ4/Zstandard registry 提供；`io_uring`、Direct I/O、额外 SIMD 或默认 codec 切换仍必须由目标物理 HDD 与双原生架构 A/B 证明，不使用 `/tmp`/tmpfs 或 warm 虚拟盘结果替代。实现边界和开放门禁见[图分析验证记录](docs/GRAPH_ANALYTICS_VERIFICATION.md)。
 
 存储查询层已提供 Manifest-bound typed 物理候选剪枝，以及跨 Base/Run/delta 的固定快照 MVCC winner 解析和当前 projector/predicate 权威复算；旧格式或能力不匹配文件自动进入完整 authority-ID 补集。候选、物化、投影器与结果内存均受共享硬预算和 deadline 约束。存储层另提供绑定 snapshot、Manifest、registry 与完整查询摘要的不透明 continuation，以逐 group lower-bound 和全局 K+1 有界窗口避免后页重扫 HDD 前缀；它明确是 ResourceID 候选窗口，不冒充带任意排序的网络结果分页。无relationship且没有其他access path的Resource/Claim scan已在释放Engine锁后使用tenant typed候选，并重新验证authority envelope、canonical identity、历史closure、时态、全部谓词和投影；Engine 现以不超过256个候选的页串联固定快照，COUNT零行驻留、默认顺序维护全局逻辑ID Top-N、显式排序受`max_sort_rows`限制，避免把authority摘要键误当结果顺序。候选准入还通过schema/version绑定的authority key-space合同使用固定摘要物理键的严格上界，未知格式在I/O前安全回退；持久盘复测将每页候选准入由1,062,944 B降为33,145 B且分页与I/O trace不变。成功trace分开公开candidate/authority/closure及resident/source/backend/continuation证据；ADR-0273又以失败安全的observer child scope保留中断前的resident/source/backend工作，Engine和HTTP返回有界、脱敏且不含部分业务行的版本化失败收据。实现与边界见[Engine Typed 分页验证](docs/ENGINE_TYPED_PAGINATION_VERIFICATION.md)、[查询失败收据验证](docs/QUERY_FAILURE_RECEIPT_VERIFICATION.md)和[Authority Key-Space准入验证](docs/AUTHORITY_KEYSPACE_ADMISSION_VERIFICATION.md)。物理HDD/原生双架构认证状态以需求追踪矩阵为准。

@@ -2,6 +2,12 @@
 
 ## 启动与停止
 
+Retention数据库级目录观察须独立`retention.read`能力和system scope；普通
+业务凭据不继承此权力。分页失效409需显式重新开始，不能无限重试同游标。
+health只是固定元数据观察，不会做恢复/追平/scrub，也不是磁盘健康证书。
+读取池达到上限时返回503，body仍在途会继续持有费用，不能通过清零逻辑
+计数释放实际owner。权限、限额和调用方法见[公共读取](RETENTION_PUBLIC_READ.md)。
+
 可选离线稀疏推理的服务、维护和长稳配置共用`--learned-sparse-config` / `COGNIVIUM_LEARNED_SPARSE_CONFIG`。
 部署前阅读[离线运行时配置](LEARNED_SPARSE_RUNTIME_CONFIGURATION.md)，必须替换示例占位摘要并保持计划身份一致；
 配置入口与真实模型/完整生产验收分开记录。
