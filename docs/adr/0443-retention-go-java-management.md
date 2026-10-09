@@ -68,6 +68,11 @@ build/fail目标一致、trace1..128有效UTF-8/无控制/首尾空白，replay�
 DTO检查version1、recovered、io十计数及可空remaining；所有计数精确u64。
 null不是零，观测不是提交证明；缺失与非法独立区别，原错误不被解析失败替换。
 
+实施前复核：Go标准decoder会把转义的孤立surrogate替换为U+FFFD，不能据此
+证明原收据trace合法。先补实际旧exact parser反例，再在共通exact入口加有界
+Unicode escape检查（有效pair保留），不放宽现有语法/深度/计数帽；不用于原
+provider options语法验证。影响包含原Go读取，纳入全部Go及原读取进程L2。
+
 ## 验证与证据卡
 
 - L1：两实际旧surface反例；共享v1-retention-write.json三命令/MAX/原状态/
