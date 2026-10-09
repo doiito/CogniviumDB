@@ -615,4 +615,74 @@ mod read_status_tests {
             matches!(runtime.read_status(), Err(Error::RecoveryRequired { ref code, .. }) if code == "RETENTION_RUNTIME_POISONED")
         );
     }
+
+    #[test]
+    fn abandoned_attempt_never_clears_a_different_attempt() {
+        let runtime = runtime();
+        let first = runtime.begin_open(Generation(7)).unwrap();
+        let guard = OpeningAttempt {
+            runtime: &runtime,
+            attempt: first,
+        };
+        // Deliberate private-state injection, not a second admitted operation.
+        let second = runtime.begin_open(Generation(8)).unwrap();
+        drop(guard);
+        let state = runtime.read().unwrap();
+        assert_eq!(state.opening.as_ref().unwrap().attempt, second);
+        assert!(!state.abandoned_open);
+        drop(state);
+        runtime.finish_failure(second, &Error::NotFound).unwrap();
+    }
+
+    #[test]
+    fn abandoned_attempt_preserves_fence_and_prior_error() {
+        let runtime = runtime();
+        let attempt = runtime.begin_open(Generation(7)).unwrap();
+        let guard = OpeningAttempt {
+            runtime: &runtime,
+            attempt,
+        };
+        {
+            let mut state = runtime.write().unwrap();
+            state.fenced_code = Some("TEST_FENCE".into());
+            state.last_error_code = Some("TEST_PRIOR_ERROR".into());
+        }
+        drop(guard);
+        let state = runtime.read().unwrap();
+        assert!(state.opening.is_none());
+        assert!(state.abandoned_open);
+        assert_eq!(state.fenced_code.as_deref(), Some("TEST_FENCE"));
+        assert_eq!(state.last_error_code.as_deref(), Some("TEST_PRIOR_ERROR"));
+        drop(state);
+        let snapshot = runtime.snapshot().unwrap();
+        assert_eq!(snapshot.phase, RetentionRuntimePhase::Fenced);
+        assert_eq!(snapshot.last_error_code.as_deref(), Some("TEST_FENCE"));
+    }
+
+    #[test]
+    fn poisoned_attempt_cleanup_does_not_double_panic_or_unpoison_state() {
+        let runtime = runtime();
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _permit = runtime.try_admit_operation().unwrap();
+                let attempt = runtime.begin_open(Generation(7)).unwrap();
+                let _opening = OpeningAttempt {
+                    runtime: &runtime,
+                    attempt,
+                };
+                let _state = runtime.state.write().unwrap();
+                panic!("injected state lock poison with live attempt");
+            }))
+            .is_err()
+        );
+        assert!(runtime.state.is_poisoned());
+        let poisoned = runtime.state.read().unwrap_err().into_inner();
+        assert!(poisoned.opening.is_none());
+        assert!(poisoned.abandoned_open);
+        drop(poisoned);
+        assert!(
+            matches!(runtime.read_status(), Err(Error::RecoveryRequired { ref code, .. }) if code == "RETENTION_RUNTIME_POISONED")
+        );
+        drop(runtime.try_admit_operation().unwrap());
+    }
 }

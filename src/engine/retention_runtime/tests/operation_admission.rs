@@ -250,6 +250,7 @@ fn installed_exact_reuse_and_queries_bypass_held_expensive_operation_permit() {
         &installed,
         &fixture.runtime.active_provider_at(CommitSeq(2)).unwrap()
     ));
+    assert_eq!(fixture.memory.usage().used, before_memory);
     let mut work = ResourceBudget::new(
         100,
         64 * 1024 * 1024,
@@ -266,7 +267,6 @@ fn installed_exact_reuse_and_queries_bypass_held_expensive_operation_permit() {
         .unwrap();
     assert_eq!(due.len(), 2);
     assert_eq!(fixture.runtime.snapshot().unwrap(), before_runtime);
-    assert_eq!(fixture.memory.usage().used, before_memory);
     drop(permit);
     drop(reused);
     drop(installed);
