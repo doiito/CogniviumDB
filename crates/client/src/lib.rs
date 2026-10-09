@@ -5,6 +5,8 @@ mod config;
 mod endpoint;
 mod error;
 mod operations;
+mod retention_endpoint;
+mod retention_read;
 mod semantic_export;
 mod transport;
 
@@ -12,6 +14,11 @@ pub use client::{ApiResponse, Client, RequestOptions};
 pub use config::{ClientConfig, ClientConfigBuilder};
 pub use endpoint::{Endpoint, HttpMethod};
 pub use error::{ClientError, ServerError, TransportFailure};
+pub use retention_read::{
+    RetentionCatalogContinuation, RetentionGenerationMetadata, RetentionGenerationsRequest,
+    RetentionGenerationsResponse, RetentionHealthResponse, RetentionLifecycleState,
+    RetentionReadRequest, RetentionReadRuntimePhase, encode_retention_continuation,
+};
 pub use semantic_export::{SemanticExport, SemanticExportFormat, SemanticExportOptions};
 pub use transport::{
     Transport, TransportFuture, TransportHeader, TransportRequest, TransportResponse,

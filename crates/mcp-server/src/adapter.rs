@@ -21,6 +21,28 @@ impl CogniviumAdapter {
         Self { client }
     }
 
+    pub async fn retention_generations(
+        &self,
+        request: &cognivium_client::RetentionGenerationsRequest,
+    ) -> Result<cognivium_client::RetentionGenerationsResponse, ClientError> {
+        self.client.retention_generations(request).await
+    }
+
+    pub async fn retention_generation(
+        &self,
+        generation: u64,
+        request: cognivium_client::RetentionReadRequest,
+    ) -> Result<cognivium_client::RetentionGenerationMetadata, ClientError> {
+        self.client.retention_generation(generation, request).await
+    }
+
+    pub async fn retention_health(
+        &self,
+        request: cognivium_client::RetentionReadRequest,
+    ) -> Result<cognivium_client::RetentionHealthResponse, ClientError> {
+        self.client.retention_health(request).await
+    }
+
     pub async fn query(&self, request: &Value) -> Result<Value, ClientError> {
         self.client.query(request).await
     }

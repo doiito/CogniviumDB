@@ -365,6 +365,7 @@ name = "cognivium-client"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "cognivium-retention-control-api",
  "reqwest",
  "serde",
  "serde_json",

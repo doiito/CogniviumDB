@@ -89,6 +89,21 @@ impl Client {
         body: Option<&T>,
         options: RequestOptions,
     ) -> Result<ApiResponse, ClientError> {
+        self.execute_bounded(endpoint, body, options, self.config.max_response_bytes)
+            .await
+    }
+
+    pub(crate) async fn execute_bounded<T: Serialize + ?Sized>(
+        &self,
+        endpoint: &Endpoint,
+        body: Option<&T>,
+        options: RequestOptions,
+        maximum_response_bytes: usize,
+    ) -> Result<ApiResponse, ClientError> {
+        if maximum_response_bytes == 0 {
+            return Err(ClientError::request("response limit must be positive"));
+        }
+        let maximum_response_bytes = maximum_response_bytes.min(self.config.max_response_bytes);
         validate_options(
             endpoint,
             &options,
@@ -143,9 +158,16 @@ impl Client {
                 headers,
                 body: encoded_body,
                 timeout: options.timeout.unwrap_or(self.config.request_timeout),
-                max_response_bytes: self.config.max_response_bytes,
+                max_response_bytes: maximum_response_bytes,
             })
             .await?;
+        // Custom Transport implementations are injectable. Still enforce the
+        // byte contract before parsing either success or error JSON.
+        if response.body.len() > maximum_response_bytes {
+            return Err(ClientError::ResponseTooLarge {
+                limit: maximum_response_bytes,
+            });
+        }
         let (version, trace_id) = validate_response_envelope(endpoint, &response)?;
         let status = response.status;
         let is_json = response.header("content-type").is_some_and(|value| {

@@ -5,6 +5,10 @@ use rmcp::model::{JsonObject, Resource, Tool, ToolAnnotations};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
+pub use crate::retention_read::{
+    RETENTION_GENERATION_TOOL, RETENTION_GENERATIONS_TOOL, RETENTION_HEALTH_TOOL,
+};
+
 pub const MCP_PROTOCOL_REVISION: &str = "2026-07-28";
 pub const CAPABILITIES_URI: &str = "cognivium://server/capabilities";
 pub const HEALTH_URI: &str = "cognivium://server/health";
@@ -32,6 +36,9 @@ pub const ALL_TOOLS: &[&str] = &[
     MEMORY_FEEDBACK_REVIEWED_TOOL,
     MEMORY_CONSOLIDATE_TOOL,
     SEMANTIC_EXPORT_TOOL,
+    RETENTION_GENERATIONS_TOOL,
+    RETENTION_GENERATION_TOOL,
+    RETENTION_HEALTH_TOOL,
 ];
 
 pub const DEFAULT_TOOLS: &[&str] = &[
@@ -110,7 +117,7 @@ impl CapabilityCatalog {
 }
 
 fn tool_definitions() -> Vec<Tool> {
-    vec![
+    let mut tools = vec![
         read_tool(
             QUERY_TOOL,
             "Execute a bounded CogniviumDB query. Pass the stable /v1/query JSON object as request.",
@@ -161,7 +168,9 @@ fn tool_definitions() -> Vec<Tool> {
             "Export a semantic document as compacted JSON-LD or N-Quads with proof metadata.",
             semantic_export_schema(),
         ),
-    ]
+    ];
+    tools.extend(crate::retention_read::definitions());
+    tools
 }
 
 fn semantic_export_schema() -> Arc<JsonObject> {
@@ -271,7 +280,11 @@ fn output_schema() -> Arc<JsonObject> {
     )
 }
 
-fn read_tool(name: &'static str, description: &'static str, schema: Arc<JsonObject>) -> Tool {
+pub(crate) fn read_tool(
+    name: &'static str,
+    description: &'static str,
+    schema: Arc<JsonObject>,
+) -> Tool {
     Tool::new(name, description, schema)
         .with_raw_output_schema(output_schema())
         .with_annotations(

@@ -3,8 +3,8 @@
 
 use cognivium_common::{Result, StableError};
 pub use cognivium_retention_api::{
-    MAX_RETENTION_CONTINUATION_JSON_BYTES, RetentionCatalogContinuation,
-    RetentionGenerationMetadata, RetentionLifecycleState,
+    MAX_RETENTION_CONTINUATION_JSON_BYTES, RETENTION_CONTINUATION_VERSION,
+    RetentionCatalogContinuation, RetentionGenerationMetadata, RetentionLifecycleState,
 };
 use serde::{Deserialize, Serialize};
 

@@ -1,0 +1,58 @@
+{
+  "protocol_version": "1",
+  "implemented_consumers": ["rust-client", "rust-mcp"],
+  "pending_consumers": ["python-sync", "python-async", "typescript", "go", "java"],
+  "endpoints": [
+    {"name": "retention_generations", "method": "GET", "path_and_query": "/v1/retention/generations?limit=64&maximum_examined=256&maximum_output_bytes=32768&deadline_ms=1000", "body": "forbidden", "requires_idempotency": false},
+    {"name": "retention_generation", "method": "GET", "path_and_query": "/v1/retention/generations/18446744073709551615?deadline_ms=1000", "body": "forbidden", "requires_idempotency": false},
+    {"name": "retention_health", "method": "GET", "path_and_query": "/v1/retention/health?deadline_ms=1000", "body": "forbidden", "requires_idempotency": false}
+  ],
+  "metadata": {
+    "generation": 18446744073709551615,
+    "state": "building",
+    "target_seq": 18446744073709551615,
+    "base_seq": 0,
+    "delta_seq": 1,
+    "artifact_bytes": null,
+    "activated_at": null,
+    "retired_at": null,
+    "reclaimed_at": null,
+    "has_failure": false
+  },
+  "health": {
+    "catalog_revision": 18446744073709551615,
+    "total_generations": 3,
+    "building": 3,
+    "ready": 0,
+    "active": 0,
+    "retired": 0,
+    "reclaimed": 0,
+    "failed": 0,
+    "provider_config_bytes": 18446744073709551615,
+    "referenced_artifact_bytes": 0,
+    "catalog_active_generation": null,
+    "runtime_phase": "unavailable",
+    "runtime_generation": null,
+    "runtime_durable_head": null,
+    "runtime_has_error": false
+  },
+  "empty_filtered_page": {
+    "rows": [],
+    "revision": 18446744073709551615,
+    "examined": 1,
+    "continuation": {
+      "version": 1,
+      "catalog_epoch": [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+      "revision": 18446744073709551615,
+      "after_generation": 7,
+      "state": "retired",
+      "authentication": [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2]
+    }
+  },
+  "cursor_error": {
+    "code": "RETENTION_CATALOG_CURSOR",
+    "retryable": false,
+    "message": "retention continuation is invalid, expired or belongs to another catalog",
+    "trace_id": "retention-contract-trace"
+  }
+}

@@ -37,7 +37,7 @@ pub struct Cli {
     )]
     pub allow_insecure_loopback: bool,
 
-    /// Comma-separated exact tool allowlist. Mutating tools are opt-in.
+    /// Exact tool allowlist. Mutating and database-administrative tools are opt-in.
     #[arg(long, env = "COGNIVIUM_MCP_TOOLS", value_delimiter = ',')]
     pub tools: Vec<String>,
 

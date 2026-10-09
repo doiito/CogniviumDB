@@ -7,6 +7,8 @@ use reqwest::Client;
 
 use super::{KEYS, fixture, token_uri};
 
+mod client_mcp;
+
 struct Daemon {
     child: Child,
     log: PathBuf,

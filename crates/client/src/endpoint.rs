@@ -423,7 +423,7 @@ impl Endpoint {
                 && status == 503)
     }
 
-    fn fixed(
+    pub(crate) fn fixed(
         method: HttpMethod,
         path: impl Into<String>,
         requires_idempotency: bool,
@@ -468,7 +468,7 @@ fn encode_path_segment(value: &str) -> Result<String, ClientError> {
     encode_component(value, MAX_PATH_SEGMENT_BYTES, "path segment")
 }
 
-fn encode_query_value(value: &str) -> Result<String, ClientError> {
+pub(crate) fn encode_query_value(value: &str) -> Result<String, ClientError> {
     encode_component(value, MAX_QUERY_VALUE_BYTES, "query value")
 }
 
