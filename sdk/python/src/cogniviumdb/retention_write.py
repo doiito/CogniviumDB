@@ -11,7 +11,7 @@ from typing import Literal, cast
 from ._core import RequestOptions, decode_response, prepare_encoded_request
 from ._exact_json import load_exact_json
 from ._wire import MAX_U64, _boolean, _uint
-from .config import ClientConfig
+from .config import MAX_TIMEOUT_SECONDS, ClientConfig
 from .endpoint import Endpoint
 from .errors import InvalidRequestError, ProtocolError
 from .models import ApiResponse
@@ -37,8 +37,9 @@ def options(key: str, timeout: float | None) -> None:
     if timeout is not None and (
         isinstance(timeout, bool)
         or not isinstance(timeout, (int, float))
-        or not math.isfinite(timeout)
         or timeout <= 0
+        or timeout > MAX_TIMEOUT_SECONDS
+        or not math.isfinite(timeout)
     ):
         raise InvalidRequestError("invalid retention transport timeout")
 
