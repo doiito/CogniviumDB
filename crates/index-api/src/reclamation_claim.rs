@@ -93,6 +93,37 @@ mod tests {
     }
 
     #[test]
+    fn legacy_adapter_cannot_recover_interrupted_publication_or_consume_budget() {
+        let adapter: &dyn ArtifactStore = &LegacyAdapter;
+        let seed = ArtifactManifestSeed {
+            format: crate::FormatVersion { major: 1, minor: 0 },
+            key: ArtifactKey {
+                index_id: IndexId::parse("legacy").unwrap(),
+                generation: Generation(1),
+            },
+            provider: cognivium_types::ProviderId::parse("legacy").unwrap(),
+            descriptor_digest: Digest::blake3(b"descriptor"),
+            config_digest: Digest::blake3(b"config"),
+            watermark: crate::IndexWatermark {
+                base_seq: cognivium_types::CommitSeq(1),
+                delta_seq: cognivium_types::CommitSeq(1),
+                schema_generation: Generation(1),
+                policy_generation: Generation(1),
+            },
+        };
+        let mut budget = ResourceBudget::new(1, 64, Deadline::unbounded());
+        assert_eq!(
+            adapter
+                .claim_interrupted_publication(&seed, &mut budget)
+                .unwrap_err()
+                .code,
+            "ARTIFACT_PUBLICATION_RECOVERY_UNSUPPORTED"
+        );
+        assert_eq!(budget.remaining_candidates(), 1);
+        assert_eq!(budget.remaining_io_bytes(), 64);
+    }
+
+    #[test]
     fn legacy_adapter_cannot_fallback_to_an_owned_sweep_or_consume_budget() {
         let adapter: &dyn ArtifactStore = &LegacyAdapter;
         let mut budget = ResourceBudget::new(1, 64, Deadline::unbounded());
