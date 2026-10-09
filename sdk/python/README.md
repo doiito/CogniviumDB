@@ -72,3 +72,40 @@ the request independently bounds server work. List responses are bounded by the 
 output limit and client configuration; single-generation/health reads are additionally
 bounded to 2048 bytes before parsing, including custom transports. Invalid declared DTOs
 raise `ProtocolError`. These reads are not lifecycle writes or cryptographic verification.
+
+## Explicit Retention management
+
+Management requires a separate credential with `retention.manage` and `system` scope.
+Both clients expose register, build and fail operations; none activates or deletes a
+generation automatically. The asynchronous client uses the same request types with `await`.
+
+```python
+from cogniviumdb import RetentionRegisterRequest, ServerError
+
+with Client(config) as client:
+    registered = client.register_retention_generation(
+        RetentionRegisterRequest("retention.paged", '{"version":1}'),
+        idempotency_key="register-job-42",
+    )
+    try:
+        ready = client.build_retention_generation(
+            registered.generation, idempotency_key="build-job-42",
+        )
+    except ServerError as error:
+        progress = error.retention_build_progress()  # absent -> None
+        raise
+```
+
+Keep provider options as an original JSON object string, not an encoded JSON string value.
+`RetentionBuildRequest` independently controls server deadline and resource budgets;
+omitting it uses finite server-aligned defaults. `RetentionFailRequest("BUILD_ABORTED")`
+is an explicit administrative decision, not a response to an uncertain timeout.
+Counters and receipts use exact integers. Progress is a bounded, validated observation,
+not a commit receipt; malformed progress raises `ProtocolError` without changing the
+original `ServerError`.
+
+Persist each operation's key, full request and identity before sending. A network timeout
+may happen after commit: explicitly replay the same operation and key, not a new key.
+Replays return the original operation receipt even if the current generation state changed.
+The default one-hour build work deadline does not extend the configured network timeout;
+`timeout` can only tighten it. Clients do not retry, poll or infer success from progress.

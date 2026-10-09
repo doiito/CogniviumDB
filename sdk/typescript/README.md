@@ -74,4 +74,42 @@ There is no hidden retry or unlimited iterator. A stale cursor preserves non-ret
 the existing timeout/cancellation contract; server `deadlineMs` is independent. Transport
 byte limits are tightened before reading and rechecked before decoding custom responses;
 single-generation/health reads are capped at 2048 bytes. Malformed or ambiguous DTOs raise
-`ProtocolError`. These helpers do not authenticate cursor MACs or implement lifecycle writes.
+`ProtocolError`. These read helpers do not authenticate cursor MACs or implement lifecycle writes.
+
+## Explicit Retention management
+
+Use a separate credential with `retention.manage` and `system` scope. Registration, build
+and failure marking are explicit; clients never activate, delete, poll or retry automatically.
+
+```typescript
+import { ServerError } from "cogniviumdb";
+
+const registered = await client.registerRetentionGeneration(
+  { provider: "retention.paged", optionsJson: '{"version":1}' },
+  { idempotencyKey: "register-job-42" },
+);
+try {
+  const ready = await client.buildRetentionGeneration(
+    registered.generation, {}, { idempotencyKey: "build-job-42" },
+  );
+} catch (error) {
+  if (error instanceof ServerError) {
+    const progress = error.retentionBuildProgress(); // absent -> null
+  }
+  throw error;
+}
+```
+
+`optionsJson` is an original JSON object string; its provider-specific numbers, whitespace
+and duplicate fields are preserved for server validation. Build resource limits require
+`bigint`, while `deadlineMs` is a finite safe integer number. `{}` selects finite defaults.
+Generation and receipt counters are exact `bigint`; serialize individual counters as decimal
+strings. `failRetentionGeneration(generation, { failureCode: "BUILD_ABORTED" }, options)`
+is a separate administrative decision, never an automatic timeout handler.
+
+Persist the operation key, complete request and identity before sending. A timeout or abort
+can occur after commit; explicitly replay the same request and key to recover the original
+receipt, whose state may differ from the current generation state. `timeoutMs` only tightens
+the configured network timeout; the one-hour default server build deadline does not enlarge
+it. Progress is a bounded observation, not proof of commit. Invalid progress raises
+`ProtocolError` without replacing the original `ServerError`.
