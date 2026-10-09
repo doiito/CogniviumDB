@@ -59,7 +59,9 @@ busy 观察与错误尝试，是累计事件数，不是独立 live generation �
 poison 可恢复，但不会清除 commit/WAL/Storage fence；账户 sealed、身份错误等
 不能以换账户重开游标绕过。恢复后的第一步先补记耐久前缀，不再删除已完成项。
 
-已实际删除成员后又长期 lease busy 的 active tree 仍须保留原计划及屏障，当前
-可能阻挡该 owner 后续候选；受预算的 in-flight 公平调度尚未实现。取消/reset、
+ADR-0426在已实际删除成员后保留原父费的候选独占保护，直到完整树收据和父
+sync完成；协作reader无法在窗口间重新pin该已修改树。未修改计划仍逐窗释放
+并可defer，namespace锁仍逐窗释放。见[保护专项](BACKGROUND_MUTATION_PROTECTION_VERIFICATION.md)。
+这不是对永久namespace锁、未协作raw修改或取消后持久计量的完整证明。取消/reset、
 持久 per-generation grace、公开 Retention HTTP/SDK/MCP、完整历史预算和生命周期
 验收仍待完成。禁止绕过正式接口直接删除 generations/quarantine 目录。

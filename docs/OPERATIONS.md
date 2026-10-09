@@ -256,6 +256,11 @@ live generation gauge。只读拒绝物理维护，完整生命周期与生产�
 不改写为成功，损坏/嵌套/超上限返回的moved_bytes=0表示未认证，不表示目标
 为空或物理删除完成。详见[统一清单边界与证据](QUARANTINE_INVENTORY_VERIFICATION.md)。
 
+ADR-0426使后台已修改的单树跨窗口保持独占，直到完整收据/父sync完成；原
+namespace锁仍逐窗释放，其他代际可继续发布/隔离。不要尝试给已部分删除的
+隔离树新增reader lease；未修改busy仍延后。保留保护不刷新I/O期限或逃逸原
+账户，sealed/故障仍须报告，取消与退出后的持久计量尚未验收。见[保护边界](BACKGROUND_MUTATION_PROTECTION_VERIFICATION.md)。
+
 受管只读副本服务必须同时设置`COGNIVIUM_ACCESS_MODE=read-only-replica`与`COGNIVIUM_MANAGED_REPLICA=true`，此时`COGNIVIUM_DATA_DIR`指向由 `cognivium-replica-admin seed` 建立的受管副本根，而不是其中的数据库目录。服务取得独立服务锁、解析并完整验证 CURRENT generation；内核拒绝所有提交、checkpoint 和维护发布，服务不会启动
 索引维护 tick；`/health/ready` 只表示可读，是否可写必须查看 metrics 的 `writable`。`READ_ONLY_REPLICA`
 是非重试冲突，不能通过重复请求或重启绕过。服务默认每1,000ms只读取一次有界CURRENT指针，可用

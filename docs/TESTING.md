@@ -25,6 +25,12 @@ ADR-0425使用Local `quarantine_inventory::tests`验证普通隔离计量、rena
 回收及损坏索引启动消费者。新增5/相关48项取得有效结果，见[清单验证](QUARANTINE_INVENTORY_VERIFICATION.md)。
 原2048后台专项、全CLI/SDK和完整产品链不因这个局部修正重跑；L3/N仍按批次验收。
 
+ADR-0426后台保护专项验证Local `quarantine_sweep::protection_tests`、原background/
+borrowed/owned和generation消费者、实际Engine维护及daemon worker。由于改变
+跨窗口锁和原父费用，本轮保留原32/2048后台样本及work1/7/64合同；新增6/相关68
+分别通过。移除无调用包装只补strict/static/cross，不重复已通过73项，见
+[保护专项](BACKGROUND_MUTATION_PROTECTION_VERIFICATION.md)。原生ARM64、HDD、完整L3/N未关闭。
+
 长期隔离清理游标按[ADR-0423专项](OWNED_QUARANTINE_SWEEP_VERIFICATION.md)验证
 原store释放后的Send/'static续跑、原父extra fee准入与释放、共享故障hook、
 累计完整屏障收据和sealed账户拒绝；借用/sync及实际Engine消费者执行一次L2。

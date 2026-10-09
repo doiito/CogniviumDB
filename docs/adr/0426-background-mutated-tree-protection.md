@@ -1,7 +1,7 @@
 # ADR-0426：后台已修改树的跨窗口独占保护
 
 - 日期：2026-10-09
-- 状态：Accepted / 先行设计，实现及专项待完成
+- 状态：Accepted / 协作后到lease阻塞已修复及专项通过；完整生命周期/L3/N待验
 - 基线：81660a89；ADR-0424/0425
 
 ## 问题和计划
@@ -53,3 +53,11 @@ generation保护/独立pin、实际Engine purge/debt与daemon worker E2E；只�
 相关路径，不跑workspace/全SDK/配置矩阵。收敛后Local/root两种strict/static/
 原cross；原生双架构、HDD混合负载/30对/RSS/P99及完整组合L3/N另行验收。
 失败保留，夹具/lint修正只补原失败及其影响。原cap/deadline/并发/样本不降低。
+
+## 实际落地
+
+1c00c6b4真实锁反例失败后按3b4ff88c实现，279f6bbf接入实际Engine合同；
+6新/68相关分别取得有效结果，21399966只移除无调用包装后补strict/static/
+原cross及新daemon。实际worker于00:59:20 UTC终态0，未重复已通过73项。
+见[专项证据](../BACKGROUND_MUTATION_PROTECTION_VERIFICATION.md)。
+不将协作保护证明扩大为所有公平性、公开控制或完整生产认证。
