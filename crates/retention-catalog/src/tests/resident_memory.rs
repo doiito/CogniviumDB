@@ -228,11 +228,13 @@ fn parent_competition_admits_only_one_live_prepared_owner() {
     ];
     let barrier = std::sync::Barrier::new(2);
     let results = std::thread::scope(|scope| {
+        let record = &record;
+        let barrier = &barrier;
         let handles = catalogs
             .iter()
             .map(|catalog| {
-                scope.spawn(|| {
-                    let result = catalog.prepare_register(&record);
+                scope.spawn(move || {
+                    let result = catalog.prepare_register(record);
                     barrier.wait();
                     result
                 })
