@@ -5,6 +5,10 @@
 - 实现：14dd9ed9；等价条件/测试guard作用域修正：14bd148a
 - 状态：Rust/MCP读取单元专项通过；跨语言完整封装和全生命周期仍未完成
 
+后续Python sync/async与TypeScript新增读取已由ADR-0431专项通过，见
+[语言SDK验证](RETENTION_LANGUAGE_SDK_VERIFICATION.md)。下文保留本次历史
+候选的实际范围，不追改其当时尚未交付的语言状态或原受测源码身份。
+
 ## 实际交付
 
 Rust Client提供类型化list/get/health、显式RequestOptions和固定续页编码helper。

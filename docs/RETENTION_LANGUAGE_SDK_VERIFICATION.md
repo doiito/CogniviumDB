@@ -75,8 +75,17 @@ Python源码、解释器/Node版本、环境和原命令均绑定相应候选。
 7547cd5fa881efb0e53099886a36389753acc9e98900a781d999e96b68da071f、
 7186ad2d56e252b694ce20e580fb899c6f14be99d381aef9f23f525458cdf63d、
 eae5025e42606ac36a7d8dda2c2108c3017db1ea34dd10f03df1ea54d7590c73。
-后续包README更新会改变制品字节；最终包必须独立双构建/离线安装复核，
-不能直接继承旧SHA，不因文档变化重跑全部行为回归。
+包README更新后，d0140c47在`adr-0431.sdk-package.IrsI3Qsm`只重新执行
+两语言双构建/成员校验/逐字节对拍与离线安装，不重复上述行为回归。
+实际handle99222于05:06:41 UTC终态0；安装后的wheel与npm均真正调用
+get/health/page，验证u64::MAX及2048/2048/32768传输cap。wheel的import路径
+必须位于离线安装venv，Node直接从安装包导入，不复用源码模块冒充制品。
+最终wheel/sdist/npm SHA分别为
+0e1b56fccce8d6ff312b09b4471abc8ab86a211a320c3a65697b4191901107e6、
+000ad7c0c16bd842645afe377afcb5ce8d3b0a5deae1a5c3e1bbe2521ea9c6ae、
+123f2b85a7756eb7555778c38fc6f9b291f1fac8ce357e2b9abf1baad35cf213。
+完整命令/原始输出、实际制品及两次构建都保留；此后仅更新仓库验证文档，
+未改变包README/源码/配置等打包输入，不把额外smoke重复加到137用例。
 
 环境为Rust1.98.1、Python3.11.13、Node22.14.0、GCC14.2.0及原musl builder，
 jobs2/incremental0，持久ext4 TMPDIR，不用tmpfs或共享Virtual Disk证明HDD。
