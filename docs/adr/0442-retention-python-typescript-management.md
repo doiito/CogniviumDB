@@ -78,3 +78,16 @@ version1闭合DTO，缺失None/null，非法ProtocolError，不覆盖原server�
   编译脚本/包/解释器，命令/终态/编译与用例wall分开；保留全部失败，仅补
   受影响及未执行范围。Rust1.98.1/GCC14.2.0/原musl/jobs2/8GiB/持久TMPDIR
   不变，cross非原生ARM64，Virtual Disk非物理HDD；不清盘/上云/改main用户改动。
+
+## 验收复核补充：Python timeout数值边界（2026-10-10，实施前）
+
+当前管理helper先调用math.isfinite，任意精度int超出float范围时可能产生
+OverflowError而非公共InvalidRequestError。先增加sync/async三操作的真实
+发网前反例，再调整纯管理options校验顺序：复用config.MAX_TIMEOUT_SECONDS，
+先类型与数值范围、后finite检查，避免巨整数转换。原config/通用transport
+及默认网络期限不变；合法整数timeout仍接受，异常输入不发网、不重试。
+
+仅此纯helper和新增测试改变：L1六项反例；收敛后Python全组件及两次包/
+离线安装，复用未变Cargo JSON绑定程序补实际三客户端写E2E。TS36、既有
+读取E2E、Rust strict/static/原cross已有6923d193证据，仅源码/SHA一致性复核；
+不重建Engine/daemon，不重复TS、全workspace或完整production。

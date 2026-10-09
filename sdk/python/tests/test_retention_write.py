@@ -37,6 +37,38 @@ CORPUS = json.loads(
 MAX = (1 << 64) - 1
 
 
+@pytest.mark.parametrize("async_mode", [False, True])
+@pytest.mark.parametrize("operation", ["register", "build", "fail"])
+def test_huge_integer_timeouts_are_local_public_errors(async_mode: bool, operation: str) -> None:
+    transport: Any = FakeAsyncTransport([]) if async_mode else FakeSyncTransport([])
+    sdk: Any = (
+        AsyncClient(_config(), transport=transport)
+        if async_mode
+        else Client(_config(), transport=transport)
+    )
+    for timeout in (10**1000, -(10**1000), float("inf"), float("-inf")):
+        with pytest.raises(InvalidRequestError):
+            if operation == "register":
+                result = sdk.register_retention_generation(
+                    RetentionRegisterRequest("retention.paged", "{}"),
+                    idempotency_key="key",
+                    timeout=timeout,
+                )
+            elif operation == "build":
+                result = sdk.build_retention_generation(1, idempotency_key="key", timeout=timeout)
+            else:
+                result = sdk.fail_retention_generation(
+                    1, RetentionFailRequest("BUILD_FAILED"), idempotency_key="key", timeout=timeout
+                )
+            if async_mode:
+                asyncio.run(result)
+    assert transport.requests == []
+    if async_mode:
+        asyncio.run(sdk.aclose())
+    else:
+        sdk.close()
+
+
 def invoke(
     async_mode: bool,
     responses: list[TransportResponse],
