@@ -1,9 +1,10 @@
-# Retention Rust SDK与MCP管理写
+# Retention客户端与MCP管理写
 
 开发分支提供显式register/build/fail，复用原HTTP与原生协调器。
 [专项验证](RETENTION_MANAGEMENT_CLIENT_VERIFICATION.md)已覆盖真实客户端、MCP
-进程、daemon与重启；不代表全部生命周期、其他语言或全产品生产认证完成。
-其他语言的这三项typed helper仍待交付，不应根据共享fixture推断已经实现。
+进程、daemon与重启。Python sync/async与TypeScript也已实现三项typed helper，
+并通过[实际三客户端专项](RETENTION_LANGUAGE_MANAGEMENT_VERIFICATION.md)。
+Go/Java三项helper仍待交付；不代表全部生命周期或全产品生产认证完成。
 
 ## Rust：三个操作，三个稳定键
 
@@ -41,6 +42,29 @@ generation零、非法key/DTO/options在发网前拒绝；没有隐式重试或�
 合法1ms..7天。它们不改变Client默认30秒网络期限。若需较长网络调用，应显式
 配置Client；不能在不确定结果后修改同键的业务参数。build资源默认及服务端
 硬限制见[原生构建](RETENTION_BUILD_READY.md)，客户端不会放宽服务端限额。
+
+## Python与TypeScript
+
+两者均提供register/build/fail及独立进展解析；Python两个Client共享frozen模型，
+TypeScript使用readonly模型与精确bigint。完整示例见
+[Python包README](../sdk/python/README.md#explicit-retention-management)及
+[TypeScript包README](../sdk/typescript/README.md#explicit-retention-management)。
+
+Python登记参数为`RetentionRegisterRequest(provider, options_json)`，build可省
+请求使用`RetentionBuildRequest`默认值；fail为`RetentionFailRequest`。
+三个方法的`idempotency_key`都是必填keyword，异步客户端仅增加await。
+`ServerError.retention_build_progress()`缺失返回None，非法返回ProtocolError。
+
+TypeScript对应`registerRetentionGeneration`、`buildRetentionGeneration`、
+`failRetentionGeneration`，幂等键只放MutationOptions，不重复传两份键。
+build request可传{}；资源限额必须bigint，deadlineMs为安全number。
+`ServerError.retentionBuildProgress()`缺失返回null，非法返回ProtocolError。
+响应u64均为bigint，不可直接JSON.stringify整份收据；单独转十进制字符串。
+
+共同要求system scope与retention.manage；原options对象JSON字符串最多
+65536 UTF-8字节，不先转通用浮点。三操作响应/成功帽4096/2048字节，较小
+配置仍有效；配置网络timeout不随build工作deadline变大。进展是观测而非
+提交证明；没有隐藏重试/轮询或自动fail，保存原请求/键/身份再显式重放。
 
 ## MCP：默认关闭，精确字符串
 
@@ -97,5 +121,5 @@ busy等标准诊断不保证有进展字段。正常完整成功/错误`CallTool
 大对象。该紧急诊断本身固定有界，极小配置（如1B）不能容纳它，不能承诺所有
 JSON-RPC字节都小于任意配置值。
 
-后续activate/rollback/catch-up/reclaim/scrub以及其他语言管理helper继续实施；
+后续activate/rollback/catch-up/reclaim/scrub以及Go/Java管理helper继续实施；
 完整集成、production、双原生/物理HDD、性能/安全/长稳认证仍按需求矩阵执行。

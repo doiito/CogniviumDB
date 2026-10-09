@@ -99,6 +99,9 @@ jobs2/incremental0/8GiB容量保护、持久ext4 TMPDIR；共享/dev/sdd1 Virtua
 ## 后续仍需完成
 
 Python sync/async、TypeScript、Go、Java三项管理helper按共同合同继续实施。
+本段为ADR-0441当时状态；2026-10-10 Python sync/async与TypeScript已按
+ADR-0442专项交付，见[新验证](RETENTION_LANGUAGE_MANAGEMENT_VERIFICATION.md)，
+不追溯计入本报告84项；Go/Java及剩余生命周期仍开放。
 activate/rollback/catch-up/reclaim/scrub及原长稳窗口预检、历史间歇根因、
 稳定组合L3/production、双原生/格式互换、物理HDD、30对/RSS/P99、断电/
 安全/fuzz/长稳仍开放。共享fixture/部分客户端交付不替代完整原始生产目标。

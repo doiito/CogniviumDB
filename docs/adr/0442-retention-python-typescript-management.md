@@ -1,6 +1,7 @@
 # ADR-0442：Python与TypeScript显式Retention管理
 
-- 日期2026-10-09；基线58d59d1b；状态：先行细节设计，待实施验收
+- 日期2026-10-09；基线58d59d1b；状态：先行设计已实施，2026-10-10专项L1/L2通过
+- 最终Python受测96977cc4；TS受测f2747ba4，包文档候选6923d193；详见[专项验证](../RETENTION_LANGUAGE_MANAGEMENT_VERIFICATION.md)
 - 承接ADR-0441共同合同；不缩减原始生产目标，Go/Java及剩余生命周期继续交付
 
 ## 计划与模块

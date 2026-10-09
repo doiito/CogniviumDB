@@ -22,8 +22,10 @@ Rust另提供`register_retention_generation/build_retention_generation/fail_rete
 `ServerError::retention_build_progress()`独立解析物理失败进展，不覆盖原错误。
 新增共同fixture为`contract/v1-retention-write.json`，用法及真实SDK/MCP到
 daemon/重启证据见[管理写指南](../docs/RETENTION_MANAGEMENT_CLIENT.md)和
-[专项验证](../docs/RETENTION_MANAGEMENT_CLIENT_VERIFICATION.md)。其他语言新增
-三项typed管理helper继续实施，不能因fixture存在称为已经完成。
+[专项验证](../docs/RETENTION_MANAGEMENT_CLIENT_VERIFICATION.md)。Python sync/async
+和TypeScript三项typed管理helper及独立进展也已专项交付，原options/精确整数/
+原收据及实际daemon重启证据见[语言管理写验证](../docs/RETENTION_LANGUAGE_MANAGEMENT_VERIFICATION.md)。
+Go/Java管理helper继续实施，不能因fixture存在称为已经完成。
 Python返回冻结模型与精确int，TypeScript返回只读模型与精确bigint；两者均
 提供可原样传回的不透明continuation字符串，不隐式翻页或重试。用法见各包
 README，实际sync/async/Node到daemon和重启证据见
