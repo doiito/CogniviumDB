@@ -55,8 +55,10 @@ fn public_register_respects_catalog_quota_without_consuming_key() {
     drop(register(&db, "first").unwrap());
     let before = durable(&db);
     let files = disk(root.path());
+    let error = register(&db, "quota-retry").unwrap_err();
     assert!(
-        matches!(register(&db, "quota-retry"), Err(Error::Backpressure { ref code, .. }) if code == "RETENTION_CATALOG_QUOTA")
+        matches!(error, Error::Backpressure { ref code, .. } if code == "RETENTION_CATALOG_LIMIT_EXCEEDED"),
+        "{error:?}"
     );
     assert_eq!(durable(&db), before);
     assert_eq!(disk(root.path()), files);
