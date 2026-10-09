@@ -16,6 +16,8 @@ Rust/HTTP已新增公开登记Building及显式fail，要求`retention.manage`�
 scope，服务端冻结head/分配代号；同key保留原收据，见[管理写说明](docs/RETENTION_REGISTRATION_FAILURE.md)
 和[专项验证](docs/RETENTION_REGISTRATION_FAILURE_VERIFICATION.md)。build/Ready及
 其余写生命周期、五SDK/MCP管理写尚未交付，不把登记视为完成构建。
+Active重开已有每DB非排队共享准入及error/unwind清理，见[专项验证](docs/RETENTION_OPERATION_ADMISSION_VERIFICATION.md)；
+build/Ready上层协调仍待接入同一准入，不将此基础等同公开构建能力。
 完整生命周期写控制、双原生/物理HDD等生产认证仍未完成，不将局部交付称为
 全产品生产就绪。
 

@@ -4,6 +4,16 @@
 
 ## 当前状态摘要（2026-10-09）
 
+ADR-0437按9797fba5先设计，eef8ce68真实并发重开反例失败后，b3cc7938实现
+每DB共享非排队昂贵permit、Active重开及error/unwind安全attempt清理；
+30825884只追加测试。14新增/151相关共165不同用例有效成功，真实分页制品
+重验Err/panic、旧handle保留和held permit期间业务delta/reaper通过；
+strict/static/原cross通过，行为链handle12641于11:53:59 UTC终态0，
+仅身份补录handle25614于11:55:09终态0，见[验证](RETENTION_OPERATION_ADMISSION_VERIFICATION.md)。
+只接入Active重开，build/Ready协调及完整故障/进程矩阵、其余生命周期/
+五SDK/MCP写、长稳预检、原间歇根因和L3/production/全部N仍开放；未合主线，
+execution_ready=false。未专门清盘或使用云服务器。
+
 ADR-0436按313bf88a/96f95de0先设计，f516a8c6真实公开登记405反例失败后，
 fa4acb6e实现Rust/HTTP register/fail、可扩展规范选项SPI、父费收据、管理身份、
 短try-commit gate及原幂等/审计/期限/WAL接线。新增32/相关261共293不同用例
@@ -447,6 +457,7 @@ production全目标/全特性构建于11:17:31 UTC退出0；SDK、C ABI及SDK/da
 | 失败代际耐久废弃 ADR-0403 | 2bf68cc9/a00d4b61先行设计，4bd4ba0e实现；新合同/组件及41项回归通过；后续6d2fc4ae默认Retention3轮各42/1忽略通过，见[耐久I/O验证](RETENTION_DURABILITY_IO_VERIFICATION.md) | 随本批次合入，新组合L3待验；旧两轮默认32通过/1失败保留，不宣称根因修复；公开控制/lease/物理协调仍开放 |
 | 有界构建阶段诊断 ADR-0404 | 9dfd5d33先设计，b00ef04b/ecb01b5b实施；共通4/实际账本4、原期限/默认37、组件/41项回归及严格/交叉/工具通过；ed4a1c29默认3轮及production CPU30对终态0，平均增量66.9627775 ns/条 | 随本批次合入，新组合L3待验；首轮Clippy及冻结漂移拒绝保留；相对简单基线增加3120.4833%，不记产品性能或旧根因关闭 |
 | 全产品生产验收 | 未完成，完整profile仍为 `execution_ready=false` | 原生ARM64/双向互换、物理HDD、真实模型质量/RSS/尾延迟、故障与24h/7d/30d长稳、独立安全门禁等仍开放 |
+| Retention昂贵操作共享准入 ADR-0437 | Implemented（Active专项、build协调待接线）：9797fba5先设计，真实并发反例后b3cc7938实现单AtomicBool/RAII permit、重开接线及error/unwind清理；14新增/151相关共165不同用例有效成功，含真实分页制品、旧handle保留和held permit期间业务delta/reaper，strict/static/原cross通过，见[验证](RETENTION_OPERATION_ADMISSION_VERIFICATION.md) | 只接入Active重开，低层算法内核不含Engine锁；完整build/Ready协调、精准Storage prepare过期交错/公共Ready进程矩阵、其余生命周期及五SDK/MCP写、原间歇根因、长稳预检与L3/production/全部N仍开放；未合主线，execution_ready=false |
 | WAL前绑定回收整批准入 ADR-0412/0415/0416 | Partial：83b13ed0统一generic Retired/Failed/Index claim、原父费用、借用选择及精确receipt；35f9ae69关闭真实Storage fence错误隔离；ADR-0416七边界88场分阶段覆盖，7fdb574a的84场/20项消费者/Local107项+4忽略及all-feature strict通过，9783c573补缺default strict/soak3项/原cross通过，见[整批准入](RECLAMATION_BATCH_ADMISSION_VERIFICATION.md)及[实际矩阵](RECLAMATION_TRANSITION_MATRIX_VERIFICATION.md) | 独立分支未合入；其他生命周期组合、物理pending持久账本/双父sync恢复、有界全局债务/历史预算、Ready收养、公开HTTP/SDK/MCP及主线L3/N待完成；全部历史真实错误、夹具和default strict失败保留，不以不同源码零散成功替代完整生产认证 |
 | 原账户恢复会话/Engine双父屏障 ADR-0417 | Partial：共通namespace try-lock、原费用/累计预算/捕获期限、FD身份与双sync、AbsentAfterBarrier及Catalog-bound原位claim已实现；原专项及失败见[验证](RECLAMATION_RECOVERY_SESSION_VERIFICATION.md)；0418/0419补齐借用分页、全局Index/Retention启动/维护续跑、历史Index原父费及锁外IO，并有实际专项/消费者/原cross证据 | 原Retired消费者期限失败根因仍开放；本轮12项通过不关闭旧失败。未合入；bounded purge、常驻历史预算、Ready/公开控制及新L3/N未完成，旧源反例/失败不移记 |
 | 借用式回收分页 ADR-0418 | Partial：固定upper/完整context/实例identity、256 examined上限、原父费用游标及两个Catalog实际借用实现；150通过/4忽略，2fc3871a Debug修正strict/静态补缺通过，见[验证](BORROWED_RECLAMATION_WINDOW_VERIFICATION.md)；实际Engine消费者按0419接线验证 | 不以基础SPI替代全部产品；原Debug失败保留，未重跑无关workspace/SDK/生产N；历史常驻预算与bounded purge仍开放 |

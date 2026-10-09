@@ -26,6 +26,11 @@ strict/static/原cross通过，见[验证](../RETENTION_REGISTRATION_FAILURE_VER
 Storage prepare后精准到期交错、完整公共Ready/进程矩阵、build单permit及
 其他写生命周期/五SDK/MCP管理写仍开放，原始完整范围与硬门禁不变。
 
+后续ADR-0437已实现每DB昂贵操作共享准入并接入Active重开，补齐重验错误/
+unwind的attempt清理；14新增/151相关共165不同用例及strict/static/原cross
+通过，见[验证](../RETENTION_OPERATION_ADMISSION_VERIFICATION.md)。尚未将完整
+build/Ready生命周期接入该permit，不把前置单元等同公开构建或完整生产认证。
+
 保留策略已有四表分页制品、External Sort、强校验发布、Catalog WAL 事件、连续 delta、active runtime、
 Artifact/Chunk/Claim 原子删除和 Deletion Ledger。它们不能等同于完整可用的产品生命周期：
 
