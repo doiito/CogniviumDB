@@ -590,7 +590,12 @@ fn drop_unwind_and_caller_deadline_expiry_release_exclusive_without_moving() {
         claim.quarantine("late").unwrap_err().code,
         "IO_ADMISSION_TIMEOUT"
     );
-    assert_eq!(fixture.store.device_io.snapshot().unwrap(), before);
+    // Expired admission performs no I/O, but ADR-0427 counts the refusal.
+    // Compare every other field exactly; do not weaken this to just a code.
+    let mut expected = before;
+    let maintenance = expected.classes.get_mut(&IoClass::Maintenance).unwrap();
+    maintenance.timed_out_total = maintenance.timed_out_total.checked_add(1).unwrap();
+    assert_eq!(fixture.store.device_io.snapshot().unwrap(), expected);
     fixture.no_quarantine();
     fixture.quiet();
     drop(
