@@ -167,34 +167,19 @@ fn writer_matrix(action: &str) {
             if !committed {
                 assert_eq!(snapshot(&reopened), before);
             }
-            // Verify the actual canonical binding and contents after all child
-            // FDs were abandoned, including the unselected Failed generation.
-            for generation in 1..=3 {
-                if !moved.contains(&generation) {
-                    let artifact = reopened
-                        .artifact_store
-                        .open(
-                            &failed_key(generation),
-                            &bindings[(generation - 1) as usize],
-                        )
-                        .unwrap();
-                    assert_eq!(
-                        artifact.files["fixture.bin"],
-                        format!("generation-{generation}").as_bytes()
-                    );
-                    drop(artifact);
-                }
-            }
-            quiet(&reopened);
+            assert_recovered_artifacts(
+                &reopened,
+                directory.path(),
+                &original,
+                &bindings,
+                committed,
+            );
             if !committed {
                 let (response, report) = write_with_report(&reopened).unwrap();
                 assert_eq!(response.commit_seq, 8);
                 assert_eq!(report.quarantined, 2);
                 assert_eq!(report.physical_pending, 0);
-                assert_eq!(
-                    inventory(directory.path(), failed_key(1).index_id.as_str()).0,
-                    original
-                );
+                assert_recovered_artifacts(&reopened, directory.path(), &original, &bindings, true);
             }
             scenes += 1;
         }

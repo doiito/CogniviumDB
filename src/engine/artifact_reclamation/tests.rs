@@ -545,11 +545,15 @@ fn generic_index_malformed_payload_is_rejected_before_wal() {
 #[test]
 fn wal_uncertainty_and_unwind_release_all_claims_without_quarantine() {
     use cognivium_wal::{FaultAction, FaultPoint};
+    use fault_fixture::{assert_recovered_artifacts, inventory};
+    let mut scenes = 0;
     for point in [FaultPoint::FrameWritten, FaultPoint::DataSynced] {
         for action in [FaultAction::Error, FaultAction::Panic] {
             let directory = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
             let db = bound_failed_db(directory.path());
             let first_digest = digest(&db, 1);
+            let bindings = [first_digest.clone(), digest(&db, 2), digest(&db, 3)];
+            let original = inventory(directory.path(), failed_key(1).index_id.as_str()).0;
             let faults = db.wal_faults().unwrap();
             faults.arm(point, 1, action).unwrap();
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -569,26 +573,39 @@ fn wal_uncertainty_and_unwind_release_all_claims_without_quarantine() {
                     .unwrap(),
             );
             assert_eq!(db.artifact_store.load_memory_snapshot().memory.used, 0);
+            let (files, moved) = inventory(directory.path(), failed_key(1).index_id.as_str());
+            assert_eq!(files, original);
+            assert!(moved.is_empty());
             drop(db);
-            // Recovery may see the complete frame. The unquarantined originals
-            // are intentionally preserved; global debt recovery remains open.
+            // Both fault points leave a complete frame. Writable recovery must
+            // replay it and finish physical debt, without losing artifact data.
             let reopened =
                 Database::open(test_config::bounded_database_fixture(directory.path())).unwrap();
             assert_eq!(reopened.metrics().unwrap().commit_seq, 8);
-            assert_eq!(
-                reopened
-                    .state
-                    .read()
-                    .unwrap()
-                    .catalog
-                    .retention_catalog
-                    .get(Generation(1))
-                    .unwrap()
-                    .unwrap()
-                    .state,
-                RetentionLifecycleState::Reclaimed
-            );
-            assert!(reopened.artifact_store.contains(&failed_key(1)).unwrap());
+            assert_eq!(reopened.wal.lock().unwrap().snapshot().head, 8);
+            assert_eq!(reopened.storage.head().unwrap(), CommitSeq(8));
+            for generation in 1..=3 {
+                assert_eq!(
+                    reopened
+                        .state
+                        .read()
+                        .unwrap()
+                        .catalog
+                        .retention_catalog
+                        .get(Generation(generation))
+                        .unwrap()
+                        .unwrap()
+                        .state,
+                    if generation < 3 {
+                        RetentionLifecycleState::Reclaimed
+                    } else {
+                        RetentionLifecycleState::Failed
+                    }
+                );
+            }
+            assert_recovered_artifacts(&reopened, directory.path(), &original, &bindings, true);
+            scenes += 1;
         }
     }
+    assert_eq!(scenes, 4);
 }

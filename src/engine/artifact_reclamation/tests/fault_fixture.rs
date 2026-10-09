@@ -132,6 +132,44 @@ pub(super) fn bytes_for(files: &Inventory, generation: u64) -> u64 {
         .sum()
 }
 
+/// Startup must finish committed debt without losing any manifest or payload.
+/// The stopped writer's placement is not the placement after writable recovery.
+pub(super) fn assert_recovered_artifacts(
+    db: &Database,
+    root: &Path,
+    original: &Inventory,
+    bindings: &[Digest; 3],
+    committed: bool,
+) {
+    let (files, moved) = inventory(root, failed_key(1).index_id.as_str());
+    assert_eq!(&files, original);
+    let expected = if committed {
+        BTreeSet::from([1, 2])
+    } else {
+        BTreeSet::new()
+    };
+    assert_eq!(moved, expected);
+    for generation in 1..=3 {
+        let present = db.artifact_store.contains(&failed_key(generation)).unwrap();
+        assert_eq!(present, !moved.contains(&generation));
+        if present {
+            let artifact = db
+                .artifact_store
+                .open(
+                    &failed_key(generation),
+                    &bindings[(generation - 1) as usize],
+                )
+                .unwrap();
+            assert_eq!(
+                artifact.files["fixture.bin"],
+                format!("generation-{generation}").as_bytes()
+            );
+            drop(artifact);
+        }
+    }
+    quiet(db);
+}
+
 pub(super) fn quiet(db: &Database) {
     assert_eq!(db.artifact_store.load_memory_snapshot().memory.used, 0);
     let snapshot = db.resource_governor.device_io().snapshot().unwrap();
