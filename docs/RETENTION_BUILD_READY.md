@@ -4,7 +4,8 @@
 Building构建、发布、最终目录完整打开，再耐久提交Ready。专项故障验证通过，
 后续无副作用预检已消除确定的无效I/O，当前候选runtime默认并发29项及相关
 L2通过，见[预检验证](RETENTION_REPLAY_PREFLIGHT_VERIFICATION.md)；历史间歇根因
-不据此全部关闭。HTTP/SDK/MCP构建入口尚未开放。详见[设计](adr/0438-retention-build-ready-coordinator.md)与
+不据此全部关闭。[HTTP构建](RETENTION_HTTP_BUILD.md)现已专项交付，见[网络验证](RETENTION_HTTP_BUILD_VERIFICATION.md)；
+SDK/MCP构建helper仍待交付。详见[设计](adr/0438-retention-build-ready-coordinator.md)与
 [实际验证及失败](RETENTION_BUILD_READY_VERIFICATION.md)。不是全产品生产就绪声明。
 
 ## 使用与易用性

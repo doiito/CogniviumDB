@@ -1,7 +1,8 @@
 # Retention登记与显式失败
 
 当前公开嵌入式Rust与HTTP的register/fail操作。它们是完整生命周期的基础，
-不是build/Ready、激活、回滚、追平、回收或scrub接口；后续操作仍在开发。
+不隐式build/Ready、激活、回滚、追平、回收或scrub；[独立HTTP build](RETENTION_HTTP_BUILD.md)
+已专项交付，其余操作仍在开发。
 实现和验证边界见[专项记录](RETENTION_REGISTRATION_FAILURE_VERIFICATION.md)。
 
 ## 权限与请求
@@ -74,6 +75,7 @@ generation/head、路径、摘要和proof均不能由客户端指定。
 
 操作复用既有Integration/WAL/Storage、审计和幂等账本，不新增持久格式版本或
 第二份任务真相。Storage prepare后、WAL开始前再检查期限；WAL开始后完成
-提交或fence，不因期限结束丢弃已耐久apply。登记与未来build是两个阶段，
+提交或fence，不因期限结束丢弃已耐久apply。登记与build是两个阶段，
 不是一个原子事务；应保留收据并通过[目录读取](RETENTION_PUBLIC_READ.md)观察。
-完整Ready发布/恢复故障矩阵、全部生命周期客户端及L3/N仍是开放门禁。
+原生Ready发布/恢复故障矩阵见[专项记录](RETENTION_BUILD_READY_VERIFICATION.md)；
+全部生命周期客户端及组合L3/N仍是开放门禁。

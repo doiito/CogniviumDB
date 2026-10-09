@@ -1,7 +1,12 @@
 # ADR-0440：Retention HTTP构建的有界调度与独立物理进展
 
-- 日期2026-10-09；基线752e4aea；状态：设计先行，待实施和验收
+- 日期2026-10-09；基线752e4aea；状态：已实施，HTTP专项L1/L2通过
 - 完整原始生产目标不变；本单元为HTTP register→build→Ready，不自动激活
+
+0c1f298e先行设计及旧路由404真实反例；09640670实施，最终受测ec0bb1b9
+取得12新/89相关共101不同用例通过及strict/static/原cross。编译夹具和沙箱
+失败保留；见[实际验证](../RETENTION_HTTP_BUILD_VERIFICATION.md)。本功能通过
+不等于全产品生产就绪；SDK/MCP管理写及其余生命周期/L3/N仍开放。
 
 ## 计划与边界
 
