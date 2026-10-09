@@ -1,6 +1,7 @@
 # ADR-0433：Retention历史常驻预算与提交前准入
 
-状态：实现候选已接线，17项新行为通过；L2发现4项旧消费者合同失配，strict待验。基线72b279b1。
+状态：17项新行为及相关209项有效通过；旧消费者oracle按补充设计修正，
+L2/strict/static/原cross通过；完整生产组合待验。基线72b279b1。
 完整原始生产目标不变。
 
 ## 顺序与必要性
@@ -134,3 +135,14 @@ target/verification/adr-0433.old-consumer-check.VZAs4Qhg及consumers.umT2TVLj；
 整个物理回收消费者模块，再续未执行的相关L2/实daemon/strict/cross。生产代码未
 变化的其他模块结果按原source/program保留，不重复SDK、workspace或production。
 这关闭的是旧测试合同失配，不关闭原主线1ms/Retired间歇根因、L3或N。
+
+## 本单元终态
+
+补充设计f19ebfcf后，9b3d5ae4只加强3个测试文件。handle29724回收19项及
+WAL/publication/checkpoint通过，实daemon首次因沙箱禁止bind退出101；获准
+本机回环后复用同一root/daemon，handle88851于09:07:11 UTC终态0，实服务
+及剩余strict/static/原cross通过。去重共226项（新17、相关209），4 ignored
+不算成功；原失败保持可审计，没有重跑不受影响SDK/完整产品/production。
+完整证据和生产边界见[常驻目录验证](../RETENTION_RESIDENT_CATALOG_VERIFICATION.md)。
+本单元实现验收不关闭历史数量/config策略、Ready恢复/完整写生命周期、
+原间歇性根因、全进程所有权或L3/N，未合主线且execution_ready=false。
