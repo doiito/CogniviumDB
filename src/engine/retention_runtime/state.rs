@@ -16,6 +16,9 @@ use crate::{Error, Result};
 
 use super::config::RetentionRuntimeConfig;
 use super::open::{OpenedRetentionCandidate, open_active_candidate, runtime_error};
+use super::{RetentionOperationPermit, admission::RetentionOperationAdmission};
+
+const ABORTED_OPEN_CODE: &str = "RETENTION_RUNTIME_OPEN_ABORTED";
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -65,6 +68,7 @@ struct RuntimeState {
     opening: Option<OpeningRetention>,
     fenced_code: Option<String>,
     last_error_code: Option<String>,
+    abandoned_open: bool,
 }
 
 /// No heap strings/config copies and no implicit verification or catch-up.
@@ -82,7 +86,29 @@ pub(in crate::engine) struct RetentionRuntimeReadStatus {
 pub(in crate::engine) struct ActiveRetentionRuntime {
     config: RetentionRuntimeConfig,
     registry: RetentionFactoryRegistry,
+    operation_admission: RetentionOperationAdmission,
     state: RwLock<RuntimeState>,
+}
+
+/// Drop precedes the expensive-operation permit release. No heap allocation
+/// or panic while cleaning an unwound attempt; old installed handles survive.
+struct OpeningAttempt<'a> {
+    runtime: &'a ActiveRetentionRuntime,
+    attempt: u64,
+}
+
+impl Drop for OpeningAttempt<'_> {
+    fn drop(&mut self) {
+        let mut state = self
+            .runtime
+            .state
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.opening.as_ref().map(|value| value.attempt) == Some(self.attempt) {
+            state.opening = None;
+            state.abandoned_open = true;
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,6 +119,12 @@ pub(in crate::engine) enum RetentionCommitSync {
 }
 
 impl ActiveRetentionRuntime {
+    /// All future online build/open/scrub orchestrators share this admission.
+    /// Algorithm kernels stay independent of database lifecycle scheduling.
+    pub(in crate::engine) fn try_admit_operation(&self) -> Result<RetentionOperationPermit<'_>> {
+        self.operation_admission.try_acquire()
+    }
+
     pub(in crate::engine) fn factory_registry(&self) -> &RetentionFactoryRegistry {
         &self.registry
     }
@@ -105,6 +137,7 @@ impl ActiveRetentionRuntime {
         Ok(Self {
             config,
             registry,
+            operation_admission: RetentionOperationAdmission::default(),
             state: RwLock::new(RuntimeState::default()),
         })
     }
@@ -138,37 +171,45 @@ impl ActiveRetentionRuntime {
             state.installed = None;
             state.opening = None;
             state.last_error_code = None;
+            state.abandoned_open = false;
             return Ok(None);
         };
         if let Some(provider) = self.current_if_exact(&record, durable_head)? {
             return Ok(Some(provider));
         }
-        let attempt = self.begin_open(record.descriptor.generation)?;
-        let candidate = match open_active_candidate(
-            &record,
-            durable_head,
-            artifact_store,
-            repository,
-            &self.registry,
-            self.config,
-        ) {
-            Ok(candidate) => candidate,
-            Err(error) => {
-                self.finish_failure(attempt, &error)?;
-                return Err(error);
-            }
-        };
-        let (current, current_head) = revalidate()?;
-        if current.as_ref() != Some(&candidate.catalog_record)
-            || current_head != candidate.durable_head
-        {
-            let error = Error::Conflict(
-                "retention catalog changed while the runtime generation was opening".into(),
-            );
-            self.finish_failure(attempt, &error)?;
-            return Err(error);
+        let _permit = self.try_admit_operation()?;
+        // Another opener may have installed after the first cheap observation.
+        if let Some(provider) = self.current_if_exact(&record, durable_head)? {
+            return Ok(Some(provider));
         }
-        self.install(attempt, candidate).map(Some)
+        let attempt = self.begin_open(record.descriptor.generation)?;
+        let _opening = OpeningAttempt {
+            runtime: self,
+            attempt,
+        };
+        let result = (|| {
+            let candidate = open_active_candidate(
+                &record,
+                durable_head,
+                artifact_store,
+                repository,
+                &self.registry,
+                self.config,
+            )?;
+            let (current, current_head) = revalidate()?;
+            if current.as_ref() != Some(&candidate.catalog_record)
+                || current_head != candidate.durable_head
+            {
+                return Err(Error::Conflict(
+                    "retention catalog changed while the runtime generation was opening".into(),
+                ));
+            }
+            self.install(attempt, candidate).map(Some)
+        })();
+        if let Err(error) = &result {
+            self.finish_failure(attempt, error)?;
+        }
+        result
     }
 
     pub(in crate::engine) fn synchronize_commit(
@@ -347,7 +388,8 @@ impl ActiveRetentionRuntime {
             last_error_code: state
                 .fenced_code
                 .clone()
-                .or_else(|| state.last_error_code.clone()),
+                .or_else(|| state.last_error_code.clone())
+                .or_else(|| state.abandoned_open.then(|| ABORTED_OPEN_CODE.into())),
             verified_pages: installed.map_or(0, |value| value.verified_pages),
             verified_bytes: installed.map_or(0, |value| value.verified_bytes),
             catch_up_examined_commits: installed.map_or(0, |value| value.examined_commits),
@@ -385,7 +427,9 @@ impl ActiveRetentionRuntime {
                 .as_ref()
                 .map(|i| i.catalog_record.descriptor.generation.0),
             durable_head: state.installed.as_ref().map(|i| i.durable_head.0),
-            has_error: state.fenced_code.is_some() || state.last_error_code.is_some(),
+            has_error: state.fenced_code.is_some()
+                || state.last_error_code.is_some()
+                || state.abandoned_open,
         })
     }
 
@@ -426,6 +470,7 @@ impl ActiveRetentionRuntime {
             generation,
         });
         state.last_error_code = None;
+        state.abandoned_open = false;
         Ok(attempt)
     }
 
@@ -434,6 +479,7 @@ impl ActiveRetentionRuntime {
         if state.opening.as_ref().map(|value| value.attempt) == Some(attempt) {
             state.opening = None;
             state.last_error_code = Some(error_code(error));
+            state.abandoned_open = false;
         }
         Ok(())
     }
@@ -470,6 +516,7 @@ impl ActiveRetentionRuntime {
         });
         state.opening = None;
         state.last_error_code = None;
+        state.abandoned_open = false;
         Ok(provider)
     }
 

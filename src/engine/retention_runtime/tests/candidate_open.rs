@@ -41,7 +41,7 @@ fn bounded_options(base_seq: u64) -> Vec<u8> {
     .unwrap()
 }
 
-fn registry(db: &Database, memory: &SharedMemoryBudget) -> RetentionFactoryRegistry {
+pub(super) fn registry(db: &Database, memory: &SharedMemoryBudget) -> RetentionFactoryRegistry {
     let codecs = PageCodecRuntime::with_builtins(memory.clone()).unwrap();
     let resources =
         cognivium_retention_paged::provider::PagedRetentionResources::new(memory.clone(), codecs)
@@ -65,7 +65,7 @@ fn registry(db: &Database, memory: &SharedMemoryBudget) -> RetentionFactoryRegis
     builder.freeze()
 }
 
-fn build_ready(
+pub(super) fn build_ready(
     db: &Database,
     registry: &RetentionFactoryRegistry,
     generation: u64,
