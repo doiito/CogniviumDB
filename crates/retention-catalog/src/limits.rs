@@ -2,6 +2,8 @@
 use cognivium_common::{Result, StableError};
 use serde::{Deserialize, Serialize};
 
+use super::RetentionCatalogSummary;
+
 pub const DEFAULT_MAX_RETENTION_HISTORY_GENERATIONS: u64 = 65_536;
 pub const DEFAULT_MAX_RETENTION_LIVE_GENERATIONS: u64 = 1_024;
 pub const DEFAULT_MAX_RETENTION_BUILDING_GENERATIONS: u64 = 16;
@@ -38,6 +40,47 @@ impl RetentionCatalogLimits {
                 "INVALID_RETENTION_CATALOG_LIMITS",
                 "retention limits require nonzero building <= live <= history and config bytes",
             ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn check_summary(self, summary: RetentionCatalogSummary) -> Result<()> {
+        let live = summary
+            .total
+            .checked_sub(summary.counts.reclaimed)
+            .ok_or_else(|| {
+                StableError::new(
+                    "RETENTION_CATALOG_STATISTICS",
+                    "reclaimed exceeds catalog history",
+                )
+            })?;
+        for (name, actual, maximum) in [
+            (
+                "history generations",
+                summary.total,
+                self.maximum_history_generations,
+            ),
+            ("live generations", live, self.maximum_live_generations),
+            (
+                "building generations",
+                summary.counts.building,
+                self.maximum_building_generations,
+            ),
+            (
+                "provider config bytes",
+                summary.provider_config_bytes,
+                self.maximum_provider_config_bytes,
+            ),
+        ] {
+            if actual > maximum {
+                return Err(StableError {
+                    code: "RETENTION_CATALOG_LIMIT_EXCEEDED".into(),
+                    message: format!(
+                        "retention catalog {name}: {actual} exceeds configured maximum {maximum}; reclaim only releases live entries, not history/config"
+                    ),
+                    retryable: true,
+                });
+            }
         }
         Ok(())
     }

@@ -8,8 +8,8 @@ use cognivium_types::ProviderId;
 use super::*;
 
 mod continuations;
-mod limits;
 mod failed_discard;
+mod limits;
 mod open_records;
 mod page_contracts;
 mod pages;

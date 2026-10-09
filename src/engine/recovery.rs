@@ -222,7 +222,7 @@ pub(super) fn verify_stream(
         catalog_memory,
     } = resources;
     verification::check_deadline(deadline)?;
-    let mut state = State::with_retention_memory(catalog_memory)?;
+    let mut state = State::for_retention_recovery(catalog_memory, config.retention_catalog_limits)?;
     let history = visit_validated_records(
         config,
         expected,
@@ -246,6 +246,7 @@ pub(super) fn verify_stream(
     );
     verification::check_deadline(deadline)?;
     history?;
+    state.finish_retention_recovery(config.retention_catalog_limits)?;
     Ok(VerificationReport {
         valid: true,
         transaction_count: usize::try_from(state.commit_seq)

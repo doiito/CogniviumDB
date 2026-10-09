@@ -29,9 +29,20 @@ pub(crate) struct State {
 }
 
 impl State {
-    pub(super) fn with_retention_memory(
+    /// Private replay state: monotonic history/config caps remain enforced at
+    /// every prefix; transient counts are validated at the proven final head.
+    pub(super) fn for_retention_recovery(
         parent: &cognivium_common::SharedMemoryBudget,
+        limits: cognivium_retention_catalog::RetentionCatalogLimits,
     ) -> Result<Self> {
+        limits
+            .validate()
+            .map_err(|error| Error::InvalidInput(error.to_string()))?;
+        let replay_limits = cognivium_retention_catalog::RetentionCatalogLimits {
+            maximum_live_generations: limits.maximum_history_generations,
+            maximum_building_generations: limits.maximum_history_generations,
+            ..limits
+        };
         Ok(Self {
             commit_seq: 0,
             knowledge: KnowledgeState::default(),
@@ -41,11 +52,26 @@ impl State {
             catalog: CatalogState {
                 index_catalog: Arc::default(),
                 retention_catalog: Arc::new(
-                    cognivium_retention_catalog::RetentionCatalog::with_memory(parent)
-                        .map_err(retention_catalog::catalog_error)?,
+                    cognivium_retention_catalog::RetentionCatalog::with_memory_and_limits(
+                        parent,
+                        replay_limits,
+                    )
+                    .map_err(retention_catalog::catalog_error)?,
                 ),
                 statistics: StatisticsCatalog::default(),
             },
         })
+    }
+
+    pub(super) fn finish_retention_recovery(
+        &mut self,
+        limits: cognivium_retention_catalog::RetentionCatalogLimits,
+    ) -> Result<()> {
+        Arc::get_mut(&mut self.catalog.retention_catalog)
+            .ok_or_else(|| {
+                corrupt_message("retention replay catalog escaped before final policy admission")
+            })?
+            .set_limits(limits)
+            .map_err(retention_catalog::catalog_error)
     }
 }

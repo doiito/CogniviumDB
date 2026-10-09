@@ -13,6 +13,11 @@ pub(crate) mod statistics;
 pub mod wal;
 pub(crate) mod wire_json;
 
+pub use cognivium_retention_catalog::{
+    DEFAULT_MAX_RETENTION_BUILDING_GENERATIONS, DEFAULT_MAX_RETENTION_CONFIG_BYTES,
+    DEFAULT_MAX_RETENTION_HISTORY_GENERATIONS, DEFAULT_MAX_RETENTION_LIVE_GENERATIONS,
+    RetentionCatalogLimits,
+};
 pub use cognivium_retention_control_api::{
     RetentionGenerationMetadata, RetentionGenerationsRequest, RetentionGenerationsResponse,
     RetentionHealthResponse, RetentionLifecycleState, RetentionReadRequest,

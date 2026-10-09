@@ -409,6 +409,12 @@ impl Database {
             paged_fulltext_io,
             learned_sparse_inference,
             retention_runtime,
+            retention_catalog_limits: self.config.retention_catalog_limits,
+            retention_catalog: state
+                .catalog
+                .retention_catalog
+                .summary()
+                .map_err(retention_catalog::catalog_error)?,
             index_generations_reclaimed_total: self
                 .metrics
                 .index_generations_reclaimed

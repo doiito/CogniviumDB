@@ -434,7 +434,8 @@ impl RecoveryProof {
             head,
         )?;
         let migrate = authority::needs_migration(storage, head)?;
-        let mut state = State::with_retention_memory(catalog_memory)?;
+        let mut state =
+            State::for_retention_recovery(catalog_memory, config.retention_catalog_limits)?;
         let mut projection_source = authority::AuthorityProjectionSourceDigest::empty();
         let mut projection_events = authority::MigrationEventShape::default();
         if let Some(descriptor) = self.pack.clone() {
@@ -507,6 +508,7 @@ impl RecoveryProof {
                 "replay state or projection digest did not reach the validated WAL head",
             ));
         }
+        state.finish_retention_recovery(config.retention_catalog_limits)?;
         memory_ttl::verify_expiration_projection(&state)?;
         if migrate {
             let migration_runtime = migration_runtime.ok_or_else(|| {

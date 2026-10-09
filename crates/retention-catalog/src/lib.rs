@@ -127,6 +127,16 @@ impl RetentionCatalog {
         self.limits
     }
 
+    /// Exclusive operational-policy change. Does not alter durable revision.
+    /// On failure both policy and catalog remain unchanged; old prepared objects
+    /// are rejected if their pinned policy differs at application time.
+    pub fn set_limits(&mut self, limits: RetentionCatalogLimits) -> Result<()> {
+        limits.validate()?;
+        limits.check_summary(self.read()?.summary)?;
+        self.limits = limits;
+        Ok(())
+    }
+
     pub fn memory_usage(&self) -> MemoryUsage {
         self.memory.usage()
     }

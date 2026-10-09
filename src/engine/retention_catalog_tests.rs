@@ -10,6 +10,7 @@ use super::*;
 
 mod backup_inventory;
 pub(in crate::engine) mod failed_discard;
+mod limits;
 mod public_read_foundation;
 pub(in crate::engine) mod reclamation;
 mod resident_memory;

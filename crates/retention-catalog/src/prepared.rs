@@ -13,6 +13,7 @@ enum Kind {
 pub struct PreparedRetentionCatalogMutation {
     identity: Arc<Retained<()>>,
     revision: u64,
+    limits: RetentionCatalogLimits,
     kind: Kind,
     candidate: StoredRecord,
     summary: RetentionCatalogSummary,
@@ -173,7 +174,7 @@ impl RetentionCatalog {
             return Err(stale());
         }
         let mut state = self.write()?;
-        if state.summary.revision != prepared.revision {
+        if state.summary.revision != prepared.revision || self.limits != prepared.limits {
             return Err(stale());
         }
         let generation = prepared.candidate.descriptor.generation;
@@ -193,6 +194,7 @@ impl RetentionCatalog {
         charge: usize,
         edit: impl FnOnce(&mut RetentionGenerationRecord),
     ) -> Result<PreparedRetentionCatalogMutation> {
+        self.limits.check_summary(summary)?;
         let reservation = self.memory.reserve(charge)?;
         let mut record = source.clone();
         edit(&mut record);
@@ -206,6 +208,7 @@ impl RetentionCatalog {
         Ok(PreparedRetentionCatalogMutation {
             identity: self.identity.clone(),
             revision: state.summary.revision,
+            limits: self.limits,
             kind,
             candidate: StoredRecord {
                 record,
@@ -249,6 +252,6 @@ fn ready_summary(summary: RetentionCatalogSummary, bytes: u64) -> Result<Retenti
 fn stale() -> StableError {
     StableError::new(
         "RETENTION_CATALOG_PREPARED_STALE",
-        "prepared retention catalog identity or revision differs",
+        "prepared retention catalog identity, revision or policy differs",
     )
 }
