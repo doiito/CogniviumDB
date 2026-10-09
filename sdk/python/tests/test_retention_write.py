@@ -5,6 +5,7 @@ import copy
 import json
 from collections.abc import Callable
 from dataclasses import FrozenInstanceError, fields
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -147,27 +148,34 @@ def test_invalid_generation_key_deadline_type_provider_options_and_failure_code_
     )
     actions: list[Callable[[], Any]] = []
     for key in ("", " key", "key ", "bad\n", "x" * 513, None, 1):
-        actions.append(lambda key=key: sdk.build_retention_generation(1, idempotency_key=key))
+        actions.append(partial(sdk.build_retention_generation, 1, idempotency_key=key))
     for value in (0, -1, True, 1.5, MAX + 1, "1", None):
+        actions.append(partial(sdk.build_retention_generation, value, idempotency_key="key"))
         actions.append(
-            lambda value=value: sdk.build_retention_generation(value, idempotency_key="key")
-        )
-        actions.append(
-            lambda value=value: sdk.fail_retention_generation(
-                value, RetentionFailRequest("BUILD_FAILED"), idempotency_key="key"
+            partial(
+                sdk.fail_retention_generation,
+                value,
+                RetentionFailRequest("BUILD_FAILED"),
+                idempotency_key="key",
             )
         )
     for value in (0, 604800001):
         actions.append(
-            lambda value=value: sdk.build_retention_generation(
-                1, RetentionBuildRequest(deadline_ms=value), idempotency_key="key"
+            partial(
+                sdk.build_retention_generation,
+                1,
+                RetentionBuildRequest(deadline_ms=value),
+                idempotency_key="key",
             )
         )
     for field in fields(RetentionBuildRequest):
         if field.name != "maximum_external_scratch_bytes":
             actions.append(
-                lambda name=field.name: sdk.build_retention_generation(
-                    1, RetentionBuildRequest(**{name: 0}), idempotency_key="key"
+                partial(
+                    sdk.build_retention_generation,
+                    1,
+                    RetentionBuildRequest(**{field.name: 0}),
+                    idempotency_key="key",
                 )
             )
     for raw in (
@@ -181,27 +189,29 @@ def test_invalid_generation_key_deadline_type_provider_options_and_failure_code_
         "",
     ):
         actions.append(
-            lambda raw=raw: sdk.register_retention_generation(
-                RetentionRegisterRequest("retention.paged", raw), idempotency_key="key"
+            partial(
+                sdk.register_retention_generation,
+                RetentionRegisterRequest("retention.paged", raw),
+                idempotency_key="key",
             )
         )
     for provider in ("", "x" * 129, "../path", "中文", 1):
         actions.append(
-            lambda provider=provider: sdk.register_retention_generation(
-                RetentionRegisterRequest(provider, "{}"), idempotency_key="key"
+            partial(
+                sdk.register_retention_generation,
+                RetentionRegisterRequest(provider, "{}"),
+                idempotency_key="key",
             )
         )
     for code in ("", "bad", "X" * 65, "BAD\n", 1):
         actions.append(
-            lambda code=code: sdk.fail_retention_generation(
-                1, RetentionFailRequest(code), idempotency_key="key"
+            partial(
+                sdk.fail_retention_generation, 1, RetentionFailRequest(code), idempotency_key="key"
             )
         )
     for timeout in (0, -1, float("nan"), True, "bad", _config().request_timeout + 1):
         actions.append(
-            lambda timeout=timeout: sdk.build_retention_generation(
-                1, idempotency_key="key", timeout=timeout
-            )
+            partial(sdk.build_retention_generation, 1, idempotency_key="key", timeout=timeout)
         )
     actions.append(lambda: sdk.build_retention_generation(1, {}, idempotency_key="key"))
     for action in actions:
