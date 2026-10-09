@@ -8,6 +8,13 @@ pub use cognivium_retention_api::{
 };
 use serde::{Deserialize, Serialize};
 
+mod write;
+pub use write::{
+    MAX_RETENTION_WRITE_BODY_BYTES, MAX_RETENTION_WRITE_OPTIONS_BYTES,
+    MAX_RETENTION_WRITE_TIMEOUT_MILLIS, RetentionFailRequest, RetentionRegisterRequest,
+    RetentionWriteResponse,
+};
+
 pub const MAX_RETENTION_QUERY_BYTES: usize = 4096;
 pub const MAX_RETENTION_OUTPUT_BYTES: usize = 128 * 1024;
 pub const RETENTION_RESPONSE_ENVELOPE_UPPER_BYTES: usize = 768;

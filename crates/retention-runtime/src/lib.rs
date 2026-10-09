@@ -5,6 +5,7 @@ mod build;
 mod build_contract;
 mod factory;
 mod open;
+mod options;
 mod registry;
 
 pub use bind::{BoundRetentionConfiguration, RetentionBindRequest, RetentionConfiguration};
@@ -18,6 +19,7 @@ pub use factory::{
     RetentionOpenMemoryPlan, RetentionOpenPlan, RetentionOpenRequest,
 };
 pub use open::{PreparedRetentionOpen, RETENTION_ARTIFACT_INDEX_ID, RetentionArtifactOpenBinding};
+pub use options::CanonicalRetentionOptions;
 pub use registry::{
     MAX_RETENTION_FACTORIES, RetentionFactoryRegistry, RetentionFactoryRegistryBuilder,
 };

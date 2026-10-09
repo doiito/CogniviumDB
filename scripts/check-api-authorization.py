@@ -38,6 +38,7 @@ ACTION_EXTRACTORS = {
     "DeletionGovern",
     "ReplicationRead",
     "RetentionRead",
+    "RetentionManage",
 }
 
 

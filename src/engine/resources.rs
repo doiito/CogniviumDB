@@ -528,6 +528,7 @@ impl Database {
             version,
             tenant,
             Some(request_digest),
+            None,
         )
         .map(|(response, _)| response)
     }
@@ -554,6 +555,7 @@ impl Database {
             version,
             tenant,
             Some(request_digest),
+            None,
         )
     }
 
@@ -579,12 +581,13 @@ impl Database {
             version,
             audit_subject,
             None,
+            None,
         )
         .map(|(response, _)| response)
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn commit_integration_as_with_request_digest(
+    pub(super) fn commit_integration_as_with_request_digest(
         &self,
         tenant: &str,
         idempotency_key: &str,
@@ -595,7 +598,9 @@ impl Database {
         version: u64,
         audit_subject: &str,
         request_digest: Option<String>,
+        deadline: Option<Deadline>,
     ) -> Result<(ManagedWriteResponse, ArtifactReconcileReport)> {
+        verification::check_deadline(deadline)?;
         if audit_subject.trim() != audit_subject
             || audit_subject.is_empty()
             || audit_subject.len() > 512
@@ -660,6 +665,9 @@ impl Database {
         if let Some(batch) = &reclamation {
             batch.check_ready()?;
         }
+        // Last cancellation boundary. Once WAL starts, finish/fence the durable
+        // operation instead of abandoning apply because the deadline elapsed.
+        verification::check_deadline(deadline)?;
         self.append_wal_record(&durable)?;
         self.publish_prepared_record(prepared, seq);
         let mut state = self.state.write().map_err(lock_error)?;

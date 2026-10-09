@@ -14,7 +14,7 @@ const MAX_ENTRIES: usize = 4_096;
 const MAX_KEY_BYTES: usize = 512;
 const MAX_ID_BYTES: usize = 128;
 const LEGACY_OWNER_CAPABILITIES: u64 = (1_u64 << 24) - 1;
-const ALL_CAPABILITIES: u64 = (1_u64 << 28) - 1;
+const ALL_CAPABILITIES: u64 = (1_u64 << 29) - 1;
 
 #[derive(Clone)]
 pub struct ApiKeys {

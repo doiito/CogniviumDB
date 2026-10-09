@@ -19,11 +19,14 @@ pub use cognivium_retention_catalog::{
     RetentionCatalogLimits,
 };
 pub use cognivium_retention_control_api::{
-    RetentionGenerationMetadata, RetentionGenerationsRequest, RetentionGenerationsResponse,
-    RetentionHealthResponse, RetentionLifecycleState, RetentionReadRequest,
-    RetentionReadRuntimePhase,
+    RetentionFailRequest, RetentionGenerationMetadata, RetentionGenerationsRequest,
+    RetentionGenerationsResponse, RetentionHealthResponse, RetentionLifecycleState,
+    RetentionReadRequest, RetentionReadRuntimePhase, RetentionRegisterRequest,
+    RetentionWriteResponse,
 };
-pub use engine::{RetentionGenerationsPage, RetentionReadScope};
+pub use engine::{
+    RetentionGenerationsPage, RetentionManageScope, RetentionReadScope, RetentionWriteReceipt,
+};
 
 pub use cognivium_common::{Deadline, SharedMemoryBudget};
 pub use cognivium_index_ordered::{

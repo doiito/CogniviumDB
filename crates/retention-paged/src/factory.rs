@@ -63,6 +63,36 @@ impl PagedRetentionFactory {
 }
 
 impl RetentionGenerationFactory for PagedRetentionFactory {
+    fn canonicalize_options(
+        &self,
+        bytes: &[u8],
+        deadline: cognivium_common::Deadline,
+    ) -> Result<Vec<u8>> {
+        deadline.check()?;
+        if bytes.is_empty() || bytes.len() > MAX_RETENTION_CONFIG_BYTES {
+            return Err(StableError::new(
+                "PAGED_RETENTION_OPTIONS",
+                "retention options length is invalid",
+            ));
+        }
+        let options: PagedRetentionOptions = serde_json::from_slice(bytes).map_err(|_| {
+            StableError::new("PAGED_RETENTION_OPTIONS", "retention options are invalid")
+        })?;
+        if options.version != 1 {
+            return Err(StableError::new(
+                "PAGED_RETENTION_OPTIONS",
+                "retention options version is unsupported",
+            ));
+        }
+        let canonical = serde_json::to_vec(&options).map_err(|_| {
+            StableError::new(
+                "PAGED_RETENTION_OPTIONS",
+                "retention options encoding failed",
+            )
+        })?;
+        deadline.check()?;
+        Ok(canonical)
+    }
     fn prepare_build(
         &self,
         request: &cognivium_retention_runtime::RetentionBuildRequest<'_>,

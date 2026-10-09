@@ -429,6 +429,34 @@ components:
     RetentionLifecycleState:
       type: string
       enum: [building, ready, active, retired, reclaimed, failed]
+    RetentionRegisterRequest:
+      type: object
+      additionalProperties: false
+      required: [provider, options]
+      properties:
+        provider: { type: string, minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9_.-]+$' }
+        options:
+          type: object
+          description: Identity-free provider-specific options; strict validation and canonical default expansion by the registered provider. At most 65536 UTF-8 JSON bytes. No generation, head, artifact path or proof accepted.
+        deadline_ms: { type: integer, minimum: 1, maximum: 30000, default: 1000 }
+    RetentionFailRequest:
+      type: object
+      additionalProperties: false
+      required: [failure_code]
+      properties:
+        failure_code: { type: string, minLength: 1, maxLength: 64, pattern: '^[A-Z][A-Z0-9_]*$' }
+        deadline_ms: { type: integer, minimum: 1, maximum: 30000, default: 1000 }
+    RetentionWriteResponse:
+      type: object
+      additionalProperties: false
+      description: Immutable original operation receipt, not current generation state. Replays keep original generation, state, commit and trace even after later failure or reclamation. Unsigned 64-bit values must not be rounded by clients.
+      required: [generation, state, commit_seq, trace_id, idempotent_replay]
+      properties:
+        generation: { type: integer, minimum: 1, maximum: 18446744073709551615 }
+        state: { type: string, enum: [building, failed] }
+        commit_seq: { type: integer, minimum: 1, maximum: 18446744073709551615 }
+        trace_id: { type: string, maxLength: 128 }
+        idempotent_replay: { type: boolean }
     RetentionGenerationMetadata:
       type: object
       additionalProperties: false
@@ -515,6 +543,36 @@ components:
       description: Sensitive Bearer credential for the independent deletion approver.
 paths:
   /v1/retention/generations:
+    post:
+      summary: Register a Building Retention generation at the server's durable head
+      description: Requires explicit retention.manage in true system scope before parsing. This registers only; it does not build, scan, activate or create artifacts. The server assigns generation and freezes a nonzero durable head. Provider options are canonicalized so reordered fields and expanded defaults replay identically. The same key with changed semantics or principal/policy/context conflicts. No query parameters accepted. Body at most 66048 bytes and also subject to the configured server limit. Deadline includes receiving and parsing the body. If a response is lost or expires after commit, retry with the same key and request. Build and other lifecycle write endpoints remain unavailable pending their separate acceptance.
+      x-cognivium-action: retention.manage
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/ProtocolVersion' }
+        - { $ref: '#/components/parameters/Purpose' }
+        - { $ref: '#/components/parameters/Workspace' }
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 512 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RetentionRegisterRequest' }
+      responses:
+        '200':
+          description: Original Building receipt; no-store and exact Content-Length.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RetentionWriteResponse' }
+        '400': { description: Invalid key, body, options, provider, deadline or query. }
+        '401': { description: Missing or invalid credential. }
+        '403': { description: Missing capability or non-system scope. }
+        '408': { description: Absolute deadline exceeded; a committed operation is recovered using the same idempotency key. }
+        '409': { description: Changed idempotent request or no durable source head. }
+        '503': { description: Commit gate busy, shared memory or Catalog quota exhausted, or database fenced/unavailable. }
     get:
       summary: Read a bounded page of database Retention generation metadata
       description: Requires retention.read and the system database scope before query parsing. Unknown or duplicate fields and queries over 4096 raw bytes are rejected. Empty filtered pages can have a continuation; continue until null. A changed catalog, principal, policy, context or process invalidates the cursor with 409 RETENTION_CATALOG_CURSOR; explicitly start again rather than silently mixing revisions. Numeric values are unsigned 64-bit and clients must not round them.
@@ -582,6 +640,42 @@ paths:
         '404': { description: Generation does not exist. }
         '408': { description: Read deadline exceeded. }
         '503': { description: Busy or resource refusal. }
+  /v1/retention/generations/{generation}/fail:
+    post:
+      summary: Mark a Building or Ready Retention generation as Failed
+      description: Requires explicit retention.manage and true system scope before parsing path, headers or body. Failure code is a bounded redacted symbol, not arbitrary error text. Does not delete artifacts. No query parameters accepted. Replays return the original Failed receipt even if the current generation is reclaimed. Deadline includes body reception and parsing; retry lost responses using the same key and request.
+      x-cognivium-action: retention.manage
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/ProtocolVersion' }
+        - { $ref: '#/components/parameters/Purpose' }
+        - { $ref: '#/components/parameters/Workspace' }
+        - in: path
+          name: generation
+          required: true
+          schema: { type: integer, minimum: 1, maximum: 18446744073709551615 }
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 512 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RetentionFailRequest' }
+      responses:
+        '200':
+          description: Original Failed receipt; no-store and exact Content-Length.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RetentionWriteResponse' }
+        '400': { description: Invalid key, generation, body, symbol, deadline or query. }
+        '401': { description: Missing or invalid credential. }
+        '403': { description: Missing capability or non-system scope. }
+        '404': { description: Generation does not exist. }
+        '408': { description: Absolute deadline exceeded; retry with the same key to recover a committed receipt. }
+        '409': { description: Changed idempotent request or generation is not Building/Ready. }
+        '503': { description: Busy, shared memory exhausted or database fenced/unavailable. }
   /v1/retention/health:
     get:
       summary: Observe Retention catalog and installed-runtime state

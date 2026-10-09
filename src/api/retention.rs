@@ -9,7 +9,7 @@ use axum::http::{
     header::{CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE},
 };
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use cognivium_common::{Deadline, MemoryReservation, ResourceBudget};
 use cognivium_retention_control_api::{
     MAX_RETENTION_QUERY_BYTES, RetentionGenerationsRequest, RetentionReadRequest,
@@ -20,9 +20,18 @@ use super::authorization::RetentionRead;
 use super::{ApiError, AppState};
 use crate::Error;
 
+mod write;
+
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
-        .route("/v1/retention/generations", get(generations))
+        .route(
+            "/v1/retention/generations",
+            get(generations).post(write::register_generation),
+        )
+        .route(
+            "/v1/retention/generations/{generation}/fail",
+            post(write::fail_generation),
+        )
         .route("/v1/retention/generations/{generation}", get(generation))
         .route("/v1/retention/health", get(health))
 }

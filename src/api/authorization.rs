@@ -46,10 +46,11 @@ pub enum Action {
     KnowledgeManage,
     ReplicationRead,
     RetentionRead,
+    RetentionManage,
 }
 
 impl Action {
-    pub const ALL: [Self; 28] = [
+    pub const ALL: [Self; 29] = [
         Self::MetricsRead,
         Self::KnowledgeRead,
         Self::KnowledgeWrite,
@@ -78,6 +79,7 @@ impl Action {
         Self::KnowledgeManage,
         Self::ReplicationRead,
         Self::RetentionRead,
+        Self::RetentionManage,
     ];
 
     pub const fn bit(self) -> u64 {
@@ -114,6 +116,7 @@ impl Action {
             Self::KnowledgeManage => "knowledge.manage",
             Self::ReplicationRead => "replication.read",
             Self::RetentionRead => "retention.read",
+            Self::RetentionManage => "retention.manage",
         }
     }
 
@@ -134,7 +137,7 @@ impl Action {
             Self::AuditRead => "audit",
             Self::DeletionGovern => "deletion",
             Self::ReplicationRead => "replication",
-            Self::RetentionRead => "retention",
+            Self::RetentionRead | Self::RetentionManage => "retention",
         }
     }
 
@@ -390,7 +393,9 @@ async fn extract_authorized_header(
                 .authorizer
                 .authorize(credential, &context, now_ms)
                 .and_then(|principal| {
-                    if action == Action::RetentionRead && principal.tenant() != "system" {
+                    if matches!(action, Action::RetentionRead | Action::RetentionManage)
+                        && principal.tenant() != "system"
+                    {
                         Err(AuthorizationDenial::new(DenialReason::ConstraintDenied))
                     } else {
                         Ok(principal)
@@ -487,6 +492,17 @@ action_extractor!(IndexManage, IndexManage);
 action_extractor!(AuditRead, AuditRead);
 action_extractor!(ReplicationRead, ReplicationRead);
 action_extractor!(RetentionRead, RetentionRead);
+action_extractor!(RetentionManage, RetentionManage);
+
+impl RetentionManage {
+    pub(crate) fn scope(&self) -> Result<crate::RetentionManageScope, Error> {
+        crate::RetentionManageScope::new(
+            self.0.subject(),
+            self.0.policy_generation(),
+            *self.0.context_digest(),
+        )
+    }
+}
 
 impl RetentionRead {
     pub(crate) fn scope(&self) -> Result<crate::engine::RetentionReadScope, Error> {

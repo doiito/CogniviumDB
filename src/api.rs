@@ -50,6 +50,7 @@ pub(crate) struct AppState {
     pub(crate) db: Arc<Database>,
     pub(crate) authorizer: SharedAuthorizer,
     readiness: Option<Arc<AtomicBool>>,
+    pub(crate) max_body_bytes: usize,
 }
 
 pub fn router(db: Arc<Database>, keys: ApiKeys, max_body_bytes: usize) -> Router {
@@ -83,6 +84,7 @@ fn router_with_authorizer_and_readiness(
         db,
         authorizer,
         readiness,
+        max_body_bytes,
     };
     Router::new()
         .route("/health/live", get(live))

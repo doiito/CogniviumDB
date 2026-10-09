@@ -3,6 +3,8 @@ use crate::engine::{retention_catalog_tests, test_config};
 use crate::model::IntegrationOperation;
 use std::time::Duration;
 
+mod write;
+
 pub(crate) fn fixture(count: u64) -> (tempfile::TempDir, Arc<Database>) {
     let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
     let db = Arc::new(Database::open(test_config::bounded_database_fixture(root.path())).unwrap());

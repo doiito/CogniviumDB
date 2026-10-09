@@ -93,6 +93,10 @@ pub(in crate::engine) enum RetentionCommitSync {
 }
 
 impl ActiveRetentionRuntime {
+    pub(in crate::engine) fn factory_registry(&self) -> &RetentionFactoryRegistry {
+        &self.registry
+    }
+
     pub(in crate::engine) fn new(
         config: RetentionRuntimeConfig,
         registry: RetentionFactoryRegistry,

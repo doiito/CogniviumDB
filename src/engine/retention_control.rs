@@ -1,5 +1,11 @@
-//! Public bounded read control; durable write orchestration is separate.
+//! Public bounded control; algorithms and durable truth remain behind their SPIs.
+mod fail;
+mod identity;
+mod register;
+mod write;
+pub use identity::RetentionManageScope;
 use std::sync::{Arc, TryLockError};
+pub use write::RetentionWriteReceipt;
 
 use bytes::Bytes;
 use cognivium_common::{Deadline, ResourceBudget, StableError};

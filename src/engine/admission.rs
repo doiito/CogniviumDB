@@ -2,6 +2,26 @@
 use super::*;
 
 impl Database {
+    /// Nonqueueing control admission. Do not replace this with a blocking lock
+    /// or retry loop: caller deadlines include all work before this boundary.
+    pub(super) fn try_lock_commit(&self) -> Result<std::sync::MutexGuard<'_, ()>> {
+        self.ensure_writable()?;
+        self.ensure_commit_ready()?;
+        let guard = self.commit_lock.try_lock().map_err(|error| match error {
+            std::sync::TryLockError::WouldBlock => Error::Backpressure {
+                code: "RETENTION_WRITE_BUSY".into(),
+                message: "database commit gate is busy".into(),
+            },
+            std::sync::TryLockError::Poisoned(_) => Error::RecoveryRequired {
+                code: "DATABASE_RECOVERY_REQUIRED".into(),
+                message: "database commit gate is poisoned".into(),
+            },
+        })?;
+        self.ensure_writable()?;
+        self.ensure_commit_ready()?;
+        Ok(guard)
+    }
+
     pub(super) fn lock_commit(&self) -> Result<std::sync::MutexGuard<'_, ()>> {
         self.ensure_writable()?;
         self.ensure_commit_ready()?;

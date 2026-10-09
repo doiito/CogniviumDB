@@ -226,7 +226,9 @@ mod resources;
 mod retention_catalog;
 mod retention_catalog_admission;
 pub(crate) mod retention_control;
-pub use retention_control::{RetentionGenerationsPage, RetentionReadScope};
+pub use retention_control::{
+    RetentionGenerationsPage, RetentionManageScope, RetentionReadScope, RetentionWriteReceipt,
+};
 #[cfg(test)]
 mod retention_catalog_tests;
 #[allow(dead_code)] // wired into the retention provider publication stage

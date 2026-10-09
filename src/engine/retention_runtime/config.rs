@@ -77,7 +77,7 @@ impl RetentionRuntimeConfig {
         Ok(())
     }
 
-    pub(super) fn delta(self) -> RetentionDeltaLimits {
+    pub(in crate::engine) fn delta(self) -> RetentionDeltaLimits {
         RetentionDeltaLimits {
             maximum_entries: self.maximum_delta_entries,
             maximum_batch_mutations: self.maximum_delta_mutations_per_commit,

@@ -11,6 +11,8 @@ use cognivium_types::{CommitSeq, Generation, ProviderId};
 
 use super::*;
 
+mod canonical;
+
 fn registry(memory: &SharedMemoryBudget) -> RetentionFactoryRegistry {
     let codecs = PageCodecRuntime::with_builtins(memory.child(16 * 1024 * 1024)).unwrap();
     let factory =
