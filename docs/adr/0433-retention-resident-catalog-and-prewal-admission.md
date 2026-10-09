@@ -1,6 +1,6 @@
 # ADR-0433：Retention历史常驻预算与提交前准入
 
-状态：设计批准，实现候选已接线，正向与消费者验收待执行。基线72b279b1。
+状态：实现候选已接线，首批15项L1通过；恢复补充及L2/strict待验。基线72b279b1。
 完整原始生产目标不变。
 
 ## 顺序与必要性
@@ -94,3 +94,10 @@ exit101；修正为2b01fce9后handle9733构建成功、实际反例失败，08:0
 终态101。实际State/WAL已到2，64 KiB配置常驻费用断言失败；不是模拟预算池。
 target/verification/adr-0433.baseline-types.XXIjLo3u保存Cargo JSON、完整命令、
 实际程序SHA及压缩归档；首次失败在adr-0433.baseline.8yY9HI3m保留。
+
+9edca8d9实际handle92647于08:37:35 UTC终态0；共通新1/Catalog新8/Engine新6
+均通过，含原反例、真实Storage/WAL失败退款和真实WAL提交后父池耗尽的应用。
+单元未全部验收，追加原生restore函数低Catalog父额及online verify父池耗尽反例。
+前者明确是实际恢复函数/原WAL，不冒充完整Database::open低全局预算认证。
+标准库节点源按rustc commit 48a229cea核对B=6、split下限5及节点字段，
+原始文件/SHA在admission-l1证据根；费用为保守所有权估计，不是RSS认证。

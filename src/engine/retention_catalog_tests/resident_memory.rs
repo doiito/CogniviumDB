@@ -243,3 +243,81 @@ fn admission_rejects_operation_payload_and_sequence_drift_before_apply() {
     admission.apply(&catalog, &original, 2).unwrap();
     assert_eq!(catalog.summary().unwrap().revision, 1);
 }
+
+#[test]
+fn native_restore_catalog_denial_is_backpressure_and_preserves_durable_prefix() {
+    let directory = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let config = test_config::bounded_database_fixture(directory.path());
+    let db = Database::open(config.clone()).unwrap();
+    db.ingest("tenant-a", "base", super::super::tests::input())
+        .unwrap();
+    let base = db
+        .state
+        .read()
+        .unwrap()
+        .catalog
+        .retention_catalog
+        .memory_usage()
+        .used;
+    attempt(&db, "restore-resident", large_building()).unwrap();
+    drop(db);
+    let storage = LocalStorage::open(directory.path()).unwrap();
+    let mut proof = recovery::RecoveryProof::new(&config.recovery).unwrap();
+    let wal = Wal::open_with_visitor(
+        directory.path(),
+        config.wal.clone(),
+        cognivium_wal::OpenMode::Existing,
+        |record| proof.append(record),
+    )
+    .unwrap();
+    let before = super::reclamation::disk_files(directory.path());
+    let parent = cognivium_common::SharedMemoryBudget::new(base + 64 * 1024 - 1);
+    let replay = memory_consolidation_memory::MemoryConsolidationMemory::new_replay(parent.clone());
+    let error = proof
+        .restore(&config, &wal, &storage, None, &replay, &parent)
+        .unwrap_err();
+    assert!(
+        matches!(error, Error::Backpressure { ref code, .. } if code == "MEMORY_BUDGET_EXCEEDED"),
+        "{error:?}"
+    );
+    assert_eq!(parent.usage().used, 0);
+    assert_eq!(wal.snapshot().head, 2);
+    assert_eq!(storage.head().unwrap(), CommitSeq(2));
+    assert_eq!(super::reclamation::disk_files(directory.path()), before);
+    drop(wal);
+    drop(storage);
+    let reopened = Database::open(config).unwrap();
+    assert_eq!(reopened.state.read().unwrap().commit_seq, 2);
+    let catalog = reopened
+        .state
+        .read()
+        .unwrap()
+        .catalog
+        .retention_catalog
+        .clone();
+    assert!(catalog.memory_usage().used >= base + 64 * 1024);
+    reopened.checkpoint().unwrap();
+    reopened.verify().unwrap();
+}
+
+#[test]
+fn online_verify_cannot_escape_exhausted_original_parent() {
+    let directory = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let db = Database::open(test_config::bounded_database_fixture(directory.path())).unwrap();
+    db.ingest("tenant-a", "base", super::super::tests::input())
+        .unwrap();
+    attempt(&db, "verify-resident", large_building()).unwrap();
+    let catalog = db.state.read().unwrap().catalog.retention_catalog.clone();
+    let original = catalog.memory_usage().used;
+    let parent = db.resource_governor.retained_memory();
+    let held = parent
+        .reserve(parent.usage().limit - parent.usage().used)
+        .unwrap();
+    let error = db.verify().unwrap_err();
+    assert!(matches!(error, Error::Backpressure { .. }), "{error:?}");
+    assert_eq!(catalog.memory_usage().used, original);
+    assert_eq!(db.wal.lock().unwrap().snapshot().head, 2);
+    assert_eq!(db.storage.head().unwrap(), CommitSeq(2));
+    drop(held);
+    db.verify().unwrap();
+}
