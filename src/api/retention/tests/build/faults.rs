@@ -18,7 +18,7 @@ async fn actual_http_ready_wal_error_and_unwind_preserve_fence_and_restart_recov
         assert!(controller.was_triggered());
         let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
         let error: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        if action == FaultAction::Panic {
+        if matches!(action, FaultAction::Panic) {
             assert_eq!(error["code"], "RETENTION_BUILD_WORKER_FAILED");
             assert_eq!(error["retryable"], false);
             assert_eq!(progress(&error).io, None);
