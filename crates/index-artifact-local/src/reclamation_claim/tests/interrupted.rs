@@ -248,7 +248,10 @@ fn escaped_reader_pin_blocks_recovery_then_same_seed_can_be_quarantined() {
     let receipt = held.quarantine("interrupted before Ready").unwrap();
     assert_eq!(
         receipt.moved_bytes,
-        original.values().map(|bytes| bytes.len() as u64).sum::<u64>()
+        original
+            .values()
+            .map(|bytes| bytes.len() as u64)
+            .sum::<u64>()
     );
     let (files, moved) = inventory(fixture.root.path());
     assert_eq!(files, original);
@@ -311,6 +314,73 @@ fn readonly_and_original_scoped_metadata_limit_cannot_escape_into_recovery() {
         drop(scope);
         assert_eq!(memory.usage().used, 0);
     }
+    fixture.no_quarantine();
+    fixture.quiet();
+}
+
+#[test]
+fn missing_eof_probe_and_manifest_memory_refuse_before_content_reads() {
+    let fixture = Fixture::new();
+    let before = fixture.bytes_read();
+    let mut budget = ResourceBudget::new(1, fixture.manifest_len(), deadline());
+    assert_eq!(
+        claim(&fixture, &mut budget).unwrap_err().code,
+        "BUDGET_EXCEEDED"
+    );
+    assert_eq!(fixture.bytes_read(), before);
+    fixture.quiet();
+    let held = claim(&fixture, &mut fixture.budget()).unwrap();
+    let charge = held.reserved_memory_bytes();
+    drop(held);
+    let pressure = fixture
+        .parent
+        .reserve(fixture.parent.usage().limit - charge - 1)
+        .unwrap();
+    let before = fixture.bytes_read();
+    assert_eq!(
+        claim(&fixture, &mut fixture.budget()).unwrap_err().code,
+        "ARTIFACT_MEMORY"
+    );
+    assert_eq!(fixture.bytes_read(), before);
+    assert_eq!(fixture.parent.usage().used, pressure.bytes());
+    drop(pressure);
+    fixture.no_quarantine();
+    fixture.quiet();
+}
+
+#[test]
+fn escaped_recovery_claim_preserves_original_scoped_cap_on_another_thread() {
+    let fixture = Fixture::new();
+    let memory = SharedMemoryBudget::new(OPERATION_OBSERVER_MEMORY_BYTES);
+    let scope = fixture
+        .store
+        .device_io
+        .observe_scoped_operation(
+            &memory,
+            DeviceIoOperationLimits {
+                maximum_admitted_data_bytes: fixture.manifest_len() + 1,
+                maximum_metadata_operations: 8,
+            },
+            deadline(),
+        )
+        .unwrap();
+    let held = scope
+        .run(|| claim(&fixture, &mut fixture.budget()))
+        .unwrap();
+    assert_eq!(scope.receipt().unwrap().metadata_operations, 8);
+    drop(scope);
+    assert_eq!(memory.usage().used, OPERATION_OBSERVER_MEMORY_BYTES);
+    let before = fixture.store.device_io.snapshot().unwrap();
+    let error = std::thread::scope(|threads| {
+        threads
+            .spawn(move || held.quarantine("interrupted"))
+            .join()
+            .unwrap()
+    })
+    .unwrap_err();
+    assert_eq!(error.code, "IO_OPERATION_LIMIT");
+    assert_eq!(fixture.store.device_io.snapshot().unwrap(), before);
+    assert_eq!(memory.usage().used, 0);
     fixture.no_quarantine();
     fixture.quiet();
 }

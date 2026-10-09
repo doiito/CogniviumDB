@@ -6,6 +6,7 @@ use cognivium_retention_runtime::{
     RetentionFactoryRegistryBuilder,
 };
 
+mod interrupted;
 mod reclamation;
 
 fn bounded_options(base_seq: u64) -> Vec<u8> {
