@@ -243,8 +243,10 @@ async fn invalid_static_request_key_options_and_generation_have_zero_network_cal
             .is_err()
         );
     }
-    let mut request = RetentionBuildRequest::default();
-    request.maximum_candidates = 0;
+    let request = RetentionBuildRequest {
+        maximum_candidates: 0,
+        ..Default::default()
+    };
     assert!(
         sdk.build_retention_generation(1, "key", &request)
             .await
