@@ -151,6 +151,11 @@ def test_invalid_generation_key_deadline_type_provider_options_and_failure_code_
         actions.append(
             lambda value=value: sdk.build_retention_generation(value, idempotency_key="key")
         )
+        actions.append(
+            lambda value=value: sdk.fail_retention_generation(
+                value, RetentionFailRequest("BUILD_FAILED"), idempotency_key="key"
+            )
+        )
     for value in (0, 604800001):
         actions.append(
             lambda value=value: sdk.build_retention_generation(

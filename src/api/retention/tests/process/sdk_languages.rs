@@ -2,6 +2,8 @@
 use super::{Daemon, Duration, Path, PathBuf, fixture};
 use std::process::Command;
 
+mod write;
+
 struct Runner {
     program: PathBuf,
     script: PathBuf,

@@ -144,7 +144,7 @@ def register_command(request: RetentionRegisterRequest) -> tuple[Endpoint, bytes
 
 
 def build_command(generation: int, request: RetentionBuildRequest) -> tuple[Endpoint, bytes]:
-    endpoint = _endpoint("build", generation)
+    endpoint = _endpoint("build", _bounded(generation, 1, MAX_U64))
     if type(request) is not RetentionBuildRequest:
         raise InvalidRequestError("expected RetentionBuildRequest")
     fields = asdict(request)
@@ -155,7 +155,7 @@ def build_command(generation: int, request: RetentionBuildRequest) -> tuple[Endp
 
 
 def fail_command(generation: int, request: RetentionFailRequest) -> tuple[Endpoint, bytes]:
-    endpoint = _endpoint("fail", generation)
+    endpoint = _endpoint("fail", _bounded(generation, 1, MAX_U64))
     if type(request) is not RetentionFailRequest:
         raise InvalidRequestError("expected RetentionFailRequest")
     if (
