@@ -724,6 +724,7 @@ fn persistent_artifact_is_scrubbed_caught_up_installed_and_reused_without_second
         })
         .unwrap();
     assert_eq!(exhausted_work.snapshot().unwrap().remaining_candidates, 0);
+    let before_exhausted_publish = io_operation.receipt().unwrap();
     assert_eq!(
         diagnostics
             .observe("exhausted-publish", exhausted_accounts, || {
@@ -733,6 +734,7 @@ fn persistent_artifact_is_scrubbed_caught_up_installed_and_reused_without_second
             .code,
         "BUDGET_EXCEEDED"
     );
+    assert_eq!(io_operation.receipt().unwrap(), before_exhausted_publish);
     assert!(!cognivium_index_api::ArtifactStore::contains(&db.artifact_store, &seed.key).unwrap());
     let published = diagnostics
         .observe("publish-open", accounts, || {
