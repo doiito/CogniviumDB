@@ -16,7 +16,7 @@ impl Drop for Process {
     }
 }
 
-fn verify(program: &Path, path: &Path, log: &Path, maximum: u64) -> (bool, String) {
+fn verify(program: &Path, path: &Path, log: &Path, maximum: u64) -> (u32, bool, String) {
     let stderr = std::fs::File::create(log).unwrap();
     let mut child = Process(
         Command::new(program)
@@ -48,7 +48,26 @@ fn verify(program: &Path, path: &Path, log: &Path, maximum: u64) -> (bool, Strin
         );
         std::thread::sleep(Duration::from_millis(20));
     };
-    (status.success(), std::fs::read_to_string(log).unwrap())
+    (
+        child.0.id(),
+        status.success(),
+        std::fs::read_to_string(log).unwrap(),
+    )
+}
+
+fn assert_owner_and_durable_prefix(data: &Path, mut before: BTreeMap<PathBuf, Digest>, pid: u32) {
+    let mut after = reclamation::disk_files(data);
+    assert_eq!(
+        before.remove(Path::new("LOCK")),
+        Some(Digest::blake3(
+            format!("{}\n", std::process::id()).as_bytes()
+        ))
+    );
+    assert_eq!(
+        after.remove(Path::new("LOCK")),
+        Some(Digest::blake3(format!("{pid}\n").as_bytes()))
+    );
+    assert_eq!(after, before);
 }
 
 #[test]
@@ -61,7 +80,7 @@ fn actual_daemon_validates_cli_before_creation_and_replays_configured_limits() {
     assert!(program.is_absolute() && program.is_file());
     let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
     let absent = root.path().join("absent");
-    let (success, error) = verify(&program, &absent, &root.path().join("invalid.log"), 0);
+    let (_, success, error) = verify(&program, &absent, &root.path().join("invalid.log"), 0);
     assert!(!success);
     assert!(
         error.contains("INVALID_RETENTION_CATALOG_LIMITS"),
@@ -75,13 +94,14 @@ fn actual_daemon_validates_cli_before_creation_and_replays_configured_limits() {
     register(&db, 2);
     drop(db);
     let before = reclamation::disk_files(&data);
-    let (success, error) = verify(&program, &data, &root.path().join("limited.log"), 1);
+    let (pid, success, error) = verify(&program, &data, &root.path().join("limited.log"), 1);
     assert!(!success);
     assert!(
         error.contains("RETENTION_CATALOG_LIMIT_EXCEEDED"),
         "{error}"
     );
-    assert_eq!(reclamation::disk_files(&data), before);
-    let (success, error) = verify(&program, &data, &root.path().join("exact.log"), 2);
+    assert_owner_and_durable_prefix(&data, before.clone(), pid);
+    let (pid, success, error) = verify(&program, &data, &root.path().join("exact.log"), 2);
     assert!(success, "{error}");
+    assert_owner_and_durable_prefix(&data, before, pid);
 }
