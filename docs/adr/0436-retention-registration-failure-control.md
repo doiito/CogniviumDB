@@ -26,6 +26,10 @@ scrub，再贯通五SDK/MCP写helper并做稳定批次L3/N。不把只登记称�
    无provider config/proof；state为原操作Building或Failed，不从当前记录拼响应。
    利用原ManagedWriteResponse.version保存原generation，核对原id及version；
    即使登记后已Failed/Reclaimed，同key仍返回原Building收据和原commit/trace。
+   原生方法返回拥有预付费用的RetentionWriteReceipt，view借用上述DTO，Serialize
+   不复制；提交前从原control子池保留1024B响应owner及16KiB请求元数据，最后
+   receipt/body owner释放才退款，不在WAL后才发现无法准入响应。请求摘要采用
+   长度分帧BLAKE3流式输入，避免把64KiB options编码成数倍大的整数数组。
 4. engine/retention_control下拆identity/write/register/fail模块，不扩充engine.rs
    算法。共享请求摘要按操作版本、管理身份摘要、规范选项或generation/code及
    全部语义限制域分离。身份为受信嵌入式RetentionManageScope，包含实际subject、
