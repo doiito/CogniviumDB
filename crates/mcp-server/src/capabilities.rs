@@ -8,6 +8,9 @@ use serde_json::{Map, Value, json};
 pub use crate::retention_read::{
     RETENTION_GENERATION_TOOL, RETENTION_GENERATIONS_TOOL, RETENTION_HEALTH_TOOL,
 };
+pub use crate::retention_write::{
+    RETENTION_BUILD_TOOL, RETENTION_FAIL_TOOL, RETENTION_REGISTER_TOOL,
+};
 
 pub const MCP_PROTOCOL_REVISION: &str = "2026-07-28";
 pub const CAPABILITIES_URI: &str = "cognivium://server/capabilities";
@@ -39,6 +42,9 @@ pub const ALL_TOOLS: &[&str] = &[
     RETENTION_GENERATIONS_TOOL,
     RETENTION_GENERATION_TOOL,
     RETENTION_HEALTH_TOOL,
+    RETENTION_REGISTER_TOOL,
+    RETENTION_BUILD_TOOL,
+    RETENTION_FAIL_TOOL,
 ];
 
 pub const DEFAULT_TOOLS: &[&str] = &[
@@ -170,6 +176,7 @@ fn tool_definitions() -> Vec<Tool> {
         ),
     ];
     tools.extend(crate::retention_read::definitions());
+    tools.extend(crate::retention_write::definitions());
     tools
 }
 
@@ -296,7 +303,11 @@ pub(crate) fn read_tool(
         )
 }
 
-fn write_tool(name: &'static str, description: &'static str, schema: Arc<JsonObject>) -> Tool {
+pub(crate) fn write_tool(
+    name: &'static str,
+    description: &'static str,
+    schema: Arc<JsonObject>,
+) -> Tool {
     Tool::new(name, description, schema)
         .with_raw_output_schema(output_schema())
         .with_annotations(

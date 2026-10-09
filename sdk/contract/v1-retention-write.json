@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "endpoints": [
+    {"method": "POST", "path": "/v1/retention/generations", "state": "building"},
+    {"method": "POST", "path": "/v1/retention/generations/18446744073709551615/build", "state": "ready"},
+    {"method": "POST", "path": "/v1/retention/generations/18446744073709551615/fail", "state": "failed"}
+  ],
+  "register_request": {"provider": "retention.paged", "options": {"version": 1}, "deadline_ms": 1000},
+  "build_request": {"maximum_external_scratch_bytes": 0},
+  "fail_request": {"failure_code": "BUILD_FAILED", "deadline_ms": 1000},
+  "building": {"generation": 18446744073709551615, "state": "building", "commit_seq": 18446744073709551615, "trace_id": "retention-write-trace", "idempotent_replay": true},
+  "ready": {"generation": 18446744073709551615, "state": "ready", "commit_seq": 18446744073709551615, "trace_id": "retention-write-trace", "idempotent_replay": true},
+  "failed": {"generation": 18446744073709551615, "state": "failed", "commit_seq": 18446744073709551615, "trace_id": "retention-write-trace", "idempotent_replay": true},
+  "progress": {
+    "version": 1,
+    "recovered_publication_bytes": 18446744073709551615,
+    "remaining_candidates": 0,
+    "remaining_logical_io_bytes": 18446744073709551615,
+    "io": {
+      "admitted_data_bytes": 18446744073709551615,
+      "data_operations": 18446744073709551615,
+      "completed_data_bytes": 18446744073709551615,
+      "completed_read_bytes": 18446744073709551615,
+      "completed_write_bytes": 18446744073709551615,
+      "completed_unclassified_bytes": 18446744073709551615,
+      "metadata_operations": 18446744073709551615,
+      "bootstrap_metadata_operations": 18446744073709551615,
+      "failed_operations": 18446744073709551615,
+      "cancelled_operations": 18446744073709551615
+    }
+  },
+  "build_error": {"code": "IO_OPERATION_LIMIT", "retryable": true, "message": "sensitive upstream detail", "trace_id": "build-error-trace", "details": {}}
+}

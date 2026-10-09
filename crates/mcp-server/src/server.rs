@@ -22,7 +22,8 @@ use crate::capabilities::{
     CAPABILITIES_URI, CapabilityCatalog, GRAPH_RAG_TOOL, HEALTH_URI, INGEST_TOOL,
     MEMORY_CONSOLIDATE_TOOL, MEMORY_FEEDBACK_RECORD_TOOL, MEMORY_FEEDBACK_REVIEWED_TOOL,
     MEMORY_FEEDBACK_SEARCH_TOOL, MEMORY_SEARCH_TOOL, MEMORY_UPSERT_TOOL, QUERY_TOOL,
-    RETENTION_GENERATION_TOOL, RETENTION_GENERATIONS_TOOL, RETENTION_HEALTH_TOOL,
+    RETENTION_BUILD_TOOL, RETENTION_FAIL_TOOL, RETENTION_GENERATION_TOOL,
+    RETENTION_GENERATIONS_TOOL, RETENTION_HEALTH_TOOL, RETENTION_REGISTER_TOOL,
     SEMANTIC_EXPORT_TOOL, TOOL_SCHEMAS_URI,
 };
 use crate::config::McpConfig;
@@ -129,6 +130,14 @@ impl CogniviumMcpServer {
                     crate::retention_read::dispatch(&self.adapter, request.name.as_ref(), arguments)
                         .await
                 }
+                RETENTION_REGISTER_TOOL | RETENTION_BUILD_TOOL | RETENTION_FAIL_TOOL => {
+                    crate::retention_write::dispatch(
+                        &self.adapter,
+                        request.name.as_ref(),
+                        arguments,
+                    )
+                    .await
+                }
                 QUERY_TOOL => {
                     let args = decode_read(arguments)?;
                     self.adapter.query(&args.request).await
@@ -229,8 +238,15 @@ impl CogniviumMcpServer {
                 return Ok(tool_error("DEADLINE_EXCEEDED", true, None));
             }
             Ok(Err(error)) => {
-                let result = client_error_result(&error);
+                let mut result = client_error_result(&error);
+                if request.name == RETENTION_BUILD_TOOL {
+                    result = crate::retention_write::decorate_error(result, &error);
+                }
                 let bytes = serde_json::to_vec(&result).map_or(0, |value| value.len());
+                if bytes > self.max_result_bytes {
+                    audit.finish("error_result_too_large", bytes);
+                    return Ok(tool_error("RESULT_TOO_LARGE", true, None));
+                }
                 audit.finish("error", bytes);
                 return Ok(result);
             }

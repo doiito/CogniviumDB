@@ -404,7 +404,7 @@ impl Client {
     }
 }
 
-fn keyed(idempotency_key: impl Into<String>) -> RequestOptions {
+pub(crate) fn keyed(idempotency_key: impl Into<String>) -> RequestOptions {
     RequestOptions {
         idempotency_key: Some(idempotency_key.into()),
         timeout: None,

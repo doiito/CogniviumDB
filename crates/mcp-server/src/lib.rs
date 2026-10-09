@@ -2,7 +2,9 @@
 
 mod admission;
 mod lifetime;
+mod retention_contract;
 mod retention_read;
+mod retention_write;
 
 #[cfg(feature = "fuzzing")]
 #[doc(hidden)]

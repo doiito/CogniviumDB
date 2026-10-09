@@ -1,11 +1,12 @@
 //! Opt-in database administration reads. MCP u64 values use decimal strings.
+use crate::retention_contract::{closed, decimal_object, decimal_schema, decode, generation};
 use std::sync::Arc;
 
 use cognivium_client::{
     ClientError, RetentionGenerationsRequest, RetentionReadRequest, encode_retention_continuation,
 };
 use rmcp::model::{JsonObject, Tool};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::adapter::CogniviumAdapter;
@@ -99,42 +100,6 @@ pub(crate) async fn dispatch(
     }
 }
 
-fn decode<T: serde::de::DeserializeOwned>(arguments: Value) -> Result<T, ClientError> {
-    serde_json::from_value(arguments)
-        .map_err(|_| ClientError::InvalidRequest("invalid retention tool arguments".to_owned()))
-}
-
-fn generation(value: &str) -> Result<u64, ClientError> {
-    if value.is_empty()
-        || value.len() > 20
-        || value.starts_with('0')
-        || !value.bytes().all(|byte| byte.is_ascii_digit())
-    {
-        return Err(ClientError::InvalidRequest(
-            "generation must be a canonical nonzero u64 decimal string".to_owned(),
-        ));
-    }
-    value
-        .parse()
-        .map_err(|_| ClientError::InvalidRequest("generation exceeds u64".to_owned()))
-}
-
-fn decimal_object<T: Serialize>(value: &T, fields: &[&str]) -> Result<Value, ClientError> {
-    let mut value = serde_json::to_value(value)?;
-    let object = value.as_object_mut().ok_or_else(internal_contract)?;
-    for field in fields {
-        let value = object.get_mut(*field).ok_or_else(internal_contract)?;
-        if !value.is_null() {
-            *value = Value::String(value.as_u64().ok_or_else(internal_contract)?.to_string());
-        }
-    }
-    Ok(value)
-}
-
-fn internal_contract() -> ClientError {
-    ClientError::Protocol("invalid retention MCP output contract".to_owned())
-}
-
 pub(crate) fn definitions() -> Vec<Tool> {
     let description = "Explicit database administration read; requires system scope and retention.read on the bound credential. This observation is not a scrub certificate.";
     let mut list = request_properties();
@@ -203,10 +168,6 @@ fn request_properties() -> Map<String, Value> {
     )])
 }
 
-fn decimal_schema(nullable: bool) -> Value {
-    json!({"type": if nullable { json!(["string", "null"]) } else { json!("string") }, "pattern": "^(0|[1-9][0-9]{0,19})$", "maxLength": 20, "description": "Exact unsigned 64-bit decimal string; never coerce to a floating-point number."})
-}
-
 fn metadata_schema() -> Value {
     let mut fields = Map::new();
     for field in METADATA_U64_FIELDS {
@@ -250,10 +211,6 @@ fn health_schema() -> Arc<JsonObject> {
 fn object_all(fields: Map<String, Value>) -> Value {
     let required = fields.keys().cloned().collect::<Vec<_>>();
     json!({"type": "object", "properties": fields, "required": required, "additionalProperties": false})
-}
-
-fn closed(fields: Map<String, Value>, required: &[&str]) -> Arc<JsonObject> {
-    Arc::new(json!({"type": "object", "properties": fields, "required": required, "additionalProperties": false}).as_object().expect("static object").clone())
 }
 
 #[cfg(test)]

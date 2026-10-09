@@ -7,6 +7,7 @@ mod error;
 mod operations;
 mod retention_endpoint;
 mod retention_read;
+mod retention_write;
 mod semantic_export;
 mod transport;
 
@@ -18,6 +19,10 @@ pub use retention_read::{
     RetentionCatalogContinuation, RetentionGenerationMetadata, RetentionGenerationsRequest,
     RetentionGenerationsResponse, RetentionHealthResponse, RetentionLifecycleState,
     RetentionReadRequest, RetentionReadRuntimePhase, encode_retention_continuation,
+};
+pub use retention_write::{
+    RetentionBuildIoProgress, RetentionBuildProgressResponse, RetentionBuildRequest,
+    RetentionFailRequest, RetentionRegisterRequest, RetentionWriteResponse,
 };
 pub use semantic_export::{SemanticExport, SemanticExportFormat, SemanticExportOptions};
 pub use transport::{
