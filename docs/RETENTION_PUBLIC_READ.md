@@ -1,7 +1,8 @@
 # Retention公共目录读取
 
-当前提供Engine与HTTP只读控制接口，使用[OpenAPI](openapi.yaml)中的严格
-请求/响应合同。完整生命周期写接口及客户端易用封装仍在开发；读取可用
+当前提供Engine、HTTP、Rust网络SDK与显式MCP只读控制接口，使用
+[OpenAPI](openapi.yaml)中的严格请求/响应合同。Python/TypeScript新增读取
+封装、其他语言完整管理面及生命周期写接口仍在开发；读取可用
 不代表构建、激活、回滚、回收、scrub或完整生产认证已经交付。
 
 ## 权限与数据库scope
@@ -45,8 +46,9 @@ metadata不包含配置、路径、摘要或失败文本。health不进行文件
 - 限额/JSON非法400，凭据缺失401、权限/scope拒绝403、期限408；锁忙
   或共享父内存不足503，按原错误envelope的retryable处理，不无限重试。
   游标失效不是自动重试同请求可以修复的临时错误。
-- JSON整数可达u64最大值；JavaScript不得静默舍入generation、revision
-  或commit。SDK将复用既有精度拒绝合同；其 typed 接线尚未交付。
+- HTTP JSON整数可达u64最大值；JavaScript不得静默舍入generation、revision
+  或commit。Rust SDK使用原生u64；MCP输出十进制字符串并封装不透明token。
+  Python/TypeScript的新typed读取接线尚未交付，不直接以JSON.parse舍入token。
 
 请求、页面和输出body共享每数据库上限1MiB的读取池（同时受process父预算
 限制）。正在发送/排队及被克隆的Bytes仍收费，最后body owner释放后才
@@ -58,9 +60,62 @@ metadata不包含配置、路径、摘要或失败文本。health不进行文件
 宿主负责信任边界；HTTP只在真正鉴权及system校验通过后构造Scope。
 返回页拥有reservation，`view()`只借用rows；不得丢弃费用后复制输出。
 
+## Rust网络客户端
+
+`cognivium-client`复用固定Transport与错误envelope；类型化方法不自动重试
+或收集全目录。一次读取及显式下一页：
+
+```rust
+use cognivium_client::{
+    Client, ClientConfig, RetentionGenerationsRequest, RetentionReadRequest,
+    encode_retention_continuation,
+};
+
+let client = Client::new(ClientConfig::builder("https://database.example.com", token)
+    .max_response_bytes(131072).build()?)?;
+let request = RetentionGenerationsRequest { limit: 32, ..Default::default() };
+let first = client.retention_generations(&request).await?;
+if let Some(position) = first.continuation {
+    let next = RetentionGenerationsRequest {
+        continuation: Some(encode_retention_continuation(&position)?),
+        ..request
+    };
+    let second = client.retention_generations(&next).await?;
+    // 本例只读取一次下一页；若继续遍历，调用方显式设置总页/行/工作/时间界。
+}
+let metadata = client.retention_generation(7, RetentionReadRequest::default()).await?;
+let health = client.retention_health(RetentionReadRequest::default()).await?;
+```
+
+`*_with_options`可传入RequestOptions，网络timeout不得延长配置；它与服务端
+deadline_ms是两个不同上限。列表在流读取前收紧为maximum_output_bytes，
+get/health收紧到2048B；均受配置上限约束，并在注入Transport返回后复核。
+严格typed response违约为Protocol；409保留原ServerError，不隐式重开目录。
+
+## MCP管理读取
+
+默认工具不包含全局管理读取，需为专用system/retention.read凭据显式配置：
+
+```bash
+cognivium-mcp --base-url https://database.example.com \
+  --tools cognivium_retention_generations,cognivium_retention_generation,cognivium_retention_health
+```
+
+token只由受保护环境注入；工具开启不能替代服务端权限。list参数为上述
+分页字段的平面对象，health接受`deadline_ms`，get参数例如
+`{"generation":"7","deadline_ms":1000}`，不接受tenant/subject/origin覆盖。
+
+输出metadata/health的所有u64及page revision使用精确十进制字符串；examined
+仍是小整数。`continuation`为字符串或null，直接原样放入下一次list参数，
+不要解析后按浮点数重编码。空rows不是末页。schema从tools/list获取，错误
+继续通过原稳定code/retryable/trace脱敏返回，409不会自动重新扫描。完整MCP
+结果（含content与structuredContent）仍受配置上限，可能拒绝HTTP可容纳的页。
+
 ## 验收边界
 
 26项新增（含真实daemon重启E2E）及107项相关回归通过，见
 [公开读取验证](RETENTION_PUBLIC_READ_VERIFICATION.md)。当前分支未合入主线。
-SDK/MCP、全生命周期写操作、历史常驻预算/Ready恢复、新组合L3、双原生、
+Rust/MCP新增20与相关44唯一用例通过，含真实Client/MCP到daemon及重启
+续页拒绝，详见[客户端验证](RETENTION_CLIENT_MCP_VERIFICATION.md)。
+Python/TypeScript及其他语言新增封装、全生命周期写操作、历史常驻预算/Ready恢复、新组合L3、双原生、
 物理HDD/性能/安全长稳等生产门禁仍开放，execution_ready=false。

@@ -1,7 +1,7 @@
 # MCP Server 使用指南
 
 `cognivium-mcp`把 CogniviumDB 的稳定 HTTP API 暴露为受限的 stdio MCP
-工具与资源。进程不直接打开数据库目录；默认工具全部只读，写工具必须由部署者显式启用。
+工具与资源。进程不直接打开数据库目录；默认工具全部只读，写工具及全局管理读取必须由部署者显式启用。
 
 ## 启动
 
@@ -70,6 +70,14 @@ export COGNIVIUM_API_TOKEN='replace-with-a-scoped-token'
 - `cognivium://server/capabilities`：实际启用的工具和协议版本；
 - `cognivium://server/tool-schemas`：实际启用工具的完整 JSON Schema；
 - `cognivium://server/health`：绑定数据库的实时 readiness。
+
+Retention另有默认关闭的`cognivium_retention_generations`、
+`cognivium_retention_generation`与`cognivium_retention_health`，只在精确
+allowlist中显式启用；daemon仍要求绑定token具有system scope及retention.read。
+get generation及所有输出u64用十进制字符串，continuation返回不透明字符串
+并原样回传，避免Agent宿主浮点数舍入。该health不替代readiness或scrub；
+限额/授权/分页示例见[公共读取](RETENTION_PUBLIC_READ.md)，实际Rust客户端/
+MCP进程/daemon及重启E2E证据见[专项验证](RETENTION_CLIENT_MCP_VERIFICATION.md)。
 
 ## 资源限制与运维
 

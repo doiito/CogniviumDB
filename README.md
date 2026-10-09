@@ -5,8 +5,10 @@ CogniviumDB 是面向 Agent 的证据优先知识数据库。它把实体、原�
 Retention目录已增加Engine/HTTP有界分页、单代metadata和health读取，要求
 专属`retention.read`及system scope，续页绑定授权身份，输出保留父内存费用。
 用法见[公共读取](docs/RETENTION_PUBLIC_READ.md)，范围与真实daemon重启证据见
-[验证](docs/RETENTION_PUBLIC_READ_VERIFICATION.md)。SDK/MCP及完整生命周期写
-控制、双原生/物理HDD等生产认证仍未完成，不将只读接口称为全产品生产就绪。
+[验证](docs/RETENTION_PUBLIC_READ_VERIFICATION.md)。Rust SDK与默认关闭的MCP
+管理读取已接线并通过真实daemon专项，见[客户端验证](docs/RETENTION_CLIENT_MCP_VERIFICATION.md)。
+Python/TypeScript新增封装、完整生命周期写控制、双原生/物理HDD等生产认证
+仍未完成，不将只读接口称为全产品生产就绪。
 
 图分析格式 v2 已接通模块化生产 External 流水线：受治理 run/merge、全局 ordinal 双路 join、磁盘 PageRank/PPR/WCC/社区/中心性/相似度、逐 tenant 有界执行、score/membership 在线 compaction、六文件写后全量回读与 control 封印，以及连续 extent 的 verified range-open/query。[ADR-0206](docs/adr/0206-engine-graph-v2-lifecycle-integration.md)进一步将V2注册到正式Engine与OpenAPI，完成build/activate、stale维护重建、查询I/O硬预算、restart和backup/restore，同时保留V1代际兼容。CRC-32 通过同字节格式的 x86-64/ARM64/portable runtime dispatch，页压缩由版本化 Raw/LZ4/Zstandard registry 提供；`io_uring`、Direct I/O、额外 SIMD 或默认 codec 切换仍必须由目标物理 HDD 与双原生架构 A/B 证明，不使用 `/tmp`/tmpfs 或 warm 虚拟盘结果替代。实现边界和开放门禁见[图分析验证记录](docs/GRAPH_ANALYTICS_VERIFICATION.md)。
 

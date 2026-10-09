@@ -10,6 +10,14 @@
 
 workspace crate 名为 `cognivium-client`。`Client` 提供异步 helper 和低层 `execute`，`Transport` trait 可用于测试、代理或受控运行时集成；默认 transport 使用平台信任根、TLS 1.2+、连接池、有界流式响应读取和单次调用语义。
 
+Retention新增`retention_generations`、`retention_generation`、`retention_health`
+严格typed helper及`*_with_options`；固定续页由`encode_retention_continuation`
+保持u64精度，无隐式重试/全目录收集。扩展fixture为
+`contract/v1-retention-read.json`，目前明确只有Rust/MCP消费者完成，其他语言
+新增读取仍待交付，不冒充现有五语言核心端点已经全覆盖。权限、上限和调用
+示例见[公共读取](../docs/RETENTION_PUBLIC_READ.md)及
+[专项验证](../docs/RETENTION_CLIENT_MCP_VERIFICATION.md)。
+
 ## Go
 
 module 位于 `sdk/go`，最低语言版本为 Go 1.22。每次调用必须传入非空 `context.Context`；调用方取消和 deadline 会传播到网络请求。默认 `net/http` transport 启用 TLS 1.2+、连接池和无重定向策略。进程结束前可调用 `CloseIdleConnections` 回收空闲连接。

@@ -1,7 +1,7 @@
 # ADR-0430：Retention类型化客户端与显式MCP管理读取
 
 - 日期：2026-10-09
-- 状态：Planned，先行设计；实现/验证状态以实际证据更新
+- 状态：Accepted / Rust与MCP读取单元专项通过；其他语言及完整生命周期仍待交付
 - 负责人：当前实现代理
 - 输入：ADR-0429已提供Engine/HTTP list/get/health，分支e5e61e57
 
@@ -84,3 +84,8 @@ health只是轻量观察，不是scrub证书或跨锁原子快照。
 2. L1收敛后一次L2直接消费者，按结果失效范围修正，不无理由重跑整链。
 3. 更新真实证据、README/用法及需求追踪，稳定批次推送；保留未完成项。
 4. 继续Python/TypeScript及其实际客户端E2E，再推进全部生命周期写控制。
+
+实现14dd9ed9、等价style修正14bd148a；20新/44相关共64唯一用例通过，
+含实际Rust/MCP到daemon及重启旧token拒绝，两种strict/static/原cross通过。
+首次strict失败与源码边界保留，6项精确重测不重复计数，详见
+[验证](../RETENTION_CLIENT_MCP_VERIFICATION.md)。未执行全产品L3/N。
