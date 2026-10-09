@@ -196,6 +196,19 @@ impl ResourceBudget {
         self.remaining_candidates
     }
 
+    /// Checks a necessary work allowance without reserving or consuming it.
+    /// Actual work must still be charged; success is not an admission lease.
+    pub fn ensure_candidates(&self, count: usize) -> Result<()> {
+        self.deadline.check()?;
+        if count > self.remaining_candidates {
+            return Err(StableError::new(
+                "BUDGET_EXCEEDED",
+                "candidate budget exceeded",
+            ));
+        }
+        Ok(())
+    }
+
     /// Checks the shared absolute deadline without consuming either budget.
     pub fn check_deadline(&self) -> Result<()> {
         self.deadline.check()
@@ -286,6 +299,37 @@ mod tests {
         assert_eq!(budget.remaining_io_bytes(), 10);
         budget.consume_io(7).unwrap();
         assert_eq!(budget.remaining_io_bytes(), 3);
+    }
+
+    #[test]
+    fn candidate_preflight_is_non_consuming_checked_and_deadline_bound() {
+        let mut budget = ResourceBudget::new(7, 13, Deadline::unbounded());
+        for count in [0, 1, 7] {
+            budget.ensure_candidates(count).unwrap();
+            assert_eq!(budget.remaining_candidates(), 7);
+            assert_eq!(budget.remaining_io_bytes(), 13);
+        }
+        for count in [8, usize::MAX] {
+            assert_eq!(
+                budget.ensure_candidates(count).unwrap_err().code,
+                "BUDGET_EXCEEDED"
+            );
+            assert_eq!(budget.remaining_candidates(), 7);
+        }
+        budget.consume_candidates(7).unwrap();
+        budget.ensure_candidates(0).unwrap();
+        assert_eq!(
+            budget.ensure_candidates(1).unwrap_err().code,
+            "BUDGET_EXCEEDED"
+        );
+        let maximum = ResourceBudget::new(usize::MAX, 0, Deadline::unbounded());
+        maximum.ensure_candidates(usize::MAX).unwrap();
+        let expired = ResourceBudget::new(7, 13, Deadline::after(Duration::ZERO));
+        assert_eq!(
+            expired.ensure_candidates(0).unwrap_err().code,
+            "DEADLINE_EXCEEDED"
+        );
+        assert_eq!(expired.remaining_candidates(), 7);
     }
 
     #[test]

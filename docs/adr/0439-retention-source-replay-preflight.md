@@ -23,7 +23,8 @@ ADR-0438默认并发runtime 28通过/1失败；原10秒用例的exhausted-publis
    不作加法，没有溢出。原consume_candidates保持原行为/错误码。
 2. RetentionGenerationSource新增对象安全preflight_replay(deadline)可选方法，
    缺省仅检查期限。该方法必须只检查驻留状态，不扫描源、不发I/O、不创建
-   文件，不消费预算或延长期限；未知实现不通过猜测行数误拒绝。它不是读取
+   文件，成功不分配，拒绝沿用有界StableError；不消费预算或延长期限。
+   未知实现不通过猜测行数误拒绝。它不是读取
    健康证明、完整源工作计划或预留，不能取代后续每次真实scan的原收费/校验。
 3. Engine AuthorityRetentionGenerationSource实现该方法，在原source_work
    with_budget里检查至少1个candidate，caller与原期限取min。当前governed
@@ -42,7 +43,7 @@ ADR-0438默认并发runtime 28通过/1失败；原10秒用例的exhausted-publis
 ## 细节与性能
 
 common纯O(1)比较；Engine一次原账本try-lock/检查，缺省provider一次期限
-检查。没有新堆分配、registry、Engine提交锁、后台任务或持久格式。预检后
+检查。成功没有新堆分配、registry、Engine提交锁、后台任务或持久格式。预检后
 有竞态是安全的：这里只提前拒绝，实际scan不会被跳过或替换。既有parent
 memory probe仍先执行，不用预检掩盖冻结身份/父内存错误。
 

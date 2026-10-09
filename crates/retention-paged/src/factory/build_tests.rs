@@ -27,6 +27,7 @@ use crate::publication::tests::{
 
 mod frozen;
 mod interrupted;
+mod preflight;
 mod recovery;
 mod scoped_io;
 

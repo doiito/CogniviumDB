@@ -163,6 +163,7 @@ impl PreparedRetentionBuild {
             ));
         }
         drop(self.memory.reserve(self.operation_memory)?);
+        self.source.preflight_replay(self.deadline)?;
         let operation = self.algorithm.into_operation(self.verification.clone())?;
         if operation.producer.plan() != self.plan.workspace {
             return Err(contract("retention producer workspace plan changed"));

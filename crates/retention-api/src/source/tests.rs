@@ -46,6 +46,27 @@ impl RetentionGenerationSource for DefaultSource {
 }
 
 #[test]
+fn default_replay_preflight_checks_deadline_without_starting_a_scan() {
+    let source = DefaultSource {
+        binding: RetentionAuthorityBinding {
+            head: 1,
+            source_digest: Digest::blake3(b"source"),
+        },
+        memory: SharedMemoryBudget::new(1024),
+        calls: AtomicUsize::new(0),
+    };
+    source.preflight_replay(Deadline::unbounded()).unwrap();
+    assert_eq!(
+        source
+            .preflight_replay(Deadline::after(Duration::ZERO))
+            .unwrap_err()
+            .code,
+        "DEADLINE_EXCEEDED"
+    );
+    assert_eq!(source.calls.load(Ordering::Relaxed), 0);
+}
+
+#[test]
 fn generation_source_default_scan_obeys_global_stop_error_and_expiry() {
     for case in 0..4 {
         let source = DefaultSource {
