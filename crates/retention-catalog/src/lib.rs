@@ -3,6 +3,7 @@
 mod continuation;
 mod failed_discard;
 mod generation_batch;
+mod limits;
 mod memory;
 mod open_record;
 mod page;
@@ -14,6 +15,11 @@ mod statistics;
 
 pub use cognivium_retention_api::RetentionLifecycleState;
 pub use failed_discard::{MAX_RETENTION_FAILED_DISCARD_GENERATIONS, RetentionFailedDiscard};
+pub use limits::{
+    DEFAULT_MAX_RETENTION_BUILDING_GENERATIONS, DEFAULT_MAX_RETENTION_CONFIG_BYTES,
+    DEFAULT_MAX_RETENTION_HISTORY_GENERATIONS, DEFAULT_MAX_RETENTION_LIVE_GENERATIONS,
+    RetentionCatalogLimits,
+};
 pub use open_record::RetentionOpenState;
 pub use page::{
     MAX_RETENTION_PAGE_EXAMINED, MAX_RETENTION_PAGE_ROWS, RETENTION_ROW_JSON_UPPER_BYTES,
@@ -88,11 +94,20 @@ pub struct RetentionCatalog {
     identity: Arc<Retained<()>>,
     memory: SharedMemoryBudget,
     cursor_signer: continuation::CursorSigner,
+    limits: RetentionCatalogLimits,
 }
 
 impl RetentionCatalog {
     /// All resident history shares this explicitly supplied parent's hard cap.
     pub fn with_memory(parent: &SharedMemoryBudget) -> Result<Self> {
+        Self::with_memory_and_limits(parent, RetentionCatalogLimits::default())
+    }
+
+    pub fn with_memory_and_limits(
+        parent: &SharedMemoryBudget,
+        limits: RetentionCatalogLimits,
+    ) -> Result<Self> {
+        limits.validate()?;
         let memory = parent.child(parent.usage().limit);
         let identity = Arc::new(Retained::new(
             &memory,
@@ -104,7 +119,12 @@ impl RetentionCatalog {
             identity,
             memory,
             cursor_signer: continuation::CursorSigner::default(),
+            limits,
         })
+    }
+
+    pub fn limits(&self) -> RetentionCatalogLimits {
+        self.limits
     }
 
     pub fn memory_usage(&self) -> MemoryUsage {
