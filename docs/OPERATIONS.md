@@ -38,6 +38,13 @@ Manifest-bound v3 Base/Run inner 在普通重开时只验证路由 metadata 与 
 
 ## 全局资源与设备 I/O 准入
 
+设备`default_wait_millis`从准入调用开始形成绝对期限；空队列也可过期，
+不能把它解释为文件系统服务时间SLA。ADR-0427补齐各class的`timed_out_total`：
+包括未入队拒绝和已保留容量但permit迟到取消。后一种同时计`cancelled_total`，
+二者不能相加统计请求数；操作observer拒绝仍保留独立`IO_OPERATION_*`语义。
+超时不授权延长期限或跳过准入，定位时结合queue、wait/service和实际调度，
+见[计量验证](ADMISSION_TIMEOUT_ACCOUNTING_VERIFICATION.md)。
+
 `--process-retained-memory-bytes` / `COGNIVIUM_PROCESS_RETAINED_MEMORY_BYTES` 默认 4 GiB。storage memtable 的 `--memtable-retained-bytes`、`--page-codec-session-memory-bytes` / `COGNIVIUM_PAGE_CODEC_SESSION_MEMORY_BYTES`（默认 512 MiB）、row-group/filter cache、transient full-group decode、文件 source buffer、lazy metadata/decoded extent/page scratch、writer buffered/encode scratch，以及 Provider 解码/构建/增量变更内存都派生自该父池。启用 adaptive Columnar 或 recovery-pack 压缩时，启动会在创建数据库目录前验证 codec session 上界；cache/source、一个由 `max_decoded_row_group_bytes` 推导的 writer 最坏工作集和索引子池与父池不相容也会预先失败。运行中读额度不足返回可重试 `COLUMNAR_READ_MEMORY`，写额度不足返回可重试 `COLUMNAR_ENCODE_MEMORY`；不在持久写入途中关闭 CRC、跳过列或回退压缩策略。`page_codec_memory.sessions`、row-group resident/transient、filter cache、`source_buffer_memory`、`lazy_extent_memory`、`lazy_decode_memory`、`encode_buffered_memory`、`encode_scratch_memory` 的 used/peak/limit/rejections 与父级 `retained_memory` 同时公开。该计量是 allocation ownership estimate，不是 RSS/cgroup memory；Engine State、调用方最终行/payload/响应缓冲和部分 eager 中间列仍须单列规划。
 
 Engine查询结果和`POST /v1/query`连续JSON响应分别使用`--query-result-memory-bytes` / `COGNIVIUM_QUERY_RESULT_MEMORY_BYTES`与`--query-wire-memory-bytes` / `COGNIVIUM_QUERY_WIRE_MEMORY_BYTES`，默认各256 MiB；两者是同一process父池下的独立child，不是可相加的进程容量。wire编码先无输出精确计数，再按`2 × encoded bytes + 256 B`取得额度，才分配固定buffer并编码；不足返回可重试503/`QUERY_WIRE_MEMORY`，不返回部分body。监控`query_wire_memory.{used,peak,limit}`、admissions/rejections、encoded responses/bytes及allocation/serialization/contract failures；网络body或测试收集的最后`Bytes`仍存活时used必须非零，最后owner释放后应回到并发基线。contract failure表示容量或两遍确定性合同失效，应停止发布并调查平台allocator/serializer，不可通过关闭准入绕过。该域不覆盖其他endpoint、socket/TLS内核或库buffer、客户端复制及查询中间集合，详见[查询 Wire 内存验证](QUERY_WIRE_MEMORY_VERIFICATION.md)。

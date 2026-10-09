@@ -4,6 +4,15 @@
 
 ## 当前状态摘要（2026-10-09）
 
+ADR-0427按f2bbc615先设计，93573ff9旧公共acquire反例真实失败，18a3216e
+补齐未入队及交付前过期的timed_out_total，退队与计量分离，共通交付检查
+保留原期限/退款/取消/唤醒，不增加成功路径时钟或计数操作。新增8、原
+governor102/RecoveryPack21/WAL46共177项通过，9项ignored不计覆盖；两种
+strict/static/原cross于01:16:02 UTC真实终态0，见[计量证据](ADMISSION_TIMEOUT_ACCOUNTING_VERIFICATION.md)。
+原namespace1ms用例未改，本次通过不抵消原间歇性组合失败，也未证明当时
+线程抢占时点。仅准入超时漏计关闭；原1ms/Retired根因、控制/持久清理
+与完整L3/N仍开放。未合入主线，execution_ready=false，完整生产目标不变。
+
 ADR-0426按1ff6e36c先设计，1c00c6b4旧真实锁反例失败，3b4ff88c实现后台
 已修改树原父费独占保护跨窗口保留、原opened identity纯getter及候选绑定；
 namespace仍逐窗释放，未修改busy仍defer，严格oldest合同不变。279f6bbf
@@ -349,6 +358,7 @@ production全目标/全特性构建于11:17:31 UTC退出0；SDK、C ABI及SDK/da
 | 有界隔离根owner ADR-0422 | Partial：原父费O(limit)最老候选堆、ReadDir/pending累计窗口、完整根安全校验后删除、父/候选identity、逐窗口释放保护、同owner ParentSync收据续跑；真实旧sweep已替换全N候选驻留和未治理读取，12新合同及19消费者分段通过，两种strict/static/原cross通过，见[验证](QUARANTINE_ROOT_SWEEP_VERIFICATION.md) | 原历史peak夹具失败保留；无全workspace/production/N。owned能力后续见ADR-0423；后台账户生命周期、busy公平周期/backoff、grace、公开Retention控制、旧fallback/历史预算、原间歇性根因、双原生/真实HDD/断电/L3/N仍开放；未合入主线 |
 | 长期隔离游标操作句柄 ADR-0423 | Partial：先行设计7582a428后5daa195b实现可选 owned SPI、原父预付私有句柄和纯累计progress，store drop/跨线程续跑、extra fee拒绝、Error/panic父屏障、sealed和两窗口账户；38项新/受影响及真实Engine消费者、两种strict/static/原cross通过，见[验证](OWNED_QUARANTINE_SWEEP_VERIFICATION.md) | 后台长期槽、分批busy延后/backoff、全局grace与维护接线后续见ADR-0424，不把static能力当作全部后台能力完成；公开控制/旧fallback/历史预算、原间歇性根因、双原生/真实HDD/断电/L3/N仍开放；未合入主线 |
 | 后台隔离清理与真实维护接线 ADR-0424 | Partial：3d1a58ff先设计，d5bf6596实施；单遍有限批次、未修改busy延后、原账户owned coordinator/纯progress差额、空rebuild维护、五项严格配置和实际daemon worker；新21/相关59项分别通过，四组件两种strict/static/原cross通过，最后实际daemon两项E2E于23:34:10 UTC终态0，见[验证](BACKGROUND_ARTIFACT_PURGE_VERIFICATION.md) | 默认disabled，失败保留且跨阶段不拼全产品通过；协作后到lease的部分删除阻塞后续见ADR-0426；cancel/reset、持久逐代grace、公开Retention HTTP/SDK/MCP、历史预算/Ready、原间歇性根因、新L3/production/N仍开放；旧fallback后续见ADR-0425；未合入主线，execution_ready=false |
+| 设备准入超时完整计量 ADR-0427 | Implemented（专项通过，生产集成待验）：f2bbc615先设计、93573ff9旧漏计反例、18a3216e未入队与共通交付前过期一次计超时，原queue ownership/退款/取消/唤醒不变；新8/相关169项通过、9 ignored，两种strict/static/原cross通过，见[验证](ADMISSION_TIMEOUT_ACCOUNTING_VERIFICATION.md) | 仅该计量缺陷关闭；原namespace1ms未改，单次通过不关闭原间歇性失败。新L3/production/双原生/HDD/性能/N仍开放，未合入，execution_ready=false |
 | 后台已修改树跨窗保护 ADR-0426 | Partial：1ff6e36c先设计、1c00c6b4旧真实锁反例、3b4ff88c保留原父费独占inode至完整收据/父sync，原identity纯getter及候选绑定、未修改defer/严格oldest/逐窗namespace不变；新6/相关68分别通过、两种strict/static/原cross及实际新daemon worker通过，见[验证](BACKGROUND_MUTATION_PROTECTION_VERIFICATION.md) | 协作后到reader阻塞关闭，原编译/反例/strict失败保留；不宣称永久namespace锁、raw改动或退出/取消持久计量完成。公有生命周期/grace/历史预算/Ready、原间歇性根因、新L3/production/N仍开放，未合入，execution_ready=false |
 | 统一治理隔离字节清单 ADR-0425 | Partial：4e946059先设计、1e1d9a57旧漏计反例、2a71fc9f统一rename前64项quantum/4097上限/原账户与可选期限；删除旧树遍历及错误吞没，精确flat或未认证0；新5/相关48分别通过、两种strict/static/原cross通过，最终23:55:07 UTC终态0，见[验证](QUARANTINE_INVENTORY_VERIFICATION.md) | 旧类型/真实反例/夹具失败保留，不拼为全workspace；无deadline仍是原每次准入语义，完整父预算/生命周期/原间歇性根因及新L3/production/N待完成；未合入主线，execution_ready=false |
 | 风险分层回归策略 ADR-0405 | d0ea3b59先行设计；落地L0/L1小改动、L2功能单元、L3稳定批次及N认证调度，见[策略](REGRESSION_STRATEGY.md)；原纯文档差异/引用/链接检查通过。本次复核补充功能批次清单、失败后的影响重测和候选去重规则，本次L0差异/正式文档/链接目标检查通过 | 按468b9b52计划以063d3308合入；本次只细化策略/根规则/追踪，不修改workflow或产品源码，不启动新全量链。CI仍每次push/PR跑双原生quality，自动触发/分片/影响分析待实施；实际节约比例未测量，原测试门槛与全部生产未关闭项不变 |

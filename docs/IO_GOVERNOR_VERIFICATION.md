@@ -2,6 +2,10 @@
 
 本记录对应 ADR-0059～0065、0071～0074 的 Base/Run positioned source、顺序流 adapter、storage Manifest、WAL、recovery pack、backup copy、index artifact、Engine 根元数据、设备 identity registry、storage 发布、元数据生命周期、目录扫描内存与操作级容量清单接入。各 A/B 只量化其声明的局部路径，不代表全进程内存或所有组件 metadata 已经完成。
 
+2026-10-09 ADR-0427补齐未入队及交付前过期的设备超时计量，原期限与
+性能合同不变；177项受影响L1/L2通过、9项ignored，见[专项记录](ADMISSION_TIMEOUT_ACCOUNTING_VERIFICATION.md)。
+该源码没有新性能报告，也不继承本页历史A/B为当前性能通过。
+
 ## 可复现输入
 
 - 基准源码提交：`f09d1fe1eb523ca276bb9c79672e3fde44d68ed0`。

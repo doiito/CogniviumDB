@@ -1,7 +1,7 @@
 # ADR-0427：设备准入超时完整计量
 
 - 日期：2026-10-09
-- 状态：Proposed；先设计，再反例、实现及受影响验证
+- 状态：Accepted；f2bbc615先设计、93573ff9旧反例失败，18a3216e实现及L2通过
 - 基线：9447a106；关联ADR-0059/0164/0375/0413
 
 ## 证据与不改变的合同
@@ -55,3 +55,12 @@ metadata_result_operation，每次操作走acquire_default。它在调用开始�
 
 本功能只关闭设备准入超时漏计，不关闭原1ms/Retired失败、全部生命周期、
 全产品L3或N认证。execution_ready=false，完整生产目标不变。
+
+## 实际执行
+
+93573ff9的公共acquire过期反例于01:10:58 UTC真实终态101：错误码符合合同，
+timed_out_total=0而非1，保留失败及原程序。18a3216e的新增8、原governor102、
+RecoveryPack21、WAL46分别通过，9项可选测试ignored不计覆盖；两种strict、
+fmt/architecture/formal和原ARM64 cross于01:16:02 UTC真实终态0。
+原namespace用例未修改，本次通过不抵消原间歇性组合失败。
+完整输入、程序身份和验证边界见[专项记录](../ADMISSION_TIMEOUT_ACCOUNTING_VERIFICATION.md)。

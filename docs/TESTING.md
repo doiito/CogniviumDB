@@ -13,6 +13,12 @@
 执行前按[日常执行卡](REGRESSION_STRATEGY.md#日常执行卡)选择范围并登记升级理由；
 模块闭环运行受影响E2E，稳定集成才运行全客户端/全配置矩阵。
 
+ADR-0427的`io::timeout_tests`覆盖准入前/交付前超时、队列所有权、原observer
+退款和cap、取消及释放唤醒。新增8项与原governor102/RecoveryPack21/WAL46
+分别通过；L2只排除刚通过的新增8项，未修改或跳过原namespace1ms用例。
+两种strict/static/原cross通过，见[计量记录](ADMISSION_TIMEOUT_ACCOUNTING_VERIFICATION.md)。
+单次namespace通过不抵消原组合失败；本轮未跑无关Engine/SDK/E2E或L3/N。
+
 ADR-0424后台purge专项覆盖Local `quarantine_sweep::background_tests`、API可选
 能力拒绝、Engine `artifact_purge::tests`、daemon `artifact_purge_options::tests`，
 以及`tests/background_purge_e2e.rs`的真实daemon HTTP/重启/自动worker。
