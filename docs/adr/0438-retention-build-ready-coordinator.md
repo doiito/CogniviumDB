@@ -82,6 +82,17 @@ reservation；保留独立隔离moved_bytes及实际I/O，不把物理动作伪�
 
 ## 验证卡
 
+补充细节：精准Storage prepare后过期采用仅cfg(test)的Engine一次性暂停槽，
+resources在实际prepare返回后、原最后期限检查前调用；默认产品与daemon编译
+没有该字段/调用/开销。槽用有界channel进入/释放、30秒测试夹具等待上限，取出
+后不持槽锁等待。用原caller绝对期限等待到期，再释放，验证register/fail/build
+三真实原生入口均不追加WAL、退款prepared write、同key可重试。公共生产提交
+逻辑不改，不用WAL AppendBegin代替已经错过取消点的暂停。因触及共通提交测试
+接线，L2补原Engine WAL/publication及Integration直接消费者；不重跑未变组件
+WAL/Storage全量。已有首轮错误保留：空表夹具违反retention成对字段，及native
+Panic后测试再次取已poison的WAL Mutex；后者改用注入前捕获的controller clone，
+不修改产品poison/fence/恢复逻辑、故障点或样本。
+
 负责人主代理；影响control DTO、Engine build协调/exports。直接消费者为原
 Registry/Paged factory/source/scratch/artifact store、Catalog/WAL/Storage、
 恢复/backup/审计/幂等和后续HTTP/SDK。没有运行中链；保留main用户.gitignore。
