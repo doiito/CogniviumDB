@@ -60,3 +60,18 @@ rename/sync沿用已捕获scoped I/O账户；后续staging/final verification不
   相关L2。无需重复读取SDK、完整workspace/production或无关全产品E2E。
 - 稳定生命周期批次升级L3/N，双原生、HDD、空间压力/真实ENOSPC/断电、30对性能/
   RSS/P99/fuzz/安全/长稳仍保持硬门禁；交叉检查和虚拟盘功能不替代原生/物理认证。
+
+## L2消费者合同补充（2026-10-09，先于测试修正）
+
+dde5afaa的Local全模块实际172通过、1失败、7忽略，287.02秒；失败为原
+drop_unwind_and_caller_deadline_expiry_release_exclusive_without_moving。原错误码
+IO_ADMISSION_TIMEOUT正确，两个完整快照唯一差异是Maintenance timed_out_total
+恰好增加1。ADR-0427已要求未入队的过期请求也计量；原测试仍要求整个快照不变。
+本单元未修改governor/quarantine/namespace，旧测试本体也未变，仅增加child模块声明。
+没有保留可绑定的0427之后、0434之前Local测试程序，不声称已执行旧程序复现。
+
+选择只修测试：期望快照仅增加该计数1，仍精确比较全部其他字段，保留原一秒
+期限、默认并发、错误码、零隔离、owner退款和原制品可读证明；不修改生产计量。
+先补此细节设计，之后精确重测原失败并执行未运行的L2/strict/static/cross范围。
+172个原通过结果按原source/program身份保留，不因测试oracle改变重跑2048目录
+规模门禁；完整链仍记原失败，分阶段通过不能拼为最终HEAD全产品L3。
