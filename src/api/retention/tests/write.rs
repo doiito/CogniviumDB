@@ -109,18 +109,15 @@ async fn explicit_manage_allow_denial_true_system_and_actual_subject_are_enforce
     )
     .await;
     assert_eq!(result["commit_seq"], 2);
-    let state = db.state.read().unwrap();
+    let audits = db.audit("system", 0, 16).unwrap();
     assert_eq!(
-        state
-            .delivery
-            .audits
+        audits
             .iter()
             .find(|event| event.commit_seq == 2)
             .unwrap()
             .subject,
         "admin-http"
     );
-    drop(state);
     assert_eq!(
         app.oneshot(request("/v1/retention/generations/1", "manage"))
             .await

@@ -10,6 +10,7 @@ use super::{KEYS, fixture, token_uri};
 mod client_mcp;
 mod sdk_languages;
 mod sdk_native_languages;
+mod write;
 
 struct Daemon {
     child: Child,
@@ -18,6 +19,16 @@ struct Daemon {
 
 impl Daemon {
     fn start(program: &Path, root: &Path, address: std::net::SocketAddr, run: u8) -> Self {
+        Self::start_with_keys(program, root, address, run, KEYS)
+    }
+
+    fn start_with_keys(
+        program: &Path,
+        root: &Path,
+        address: std::net::SocketAddr,
+        run: u8,
+        keys: &str,
+    ) -> Self {
         let log = root.join(format!("retention-read-daemon-{run}.log"));
         let stdout = std::fs::File::create(&log).unwrap();
         let child = Command::new(program)
@@ -25,7 +36,7 @@ impl Daemon {
             .arg(root)
             .arg("--listen")
             .arg(address.to_string())
-            .env("COGNIVIUM_API_KEYS", KEYS)
+            .env("COGNIVIUM_API_KEYS", keys)
             .env("COGNIVIUM_INDEX_MAINTENANCE_INTERVAL_MS", "0")
             .stdout(stdout.try_clone().unwrap())
             .stderr(stdout)
