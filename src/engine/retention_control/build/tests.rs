@@ -1,8 +1,8 @@
 use super::session::{BuildSession, BuildStart};
 use super::*;
+use crate::Error;
 use crate::engine::{retention_catalog_tests, test_config};
 use crate::model::{ResourcePayload, ResourceWriteRequest};
-use crate::{Error, Result};
 use cognivium_common::{ResourceBudget, SharedMemoryBudget};
 use cognivium_index_api::{ArtifactKey, ArtifactStore};
 use cognivium_retention_catalog::RetentionGenerationRecord;
@@ -16,6 +16,8 @@ mod admission;
 #[cfg(feature = "fault-injection")]
 mod faults;
 mod lifecycle;
+#[cfg(all(unix, feature = "fault-injection"))]
+mod process;
 
 fn scope() -> RetentionManageScope {
     RetentionManageScope::new("build-admin", 7, [5; 32]).unwrap()
@@ -34,7 +36,7 @@ fn resource(id: &str, retained: bool) -> ResourceWriteRequest {
             content_digest: format!("sha256:{id}00000000"),
             mime_type: "text/plain".into(),
             license: None,
-            retention_class: Some("standard".into()),
+            retention_class: retained.then(|| "standard".into()),
             retention_until: retained.then_some(5000),
             legal_hold: false,
         },

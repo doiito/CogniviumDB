@@ -40,6 +40,29 @@ impl BuildSession<'_> {
         if self.prepared.is_none() || self.verified.is_some() {
             return Err(phase_error());
         }
+        self.recover_interrupted()?;
+        let io = self.io.clone();
+        run_engine(&io, || {
+            self.verified = Some(
+                self.prepared
+                    .take()
+                    .ok_or_else(phase_error)?
+                    .publish_and_open(&self.db.artifact_store)
+                    .map_err(runtime_error)?,
+            );
+            Ok(())
+        })
+    }
+
+    /// Separate recovery ownership from rebuilding: completed physical moves
+    /// remain observable even if the next phase cannot run.
+    pub(super) fn recover_interrupted(&mut self) -> Result<()> {
+        if self.prepared.is_none() || self.verified.is_some() {
+            return Err(phase_error());
+        }
+        if self.recovery.is_some() {
+            return Ok(());
+        }
         let io = self.io.clone();
         run_engine(&io, || {
             {
@@ -75,13 +98,6 @@ impl BuildSession<'_> {
                 // Record the move before any later deadline check or rebuild.
                 self.recovery = Some(receipt);
             }
-            self.verified = Some(
-                self.prepared
-                    .take()
-                    .ok_or_else(phase_error)?
-                    .publish_and_open(&self.db.artifact_store)
-                    .map_err(runtime_error)?,
-            );
             Ok(())
         })
     }

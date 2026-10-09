@@ -189,3 +189,117 @@ fn successful_and_failed_output_owners_keep_fees_after_database_drop() {
         assert_eq!(memory.usage().used, 0);
     }
 }
+
+#[test]
+fn recovery_move_survives_later_build_budget_failure_in_owned_error() {
+    let (_root, db) = fixture(true);
+    let manage = scope();
+    {
+        let mut session = pending(&db, &manage, "recover-failure");
+        session.prepare().unwrap();
+        session.publish().unwrap();
+    }
+    let mut session = pending(&db, &manage, "recover-failure");
+    session.prepare().unwrap();
+    session.recover_interrupted().unwrap();
+    let moved = session.progress().recovered_publication_bytes;
+    assert!(moved > 0);
+    session
+        .work
+        .with_budget(|budget| budget.consume_candidates(budget.remaining_candidates()))
+        .unwrap();
+    let error = session.publish().unwrap_err();
+    let failure = session.failure(error);
+    drop(session);
+    assert_eq!(failure.progress().recovered_publication_bytes, moved);
+    assert_eq!(failure.progress().remaining_candidates, Some(0));
+    assert_eq!(record(&db).state, RetentionLifecycleState::Building);
+    assert_eq!(db.metrics().unwrap().commit_seq, 2);
+    assert_eq!(control_memory(&db).usage().used, 1024);
+    drop(failure);
+    assert_eq!(control_memory(&db).usage().used, 0);
+    drop(build(&db, "recover-failure").unwrap());
+}
+
+#[test]
+fn different_seed_final_directory_is_never_adopted_overwritten_or_quarantined() {
+    let (root, db) = fixture(true);
+    let manage = scope();
+    let mut session = pending(&db, &manage, "foreign");
+    session.prepare().unwrap();
+    let mut foreign = session.seed.clone();
+    foreign.config_digest = cognivium_common::Digest::blake3(b"foreign-config");
+    db.artifact_store
+        .publish(
+            foreign,
+            BTreeMap::from([("foreign.bin".into(), b"preserve".to_vec())]),
+        )
+        .unwrap();
+    let files =
+        retention_catalog_tests::reclamation::disk_files(&root.path().join("index-artifacts"));
+    assert!(session.publish().is_err());
+    assert_eq!(session.progress().recovered_publication_bytes, 0);
+    assert_eq!(
+        retention_catalog_tests::reclamation::disk_files(&root.path().join("index-artifacts")),
+        files
+    );
+    assert_eq!(record(&db).state, RetentionLifecycleState::Building);
+    assert_eq!(db.metrics().unwrap().commit_seq, 2);
+}
+
+#[test]
+fn read_only_rejects_even_existing_ready_receipt_before_source_or_device_io() {
+    let (root, db) = fixture(true);
+    drop(build(&db, "read-only").unwrap());
+    drop(db);
+    let mut config = test_config::bounded_database_fixture(root.path());
+    config.access_mode = crate::DatabaseAccessMode::ReadOnlyReplica;
+    let db = Database::open(config).unwrap();
+    let before = durable(&db);
+    let error = build(&db, "read-only").unwrap_err();
+    assert!(
+        matches!(error.error(), Error::CodedConflict { code, .. } if code == "READ_ONLY_REPLICA")
+    );
+    assert_eq!(error.progress(), RetentionBuildProgress::default());
+    assert_eq!(durable(&db), before);
+}
+
+#[test]
+fn server_caps_and_original_control_parent_reject_before_capturing_source() {
+    let (_root, db) = fixture(true);
+    let before = durable(&db);
+    for field in 0..9 {
+        let mut command = request();
+        match field {
+            0 => command.maximum_workspace_bytes = u64::MAX,
+            1 => command.maximum_external_scratch_bytes = u64::MAX,
+            2 => command.maximum_combined_device_bytes = u64::MAX,
+            3 => command.maximum_operation_memory_bytes = u64::MAX,
+            4 => command.maximum_candidates = u64::MAX,
+            5 => command.maximum_logical_io_bytes = u64::MAX,
+            6 => command.maximum_device_io_bytes = u64::MAX,
+            7 => command.maximum_metadata_operations = u64::MAX,
+            _ => command.deadline_ms = db.config.retention_runtime.open_timeout_millis + 1,
+        }
+        let error = db
+            .build_retention_generation(
+                "system",
+                1,
+                "caps",
+                &command,
+                &scope(),
+                Deadline::unbounded(),
+            )
+            .unwrap_err();
+        assert!(matches!(error.error(), Error::InvalidInput(_)));
+        assert_eq!(error.progress(), RetentionBuildProgress::default());
+    }
+    let memory = control_memory(&db);
+    let held = memory.reserve(memory.usage().limit).unwrap();
+    let error = build(&db, "caps").unwrap_err();
+    assert!(matches!(error.error(), Error::Backpressure { .. }));
+    assert_eq!(error.progress(), RetentionBuildProgress::default());
+    drop(held);
+    assert_eq!(durable(&db), before);
+    assert!(!db.artifact_store.contains(&key()).unwrap());
+}
