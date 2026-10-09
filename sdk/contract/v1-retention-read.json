@@ -1,7 +1,7 @@
 {
   "protocol_version": "1",
-  "implemented_consumers": ["rust-client", "rust-mcp", "python-sync", "python-async", "typescript"],
-  "pending_consumers": ["go", "java"],
+  "implemented_consumers": ["rust-client", "rust-mcp", "python-sync", "python-async", "typescript", "go", "java"],
+  "pending_consumers": [],
   "endpoints": [
     {"name": "retention_generations", "method": "GET", "path_and_query": "/v1/retention/generations?limit=64&maximum_examined=256&maximum_output_bytes=32768&deadline_ms=1000", "body": "forbidden", "requires_idempotency": false},
     {"name": "retention_generation", "method": "GET", "path_and_query": "/v1/retention/generations/18446744073709551615?deadline_ms=1000", "body": "forbidden", "requires_idempotency": false},

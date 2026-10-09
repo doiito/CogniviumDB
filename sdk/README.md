@@ -13,8 +13,8 @@ workspace crate 名为 `cognivium-client`。`Client` 提供异步 helper 和低�
 Retention新增`retention_generations`、`retention_generation`、`retention_health`
 严格typed helper及`*_with_options`；固定续页由`encode_retention_continuation`
 保持u64精度，无隐式重试/全目录收集。扩展fixture为
-`contract/v1-retention-read.json`，Rust/MCP及Python sync/async/TypeScript消费者
-已专项通过，Go/Java新增读取仍待交付，不冒充五语言管理端点已经全覆盖。权限、上限和调用
+`contract/v1-retention-read.json`，Rust/MCP、Python sync/async、TypeScript及Go/Java
+消费者已专项通过，不冒充五语言完整管理面已经全覆盖。权限、上限和调用
 示例见[公共读取](../docs/RETENTION_PUBLIC_READ.md)及
 [专项验证](../docs/RETENTION_CLIENT_MCP_VERIFICATION.md)。
 Python返回冻结模型与精确int，TypeScript返回只读模型与精确bigint；两者均
@@ -26,9 +26,26 @@ README，实际sync/async/Node到daemon和重启证据见
 
 module 位于 `sdk/go`，最低语言版本为 Go 1.22。每次调用必须传入非空 `context.Context`；调用方取消和 deadline 会传播到网络请求。默认 `net/http` transport 启用 TLS 1.2+、连接池和无重定向策略。进程结束前可调用 `CloseIdleConnections` 回收空闲连接。
 
+Retention提供`RetentionGenerations/RetentionGeneration/RetentionHealth`及对应
+`WithOptions`。所有u64为uint64，nullable字段为指针；请求nil使用默认值，
+非nil请求须完整有效，建议从`DefaultRetentionGenerationsRequest()`或
+`DefaultRetentionReadRequest()`开始修改。Continuation为字符串指针或nil，
+可直接放回请求。实现没有自动翻页/重试；调用开始时复制请求，调用方仍不得
+与该初始复制并发修改同一个请求。读请求拒绝幂等键/审批，timeout仅收紧。
+
 ## Java 8
 
 源码位于 `sdk/java`，只使用 Java 标准库。发布门禁以当前 JDK 的 `javac --release 8` 编译，并以 `javap` 验证 classfile major version 52。`CogniviumClient` 实现 `AutoCloseable`；调用 `close` 后的新请求会被拒绝。请求体在进入 JDK HTTP 层前已经过硬上限检查，使用有界缓冲发送以确保 401 等错误的结构化正文可读取且不会触发自动重试；响应始终按声明长度和实际读取量双重限流。
+
+Retention提供`retentionGenerations/retentionGeneration/retentionHealth`，
+可追加RequestOptions只收紧网络期限。请求/响应immutable，请求null用默认值，
+`RetentionGenerationsRequest.defaults().withLimit(32)`可组合其他预算/状态/续页。
+所有u64为BigInteger；generation可传BigInteger或规范十进制字符串，不能
+塞入long/double。response的`rows()/revision()/continuation()`显式返回下一页
+位置，rows不可修改，continuation为String或null，不自动重试。新exact模式
+不改变旧raw响应解析；用法及实际服务证据见
+[公共读取](../docs/RETENTION_PUBLIC_READ.md)和
+[Go/Java验证](../docs/RETENTION_GO_JAVA_VERIFICATION.md)。
 
 ## Python 3.10+
 

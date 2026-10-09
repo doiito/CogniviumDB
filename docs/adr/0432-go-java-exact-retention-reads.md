@@ -1,6 +1,8 @@
 # ADR-0432：Go/Java精确Retention读取合同
 
-状态：设计批准，待实现及验收。承接ADR-0429～0431，完整生产目标不变。
+状态：专项已实现并验收；先设计5b2d5b81、实现9b46ee9d、边界补验c277b38a。
+详见[验证记录](../RETENTION_GO_JAVA_VERIFICATION.md)。承接ADR-0429～0431，
+完整生产目标不变，execution_ready=false。
 
 ## 计划与模块边界
 

@@ -2,6 +2,8 @@
 
 日期：2026-10-09。先设计f0d28907/ADR-0431，再实现782ed5fe。
 本读取单元专项通过，完整原始生产目标未完成，execution_ready=false。
+本文下方的Go/Java pending描述属于本轮历史边界；后续ADR-0432已完成
+其新增读取与实际daemon重启验收，当前状态见[Go/Java验证](RETENTION_GO_JAVA_VERIFICATION.md)。
 
 ## 已交付及范围
 

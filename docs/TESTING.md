@@ -13,6 +13,19 @@
 执行前按[日常执行卡](REGRESSION_STRATEGY.md#日常执行卡)选择范围并登记升级理由；
 模块闭环运行受影响E2E，稳定集成才运行全客户端/全配置矩阵。
 
+ADR-0432 Go/Java新读取及真实daemon重启专项已通过，162可枚举不同列项与
+原Java合同、候选/补验边界见[Go/Java验证](RETENTION_GO_JAVA_VERIFICATION.md)。
+日常只跑受影响语言：Go全部tests/vet/race（fixture cwd为sdk/go/cogniviumdb），
+Java --release 8/-Xlint:all/-Werror、class major52、ClientContractTest及
+RetentionContractTest；后者逐项打印PASS，不将main成功冒充未列举覆盖。
+真实入口为
+`api::retention::tests::process::sdk_native_languages::actual_go_and_java_read_catalog_and_reject_restart_cursor`，
+须绑定Cargo实际daemon、Go live绝对程序、Java绝对runtime及编译class目录到
+COGNIVIUM_RETENTION_READ_DAEMON/GO/JAVA/JAVA_CLASSES，以--ignored --exact执行。
+补丁仅变SDK时可逐项验证Rust输入与实际程序SHA不变再复用，不重跑其他SDK；
+最新补验未重复Rust strict/cross。原Go live跳过不是本读取E2E证明，
+最低运行时/双原生/物理HDD/完整生产认证仍开放。
+
 ADR-0431 Python sync/async与TypeScript新读取已专项通过，137不同用例及失败/
 源码/制品边界见[语言SDK验证](RETENTION_LANGUAGE_SDK_VERIFICATION.md)。仅对
 受影响两语言升级完整回归/打包，不运行无关五SDK和workspace整链。

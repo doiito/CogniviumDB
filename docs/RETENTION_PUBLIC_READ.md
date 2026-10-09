@@ -1,7 +1,7 @@
 # Retention公共目录读取
 
-当前提供Engine、HTTP、Rust/Python sync/async/TypeScript网络SDK与显式MCP只读控制接口，使用
-[OpenAPI](openapi.yaml)中的严格请求/响应合同。Go/Java新增读取、其他语言
+当前提供Engine、HTTP、Rust/Go/Java/Python sync/async/TypeScript网络SDK与显式MCP只读控制接口，使用
+[OpenAPI](openapi.yaml)中的严格请求/响应合同。全部语言的
 完整管理面及生命周期写接口仍在开发；读取可用
 不代表构建、激活、回滚、回收、scrub或完整生产认证已经交付。
 
@@ -50,6 +50,7 @@ metadata不包含配置、路径、摘要或失败文本。health不进行文件
   或commit。Rust SDK使用原生u64；MCP输出十进制字符串并封装不透明token。
   Python使用精确int、TypeScript直接从字节解码为bigint；不要通过低层通用
   JSON接口读取这些代际数据，或用JSON.parse/Number重编码token。
+  Go使用uint64，Java使用BigInteger；Java不可使用有符号long代替u64。
 
 请求、页面和输出body共享每数据库上限1MiB的读取池（同时受process父预算
 限制）。正在发送/排队及被克隆的Bytes仍收费，最后body owner释放后才
@@ -127,6 +128,35 @@ revision/epoch/位置推进，不验证MAC，不隐式重试或全部收集。40
 传输前收紧字节预算，并在自定义Transport返回后、协议/JSON解析前复核。
 示例见[Python](../sdk/python/README.md)及[TypeScript](../sdk/typescript/README.md)。
 
+## Go与Java
+
+Go使用`RetentionGenerations(ctx, request)`、`RetentionGeneration(ctx, id, request)`
+及`RetentionHealth(ctx, request)`，可选对应WithOptions；所有u64为uint64。
+请求nil用默认值，非nil须完整有效，建议先取Default函数再修改。
+续页时只原样赋值`request.Continuation = *page.Continuation`并保持State。
+
+Java使用`retentionGenerations(request)`、`retentionGeneration(id, request)`
+及`retentionHealth(request)`，可追加RequestOptions。所有u64为BigInteger，
+generation也可传规范十进制字符串；immutable请求从defaults组合with方法。
+以下是在已有客户端上的一次显式续页，不是无界目录遍历：
+
+```java
+RetentionGenerationsRequest request = RetentionGenerationsRequest.defaults().withLimit(32);
+RetentionGenerationsResponse first = client.retentionGenerations(request);
+if (first.continuation() != null) {
+    RetentionGenerationsResponse second =
+        client.retentionGenerations(request.withContinuation(first.continuation()));
+}
+RetentionGenerationMetadata metadata = client.retentionGeneration("7", null);
+RetentionHealthResponse health = client.retentionHealth(null);
+```
+
+Go空Continuation表示无续页，Java使用null。返回页的空rows不是结束；
+Continuation/continuation为nil/null才代表末页。两者均校验闭合字段、排序、
+filter/work/行数及revision/epoch/位置，不认证MAC，不隐式重试。
+get/health响应cap2048；list采用request预算与配置最小值。409沿用APIError/
+ApiException，取消/总网络timeout与服务工作deadline分开。
+
 ## 验收边界
 
 26项新增（含真实daemon重启E2E）及107项相关回归通过，见
@@ -135,5 +165,6 @@ Rust/MCP新增20与相关44唯一用例通过，含真实Client/MCP到daemon及�
 续页拒绝，详见[客户端验证](RETENTION_CLIENT_MCP_VERIFICATION.md)。
 Python sync/async与TypeScript新增读取及真实重启专项已通过，见
 [语言SDK验证](RETENTION_LANGUAGE_SDK_VERIFICATION.md)。Go/Java新增读取、
+实际重启及162不同列项已专项通过，见[Go/Java验证](RETENTION_GO_JAVA_VERIFICATION.md)。
 全生命周期写操作、历史常驻预算/Ready恢复、新组合L3、双原生、
 物理HDD/性能/安全长稳等生产门禁仍开放，execution_ready=false。
