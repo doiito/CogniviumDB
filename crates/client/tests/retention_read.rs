@@ -86,12 +86,13 @@ async fn typed_get_and_health_preserve_full_u64_and_do_not_transmit_bodies() {
     assert_eq!(metadata.generation, u64::MAX);
     assert_eq!(metadata.target_seq, u64::MAX);
     assert_eq!(metadata.artifact_bytes, None);
-    let requests = observed.requests.lock().unwrap();
-    assert_eq!(requests.len(), 1);
-    assert_eq!(requests[0].max_response_bytes, 2048);
-    assert!(requests[0].body.is_none());
-    assert!(!format!("{:?}", requests[0]).contains("secret-token"));
-    drop(requests);
+    {
+        let requests = observed.requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].max_response_bytes, 2048);
+        assert!(requests[0].body.is_none());
+        assert!(!format!("{:?}", requests[0]).contains("secret-token"));
+    }
     let (health, _) = make_client(&golden["health"], 200, 65536);
     let health = health
         .retention_health(RetentionReadRequest::default())
@@ -325,10 +326,11 @@ async fn explicit_network_timeout_never_extends_configuration_or_changes_server_
         )
         .await
         .unwrap();
-    let requests = observed.requests.lock().unwrap();
-    assert_eq!(requests[0].timeout, Duration::from_millis(10));
-    assert!(requests[0].url.ends_with("?deadline_ms=900"));
-    drop(requests);
+    {
+        let requests = observed.requests.lock().unwrap();
+        assert_eq!(requests[0].timeout, Duration::from_millis(10));
+        assert!(requests[0].url.ends_with("?deadline_ms=900"));
+    }
     assert!(
         client
             .retention_health_with_options(

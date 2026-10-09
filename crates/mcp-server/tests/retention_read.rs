@@ -154,16 +154,17 @@ async fn exact_u64_generation_and_health_are_decimal_strings() {
     assert_eq!(value["target_seq"], u64::MAX.to_string());
     assert_eq!(value["artifact_bytes"], Value::Null);
     assert_eq!(value["has_failure"], false);
-    let requests = observed.requests.lock().unwrap();
-    assert_eq!(requests.len(), 1);
-    assert!(
-        requests[0]
-            .url
-            .contains("/18446744073709551615?deadline_ms=1000")
-    );
-    assert!(requests[0].body.is_none());
-    assert_eq!(requests[0].max_response_bytes, 2048);
-    drop(requests);
+    {
+        let requests = observed.requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert!(
+            requests[0]
+                .url
+                .contains("/18446744073709551615?deadline_ms=1000")
+        );
+        assert!(requests[0].body.is_none());
+        assert_eq!(requests[0].max_response_bytes, 2048);
+    }
     let (health, _) = server(
         fixture()["health"].clone(),
         200,

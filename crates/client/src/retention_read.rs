@@ -90,8 +90,8 @@ impl Client {
             }
             previous = row.generation;
         }
-        if let Some(token) = page.continuation {
-            if token.version != RETENTION_CONTINUATION_VERSION
+        if let Some(token) = page.continuation
+            && (token.version != RETENTION_CONTINUATION_VERSION
                 || token.after_generation <= after
                 || token.after_generation < previous
                 || token.revision != page.revision
@@ -99,10 +99,9 @@ impl Client {
                 || page.examined == 0
                 || input
                     .as_ref()
-                    .is_some_and(|old| old.catalog_epoch != token.catalog_epoch)
-            {
-                return Err(protocol());
-            }
+                    .is_some_and(|old| old.catalog_epoch != token.catalog_epoch))
+        {
+            return Err(protocol());
         }
         Ok(page)
     }
