@@ -86,3 +86,18 @@ replay/checkpoint、backup恢复、verify及daemon配置。旧结果不证明新
 
 风险：有限默认值是新增运维拒绝policy，不是新存储算法；现有超过默认历史的
 部署需明确配置并受原父池约束。需要用户可理解的错误和容量说明，不静默淘汰。
+
+## 实进程锁元数据合同补充（先于测试修正）
+
+15fe0dad的Catalog新9、Engine新8和CLI新3通过；实daemon反例在第三步
+最终配额拒绝后失败。完整文件映射仅LOCK摘要不同，WAL/MANIFEST/CURRENT/
+FORMAT均相同。`initialization::DatabaseLock::acquire_with_mode`原代码在取得
+排他inode锁后truncate/write/sync当前进程ID及换行；新进程正常更换owner，
+与quota无关。本单元未改此代码，不能把同进程重开不变推断成跨进程LOCK不变。
+
+保留失败。仅修进程测试：取得真实child PID，独立严格断言旧LOCK等于父PID
+及换行，新LOCK等于该child PID及换行；只从两边完整文件映射移除这个已证明
+的owner成员，再比较所有其余路径/字节摘要。有效配置成功verify后同样验证
+对应新owner和完整耐久前缀，不能任意忽略其他文件/格式/缺失。无效配置仍须
+根目录不存在，原30秒进程终态期限、准入错误码和父池/并发不改。
+生产实现/原工具链未变化；精确补验原进程反例，再继续未执行L2及strict/static。
