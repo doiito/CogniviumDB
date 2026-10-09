@@ -46,7 +46,8 @@ test("three typed writes preserve exact original receipts, required key and fixe
     assert.equal(receipt.traceId,"retention-write-trace"); assert.ok(Object.isFrozen(receipt));
     assert.equal(transport.requests.length,1);
     const request = transport.requests[0]; assert.ok(request);
-    assert.equal(request.url,"https://db.example"+endpoints[operation]?.path);
+    const expected = endpoints[operation]; assert.ok(expected);
+    assert.equal(request.url,"https://db.example"+expected.path);
     assert.equal(request.method,"POST"); assert.equal(request.headers()["idempotency-key"],"original");
     assert.equal(request.maxResponseBytes,4096); assert.equal(request.timeoutMs,30000);
     assert.ok(!JSON.stringify(request).includes("secret-token"));
@@ -78,7 +79,7 @@ test("nonexact limits, invalid keys, identifiers, timeouts and typed fields caus
   const limits = ["maximumWorkspaceBytes","maximumExternalScratchBytes","maximumCombinedDeviceBytes","maximumOperationMemoryBytes",
     "maximumCandidates","maximumLogicalIoBytes","maximumDeviceIoBytes","maximumMetadataOperations"];
   for (const name of limits) for (const value of [1,true,null,"1",-1n,max+1n,...(name === "maximumExternalScratchBytes" ? [] : [0n])]) {
-    await assert.rejects(sdk.buildRetentionGeneration(1,{[name]:value} as RetentionBuildRequest,{idempotencyKey:"key"}),InvalidRequestError);
+    await assert.rejects(sdk.buildRetentionGeneration(1,{[name]:value},{idempotencyKey:"key"}),InvalidRequestError);
   }
   for (const deadlineMs of [0,604800001,1n,null,true]) await assert.rejects(sdk.buildRetentionGeneration(1,{deadlineMs} as RetentionBuildRequest,{idempotencyKey:"key"}),InvalidRequestError);
   for (const optionsJson of ["[]","{} trailing","x".repeat(65537),'{"x":NaN}','{"x":"\ud800"}','{"x":'+'['.repeat(128)+'0'+']'.repeat(128)+'}',"{", ""]) {
