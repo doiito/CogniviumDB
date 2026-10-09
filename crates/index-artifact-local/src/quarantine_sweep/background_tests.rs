@@ -135,7 +135,7 @@ fn unmutated_active_plan_can_defer_after_lease_is_acquired_between_windows() {
 }
 
 #[test]
-fn mutated_active_plan_is_never_discarded_when_a_later_lease_is_busy() {
+fn mutated_active_plan_retains_exclusive_until_its_durable_receipt() {
     let (_root, store, parent) = fixture(1);
     let mut owner = SweepOwner::begin_background(&store, 100, 1, &mut work(1)).unwrap();
     loop {
@@ -151,13 +151,10 @@ fn mutated_active_plan_is_never_discarded_when_a_later_lease_is_busy() {
     let active = owner.active.as_ref().unwrap();
     let path = active.path.clone();
     assert_eq!(active.cleanup.progress().removed_bytes, 5);
-    let lease =
+    let error =
         GenerationProtection::acquire(&store, &path, FileLockMode::Shared, store.io_context())
-            .unwrap();
-    assert_eq!(
-        owner.advance(&mut work(100)).unwrap_err().code,
-        "ARTIFACT_GENERATION_BUSY"
-    );
+            .unwrap_err();
+    assert_eq!(error.code, "ARTIFACT_GENERATION_BUSY");
     assert!(owner.active.is_some());
     assert_eq!(
         (
@@ -166,7 +163,6 @@ fn mutated_active_plan_is_never_discarded_when_a_later_lease_is_busy() {
         ),
         (0, 0)
     );
-    drop(lease);
     let complete = finish(&mut owner, 1);
     assert_eq!(
         (complete.report.purged, complete.report.purged_bytes),

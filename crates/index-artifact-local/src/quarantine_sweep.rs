@@ -1,4 +1,4 @@
-//! Charged, single-owner root traversal; locks are held for one window only.
+//! Charged root traversal; namespace locks are held for one window only.
 use std::collections::BinaryHeap;
 use std::mem::size_of;
 use std::path::PathBuf;
@@ -52,6 +52,9 @@ struct Active {
     candidate: Candidate,
     path: PathBuf,
     cleanup: TreeCleanup,
+    // Background mutation keeps its original paid inode pin until the durable
+    // receipt; strict oldest mode still releases every generation per window.
+    protection: Option<std::sync::Arc<crate::generation_lock::GenerationProtection>>,
 }
 
 #[derive(Debug)]

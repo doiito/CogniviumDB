@@ -65,21 +65,30 @@ impl SweepOwner<'_> {
                 candidate: self.selected.pop().expect("candidate remained selected"),
                 path,
                 cleanup,
+                protection: None,
             });
             if budget.remaining_candidates() == 0 {
                 return Ok(());
             }
         }
         let active = self.active.as_ref().expect("active tree");
-        let _guard = if let Some(guard) = protected {
+        // Fresh named identity is still governed in every window, including
+        // when we retain only the old lock (not its old I/O deadline).
+        let named = self.named(&active.path, budget)?;
+        if named
+            .as_ref()
+            .is_some_and(|metadata| !active.candidate.identity.matches(metadata))
+        {
+            return Err(error(
+                "ARTIFACT_GENERATION_CHANGED",
+                "active tree identity changed",
+            ));
+        }
+        let guard = if let Some(guard) = protected {
             Some(guard)
-        } else if let Some(metadata) = self.named(&active.path, budget)? {
-            if !active.candidate.identity.matches(&metadata) {
-                return Err(error(
-                    "ARTIFACT_GENERATION_CHANGED",
-                    "active tree identity changed",
-                ));
-            }
+        } else if let Some(guard) = &active.protection {
+            Some(guard.clone())
+        } else if named.is_some() {
             match self.protect(&active.path, budget) {
                 Ok(guard) => Some(guard),
                 Err(error)
@@ -99,9 +108,23 @@ impl SweepOwner<'_> {
             // not reacquire a vanished root or invent a new deletion receipt.
             None
         };
+        if guard
+            .as_ref()
+            .is_some_and(|guard| guard.directory_identity() != active.candidate.identity)
+        {
+            return Err(error(
+                "ARTIFACT_GENERATION_CHANGED",
+                "protected candidate identity changed",
+            ));
+        }
         namespace.revalidate()?;
         let active = self.active.as_mut().expect("retained active tree");
-        let report = active
+        if self.mode == Mode::Background {
+            // Store before the first possible unlink/hook: errors and unwinds
+            // must not allow readers into an already partially removed tree.
+            active.protection = guard;
+        }
+        let result = active
             .cleanup
             .advance(&self.governor, self.context, budget, |_event| {
                 #[cfg(test)]
@@ -110,8 +133,15 @@ impl SweepOwner<'_> {
                     .hit(_event)
                     .map_err(crate::io_error)?;
                 Ok(())
-            })
-            .map_err(map_error)?;
+            });
+        let progress = active.cleanup.progress();
+        if self.mode == Mode::Background
+            && progress.removed_members == 0
+            && !progress.removed_directory
+        {
+            active.protection = None;
+        }
+        let report = result.map_err(map_error)?;
         if report.complete {
             namespace.sync_quarantine(&self.store)?;
             budget.check_deadline()?;

@@ -8,7 +8,7 @@ use cognivium_common::{Deadline, Result};
 use cognivium_file_lock::{FileLockMode, OwnedFileLock};
 use cognivium_resource_governor::{DeviceIoGovernor, IoContext};
 
-use crate::protected_directory::{open as open_directory, same as same_directory};
+use crate::protected_directory::{DirectoryIdentity, open as open_directory};
 use crate::{LocalArtifactStore, error, io, io_error, memory::ArtifactLoadReservation};
 
 #[derive(Debug)]
@@ -19,6 +19,7 @@ pub(crate) struct GenerationProtection {
     deadline: Option<Deadline>,
     device_io: DeviceIoGovernor,
     context: IoContext,
+    identity: DirectoryIdentity,
 }
 
 impl GenerationProtection {
@@ -134,7 +135,7 @@ impl GenerationProtection {
                 TryLockError::Error(value) => io_error(value),
             })
         })?;
-        Self::validate_path_impl(&device_io, directory, &lock, context, deadline)?;
+        let identity = Self::validate_path_impl(&device_io, directory, &lock, context, deadline)?;
         Ok(Arc::new(Self {
             _lock: lock,
             _memory: memory,
@@ -142,6 +143,7 @@ impl GenerationProtection {
             deadline,
             device_io,
             context,
+            identity,
         }))
     }
 
@@ -152,7 +154,7 @@ impl GenerationProtection {
         lock: &OwnedFileLock,
         context: IoContext,
     ) -> Result<()> {
-        Self::validate_path_impl(&store.device_io, directory, lock, context, None)
+        Self::validate_path_impl(&store.device_io, directory, lock, context, None).map(|_| ())
     }
 
     pub(crate) fn require_exclusive_mode(&self) -> Result<()> {
@@ -174,6 +176,12 @@ impl GenerationProtection {
             self.context,
             self.deadline,
         )
+        .map(|_| ())
+    }
+
+    /// Pure identity of the protected inode; does not renew its I/O deadline.
+    pub(crate) fn directory_identity(&self) -> DirectoryIdentity {
+        self.identity
     }
 
     pub(crate) fn deadline(&self) -> Option<Deadline> {
@@ -198,19 +206,20 @@ impl GenerationProtection {
         lock: &OwnedFileLock,
         context: IoContext,
         deadline: Option<Deadline>,
-    ) -> Result<()> {
+    ) -> Result<DirectoryIdentity> {
         let opened =
             io::metadata_with_deadline(device_io, context, deadline, || lock.as_file().metadata())?;
         let named = io::metadata_with_deadline(device_io, context, deadline, || {
             fs::symlink_metadata(directory)
         })?;
-        if !same_directory(&opened, &named) {
-            return Err(error(
-                "ARTIFACT_GENERATION_CHANGED",
-                "artifact generation directory identity changed",
-            ));
-        }
-        Ok(())
+        DirectoryIdentity::from_opened(&opened)
+            .filter(|identity| identity.matches(&named))
+            .ok_or_else(|| {
+                error(
+                    "ARTIFACT_GENERATION_CHANGED",
+                    "artifact generation directory identity changed",
+                )
+            })
     }
 }
 
