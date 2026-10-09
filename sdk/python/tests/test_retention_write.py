@@ -7,7 +7,7 @@ from collections.abc import Callable
 from dataclasses import FrozenInstanceError, fields
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from test_client import FakeAsyncTransport, FakeSyncTransport, _config, _json_response
@@ -199,14 +199,17 @@ def test_invalid_generation_key_deadline_type_provider_options_and_failure_code_
         actions.append(
             partial(
                 sdk.register_retention_generation,
-                RetentionRegisterRequest(provider, "{}"),
+                RetentionRegisterRequest(cast(Any, provider), "{}"),
                 idempotency_key="key",
             )
         )
     for code in ("", "bad", "X" * 65, "BAD\n", 1):
         actions.append(
             partial(
-                sdk.fail_retention_generation, 1, RetentionFailRequest(code), idempotency_key="key"
+                sdk.fail_retention_generation,
+                1,
+                RetentionFailRequest(cast(Any, code)),
+                idempotency_key="key",
             )
         )
     for timeout in (0, -1, float("nan"), True, "bad", _config().request_timeout + 1):
