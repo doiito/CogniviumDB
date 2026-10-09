@@ -13,10 +13,14 @@ workspace crate 名为 `cognivium-client`。`Client` 提供异步 helper 和低�
 Retention新增`retention_generations`、`retention_generation`、`retention_health`
 严格typed helper及`*_with_options`；固定续页由`encode_retention_continuation`
 保持u64精度，无隐式重试/全目录收集。扩展fixture为
-`contract/v1-retention-read.json`，目前明确只有Rust/MCP消费者完成，其他语言
-新增读取仍待交付，不冒充现有五语言核心端点已经全覆盖。权限、上限和调用
+`contract/v1-retention-read.json`，Rust/MCP及Python sync/async/TypeScript消费者
+已专项通过，Go/Java新增读取仍待交付，不冒充五语言管理端点已经全覆盖。权限、上限和调用
 示例见[公共读取](../docs/RETENTION_PUBLIC_READ.md)及
 [专项验证](../docs/RETENTION_CLIENT_MCP_VERIFICATION.md)。
+Python返回冻结模型与精确int，TypeScript返回只读模型与精确bigint；两者均
+提供可原样传回的不透明continuation字符串，不隐式翻页或重试。用法见各包
+README，实际sync/async/Node到daemon和重启证据见
+[跨语言读取验证](../docs/RETENTION_LANGUAGE_SDK_VERIFICATION.md)。
 
 ## Go
 

@@ -4,6 +4,17 @@
 
 ## 当前状态摘要（2026-10-09）
 
+ADR-0431按f0d28907先设计，782ed5fe实现Python sync/async与TypeScript有界
+typed list/get/health、精确int/bigint、不透明token与闭合逻辑合同；新69
+（Python57参数化场景、TS11具名及实际daemon E2E1）和相关68，共137个
+不同用例通过，旧live2跳过不计覆盖。两语言完整严格/打包/离线安装通过；
+真实三客户端重启旧token409，原环境/cwd/沙箱/unused-import失败保留。
+a5a95c11仅删除未使用导入，root strict/static/原cross于04:59:07 UTC
+实际handle10209终态0，详见[语言SDK验证](RETENTION_LANGUAGE_SDK_VERIFICATION.md)。
+新增读取五消费者已专项交付，Go/Java新增读取、全部写生命周期/历史预算/
+Ready、原间歇根因、新L3/production及全部N仍开放；未合主线，
+execution_ready=false。包README更新后的制品另做窄范围复核，不重复行为测试。
+
 ADR-0430按67221a80先设计，14dd9ed9接通Rust SDK严格typed list/get/health、
 Transport前字节收紧及解析前复核、显式续页；MCP三项管理读取默认关闭、
 服务端scope/权限不绕过，u64十进制字符串及不透明续页保护精度。20新增
@@ -11,7 +22,7 @@ Transport前字节收紧及解析前复核、显式续页；MCP三项管理读�
 唯一用例通过。strict首次条件写法失败保留；14bd148a只作等价style/测试guard
 作用域修正，6项精确重测及两种strict/static/原cross于03:16:52 UTC实际
 handle61677终态0，详见[客户端证据](RETENTION_CLIENT_MCP_VERIFICATION.md)。
-Python sync/async、TypeScript及其他语言新增读取、全部写生命周期/历史预算/
+当时Python sync/async、TypeScript及其他语言新增读取、全部写生命周期/历史预算/
 Ready、原间歇性根因、新L3/production及全部N仍开放；未合入主线，
 execution_ready=false，不把读取单元通过等同完整原始生产目标完成。
 
@@ -389,7 +400,8 @@ production全目标/全特性构建于11:17:31 UTC退出0；SDK、C ABI及SDK/da
 | 有界隔离根owner ADR-0422 | Partial：原父费O(limit)最老候选堆、ReadDir/pending累计窗口、完整根安全校验后删除、父/候选identity、逐窗口释放保护、同owner ParentSync收据续跑；真实旧sweep已替换全N候选驻留和未治理读取，12新合同及19消费者分段通过，两种strict/static/原cross通过，见[验证](QUARANTINE_ROOT_SWEEP_VERIFICATION.md) | 原历史peak夹具失败保留；无全workspace/production/N。owned能力后续见ADR-0423；后台账户生命周期、busy公平周期/backoff、grace、公开Retention控制、旧fallback/历史预算、原间歇性根因、双原生/真实HDD/断电/L3/N仍开放；未合入主线 |
 | 长期隔离游标操作句柄 ADR-0423 | Partial：先行设计7582a428后5daa195b实现可选 owned SPI、原父预付私有句柄和纯累计progress，store drop/跨线程续跑、extra fee拒绝、Error/panic父屏障、sealed和两窗口账户；38项新/受影响及真实Engine消费者、两种strict/static/原cross通过，见[验证](OWNED_QUARANTINE_SWEEP_VERIFICATION.md) | 后台长期槽、分批busy延后/backoff、全局grace与维护接线后续见ADR-0424，不把static能力当作全部后台能力完成；公开控制/旧fallback/历史预算、原间歇性根因、双原生/真实HDD/断电/L3/N仍开放；未合入主线 |
 | 后台隔离清理与真实维护接线 ADR-0424 | Partial：3d1a58ff先设计，d5bf6596实施；单遍有限批次、未修改busy延后、原账户owned coordinator/纯progress差额、空rebuild维护、五项严格配置和实际daemon worker；新21/相关59项分别通过，四组件两种strict/static/原cross通过，最后实际daemon两项E2E于23:34:10 UTC终态0，见[验证](BACKGROUND_ARTIFACT_PURGE_VERIFICATION.md) | 默认disabled，失败保留且跨阶段不拼全产品通过；协作后到lease的部分删除阻塞后续见ADR-0426；cancel/reset、持久逐代grace、公开Retention HTTP/SDK/MCP、历史预算/Ready、原间歇性根因、新L3/production/N仍开放；旧fallback后续见ADR-0425；未合入主线，execution_ready=false |
-| Retention Rust SDK与MCP读取 ADR-0430 | Partial：67221a80先设计、14dd9ed9实现类型化Client/显式续页、网络前单次bytes收紧与注入Transport复核、默认关闭MCP管理读取/闭合schema/u64字符串wire及共享扩展fixture；20新/44相关共64唯一用例通过，含真实Client/MCP/daemon重启旧token拒绝；14bd148a等价style后6项精确重测及两种strict/static/原cross通过，见[验证](RETENTION_CLIENT_MCP_VERIFICATION.md) | Python sync/async、TypeScript/其他语言新管理读取、完整写生命周期/历史预算/Ready、原间歇性根因、组合L3/production/双原生/HDD/性能/安全长稳仍开放；原strict失败与源码边界保留，未合入，execution_ready=false |
+| Retention Python/TypeScript读取 ADR-0431 | Partial：f0d28907先设计、782ed5fe实现同步/异步Python与TypeScript精确int/bigint模型、严格分页和续页、传输前/解析前响应上限；新69/相关68共137不同用例通过，含真实三客户端到daemon及重启旧token409；两语言严格/可复现包/离线安装通过，a5a95c11等价导入修正后root strict/static/原cross通过，见[验证](RETENTION_LANGUAGE_SDK_VERIFICATION.md) | Go/Java新读取、完整写生命周期/历史预算/Ready、原间歇根因、最新L3/production/双原生/物理HDD/性能/安全长稳仍开放；环境/cwd/沙箱/strict失败保留；未合入，execution_ready=false |
+| Retention Rust SDK与MCP读取 ADR-0430 | Partial：67221a80先设计、14dd9ed9实现类型化Client/显式续页、网络前单次bytes收紧与注入Transport复核、默认关闭MCP管理读取/闭合schema/u64字符串wire及共享扩展fixture；20新/44相关共64唯一用例通过，含真实Client/MCP/daemon重启旧token拒绝；14bd148a等价style后6项精确重测及两种strict/static/原cross通过，见[验证](RETENTION_CLIENT_MCP_VERIFICATION.md) | Python sync/async、TypeScript新读取后续0431已专项通过；Go/Java新读取、完整写生命周期/历史预算/Ready、原间歇性根因、组合L3/production/双原生/HDD/性能/安全长稳仍开放；原strict失败与源码边界保留，未合入，execution_ready=false |
 | Retention公共读取接口 ADR-0429 | Partial：f094bd75先设计、548432da实现独立逻辑control DTO、Engine/HTTP三项GET、追加专属能力/system scope、scoped MAC及父费用wire；26新/107相关通过，含真实daemon目录重放/跨页/TERM及重启后旧token拒绝；两种strict/static/原cross通过，见[验证](RETENTION_PUBLIC_READ_VERIFICATION.md) | Rust/MCP及共享扩展fixture后续0430已专项通过；Python/TypeScript/其他语言新增读取、全部写生命周期/历史预算/Ready、原间歇性失败、新L3/production/双原生/HDD/性能/安全长稳仍开放；原编译及沙箱失败保留，未合入，execution_ready=false |
 | Retention公共读取基础 ADR-0428 | Partial：760eaf31先设计、00ee277d实现算法中立生命周期/compact metadata、try-read紧凑get/status及固定MAC续页，保留原Arc/reclamation/page；新14/相关94项通过、1 child ignored，两种strict/static/原cross通过，见[验证](RETENTION_READ_FOUNDATION_VERIFICATION.md) | 公共DTO/鉴权/Engine/HTTP/父费用wire及真实daemon后续0429已专项通过，Rust/MCP后续0430已专项通过。Python/TypeScript新增读取、历史预算/完整生命周期、原间歇性失败、新L3/production/双原生/HDD/N仍开放，未合入，execution_ready=false |
 | 设备准入超时完整计量 ADR-0427 | Implemented（专项通过，生产集成待验）：f2bbc615先设计、93573ff9旧漏计反例、18a3216e未入队与共通交付前过期一次计超时，原queue ownership/退款/取消/唤醒不变；新8/相关169项通过、9 ignored，两种strict/static/原cross通过，见[验证](ADMISSION_TIMEOUT_ACCOUNTING_VERIFICATION.md) | 仅该计量缺陷关闭；原namespace1ms未改，单次通过不关闭原间歇性失败。新L3/production/双原生/HDD/性能/N仍开放，未合入，execution_ready=false |

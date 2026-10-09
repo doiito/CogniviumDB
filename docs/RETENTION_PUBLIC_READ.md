@@ -1,8 +1,8 @@
 # Retention公共目录读取
 
-当前提供Engine、HTTP、Rust网络SDK与显式MCP只读控制接口，使用
-[OpenAPI](openapi.yaml)中的严格请求/响应合同。Python/TypeScript新增读取
-封装、其他语言完整管理面及生命周期写接口仍在开发；读取可用
+当前提供Engine、HTTP、Rust/Python sync/async/TypeScript网络SDK与显式MCP只读控制接口，使用
+[OpenAPI](openapi.yaml)中的严格请求/响应合同。Go/Java新增读取、其他语言
+完整管理面及生命周期写接口仍在开发；读取可用
 不代表构建、激活、回滚、回收、scrub或完整生产认证已经交付。
 
 ## 权限与数据库scope
@@ -48,7 +48,8 @@ metadata不包含配置、路径、摘要或失败文本。health不进行文件
   游标失效不是自动重试同请求可以修复的临时错误。
 - HTTP JSON整数可达u64最大值；JavaScript不得静默舍入generation、revision
   或commit。Rust SDK使用原生u64；MCP输出十进制字符串并封装不透明token。
-  Python/TypeScript的新typed读取接线尚未交付，不直接以JSON.parse舍入token。
+  Python使用精确int、TypeScript直接从字节解码为bigint；不要通过低层通用
+  JSON接口读取这些代际数据，或用JSON.parse/Number重编码token。
 
 请求、页面和输出body共享每数据库上限1MiB的读取池（同时受process父预算
 限制）。正在发送/排队及被克隆的Bytes仍收费，最后body owner释放后才
@@ -111,11 +112,28 @@ token只由受保护环境注入；工具开启不能替代服务端权限。lis
 继续通过原稳定code/retryable/trace脱敏返回，409不会自动重新扫描。完整MCP
 结果（含content与structuredContent）仍受配置上限，可能拒绝HTTP可容纳的页。
 
+## Python与TypeScript
+
+Python的同步Client和AsyncClient均提供`retention_generations`、
+`retention_generation`和`retention_health`；请求模型分别为
+`RetentionGenerationsRequest`与`RetentionReadRequest`。TypeScript使用相同
+camelCase方法及请求字段。所有返回u64分别为Python int与TypeScript bigint，
+后者向Agent序列化时显式转为十进制字符串。
+
+两者的`page.continuation`均为不透明字符串或None/null，可直接放入下一页
+请求；保持state筛选一致，不因空rows结束。SDK验证闭合字段、排序、额度和
+revision/epoch/位置推进，不验证MAC，不隐式重试或全部收集。409为原ServerError，
+`timeout`/`timeoutMs`只收紧网络期限，不混同服务deadline_ms/deadlineMs。
+传输前收紧字节预算，并在自定义Transport返回后、协议/JSON解析前复核。
+示例见[Python](../sdk/python/README.md)及[TypeScript](../sdk/typescript/README.md)。
+
 ## 验收边界
 
 26项新增（含真实daemon重启E2E）及107项相关回归通过，见
 [公开读取验证](RETENTION_PUBLIC_READ_VERIFICATION.md)。当前分支未合入主线。
 Rust/MCP新增20与相关44唯一用例通过，含真实Client/MCP到daemon及重启
 续页拒绝，详见[客户端验证](RETENTION_CLIENT_MCP_VERIFICATION.md)。
-Python/TypeScript及其他语言新增封装、全生命周期写操作、历史常驻预算/Ready恢复、新组合L3、双原生、
+Python sync/async与TypeScript新增读取及真实重启专项已通过，见
+[语言SDK验证](RETENTION_LANGUAGE_SDK_VERIFICATION.md)。Go/Java新增读取、
+全生命周期写操作、历史常驻预算/Ready恢复、新组合L3、双原生、
 物理HDD/性能/安全长稳等生产门禁仍开放，execution_ready=false。

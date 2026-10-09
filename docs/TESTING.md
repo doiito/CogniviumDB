@@ -13,6 +13,16 @@
 执行前按[日常执行卡](REGRESSION_STRATEGY.md#日常执行卡)选择范围并登记升级理由；
 模块闭环运行受影响E2E，稳定集成才运行全客户端/全配置矩阵。
 
+ADR-0431 Python sync/async与TypeScript新读取已专项通过，137不同用例及失败/
+源码/制品边界见[语言SDK验证](RETENTION_LANGUAGE_SDK_VERIFICATION.md)。仅对
+受影响两语言升级完整回归/打包，不运行无关五SDK和workspace整链。
+真实入口为
+`api::retention::tests::process::sdk_languages::actual_python_sync_async_and_typescript_read_catalog_and_reject_restart_cursor`，
+普通运行ignored；须显式绑定Cargo实际`COGNIVIUM_RETENTION_READ_DAEMON`、
+Python/Node绝对程序`COGNIVIUM_RETENTION_READ_PYTHON`/`COGNIVIUM_RETENTION_READ_NODE`
+及已冻结编译SDK根`COGNIVIUM_RETENTION_READ_SDK_ROOT`，以`--ignored --exact`
+执行才计覆盖。本轮已真实执行，不代替production、最低运行时或原生ARM64。
+
 ADR-0430 Rust SDK/MCP新增读取20新/44相关共64唯一用例专项通过；首次strict
 失败、等价style后6项精确重测及源码范围见
 [客户端验证](RETENTION_CLIENT_MCP_VERIFICATION.md)。相关模块回归不触发

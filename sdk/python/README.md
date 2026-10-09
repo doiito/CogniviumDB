@@ -44,3 +44,31 @@ available through their existing methods. Request bodies remain mappings.
 (also on `AsyncClient`) defaults to 1,000,000 and accepts 1 through 100,000,000.
 It is shared by sparse, fulltext, vector and graph index searches; it does not budget model
 inference or authority fallback. Existing server-side stage I/O and deadline limits still apply.
+
+## Retention administrative reads
+
+Use a dedicated credential with `retention.read` and `system` scope. Both `Client` and
+`AsyncClient` provide typed `retention_generations`, `retention_generation` and
+`retention_health`. All u64 fields are exact Python integers; results are frozen models.
+
+```python
+from cogniviumdb import RetentionGenerationsRequest
+
+with Client(config) as client:
+    first = client.retention_generations(RetentionGenerationsRequest(limit=32))
+    if first.continuation is not None:
+        second = client.retention_generations(
+            RetentionGenerationsRequest(limit=32, continuation=first.continuation)
+        )
+    print(client.retention_health().catalog_revision)
+```
+
+Keep the continuation string opaque and preserve the same state filter. An empty page
+with a continuation is not finished. Paging and retries are explicit; set total limits
+in the application if continuing beyond this example. A stale cursor raises a non-retryable
+`ServerError` with code `RETENTION_CATALOG_CURSOR`; restarting a scan is an application choice.
+The optional `timeout` only tightens the configured network timeout; `deadline_ms` in
+the request independently bounds server work. List responses are bounded by the requested
+output limit and client configuration; single-generation/health reads are additionally
+bounded to 2048 bytes before parsing, including custom transports. Invalid declared DTOs
+raise `ProtocolError`. These reads are not lifecycle writes or cryptographic verification.

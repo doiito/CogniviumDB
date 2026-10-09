@@ -1,6 +1,7 @@
 # ADR-0431：Python/TypeScript有界Retention读取与精确整数
 
-状态：设计批准，待实现及验收。承接ADR-0429/0430，不扩大为Retention写入完成。
+状态：本读取单元已实现并专项验收；证据见[SDK验证](../RETENTION_LANGUAGE_SDK_VERIFICATION.md)。
+承接ADR-0429/0430，不扩大为Retention写入或完整生产认证完成。
 
 ## 范围、计划与模块
 
