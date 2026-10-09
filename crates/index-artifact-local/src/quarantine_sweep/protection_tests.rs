@@ -1,5 +1,7 @@
 use std::fs::{File, TryLockError};
 
+use cognivium_index_api::ArtifactQuarantineSweep;
+
 use super::{
     SweepOwner,
     tests::{fixture, work},
