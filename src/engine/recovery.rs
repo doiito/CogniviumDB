@@ -198,7 +198,7 @@ pub(super) fn publish_checkpoint_pack(
 }
 
 pub(super) struct VerifyResources<'a> {
-    pub(super) catalog_memory: &'a SharedMemoryBudget,
+    pub(super) catalog_memory: &'a cognivium_common::SharedMemoryBudget,
     pub(super) device_io: &'a DeviceIoGovernor,
     pub(super) recovery_memory: &'a cognivium_wal::WalRecoveryMemory,
     pub(super) page_codecs: &'a PageCodecRuntime,

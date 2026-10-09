@@ -423,7 +423,7 @@ impl RecoveryProof {
         storage: &LocalStorage,
         migration_runtime: Option<&ProjectionMigrationRuntime>,
         consolidation_replay_memory: &memory_consolidation_memory::MemoryConsolidationMemory,
-        catalog_memory: &SharedMemoryBudget,
+        catalog_memory: &cognivium_common::SharedMemoryBudget,
     ) -> Result<(State, RecoveryStats)> {
         let head = storage.head().map_err(storage_error)?.0;
         self.checkpoint(
