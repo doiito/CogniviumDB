@@ -25,6 +25,7 @@ type Endpoint struct {
 	requiresIdempotency bool
 	requiresApproval    bool
 	bodyPolicy          bodyPolicy
+	maxResponseBytes    int64
 }
 
 func IngestEndpoint() Endpoint {

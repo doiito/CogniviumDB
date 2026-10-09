@@ -1,5 +1,6 @@
 package io.cogniviumdb;
 
+import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -7,19 +8,37 @@ import java.util.Map;
 
 final class JsonObjectParser {
     private static final int MAX_DEPTH = 32;
+    static final BigInteger U64_MAX = new BigInteger("18446744073709551615");
 
     private final String input;
+    private final boolean exact;
     private int position;
+    private int nodes;
 
     private JsonObjectParser(String input) {
+        this(input, false);
+    }
+
+    private JsonObjectParser(String input, boolean exact) {
         this.input = input;
+        this.exact = exact;
     }
 
     static Map<String, Object> parse(String input) throws ClientException {
-        JsonObjectParser parser = new JsonObjectParser(input);
+        return parseObject(new JsonObjectParser(input));
+    }
+
+    static Map<String, Object> parseExact(byte[] input) throws ClientException {
+        if (input.length > 131072) {
+            throw protocol("exact JSON byte bound");
+        }
+        return parseObject(new JsonObjectParser(CogniviumClient.decodeUtf8(input), true));
+    }
+
+    private static Map<String, Object> parseObject(JsonObjectParser parser) throws ClientException {
         Object value = parser.value(0);
         parser.space();
-        if (parser.position != input.length() || !(value instanceof Map)) {
+        if (parser.position != parser.input.length() || !(value instanceof Map)) {
             throw protocol("expected one JSON object");
         }
         @SuppressWarnings("unchecked")
@@ -28,14 +47,17 @@ final class JsonObjectParser {
     }
 
     private Object value(int depth) throws ClientException {
-        if (depth > MAX_DEPTH) {
-            throw protocol("JSON nesting exceeds 32");
+        if (depth > (exact ? 16 : MAX_DEPTH) || (exact && ++nodes > 16384)) {
+            throw protocol("JSON structure exceeds bound");
         }
         space();
         if (position >= input.length()) {
             throw protocol("unexpected end of JSON");
         }
         char current = input.charAt(position);
+        if (exact && depth >= 16 && (current == '{' || current == '[')) {
+            throw protocol("JSON container depth exceeds 16");
+        }
         if (current == '{') {
             return object(depth + 1);
         }
@@ -73,6 +95,9 @@ final class JsonObjectParser {
                 throw protocol("JSON object key must be a string");
             }
             String key = string();
+            if (output.containsKey(key)) {
+                throw protocol("duplicate JSON object key");
+            }
             space();
             require(':');
             Object value = value(depth);
@@ -177,7 +202,7 @@ final class JsonObjectParser {
         return (char) value;
     }
 
-    private String number() throws ClientException {
+    private Object number() throws ClientException {
         int start = position;
         consume('-');
         if (position >= input.length()) {
@@ -199,7 +224,19 @@ final class JsonObjectParser {
             }
             digits();
         }
-        return input.substring(start, position);
+        String number = input.substring(start, position);
+        if (!exact) { return number; }
+        if (number.length() > 20) { throw protocol("integer exceeds u64"); }
+        for (int index = 0; index < number.length(); index++) {
+            if (!isDigit(number.charAt(index))) {
+                throw protocol("unsigned integer required");
+            }
+        }
+        BigInteger value = new BigInteger(number);
+        if (value.compareTo(U64_MAX) > 0) {
+            throw protocol("integer exceeds u64");
+        }
+        return value;
     }
 
     private void digits() throws ClientException {

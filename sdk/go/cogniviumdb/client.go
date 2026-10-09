@@ -122,23 +122,23 @@ func (client *Client) Do(ctx context.Context, endpoint Endpoint, body any, optio
 	request = request.WithContext(requestContext)
 	response, err := client.http.Do(request)
 	if err != nil {
-		kind := FailureTransport
-		if errors.Is(err, context.DeadlineExceeded) || errors.Is(requestContext.Err(), context.DeadlineExceeded) {
-			kind = FailureTimeout
-		}
-		return nil, &ClientError{Kind: kind, Message: err.Error(), Cause: err}
+		return nil, transportFailure(requestContext, err)
 	}
 	defer response.Body.Close()
-	if response.ContentLength > client.config.maxResponseBytes {
-		return nil, &ClientError{Kind: FailureResponseTooLarge, Message: fmt.Sprintf("response exceeds %d bytes", client.config.maxResponseBytes)}
+	maximum := client.config.maxResponseBytes
+	if endpoint.maxResponseBytes > 0 && endpoint.maxResponseBytes < maximum {
+		maximum = endpoint.maxResponseBytes
 	}
-	limited := io.LimitReader(response.Body, client.config.maxResponseBytes+1)
+	if response.ContentLength > maximum {
+		return nil, &ClientError{Kind: FailureResponseTooLarge, Message: fmt.Sprintf("response exceeds %d bytes", maximum)}
+	}
+	limited := io.LimitReader(response.Body, maximum+1)
 	responseBody, err := io.ReadAll(limited)
 	if err != nil {
-		return nil, &ClientError{Kind: FailureTransport, Message: err.Error(), Cause: err}
+		return nil, transportFailure(requestContext, err)
 	}
-	if int64(len(responseBody)) > client.config.maxResponseBytes {
-		return nil, &ClientError{Kind: FailureResponseTooLarge, Message: fmt.Sprintf("response exceeds %d bytes", client.config.maxResponseBytes)}
+	if int64(len(responseBody)) > maximum {
+		return nil, &ClientError{Kind: FailureResponseTooLarge, Message: fmt.Sprintf("response exceeds %d bytes", maximum)}
 	}
 	version := response.Header.Get(ProtocolVersionHeader)
 	if version != ProtocolVersion {
@@ -156,6 +156,14 @@ func (client *Client) Do(ctx context.Context, endpoint Endpoint, body any, optio
 		TraceID:         response.Header.Get("X-Request-ID"),
 		Body:            responseBody,
 	}, nil
+}
+
+func transportFailure(ctx context.Context, err error) *ClientError {
+	kind := FailureTransport
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		kind = FailureTimeout
+	}
+	return &ClientError{Kind: kind, Message: err.Error(), Cause: err}
 }
 
 func (client *Client) DoJSON(ctx context.Context, endpoint Endpoint, request, destination any, options RequestOptions) error {

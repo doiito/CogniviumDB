@@ -9,6 +9,7 @@ use super::{KEYS, fixture, token_uri};
 
 mod client_mcp;
 mod sdk_languages;
+mod sdk_native_languages;
 
 struct Daemon {
     child: Child,

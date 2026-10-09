@@ -4,6 +4,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.math.BigInteger;
 import java.net.HttpURLConnection;
 import java.net.SocketTimeoutException;
 import java.net.URL;
@@ -87,21 +88,23 @@ public final class CogniviumClient implements AutoCloseable {
             }
             connection.setReadTimeout(remainingMillis(deadlineNanos));
             int status = connection.getResponseCode();
+            int maximum = endpoint.maxResponseBytes() > 0
+                    ? Math.min(config.maxResponseBytes(), endpoint.maxResponseBytes()) : config.maxResponseBytes();
+            long declaredLength = connection.getContentLengthLong();
+            if (declaredLength > maximum) {
+                connection.disconnect();
+                throw new ClientException(ClientException.Kind.RESPONSE_TOO_LARGE,
+                        "response exceeds " + maximum + " bytes");
+            }
             String version = connection.getHeaderField(PROTOCOL_VERSION_HEADER);
             if (!PROTOCOL_VERSION.equals(version)) {
                 connection.disconnect();
                 throw new ClientException(ClientException.Kind.PROTOCOL,
                         "missing or unsupported response protocol version " + version);
             }
-            long declaredLength = connection.getContentLengthLong();
-            if (declaredLength > config.maxResponseBytes()) {
-                connection.disconnect();
-                throw new ClientException(ClientException.Kind.RESPONSE_TOO_LARGE,
-                        "response exceeds " + config.maxResponseBytes() + " bytes");
-            }
             connection.setReadTimeout(remainingMillis(deadlineNanos));
             InputStream stream = responseStream(connection, status);
-            byte[] body = stream == null ? new byte[0] : readBounded(stream, config.maxResponseBytes());
+            byte[] body = stream == null ? new byte[0] : readBounded(stream, maximum, connection, deadlineNanos);
             if (body.length != 0 && !"application/json".equals(mediaType(connection.getContentType()))) {
                 throw new ClientException(ClientException.Kind.PROTOCOL,
                         "non-empty response is not application/json");
@@ -135,6 +138,44 @@ public final class CogniviumClient implements AutoCloseable {
 
     public Response queryPage(String jsonBody) throws ClientException, ApiException {
         return execute(Endpoint.queryPage(), jsonBody, RequestOptions.defaults());
+    }
+
+    public RetentionGenerationsResponse retentionGenerations(RetentionGenerationsRequest request)
+            throws ClientException, ApiException {
+        return retentionGenerations(request, RequestOptions.defaults());
+    }
+    public RetentionGenerationsResponse retentionGenerations(RetentionGenerationsRequest request, RequestOptions options)
+            throws ClientException, ApiException {
+        RetentionGenerationsRequest snapshot = request == null ? RetentionGenerationsRequest.defaults() : request;
+        Response response = execute(Endpoint.retentionGenerations(snapshot), (byte[]) null, options);
+        return RetentionCodec.page(JsonObjectParser.parseExact(response.getBody()), snapshot);
+    }
+    public RetentionGenerationMetadata retentionGeneration(BigInteger generation, RetentionReadRequest request)
+            throws ClientException, ApiException {
+        return retentionGeneration(generation, request, RequestOptions.defaults());
+    }
+    public RetentionGenerationMetadata retentionGeneration(String generation, RetentionReadRequest request)
+            throws ClientException, ApiException {
+        return retentionGeneration(RetentionCodec.generation(generation), request, RequestOptions.defaults());
+    }
+    public RetentionGenerationMetadata retentionGeneration(String generation, RetentionReadRequest request, RequestOptions options)
+            throws ClientException, ApiException {
+        return retentionGeneration(RetentionCodec.generation(generation), request, options);
+    }
+    public RetentionGenerationMetadata retentionGeneration(BigInteger generation, RetentionReadRequest request, RequestOptions options)
+            throws ClientException, ApiException {
+        Response response = execute(Endpoint.retentionGeneration(generation, request), (byte[]) null, options);
+        RetentionGenerationMetadata result = RetentionCodec.metadata(JsonObjectParser.parseExact(response.getBody()));
+        if (!generation.equals(result.generation())) { throw RetentionCodec.protocol(); }
+        return result;
+    }
+    public RetentionHealthResponse retentionHealth(RetentionReadRequest request) throws ClientException, ApiException {
+        return retentionHealth(request, RequestOptions.defaults());
+    }
+    public RetentionHealthResponse retentionHealth(RetentionReadRequest request, RequestOptions options)
+            throws ClientException, ApiException {
+        Response response = execute(Endpoint.retentionHealth(request), (byte[]) null, options);
+        return RetentionCodec.health(JsonObjectParser.parseExact(response.getBody()));
     }
 
     public Response graphRag(String jsonBody) throws ClientException, ApiException {
@@ -266,12 +307,14 @@ public final class CogniviumClient implements AutoCloseable {
         return options.timeoutMillis() == 0 ? config.requestTimeoutMillis() : options.timeoutMillis();
     }
 
-    private static byte[] readBounded(InputStream input, int maximum) throws IOException, ClientException {
+    private static byte[] readBounded(InputStream input, int maximum, HttpURLConnection connection, long deadlineNanos)
+            throws IOException, ClientException {
         try (InputStream source = input; ByteArrayOutputStream output = new ByteArrayOutputStream(Math.min(maximum, 8192))) {
             byte[] buffer = new byte[8192];
             int total = 0;
             while (true) {
-                int read = source.read(buffer);
+                connection.setReadTimeout(remainingMillis(deadlineNanos));
+                int read = source.read(buffer, 0, Math.min(buffer.length, maximum - total + 1));
                 if (read < 0) {
                     return output.toByteArray();
                 }
@@ -350,7 +393,7 @@ public final class CogniviumClient implements AutoCloseable {
         return (String) value;
     }
 
-    private static String decodeUtf8(byte[] input) throws ClientException {
+    static String decodeUtf8(byte[] input) throws ClientException {
         try {
             CharBuffer decoded = StandardCharsets.UTF_8.newDecoder()
                     .onMalformedInput(CodingErrorAction.REPORT)

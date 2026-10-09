@@ -1,6 +1,7 @@
 package io.cogniviumdb;
 
 import java.io.ByteArrayOutputStream;
+import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
@@ -19,14 +20,37 @@ public final class Endpoint {
     private final boolean requiresIdempotency;
     private final boolean requiresApproval;
     private final BodyPolicy bodyPolicy;
+    private final int maxResponseBytes;
 
     private Endpoint(String method, String pathAndQuery, boolean requiresIdempotency, boolean requiresApproval, BodyPolicy bodyPolicy) {
+        this(method, pathAndQuery, requiresIdempotency, requiresApproval, bodyPolicy, 0);
+    }
+
+    private Endpoint(String method, String pathAndQuery, boolean requiresIdempotency, boolean requiresApproval, BodyPolicy bodyPolicy, int cap) {
         this.method = method;
         this.pathAndQuery = pathAndQuery;
         this.requiresIdempotency = requiresIdempotency;
         this.requiresApproval = requiresApproval;
         this.bodyPolicy = bodyPolicy;
+        this.maxResponseBytes = cap;
     }
+
+    public static Endpoint retentionGenerations(RetentionGenerationsRequest request) throws ClientException {
+        return RetentionCodec.generationsEndpoint(request);
+    }
+    public static Endpoint retentionGeneration(BigInteger generation, RetentionReadRequest request) throws ClientException {
+        return RetentionCodec.generationEndpoint(generation, request);
+    }
+    public static Endpoint retentionGeneration(String generation, RetentionReadRequest request) throws ClientException {
+        return RetentionCodec.generationEndpoint(RetentionCodec.generation(generation), request);
+    }
+    public static Endpoint retentionHealth(RetentionReadRequest request) throws ClientException {
+        return RetentionCodec.healthEndpoint(request);
+    }
+    static Endpoint retentionRead(String path, int cap) {
+        return new Endpoint("GET", path, false, false, BodyPolicy.FORBIDDEN, cap);
+    }
+    int maxResponseBytes() { return maxResponseBytes; }
 
     public static Endpoint ingest() {
         return fixed("POST", "/v1/knowledge/external-observations", true, BodyPolicy.REQUIRED);
@@ -201,7 +225,7 @@ public final class Endpoint {
         return new Endpoint("POST", path, false, true, BodyPolicy.REQUIRED);
     }
 
-    private static String encode(String value, int maximum, String name) throws ClientException {
+    static String encode(String value, int maximum, String name) throws ClientException {
         if (value == null || value.isEmpty()) {
             throw invalid(name + " is required");
         }

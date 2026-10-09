@@ -26,6 +26,10 @@
 - 两种Endpoint追加私有响应上限，旧端点零上限仍使用配置；共通网络执行器
   以min(config,operation)检查声明长度并有限读取，包含自定义Go RoundTripper。
   Go读取最多cap+1字节用于越界判定，Java在累积body时提前拒绝，不先解析JSON。
+  Java每次body读取前按单调总期限重设剩余read timeout，防止连续小分块
+  绕过总deadline；新滴流测试和原HTTP/timeout合同作为直接消费者验收。
+  Go请求与body读取共用错误分类，响应流在总期限到期时也报告Timeout，
+  取消保留context.Canceled cause；不引入任何重试。
 
 ## 合同与性能不变量
 

@@ -27,6 +27,7 @@ find sdk/java/src/main/java sdk/java/src/test/java -name '*.java' -print0 \
 javap -verbose -classpath "${java_classes}" io.cogniviumdb.CogniviumClient \
   | rg --quiet 'major version: 52'
 java -cp "${java_classes}" io.cogniviumdb.ClientContractTest sdk/contract/v1-golden.json
+java -cp "${java_classes}" io.cogniviumdb.RetentionContractTest sdk/contract/v1-retention-read.json
 ./scripts/check-python-sdk.sh
 ./scripts/check-typescript-sdk.sh
 
