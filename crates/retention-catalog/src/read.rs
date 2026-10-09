@@ -3,9 +3,36 @@
 use cognivium_common::{Digest, Result, StableError};
 use cognivium_types::Generation;
 
-use super::{RetentionCatalog, RetentionCatalogSummary, RetentionLifecycleState};
+use super::{
+    RetentionCatalog, RetentionCatalogSummary, RetentionGenerationMetadata, RetentionLifecycleState,
+};
+
+/// Compact, coherent catalog view; does not open or synchronize runtime state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub struct RetentionCatalogReadStatus {
+    pub summary: RetentionCatalogSummary,
+    pub active_generation: Option<Generation>,
+}
 
 impl RetentionCatalog {
+    /// Copies only fixed-size public metadata, never the provider config or
+    /// artifact proof. Uses nonblocking catalog admission and performs no I/O.
+    pub fn metadata(&self, generation: Generation) -> Result<Option<RetentionGenerationMetadata>> {
+        Ok(self
+            .try_read()?
+            .entries
+            .get(&generation)
+            .map(RetentionGenerationMetadata::from))
+    }
+
+    pub fn read_status(&self) -> Result<RetentionCatalogReadStatus> {
+        let state = self.try_read()?;
+        Ok(RetentionCatalogReadStatus {
+            summary: state.summary,
+            active_generation: state.active,
+        })
+    }
+
     /// Visits only a canonical bounded selection, borrowing even large records.
     /// Includes unbound members as None. No physical I/O or catalog reentry is
     /// allowed in the visitor. This is not lifecycle validation or a lease.

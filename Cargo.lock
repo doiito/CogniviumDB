@@ -931,17 +931,20 @@ dependencies = [
  "cognivium-resource-api",
  "cognivium-types",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
 name = "cognivium-retention-catalog"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "cognivium-common",
  "cognivium-retention-api",
  "cognivium-types",
  "serde",
  "serde_json",
+ "uuid",
 ]
 
 [[package]]

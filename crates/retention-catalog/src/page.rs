@@ -8,7 +8,6 @@ use cognivium_common::{
     MemoryReservation, ResourceBudget, Result, SharedMemoryBudget, StableError,
 };
 use cognivium_types::Generation;
-use serde::Serialize;
 
 use super::{RetentionCatalog, RetentionGenerationRecord, RetentionLifecycleState};
 
@@ -22,19 +21,7 @@ const MAX_PAGE_ENCODED_BYTES: usize = 4 * 1024 * 1024;
 pub const RETENTION_ROW_JSON_UPPER_BYTES: usize = br#"{"generation":,"state":,"target_seq":,"base_seq":,"delta_seq":,"artifact_bytes":,"activated_at":,"retired_at":,"reclaimed_at":,"has_failure":}"#.len()
     + 8 * 20 + 11 + 5;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-pub struct RetentionGenerationMetadata {
-    pub generation: u64,
-    pub state: RetentionLifecycleState,
-    pub target_seq: u64,
-    pub base_seq: u64,
-    pub delta_seq: u64,
-    pub artifact_bytes: Option<u64>,
-    pub activated_at: Option<u64>,
-    pub retired_at: Option<u64>,
-    pub reclaimed_at: Option<u64>,
-    pub has_failure: bool,
-}
+pub use cognivium_retention_api::RetentionGenerationMetadata;
 
 impl From<&RetentionGenerationRecord> for RetentionGenerationMetadata {
     fn from(record: &RetentionGenerationRecord) -> Self {
@@ -57,10 +44,10 @@ impl From<&RetentionGenerationRecord> for RetentionGenerationMetadata {
 /// Private construction prevents rebinding a cursor to another catalog/filter.
 #[derive(Debug, Clone)]
 pub struct RetentionCatalogCursor {
-    identity: Arc<()>,
-    revision: u64,
-    filter: Option<RetentionLifecycleState>,
-    after: Generation,
+    pub(super) identity: Arc<()>,
+    pub(super) revision: u64,
+    pub(super) filter: Option<RetentionLifecycleState>,
+    pub(super) after: Generation,
 }
 
 #[derive(Debug, Clone, Copy)]

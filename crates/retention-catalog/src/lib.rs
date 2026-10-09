@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod continuation;
 mod failed_discard;
 mod generation_batch;
 mod open_record;
@@ -9,6 +10,7 @@ mod reclamation;
 mod reclamation_page;
 mod statistics;
 
+pub use cognivium_retention_api::RetentionLifecycleState;
 pub use failed_discard::{MAX_RETENTION_FAILED_DISCARD_GENERATIONS, RetentionFailedDiscard};
 pub use open_record::RetentionOpenState;
 pub use page::{
@@ -16,6 +18,7 @@ pub use page::{
     RetentionCatalogCursor, RetentionCatalogPage, RetentionCatalogPageRequest,
     RetentionGenerationMetadata,
 };
+pub use read::RetentionCatalogReadStatus;
 pub use reclamation::{MAX_RETENTION_RECLAMATION_GENERATIONS, RetentionReclamation};
 pub use reclamation_page::{
     RetentionReclamationCursor, RetentionReclamationFilter, RetentionReclamationPageRequest,
@@ -33,17 +36,6 @@ use cognivium_types::{CommitSeq, Generation};
 use serde::{Deserialize, Serialize};
 
 pub const MAX_RETENTION_PROVIDER_CONFIG_BYTES: usize = 64 * 1024;
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum RetentionLifecycleState {
-    Building,
-    Ready,
-    Active,
-    Retired,
-    Reclaimed,
-    Failed,
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RetentionArtifactBinding {
@@ -90,6 +82,7 @@ struct State {
 pub struct RetentionCatalog {
     state: RwLock<State>,
     identity: Arc<()>,
+    cursor_signer: continuation::CursorSigner,
 }
 
 impl RetentionCatalog {

@@ -2,6 +2,7 @@
 
 pub mod canonical;
 pub mod delta;
+mod lifecycle;
 mod memory;
 pub mod source;
 
@@ -11,6 +12,10 @@ pub use canonical::{
 };
 
 pub use cognivium_resource_api::ArtifactRetentionCursor;
+pub use lifecycle::{
+    MAX_RETENTION_CONTINUATION_JSON_BYTES, RETENTION_CONTINUATION_VERSION,
+    RetentionCatalogContinuation, RetentionGenerationMetadata, RetentionLifecycleState,
+};
 pub use memory::{
     ArtifactRetentionEntry, ChunkRetentionEntry, ClaimRetentionEntry, EvidenceRetentionEntry,
     InMemoryRetentionProvider, RetentionOracleSnapshot,
