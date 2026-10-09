@@ -31,6 +31,12 @@ unwind的attempt清理；14新增/151相关共165不同用例及strict/static/�
 通过，见[验证](../RETENTION_OPERATION_ADMISSION_VERIFICATION.md)。尚未将完整
 build/Ready生命周期接入该permit，不把前置单元等同公开构建或完整生产认证。
 
+后续ADR-0438已实现原生固定源build→Ready、单permit/共享账本、exact-seed隔离
+及原幂等提交；22新增测试含WAL20/进程33/prepare后过期3场景通过，后者补齐
+0436精准期限缺口。其余172相关通过，runtime默认并发28通过/1项原期限失败，
+旧/新隔离成功不关闭根因；strict/static/原cross通过，见[实际验证](../RETENTION_BUILD_READY_VERIFICATION.md)。
+HTTP build未开放、完整L2未关闭，不合主线，不把原生专项等同完整生产交付。
+
 保留策略已有四表分页制品、External Sort、强校验发布、Catalog WAL 事件、连续 delta、active runtime、
 Artifact/Chunk/Claim 原子删除和 Deletion Ledger。它们不能等同于完整可用的产品生命周期：
 

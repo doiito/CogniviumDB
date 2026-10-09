@@ -84,6 +84,10 @@ Virtual Disk，非物理HDD；未专门清盘或使用云服务器。main仅保�
 
 ## 开放项
 
+后续ADR-0438已将原生build/Ready协调接入同一permit并补齐原生故障/进程及
+精准prepare交错，见[后续验证](RETENTION_BUILD_READY_VERIFICATION.md)。后续默认
+并发原期限失败仍开放，不将本次历史专项成功替代新组合或网络生命周期验收。
+
 下一单元实现固定Building/source/预算/permit的build协调、exact-seed恢复、
 final-open后短Ready gate/原幂等收据，补齐公共Ready完整故障/进程矩阵。
 本次原子准入不等同该交付。精准Storage prepare后过期交错、激活/回滚/追平/

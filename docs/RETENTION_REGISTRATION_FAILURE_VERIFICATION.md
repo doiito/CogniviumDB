@@ -108,6 +108,11 @@ Virtual Disk，不是物理HDD认证。未使用云服务器、未专门清盘�
 
 ## 开放项与下一步
 
+2026-10-09后续ADR-0438已用三真实原生入口精确暂停，补齐下述prepare后到期
+缺口，并完成原生Ready WAL20/进程33矩阵，见[验证](RETENTION_BUILD_READY_VERIFICATION.md)。
+该后续单元默认并发L2仍有原期限失败、HTTP build未开放；不追溯改写本次结果，
+也不将其泛化为register/fail全部WAL/信号组合均已完成。
+
 本单元不证明Storage prepare刚完成时精准过期的暂停注入场景，也未补全所有
 WAL panic/进程信号组合；代码有最后期限检查，现有到期及故障证据不能替代
 这些具体交错，应纳入后续公共提交/Ready故障矩阵。完整build/Ready单permit/
