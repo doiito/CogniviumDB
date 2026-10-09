@@ -1,7 +1,8 @@
 # ADR-0434：Ready前中断发布的精确隔离与原源重建
 
-- 基线：9964d7be；日期2026-10-09；状态：先行细节设计，未验收
+- 基线：9964d7be；日期2026-10-09；状态：内部恢复L1/L2及strict/static/cross通过；公开编排未完成
 - 完整原始生产目标与ADR-0387所有生命周期/接口/性能门禁不变
+- 实际证据：[专项验证](../RETENTION_INTERRUPTED_PUBLICATION_VERIFICATION.md)
 
 ## 事实与选择
 
