@@ -1,5 +1,7 @@
 //! Public bounded control; algorithms and durable truth remain behind their SPIs.
+mod build;
 mod fail;
+pub use build::{RetentionBuildFailure, RetentionBuildProgress, RetentionBuildReceipt};
 mod identity;
 mod register;
 mod write;

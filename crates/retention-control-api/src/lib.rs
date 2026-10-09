@@ -8,7 +8,9 @@ pub use cognivium_retention_api::{
 };
 use serde::{Deserialize, Serialize};
 
+mod build;
 mod write;
+pub use build::RetentionBuildRequest;
 pub use write::{
     MAX_RETENTION_WRITE_BODY_BYTES, MAX_RETENTION_WRITE_OPTIONS_BYTES,
     MAX_RETENTION_WRITE_TIMEOUT_MILLIS, RetentionFailRequest, RetentionRegisterRequest,

@@ -25,7 +25,8 @@ pub use cognivium_retention_control_api::{
     RetentionWriteResponse,
 };
 pub use engine::{
-    RetentionGenerationsPage, RetentionManageScope, RetentionReadScope, RetentionWriteReceipt,
+    RetentionBuildFailure, RetentionBuildProgress, RetentionBuildReceipt, RetentionGenerationsPage,
+    RetentionManageScope, RetentionReadScope, RetentionWriteReceipt,
 };
 
 pub use cognivium_common::{Deadline, SharedMemoryBudget};
