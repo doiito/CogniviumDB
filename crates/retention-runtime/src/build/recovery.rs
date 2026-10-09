@@ -14,6 +14,7 @@ impl PreparedRetentionBuild {
         store: &dyn ArtifactStore,
     ) -> Result<ArtifactQuarantineReceipt> {
         self.deadline.check()?;
+        self.verification.with_budget(|_| Ok(()))?;
         if self.algorithm.plan() != &self.plan
             || self.source.authority() != &self.plan.authority
             || !self.source.shares_parent_memory(&self.memory)

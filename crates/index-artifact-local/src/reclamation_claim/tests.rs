@@ -16,6 +16,8 @@ use crate::{
     tests::{artifact_key, files, seed},
 };
 
+mod interrupted;
+
 struct Fixture {
     root: tempfile::TempDir,
     store: LocalArtifactStore,

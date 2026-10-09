@@ -5,6 +5,7 @@ use cognivium_common::{Digest, ResourceBudget, Result};
 use cognivium_file_lock::FileLockMode;
 use cognivium_index_api::{ArtifactKey, ArtifactQuarantineReceipt, ArtifactReclamationClaim};
 
+use crate::bound_manifest::ManifestBinding;
 use crate::{LocalArtifactStore, error, generation_lock::GenerationProtection};
 
 #[derive(Debug)]
@@ -41,6 +42,44 @@ impl<'a> BoundReclamationClaim<'a> {
         budget: &mut ResourceBudget,
         operation: crate::io::OperationIo<'_>,
     ) -> Result<Self> {
+        Self::acquire_binding(
+            store,
+            key,
+            ManifestBinding::Digest(digest),
+            budget,
+            operation,
+        )
+    }
+
+    pub(crate) fn acquire_interrupted(
+        store: &'a LocalArtifactStore,
+        seed: &cognivium_index_api::ArtifactManifestSeed,
+        budget: &mut ResourceBudget,
+    ) -> Result<Self> {
+        store.require_writable()?;
+        let binding = ManifestBinding::Seed(seed);
+        binding.validate()?;
+        budget.consume_candidates(1)?;
+        Self::acquire_binding(
+            store,
+            &seed.key,
+            binding,
+            budget,
+            crate::io::OperationIo {
+                governor: &store.device_io,
+                context: store.io_context(),
+                deadline: Some(budget.deadline()),
+            },
+        )
+    }
+
+    fn acquire_binding(
+        store: &'a LocalArtifactStore,
+        key: &ArtifactKey,
+        binding: ManifestBinding<'_>,
+        budget: &mut ResourceBudget,
+        operation: crate::io::OperationIo<'_>,
+    ) -> Result<Self> {
         budget.ensure_io(1)?;
         let path_bytes = GenerationProtection::path_bytes_bound(store)?;
         let working = path_bytes
@@ -53,8 +92,9 @@ impl<'a> BoundReclamationClaim<'a> {
         let bytes = GenerationProtection::charge_path_bytes(path_bytes)?
             .checked_add(size_of::<Self>() + 128)
             .and_then(|bytes| bytes.checked_add(key.index_id.as_str().len()))
-            .and_then(|bytes| bytes.checked_add(digest.algorithm.len()))
-            .and_then(|bytes| bytes.checked_add(digest.value.len()))
+            // Both bindings admit canonical BLAKE3 only. Pay for the actual
+            // owned digest before reading it from a Seed-bound Manifest.
+            .and_then(|bytes| bytes.checked_add("blake3".len() + 64))
             .and_then(|bytes| bytes.checked_add(working))
             .ok_or_else(|| error("ARTIFACT_MEMORY_SIZE", "claim charge overflows"))?;
         let memory = store.load_memory.reserve_generation_guard(bytes)?;
@@ -66,14 +106,15 @@ impl<'a> BoundReclamationClaim<'a> {
             memory,
             operation,
         )?;
-        let manifest = crate::bound_manifest::load_with_operation(
+        let manifest = crate::bound_manifest::load_with_binding(
             store,
             &directory,
             key,
-            digest,
+            binding,
             Some(budget),
             operation,
         )?;
+        let digest = manifest.manifest.manifest_digest.clone();
         drop(manifest);
         budget.check_deadline()?;
         if let Some(deadline) = operation.deadline {
@@ -84,7 +125,7 @@ impl<'a> BoundReclamationClaim<'a> {
         Ok(Self {
             store,
             key: key.clone(),
-            digest: digest.clone(),
+            digest,
             guard,
         })
     }

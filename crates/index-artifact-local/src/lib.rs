@@ -587,6 +587,16 @@ impl ArtifactStore for LocalArtifactStore {
         quarantine_sweep::legacy(self, before_unix_millis, limit)
     }
 
+    fn claim_interrupted_publication(
+        &self,
+        seed: &ArtifactManifestSeed,
+        budget: &mut cognivium_common::ResourceBudget,
+    ) -> Result<Box<dyn cognivium_index_api::ArtifactReclamationClaim + '_>> {
+        Ok(Box::new(
+            reclamation_claim::BoundReclamationClaim::acquire_interrupted(self, seed, budget)?,
+        ))
+    }
+
     fn begin_quarantine_sweep<'a>(
         &'a self,
         before_unix_millis: u64,
