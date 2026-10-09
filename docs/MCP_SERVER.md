@@ -79,6 +79,15 @@ get generation及所有输出u64用十进制字符串，continuation返回不透
 限额/授权/分页示例见[公共读取](RETENTION_PUBLIC_READ.md)，实际Rust客户端/
 MCP进程/daemon及重启E2E证据见[专项验证](RETENTION_CLIENT_MCP_VERIFICATION.md)。
 
+`cognivium_retention_register/build/fail`也仅显式allowlist启用，要求真正system
+scope及retention.manage，不自动授read。generation和资源u64使用规范十进制
+字符串，register保留原`options_json`对象字符串；调用方必须显式提供原key。
+没有自动retry/fail/激活/删除，网络超时结果未知，使用同key/完整原请求恢复
+原收据。失败只暴露已知typed进展，正常错误与成功都检查完整结果限额，超帽
+用固定紧急诊断；具体调用、精度/期限/限额边界见
+[管理写指南](RETENTION_MANAGEMENT_CLIENT.md)及
+[实际进程验收](RETENTION_MANAGEMENT_CLIENT_VERIFICATION.md)。
+
 ## 资源限制与运维
 
 下列环境变量或同名命令行参数可调，启动时会失败关闭地验证范围：

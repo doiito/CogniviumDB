@@ -21,7 +21,10 @@ scope，服务端冻结head/分配代号；同key保留原收据，见[管理写
 [最新验证](docs/RETENTION_REPLAY_PREFLIGHT_VERIFICATION.md)；历史间歇根因不据此全部关闭。
 HTTP build已接入有界blocking调度、原期限/幂等及独立物理失败进展，并通过
 真实daemon审计/TERM重启专项，见[HTTP构建](docs/RETENTION_HTTP_BUILD.md)及
-[验证](docs/RETENTION_HTTP_BUILD_VERIFICATION.md)。其余写生命周期、五SDK/MCP管理写仍待交付。
+[验证](docs/RETENTION_HTTP_BUILD_VERIFICATION.md)。Rust SDK与默认关闭的MCP
+register/build/fail已通过真实进程权限/进展/审计/TERM重放专项，见
+[调用指南](docs/RETENTION_MANAGEMENT_CLIENT.md)及[验证](docs/RETENTION_MANAGEMENT_CLIENT_VERIFICATION.md)。
+其他语言管理helper和其余写生命周期仍待交付。
 Active重开已有每DB非排队共享准入及error/unwind清理，见[专项验证](docs/RETENTION_OPERATION_ADMISSION_VERIFICATION.md)；
 原生build/Ready已复用同一准入；不将此基础等同完整网络生命周期或生产认证。
 完整生命周期写控制、双原生/物理HDD等生产认证仍未完成，不将局部交付称为

@@ -17,6 +17,13 @@ Retention新增`retention_generations`、`retention_generation`、`retention_hea
 消费者已专项通过，不冒充五语言完整管理面已经全覆盖。权限、上限和调用
 示例见[公共读取](../docs/RETENTION_PUBLIC_READ.md)及
 [专项验证](../docs/RETENTION_CLIENT_MCP_VERIFICATION.md)。
+Rust另提供`register_retention_generation/build_retention_generation/fail_retention_generation`
+及`*_with_options`，使用纯typed DTO、显式原key、仅一次调用和有界原收据；
+`ServerError::retention_build_progress()`独立解析物理失败进展，不覆盖原错误。
+新增共同fixture为`contract/v1-retention-write.json`，用法及真实SDK/MCP到
+daemon/重启证据见[管理写指南](../docs/RETENTION_MANAGEMENT_CLIENT.md)和
+[专项验证](../docs/RETENTION_MANAGEMENT_CLIENT_VERIFICATION.md)。其他语言新增
+三项typed管理helper继续实施，不能因fixture存在称为已经完成。
 Python返回冻结模型与精确int，TypeScript返回只读模型与精确bigint；两者均
 提供可原样传回的不透明continuation字符串，不隐式翻页或重试。用法见各包
 README，实际sync/async/Node到daemon和重启证据见

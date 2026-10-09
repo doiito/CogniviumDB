@@ -2,7 +2,8 @@
 
 开发分支已提供显式HTTP register→build→Ready，使用原生固定源协调器，
 并通过[专项验收](RETENTION_HTTP_BUILD_VERIFICATION.md)。不是自动激活，也
-不是全产品生产就绪；五SDK/MCP管理写和其他生命周期仍待交付。
+不是全产品生产就绪；Rust SDK/MCP三项管理写已专项交付，见
+[客户端指南](RETENTION_MANAGEMENT_CLIENT.md)；其他语言管理helper及其他生命周期仍待交付。
 
 ## 调用
 

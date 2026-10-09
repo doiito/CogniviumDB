@@ -1,6 +1,6 @@
 # ADR-0441：Retention SDK与MCP显式管理写
 
-- 日期2026-10-09；基线1a363dbe；状态：先行设计，待实施与验收
+- 日期2026-10-09；基线1a363dbe；状态：Rust SDK/MCP单元专项验收；其余语言继续实施
 - 完整原始生产目标不变；承接已验收的HTTP register/build/fail
 
 ## 计划与交付
@@ -10,6 +10,7 @@
 链路，再Python sync/async与TypeScript，再Go/Java；各单元立即L2，最后
 稳定生命周期组合L3/N。不是只做Rust就完成所有SDK，也不取消剩余生命周期。
 本单元先用真实MCP stdio协议证明旧Server没有新工具，再实施Rust与MCP。
+实际实施与未关闭门禁见[专项验证](../RETENTION_MANAGEMENT_CLIENT_VERIFICATION.md)。
 
 ## Rust Client合同
 
