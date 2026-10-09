@@ -886,7 +886,27 @@ fn apply_integration_record_with_replay_memory(
     record: IntegrationRecord,
     replay_memory: Option<&memory_consolidation_memory::MemoryConsolidationMemory>,
 ) -> Result<()> {
+    apply_integration_record_inner(state, record, replay_memory, None)
+}
+
+pub(super) fn apply_integration_record_with_retention_admission(
+    state: &mut State,
+    record: IntegrationRecord,
+    admission: Option<retention_catalog_admission::CatalogAdmission>,
+) -> Result<()> {
+    apply_integration_record_inner(state, record, None, admission)
+}
+
+fn apply_integration_record_inner(
+    state: &mut State,
+    record: IntegrationRecord,
+    replay_memory: Option<&memory_consolidation_memory::MemoryConsolidationMemory>,
+    mut admission: Option<retention_catalog_admission::CatalogAdmission>,
+) -> Result<()> {
     validate_next_sequence(state, record.format_version, record.commit_seq)?;
+    if let Some(admission) = &admission {
+        admission.validate(&record.operation, record.commit_seq)?;
+    }
     let replay_key = (record.tenant_id.clone(), record.idempotency_key.clone());
     if state
         .resource
@@ -1267,23 +1287,53 @@ fn apply_integration_record_with_replay_memory(
             )
         }
         IntegrationOperation::RegisterRetentionGeneration { generation } => {
-            retention_catalog::register(
-                &state.catalog.retention_catalog,
-                generation,
-                record.commit_seq,
-            )?
+            if let Some(admission) = admission.take() {
+                admission.apply(
+                    &state.catalog.retention_catalog,
+                    &record.operation,
+                    record.commit_seq,
+                )?
+            } else {
+                retention_catalog::register(
+                    &state.catalog.retention_catalog,
+                    generation,
+                    record.commit_seq,
+                )?
+            }
         }
         IntegrationOperation::PublishRetentionGeneration { generation } => {
-            retention_catalog::publish_ready(
-                &state.catalog.retention_catalog,
-                generation,
-                record.commit_seq,
-            )?
+            if let Some(admission) = admission.take() {
+                admission.apply(
+                    &state.catalog.retention_catalog,
+                    &record.operation,
+                    record.commit_seq,
+                )?
+            } else {
+                retention_catalog::publish_ready(
+                    &state.catalog.retention_catalog,
+                    generation,
+                    record.commit_seq,
+                )?
+            }
         }
         IntegrationOperation::FailRetentionGeneration {
             generation,
             failure_code,
-        } => retention_catalog::fail(&state.catalog.retention_catalog, *generation, failure_code)?,
+        } => {
+            if let Some(admission) = admission.take() {
+                admission.apply(
+                    &state.catalog.retention_catalog,
+                    &record.operation,
+                    record.commit_seq,
+                )?
+            } else {
+                retention_catalog::fail(
+                    &state.catalog.retention_catalog,
+                    *generation,
+                    failure_code,
+                )?
+            }
+        }
         IntegrationOperation::ActivateRetentionGeneration { activation } => {
             retention_catalog::activate(
                 &state.catalog.retention_catalog,

@@ -15,6 +15,7 @@ mod pages;
 mod reads;
 mod reclamation;
 mod reclamation_pages;
+mod resident_memory;
 mod statistics;
 
 fn descriptor(generation: u64, config: &[u8]) -> RetentionDescriptor {

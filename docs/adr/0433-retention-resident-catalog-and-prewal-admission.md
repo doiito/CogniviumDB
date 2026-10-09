@@ -1,6 +1,7 @@
 # ADR-0433：Retention历史常驻预算与提交前准入
 
-状态：设计批准，待实现/验证。基线72b279b1。完整原始生产目标不变。
+状态：设计批准，实现候选已接线，正向与消费者验收待执行。基线72b279b1。
+完整原始生产目标不变。
 
 ## 顺序与必要性
 
@@ -24,6 +25,9 @@ cancel/reclaim控制面与Ready前发布恢复。现有durable模型/format不�
   artifact三个digest和authority digest、failure String，并保守覆盖BTree节点/
   allocator envelope；不能只按序列化长度、活跃条数或逻辑config长度收费。
   节点上界绑定当前工具链，跨架构使用size_of，不编码x64固定字节数。
+  当前标准库B=6，非root至少5项；元数据预付一个16-slot root envelope，
+  每条记录另付该envelope的1/4，覆盖1/5占用界及额外候选所有权。
+  capability树同样按root+entry计费，不对每条记录重复收费整个目录root。
 - Catalog::with_memory使用显式父链子池；Default仅为独立有界嵌入式账户，
   Engine实际初始化/verify必须用ResourceGovernor原retained父链，不能走Default。
   identity元数据通过Arc<Retained<()>>持有，残留cursor/prepared owner不提前退款。
@@ -82,3 +86,11 @@ L2仅Catalog全部、相关Engine Retention/恢复/verify/资源消费者和必�
 该改变涉及恢复/父费用，稳定组合必须触发L3/N；物理HDD、原生x64/ARM64、
 长期历史规模/并发压力、RSS/P99/fuzz/安全/长稳仍需实际证据。
 所有文件≤3000行，Engine算法不堆回engine.rs。
+
+## 当前反例证据
+
+b5afa2ba父池脚手架首次因三处类型名限定遗漏编译失败，实际handle96962
+exit101；修正为2b01fce9后handle9733构建成功、实际反例失败，08:07:23 UTC
+终态101。实际State/WAL已到2，64 KiB配置常驻费用断言失败；不是模拟预算池。
+target/verification/adr-0433.baseline-types.XXIjLo3u保存Cargo JSON、完整命令、
+实际程序SHA及压缩归档；首次失败在adr-0433.baseline.8yY9HI3m保留。

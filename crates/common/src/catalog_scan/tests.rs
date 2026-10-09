@@ -1,4 +1,34 @@
 use super::*;
+
+#[test]
+fn typed_nonclone_identity_keeps_its_parent_charge_until_last_cursor() {
+    let parent = SharedMemoryBudget::new(4096);
+    let identity = Arc::new(crate::Retained::new(&parent, 128, || ()).unwrap());
+    let fee = parent.usage().used;
+    let output = SharedMemoryBudget::new(4096);
+    let entries = BTreeMap::from([(1_u64, 1), (2, 2)]);
+    let progress = visit_window(
+        CatalogScanRequest {
+            identity: &identity,
+            after: None,
+            context: &7_u64,
+            maximum_examined: 1,
+            maximum_key_heap_bytes: 0,
+            context_heap_bytes: 0,
+        },
+        entries.iter(),
+        &output,
+        &mut work(2),
+        |_| 0,
+        |_, _| Ok(true),
+    )
+    .unwrap();
+    drop(identity);
+    assert_eq!(parent.usage().used, fee);
+    drop(progress);
+    assert_eq!(parent.usage().used, 0);
+    assert_eq!(output.usage().used, 0);
+}
 use crate::Deadline;
 use std::{
     collections::BTreeMap,

@@ -16,9 +16,10 @@ pub(super) fn register(
     commit_seq: u64,
 ) -> Result<(String, u64)> {
     validate_build_prefix(generation, commit_seq)?;
-    catalog
-        .register(generation.clone())
-        .map_err(integration_corruption)?;
+    let prepared = catalog
+        .prepare_register(generation)
+        .map_err(catalog_error)?;
+    catalog.apply_prepared(prepared).map_err(catalog_error)?;
     Ok(identity(generation.descriptor.generation))
 }
 
@@ -29,33 +30,8 @@ pub(super) fn publish_ready(
 ) -> Result<(String, u64)> {
     validate_ready_prefix(generation, commit_seq)?;
     let id = generation.descriptor.generation;
-    match catalog.get(id).map_err(integration_corruption)? {
-        None => catalog
-            .publish_ready(generation.clone())
-            .map_err(integration_corruption)?,
-        Some(building) => {
-            if building.state != RetentionLifecycleState::Building
-                || building.descriptor != generation.descriptor
-                || building.provider_config != generation.provider_config
-                || building.target_seq != generation.target_seq
-            {
-                return Err(corruption(
-                    "ready retention generation changed its frozen build identity",
-                ));
-            }
-            let artifact = generation.artifact.clone().ok_or_else(|| {
-                corruption("ready retention generation does not carry an artifact")
-            })?;
-            catalog
-                .mark_ready(id, generation.watermark, artifact)
-                .map_err(integration_corruption)?;
-            if catalog.get(id).map_err(integration_corruption)?.as_ref() != Some(generation) {
-                return Err(corruption(
-                    "ready retention event disagrees with the catalog transition",
-                ));
-            }
-        }
-    }
+    let prepared = catalog.prepare_ready(generation).map_err(catalog_error)?;
+    catalog.apply_prepared(prepared).map_err(catalog_error)?;
     Ok(identity(id))
 }
 
@@ -65,20 +41,10 @@ pub(super) fn fail(
     failure_code: &str,
 ) -> Result<(String, u64)> {
     let generation = Generation(generation);
-    catalog
-        .mark_failed(generation, failure_code)
-        .map_err(integration_corruption)?;
-    let failed = catalog
-        .get(generation)
-        .map_err(integration_corruption)?
-        .ok_or_else(|| corruption("failed retention generation disappeared"))?;
-    if failed.state != RetentionLifecycleState::Failed
-        || failed.failure_code.as_deref() != Some(failure_code)
-    {
-        return Err(corruption(
-            "failed retention event disagrees with the catalog transition",
-        ));
-    }
+    let prepared = catalog
+        .prepare_failed(generation, failure_code)
+        .map_err(catalog_error)?;
+    catalog.apply_prepared(prepared).map_err(catalog_error)?;
     Ok(identity(generation))
 }
 
@@ -212,7 +178,10 @@ pub(super) fn discard_failed(
     ))
 }
 
-fn validate_build_prefix(generation: &RetentionGenerationRecord, commit_seq: u64) -> Result<()> {
+pub(super) fn validate_build_prefix(
+    generation: &RetentionGenerationRecord,
+    commit_seq: u64,
+) -> Result<()> {
     if generation.state != RetentionLifecycleState::Building
         || commit_seq == 0
         || generation.target_seq.0 >= commit_seq
@@ -224,7 +193,10 @@ fn validate_build_prefix(generation: &RetentionGenerationRecord, commit_seq: u64
     Ok(())
 }
 
-fn validate_ready_prefix(generation: &RetentionGenerationRecord, commit_seq: u64) -> Result<()> {
+pub(super) fn validate_ready_prefix(
+    generation: &RetentionGenerationRecord,
+    commit_seq: u64,
+) -> Result<()> {
     if generation.state != RetentionLifecycleState::Ready
         || commit_seq == 0
         || generation.target_seq.0 >= commit_seq
@@ -248,7 +220,7 @@ fn validate_activation_commit(activation: &RetentionActivation, commit_seq: u64)
     Ok(())
 }
 
-fn identity(generation: Generation) -> (String, u64) {
+pub(super) fn identity(generation: Generation) -> (String, u64) {
     (
         format!("retention-generation:{}", generation.0),
         generation.0,

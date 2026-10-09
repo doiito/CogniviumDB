@@ -3,8 +3,10 @@
 mod continuation;
 mod failed_discard;
 mod generation_batch;
+mod memory;
 mod open_record;
 mod page;
+mod prepared;
 mod read;
 mod reclamation;
 mod reclamation_page;
@@ -18,6 +20,7 @@ pub use page::{
     RetentionCatalogCursor, RetentionCatalogPage, RetentionCatalogPageRequest,
     RetentionGenerationMetadata,
 };
+pub use prepared::PreparedRetentionCatalogMutation;
 pub use read::RetentionCatalogReadStatus;
 pub use reclamation::{MAX_RETENTION_RECLAMATION_GENERATIONS, RetentionReclamation};
 pub use reclamation_page::{
@@ -71,7 +74,7 @@ pub struct RetentionActivation {
 
 #[derive(Debug, Default)]
 struct State {
-    entries: BTreeMap<Generation, RetentionGenerationRecord>,
+    entries: BTreeMap<Generation, memory::StoredRecord>,
     active: Option<Generation>,
     summary: RetentionCatalogSummary,
 }
@@ -91,7 +94,11 @@ impl RetentionCatalog {
     /// All resident history shares this explicitly supplied parent's hard cap.
     pub fn with_memory(parent: &SharedMemoryBudget) -> Result<Self> {
         let memory = parent.child(parent.usage().limit);
-        let identity = Arc::new(Retained::new(&memory, std::mem::size_of::<Self>(), || ())?);
+        let identity = Arc::new(Retained::new(
+            &memory,
+            memory::catalog_metadata_bytes()?,
+            || (),
+        )?);
         Ok(Self {
             state: RwLock::new(State::default()),
             identity,
@@ -105,20 +112,13 @@ impl RetentionCatalog {
     }
 
     pub fn register(&self, record: RetentionGenerationRecord) -> Result<()> {
-        validate_record(&record)?;
-        if record.state != RetentionLifecycleState::Building {
-            return Err(transition("new retention generation must start building"));
-        }
-        self.insert_new(record)
+        self.apply_prepared(self.prepare_register(&record)?)
     }
 
     pub fn publish_ready(&self, record: RetentionGenerationRecord) -> Result<()> {
-        validate_record(&record)?;
-        if record.state != RetentionLifecycleState::Ready {
-            return Err(transition("published retention generation must be ready"));
-        }
-        validate_ready(&record)?;
-        self.insert_new(record)
+        // This compatibility method remains insert-only; prepare_ready also
+        // supports a frozen Building replacement for the durable event path.
+        self.apply_prepared(self.prepare_insert_ready(&record)?)
     }
 
     pub fn mark_ready(
@@ -127,30 +127,7 @@ impl RetentionCatalog {
         watermark: RetentionWatermark,
         artifact: RetentionArtifactBinding,
     ) -> Result<()> {
-        let mut state = self.write()?;
-        let record = state.entries.get(&generation).ok_or_else(missing)?;
-        if record.state != RetentionLifecycleState::Building {
-            return Err(transition(
-                "only a building retention generation can become ready",
-            ));
-        }
-        let mut candidate = record.clone();
-        candidate.state = RetentionLifecycleState::Ready;
-        candidate.watermark = watermark;
-        let artifact_bytes = artifact.total_bytes;
-        candidate.artifact = Some(artifact);
-        validate_record(&candidate)?;
-        let summary = state
-            .summary
-            .next_revision()?
-            .transitioned(
-                RetentionLifecycleState::Building,
-                RetentionLifecycleState::Ready,
-            )?
-            .add_artifact(artifact_bytes)?;
-        *entry_mut(&mut state, generation)? = candidate;
-        state.summary = summary;
-        Ok(())
+        self.apply_prepared(self.prepare_mark_ready(generation, watermark, &artifact)?)
     }
 
     pub fn mark_failed(
@@ -158,27 +135,7 @@ impl RetentionCatalog {
         generation: Generation,
         failure_code: impl Into<String>,
     ) -> Result<()> {
-        let failure_code = failure_code.into();
-        validate_failure_code(&failure_code)?;
-        let mut state = self.write()?;
-        let record = state.entries.get(&generation).ok_or_else(missing)?;
-        if !matches!(
-            record.state,
-            RetentionLifecycleState::Building | RetentionLifecycleState::Ready
-        ) {
-            return Err(transition(
-                "only building or ready retention generations can fail",
-            ));
-        }
-        let summary = state
-            .summary
-            .next_revision()?
-            .transitioned(record.state, RetentionLifecycleState::Failed)?;
-        let record = entry_mut(&mut state, generation)?;
-        record.state = RetentionLifecycleState::Failed;
-        record.failure_code = Some(failure_code);
-        state.summary = summary;
-        Ok(())
+        self.apply_prepared(self.prepare_failed(generation, &failure_code.into())?)
     }
 
     pub fn activate(
@@ -303,42 +260,29 @@ impl RetentionCatalog {
 
     pub fn active(&self) -> Result<Option<RetentionGenerationRecord>> {
         let state = self.read()?;
-        Ok(state
-            .active
-            .and_then(|generation| state.entries.get(&generation).cloned()))
+        Ok(state.active.and_then(|generation| {
+            state
+                .entries
+                .get(&generation)
+                .map(|stored| stored.record.clone())
+        }))
     }
 
     pub fn get(&self, generation: Generation) -> Result<Option<RetentionGenerationRecord>> {
-        Ok(self.read()?.entries.get(&generation).cloned())
+        Ok(self
+            .read()?
+            .entries
+            .get(&generation)
+            .map(|stored| stored.record.clone()))
     }
 
     pub fn records(&self) -> Result<Vec<RetentionGenerationRecord>> {
-        Ok(self.read()?.entries.values().cloned().collect())
-    }
-
-    fn insert_new(&self, record: RetentionGenerationRecord) -> Result<()> {
-        let generation = record.descriptor.generation;
-        let mut state = self.write()?;
-        if state.entries.contains_key(&generation) {
-            return Err(StableError::new(
-                "RETENTION_GENERATION_EXISTS",
-                "retention generation already exists",
-            ));
-        }
-        if state
+        Ok(self
+            .read()?
             .entries
-            .last_key_value()
-            .is_some_and(|(latest, _)| *latest >= generation)
-        {
-            return Err(StableError::new(
-                "RETENTION_GENERATION_REGRESSION",
-                "retention generation must increase monotonically",
-            ));
-        }
-        let summary = state.summary.inserted(&record)?;
-        state.entries.insert(generation, record);
-        state.summary = summary;
-        Ok(())
+            .values()
+            .map(|stored| stored.record.clone())
+            .collect())
     }
 
     fn read(&self) -> Result<std::sync::RwLockReadGuard<'_, State>> {
@@ -431,11 +375,25 @@ fn validate_bound_artifact(record: &RetentionGenerationRecord) -> Result<()> {
         .artifact
         .as_ref()
         .ok_or_else(|| invalid("ready retention generation has no artifact"))?;
+    validate_artifact_parts(
+        &record.descriptor,
+        record.target_seq,
+        record.watermark,
+        artifact,
+    )
+}
+
+fn validate_artifact_parts(
+    descriptor: &RetentionDescriptor,
+    target: CommitSeq,
+    watermark: RetentionWatermark,
+    artifact: &RetentionArtifactBinding,
+) -> Result<()> {
     artifact.authority.validate()?;
-    if !record.descriptor.capabilities.production_ready()
-        || record.watermark.base_seq != record.target_seq
-        || record.watermark.base_seq.0 != artifact.authority.head
-        || record.watermark.delta_seq < record.target_seq
+    if !descriptor.capabilities.production_ready()
+        || watermark.base_seq != target
+        || watermark.base_seq.0 != artifact.authority.head
+        || watermark.delta_seq < target
         || artifact.total_bytes == 0
         || !artifact.verification.is_publishable()
         || !valid_digest(&artifact.manifest_digest)
@@ -475,7 +433,11 @@ fn valid_digest(digest: &Digest) -> bool {
 }
 
 fn entry_mut(state: &mut State, generation: Generation) -> Result<&mut RetentionGenerationRecord> {
-    state.entries.get_mut(&generation).ok_or_else(missing)
+    state
+        .entries
+        .get_mut(&generation)
+        .map(|stored| &mut stored.record)
+        .ok_or_else(missing)
 }
 
 fn invalid(message: impl Into<String>) -> StableError {

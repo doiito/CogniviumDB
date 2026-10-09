@@ -224,6 +224,7 @@ mod resource_observation;
 pub use resource_observation::DatabaseResourceObserver;
 mod resources;
 mod retention_catalog;
+mod retention_catalog_admission;
 pub(crate) mod retention_control;
 pub use retention_control::{RetentionGenerationsPage, RetentionReadScope};
 #[cfg(test)]

@@ -617,6 +617,11 @@ impl Database {
         }
         let state = self.state.read().map_err(lock_error)?;
         let seq = next_sequence(&state)?;
+        let retention_admission = retention_catalog_admission::prepare(
+            &state.catalog.retention_catalog,
+            &operation,
+            seq,
+        )?;
         drop(state);
         let reclamation =
             artifact_reclamation::ReclamationBatch::prepare_default(self, &operation, seq)?;
@@ -658,7 +663,11 @@ impl Database {
         self.append_wal_record(&durable)?;
         self.publish_prepared_record(prepared, seq);
         let mut state = self.state.write().map_err(lock_error)?;
-        if let Err(error) = apply_integration_record(&mut state, record) {
+        if let Err(error) = apply_integration_record_with_retention_admission(
+            &mut state,
+            record,
+            retention_admission,
+        ) {
             self.metrics.ready.store(false, Ordering::Release);
             return Err(error);
         }

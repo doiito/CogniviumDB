@@ -4,6 +4,14 @@
 
 ## 当前状态摘要（2026-10-09）
 
+ADR-0433已先行设计，父池/metadata脚手架b5afa2ba的编译失败保留；
+2b01fce9真实Engine/WAL register反例于08:07:23 UTC断言失败，证明旧路径
+没有配置常驻费用。当前候选实施StoredRecord费用、不可Clone/revision绑定
+准备对象、WAL前Register/Ready/Fail准入及startup/verify原父池接线；
+共通游标泛型身份保留元数据至最后owner。新增正向/拒绝/峰值/退款及实际
+Storage/WAL测试待执行，不计通过。完整历史规模、全生命周期/Ready恢复、
+原间歇根因和新L3/全部N仍开放，未合主线，execution_ready=false。
+
 ADR-0432按5b2d5b81先设计，9b46ee9d实现Go/Java固定typed list/get/health，
 uint64/BigInteger保留u64精度、闭合有界JSON/token及传输层operation cap；
 c277b38a只加Java分配前长度预检和SDK反例。Go72叶列项（63新增/9相关）、

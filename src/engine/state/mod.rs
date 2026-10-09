@@ -29,7 +29,9 @@ pub(crate) struct State {
 }
 
 impl State {
-    pub(super) fn with_retention_memory(parent: &cognivium_common::SharedMemoryBudget) -> Result<Self> {
+    pub(super) fn with_retention_memory(
+        parent: &cognivium_common::SharedMemoryBudget,
+    ) -> Result<Self> {
         Ok(Self {
             commit_seq: 0,
             knowledge: KnowledgeState::default(),
