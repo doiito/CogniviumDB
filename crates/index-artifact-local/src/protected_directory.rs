@@ -26,16 +26,6 @@ pub(crate) fn open(_path: &Path) -> std::io::Result<File> {
     ))
 }
 
-#[cfg(unix)]
-pub(crate) fn same(opened: &Metadata, named: &Metadata) -> bool {
-    DirectoryIdentity::from_opened(opened).is_some_and(|identity| identity.matches(named))
-}
-
-#[cfg(not(unix))]
-pub(crate) fn same(_opened: &Metadata, _named: &Metadata) -> bool {
-    false
-}
-
 /// An immutable private directory FD retains its identity for its lifetime.
 /// Named metadata still needs fresh governance/validation before every use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
