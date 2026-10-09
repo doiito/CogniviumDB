@@ -149,6 +149,10 @@ public final class RetentionContractTest {
                 () -> Endpoint.retentionGeneration((BigInteger) null, null)));
         check("health-deadline", () -> rejects(ClientException.Kind.INVALID_REQUEST,
                 () -> Endpoint.retentionHealth(RetentionReadRequest.defaults().withDeadlineMillis(30001))));
+        check("request-token-utf8-overflow", () -> rejects(ClientException.Kind.INVALID_REQUEST,
+                () -> Endpoint.retentionGenerations(defaults.withContinuation(repeat("中",200)))));
+        check("request-token-large-string-preflight", () -> rejects(ClientException.Kind.INVALID_REQUEST,
+                () -> Endpoint.retentionGenerations(defaults.withContinuation(repeat(" ",1048576)))));
     }
     private static void dtoRejections() throws Exception {
         String[] names = {"unknown","missing","string-number","bool-number","zero","state","nullable-string","flag-number"};
@@ -193,7 +197,7 @@ public final class RetentionContractTest {
         });
         String[] names = {"unknown","examined-string","zero-work","work-high","rows-null","cursor-string",
                 "version","zero-after","revision","filter","epoch-short","auth-short","epoch-bool","auth-high","cursor-extra",
-                "unordered","row-filter"};
+                "unordered","row-filter","row-null","revision-string","after-behind-last","rows-over-limit","examined-below-rows"};
         for (String name : names) {
             check("page-" + name, () -> {
                 Map<String, Object> page = copy(fixture.get("empty_filtered_page"));
@@ -211,7 +215,9 @@ public final class RetentionContractTest {
                     case "filter": cursor.put("state","active"); break;
                     case "epoch-short": cursor.put("catalog_epoch",new ArrayList<Object>()); break;
                     case "auth-short": cursor.put("authentication",new ArrayList<Object>()); break;
-                    case "epoch-bool": cursor.put("catalog_epoch",Arrays.asList(Boolean.TRUE)); break;
+                    case "epoch-bool":
+                        List<Object> epochBytes = new ArrayList<Object>((List<?>) cursor.get("catalog_epoch"));
+                        epochBytes.set(0,Boolean.TRUE);cursor.put("catalog_epoch",epochBytes);break;
                     case "auth-high":
                         List<Object> bytes = new ArrayList<Object>((List<?>) cursor.get("authentication"));
                         bytes.set(0,BigInteger.valueOf(256)); cursor.put("authentication",bytes); break;
@@ -220,6 +226,21 @@ public final class RetentionContractTest {
                         Map<String, Object> row = copy(fixture.get("metadata"));
                         row.put("state","retired"); row.put("generation",BigInteger.ONE);
                         page.put("rows",Arrays.asList(row,row)); page.put("examined",BigInteger.valueOf(2)); break;
+                    case "row-null": page.put("rows",Arrays.asList((Object) null));break;
+                    case "revision-string": page.put("revision","1");break;
+                    case "after-behind-last":
+                        Map<String,Object> last=copy(fixture.get("metadata"));last.put("state","retired");last.put("generation",BigInteger.valueOf(8));
+                        page.put("rows",Arrays.asList(last));break;
+                    case "rows-over-limit":
+                    case "examined-below-rows":
+                        List<Object> rows=new ArrayList<Object>();
+                        int count="rows-over-limit".equals(name)?65:2;
+                        for(int id=1;id<=count;id++){
+                            Map<String,Object> element=copy(fixture.get("metadata"));element.put("state","retired");element.put("generation",BigInteger.valueOf(id));rows.add(element);
+                        }
+                        page.put("rows",rows);
+                        if(count==65){page.put("examined",BigInteger.valueOf(65));page.put("continuation",null);}
+                        break;
                     default: page.put("rows",Arrays.asList(fixture.get("metadata")));
                 }
                 rejects(ClientException.Kind.PROTOCOL, () -> RetentionCodec.page(page,request));

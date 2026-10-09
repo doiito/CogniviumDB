@@ -203,6 +203,36 @@ func TestRetentionCursorAndPageRejects(t *testing.T) {
 		"unknown": func(p, c map[string]any) { p["extra"] = nil }, "examined-string": func(p, c map[string]any) { p["examined"] = "1" },
 		"zero-work-cursor": func(p, c map[string]any) { p["examined"] = uint64(0) }, "work-high": func(p, c map[string]any) { p["examined"] = uint64(257) },
 		"rows-null": func(p, c map[string]any) { p["rows"] = nil }, "cursor-string": func(p, c map[string]any) { p["continuation"] = "{}" },
+		"row-null":        func(p, c map[string]any) { p["rows"] = []any{nil} },
+		"revision-string": func(p, c map[string]any) { p["revision"] = "1" },
+		"after-behind-last": func(p, c map[string]any) {
+			row := retentionValue(t, fixture["metadata"]).(map[string]any)
+			row["state"] = "retired"
+			row["generation"] = uint64(8)
+			p["rows"] = []any{row}
+		},
+		"rows-over-limit": func(p, c map[string]any) {
+			rows := make([]any, 65)
+			for i := range rows {
+				row := retentionValue(t, fixture["metadata"]).(map[string]any)
+				row["state"] = "retired"
+				row["generation"] = uint64(i + 1)
+				rows[i] = row
+			}
+			p["rows"] = rows
+			p["examined"] = uint64(65)
+			p["continuation"] = nil
+		},
+		"examined-below-rows": func(p, c map[string]any) {
+			rows := make([]any, 2)
+			for i := range rows {
+				row := retentionValue(t, fixture["metadata"]).(map[string]any)
+				row["state"] = "retired"
+				row["generation"] = uint64(i + 1)
+				rows[i] = row
+			}
+			p["rows"] = rows
+		},
 		"cursor-version": func(p, c map[string]any) { c["version"] = uint64(2) }, "cursor-zero": func(p, c map[string]any) { c["after_generation"] = uint64(0) },
 		"cursor-revision": func(p, c map[string]any) { c["revision"] = uint64(1) }, "cursor-filter": func(p, c map[string]any) { c["state"] = "active" },
 		"epoch-short": func(p, c map[string]any) { c["catalog_epoch"] = []any{} }, "authentication-short": func(p, c map[string]any) { c["authentication"] = []any{} },

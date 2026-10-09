@@ -125,6 +125,8 @@ final class RetentionCodec {
     }
     private static Map<String, Object> previous(RetentionGenerationsRequest request) throws ClientException {
         if (request.continuation() == null) { return null; }
+        // Reject large caller strings before allocating the UTF-8 byte array.
+        if (request.continuation().isEmpty() || request.continuation().length() > 512) { throw invalid(); }
         byte[] bytes = request.continuation().getBytes(StandardCharsets.UTF_8);
         if (bytes.length == 0 || bytes.length > 512) { throw invalid(); }
         try {
