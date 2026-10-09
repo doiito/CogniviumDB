@@ -1262,6 +1262,7 @@ impl Database {
             &storage,
             projection_migration.as_ref(),
             &memory_consolidation_replay_memory,
+            resource_governor.retained_memory(),
         )?;
         let ordered_identity_rebuild = query::ordered_identity::rebuild(
             &state,

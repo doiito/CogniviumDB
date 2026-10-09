@@ -423,6 +423,7 @@ impl RecoveryProof {
         storage: &LocalStorage,
         migration_runtime: Option<&ProjectionMigrationRuntime>,
         consolidation_replay_memory: &memory_consolidation_memory::MemoryConsolidationMemory,
+        catalog_memory: &SharedMemoryBudget,
     ) -> Result<(State, RecoveryStats)> {
         let head = storage.head().map_err(storage_error)?.0;
         self.checkpoint(
@@ -433,7 +434,7 @@ impl RecoveryProof {
             head,
         )?;
         let migrate = authority::needs_migration(storage, head)?;
-        let mut state = State::default();
+        let mut state = State::with_retention_memory(catalog_memory)?;
         let mut projection_source = authority::AuthorityProjectionSourceDigest::empty();
         let mut projection_events = authority::MigrationEventShape::default();
         if let Some(descriptor) = self.pack.clone() {

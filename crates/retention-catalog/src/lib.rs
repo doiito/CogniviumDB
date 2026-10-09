@@ -22,13 +22,14 @@ pub use read::RetentionCatalogReadStatus;
 pub use reclamation::{MAX_RETENTION_RECLAMATION_GENERATIONS, RetentionReclamation};
 pub use reclamation_page::{
     RetentionReclamationCursor, RetentionReclamationFilter, RetentionReclamationPageRequest,
+    RetentionReclamationProgress,
 };
 pub use statistics::{RetentionCatalogSummary, RetentionLifecycleCounts};
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, RwLock};
 
-use cognivium_common::{Digest, Result, StableError};
+use cognivium_common::{Digest, MemoryUsage, Result, Retained, SharedMemoryBudget, StableError};
 use cognivium_retention_api::{
     RetentionAuthorityBinding, RetentionDescriptor, RetentionVerificationReport, RetentionWatermark,
 };
@@ -78,14 +79,31 @@ struct State {
 /// Durable lifecycle truth for the single database-wide retention projection.
 /// Runtime overlay watermarks are deliberately not advanced by unrelated
 /// commits; only a verified activation/rollback may certify a newer prefix.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct RetentionCatalog {
     state: RwLock<State>,
-    identity: Arc<()>,
+    identity: Arc<Retained<()>>,
+    memory: SharedMemoryBudget,
     cursor_signer: continuation::CursorSigner,
 }
 
 impl RetentionCatalog {
+    /// All resident history shares this explicitly supplied parent's hard cap.
+    pub fn with_memory(parent: &SharedMemoryBudget) -> Result<Self> {
+        let memory = parent.child(parent.usage().limit);
+        let identity = Arc::new(Retained::new(&memory, std::mem::size_of::<Self>(), || ())?);
+        Ok(Self {
+            state: RwLock::new(State::default()),
+            identity,
+            memory,
+            cursor_signer: continuation::CursorSigner::default(),
+        })
+    }
+
+    pub fn memory_usage(&self) -> MemoryUsage {
+        self.memory.usage()
+    }
+
     pub fn register(&self, record: RetentionGenerationRecord) -> Result<()> {
         validate_record(&record)?;
         if record.state != RetentionLifecycleState::Building {
@@ -340,6 +358,13 @@ impl RetentionCatalog {
 
     fn write(&self) -> Result<std::sync::RwLockWriteGuard<'_, State>> {
         self.state.write().map_err(|_| poisoned())
+    }
+}
+
+impl Default for RetentionCatalog {
+    fn default() -> Self {
+        Self::with_memory(&SharedMemoryBudget::new(64 * 1024 * 1024))
+            .expect("standalone retention metadata fits its bounded account")
     }
 }
 

@@ -12,6 +12,7 @@ mod backup_inventory;
 pub(in crate::engine) mod failed_discard;
 mod public_read_foundation;
 pub(in crate::engine) mod reclamation;
+mod resident_memory;
 
 fn descriptor(generation: u64, config: &[u8]) -> RetentionDescriptor {
     RetentionDescriptor {

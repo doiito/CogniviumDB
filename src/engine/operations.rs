@@ -871,6 +871,7 @@ impl Database {
             &self.config,
             &expected,
             recovery::VerifyResources {
+                catalog_memory: self.resource_governor.retained_memory(),
                 device_io: self.resource_governor.device_io(),
                 recovery_memory: &recovery_memory,
                 page_codecs: &self.page_codecs,

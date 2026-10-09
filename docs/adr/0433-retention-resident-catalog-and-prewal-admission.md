@@ -27,6 +27,10 @@ cancel/reclaim控制面与Ready前发布恢复。现有durable模型/format不�
 - Catalog::with_memory使用显式父链子池；Default仅为独立有界嵌入式账户，
   Engine实际初始化/verify必须用ResourceGovernor原retained父链，不能走Default。
   identity元数据通过Arc<Retained<()>>持有，残留cursor/prepared owner不提前退款。
+- 共通catalog_scan Cursor/Progress/Request增加身份所有者类型参数I=()，
+  保留Arc指针身份校验，不克隆I。Retention使用Retained<()>；Index维持默认类型。
+  导出RetentionReclamationProgress别名，避免Engine依赖费用实现类型。
+  这是共通所有权扩展而非wire变更；L2增加全部共通扫描与Index Catalog消费者。
 - catalog/prepared.rs：对象不可外部构造、不可Clone，绑定Catalog identity、
   revision、完整新record及预计算summary。prepare_register/prepare_ready/
   prepare_failed先验证合法状态/冻结身份/summary，再收费并clone候选。
@@ -59,11 +63,15 @@ register/Ready/fail/替换及Reclaimed仍收费；prepared丢弃/错Catalog/旧r
 父竞争与耗尽后apply；overflow与最后owner/cursor退款。保留原生命周期/
 分页/summary/continuation/failed/reclamation全部相关单元。
 
-L1 Engine：先证明旧实现低父额仍能提交register反例失败，再用相同父池
+L1 Engine：先证明旧实现实际register不持有config父费用的反例失败，再用相同父池
 验证pre-WAL拒绝(head/WAL/Storage/Catalog不变)、成功token在父池耗尽后应用、
 WAL/Storage失败退款、真实Register→Ready→Failed→discard回放/checkpoint/verify，
 restart低父预算拒绝且耐久prefix不变、读快照/backup/既有runtime消费者。
 无fake持久Provider替代真正WAL/Storage路径；不提高原cap/deadline/并发。
+
+反例先落地显式父池/metadata与startup/verify接线，暂不修改旧record mutator；
+用实际Engine/WAL register断言常驻费用覆盖config，记录该候选实际失败。
+这是旧记录写路径的行为反例，不把尚未存在的with_memory API编译失败当证据。
 
 L2仅Catalog全部、相关Engine Retention/恢复/verify/资源消费者和必要故障/
 进程E2E；root/lib/tests与受影响crate strict、静态、原ARM cross。

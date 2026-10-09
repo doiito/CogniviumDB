@@ -27,3 +27,23 @@ pub(crate) struct State {
     pub delivery: DeliveryState,
     pub catalog: CatalogState,
 }
+
+impl State {
+    pub(super) fn with_retention_memory(parent: &SharedMemoryBudget) -> Result<Self> {
+        Ok(Self {
+            commit_seq: 0,
+            knowledge: KnowledgeState::default(),
+            semantic: SemanticState::default(),
+            resource: ResourceState::default(),
+            delivery: DeliveryState::default(),
+            catalog: CatalogState {
+                index_catalog: Arc::default(),
+                retention_catalog: Arc::new(
+                    cognivium_retention_catalog::RetentionCatalog::with_memory(parent)
+                        .map_err(retention_catalog::catalog_error)?,
+                ),
+                statistics: StatisticsCatalog::default(),
+            },
+        })
+    }
+}

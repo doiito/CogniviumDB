@@ -198,6 +198,7 @@ pub(super) fn publish_checkpoint_pack(
 }
 
 pub(super) struct VerifyResources<'a> {
+    pub(super) catalog_memory: &'a SharedMemoryBudget,
     pub(super) device_io: &'a DeviceIoGovernor,
     pub(super) recovery_memory: &'a cognivium_wal::WalRecoveryMemory,
     pub(super) page_codecs: &'a PageCodecRuntime,
@@ -218,9 +219,10 @@ pub(super) fn verify_stream(
         page_codecs,
         namespace_counters,
         consolidation_replay_memory,
+        catalog_memory,
     } = resources;
     verification::check_deadline(deadline)?;
-    let mut state = State::default();
+    let mut state = State::with_retention_memory(catalog_memory)?;
     let history = visit_validated_records(
         config,
         expected,

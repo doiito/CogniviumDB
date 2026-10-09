@@ -19,7 +19,7 @@ mod page;
 pub(super) use coordinator::Coordinator;
 
 type IndexProgress = CatalogScanProgress<(IndexId, Generation), IndexReclamationFilter>;
-type RetentionProgress = CatalogScanProgress<Generation, RetentionReclamationFilter>;
+type RetentionProgress = cognivium_retention_catalog::RetentionReclamationProgress;
 
 #[derive(Debug)]
 struct IndexSweep {

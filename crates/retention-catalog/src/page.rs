@@ -44,7 +44,7 @@ impl From<&RetentionGenerationRecord> for RetentionGenerationMetadata {
 /// Private construction prevents rebinding a cursor to another catalog/filter.
 #[derive(Debug, Clone)]
 pub struct RetentionCatalogCursor {
-    pub(super) identity: Arc<()>,
+    pub(super) identity: Arc<cognivium_common::Retained<()>>,
     pub(super) revision: u64,
     pub(super) filter: Option<RetentionLifecycleState>,
     pub(super) after: Generation,

@@ -258,3 +258,14 @@ fn identity(generation: Generation) -> (String, u64) {
 fn corruption(message: impl Into<String>) -> super::Error {
     super::corrupt_message(message)
 }
+
+pub(super) fn catalog_error(error: cognivium_common::StableError) -> super::Error {
+    if error.retryable {
+        super::Error::Backpressure {
+            code: error.code,
+            message: error.message,
+        }
+    } else {
+        integration_corruption(error)
+    }
+}

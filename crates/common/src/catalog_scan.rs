@@ -6,15 +6,15 @@ pub const MAX_CATALOG_SCAN_EXAMINED: usize = 256;
 
 /// Not Clone/Serialize: each owned after/upper/context retains its own fee.
 #[derive(Debug)]
-pub struct CatalogScanCursor<K, C> {
-    identity: Arc<()>,
+pub struct CatalogScanCursor<K, C, I = ()> {
+    identity: Arc<I>,
     after: K,
     upper: K,
     context: C,
     _memory: MemoryReservation,
 }
 
-impl<K, C> CatalogScanCursor<K, C> {
+impl<K, C, I> CatalogScanCursor<K, C, I> {
     pub fn after(&self) -> &K {
         &self.after
     }
@@ -25,19 +25,19 @@ impl<K, C> CatalogScanCursor<K, C> {
 }
 
 #[derive(Debug)]
-pub struct CatalogScanProgress<K, C> {
+pub struct CatalogScanProgress<K, C, I = ()> {
     pub examined: usize,
     pub matched: usize,
-    continuation: Option<CatalogScanCursor<K, C>>,
+    continuation: Option<CatalogScanCursor<K, C, I>>,
 }
 
-impl<K, C> CatalogScanProgress<K, C> {
-    pub fn continuation(&self) -> Option<&CatalogScanCursor<K, C>> {
+impl<K, C, I> CatalogScanProgress<K, C, I> {
+    pub fn continuation(&self) -> Option<&CatalogScanCursor<K, C, I>> {
         self.continuation.as_ref()
     }
 
     /// Transfers the charged owner, never just its heap keys.
-    pub fn into_continuation(self) -> Option<CatalogScanCursor<K, C>> {
+    pub fn into_continuation(self) -> Option<CatalogScanCursor<K, C, I>> {
         self.continuation
     }
 }
@@ -46,16 +46,16 @@ impl<K, C> CatalogScanProgress<K, C> {
 /// The range must be (cursor.after, cursor.upper] on continuation. The visitor
 /// borrows each record only during the call and must not do I/O or reenter.
 #[derive(Debug)]
-pub struct CatalogScanRequest<'a, K, C> {
-    pub identity: &'a Arc<()>,
-    pub after: Option<&'a CatalogScanCursor<K, C>>,
+pub struct CatalogScanRequest<'a, K, C, I = ()> {
+    pub identity: &'a Arc<I>,
+    pub after: Option<&'a CatalogScanCursor<K, C, I>>,
     pub context: &'a C,
     pub maximum_examined: usize,
     pub maximum_key_heap_bytes: usize,
     pub context_heap_bytes: usize,
 }
 
-impl<K, C: PartialEq> CatalogScanRequest<'_, K, C> {
+impl<K, C: PartialEq, I> CatalogScanRequest<'_, K, C, I> {
     pub fn validate(&self, work: &ResourceBudget) -> Result<()> {
         if !(1..=MAX_CATALOG_SCAN_EXAMINED).contains(&self.maximum_examined)
             || self.maximum_key_heap_bytes > 64 * 1024
@@ -82,14 +82,14 @@ impl<K, C: PartialEq> CatalogScanRequest<'_, K, C> {
     }
 }
 
-pub fn visit_window<'a, K: Ord + Clone + 'a, C: PartialEq + Clone, V: 'a>(
-    request: CatalogScanRequest<'a, K, C>,
+pub fn visit_window<'a, K: Ord + Clone + 'a, C: PartialEq + Clone, V: 'a, I>(
+    request: CatalogScanRequest<'a, K, C, I>,
     mut entries: impl DoubleEndedIterator<Item = (&'a K, &'a V)> + Clone,
     memory: &SharedMemoryBudget,
     work: &mut ResourceBudget,
     key_heap_bytes: impl Fn(&K) -> usize,
     mut visitor: impl FnMut(&K, &V) -> Result<bool>,
-) -> Result<CatalogScanProgress<K, C>> {
+) -> Result<CatalogScanProgress<K, C, I>> {
     request.validate(work)?;
     let Some(upper) = request
         .after
@@ -112,7 +112,7 @@ pub fn visit_window<'a, K: Ord + Clone + 'a, C: PartialEq + Clone, V: 'a>(
         .maximum_key_heap_bytes
         .checked_mul(2)
         .and_then(|bytes| bytes.checked_add(request.context_heap_bytes))
-        .and_then(|bytes| bytes.checked_add(size_of::<CatalogScanCursor<K, C>>() + 128))
+        .and_then(|bytes| bytes.checked_add(size_of::<CatalogScanCursor<K, C, I>>() + 128))
         .ok_or_else(|| error("CATALOG_SCAN_MEMORY", "cursor charge overflows"))?;
     // Admit before visitor or any cursor key clone. Released even on unwind.
     let reservation = memory.reserve(charge)?;

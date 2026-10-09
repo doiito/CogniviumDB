@@ -12,7 +12,10 @@ pub struct RetentionReclamationFilter {
     pub excluded_commit: Option<CommitSeq>,
 }
 
-pub type RetentionReclamationCursor = CatalogScanCursor<Generation, RetentionReclamationFilter>;
+pub type RetentionReclamationCursor =
+    CatalogScanCursor<Generation, RetentionReclamationFilter, cognivium_common::Retained<()>>;
+pub type RetentionReclamationProgress =
+    CatalogScanProgress<Generation, RetentionReclamationFilter, cognivium_common::Retained<()>>;
 
 #[derive(Debug)]
 pub struct RetentionReclamationPageRequest<'a> {
@@ -30,7 +33,7 @@ impl RetentionCatalog {
         memory: &SharedMemoryBudget,
         work: &mut ResourceBudget,
         mut visitor: impl FnMut(Generation, &Digest) -> Result<()>,
-    ) -> Result<CatalogScanProgress<Generation, RetentionReclamationFilter>> {
+    ) -> Result<RetentionReclamationProgress> {
         let scan = CatalogScanRequest {
             identity: &self.identity,
             after: request.after,
