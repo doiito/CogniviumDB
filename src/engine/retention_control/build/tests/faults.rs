@@ -7,14 +7,15 @@ fn actual_ready_wal_all_append_error_and_unwind_points_recover_same_key() {
     for point in FaultPoint::APPEND {
         for action in [FaultAction::Error, FaultAction::Panic] {
             let (root, db) = fixture(true);
-            db.wal_faults().unwrap().arm(point, 1, action).unwrap();
+            let controller = db.wal_faults().unwrap();
+            controller.arm(point, 1, action).unwrap();
             let result = catch_unwind(AssertUnwindSafe(|| build(&db, "fault-ready")));
             match action {
                 FaultAction::Error => assert!(result.unwrap().is_err(), "{point:?}"),
                 FaultAction::Panic => assert!(result.is_err(), "{point:?}"),
                 FaultAction::Exit => unreachable!(),
             }
-            assert!(db.wal_faults().unwrap().was_triggered());
+            assert!(controller.was_triggered());
             drop(db);
             let db = Database::open(test_config::bounded_database_fixture(root.path())).unwrap();
             let recovered_head = db.metrics().unwrap().commit_seq;
@@ -27,6 +28,9 @@ fn actual_ready_wal_all_append_error_and_unwind_points_recover_same_key() {
             assert_eq!(receipt.view().idempotent_replay, recovered_head == 3);
             assert_eq!(record(&db).state, RetentionLifecycleState::Ready);
             db.verify().unwrap();
+            println!(
+                "READY_WAL point={point:?} action={action:?} recovered_head={recovered_head} final_head=3"
+            );
         }
     }
 }

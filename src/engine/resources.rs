@@ -662,6 +662,8 @@ impl Database {
         };
         let durable = DurableRecord::Integration(Box::new(record.clone()));
         let prepared = self.prepare_storage_record(&durable)?;
+        #[cfg(test)]
+        self.pause_integration_storage_prepared()?;
         if let Some(batch) = &reclamation {
             batch.check_ready()?;
         }

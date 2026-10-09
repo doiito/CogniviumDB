@@ -222,6 +222,8 @@ mod resource_governor_tests;
 mod resource_observation;
 #[cfg(feature = "hdd-benchmark")]
 pub use resource_observation::DatabaseResourceObserver;
+#[cfg(test)]
+mod commit_test_hooks;
 mod resources;
 mod retention_catalog;
 mod retention_catalog_admission;
@@ -811,6 +813,8 @@ pub struct Database {
     deletion_proofs: DeletionProofRegistry,
     device_io_runtime: DatabaseRuntime,
     commit_lock: Mutex<()>,
+    #[cfg(test)]
+    integration_storage_prepared_pause: commit_test_hooks::StoragePreparedPauseSlot,
     metrics: Metrics,
     claim_index: RwLock<Arc<dyn MutableIndex>>,
     claim_vector_index: RwLock<Arc<dyn MutableIndex>>,
@@ -1440,6 +1444,8 @@ impl Database {
             deletion_proofs: DeletionProofRegistry::new(),
             device_io_runtime: runtime,
             commit_lock: Mutex::new(()),
+            #[cfg(test)]
+            integration_storage_prepared_pause: Mutex::new(None),
             metrics,
             claim_index: RwLock::new(indexes.claim),
             claim_vector_index: RwLock::new(indexes.claim_vector),

@@ -13,6 +13,7 @@ use cognivium_types::{CommitSeq, Generation, IndexId};
 use std::{collections::BTreeMap, time::Duration};
 
 mod admission;
+mod deadline;
 #[cfg(feature = "fault-injection")]
 mod faults;
 mod lifecycle;
