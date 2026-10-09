@@ -1,6 +1,6 @@
 # ADR-0433：Retention历史常驻预算与提交前准入
 
-状态：实现候选已接线，首批15项L1通过；恢复补充及L2/strict待验。基线72b279b1。
+状态：实现候选已接线，17项新行为通过；L2发现4项旧消费者合同失配，strict待验。基线72b279b1。
 完整原始生产目标不变。
 
 ## 顺序与必要性
@@ -101,3 +101,36 @@ target/verification/adr-0433.baseline-types.XXIjLo3u保存Cargo JSON、完整命
 前者明确是实际恢复函数/原WAL，不冒充完整Database::open低全局预算认证。
 标准库节点源按rustc commit 48a229cea核对B=6、split下限5及节点字段，
 原始文件/SHA在admission-l1证据根；费用为保守所有权估计，不是RSS认证。
+
+## L2消费者修正的先行细节设计
+
+39659889的消费者链handle79693于08:47:04 UTC终态101。Catalog72、共通扫描7、
+Index20及Engine Retention52/恢复13/governor22/债务10通过（忽略项不计），
+实际restore/online verify两个新增反例通过；物理回收模块15通过/4失败/1忽略。
+失败链停止，后续WAL/publication/checkpoint、实daemon、strict/cross未执行。
+
+启动恢复早在ADR-0419已将Reclaimed债务移入隔离区，但旧WAL不确定及三种
+真实子进程测试重启后还按停止前的moved集合要求打开原目录。用2b01fce9归档
+实际程序（SHA f3388054a4257f52fbead3dcaabd1db66f7ff782130f59253db104f3b7ae1329）
+精确重现同4项失败；handle88651诊断终态0，两个实际测试阶段各exit101。
+与39659889相比相关测试及生产coordinator无差异。旧失败和当前失败均保留于
+target/verification/adr-0433.old-consumer-check.VZAs4Qhg及consumers.umT2TVLj；
+旧程序诊断不是当前候选通过证据。
+
+只修测试oracle，不修改生产启动逻辑：
+
+- 停止前继续验证7个实际边界、两次occurrence的原moved集合及完整联合内容。
+- 重启后重新读取generations/quarantine联合清单；已提交时必须恰好[1,2]隔离，
+  未提交ClaimBound时必须为空。联合长度/digest/manifest必须与原清单完全一致，
+  不接受“缺失可忽略”；未选中的Failed第3代必须原位、canonical绑定可打开。
+- WAL FrameWritten/DataSynced各Error/Panic共4场仍证明返回/展开后所有claim释放、
+  原目录未移动；重启看到完整提交后，两选中代必须完成启动补偿，未选中保持可读。
+- 复用fault_fixture的强联合清单并封装恢复后断言，校验原contains与当前moved
+  一致、未移动制品的绑定和payload、费用/设备在途归零。公开receipt key不同的
+  WAL场景保留其原生命周期断言，不冒用matrix的幂等key。
+- 三种exit/TERM/KILL仍各14场，WAL仍4场；原期限、cap、默认并发不变。
+
+测试变化只使这4项oracle结果失效；先构建一次root实际测试程序，执行原4项及
+整个物理回收消费者模块，再续未执行的相关L2/实daemon/strict/cross。生产代码未
+变化的其他模块结果按原source/program保留，不重复SDK、workspace或production。
+这关闭的是旧测试合同失配，不关闭原主线1ms/Retired间歇根因、L3或N。
