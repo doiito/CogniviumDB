@@ -1,7 +1,6 @@
 //! Exact physical publication identity; durable Building authorization is external.
 use super::*;
 use crate::ReclamationFaultPoint as Point;
-use cognivium_index_api::ArtifactManifestSeed;
 use cognivium_testkit::fault::FaultAction;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -249,7 +248,7 @@ fn escaped_reader_pin_blocks_recovery_then_same_seed_can_be_quarantined() {
     let receipt = held.quarantine("interrupted before Ready").unwrap();
     assert_eq!(
         receipt.moved_bytes,
-        original.values().map(|bytes| bytes.len() as u64).sum()
+        original.values().map(|bytes| bytes.len() as u64).sum::<u64>()
     );
     let (files, moved) = inventory(fixture.root.path());
     assert_eq!(files, original);
@@ -333,7 +332,7 @@ fn every_real_recovery_boundary_error_and_unwind_preserves_both_namespaces() {
                 claim(&fixture, &mut fixture.budget())?.quarantine("interrupted before Ready")
             }));
             assert!(fixture.store.reclamation_faults().was_triggered());
-            if action == FaultAction::Error {
+            if matches!(action, FaultAction::Error) {
                 assert!(result.unwrap().is_err());
             } else {
                 assert!(result.is_err());
