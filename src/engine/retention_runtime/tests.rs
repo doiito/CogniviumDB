@@ -49,6 +49,7 @@ use super::{ActiveRetentionRuntime, RetentionRuntimeConfig};
 
 mod build_diagnostics;
 mod candidate_open;
+mod operation_admission;
 
 fn govern_deletion_over_http(
     db: Arc<Database>,
