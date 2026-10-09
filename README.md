@@ -12,6 +12,10 @@ Python sync/async与TypeScript已增加精确整数、有界typed读取并通过
 Go/Java新增读取也已专项交付，见[验证](docs/RETENTION_GO_JAVA_VERIFICATION.md)。
 Retention历史/live/Building/config总量已增加有限硬限制，登记WAL前拒绝超额，
 恢复校验最终状态，配置见[目录容量说明](docs/RETENTION_CATALOG_LIMITS.md)。
+Rust/HTTP已新增公开登记Building及显式fail，要求`retention.manage`和system
+scope，服务端冻结head/分配代号；同key保留原收据，见[管理写说明](docs/RETENTION_REGISTRATION_FAILURE.md)
+和[专项验证](docs/RETENTION_REGISTRATION_FAILURE_VERIFICATION.md)。build/Ready及
+其余写生命周期、五SDK/MCP管理写尚未交付，不把登记视为完成构建。
 完整生命周期写控制、双原生/物理HDD等生产认证仍未完成，不将局部交付称为
 全产品生产就绪。
 

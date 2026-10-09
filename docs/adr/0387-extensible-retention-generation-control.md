@@ -20,6 +20,12 @@ ADR-0434内部exact-seed隔离/原源重建也已专项通过，见[恢复验证
 历史/config包含墓碑，过去瞬态峰值不误拒绝已回收终态；长稳窗口计划预检及
 公开写编排仍未接线，不把本前置单元视为全部控制面完成。
 
+后续ADR-0436已接通公开Rust/HTTP register/fail、规范选项SPI、管理身份及
+短try-commit准入，新32/相关261共293不同用例及真实daemon写/TERM重启、
+strict/static/原cross通过，见[验证](../RETENTION_REGISTRATION_FAILURE_VERIFICATION.md)。
+Storage prepare后精准到期交错、完整公共Ready/进程矩阵、build单permit及
+其他写生命周期/五SDK/MCP管理写仍开放，原始完整范围与硬门禁不变。
+
 保留策略已有四表分页制品、External Sort、强校验发布、Catalog WAL 事件、连续 delta、active runtime、
 Artifact/Chunk/Claim 原子删除和 Deletion Ledger。它们不能等同于完整可用的产品生命周期：
 

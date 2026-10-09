@@ -1,7 +1,13 @@
 # ADR-0436：Retention公开登记/失败转换与共通写入口
 
-- 日期2026-10-09；基线9e1f8085；状态：先行设计，待实现/验证
+- 日期2026-10-09；基线9e1f8085；状态：两项公开写及共通基础已实现并专项验证，完整写生命周期仍Partial
 - 承接ADR-0387/0433/0434/0435；原始全功能生产目标不变
+
+实施记录：313bf88a先行设计，96f95de0补充预算/摘要；fa4acb6e实现，后续仅
+测试修正/边界追加至dc1de717。32新增及261相关共293不同用例有效成功，
+真实daemon写/TERM重启、strict/static/原cross通过，见[验证](../RETENTION_REGISTRATION_FAILURE_VERIFICATION.md)。
+精准Storage prepare后过期暂停注入、完整WAL panic/进程组合及下述后续生命周期
+仍开放；不以本单元替代原全功能或完整生产认证，未合主线，execution_ready=false。
 
 ## 计划及交付边界
 

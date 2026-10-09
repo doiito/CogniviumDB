@@ -2,7 +2,8 @@
 
 当前提供Engine、HTTP、Rust/Go/Java/Python sync/async/TypeScript网络SDK与显式MCP只读控制接口，使用
 [OpenAPI](openapi.yaml)中的严格请求/响应合同。全部语言的
-完整管理面及生命周期写接口仍在开发；读取可用
+完整管理面仍在开发；Rust/HTTP新增[登记/失败转换](RETENTION_REGISTRATION_FAILURE.md)，
+其他生命周期写及客户端管理写仍未交付；读取可用
 不代表构建、激活、回滚、回收、scrub或完整生产认证已经交付。
 
 ## 权限与数据库scope
@@ -52,8 +53,8 @@ metadata不包含配置、路径、摘要或失败文本。health不进行文件
   JSON接口读取这些代际数据，或用JSON.parse/Number重编码token。
   Go使用uint64，Java使用BigInteger；Java不可使用有符号long代替u64。
 
-请求、页面和输出body共享每数据库上限1MiB的读取池（同时受process父预算
-限制）。正在发送/排队及被克隆的Bytes仍收费，最后body owner释放后才
+请求、页面和输出body共享每数据库上限1MiB的control池（同时受process父预算
+限制），新登记/fail的输入/响应也使用该原池。正在发送/排队及被克隆的Bytes仍收费，最后body owner释放后才
 归还；限流不是RSS或磁盘删除证明。响应使用no-store和精确Content-Length。
 
 嵌入式Rust使用`Database::retention_generations`、`retention_generation`及
