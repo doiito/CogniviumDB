@@ -1,7 +1,8 @@
 # ADR-0435：Retention历史目录硬限制及恢复终态准入
 
-- 日期：2026-10-09；基线9e1da89a；状态：先行设计，待实现/验证
+- 日期：2026-10-09；基线9e1da89a；状态：本单元L1/L2及strict/static/cross通过
 - 归属：ADR-0387完整生命周期的前置单元，不替代公开写控制面或生产认证
+- 配置：[运维说明](../RETENTION_CATALOG_LIMITS.md)；证据：[验证记录](../RETENTION_CATALOG_LIMITS_VERIFICATION.md)
 
 ## 范围与决策
 

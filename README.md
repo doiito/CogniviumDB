@@ -9,8 +9,11 @@ Retention目录已增加Engine/HTTP有界分页、单代metadata和health读取�
 管理读取已接线并通过真实daemon专项，见[客户端验证](docs/RETENTION_CLIENT_MCP_VERIFICATION.md)。
 Python sync/async与TypeScript已增加精确整数、有界typed读取并通过真实daemon
 重启专项，见[跨语言读取验证](docs/RETENTION_LANGUAGE_SDK_VERIFICATION.md)。
-Go/Java新增读取、完整生命周期写控制、双原生/物理HDD等生产认证仍未完成，
-不将只读接口称为全产品生产就绪。
+Go/Java新增读取也已专项交付，见[验证](docs/RETENTION_GO_JAVA_VERIFICATION.md)。
+Retention历史/live/Building/config总量已增加有限硬限制，登记WAL前拒绝超额，
+恢复校验最终状态，配置见[目录容量说明](docs/RETENTION_CATALOG_LIMITS.md)。
+完整生命周期写控制、双原生/物理HDD等生产认证仍未完成，不将局部交付称为
+全产品生产就绪。
 
 图分析格式 v2 已接通模块化生产 External 流水线：受治理 run/merge、全局 ordinal 双路 join、磁盘 PageRank/PPR/WCC/社区/中心性/相似度、逐 tenant 有界执行、score/membership 在线 compaction、六文件写后全量回读与 control 封印，以及连续 extent 的 verified range-open/query。[ADR-0206](docs/adr/0206-engine-graph-v2-lifecycle-integration.md)进一步将V2注册到正式Engine与OpenAPI，完成build/activate、stale维护重建、查询I/O硬预算、restart和backup/restore，同时保留V1代际兼容。CRC-32 通过同字节格式的 x86-64/ARM64/portable runtime dispatch，页压缩由版本化 Raw/LZ4/Zstandard registry 提供；`io_uring`、Direct I/O、额外 SIMD 或默认 codec 切换仍必须由目标物理 HDD 与双原生架构 A/B 证明，不使用 `/tmp`/tmpfs 或 warm 虚拟盘结果替代。实现边界和开放门禁见[图分析验证记录](docs/GRAPH_ANALYTICS_VERIFICATION.md)。
 

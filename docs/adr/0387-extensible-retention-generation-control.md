@@ -15,6 +15,11 @@ SDK/MCP读取后续ADR-0430～0432已专项通过，ADR-0433历史父费/WAL前�
 ADR-0434内部exact-seed隔离/原源重建也已专项通过，见[恢复验证](../RETENTION_INTERRUPTED_PUBLICATION_VERIFICATION.md)。
 公开Ready编排及完整写生命周期尚未接线；下面的完整目标和未关闭前提保持不变。
 
+后续ADR-0435已交付四项目录硬限制、WAL前配额拒绝及恢复最终head准入，
+新21/相关128共149不同用例及strict/static/原cross通过，见[验证](../RETENTION_CATALOG_LIMITS_VERIFICATION.md)。
+历史/config包含墓碑，过去瞬态峰值不误拒绝已回收终态；长稳窗口计划预检及
+公开写编排仍未接线，不把本前置单元视为全部控制面完成。
+
 保留策略已有四表分页制品、External Sort、强校验发布、Catalog WAL 事件、连续 delta、active runtime、
 Artifact/Chunk/Claim 原子删除和 Deletion Ledger。它们不能等同于完整可用的产品生命周期：
 
