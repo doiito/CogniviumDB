@@ -160,6 +160,51 @@ fn default_year_grace_preserves_recent_quarantine_then_explicit_policy_can_short
 }
 
 #[test]
+fn real_maintenance_keeps_a_partial_tree_exclusive_until_its_exact_receipt() {
+    let (_root, db) = fixture();
+    let paths = [tree(&db, 1, 100), tree(&db, 2, 100)];
+    let mut observed = false;
+    for _ in 0..2000 {
+        db.run_index_maintenance("system").unwrap();
+        if let Some(path) = paths
+            .iter()
+            .find(|path| path.is_dir() && !path.join("data").exists())
+        {
+            let file = fs::File::open(path).unwrap();
+            assert!(matches!(
+                file.try_lock_shared(),
+                Err(fs::TryLockError::WouldBlock)
+            ));
+            assert!(matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock)));
+            assert_eq!(db.metrics().unwrap().commit_seq, 0);
+            observed = true;
+            break;
+        }
+    }
+    assert!(
+        observed,
+        "maintenance must expose an actual retained partial window"
+    );
+    for _ in 0..2000 {
+        db.run_index_maintenance("system").unwrap();
+        if db.artifact_purge.lock().unwrap().owner.is_none() {
+            break;
+        }
+    }
+    assert!(paths.iter().all(|path| !path.exists()));
+    let metrics = db.metrics().unwrap();
+    assert_eq!(
+        (
+            metrics.index_quarantine_purged_total,
+            metrics.index_quarantine_purged_bytes_total
+        ),
+        (2, 10)
+    );
+    assert_eq!(metrics.commit_seq, 0);
+    assert_eq!(db.artifact_store.load_memory_budget().usage().used, 0);
+}
+
+#[test]
 fn permissions_readonly_and_private_busy_are_not_bypassed() {
     let (root, db) = fixture();
     let path = tree(&db, 1, 100);
