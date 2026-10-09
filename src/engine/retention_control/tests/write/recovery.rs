@@ -166,3 +166,71 @@ fn actual_wal_partial_header_failure_fences_both_public_operations_and_recovers(
         db.verify().unwrap();
     }
 }
+
+#[test]
+fn read_only_replica_rejects_public_writes_even_for_existing_receipt() {
+    let (root, db) = fixture(0);
+    drop(register(&db, "original").unwrap());
+    drop(db);
+    let mut config = test_config::bounded_database_fixture(root.path());
+    config.access_mode = crate::DatabaseAccessMode::ReadOnlyReplica;
+    let db = Database::open(config).unwrap();
+    let before = durable(&db);
+    let files = disk(root.path());
+    for attempt in [
+        register(&db, "original"),
+        register(&db, "new"),
+        mark_failed(&db, "fail", 1),
+    ] {
+        assert!(
+            matches!(attempt, Err(Error::CodedConflict { ref code, .. }) if code == "READ_ONLY_REPLICA")
+        );
+    }
+    assert_eq!(durable(&db), before);
+    assert_eq!(disk(root.path()), files);
+    assert_eq!(memory(&db).usage().used, 0);
+}
+
+#[cfg(feature = "fault-injection")]
+#[test]
+fn complete_wal_frame_with_failed_response_recovers_original_receipt_not_new_generation() {
+    for fail_operation in [false, true] {
+        let (root, db) = fixture(0);
+        if fail_operation {
+            drop(register(&db, "registered").unwrap());
+        }
+        let old_head = if fail_operation { 2 } else { 1 };
+        db.wal_faults()
+            .unwrap()
+            .arm(
+                cognivium_wal::FaultPoint::Installed,
+                1,
+                cognivium_wal::FaultAction::Error,
+            )
+            .unwrap();
+        let result = if fail_operation {
+            mark_failed(&db, "uncertain", 1)
+        } else {
+            register(&db, "uncertain")
+        };
+        assert!(result.is_err());
+        assert!(db.wal_faults().unwrap().was_triggered());
+        assert!(!db.is_ready());
+        assert_eq!(db.state.read().unwrap().commit_seq, old_head);
+        assert_eq!(memory(&db).usage().used, 0);
+        drop(db);
+        let db = Database::open(test_config::bounded_database_fixture(root.path())).unwrap();
+        assert_eq!(db.state.read().unwrap().commit_seq, old_head + 1);
+        let before = durable(&db);
+        let receipt = if fail_operation {
+            mark_failed(&db, "uncertain", 1).unwrap()
+        } else {
+            register(&db, "uncertain").unwrap()
+        };
+        assert!(receipt.view().idempotent_replay);
+        assert_eq!(receipt.view().generation, 1);
+        assert_eq!(receipt.view().commit_seq, old_head + 1);
+        assert_eq!(durable(&db), before);
+        db.verify().unwrap();
+    }
+}
