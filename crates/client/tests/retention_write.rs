@@ -56,6 +56,54 @@ fn key_options() -> RequestOptions {
         ..Default::default()
     }
 }
+
+#[derive(Debug, Default)]
+struct TimedOut {
+    requests: Mutex<Vec<TransportRequest>>,
+}
+impl Transport for TimedOut {
+    fn execute(&self, request: TransportRequest) -> TransportFuture<'_> {
+        self.requests.lock().unwrap().push(request);
+        Box::pin(async {
+            Err(ClientError::Transport {
+                kind: cognivium_client::TransportFailure::Timeout,
+                message: "unknown commit outcome".into(),
+            })
+        })
+    }
+}
+
+#[tokio::test]
+async fn uncertain_transport_outcome_never_retries_or_changes_original_key_and_deadline() {
+    for operation in 0..3 {
+        let observed = Arc::new(TimedOut::default());
+        let config = ClientConfig::builder("https://db.example", "secret-token")
+            .request_timeout(Duration::from_secs(5))
+            .build()
+            .unwrap();
+        let sdk = Client::with_transport(config, observed.clone());
+        assert!(matches!(
+            write(&sdk, operation).await,
+            Err(ClientError::Transport {
+                kind: cognivium_client::TransportFailure::Timeout,
+                ..
+            })
+        ));
+        let requests = observed.requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].timeout, Duration::from_secs(5));
+        assert!(
+            requests[0]
+                .headers
+                .iter()
+                .any(|h| h.name() == "idempotency-key" && h.value() == "stable-key")
+        );
+        if operation == 1 {
+            let body: Value = serde_json::from_slice(requests[0].body.as_ref().unwrap()).unwrap();
+            assert_eq!(body["deadline_ms"], 3600000);
+        }
+    }
+}
 fn register() -> RetentionRegisterRequest {
     serde_json::from_value(fixture()["register_request"].clone()).unwrap()
 }

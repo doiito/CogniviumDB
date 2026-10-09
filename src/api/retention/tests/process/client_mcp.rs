@@ -12,6 +12,8 @@ use serde_json::{Value, json};
 
 use super::{Daemon, fixture};
 
+mod write;
+
 fn client(base: &str, token: &str) -> Client {
     Client::new(
         ClientConfig::builder(base, token)

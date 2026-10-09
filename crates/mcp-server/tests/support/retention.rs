@@ -39,6 +39,16 @@ pub(crate) fn server(
     tools: &[&str],
     result_limit: usize,
 ) -> (CogniviumMcpServer, Arc<Recording>) {
+    server_with_message_limit(body, status, tools, result_limit, 64 * 1024)
+}
+
+pub(crate) fn server_with_message_limit(
+    body: Value,
+    status: u16,
+    tools: &[&str],
+    result_limit: usize,
+    message_limit: usize,
+) -> (CogniviumMcpServer, Arc<Recording>) {
     let observed = Arc::new(Recording {
         status,
         body,
@@ -57,7 +67,7 @@ pub(crate) fn server(
         request_timeout: Duration::from_secs(1),
         eof_drain_timeout: Duration::from_millis(100),
         max_result_bytes: result_limit,
-        max_message_bytes: 64 * 1024,
+        max_message_bytes: message_limit,
         max_json_depth: 16,
         max_json_nodes: 1024,
         max_concurrent_requests: 4,
@@ -72,12 +82,24 @@ pub(crate) fn server(
 }
 
 pub(crate) async fn call(server: CogniviumMcpServer, name: &str, arguments: Value) -> Value {
+    call_with_message_limit(server, name, arguments, 64 * 1024).await
+}
+
+pub(crate) async fn call_with_message_limit(
+    server: CogniviumMcpServer,
+    name: &str,
+    arguments: Value,
+    message_limit: usize,
+) -> Value {
     let (server_io, client_io) = tokio::io::duplex(32 * 1024);
     let task = tokio::spawn(async move {
         let (read, write) = tokio::io::split(server_io);
         let connection = server.connection_lifetime();
         server
-            .serve((BoundedLineReader::new(read, 64 * 1024, connection), write))
+            .serve((
+                BoundedLineReader::new(read, message_limit, connection),
+                write,
+            ))
             .await
             .unwrap()
             .waiting()

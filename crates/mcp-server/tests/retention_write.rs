@@ -171,7 +171,7 @@ async fn noncanonical_numbers_scope_injection_limits_and_keys_are_refused_before
         );
         assert!(observed.requests.lock().unwrap().is_empty());
     }
-    for value in ["[]".into(), "{} trailing".into(), "x".repeat(65537)] {
+    for value in ["[]", "{} trailing"] {
         let (server, observed) = server(json!({}), 200, &[REGISTER], 65536);
         let result = call(server, REGISTER, json!({"idempotency_key":"key", "request":{"provider":"retention.paged","options_json":value}})).await;
         assert_eq!(
@@ -180,6 +180,41 @@ async fn noncanonical_numbers_scope_injection_limits_and_keys_are_refused_before
         );
         assert!(observed.requests.lock().unwrap().is_empty());
     }
+}
+
+#[tokio::test]
+async fn oversized_options_are_rejected_within_original_cli_message_limit_without_network() {
+    // Separate field validation from the smaller framing cap used by other tests.
+    // Use the CLI's existing default, not an increased product/test gate.
+    use clap::Parser;
+    let cli = cognivium_mcp::config::Cli::try_parse_from([
+        "cognivium-mcp",
+        "--base-url",
+        "https://db.example",
+    ])
+    .unwrap();
+    assert_eq!(cli.max_request_bytes, 4 * 1024 * 1024);
+    let (server, observed) = support::server_with_message_limit(
+        json!({}),
+        200,
+        &[REGISTER],
+        65536,
+        cli.max_request_bytes,
+    );
+    let result = support::call_with_message_limit(
+        server,
+        REGISTER,
+        json!({"idempotency_key":"key", "request":{
+            "provider":"retention.paged", "options_json":"x".repeat(65537)
+        }}),
+        cli.max_request_bytes,
+    )
+    .await;
+    assert_eq!(
+        result["result"]["structuredContent"]["error"]["code"],
+        "INVALID_REQUEST"
+    );
+    assert!(observed.requests.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
