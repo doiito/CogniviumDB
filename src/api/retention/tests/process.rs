@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use reqwest::Client;
 
-use super::{KEYS, fixture};
+use super::{KEYS, fixture, token_uri};
 
 struct Daemon {
     child: Child,
@@ -132,10 +132,9 @@ async fn actual_daemon_serves_replayed_catalog_and_rejects_prior_process_cursor(
     let page = read(&client, &base, "/v1/retention/generations?limit=1").await;
     assert_eq!(page["rows"][0]["generation"], 1);
     assert_eq!(page["revision"], 3);
-    let token = serde_json::to_string(&page["continuation"]).unwrap();
+    let next_uri = token_uri(&page["continuation"], "&limit=2");
     let next = client
-        .get(format!("{base}/v1/retention/generations"))
-        .query(&[("continuation", token.as_str()), ("limit", "2")])
+        .get(format!("{base}{next_uri}"))
         .bearer_auth("read-key")
         .send()
         .await
@@ -163,8 +162,7 @@ async fn actual_daemon_serves_replayed_catalog_and_rejects_prior_process_cursor(
     let mut second = Daemon::start(&program, root.path(), address, 2);
     second.ready(&client, &base).await;
     let stale = client
-        .get(format!("{base}/v1/retention/generations"))
-        .query(&[("continuation", token)])
+        .get(format!("{base}{}", token_uri(&page["continuation"], "")))
         .bearer_auth("read-key")
         .send()
         .await
