@@ -1,6 +1,6 @@
 //! Actual external Python sync/async and Node SDK clients, not protocol mocks.
 use super::{Daemon, Duration, Path, PathBuf, fixture};
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 struct Runner {
     program: PathBuf,
