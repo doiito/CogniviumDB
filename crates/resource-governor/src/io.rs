@@ -137,6 +137,9 @@ pub struct IoClassSnapshot {
     pub completed_total: u64,
     pub failed_total: u64,
     pub cancelled_total: u64,
+    /// Device admission expiry, including requests that never queued and
+    /// reservations cancelled before permit delivery. The latter also count
+    /// as cancellations; these totals are not disjoint request populations.
     pub timed_out_total: u64,
     pub queue_rejected_total: u64,
     pub oversized_rejected_total: u64,
@@ -364,6 +367,8 @@ impl DeviceIoGovernor {
         }
     }
 
+    /// Applies the configured absolute admission deadline from this call,
+    /// including uncontended admission. This is not an I/O service-time SLA.
     pub fn acquire_default(&self, request: IoRequest) -> Result<IoPermit> {
         self.acquire(
             request,
@@ -406,10 +411,8 @@ impl DeviceIoGovernor {
             .as_ref()
             .map_or(deadline, |observer| deadline.min(observer.deadline()));
         deadline.check().map_err(|_| {
-            retryable(
-                "IO_ADMISSION_TIMEOUT",
-                "device I/O admission deadline expired",
-            )
+            self.0.counters.record_admission_timeout(request.class);
+            admission_timeout()
         })?;
         if self.0.counters.queued() == 0
             && self.0.counters.try_reserve(&self.0.config, request.bytes)
@@ -422,11 +425,7 @@ impl DeviceIoGovernor {
                 self.0
                     .counters
                     .record_admission(request.class, request.kind, request.bytes, 0);
-                if deadline.check().is_err() {
-                    self.release(request.class, request.bytes, None);
-                    return Err(admission_timeout());
-                }
-                return Ok(self.permit(request, operation_ticket.take()));
+                return self.finish_admission(request, deadline, operation_ticket.take());
             }
             self.0.counters.rollback_reservation(request.bytes);
         }
@@ -494,11 +493,7 @@ impl DeviceIoGovernor {
                     StableError::new("IO_GOVERNOR_STATE", "admitted I/O waiter disappeared")
                 })?;
                 drop(state);
-                if deadline.check().is_err() {
-                    self.release(waiter.request.class, waiter.request.bytes, None);
-                    return Err(admission_timeout());
-                }
-                return Ok(self.permit(waiter.request, operation_ticket.take()));
+                return self.finish_admission(waiter.request, deadline, operation_ticket.take());
             }
             let remaining = deadline.remaining();
             if remaining.is_zero() {
@@ -537,6 +532,24 @@ impl DeviceIoGovernor {
                 ));
             }
         }
+    }
+
+    // Both paths have already admitted the request and own no queue slot.
+    // Preserve the final deadline check and the original cancellation/RAII
+    // protocol; a late reservation never becomes an executable I/O permit.
+    #[inline]
+    fn finish_admission(
+        &self,
+        request: IoRequest,
+        deadline: Deadline,
+        operation_ticket: Option<OperationTicket>,
+    ) -> Result<IoPermit> {
+        if deadline.check().is_err() {
+            self.0.counters.record_admission_timeout(request.class);
+            self.release(request.class, request.bytes, None);
+            return Err(admission_timeout());
+        }
+        Ok(self.permit(request, operation_ticket))
     }
 
     pub fn snapshot(&self) -> Result<DeviceIoSnapshot> {

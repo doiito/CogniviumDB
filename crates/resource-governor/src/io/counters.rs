@@ -101,6 +101,12 @@ impl AtomicIoCounters {
 
     pub fn record_timeout(&self, class: IoClass) {
         self.leave_queue(class);
+        self.record_admission_timeout(class);
+    }
+
+    // Pre-queue and post-admission expiry own no queue slot. Never decrement
+    // the fairness barrier for these rejection paths.
+    pub fn record_admission_timeout(&self, class: IoClass) {
         saturating_add(&self.classes[class.index()].timed_out_total, 1);
     }
 
