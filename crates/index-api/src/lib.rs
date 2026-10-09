@@ -867,6 +867,20 @@ pub trait ArtifactStore: Send + Sync + std::fmt::Debug {
         ))
     }
 
+    /// Protects one interrupted publication by its complete frozen seed.
+    /// The caller must separately prove it has no durable Catalog reference.
+    /// This certifies physical identity only, never Ready or publication proof.
+    fn claim_interrupted_publication(
+        &self,
+        _seed: &ArtifactManifestSeed,
+        _budget: &mut ResourceBudget,
+    ) -> Result<Box<dyn ArtifactReclamationClaim + '_>> {
+        Err(StableError::new(
+            "ARTIFACT_PUBLICATION_RECOVERY_UNSUPPORTED",
+            "artifact store does not support exact interrupted publication claims",
+        ))
+    }
+
     fn sweep_quarantine(&self, before_unix_millis: u64, limit: u32) -> Result<ArtifactSweepReport>;
 
     /// Creates a charged lifecycle owner. Unsupported adapters must not fall

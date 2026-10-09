@@ -13,6 +13,8 @@ use crate::{
     RetentionPublicationProof, contract, limit,
 };
 
+mod recovery;
+
 #[derive(Debug)]
 pub struct PreparedRetentionBuild {
     algorithm: Box<dyn RetentionBuildAlgorithm>,
