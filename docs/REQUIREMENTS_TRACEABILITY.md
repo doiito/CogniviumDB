@@ -4,6 +4,16 @@
 
 ## 当前状态摘要（2026-10-09）
 
+ADR-0439按53caa14a先设计并取得真实零I/O反例失败，bd41c29d实施共通
+ensure_candidates、可选source预检及实际Engine/runtime接线；源预算耗尽时
+不再先做工作区I/O，41次metadata及136字节额外I/O降为0，不取消任何必要
+sync/原scan收费。5新增/209相关共214不同用例成功；当前候选原默认并发
+runtime29及原Ready20/33/3矩阵、strict/static/原cross通过。末handle28906
+于13:04:15 UTC终态0，见[预检验证](RETENTION_REPLAY_PREFLIGHT_VERIFICATION.md)。
+关闭确定的额外I/O反例，不从一次新候选通过推断所有历史间歇根因已消失。
+HTTP build/其余生命周期/五SDK/MCP写、长稳预检、原间歇根因和新L3/production/
+全部N仍开放；未合主线，execution_ready=false；未清盘/上云/改main用户.gitignore。
+
 ADR-0438按0abb7e83/6113598d先设计，6589f157实现原生固定源build→Ready，
 ed821f74拆分物理恢复与重建阶段，016587df补精准边界/公开DTO导出。22新增
 具名测试通过，含WAL20/真实进程33/Storage prepare后到期3场景；其余172相关
@@ -11,7 +21,7 @@ ed821f74拆分物理恢复与重建阶段，016587df补精准边界/公开DTO导
 所有终态保留，旧/新隔离2.94/2.78秒通过仅诊断、不关闭根因；strict/static/
 原cross通过，末handle42732于12:43:39 UTC终态0不覆盖handle81467的exit101，
 见[原生Ready验证](RETENTION_BUILD_READY_VERIFICATION.md)。关闭0436精准prepare
-交错及原生Ready20/33矩阵缺口；HTTP build未开放、完整L2未关闭，其余生命周期/
+交错及原生Ready20/33矩阵缺口；当时L2失败保留，后续0439当前受影响L2通过，HTTP build及其余生命周期/
 五SDK/MCP写、长稳预检、原间歇根因和L3/production/全部N仍开放。未合主线，
 execution_ready=false；未专门清盘或上云，main用户.gitignore保持原样。
 
@@ -468,7 +478,8 @@ production全目标/全特性构建于11:17:31 UTC退出0；SDK、C ABI及SDK/da
 | 失败代际耐久废弃 ADR-0403 | 2bf68cc9/a00d4b61先行设计，4bd4ba0e实现；新合同/组件及41项回归通过；后续6d2fc4ae默认Retention3轮各42/1忽略通过，见[耐久I/O验证](RETENTION_DURABILITY_IO_VERIFICATION.md) | 随本批次合入，新组合L3待验；旧两轮默认32通过/1失败保留，不宣称根因修复；公开控制/lease/物理协调仍开放 |
 | 有界构建阶段诊断 ADR-0404 | 9dfd5d33先设计，b00ef04b/ecb01b5b实施；共通4/实际账本4、原期限/默认37、组件/41项回归及严格/交叉/工具通过；ed4a1c29默认3轮及production CPU30对终态0，平均增量66.9627775 ns/条 | 随本批次合入，新组合L3待验；首轮Clippy及冻结漂移拒绝保留；相对简单基线增加3120.4833%，不记产品性能或旧根因关闭 |
 | 全产品生产验收 | 未完成，完整profile仍为 `execution_ready=false` | 原生ARM64/双向互换、物理HDD、真实模型质量/RSS/尾延迟、故障与24h/7d/30d长稳、独立安全门禁等仍开放 |
-| Retention原生build→Ready ADR-0438 | Partial（已实现、L2失败未关闭）：0abb7e83/6113598d先设计，6589f157/ed821f74实施实际固定源/共享预算与permit/精确隔离/最终FullArtifact/原Ready幂等提交；016587df边界与导出。22新测试含WAL20/进程33/prepare后到期3场景通过，其余172相关及strict/static/原cross通过，见[验证及失败](RETENTION_BUILD_READY_VERIFICATION.md) | runtime默认并发28通过/1项原10秒期限失败；旧/新隔离通过仅诊断，不关闭根因。HTTP build未开放、完整L2未完成；其余生命周期/五SDK/MCP写/长稳预检/原间歇根因/新L3及全部N开放，未合主线，execution_ready=false |
+| Retention源回放无副作用预检 ADR-0439 | Implemented（本优化专项通过）：53caa14a先设计及真实Engine零I/O反例，bd41c29d实施共通只读candidate检查/可选逻辑source SPI/原Engine账本与Prepared构建接线；5新/209相关共214不同用例通过，含原默认并发runtime29、Ready20/33/3矩阵、strict/static/原cross，见[验证](RETENTION_REPLAY_PREFLIGHT_VERIFICATION.md) | 确定的无效workspace I/O归零，不宣称完整工作计划/健康证明或所有历史超时根因已修复；HTTP build/完整生命周期/五SDK/MCP写/长稳预检/新L3/production及全部N仍开放，未合主线，execution_ready=false |
+| Retention原生build→Ready ADR-0438 | Partial（原生已实现、后续0439所选L2通过）：0abb7e83/6113598d先设计，6589f157/ed821f74实施实际固定源/共享预算与permit/精确隔离/最终FullArtifact/原Ready幂等提交；016587df边界与导出。22新测试含WAL20/进程33/prepare后到期3场景通过，其余172相关及strict/static/原cross通过，见[验证及历史失败](RETENTION_BUILD_READY_VERIFICATION.md) | 原runtime默认并发28通过/1失败保留；后续0439确定优化及新候选runtime29/所选L2通过，不追溯改写旧失败或宣称全部间歇根因关闭。HTTP build/其余生命周期/五SDK/MCP写/长稳预检/新L3及全部N开放，未合主线，execution_ready=false |
 | Retention昂贵操作共享准入 ADR-0437 | Implemented（原Active专项；0438已接原生build）：9797fba5先设计，真实并发反例后b3cc7938实现单AtomicBool/RAII permit、重开接线及error/unwind清理；14新增/151相关共165不同用例有效成功，含真实分页制品、旧handle保留和held permit期间业务delta/reaper，strict/static/原cross通过，见[验证](RETENTION_OPERATION_ADMISSION_VERIFICATION.md) | 低层算法内核不含Engine锁；0438原生build/Ready及精准prepare交错/WAL20/进程33已有专项证据，但其默认并发失败未关闭；HTTP/其余生命周期及五SDK/MCP写、原间歇根因、长稳预检与L3/production/全部N仍开放，未合主线，execution_ready=false |
 | WAL前绑定回收整批准入 ADR-0412/0415/0416 | Partial：83b13ed0统一generic Retired/Failed/Index claim、原父费用、借用选择及精确receipt；35f9ae69关闭真实Storage fence错误隔离；ADR-0416七边界88场分阶段覆盖，7fdb574a的84场/20项消费者/Local107项+4忽略及all-feature strict通过，9783c573补缺default strict/soak3项/原cross通过，见[整批准入](RECLAMATION_BATCH_ADMISSION_VERIFICATION.md)及[实际矩阵](RECLAMATION_TRANSITION_MATRIX_VERIFICATION.md) | 独立分支未合入；其他生命周期组合、物理pending持久账本/双父sync恢复、有界全局债务/历史预算、Ready收养、公开HTTP/SDK/MCP及主线L3/N待完成；全部历史真实错误、夹具和default strict失败保留，不以不同源码零散成功替代完整生产认证 |
 | 原账户恢复会话/Engine双父屏障 ADR-0417 | Partial：共通namespace try-lock、原费用/累计预算/捕获期限、FD身份与双sync、AbsentAfterBarrier及Catalog-bound原位claim已实现；原专项及失败见[验证](RECLAMATION_RECOVERY_SESSION_VERIFICATION.md)；0418/0419补齐借用分页、全局Index/Retention启动/维护续跑、历史Index原父费及锁外IO，并有实际专项/消费者/原cross证据 | 原Retired消费者期限失败根因仍开放；本轮12项通过不关闭旧失败。未合入；bounded purge、常驻历史预算、Ready/公开控制及新L3/N未完成，旧源反例/失败不移记 |

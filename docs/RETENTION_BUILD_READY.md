@@ -2,8 +2,9 @@
 
 当前开发分支已实现嵌入式Rust `Database::build_retention_generation`，从已登记的
 Building构建、发布、最终目录完整打开，再耐久提交Ready。专项故障验证通过，
-但默认并发模块回归仍有一项原期限失败，完整L2未关闭；HTTP/SDK/MCP构建入口
-尚未开放。详见[设计](adr/0438-retention-build-ready-coordinator.md)与
+后续无副作用预检已消除确定的无效I/O，当前候选runtime默认并发29项及相关
+L2通过，见[预检验证](RETENTION_REPLAY_PREFLIGHT_VERIFICATION.md)；历史间歇根因
+不据此全部关闭。HTTP/SDK/MCP构建入口尚未开放。详见[设计](adr/0438-retention-build-ready-coordinator.md)与
 [实际验证及失败](RETENTION_BUILD_READY_VERIFICATION.md)。不是全产品生产就绪声明。
 
 ## 使用与易用性
@@ -72,6 +73,6 @@ Storage prepare后、WAL前最后检查期限，取消退款且同key可重试�
 ## 未交付范围
 
 HTTP build、五SDK/MCP管理写、activate/rollback/catch-up/reclaim/scrub、长稳窗口
-预检仍待实现。默认并发失败、原间歇根因、新组合L3/production、双原生/互换、
+预检仍待实现。历史并发失败根因、新组合L3/production、双原生/互换、
 物理HDD、30对/RSS/P99、断电/安全/fuzz/长稳认证仍开放；不把交叉编译或虚拟
 磁盘上的成功场景当成这些认证。

@@ -5,6 +5,11 @@
 - 受测最终源码016587df；状态：原生实现及专项通过，默认并发L2失败未关闭
 - 分支feat/retention-runtime-spi；未合主线/未发布，execution_ready=false
 
+后续ADR-0439已以确定零I/O反例设计/实现源回放预检，新候选bd41c29d的原
+runtime默认并发29项及所选L2通过，原Ready20/33/3矩阵补验通过，见
+[最新验证](RETENTION_REPLAY_PREFLIGHT_VERIFICATION.md)。本篇记录的是016587df
+的真实失败和证据，不追溯修改；历史间歇根因不因一次新通过全部关闭。
+
 ## 实现与影响
 
 独立严格control DTO；Engine build拆admission/session/publication/receipt，

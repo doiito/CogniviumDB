@@ -37,6 +37,12 @@ build/Ready生命周期接入该permit，不把前置单元等同公开构建或
 旧/新隔离成功不关闭根因；strict/static/原cross通过，见[实际验证](../RETENTION_BUILD_READY_VERIFICATION.md)。
 HTTP build未开放、完整L2未关闭，不合主线，不把原生专项等同完整生产交付。
 
+后续ADR-0439已以真实零I/O反例证明确定冗余工作，再实施可选源回放预检，
+使耗尽预算拒绝不先写工作区。5新/209相关共214不同用例、当前候选原默认
+runtime29及Ready20/33/3、strict/static/原cross通过，见[最新验证](../RETENTION_REPLAY_PREFLIGHT_VERIFICATION.md)。
+旧并发失败保留；不从当前候选通过推断全部间歇根因已修复，HTTP构建及
+完整生命周期/客户端/生产认证目标保持不变。
+
 保留策略已有四表分页制品、External Sort、强校验发布、Catalog WAL 事件、连续 delta、active runtime、
 Artifact/Chunk/Claim 原子删除和 Deletion Ledger。它们不能等同于完整可用的产品生命周期：
 

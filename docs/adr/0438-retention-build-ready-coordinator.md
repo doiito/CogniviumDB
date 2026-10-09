@@ -17,6 +17,10 @@ build_retention_generation按登记的generation执行，返回原Ready收据及
 旧/新程序隔离诊断通过不关闭该失败。strict/static/原cross通过；不开放HTTP、
 不合主线、不宣布单元L2完成，详见[验证](../RETENTION_BUILD_READY_VERIFICATION.md)。
 
+后续ADR-0439已实施源回放无副作用预检，bd41c29d原默认runtime29及当前
+受影响L2、原Ready20/33/3矩阵通过，见[后续验证](../RETENTION_REPLAY_PREFLIGHT_VERIFICATION.md)。
+以上原失败记录仍保留，不宣称所有历史间歇根因已消失或网络构建已交付。
+
 ## 合同与硬限制
 
 control-api新增独立严格RetentionBuildRequest，纯数字、deny_unknown_fields、
