@@ -208,6 +208,13 @@ impl ResourceBudget {
         self.deadline
     }
 
+    /// Applies an additional ceiling without renewing an existing deadline or
+    /// replenishing work/I/O. Useful when a public request further tightens a
+    /// cumulative caller budget.
+    pub fn tighten_deadline(&mut self, ceiling: Deadline) {
+        self.deadline = self.deadline.min(ceiling);
+    }
+
     pub fn consume_io(&mut self, bytes: u64) -> Result<()> {
         self.deadline.check()?;
         self.remaining_io_bytes = self
@@ -279,6 +286,20 @@ mod tests {
         assert_eq!(budget.remaining_io_bytes(), 10);
         budget.consume_io(7).unwrap();
         assert_eq!(budget.remaining_io_bytes(), 3);
+    }
+
+    #[test]
+    fn budget_deadline_tightening_never_renews_or_replenishes() {
+        let earlier = Deadline::after(Duration::ZERO);
+        let later = Deadline::after(Duration::from_secs(1));
+        let mut budget = ResourceBudget::new(3, 4, later);
+        budget.tighten_deadline(earlier);
+        budget.tighten_deadline(Deadline::unbounded());
+        budget.tighten_deadline(later);
+        assert_eq!(budget.deadline(), earlier);
+        assert_eq!(budget.remaining_candidates(), 3);
+        assert_eq!(budget.remaining_io_bytes(), 4);
+        assert!(budget.check_deadline().is_err());
     }
 
     #[test]

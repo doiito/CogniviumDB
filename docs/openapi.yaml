@@ -426,6 +426,83 @@ components:
         expected_revision: { type: integer, minimum: 1 }
         expected_revision_commit_seq: { type: integer, minimum: 1 }
       additionalProperties: false
+    RetentionLifecycleState:
+      type: string
+      enum: [building, ready, active, retired, reclaimed, failed]
+    RetentionGenerationMetadata:
+      type: object
+      additionalProperties: false
+      required: [generation, state, target_seq, base_seq, delta_seq, artifact_bytes, activated_at, retired_at, reclaimed_at, has_failure]
+      properties:
+        generation: { type: integer, minimum: 1, maximum: 18446744073709551615 }
+        state: { $ref: '#/components/schemas/RetentionLifecycleState' }
+        target_seq: { type: integer, minimum: 0, maximum: 18446744073709551615 }
+        base_seq: { type: integer, minimum: 0, maximum: 18446744073709551615 }
+        delta_seq: { type: integer, minimum: 0, maximum: 18446744073709551615 }
+        artifact_bytes: { type: [integer, 'null'], minimum: 0, maximum: 18446744073709551615 }
+        activated_at: { type: [integer, 'null'], minimum: 0, maximum: 18446744073709551615 }
+        retired_at: { type: [integer, 'null'], minimum: 0, maximum: 18446744073709551615 }
+        reclaimed_at: { type: [integer, 'null'], minimum: 0, maximum: 18446744073709551615 }
+        has_failure: { type: boolean }
+    RetentionCatalogContinuation:
+      type: object
+      description: Opaque process-local position, bound to database epoch, revision, filter and the authorized subject, policy generation and context. Serialize compact JSON unchanged for the next request; never edit or treat as a credential. Canonical encoding is at most 512 bytes.
+      additionalProperties: false
+      required: [version, catalog_epoch, revision, after_generation, state, authentication]
+      properties:
+        version: { type: integer, const: 1 }
+        catalog_epoch:
+          type: array
+          minItems: 16
+          maxItems: 16
+          items: { type: integer, minimum: 0, maximum: 255 }
+        revision: { type: integer, minimum: 0, maximum: 18446744073709551615 }
+        after_generation: { type: integer, minimum: 1, maximum: 18446744073709551615 }
+        state:
+          anyOf:
+            - { $ref: '#/components/schemas/RetentionLifecycleState' }
+            - { type: 'null' }
+        authentication:
+          type: array
+          minItems: 32
+          maxItems: 32
+          items: { type: integer, minimum: 0, maximum: 255 }
+    RetentionGenerationsResponse:
+      type: object
+      additionalProperties: false
+      required: [rows, revision, examined, continuation]
+      properties:
+        rows:
+          type: array
+          maxItems: 256
+          items: { $ref: '#/components/schemas/RetentionGenerationMetadata' }
+        revision: { type: integer, minimum: 0, maximum: 18446744073709551615 }
+        examined: { type: integer, minimum: 0, maximum: 4096 }
+        continuation:
+          anyOf:
+            - { $ref: '#/components/schemas/RetentionCatalogContinuation' }
+            - { type: 'null' }
+    RetentionHealthResponse:
+      type: object
+      description: Separate bounded catalog and installed-runtime observations, not an atomic cross-lock snapshot or a storage verification certificate. This call performs no scrub, payload I/O, recovery or catch-up.
+      additionalProperties: false
+      required: [catalog_revision, total_generations, building, ready, active, retired, reclaimed, failed, provider_config_bytes, referenced_artifact_bytes, catalog_active_generation, runtime_phase, runtime_generation, runtime_durable_head, runtime_has_error]
+      properties:
+        catalog_revision: { type: integer, minimum: 0, maximum: 18446744073709551615 }
+        total_generations: { type: integer, minimum: 0, maximum: 18446744073709551615 }
+        building: { type: integer, minimum: 0, maximum: 18446744073709551615 }
+        ready: { type: integer, minimum: 0, maximum: 18446744073709551615 }
+        active: { type: integer, minimum: 0, maximum: 1 }
+        retired: { type: integer, minimum: 0, maximum: 18446744073709551615 }
+        reclaimed: { type: integer, minimum: 0, maximum: 18446744073709551615 }
+        failed: { type: integer, minimum: 0, maximum: 18446744073709551615 }
+        provider_config_bytes: { type: integer, minimum: 0, maximum: 18446744073709551615 }
+        referenced_artifact_bytes: { type: integer, minimum: 0, maximum: 18446744073709551615 }
+        catalog_active_generation: { type: [integer, 'null'], minimum: 1, maximum: 18446744073709551615 }
+        runtime_phase: { type: string, enum: [unavailable, opening, active, fenced] }
+        runtime_generation: { type: [integer, 'null'], minimum: 1, maximum: 18446744073709551615 }
+        runtime_durable_head: { type: [integer, 'null'], minimum: 0, maximum: 18446744073709551615 }
+        runtime_has_error: { type: boolean }
   securitySchemes:
     bearerAuth:
       type: http
@@ -437,6 +514,95 @@ components:
       name: X-Cognivium-Approval-Authorization
       description: Sensitive Bearer credential for the independent deletion approver.
 paths:
+  /v1/retention/generations:
+    get:
+      summary: Read a bounded page of database Retention generation metadata
+      description: Requires retention.read and the system database scope before query parsing. Unknown or duplicate fields and queries over 4096 raw bytes are rejected. Empty filtered pages can have a continuation; continue until null. A changed catalog, principal, policy, context or process invalidates the cursor with 409 RETENTION_CATALOG_CURSOR; explicitly start again rather than silently mixing revisions. Numeric values are unsigned 64-bit and clients must not round them.
+      x-cognivium-action: retention.read
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/ProtocolVersion' }
+        - { $ref: '#/components/parameters/Purpose' }
+        - { $ref: '#/components/parameters/Workspace' }
+        - in: query
+          name: state
+          schema: { $ref: '#/components/schemas/RetentionLifecycleState' }
+        - in: query
+          name: continuation
+          description: Unchanged compact JSON of the prior continuation, URL encoded; at most 512 UTF-8 bytes before JSON parsing.
+          schema: { type: string, minLength: 1, maxLength: 512 }
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 256, default: 64 }
+        - in: query
+          name: maximum_examined
+          schema: { type: integer, minimum: 1, maximum: 4096, default: 256 }
+        - in: query
+          name: maximum_output_bytes
+          description: Bound for the complete compact JSON envelope, not just row data.
+          schema: { type: integer, minimum: 2048, maximum: 131072, default: 32768 }
+        - in: query
+          name: deadline_ms
+          schema: { type: integer, minimum: 1, maximum: 30000, default: 1000 }
+      responses:
+        '200':
+          description: Governed JSON response with no-store and exact Content-Length.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RetentionGenerationsResponse' }
+        '400': { description: Invalid limits or malformed query/continuation. }
+        '401': { description: Missing or invalid credential. }
+        '403': { description: Missing capability or non-system database scope. }
+        '408': { description: Absolute read deadline exceeded. }
+        '409': { description: Continuation invalidated; code RETENTION_CATALOG_CURSOR. }
+        '503': { description: Busy or shared parent memory exhausted; retryable backpressure. }
+  /v1/retention/generations/{generation}:
+    get:
+      summary: Read compact metadata for one Retention generation
+      description: Requires retention.read and system scope before path/query parsing. Does not expose provider config, paths, digests or failure text. Unknown query fields are rejected.
+      x-cognivium-action: retention.read
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: generation
+          required: true
+          schema: { type: integer, minimum: 1, maximum: 18446744073709551615 }
+        - in: query
+          name: deadline_ms
+          schema: { type: integer, minimum: 1, maximum: 30000, default: 1000 }
+      responses:
+        '200':
+          description: Compact generation metadata; no-store.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RetentionGenerationMetadata' }
+        '400': { description: Invalid generation/query. }
+        '401': { description: Missing or invalid credential. }
+        '403': { description: Missing capability or non-system scope. }
+        '404': { description: Generation does not exist. }
+        '408': { description: Read deadline exceeded. }
+        '503': { description: Busy or resource refusal. }
+  /v1/retention/health:
+    get:
+      summary: Observe Retention catalog and installed-runtime state
+      description: Requires retention.read and system scope. This is metadata observation only, with no implicit verification, catch-up or I/O. Unknown query fields are rejected.
+      x-cognivium-action: retention.read
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: query
+          name: deadline_ms
+          schema: { type: integer, minimum: 1, maximum: 30000, default: 1000 }
+      responses:
+        '200':
+          description: Fixed-size observations; no-store.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RetentionHealthResponse' }
+        '400': { description: Invalid query/deadline. }
+        '401': { description: Missing or invalid credential. }
+        '403': { description: Missing capability or non-system scope. }
+        '408': { description: Read deadline exceeded. }
+        '503': { description: Busy or resource refusal. }
   /v1/replication/repair/generations/current:
     get:
       summary: Fetch the canonical Manifest for the managed generation serving this request

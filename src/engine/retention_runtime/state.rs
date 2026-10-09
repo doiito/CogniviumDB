@@ -4,6 +4,7 @@ use cognivium_common::Deadline;
 use cognivium_index_api::ArtifactStore;
 use cognivium_retention_api::delta::{PreparedRetentionDeltaBatch, RetentionMutableProvider};
 use cognivium_retention_catalog::{RetentionCatalog, RetentionGenerationRecord};
+use cognivium_retention_control_api::RetentionReadRuntimePhase;
 use cognivium_retention_runtime::RetentionFactoryRegistry;
 use cognivium_types::{CommitSeq, Generation};
 use serde::Serialize;
@@ -64,6 +65,15 @@ struct RuntimeState {
     opening: Option<OpeningRetention>,
     fenced_code: Option<String>,
     last_error_code: Option<String>,
+}
+
+/// No heap strings/config copies and no implicit verification or catch-up.
+#[derive(Debug, Clone, Copy)]
+pub(in crate::engine) struct RetentionRuntimeReadStatus {
+    pub(in crate::engine) phase: RetentionReadRuntimePhase,
+    pub(in crate::engine) generation: Option<u64>,
+    pub(in crate::engine) durable_head: Option<u64>,
+    pub(in crate::engine) has_error: bool,
 }
 
 /// Process-local Retention runtime with generation-safe, out-of-lock opening.
@@ -342,6 +352,39 @@ impl ActiveRetentionRuntime {
         })
     }
 
+    pub(in crate::engine) fn read_status(&self) -> Result<RetentionRuntimeReadStatus> {
+        let state = self.state.try_read().map_err(|error| match error {
+            std::sync::TryLockError::WouldBlock => Error::Backpressure {
+                code: "RETENTION_RUNTIME_BUSY".into(),
+                message: "retention runtime is busy".into(),
+            },
+            std::sync::TryLockError::Poisoned(_) => Error::RecoveryRequired {
+                code: "RETENTION_RUNTIME_POISONED".into(),
+                message: "retention runtime is poisoned".into(),
+            },
+        })?;
+        let phase = if state.fenced_code.is_some() {
+            RetentionReadRuntimePhase::Fenced
+        } else if state.opening.is_some() {
+            RetentionReadRuntimePhase::Opening
+        } else if state.installed.is_some() {
+            RetentionReadRuntimePhase::Active
+        } else {
+            RetentionReadRuntimePhase::Unavailable
+        };
+        Ok(RetentionRuntimeReadStatus {
+            phase,
+            // Unlike the legacy diagnostic snapshot, this identifies the
+            // installed handle; an opening attempt is not an installed one.
+            generation: state
+                .installed
+                .as_ref()
+                .map(|i| i.catalog_record.descriptor.generation.0),
+            durable_head: state.installed.as_ref().map(|i| i.durable_head.0),
+            has_error: state.fenced_code.is_some() || state.last_error_code.is_some(),
+        })
+    }
+
     fn current_if_exact(
         &self,
         record: &RetentionGenerationRecord,
@@ -460,5 +503,65 @@ fn error_code(error: &Error) -> String {
         Error::Corruption { .. } => "RETENTION_RUNTIME_CORRUPTION".into(),
         Error::Conflict(_) => "RETENTION_RUNTIME_CONFLICT".into(),
         _ => "RETENTION_RUNTIME_OPEN".into(),
+    }
+}
+
+#[cfg(test)]
+mod read_status_tests {
+    use super::*;
+    use cognivium_common::SharedMemoryBudget;
+    use cognivium_retention_runtime::RetentionFactoryRegistryBuilder;
+
+    fn runtime() -> ActiveRetentionRuntime {
+        let memory = SharedMemoryBudget::new(64 * 1024);
+        ActiveRetentionRuntime::new(
+            RetentionRuntimeConfig::default(),
+            RetentionFactoryRegistryBuilder::new(&memory)
+                .unwrap()
+                .freeze(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn opening_without_install_is_not_reported_as_installed_generation() {
+        let runtime = runtime();
+        assert_eq!(
+            runtime.read_status().unwrap().phase,
+            RetentionReadRuntimePhase::Unavailable
+        );
+        let attempt = runtime.begin_open(Generation(7)).unwrap();
+        let status = runtime.read_status().unwrap();
+        assert_eq!(status.phase, RetentionReadRuntimePhase::Opening);
+        assert_eq!(status.generation, None);
+        assert_eq!(status.durable_head, None);
+        runtime
+            .finish_failure(attempt, &Error::Conflict("private detail".into()))
+            .unwrap();
+        assert!(runtime.read_status().unwrap().has_error);
+        let mut state = runtime.state.write().unwrap();
+        state.fenced_code = Some("PRIVATE_FENCE".into());
+        drop(state);
+        assert_eq!(
+            runtime.read_status().unwrap().phase,
+            RetentionReadRuntimePhase::Fenced
+        );
+    }
+
+    #[test]
+    fn compact_runtime_read_is_nonblocking_and_poison_is_not_healthy() {
+        let runtime = runtime();
+        let guard = runtime.state.write().unwrap();
+        assert!(
+            matches!(runtime.read_status(), Err(Error::Backpressure { ref code, .. }) if code == "RETENTION_RUNTIME_BUSY")
+        );
+        drop(guard);
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = runtime.state.write().unwrap();
+            panic!("injected runtime poison");
+        }));
+        assert!(
+            matches!(runtime.read_status(), Err(Error::RecoveryRequired { ref code, .. }) if code == "RETENTION_RUNTIME_POISONED")
+        );
     }
 }

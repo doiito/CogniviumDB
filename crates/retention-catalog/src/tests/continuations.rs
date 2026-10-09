@@ -72,6 +72,44 @@ fn transport_roundtrip_retains_original_page_budgets_and_releases_output() {
 }
 
 #[test]
+fn scoped_export_resume_requires_exact_scope_and_cannot_use_internal_path() {
+    let catalog = populated();
+    let (cursor, internal) = first(&catalog);
+    let scoped = catalog.export_scoped_cursor(&cursor, &[4; 32]).unwrap();
+    assert!(catalog.resume_scoped_cursor(&scoped, &[4; 32]).is_ok());
+    assert_eq!(
+        catalog.resume_cursor(&scoped).unwrap_err().code,
+        "RETENTION_CATALOG_CURSOR"
+    );
+    assert_eq!(
+        catalog
+            .resume_scoped_cursor(&internal, &[4; 32])
+            .unwrap_err()
+            .code,
+        "RETENTION_CATALOG_CURSOR"
+    );
+    for byte in 0..32 {
+        let mut scope = [4; 32];
+        scope[byte] ^= 1;
+        assert_eq!(
+            catalog
+                .resume_scoped_cursor(&scoped, &scope)
+                .unwrap_err()
+                .code,
+            "RETENTION_CATALOG_CURSOR"
+        );
+    }
+    catalog.mark_failed(Generation(1), "FAILED").unwrap();
+    assert_eq!(
+        catalog
+            .resume_scoped_cursor(&scoped, &[4; 32])
+            .unwrap_err()
+            .code,
+        "RETENTION_CATALOG_CURSOR"
+    );
+}
+
+#[test]
 fn every_signed_field_and_mac_bit_tamper_is_rejected_without_catalog_change() {
     let catalog = populated();
     let (_, original) = first(&catalog);

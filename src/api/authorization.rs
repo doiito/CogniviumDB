@@ -45,10 +45,11 @@ pub enum Action {
     DeletionGovern,
     KnowledgeManage,
     ReplicationRead,
+    RetentionRead,
 }
 
 impl Action {
-    pub const ALL: [Self; 27] = [
+    pub const ALL: [Self; 28] = [
         Self::MetricsRead,
         Self::KnowledgeRead,
         Self::KnowledgeWrite,
@@ -76,6 +77,7 @@ impl Action {
         Self::DeletionGovern,
         Self::KnowledgeManage,
         Self::ReplicationRead,
+        Self::RetentionRead,
     ];
 
     pub const fn bit(self) -> u64 {
@@ -111,6 +113,7 @@ impl Action {
             Self::DeletionGovern => "deletion.govern",
             Self::KnowledgeManage => "knowledge.manage",
             Self::ReplicationRead => "replication.read",
+            Self::RetentionRead => "retention.read",
         }
     }
 
@@ -131,6 +134,7 @@ impl Action {
             Self::AuditRead => "audit",
             Self::DeletionGovern => "deletion",
             Self::ReplicationRead => "replication",
+            Self::RetentionRead => "retention",
         }
     }
 
@@ -382,7 +386,16 @@ async fn extract_authorized_header(
         let credential = bearer(&parts.headers, header)?;
         let now_ms = current_time_millis();
         match RequestSecurityContext::from_headers(action, &parts.headers) {
-            Ok(context) => state.authorizer.authorize(credential, &context, now_ms),
+            Ok(context) => state
+                .authorizer
+                .authorize(credential, &context, now_ms)
+                .and_then(|principal| {
+                    if action == Action::RetentionRead && principal.tenant() != "system" {
+                        Err(AuthorizationDenial::new(DenialReason::ConstraintDenied))
+                    } else {
+                        Ok(principal)
+                    }
+                }),
             Err(context_denial) => {
                 let neutral_context = RequestSecurityContext {
                     action,
@@ -473,6 +486,17 @@ action_extractor!(IndexRead, IndexRead);
 action_extractor!(IndexManage, IndexManage);
 action_extractor!(AuditRead, AuditRead);
 action_extractor!(ReplicationRead, ReplicationRead);
+action_extractor!(RetentionRead, RetentionRead);
+
+impl RetentionRead {
+    pub(crate) fn scope(&self) -> Result<crate::engine::RetentionReadScope, Error> {
+        crate::engine::RetentionReadScope::new(
+            self.0.subject(),
+            self.0.policy_generation(),
+            *self.0.context_digest(),
+        )
+    }
+}
 
 impl MemoryWrite {
     pub(crate) fn feedback_principal(&self) -> Result<MemoryFeedbackPrincipal, Error> {

@@ -948,6 +948,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "cognivium-retention-control-api"
+version = "0.1.0"
+dependencies = [
+ "cognivium-common",
+ "cognivium-retention-api",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "cognivium-retention-paged"
 version = "0.1.0"
 dependencies = [
@@ -1266,6 +1276,7 @@ dependencies = [
  "cognivium-resource-governor",
  "cognivium-retention-api",
  "cognivium-retention-catalog",
+ "cognivium-retention-control-api",
  "cognivium-retention-paged",
  "cognivium-retention-runtime",
  "cognivium-scalar",

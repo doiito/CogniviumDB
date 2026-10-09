@@ -37,6 +37,7 @@ ACTION_EXTRACTORS = {
     "AuditRead",
     "DeletionGovern",
     "ReplicationRead",
+    "RetentionRead",
 }
 
 

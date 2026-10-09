@@ -1,6 +1,30 @@
 use super::*;
 
 #[test]
+fn scoped_mac_separates_principals_and_internal_tokens() {
+    let signer = CursorSigner {
+        epoch: [1; 16],
+        key: [2; 32],
+    };
+    let position = RetentionCatalogContinuation {
+        version: RETENTION_CONTINUATION_VERSION,
+        catalog_epoch: [1; 16],
+        revision: 1,
+        after_generation: 2,
+        state: None,
+        authentication: [0; 32],
+    };
+    let internal = signer.authenticate(&position);
+    let scoped = signer.authenticate_scoped(&position, Some(&[0; 32]));
+    assert_ne!(internal, scoped);
+    for byte in 0..32 {
+        let mut scope = [0; 32];
+        scope[byte] = 1;
+        assert_ne!(scoped, signer.authenticate_scoped(&position, Some(&scope)));
+    }
+}
+
+#[test]
 fn authentication_uses_domain_separated_big_endian_fixed_fields_and_redacts_key() {
     let signer = CursorSigner {
         epoch: [2; 16],

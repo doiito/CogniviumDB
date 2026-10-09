@@ -102,6 +102,9 @@ gate_reject_matches 'architecture violation: sparse document reuse must remain p
 gate_reject_matches 'architecture violation: retention logical API depends on a physical implementation' \
   -n 'cognivium[-_](retention[-_](paged|runtime|catalog)|index[-_]api|page[-_]codec|persistent[-_]map|external[-_]sort)' \
   crates/retention-api/Cargo.toml crates/retention-api/src
+gate_reject_matches 'architecture violation: retention control contract depends on an implementation' \
+  -n 'cognivium[-_](retention[-_](paged|runtime|catalog)|index[-_]api|storage|page[-_]codec|persistent[-_]map|external[-_]sort)' \
+  crates/retention-control-api/Cargo.toml crates/retention-control-api/src
 gate_reject_matches 'architecture violation: pure retention projection depends on a physical implementation' \
   -n 'cognivium_retention_paged|cognivium_persistent_map|cognivium_page_codec' \
   src/engine/retention_projection/source.rs src/engine/retention_projection/delta.rs \

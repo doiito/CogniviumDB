@@ -224,6 +224,8 @@ mod resource_observation;
 pub use resource_observation::DatabaseResourceObserver;
 mod resources;
 mod retention_catalog;
+pub(crate) mod retention_control;
+pub use retention_control::{RetentionGenerationsPage, RetentionReadScope};
 #[cfg(test)]
 mod retention_catalog_tests;
 #[allow(dead_code)] // wired into the retention provider publication stage
@@ -816,6 +818,7 @@ pub struct Database {
     index_memory: IndexMemoryRuntime,
     query_result_memory: query::result_memory::QueryResultMemory,
     query_wire_memory: query_wire::QueryWireMemory,
+    retention_read_memory: cognivium_common::SharedMemoryBudget,
     memory_consolidation_memory: memory_consolidation_memory::MemoryConsolidationMemory,
     memory_consolidation_replay_memory: memory_consolidation_memory::MemoryConsolidationMemory,
     ordered_identities: Arc<dyn OrderedIdentityDirectory>,
@@ -1046,6 +1049,13 @@ impl Database {
                 .memory_pool(config.resources.query_wire_memory_hard_bytes)
                 .map_err(resource_error)?,
         );
+        // Shared across requests and linked to the process-wide parent.
+        let retention_read_memory = resource_governor
+            .memory_pool(
+                cognivium_retention_control_api::RETENTION_READ_MEMORY_HARD_BYTES
+                    .min(config.resources.retained_memory_hard_bytes),
+            )
+            .map_err(resource_error)?;
         let memory_consolidation_memory =
             memory_consolidation_memory::MemoryConsolidationMemory::new(
                 resource_governor
@@ -1436,6 +1446,7 @@ impl Database {
             index_memory,
             query_result_memory,
             query_wire_memory,
+            retention_read_memory,
             memory_consolidation_memory,
             memory_consolidation_replay_memory,
             ordered_identities: ordered_identity_rebuild.directory,

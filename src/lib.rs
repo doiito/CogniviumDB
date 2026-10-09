@@ -11,6 +11,14 @@ pub mod model;
 pub mod retrieval;
 pub(crate) mod statistics;
 pub mod wal;
+pub(crate) mod wire_json;
+
+pub use cognivium_retention_control_api::{
+    RetentionGenerationMetadata, RetentionGenerationsRequest, RetentionGenerationsResponse,
+    RetentionHealthResponse, RetentionLifecycleState, RetentionReadRequest,
+    RetentionReadRuntimePhase,
+};
+pub use engine::{RetentionGenerationsPage, RetentionReadScope};
 
 pub use cognivium_common::{Deadline, SharedMemoryBudget};
 pub use cognivium_index_ordered::{

@@ -32,7 +32,7 @@ fn descriptor(generation: u64, config: &[u8]) -> RetentionDescriptor {
     }
 }
 
-fn building(generation: u64, target: u64) -> RetentionGenerationRecord {
+pub(in crate::engine) fn building(generation: u64, target: u64) -> RetentionGenerationRecord {
     let provider_config = br#"{"page_bytes":65536}"#.to_vec();
     RetentionGenerationRecord {
         descriptor: descriptor(generation, &provider_config),

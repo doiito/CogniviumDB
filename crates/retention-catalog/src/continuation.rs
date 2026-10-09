@@ -35,7 +35,16 @@ impl std::fmt::Debug for CursorSigner {
 }
 
 impl CursorSigner {
+    #[cfg(test)]
     fn authenticate(&self, position: &RetentionCatalogContinuation) -> blake3::Hash {
+        self.authenticate_scoped(position, None)
+    }
+
+    fn authenticate_scoped(
+        &self,
+        position: &RetentionCatalogContinuation,
+        scope: Option<&[u8; 32]>,
+    ) -> blake3::Hash {
         let mut hasher = blake3::Hasher::new_keyed(&self.key);
         hasher.update(b"cognivium-retention-catalog-cursor-v1\0");
         hasher.update(&position.version.to_be_bytes());
@@ -51,6 +60,10 @@ impl CursorSigner {
             Some(RetentionLifecycleState::Reclaimed) => 5,
             Some(RetentionLifecycleState::Failed) => 6,
         }]);
+        if let Some(scope) = scope {
+            hasher.update(b"\0retention-authorized-read-scope-v1\0");
+            hasher.update(scope);
+        }
         hasher.finalize()
     }
 }
@@ -62,6 +75,24 @@ impl RetentionCatalog {
     pub fn export_cursor(
         &self,
         cursor: &RetentionCatalogCursor,
+    ) -> Result<RetentionCatalogContinuation> {
+        self.export_cursor_with_scope(cursor, None)
+    }
+
+    /// Public transports bind the continuation to a trusted authorization
+    /// scope. A scoped token cannot resume on the unscoped/internal path.
+    pub fn export_scoped_cursor(
+        &self,
+        cursor: &RetentionCatalogCursor,
+        scope: &[u8; 32],
+    ) -> Result<RetentionCatalogContinuation> {
+        self.export_cursor_with_scope(cursor, Some(scope))
+    }
+
+    fn export_cursor_with_scope(
+        &self,
+        cursor: &RetentionCatalogCursor,
+        scope: Option<&[u8; 32]>,
     ) -> Result<RetentionCatalogContinuation> {
         if !Arc::ptr_eq(&self.identity, &cursor.identity) {
             return Err(cursor_error());
@@ -78,7 +109,10 @@ impl RetentionCatalog {
             state: cursor.filter,
             authentication: [0; 32],
         };
-        position.authentication = *self.cursor_signer.authenticate(&position).as_bytes();
+        position.authentication = *self
+            .cursor_signer
+            .authenticate_scoped(&position, scope)
+            .as_bytes();
         Ok(position)
     }
 
@@ -89,12 +123,28 @@ impl RetentionCatalog {
         &self,
         position: &RetentionCatalogContinuation,
     ) -> Result<RetentionCatalogCursor> {
+        self.resume_cursor_with_scope(position, None)
+    }
+
+    pub fn resume_scoped_cursor(
+        &self,
+        position: &RetentionCatalogContinuation,
+        scope: &[u8; 32],
+    ) -> Result<RetentionCatalogCursor> {
+        self.resume_cursor_with_scope(position, Some(scope))
+    }
+
+    fn resume_cursor_with_scope(
+        &self,
+        position: &RetentionCatalogContinuation,
+        scope: Option<&[u8; 32]>,
+    ) -> Result<RetentionCatalogCursor> {
         if position.version != RETENTION_CONTINUATION_VERSION
             || position.catalog_epoch != self.cursor_signer.epoch
             || position.after_generation == 0
             // Hash equality is constant-time; do not compare raw MAC arrays.
             || blake3::Hash::from_bytes(position.authentication)
-                != self.cursor_signer.authenticate(position)
+                != self.cursor_signer.authenticate_scoped(position, scope)
         {
             return Err(cursor_error());
         }

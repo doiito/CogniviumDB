@@ -1,4 +1,3 @@
-use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -7,6 +6,7 @@ use cognivium_common::{MemoryReservation, MemoryUsage, SharedMemoryBudget, Stabl
 use serde::Serialize;
 
 use crate::model::{QueryPageResponse, QueryResponse};
+use crate::wire_json::{FixedSliceWriter, encoded_len};
 use crate::{Error, Result};
 
 const OWNER_POLICY_BYTES: usize = 256;
@@ -149,67 +149,6 @@ fn allocation_upper_bound(encoded: usize) -> Result<usize> {
         .checked_mul(ALLOCATION_MULTIPLIER)
         .and_then(|bytes| bytes.checked_add(OWNER_POLICY_BYTES))
         .ok_or_else(memory_size_error)
-}
-
-fn encoded_len(value: &impl Serialize) -> Result<usize> {
-    let mut writer = CountingWriter::default();
-    serde_json::to_writer(&mut writer, value).map_err(Error::Serialization)?;
-    Ok(writer.bytes)
-}
-
-#[derive(Default)]
-struct CountingWriter {
-    bytes: usize,
-}
-
-impl io::Write for CountingWriter {
-    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
-        self.bytes = self
-            .bytes
-            .checked_add(buffer.len())
-            .ok_or_else(|| io::Error::other("query wire encoded length overflow"))?;
-        Ok(buffer.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-struct FixedSliceWriter<'a> {
-    bytes: &'a mut [u8],
-    position: usize,
-    overflowed: bool,
-}
-
-impl<'a> FixedSliceWriter<'a> {
-    fn new(bytes: &'a mut [u8]) -> Self {
-        Self {
-            bytes,
-            position: 0,
-            overflowed: false,
-        }
-    }
-}
-
-impl io::Write for FixedSliceWriter<'_> {
-    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
-        let Some(end) = self.position.checked_add(buffer.len()) else {
-            self.overflowed = true;
-            return Err(io::Error::other("query wire position overflow"));
-        };
-        let Some(destination) = self.bytes.get_mut(self.position..end) else {
-            self.overflowed = true;
-            return Err(io::Error::other("query wire exceeded fixed buffer"));
-        };
-        destination.copy_from_slice(buffer);
-        self.position = end;
-        Ok(buffer.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
 }
 
 fn memory_error(error: StableError) -> Error {

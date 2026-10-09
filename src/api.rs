@@ -22,6 +22,7 @@ use crate::model::*;
 mod authorization;
 mod hot_router;
 mod replication;
+mod retention;
 mod static_keys;
 
 pub use authorization::{
@@ -222,6 +223,7 @@ fn router_with_authorizer_and_readiness(
         .route("/v1/audit", get(audit))
         .route("/v1/retrieval/graph-rag", post(graph_rag))
         .merge(replication::routes())
+        .merge(retention::routes())
         .layer(DefaultBodyLimit::max(max_body_bytes))
         .layer(CatchPanicLayer::new())
         .layer(TraceLayer::new_for_http())
