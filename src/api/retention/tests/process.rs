@@ -7,6 +7,7 @@ use reqwest::Client;
 
 use super::{KEYS, fixture, token_uri};
 
+mod build;
 mod client_mcp;
 mod sdk_languages;
 mod sdk_native_languages;

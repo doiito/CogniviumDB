@@ -453,10 +453,53 @@ components:
       required: [generation, state, commit_seq, trace_id, idempotent_replay]
       properties:
         generation: { type: integer, minimum: 1, maximum: 18446744073709551615 }
-        state: { type: string, enum: [building, failed] }
+        state: { type: string, enum: [building, ready, failed] }
         commit_seq: { type: integer, minimum: 1, maximum: 18446744073709551615 }
         trace_id: { type: string, maxLength: 128 }
         idempotent_replay: { type: boolean }
+    RetentionBuildRequest:
+      type: object
+      additionalProperties: false
+      description: Strict unsigned 64-bit limits, additionally bounded by server configuration. Unknown and duplicate fields are rejected. Defaults bound admission, not preallocation. Cannot supply provider, path, source identity or proof.
+      properties:
+        deadline_ms: { type: integer, minimum: 1, maximum: 604800000, default: 3600000 }
+        maximum_workspace_bytes: { type: integer, minimum: 1, maximum: 18446744073709551615, default: 68719476736 }
+        maximum_external_scratch_bytes: { type: integer, minimum: 0, maximum: 18446744073709551615, default: 68719476736 }
+        maximum_combined_device_bytes: { type: integer, minimum: 1, maximum: 18446744073709551615, default: 137438953472 }
+        maximum_operation_memory_bytes: { type: integer, minimum: 1, maximum: 18446744073709551615, default: 536870912 }
+        maximum_candidates: { type: integer, minimum: 1, maximum: 18446744073709551615, default: 10000000 }
+        maximum_logical_io_bytes: { type: integer, minimum: 1, maximum: 18446744073709551615, default: 137438953472 }
+        maximum_device_io_bytes: { type: integer, minimum: 1, maximum: 18446744073709551615, default: 274877906944 }
+        maximum_metadata_operations: { type: integer, minimum: 1, maximum: 18446744073709551615, default: 1000000 }
+    RetentionBuildProgressResponse:
+      type: object
+      additionalProperties: false
+      description: Decoded compact JSON string from error details.retention_build_progress_v1. Independent physical work, never a logical commit or rollback certificate. Null means unstarted or observation unavailable. All counters are lossless u64.
+      required: [version, recovered_publication_bytes, io, remaining_candidates, remaining_logical_io_bytes]
+      properties:
+        version: { type: integer, const: 1 }
+        recovered_publication_bytes: { type: integer, minimum: 0, maximum: 18446744073709551615 }
+        remaining_candidates: { type: [integer, 'null'], minimum: 0, maximum: 18446744073709551615 }
+        remaining_logical_io_bytes: { type: [integer, 'null'], minimum: 0, maximum: 18446744073709551615 }
+        io:
+          oneOf:
+            - { type: 'null' }
+            - { $ref: '#/components/schemas/RetentionBuildIoProgress' }
+    RetentionBuildIoProgress:
+      type: object
+      additionalProperties: false
+      required: [admitted_data_bytes, data_operations, completed_data_bytes, completed_read_bytes, completed_write_bytes, completed_unclassified_bytes, metadata_operations, bootstrap_metadata_operations, failed_operations, cancelled_operations]
+      properties:
+        admitted_data_bytes: { type: integer, minimum: 0, maximum: 18446744073709551615 }
+        data_operations: { type: integer, minimum: 0, maximum: 18446744073709551615 }
+        completed_data_bytes: { type: integer, minimum: 0, maximum: 18446744073709551615 }
+        completed_read_bytes: { type: integer, minimum: 0, maximum: 18446744073709551615 }
+        completed_write_bytes: { type: integer, minimum: 0, maximum: 18446744073709551615 }
+        completed_unclassified_bytes: { type: integer, minimum: 0, maximum: 18446744073709551615 }
+        metadata_operations: { type: integer, minimum: 0, maximum: 18446744073709551615 }
+        bootstrap_metadata_operations: { type: integer, minimum: 0, maximum: 18446744073709551615 }
+        failed_operations: { type: integer, minimum: 0, maximum: 18446744073709551615 }
+        cancelled_operations: { type: integer, minimum: 0, maximum: 18446744073709551615 }
     RetentionGenerationMetadata:
       type: object
       additionalProperties: false
@@ -545,7 +588,7 @@ paths:
   /v1/retention/generations:
     post:
       summary: Register a Building Retention generation at the server's durable head
-      description: Requires explicit retention.manage in true system scope before parsing. This registers only; it does not build, scan, activate or create artifacts. The server assigns generation and freezes a nonzero durable head. Provider options are canonicalized so reordered fields and expanded defaults replay identically. The same key with changed semantics or principal/policy/context conflicts. No query parameters accepted. Body at most 66048 bytes and also subject to the configured server limit. Deadline includes receiving and parsing the body. If a response is lost or expires after commit, retry with the same key and request. Build and other lifecycle write endpoints remain unavailable pending their separate acceptance.
+      description: Requires explicit retention.manage in true system scope before parsing. This registers only; it does not build, scan, activate or create artifacts. The server assigns generation and freezes a nonzero durable head. Provider options are canonicalized so reordered fields and expanded defaults replay identically. The same key with changed semantics or principal/policy/context conflicts. No query parameters accepted. Body at most 66048 bytes and also subject to the configured server limit. Deadline includes receiving and parsing the body. If a response is lost or expires after commit, retry with the same key and request. Build is a separate explicit operation; activation and remaining lifecycle writes await separate acceptance.
       x-cognivium-action: retention.manage
       security: [{ bearerAuth: [] }]
       parameters:
@@ -640,6 +683,43 @@ paths:
         '404': { description: Generation does not exist. }
         '408': { description: Read deadline exceeded. }
         '503': { description: Busy or resource refusal. }
+  /v1/retention/generations/{generation}/build:
+    post:
+      summary: Build and fully verify a frozen Retention generation, then commit Ready
+      description: Requires retention.manage in true system scope before parsing. No query parameters. Body at most 66048 bytes and the configured server body limit. Uses bounded blocking dispatch and original per-database build admission; does not block the async executor. One absolute deadline includes body reception, parsing, queue, construction and successful encoding. Disconnect does not cancel WAL completion or release queued admission early. Retry the identical key and request after any uncertain result to recover the original immutable Ready receipt, even after later failure or restart. Does not auto-activate, auto-fail or delete artifacts. Native failures return redacted JSON with details.retention_build_progress_v1 as a compact JSON string matching RetentionBuildProgressResponse, at most 4096 total response bytes. Finite prepaid diagnostic emission is permitted after the business deadline without further I/O or work. Pre-dispatch validation errors have no physical observation. Emergency diagnostic contract or worker-join failure may omit observation; never interpret omission or null as zero work.
+      x-cognivium-action: retention.manage
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/ProtocolVersion' }
+        - { $ref: '#/components/parameters/Purpose' }
+        - { $ref: '#/components/parameters/Workspace' }
+        - in: path
+          name: generation
+          required: true
+          schema: { type: integer, minimum: 1, maximum: 18446744073709551615 }
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 512 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RetentionBuildRequest' }
+      responses:
+        '200':
+          description: Original Ready receipt; exact Content-Length and no-store.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RetentionWriteResponse' }
+        '400': { description: Invalid request or limits exceeding server configuration. }
+        '401': { description: Missing or invalid credential. }
+        '403': { description: Missing capability or non-system scope. }
+        '404': { description: Generation not found. }
+        '408': { description: Original absolute deadline expired; use the same key to resolve uncertain completion. }
+        '409': { description: Semantic or identity drift, non-Building state, conflicting artifact seed or read-only replica. }
+        '500': { description: Internal build or diagnostic contract failure; observation may be unavailable. }
+        '503': { description: Shared memory, build or commit admission busy, physical I/O/work limit, or fenced recovery required. }
   /v1/retention/generations/{generation}/fail:
     post:
       summary: Mark a Building or Ready Retention generation as Failed

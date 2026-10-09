@@ -66,11 +66,11 @@ pub(super) async fn fail_generation(
     super::response(state.db.encode_retention_read(&receipt, 2048, deadline)?)
 }
 
-fn deadline(started: Instant, millis: u64) -> Deadline {
+pub(super) fn deadline(started: Instant, millis: u64) -> Deadline {
     Deadline::after(Duration::from_millis(millis).saturating_sub(started.elapsed()))
 }
 
-fn reject_query(uri: &Uri) -> Result<(), ApiError> {
+pub(super) fn reject_query(uri: &Uri) -> Result<(), ApiError> {
     if uri.query().is_some() {
         return Err(Error::InvalidInput(
             "retention write query parameters are not accepted".into(),
@@ -80,7 +80,7 @@ fn reject_query(uri: &Uri) -> Result<(), ApiError> {
     Ok(())
 }
 
-fn key(headers: &HeaderMap) -> Result<&str, ApiError> {
+pub(super) fn key(headers: &HeaderMap) -> Result<&str, ApiError> {
     if headers.get_all("idempotency-key").iter().count() != 1 {
         return Err(Error::InvalidInput("exactly one Idempotency-Key is required".into()).into());
     }
@@ -95,7 +95,7 @@ fn key(headers: &HeaderMap) -> Result<&str, ApiError> {
     Ok(key)
 }
 
-async fn read_body<T: DeserializeOwned>(
+pub(super) async fn read_body<T: DeserializeOwned>(
     state: &AppState,
     headers: &HeaderMap,
     body: Body,

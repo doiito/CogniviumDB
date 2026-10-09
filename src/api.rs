@@ -4,7 +4,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
-use axum::http::header::{CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, WWW_AUTHENTICATE};
+#[cfg(test)]
+use axum::http::header::WWW_AUTHENTICATE;
+use axum::http::header::{CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -15,11 +17,14 @@ use tower_http::catch_panic::CatchPanicLayer;
 use tower_http::trace::TraceLayer;
 use uuid::Uuid;
 
-use crate::engine::{Database, QueryFailure, now_millis};
+use crate::engine::{Database, now_millis};
 use crate::error::Error;
 use crate::model::*;
 
 mod authorization;
+mod error_response;
+pub use error_response::ApiError;
+use error_response::ErrorEnvelope;
 mod hot_router;
 mod replication;
 mod retention;
@@ -1312,98 +1317,6 @@ struct Health {
     status: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     commit_seq: Option<u64>,
-}
-
-#[derive(Debug)]
-pub struct ApiError {
-    error: Error,
-    trace_id: String,
-    query_receipt: Option<String>,
-}
-impl ApiError {
-    fn new(error: Error) -> Self {
-        Self {
-            error,
-            trace_id: Uuid::now_v7().to_string(),
-            query_receipt: None,
-        }
-    }
-}
-impl From<Error> for ApiError {
-    fn from(error: Error) -> Self {
-        Self::new(error)
-    }
-}
-
-impl From<QueryFailure> for ApiError {
-    fn from(failure: QueryFailure) -> Self {
-        let mut api = Self::new(failure.error);
-        if let Some(receipt) = failure.receipt
-            && let Ok(encoded) = serde_json::to_string(&receipt)
-            && encoded.len() <= MAX_QUERY_FAILURE_DETAIL_BYTES
-        {
-            api.query_receipt = Some(encoded);
-        }
-        api
-    }
-}
-
-#[derive(Debug, Serialize)]
-struct ErrorEnvelope {
-    code: String,
-    retryable: bool,
-    message: String,
-    trace_id: String,
-    details: HashMap<String, String>,
-}
-impl IntoResponse for ApiError {
-    fn into_response(self) -> Response {
-        let (status, code) = match &self.error {
-            Error::Unauthorized => (StatusCode::UNAUTHORIZED, "UNAUTHORIZED"),
-            Error::Forbidden => (StatusCode::FORBIDDEN, "FORBIDDEN"),
-            Error::NotFound => (StatusCode::NOT_FOUND, "NOT_FOUND"),
-            Error::InvalidInput(_) | Error::Serialization(_) => {
-                (StatusCode::BAD_REQUEST, "INVALID_REQUEST")
-            }
-            Error::Conflict(_) | Error::AlreadyOpen(_) => (StatusCode::CONFLICT, "CONFLICT"),
-            Error::CodedConflict { code, .. } => (StatusCode::CONFLICT, code.as_str()),
-            Error::DeadlineExceeded => (StatusCode::REQUEST_TIMEOUT, "DEADLINE_EXCEEDED"),
-            Error::Backpressure { code, .. } => (StatusCode::SERVICE_UNAVAILABLE, code.as_str()),
-            Error::RecoveryRequired { code, .. } => {
-                (StatusCode::SERVICE_UNAVAILABLE, code.as_str())
-            }
-            Error::Io(_) | Error::Corruption { .. } | Error::IncompatibleFormat(_) => {
-                (StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR")
-            }
-        };
-        let retryable = matches!(&self.error, Error::Backpressure { .. });
-        let message = self.error.to_string();
-        let details = self.query_receipt.map_or_else(HashMap::new, |receipt| {
-            HashMap::from([(QUERY_FAILURE_DETAIL_KEY.to_owned(), receipt)])
-        });
-        let mut response = (
-            status,
-            Json(ErrorEnvelope {
-                code: code.to_owned(),
-                retryable,
-                message,
-                trace_id: self.trace_id,
-                details,
-            }),
-        )
-            .into_response();
-        if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
-            response
-                .headers_mut()
-                .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
-        }
-        if status == StatusCode::UNAUTHORIZED {
-            response
-                .headers_mut()
-                .insert(WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
-        }
-        response
-    }
 }
 
 #[cfg(test)]

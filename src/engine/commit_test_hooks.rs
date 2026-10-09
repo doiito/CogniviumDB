@@ -15,7 +15,7 @@ pub(super) struct StoragePreparedPause {
 }
 
 impl Database {
-    pub(super) fn arm_integration_storage_prepared_pause(&self) -> (Receiver<()>, SyncSender<()>) {
+    pub(crate) fn arm_integration_storage_prepared_pause(&self) -> (Receiver<()>, SyncSender<()>) {
         let (entered, observed) = sync_channel(1);
         let (release, released) = sync_channel(1);
         let mut slot = self.integration_storage_prepared_pause.lock().unwrap();

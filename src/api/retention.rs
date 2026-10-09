@@ -20,6 +20,7 @@ use super::authorization::RetentionRead;
 use super::{ApiError, AppState};
 use crate::Error;
 
+mod build;
 mod write;
 
 pub(super) fn routes() -> Router<AppState> {
@@ -27,6 +28,10 @@ pub(super) fn routes() -> Router<AppState> {
         .route(
             "/v1/retention/generations",
             get(generations).post(write::register_generation),
+        )
+        .route(
+            "/v1/retention/generations/{generation}/build",
+            post(build::build_generation),
         )
         .route(
             "/v1/retention/generations/{generation}/fail",

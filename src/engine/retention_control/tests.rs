@@ -42,6 +42,14 @@ pub(crate) fn memory(db: &Database) -> cognivium_common::SharedMemoryBudget {
     db.retention_read_memory.clone()
 }
 
+pub(crate) fn io_snapshot(db: &Database) -> cognivium_resource_governor::DeviceIoSnapshot {
+    db.resource_governor.device_io().snapshot().unwrap()
+}
+
+pub(crate) fn reopen(path: &std::path::Path) -> Arc<Database> {
+    Arc::new(Database::open(test_config::bounded_database_fixture(path)).unwrap())
+}
+
 fn scope() -> RetentionReadScope {
     RetentionReadScope::new("operator-a", 1, [1; 32]).unwrap()
 }
