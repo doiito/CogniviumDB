@@ -139,11 +139,11 @@ export interface EvidenceBundle {
   readonly raw: JsonObject;
 }
 
-export interface ApiResponse {
+export interface ApiResponse<Value = JsonValue> {
   readonly status: number;
   readonly protocolVersion: string;
   readonly traceId: string | null;
-  readonly value: JsonValue;
+  readonly value: Value;
   readonly rawBody: Uint8Array;
 }
 

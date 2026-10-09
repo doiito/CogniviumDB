@@ -10,6 +10,7 @@ export interface Endpoint {
   readonly body: BodyPolicy;
   readonly requiresIdempotency: boolean;
   readonly response: ResponseKind;
+  readonly maxResponseBytes?: number;
 }
 
 function endpoint(

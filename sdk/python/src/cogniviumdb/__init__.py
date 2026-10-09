@@ -60,6 +60,15 @@ from .models import (
     TypedValue,
 )
 from .pagination import QueryPage, QueryPageExecution
+from .retention_models import (
+    RetentionGenerationMetadata,
+    RetentionGenerationsRequest,
+    RetentionGenerationsResponse,
+    RetentionHealthResponse,
+    RetentionLifecycleState,
+    RetentionReadRequest,
+    RetentionRuntimePhase,
+)
 from .transport import (
     AsyncTransport,
     SyncTransport,
@@ -121,6 +130,13 @@ __all__ = [
     "RequestTimeoutError",
     "RequestTooLargeError",
     "ResponseTooLargeError",
+    "RetentionGenerationMetadata",
+    "RetentionGenerationsRequest",
+    "RetentionGenerationsResponse",
+    "RetentionHealthResponse",
+    "RetentionLifecycleState",
+    "RetentionReadRequest",
+    "RetentionRuntimePhase",
     "RetrievalMode",
     "RetrievalTrace",
     "SemanticExport",

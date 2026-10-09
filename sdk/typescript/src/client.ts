@@ -25,7 +25,10 @@ import {
   type OutboxQuery,
   type SemanticExportQuery,
 } from "./endpoints.js";
-import { InvalidRequestError, ProtocolError, RequestTimeoutError } from "./errors.js";
+import { InvalidRequestError, ProtocolError, RequestTimeoutError, ResponseTooLargeError } from "./errors.js";
+import { parseExactJson } from "./exact-json.js";
+import { generationId, generationsEndpoint, parseHealth, parseMetadata, parsePage, readEndpoint } from "./retention.js";
+import type { RetentionGenerationMetadata, RetentionGenerationsRequest, RetentionGenerationsResponse, RetentionHealthResponse, RetentionReadRequest } from "./retention-models.js";
 import type {
   ApiResponse,
   EvidenceBundle,
@@ -78,7 +81,32 @@ export class Client {
   ): Promise<ApiResponse | SemanticExport> {
     this.#ensureOpen();
     const request = prepareRequest(this.#config, endpoint, body, options);
-    return decodeResponse(endpoint, await this.#transport.execute(request));
+    const response = await this.#transport.execute(request);
+    if (response.body.byteLength > request.maxResponseBytes) throw new ResponseTooLargeError(request.maxResponseBytes);
+    return decodeResponse(endpoint, response);
+  }
+
+  async retentionGenerations(request: RetentionGenerationsRequest = {}, options: CallOptions = {}): Promise<RetentionGenerationsResponse> {
+    return parsePage(await this.#retention(generationsEndpoint(request), options), request);
+  }
+
+  async retentionGeneration(generation: bigint | string | number, request: RetentionReadRequest = {}, options: CallOptions = {}): Promise<RetentionGenerationMetadata> {
+    const id = generationId(generation);
+    return parseMetadata(await this.#retention(readEndpoint(request, id), options), id);
+  }
+
+  async retentionHealth(request: RetentionReadRequest = {}, options: CallOptions = {}): Promise<RetentionHealthResponse> {
+    return parseHealth(await this.#retention(readEndpoint(request), options));
+  }
+
+  async #retention(endpoint: Endpoint, options: CallOptions): Promise<unknown> {
+    this.#ensureOpen();
+    const request = prepareRequest(this.#config, endpoint, undefined, call(options));
+    const response = await this.#transport.execute(request);
+    if (response.body.byteLength > request.maxResponseBytes) throw new ResponseTooLargeError(request.maxResponseBytes);
+    const result = decodeResponse(endpoint, response, parseExactJson);
+    if (!("value" in result)) throw new ProtocolError("retention endpoint returned bytes");
+    return result.value;
   }
 
   ingest(request: JsonObject, options: MutationOptions): Promise<JsonValue> {

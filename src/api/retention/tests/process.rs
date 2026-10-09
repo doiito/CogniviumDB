@@ -8,6 +8,7 @@ use reqwest::Client;
 use super::{KEYS, fixture, token_uri};
 
 mod client_mcp;
+mod sdk_languages;
 
 struct Daemon {
     child: Child,

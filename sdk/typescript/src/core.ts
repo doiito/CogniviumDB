@@ -63,15 +63,26 @@ export function prepareRequest(
     headers,
     body: encoded,
     timeoutMs,
-    maxResponseBytes: config.maxResponseBytes,
+    maxResponseBytes: responseLimit(config, endpoint),
     ...(options.signal === undefined ? {} : { signal: options.signal }),
   });
 }
 
+export function responseLimit(config: ClientConfig, endpoint: Endpoint): number {
+  const cap = endpoint.maxResponseBytes;
+  if (cap === undefined) return config.maxResponseBytes;
+  if (!Number.isSafeInteger(cap) || cap < 1) throw new InvalidRequestError("invalid endpoint response bound");
+  return Math.min(config.maxResponseBytes, cap);
+}
+
+export function decodeResponse(endpoint: Endpoint, response: TransportResponse): ApiResponse | SemanticExport;
+export function decodeResponse<Value>(endpoint: Endpoint, response: TransportResponse,
+  decodeSuccess: (body: Uint8Array) => Value): ApiResponse<Value> | SemanticExport;
 export function decodeResponse(
   endpoint: Endpoint,
   response: TransportResponse,
-): ApiResponse | SemanticExport {
+  decodeSuccess: (body: Uint8Array) => unknown = (body) => decodeJson(body, "success response"),
+): ApiResponse<unknown> | SemanticExport {
   const version = response.headers[PROTOCOL_VERSION_HEADER];
   if (version !== PROTOCOL_VERSION) {
     throw new ProtocolError(`unsupported or missing response protocol version ${String(version)}`);
@@ -86,7 +97,7 @@ export function decodeResponse(
     status: response.status,
     protocolVersion: version,
     traceId,
-    value: decodeJson(response.body, "success response"),
+    value: decodeSuccess(response.body),
     rawBody: response.body.slice(),
   });
 }

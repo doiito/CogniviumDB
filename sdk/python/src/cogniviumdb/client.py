@@ -6,6 +6,7 @@ from types import TracebackType
 from typing import Any, Literal
 
 from ._core import RequestOptions, decode_response, prepare_request
+from ._exact_json import load_exact_json
 from .config import ClientConfig
 from .endpoint import (
     ACK_OUTBOX,
@@ -51,6 +52,21 @@ from .memory_models import (
 )
 from .models import ApiResponse, EvidenceBundle, JsonObject, RetrievalMode, SemanticExport
 from .pagination import QueryPageExecution, parse_query_page, validate_iterator_limits
+from .retention import (
+    generation_endpoint,
+    generations_endpoint,
+    parse_health,
+    parse_metadata,
+    parse_page,
+    read_endpoint,
+)
+from .retention_models import (
+    RetentionGenerationMetadata,
+    RetentionGenerationsRequest,
+    RetentionGenerationsResponse,
+    RetentionHealthResponse,
+    RetentionReadRequest,
+)
 from .retrieval import parse_evidence_bundle
 from .transport import HttpxSyncTransport, SyncTransport
 
@@ -91,6 +107,46 @@ class Client:
         self._ensure_open()
         request = prepare_request(self._config, endpoint, body, options or RequestOptions())
         return decode_response(self._config, endpoint, self._transport.execute(request))
+
+    def retention_generations(
+        self,
+        request: RetentionGenerationsRequest | None = None,
+        *,
+        timeout: float | None = None,
+    ) -> RetentionGenerationsResponse:
+        request = RetentionGenerationsRequest() if request is None else request
+        return parse_page(self._retention_json(generations_endpoint(request), timeout), request)
+
+    def retention_generation(
+        self,
+        generation: int,
+        request: RetentionReadRequest | None = None,
+        *,
+        timeout: float | None = None,
+    ) -> RetentionGenerationMetadata:
+        request = RetentionReadRequest() if request is None else request
+        return parse_metadata(
+            self._retention_json(generation_endpoint(generation, request), timeout), generation
+        )
+
+    def retention_health(
+        self,
+        request: RetentionReadRequest | None = None,
+        *,
+        timeout: float | None = None,
+    ) -> RetentionHealthResponse:
+        request = RetentionReadRequest() if request is None else request
+        return parse_health(self._retention_json(read_endpoint(request), timeout))
+
+    def _retention_json(self, endpoint: Endpoint, timeout: float | None) -> Any:
+        self._ensure_open()
+        request = prepare_request(self._config, endpoint, None, RequestOptions(timeout=timeout))
+        result = decode_response(
+            self._config, endpoint, self._transport.execute(request), decode_success=load_exact_json
+        )
+        if not isinstance(result, ApiResponse):
+            raise ProtocolError("retention endpoint returned bytes")
+        return result.value
 
     def ingest(
         self,

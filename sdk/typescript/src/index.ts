@@ -51,6 +51,8 @@ export type {
   TypedValue,
 } from "./models.js";
 export type { QueryPage } from "./pagination.js";
+export type { RetentionGenerationMetadata, RetentionGenerationsRequest, RetentionGenerationsResponse,
+  RetentionHealthResponse, RetentionLifecycleState, RetentionReadRequest, RetentionRuntimePhase } from "./retention-models.js";
 export { parseEvidenceBundle } from "./retrieval.js";
 export { FetchTransport, TransportRequest, TransportResponse } from "./transport.js";
 export type { FetchImplementation, Transport } from "./transport.js";

@@ -21,6 +21,7 @@ class Endpoint:
     requires_idempotency: bool
     response: ResponseKind = "json"
     requires_approval: bool = False
+    max_response_bytes: int | None = None
 
 
 INGEST = Endpoint("ingest", "POST", "/v1/knowledge/external-observations", "required", True)

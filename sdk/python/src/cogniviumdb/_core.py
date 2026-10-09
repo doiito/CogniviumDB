@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -76,7 +76,7 @@ def prepare_request(
         headers=headers,
         body=encoded,
         timeout=config.request_timeout if options.timeout is None else options.timeout,
-        max_response_bytes=config.max_response_bytes,
+        max_response_bytes=response_limit(config, endpoint),
     )
 
 
@@ -84,9 +84,12 @@ def decode_response(
     config: ClientConfig,
     endpoint: Endpoint,
     response: TransportResponse,
+    *,
+    decode_success: Callable[[bytes], Any] | None = None,
 ) -> ApiResponse | SemanticExport:
-    if len(response.body) > config.max_response_bytes:
-        raise ResponseTooLargeError(config.max_response_bytes)
+    maximum = response_limit(config, endpoint)
+    if len(response.body) > maximum:
+        raise ResponseTooLargeError(maximum)
     headers = {key.lower(): value for key, value in response.headers.items()}
     version = headers.get(PROTOCOL_VERSION_HEADER)
     if version != PROTOCOL_VERSION:
@@ -98,8 +101,21 @@ def decode_response(
         return _decode_export(response.status, version, trace_id, headers, response.body)
     if _media_type(headers.get("content-type")) != "application/json":
         raise ProtocolError("JSON endpoint response is not application/json")
-    value = _decode_json(response.body, "success response")
+    value = (
+        decode_success(response.body)
+        if decode_success is not None
+        else _decode_json(response.body, "success response")
+    )
     return ApiResponse(response.status, version, trace_id, value, response.body)
+
+
+def response_limit(config: ClientConfig, endpoint: Endpoint) -> int:
+    cap = endpoint.max_response_bytes
+    if cap is None:
+        return config.max_response_bytes
+    if isinstance(cap, bool) or not isinstance(cap, int) or cap <= 0:
+        raise InvalidRequestError("invalid endpoint response bound")
+    return min(config.max_response_bytes, cap)
 
 
 def _validate_options(
