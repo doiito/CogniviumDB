@@ -51,8 +51,9 @@ token决定。静态request/key/timeout不合法零网络；仅收紧原配置�
 1..128B trace验证。不用当前状态代替原Building/Ready/Failed收据。
 
 ServerError保留原字段/raw_body；新增retention_build_progress()/
-retentionBuildProgress()方法，使用局部模块引用/类型引用避免errors↔parser
-初始化循环。只读details.retention_build_progress_v1，2048B预检、exact
+retentionBuildProgress()方法，Python使用局部模块引用，TS解析模块仅定义函数/
+类型，不在模块初始化期访问Error class，避免循环引用的初始化副作用。
+只读details.retention_build_progress_v1，2048B预检、exact
 version1闭合DTO，缺失None/null，非法ProtocolError，不覆盖原server错误。
 所有counter u64/null独立解析，io十字段固定，不伪造零观测。
 

@@ -24,10 +24,24 @@ export function prepareRequest(
   body: JsonObject | undefined,
   options: RequestOptions = {},
 ): TransportRequest {
-  if (endpoint.body === "required" && body === undefined) {
+  const timeoutMs = validateOptions(config, endpoint, body !== undefined, options);
+  return preparedRequest(config, endpoint, body === undefined ? null : encodeJson(body), options, timeoutMs);
+}
+
+/** Private typed-codec port. Never bypasses ordinary options or byte limits. */
+export function prepareEncodedRequest(config: ClientConfig, endpoint: Endpoint,
+  body: Uint8Array, options: RequestOptions): TransportRequest {
+  const timeoutMs = validateOptions(config, endpoint, true, options);
+  if (!(body instanceof Uint8Array)) throw new InvalidRequestError("encoded body must be bytes");
+  return preparedRequest(config, endpoint, body, options, timeoutMs);
+}
+
+function validateOptions(config: ClientConfig, endpoint: Endpoint, hasBody: boolean,
+  options: RequestOptions): number {
+  if (endpoint.body === "required" && !hasBody) {
     throw new InvalidRequestError("this endpoint requires a JSON body");
   }
-  if (endpoint.body === "forbidden" && body !== undefined) {
+  if (endpoint.body === "forbidden" && hasBody) {
     throw new InvalidRequestError("this endpoint does not accept a body");
   }
   if (endpoint.requiresIdempotency && options.idempotencyKey === undefined) {
@@ -45,7 +59,11 @@ export function prepareRequest(
       "request timeout must be positive and no greater than configured",
     );
   }
-  const encoded = body === undefined ? null : encodeJson(body);
+  return timeoutMs;
+}
+
+function preparedRequest(config: ClientConfig, endpoint: Endpoint, encoded: Uint8Array | null,
+  options: RequestOptions, timeoutMs: number): TransportRequest {
   if (encoded !== null && encoded.byteLength > config.maxRequestBytes) {
     throw new RequestTooLargeError(config.maxRequestBytes);
   }

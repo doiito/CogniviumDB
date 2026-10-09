@@ -1,4 +1,6 @@
-import { decodeResponse, prepareRequest, type RequestOptions } from "./core.js";
+import { decodeResponse, prepareRequest, prepareEncodedRequest, type RequestOptions } from "./core.js";
+import { registerCommand, buildCommand, failCommand, parseReceipt, validateWriteKey } from "./retention-write.js";
+import type { RetentionRegisterRequest, RetentionBuildRequest, RetentionFailRequest, RetentionWriteResponse } from "./retention-write-models.js";
 import type { ClientConfig } from "./config.js";
 import {
   ACK_OUTBOX,
@@ -106,6 +108,29 @@ export class Client {
     if (response.body.byteLength > request.maxResponseBytes) throw new ResponseTooLargeError(request.maxResponseBytes);
     const result = decodeResponse(endpoint, response, parseExactJson);
     if (!("value" in result)) throw new ProtocolError("retention endpoint returned bytes");
+    return result.value;
+  }
+
+  async registerRetentionGeneration(request: RetentionRegisterRequest, options: MutationOptions): Promise<RetentionWriteResponse> {
+    return this.#retentionWrite(registerCommand(request), "building", options);
+  }
+
+  async buildRetentionGeneration(generation: bigint | string | number, request: RetentionBuildRequest, options: MutationOptions): Promise<RetentionWriteResponse> {
+    return this.#retentionWrite(buildCommand(generation, request), "ready", options, generationId(generation));
+  }
+
+  async failRetentionGeneration(generation: bigint | string | number, request: RetentionFailRequest, options: MutationOptions): Promise<RetentionWriteResponse> {
+    return this.#retentionWrite(failCommand(generation, request), "failed", options, generationId(generation));
+  }
+
+  async #retentionWrite(command: readonly [Endpoint, Uint8Array], state: RetentionWriteResponse["state"], options: MutationOptions, generation?: bigint): Promise<RetentionWriteResponse> {
+    this.#ensureOpen();
+    validateWriteKey(options?.idempotencyKey);
+    const request = prepareEncodedRequest(this.#config, command[0], command[1], mutation(options));
+    const response = await this.#transport.execute(request);
+    if (response.body.byteLength > request.maxResponseBytes) throw new ResponseTooLargeError(request.maxResponseBytes);
+    const result = decodeResponse(command[0], response, (body) => parseReceipt(body, state, generation));
+    if (!("value" in result)) throw new ProtocolError("retention write returned bytes");
     return result.value;
   }
 

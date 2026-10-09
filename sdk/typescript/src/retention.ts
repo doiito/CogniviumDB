@@ -10,24 +10,24 @@ const encoder = new TextEncoder();
 type ObjectValue = Readonly<Record<string, unknown>>;
 const invalid = (): never => { throw new ProtocolError("invalid retention logical DTO"); };
 
-function closed(value: unknown, fields: readonly string[]): ObjectValue {
+export function closed(value: unknown, fields: readonly string[]): ObjectValue {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return invalid();
   const keys = Object.keys(value);
   if (keys.length !== fields.length || keys.some((key) => !fields.includes(key))) return invalid();
   return value as ObjectValue;
 }
-function uint(value: unknown): bigint {
+export function uint(value: unknown): bigint {
   if (typeof value !== "bigint" || value < 0n || value > 18446744073709551615n) return invalid();
   return value;
 }
-function nullable(value: unknown): bigint | null { return value === null ? null : uint(value); }
-function boolean(value: unknown): boolean { return typeof value === "boolean" ? value : invalid(); }
+export function nullable(value: unknown): bigint | null { return value === null ? null : uint(value); }
+export function boolean(value: unknown): boolean { return typeof value === "boolean" ? value : invalid(); }
 function state(value: unknown): RetentionLifecycleState | null {
   if (value === null) return null;
   if (typeof value !== "string" || !STATES.includes(value as RetentionLifecycleState)) return invalid();
   return value as RetentionLifecycleState;
 }
-function bound(value: number, minimum: number, maximum: number): number {
+export function bound(value: number, minimum: number, maximum: number): number {
   if (!Number.isSafeInteger(value) || value < minimum || value > maximum) {
     throw new InvalidRequestError("retention integer exceeds its bound");
   }

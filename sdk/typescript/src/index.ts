@@ -1,4 +1,6 @@
 export { Client } from "./client.js";
+export type { RetentionRegisterRequest, RetentionBuildRequest, RetentionFailRequest, RetentionWriteResponse,
+  RetentionBuildProgress, RetentionBuildIoProgress } from "./retention-write-models.js";
 export type { CallOptions, ExportOptions, MutationOptions, OutboxOptions } from "./client.js";
 export { ClientConfig } from "./config.js";
 export type { ClientConfigOptions, EnvironmentConfigOptions } from "./config.js";

@@ -2,7 +2,10 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from .retention_write_models import RetentionBuildProgress
 
 
 class CogniviumError(Exception):
@@ -59,6 +62,12 @@ class ServerError(CogniviumError):
     details: Mapping[str, str]
     raw: Mapping[str, Any]
     raw_body: bytes
+
+    def retention_build_progress(self) -> RetentionBuildProgress | None:
+        from .retention_progress import parse_build_progress
+
+        raw = self.details.get("retention_build_progress_v1")
+        return None if raw is None else parse_build_progress(raw)
 
     def __str__(self) -> str:
         return f"CogniviumDB HTTP {self.status} {self.code} (trace {self.trace_id})"

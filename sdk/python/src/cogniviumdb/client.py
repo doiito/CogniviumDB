@@ -67,6 +67,19 @@ from .retention_models import (
     RetentionHealthResponse,
     RetentionReadRequest,
 )
+from .retention_write import (
+    build_command,
+    decode_write,
+    fail_command,
+    prepare_write,
+    register_command,
+)
+from .retention_write_models import (
+    RetentionBuildRequest,
+    RetentionFailRequest,
+    RetentionRegisterRequest,
+    RetentionWriteResponse,
+)
 from .retrieval import parse_evidence_bundle
 from .transport import HttpxSyncTransport, SyncTransport
 
@@ -147,6 +160,55 @@ class Client:
         if not isinstance(result, ApiResponse):
             raise ProtocolError("retention endpoint returned bytes")
         return result.value
+
+    def register_retention_generation(
+        self,
+        request: RetentionRegisterRequest,
+        *,
+        idempotency_key: str,
+        timeout: float | None = None,
+    ) -> RetentionWriteResponse:
+        return self._retention_write(
+            register_command(request), "building", None, idempotency_key, timeout
+        )
+
+    def build_retention_generation(
+        self,
+        generation: int,
+        request: RetentionBuildRequest | None = None,
+        *,
+        idempotency_key: str,
+        timeout: float | None = None,
+    ) -> RetentionWriteResponse:
+        request = RetentionBuildRequest() if request is None else request
+        return self._retention_write(
+            build_command(generation, request), "ready", generation, idempotency_key, timeout
+        )
+
+    def fail_retention_generation(
+        self,
+        generation: int,
+        request: RetentionFailRequest,
+        *,
+        idempotency_key: str,
+        timeout: float | None = None,
+    ) -> RetentionWriteResponse:
+        return self._retention_write(
+            fail_command(generation, request), "failed", generation, idempotency_key, timeout
+        )
+
+    def _retention_write(
+        self,
+        command: tuple[Endpoint, bytes],
+        state: str,
+        generation: int | None,
+        key: str,
+        timeout: float | None,
+    ) -> RetentionWriteResponse:
+        self._ensure_open()
+        request = prepare_write(self._config, command, key, timeout)
+        response = self._transport.execute(request)
+        return decode_write(self._config, command[0], response, state, generation)
 
     def ingest(
         self,

@@ -56,8 +56,24 @@ def prepare_request(
             ).encode("utf-8")
         except (TypeError, ValueError, UnicodeError) as error:
             raise InvalidRequestError("request body is not finite JSON") from error
-        if len(encoded) > config.max_request_bytes:
-            raise RequestTooLargeError(config.max_request_bytes)
+    return _prepared_request(config, endpoint, encoded, options)
+
+
+def prepare_encoded_request(
+    config: ClientConfig, endpoint: Endpoint, body: bytes, options: RequestOptions
+) -> TransportRequest:
+    """Private typed-codec port; all ordinary transport limits still apply."""
+    _validate_options(config, endpoint, True, options)
+    if not isinstance(body, bytes):
+        raise InvalidRequestError("encoded body must be immutable bytes")
+    return _prepared_request(config, endpoint, body, options)
+
+
+def _prepared_request(
+    config: ClientConfig, endpoint: Endpoint, encoded: bytes | None, options: RequestOptions
+) -> TransportRequest:
+    if encoded is not None and len(encoded) > config.max_request_bytes:
+        raise RequestTooLargeError(config.max_request_bytes)
     headers = {
         "authorization": f"Bearer {config.bearer_token}",
         "accept": "application/json",

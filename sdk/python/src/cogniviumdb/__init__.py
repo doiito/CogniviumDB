@@ -69,6 +69,14 @@ from .retention_models import (
     RetentionReadRequest,
     RetentionRuntimePhase,
 )
+from .retention_write_models import (
+    RetentionBuildIoProgress,
+    RetentionBuildProgress,
+    RetentionBuildRequest,
+    RetentionFailRequest,
+    RetentionRegisterRequest,
+    RetentionWriteResponse,
+)
 from .transport import (
     AsyncTransport,
     SyncTransport,
@@ -77,6 +85,12 @@ from .transport import (
 )
 
 __all__ = [
+    "RetentionRegisterRequest",
+    "RetentionBuildRequest",
+    "RetentionFailRequest",
+    "RetentionWriteResponse",
+    "RetentionBuildProgress",
+    "RetentionBuildIoProgress",
     "PROTOCOL_VERSION",
     "PROTOCOL_VERSION_HEADER",
     "ApiResponse",

@@ -1,3 +1,6 @@
+import { parseBuildProgress } from "./retention-progress.js";
+import type { RetentionBuildProgress } from "./retention-write-models.js";
+
 export class CogniviumError extends Error {
   override readonly name: string;
 
@@ -32,6 +35,10 @@ export class RequestCancelledError extends TransportError {}
 export class ProtocolError extends CogniviumError {}
 
 export class ServerError extends CogniviumError {
+  retentionBuildProgress(): RetentionBuildProgress | null {
+    const raw = this.details.retention_build_progress_v1;
+    return raw === undefined ? null : parseBuildProgress(raw);
+  }
   constructor(
     readonly status: number,
     readonly code: string,
