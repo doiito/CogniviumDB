@@ -93,7 +93,7 @@ async fn actual_daemon_builds_ready_audits_and_replays_original_receipt_after_fa
     let audit: Vec<crate::model::AuditEvent> = response.json().await.unwrap();
     let entry = audit.iter().find(|a| a.commit_seq == 3).unwrap();
     assert_eq!(entry.subject, "http-build-subject");
-    assert_eq!(entry.action, "retention.generation.ready");
+    assert_eq!(entry.action, "retention.generation.build");
     let mut expected = ready;
     expected["idempotent_replay"] = true.into();
     assert_eq!(

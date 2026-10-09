@@ -19,10 +19,11 @@ pub use cognivium_retention_catalog::{
     RetentionCatalogLimits,
 };
 pub use cognivium_retention_control_api::{
-    RetentionBuildRequest, RetentionFailRequest, RetentionGenerationMetadata,
-    RetentionGenerationsRequest, RetentionGenerationsResponse, RetentionHealthResponse,
-    RetentionLifecycleState, RetentionReadRequest, RetentionReadRuntimePhase,
-    RetentionRegisterRequest, RetentionWriteResponse,
+    RetentionBuildIoProgress, RetentionBuildProgressResponse, RetentionBuildRequest,
+    RetentionFailRequest, RetentionGenerationMetadata, RetentionGenerationsRequest,
+    RetentionGenerationsResponse, RetentionHealthResponse, RetentionLifecycleState,
+    RetentionReadRequest, RetentionReadRuntimePhase, RetentionRegisterRequest,
+    RetentionWriteResponse,
 };
 pub use engine::{
     RetentionBuildFailure, RetentionBuildProgress, RetentionBuildReceipt, RetentionGenerationsPage,
