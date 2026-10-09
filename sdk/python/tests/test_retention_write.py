@@ -84,8 +84,9 @@ def test_three_commands_preserve_original_exact_receipt_and_fixed_route(
     assert isinstance(receipt, RetentionWriteResponse)
     assert receipt.generation == receipt.commit_seq == MAX and receipt.state == state
     assert receipt.idempotent_replay and receipt.trace_id == "retention-write-trace"
+    field = "state"
     with pytest.raises(FrozenInstanceError):
-        setattr(receipt, "state", "active")
+        setattr(receipt, field, "active")
     assert len(requests) == 1
     request = requests[0]
     expected = CORPUS["endpoints"][["register", "build", "fail"].index(operation)]
@@ -309,8 +310,9 @@ def test_original_error_retains_independent_exact_frozen_progress_and_one_attemp
     )
     assert progress.io is not None and progress.io.completed_write_bytes == MAX
     assert progress.remaining_candidates == 0
+    field = "metadata_operations"
     with pytest.raises(FrozenInstanceError):
-        setattr(progress.io, "metadata_operations", 0)
+        setattr(progress.io, field, 0)
     assert error.raw_body == original and error.code == "IO_OPERATION_LIMIT"
 
 
@@ -381,9 +383,8 @@ def test_timeout_unknown_outcome_and_closure_never_retry(async_mode: bool) -> No
 
         asyncio.run(run())
     else:
-        with Client(_config(), transport=TimedSync()) as sdk:
-            with pytest.raises(RequestTimeoutError):
-                sdk.build_retention_generation(1, idempotency_key="original")
+        with Client(_config(), transport=TimedSync()) as sdk, pytest.raises(RequestTimeoutError):
+            sdk.build_retention_generation(1, idempotency_key="original")
         with pytest.raises(InvalidRequestError):
             sdk.build_retention_generation(1, idempotency_key="original")
     assert len(observed) == 1 and observed[0].headers["idempotency-key"] == "original"
