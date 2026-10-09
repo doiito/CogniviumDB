@@ -23,6 +23,8 @@ mod deletion;
 mod owned;
 #[cfg(test)]
 mod owned_tests;
+#[cfg(test)]
+mod protection_tests;
 mod scanning;
 mod selection;
 #[cfg(test)]
