@@ -84,9 +84,9 @@ async fn write_authorization_precedes_malformed_path_headers_query_and_large_bod
 #[tokio::test]
 async fn explicit_manage_allow_denial_true_system_and_actual_subject_are_enforced() {
     let (_root, db) = fixture(0);
-    let keys = ApiKeys::parse("manage=system|subject=admin-http|allow=retention.manage,denied=system|roles=owner|deny=retention.manage,other=tenant-a|allow=retention.manage").unwrap();
+    let keys = ApiKeys::parse("manage-key=system|subject=admin-http|allow=retention.manage,denied-key=system|roles=owner|deny=retention.manage,other-key=tenant-a|allow=retention.manage").unwrap();
     let app = router(db.clone(), keys, 4096);
-    for key in ["denied", "other"] {
+    for key in ["denied-key", "other-key"] {
         assert_eq!(
             app.clone()
                 .oneshot(post("/v1/retention/generations", key, "register", REGISTER))
@@ -100,7 +100,7 @@ async fn explicit_manage_allow_denial_true_system_and_actual_subject_are_enforce
         app.clone()
             .oneshot(post(
                 "/v1/retention/generations",
-                "manage",
+                "manage-key",
                 "register",
                 REGISTER,
             ))
@@ -119,7 +119,7 @@ async fn explicit_manage_allow_denial_true_system_and_actual_subject_are_enforce
         "admin-http"
     );
     assert_eq!(
-        app.oneshot(request("/v1/retention/generations/1", "manage"))
+        app.oneshot(request("/v1/retention/generations/1", "manage-key"))
             .await
             .unwrap()
             .status(),
