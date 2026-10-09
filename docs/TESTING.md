@@ -13,6 +13,12 @@
 执行前按[日常执行卡](REGRESSION_STRATEGY.md#日常执行卡)选择范围并登记升级理由；
 模块闭环运行受影响E2E，稳定集成才运行全客户端/全配置矩阵。
 
+ADR-0428使用逻辑`lifecycle::tests`、Catalog `tests::continuations`及MAC固定
+字段oracle、Engine `retention_catalog_tests::public_read_foundation`验证读取
+基础；新14/相关94通过、1 child入口ignored，两种strict/static/原cross
+通过，见[读取基础验证](RETENTION_READ_FOUNDATION_VERIFICATION.md)。本步没有
+公开HTTP/SDK/MCP接线，不把私有Engine消费者计作公开E2E或全产品L3/N。
+
 ADR-0427的`io::timeout_tests`覆盖准入前/交付前超时、队列所有权、原observer
 退款和cap、取消及释放唤醒。新增8项与原governor102/RecoveryPack21/WAL46
 分别通过；L2只排除刚通过的新增8项，未修改或跳过原namespace1ms用例。

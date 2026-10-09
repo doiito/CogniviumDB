@@ -1,7 +1,7 @@
 # ADR-0428：Retention公共读取控制面的可传输基础
 
 - 日期：2026-10-09
-- 状态：Proposed；先设计，再实现、模块及真实Engine消费者验证
+- 状态：Accepted；760eaf31先设计、00ee277d实现及读取基础L2通过；公共接线未交付
 - 基线：fc398d4b；关联ADR-0387/0418，完整生命周期目标不变
 
 ## 审查与交付顺序
@@ -58,3 +58,16 @@ TypeScript/MCP及真实进程E2E → 常驻历史预算与WAL前原子准备 →
 MAC提供语义完整性，不证明保密或权限认证；随机初始化沿用项目UUID熵源。
 原1ms/Retired间歇性失败、历史父预算、公开全生命周期、双原生/物理HDD/
 性能/长稳及完整生产认证仍开放，execution_ready=false。
+
+## 实际执行和下一依赖
+
+00ee277d受测实际handle7049于01:36:37 UTC终态0；新增14、相关94项通过，
+1项子进程入口ignored不单独计覆盖。两种strict/static/原cross通过，未跑
+HTTP/SDK/MCP或完整产品链。源码、实际程序和gzip归档终态复核通过，见
+[读取基础验证](../RETENTION_READ_FOUNDATION_VERIFICATION.md)。
+
+下一步是独立control DTO/Engine read操作、专属追加权限及system scope、
+鉴权先于查询解析、父费用覆盖序列化body及其最后owner，再接Python sync/
+async、TypeScript、Rust与MCP默认关闭管理工具的公开调用链。传输层必须
+在解析continuation前限制512B；TypeScript复用既有整数精度拒绝合同，不能
+把u64隐式截断。只有实际接线和授权/真实进程E2E通过后才更新公共控制状态。
