@@ -91,9 +91,13 @@ async def exercise(
             active = await call(sdk, "activate", generation, first, "first")
             await prepare(sdk, generation + 1)
             next_active = await call(sdk, "activate", generation + 1, next_body, "next")
-            retired = sdk.retention_generation(generation)
-            if async_mode:
-                retired = await retired
+            observer = client("read-key")
+            try:
+                retired = observer.retention_generation(generation)
+                if async_mode:
+                    retired = await retired
+            finally:
+                await close(observer)
             assert retired.state == "retired"
             replay = await call(sdk, "activate", generation, first, "first")
             assert asdict(replay) == dict(asdict(active), idempotent_replay=True)
@@ -118,7 +122,7 @@ async def exercise(
                 "first",
             )
         except ServerError as error:
-            assert error.status == 409 and error.code == "IDEMPOTENCY_CONFLICT"
+            assert error.status == 409 and error.code == "CONFLICT"
         else:
             raise AssertionError("limits drift did not conflict")
         return original

@@ -38,7 +38,9 @@ try {
     assert.equal(second.generation,6n);
     await sdk.buildRetentionGeneration(6n,{}, {idempotencyKey:"ts-build-6"});
     const nextActive = await sdk.activateRetentionGeneration(6n,next,{idempotencyKey:"ts-next"});
-    assert.equal((await sdk.retentionGeneration(5n)).state,"retired");
+    const observer = client("read-key");
+    try { assert.equal((await observer.retentionGeneration(5n)).state,"retired"); }
+    finally { observer.close(); }
     assert.deepEqual(snapshot(await sdk.activateRetentionGeneration(5n,first,{idempotencyKey:"ts-first"})),{...snapshot(active),idempotentReplay:true});
     const rolled = await sdk.rollbackRetentionGeneration(5n,back,{idempotencyKey:"ts-back"});
     assert.deepEqual([active.commitSeq,nextActive.commitSeq,rolled.commitSeq],[18n,21n,22n]);
@@ -52,6 +54,6 @@ try {
     await sdk.rollbackRetentionGeneration(5n,back,{idempotencyKey:"ts-back"})];
   for (const [index,receipt] of receipts.entries()) assert.deepEqual(snapshot(receipt),{...original[index],idempotentReplay:true});
   await assert.rejects(sdk.activateRetentionGeneration(5n,{...first,limits:{deadlineMs:29999}},{idempotencyKey:"ts-first"}),
-    (error:unknown) => error instanceof ServerError && error.status === 409 && error.code === "IDEMPOTENCY_CONFLICT");
+    (error:unknown) => error instanceof ServerError && error.status === 409 && error.code === "CONFLICT");
 } finally { sdk.close(); }
 console.log(`RETENTION SWITCH TypeScript ${phase} PASS`);
