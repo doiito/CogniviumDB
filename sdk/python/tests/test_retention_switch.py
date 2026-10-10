@@ -286,3 +286,30 @@ def test_maximum_and_minimum_limits_use_exact_wire_without_product_cap_changes()
             endpoint, body = switch_command(MAX, replace(REQUEST, limits=limits), rollback=rollback)
             assert endpoint.requires_idempotency and not endpoint.requires_approval
             assert json.loads(body)["limits"] == asdict(limits)
+
+
+@pytest.mark.parametrize("operation", ["activate", "rollback"])
+def test_async_task_cancellation_propagates_without_reissuing_switch(operation: str) -> None:
+    async def run() -> None:
+        entered = asyncio.Event()
+        observed: list[TransportRequest] = []
+
+        class Blocking:
+            async def execute(self, request: TransportRequest) -> TransportResponse:
+                observed.append(request)
+                entered.set()
+                await asyncio.Event().wait()
+                raise AssertionError("unreachable")
+
+            async def aclose(self) -> None:
+                pass
+
+        async with AsyncClient(_config(), transport=Blocking()) as sdk:
+            pending = asyncio.create_task(call(sdk, operation))
+            await entered.wait()
+            pending.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await pending
+        assert len(observed) == 1 and observed[0].headers["idempotency-key"] == "original-key"
+
+    asyncio.run(run())
