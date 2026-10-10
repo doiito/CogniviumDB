@@ -14,13 +14,13 @@ public final class TransportSpiContractTest {
         check("spi-admission-is-zero-exchanges", TransportSpiContractTest::admission);
         check("spi-snapshot-headers-deadline-and-redaction", TransportSpiContractTest::snapshot);
         check("spi-transport-failure-is-one-exchange", () -> {
-            AtomicInteger calls = new AtomicInteger();
+            AtomicInteger observedExchanges = new AtomicInteger();
             try (CogniviumClient client = client(new Stub() {
                 @Override public TransportResponse exchange(TransportRequest request) throws IOException {
-                    calls.incrementAndGet(); throw new IOException("uncertain");
+                    observedExchanges.incrementAndGet(); throw new IOException("uncertain");
                 }
             })) { rejects(ClientException.Kind.TRANSPORT, () -> client.ingest("key", "{}")); }
-            equal(1, calls.get());
+            equal(1, observedExchanges.get());
         });
         check("spi-deadline-is-rechecked-after-return", () -> {
             try (CogniviumClient client = client(new Stub() {
