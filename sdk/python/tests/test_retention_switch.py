@@ -5,7 +5,7 @@ import json
 from dataclasses import FrozenInstanceError, asdict, fields, replace
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from test_client import _config, _json_response
@@ -107,12 +107,13 @@ def test_invalid_identity_typed_cas_and_limits_cause_zero_network(
         with pytest.raises(InvalidRequestError):
             invoke(async_mode, [], lambda sdk: call(sdk, operation, generation, request))
 
-    for value in (0, -1, MAX + 1, True, "1", 1.0, None):
+    invalid_values: tuple[Any, ...] = (0, -1, MAX + 1, True, "1", 1.0, None)
+    for value in invalid_values:
         invalid(generation=value)
         if value is not None:
             invalid(request=RetentionSwitchRequest(value))
     invalid(request=RetentionSwitchRequest(MAX))
-    for request in ({"expected_active": 1}, None, RetentionSwitchRequest(1, None)):
+    for request in ({"expected_active": 1}, None, RetentionSwitchRequest(1, cast(Any, None))):
         invalid(request=request)
     if operation == "rollback":
         invalid(request=RetentionSwitchRequest(None))

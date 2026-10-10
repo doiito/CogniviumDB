@@ -96,13 +96,14 @@ for (const rollback of [false,true]) {
   });
 
   test(`${operation} receipt cannot substitute current state, wrong target, lossy numbers or unknown fields`,async () => {
-    for (const [field,value] of [["generation",0n],["generation",1n],["generation",true],["generation",max+1n],
+    for (const [field,value] of [["generation",0n],["generation",1n],["generation",true],
       ["commit_seq",0n],["commit_seq",max.toString()],["state","ready"],["state","retired"],
       ["trace_id",""],["trace_id","x".repeat(129)],["trace_id","bad\n"],["trace_id","\ud800"],
       ["extra",1n],["idempotent_replay",1n]] as const) {
       await assert.rejects(call(new Client(config(),{transport:new Recording([response({...fixture.active as object,[field]:value})])}),rollback),ProtocolError);
     }
-    for (const text of ['{"generation":1,"generation":2}',"null","1.0"," ".repeat(2049)]) {
+    for (const text of ['{"generation":1,"generation":2}',"null","1.0"," ".repeat(2049),
+      encodeExactJson(fixture.active).replace(`"generation":${max}`,`"generation":${max+1n}`)]) {
       await assert.rejects(call(new Client(config(),{transport:new Recording([raw(text)])}),rollback),ProtocolError);
     }
   });
@@ -128,7 +129,7 @@ for (const rollback of [false,true]) {
       assert.ok(error instanceof ServerError); assert.equal(error.status,409);
       assert.equal(error.code,"RETENTION_SWITCH_CAS"); assert.equal(error.traceId,"switch-error-trace");
       assert.equal(error.retryable,false); assert.deepEqual(error.rawBody,original.body);
-      assert.deepEqual(error.details,(fixture.error as {details:unknown}).details);
+      assert.deepEqual({...error.details},{...(fixture.error as {details:object}).details});
       assert.equal(error.retentionBuildProgress(),null); assert.ok(!String(error).includes("credential/path/private"));
       return true;
     });
