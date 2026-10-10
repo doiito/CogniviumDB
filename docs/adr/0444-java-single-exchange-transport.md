@@ -61,6 +61,12 @@ CL提前EOF为失败，chunked必须完整终止；close-delimited有界且不�
 调用并发、不排队业务请求，不pipelining；活动连接close可取消。旧idle失效
 直接返回不确定传输失败，绝不新建连接再发同一请求；调用方显式持原key重放。
 
+实施前资源复核：另设每响应chunk framing（长度行/extension/数据后CRLF）
+合计1MiB帽，最多body帽+1个chunk（含终止chunk），防止有界body伴随巨大
+控制开销。header/trailer原32768帽独立。DNS pending Future同时由watchdog/
+client close取消；socket终止先shutdown再close，避免单timer线程被TLS
+close-notify的潜在阻塞拖住。正常连接复用不执行终止动作。
+
 原request/connect timeout与消息帽不变。绝对System.nanoTime deadline覆盖
 DNS、connect、TLS、发送、响应；SO_TIMEOUT动态收紧，watchdog到期关闭socket
 以覆盖阻塞write/慢滴流。watchdog用共享daemon ScheduledThreadPool、取消即
