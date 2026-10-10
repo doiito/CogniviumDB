@@ -262,3 +262,111 @@ fn failed_authority_read_invalidates_candidate_proof_and_releases_owned_memory()
     assert_eq!(memory.usage().used, after_business);
     activate(&db, "after-failure", 1, None);
 }
+
+#[test]
+fn prospective_report_digest_and_lineage_include_the_exact_actual_control_record() {
+    use crate::engine::integration_participant::IntegrationCommitParticipant;
+    use crate::model::{DurableRecord, IntegrationOperation};
+    use cognivium_retention_catalog::RetentionActivation;
+    use cognivium_types::Generation;
+
+    struct ReportParticipant<'a> {
+        candidate: &'a mut Option<OpenedRetentionCandidate>,
+        budget: &'a mut ResourceBudget,
+        retired: &'a mut Option<RetiredRetentionHandle>,
+    }
+    impl IntegrationCommitParticipant for ReportParticipant<'_> {
+        fn prepare(&mut self, db: &Database, record: &DurableRecord) -> Result<()> {
+            let previous = record.commit_seq() - 1;
+            let mut source =
+                AuthorityRepository::capture_authority(&db.storage, previous, previous)?
+                    .projection_source()?;
+            source.append_record(record)?;
+            let candidate = self.candidate.as_mut().unwrap();
+            candidate.prepare_switch(
+                record,
+                db.retention_runtime.factory_registry().memory(),
+                self.budget,
+            )?;
+            assert_eq!(
+                candidate.catch_up.authority_source_digest,
+                cognivium_common::Digest::from_blake3_bytes(source.digest())
+            );
+            assert_eq!(candidate.catch_up.delta_seq, CommitSeq(record.commit_seq()));
+            assert_eq!(
+                candidate.catch_up.delta_lineage_digest,
+                candidate
+                    .provider
+                    .delta_target()
+                    .lineage()
+                    .unwrap()
+                    .digest()
+            );
+            Ok(())
+        }
+        fn synchronize(&mut self, db: &Database, record: &DurableRecord) -> Result<()> {
+            let candidate = self.candidate.take().unwrap();
+            let actual = AuthorityRepository::capture_authority(
+                &db.storage,
+                record.commit_seq(),
+                record.commit_seq(),
+            )?
+            .projection_source()?;
+            assert_eq!(
+                candidate.catch_up.authority_source_digest,
+                cognivium_common::Digest::from_blake3_bytes(actual.digest())
+            );
+            let active = db
+                .state
+                .read()
+                .unwrap()
+                .catalog
+                .retention_catalog
+                .active()
+                .unwrap()
+                .unwrap();
+            let certified = candidate.certify_switch(active, &db.storage)?;
+            *self.retired = Some(db.retention_runtime.install_switched(certified, None)?);
+            Ok(())
+        }
+    }
+    let (_root, db) = fixture();
+    let manage = scope();
+    let mut session = pending(&db, &manage, "report", request(1, None));
+    session.prepare().unwrap();
+    {
+        let _guard = db.try_lock_commit().unwrap();
+        let deadline = session.budget.deadline();
+        let mut participant = ReportParticipant {
+            candidate: &mut session.candidate,
+            budget: &mut session.budget,
+            retired: &mut session.retired,
+        };
+        db.commit_integration_with_participant(
+            "system",
+            "report",
+            IntegrationOperation::ActivateRetentionGeneration {
+                activation: RetentionActivation {
+                    previous: None,
+                    current: Generation(1),
+                    commit_seq: CommitSeq(4),
+                    verified_through: CommitSeq(4),
+                },
+            },
+            "retention.generation.activate",
+            "retention.generation.activated",
+            &super::super::super::write::aggregate(1),
+            1,
+            "switch-admin",
+            Some(session.digest.clone()),
+            Some(deadline),
+            Some(&mut participant),
+        )
+        .unwrap();
+    }
+    assert_eq!(db.metrics().unwrap().commit_seq, 4);
+    assert!(db.is_ready());
+    assert_eq!(due(&db), ["original"]);
+    drop(session);
+    assert_eq!(db.retention_read_memory.usage().used, 0);
+}

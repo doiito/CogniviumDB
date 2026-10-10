@@ -97,13 +97,15 @@ impl OpenedRetentionCandidate {
         if activation.current != self.catalog_record.descriptor.generation {
             return Err(invalid_prefix());
         }
-        self.prefix = Some(prefix.prepare_control(
+        let prefix = prefix.prepare_control(
             record,
             &self.provider,
             memory,
             immutable_identity(&self.catalog_record)?,
             budget,
-        )?);
+        )?;
+        self.catch_up.authority_source_digest = prefix.authority_source_digest();
+        self.prefix = Some(prefix);
         self.durable_head = CommitSeq(record.commit_seq());
         self.catch_up.delta_seq = self.durable_head;
         self.catch_up.examined_commits += 1;

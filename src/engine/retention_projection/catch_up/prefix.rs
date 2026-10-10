@@ -25,6 +25,10 @@ pub(in crate::engine) struct VerifiedRetentionPrefix {
 }
 
 impl VerifiedRetentionPrefix {
+    pub(in crate::engine) fn authority_source_digest(&self) -> Digest {
+        Digest::from_blake3_bytes(self.source_digest)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(in crate::engine) fn verify(
         repository: &dyn AuthorityRepository,
