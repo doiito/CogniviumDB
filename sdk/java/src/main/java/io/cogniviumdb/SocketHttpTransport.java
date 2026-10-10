@@ -42,7 +42,10 @@ final class SocketHttpTransport implements HttpTransport {
             }
             connection = acquire();
             if (connection == null) { connection = connect(request, guard); }
-            else { guard.attach(connection.socket); }
+            else {
+                guard.attach(connection.raw);
+                if (connection.socket != connection.raw) { guard.attach(connection.socket); }
+            }
             Http1Codec.write(connection.socket.getOutputStream(), request);
             Http1Codec.Result result = new Http1Codec(connection.input, guard).read(request.maxResponseBytes());
             guard.finish();
@@ -60,8 +63,9 @@ final class SocketHttpTransport implements HttpTransport {
     }
 
     private Connection connect(TransportRequest request, TransportDeadline guard) throws IOException {
-        Socket socket = new Socket();
-        register(socket);
+        final Socket raw = new Socket();
+        Socket socket = raw;
+        register(raw);
         boolean completed = false;
         try {
             guard.attach(socket);
@@ -70,7 +74,6 @@ final class SocketHttpTransport implements HttpTransport {
             socket.setTcpNoDelay(true);
             if (secure()) {
                 SSLSocket tls = (SSLSocket) tlsFactory.createSocket(socket, host(), port(), true);
-                replace(socket, tls);
                 socket = tls;
                 guard.attach(tls);
                 SSLParameters parameters = tls.getSSLParameters();
@@ -81,13 +84,14 @@ final class SocketHttpTransport implements HttpTransport {
                 tls.setSSLParameters(parameters);
                 tls.startHandshake();
             }
-            Connection value = new Connection(socket);
+            Connection value = new Connection(raw, socket);
             completed = true;
             return value;
         } finally {
             if (!completed) {
-                synchronized (this) { active.remove(socket); }
-                TransportDeadline.closeSocket(socket);
+                synchronized (this) { active.remove(raw); }
+                TransportDeadline.closeSocket(raw);
+                if (socket != raw) { TransportDeadline.closeSocket(socket); }
             }
         }
     }
@@ -97,19 +101,14 @@ final class SocketHttpTransport implements HttpTransport {
         active.add(socket);
     }
 
-    private synchronized void replace(Socket plain, Socket tls) throws IOException {
-        active.remove(plain);
-        register(tls);
-    }
-
     private synchronized Connection acquire() throws IOException {
         if (closed) { throw new IOException("transport is closed"); }
         while (!idle.isEmpty()) {
             Connection value = idle.removeLast();
             if (value.socket.isClosed() || System.nanoTime() - value.lastUsed >= IDLE_TTL_NANOS) {
-                TransportDeadline.closeSocket(value.socket);
+                value.close();
             } else {
-                active.add(value.socket);
+                active.add(value.raw);
                 return value;
             }
         }
@@ -117,18 +116,18 @@ final class SocketHttpTransport implements HttpTransport {
     }
 
     private synchronized void release(Connection value, boolean reusable) {
-        active.remove(value.socket);
+        active.remove(value.raw);
         if (!closed && reusable && !value.socket.isClosed() && idle.size() < 8) {
             value.lastUsed = System.nanoTime();
             idle.addLast(value);
-        } else { TransportDeadline.closeSocket(value.socket); }
+        } else { value.close(); }
     }
 
     @Override public synchronized void close() {
         if (closed) { return; }
         closed = true;
         for (TransportDeadline guard : guards) { guard.cancel(); }
-        for (Connection value : idle) { TransportDeadline.closeSocket(value.socket); }
+        for (Connection value : idle) { value.close(); }
         for (Socket socket : active) { TransportDeadline.closeSocket(socket); }
         idle.clear();
         active.clear();
@@ -142,12 +141,18 @@ final class SocketHttpTransport implements HttpTransport {
     }
 
     private static final class Connection {
+        final Socket raw;
         final Socket socket;
         final BufferedInputStream input;
         long lastUsed;
-        Connection(Socket socket) throws IOException {
+        Connection(Socket raw, Socket socket) throws IOException {
+            this.raw = raw;
             this.socket = socket;
             input = new BufferedInputStream(socket.getInputStream(), 8192);
+        }
+        void close() {
+            TransportDeadline.closeSocket(raw);
+            if (socket != raw) { TransportDeadline.closeSocket(socket); }
         }
     }
 }

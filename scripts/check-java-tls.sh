@@ -54,5 +54,13 @@ for mode in trusted wrong-hostname untrusted; do
     "${tls_evidence}/${identity}.p12" "${mode}" \
     > "${tls_evidence}/${mode}.stdout" 2> "${tls_evidence}/${mode}.stderr"
 done
+printf '%q ' java "-Djavax.net.ssl.trustStore=${tls_evidence}/trust.p12" \
+  -Djavax.net.ssl.trustStoreType=PKCS12 -Djavax.net.ssl.trustStorePassword=local-test-only \
+  -cp "${java_classes}" io.cogniviumdb.TlsBlockedWriteContractTest "${tls_evidence}/good.p12" \
+  > "${tls_evidence}/blocked-write.command"
+java "-Djavax.net.ssl.trustStore=${tls_evidence}/trust.p12" \
+  -Djavax.net.ssl.trustStoreType=PKCS12 -Djavax.net.ssl.trustStorePassword=local-test-only \
+  -cp "${java_classes}" io.cogniviumdb.TlsBlockedWriteContractTest "${tls_evidence}/good.p12" \
+  > "${tls_evidence}/blocked-write.stdout" 2> "${tls_evidence}/blocked-write.stderr"
 sha256sum --check --quiet "${tls_evidence}/inputs.sha256" "${tls_evidence}/artifacts.sha256" "${tls_evidence}/classes.sha256"
-echo 'JAVA TLS PASS: trusted HTTPS, hostname mismatch and untrusted certificate'
+echo 'JAVA TLS PASS: trusted HTTPS, hostname mismatch, untrusted certificate and blocked-write cancellation'

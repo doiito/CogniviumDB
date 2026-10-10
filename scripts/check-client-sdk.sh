@@ -35,6 +35,7 @@ java -cp "${java_classes}" io.cogniviumdb.TransportReplayContractTest
 java -cp "${java_classes}" io.cogniviumdb.TransportSpiContractTest
 java -cp "${java_classes}" io.cogniviumdb.Http1CodecContractTest
 java -cp "${java_classes}" io.cogniviumdb.SocketTransportContractTest
+java -cp "${java_classes}" io.cogniviumdb.DeadlineOwnershipContractTest
 bash scripts/check-java-tls.sh "${java_classes}"
 ./scripts/check-python-sdk.sh
 ./scripts/check-typescript-sdk.sh

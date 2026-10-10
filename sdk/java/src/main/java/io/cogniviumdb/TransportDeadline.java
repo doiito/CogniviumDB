@@ -34,6 +34,7 @@ final class TransportDeadline implements AutoCloseable {
     private final long deadlineNanos;
     private final ScheduledFuture<?> watchdog;
     private Socket socket;
+    private Socket abortSocket;
     private Future<?> pending;
     private int state; // 0 active, 1 finished, 2 expired, 3 cancelled
 
@@ -57,6 +58,7 @@ final class TransportDeadline implements AutoCloseable {
             checkActive();
         }
         socket = value;
+        if (abortSocket == null) { abortSocket = value; }
         value.setSoTimeout(remainingMillis(deadlineNanos));
     }
 
@@ -73,6 +75,7 @@ final class TransportDeadline implements AutoCloseable {
         remainingMillis(deadlineNanos);
         state = 1;
         socket = null;
+        abortSocket = null;
         watchdog.cancel(false);
     }
 
@@ -80,7 +83,7 @@ final class TransportDeadline implements AutoCloseable {
         if (state == 0) {
             state = 2;
             if (pending != null) { pending.cancel(true); }
-            closeSocket(socket);
+            closeSocket(abortSocket);
         }
     }
 
@@ -88,7 +91,7 @@ final class TransportDeadline implements AutoCloseable {
         if (state == 0) {
             state = 3;
             if (pending != null) { pending.cancel(true); }
-            closeSocket(socket);
+            closeSocket(abortSocket);
         }
         watchdog.cancel(false);
     }
@@ -103,6 +106,7 @@ final class TransportDeadline implements AutoCloseable {
         watchdog.cancel(false);
         if (pending != null) { pending.cancel(true); pending = null; }
         socket = null;
+        abortSocket = null;
     }
 
     InetAddress resolve(final String host) throws IOException {
@@ -144,8 +148,6 @@ final class TransportDeadline implements AutoCloseable {
 
     static void closeSocket(Socket socket) {
         if (socket != null) {
-            try { socket.shutdownInput(); } catch (IOException ignored) { /* May be unconnected. */ }
-            try { socket.shutdownOutput(); } catch (IOException ignored) { /* Abort, never flush TLS close-notify. */ }
             try { socket.close(); } catch (IOException ignored) { /* Best effort, never retry. */ }
         }
     }
