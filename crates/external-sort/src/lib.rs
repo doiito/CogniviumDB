@@ -7,6 +7,7 @@
 
 mod admission;
 mod block_format;
+mod buffer;
 mod codec_runtime;
 mod faults;
 mod format;
@@ -14,6 +15,7 @@ mod merge;
 mod namespace;
 mod plan;
 mod record;
+mod resident;
 mod run_block;
 mod run_codec;
 mod telemetry;
@@ -27,6 +29,7 @@ pub use format::{RunReader, RunWriter, StreamingRunWriter, raw_run_file_bytes};
 pub use namespace::{ScratchLimits, ScratchReconcileReport, ScratchRoot};
 pub use plan::{DuplicatePolicy, SortPlan, SortPolicy, SourceShape};
 pub use record::SortRecord;
+pub use resident::{ResidentSortedOutput, ResidentSorter};
 pub use run_block::{
     DecodedRunFrame, EncodedRunFrame, RUN_BLOCK_FORMAT_VERSION, RUN_BLOCK_HEADER_BYTES,
     RunBlockDecoder, RunBlockDescriptor, RunBlockEncoder,

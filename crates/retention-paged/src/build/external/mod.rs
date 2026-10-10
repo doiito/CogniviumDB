@@ -1,6 +1,7 @@
 mod generation;
 mod plan;
 mod profile;
+mod sorting;
 mod source;
 mod table;
 

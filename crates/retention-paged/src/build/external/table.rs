@@ -1,10 +1,5 @@
-use std::sync::Arc;
-
 use cognivium_common::{Deadline, Result, StableError};
-use cognivium_external_sort::{
-    ExternalSortIoStats, ExternalSorter, ScratchRoot, SharedSortedOutput,
-    SharedSortedOutputIterator, SortPolicy, SortRecord,
-};
+use cognivium_external_sort::{ExternalSortIoStats, ScratchRoot, SortPolicy};
 use cognivium_index_api::ArtifactBuildWorkspace;
 
 use super::{
@@ -14,8 +9,6 @@ use crate::build::{
     RetentionBuildResources, RetentionTableBuildConfig, RetentionTableBuildReceipt,
     build_retention_table,
 };
-use crate::format::{RetentionRecord, RetentionTable};
-use crate::{RetentionRecordCursor, RetentionRecordSource};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RetentionExternalTableBuildReceipt {
@@ -59,32 +52,14 @@ pub fn build_external_retention_table(
         .map_err(|_| limit("retention external combined memory exceeds address space"))?;
     drop(resources.memory().reserve(combined)?);
 
-    let mut sorter = ExternalSorter::create_with_runtime(
+    let (sorted, telemetry) = super::sorting::sort_source(
+        &source,
+        expected,
+        resources,
         scratch,
-        expected.admission,
-        resources.codecs(),
-        resources.memory(),
         emergency_reserve_bytes,
-    )?;
-    let telemetry = sorter.io_telemetry();
-    source.records().scan(deadline, &mut |record| {
-        if record.table() != expected.source.table {
-            return Err(contract(
-                "retention external emission contains the wrong table",
-            ));
-        }
-        sorter.push(SortRecord::new(
-            record.encode_key()?,
-            record.encode_value()?,
-        )?)?;
-        Ok(true)
-    })?;
-    let output = sorter.finish()?.into_shared();
-    let sorted: Arc<dyn RetentionRecordSource> = Arc::new(SortedRetentionSource {
-        table: expected.source.table,
         deadline,
-        output,
-    });
+    )?;
     let table = build_retention_table(sorted.clone(), config, expected.table, resources, workspace);
     drop(sorted);
     let table = table?;
@@ -97,39 +72,7 @@ pub fn build_external_retention_table(
     })
 }
 
-#[derive(Debug)]
-struct SortedRetentionSource {
-    table: RetentionTable,
-    deadline: Deadline,
-    output: SharedSortedOutput,
-}
-
-impl RetentionRecordSource for SortedRetentionSource {
-    fn open(&self) -> Result<Box<dyn RetentionRecordCursor>> {
-        Ok(Box::new(SortedRetentionCursor {
-            table: self.table,
-            records: self.output.open(self.deadline)?,
-        }))
-    }
-}
-
-#[derive(Debug)]
-struct SortedRetentionCursor {
-    table: RetentionTable,
-    records: SharedSortedOutputIterator,
-}
-
-impl RetentionRecordCursor for SortedRetentionCursor {
-    fn next_record(&mut self) -> Result<Option<RetentionRecord>> {
-        self.records
-            .next()
-            .transpose()?
-            .map(|record| RetentionRecord::decode(self.table, record.key(), record.value()))
-            .transpose()
-    }
-}
-
-fn contract(message: impl Into<String>) -> StableError {
+pub(super) fn contract(message: impl Into<String>) -> StableError {
     StableError::new("PAGED_RETENTION_EXTERNAL_BUILD_CONTRACT", message)
 }
 

@@ -26,6 +26,9 @@ use crate::format::{
     TreeReadLimits, scrub_retention_files,
 };
 
+#[path = "resident_tests.rs"]
+mod resident_tests;
+
 #[derive(Debug)]
 struct RecordSource {
     records: Vec<RetentionRecord>,

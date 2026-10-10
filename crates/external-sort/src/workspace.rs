@@ -12,14 +12,15 @@ use cognivium_resource_governor::stream_io::{
 use cognivium_resource_governor::{DeviceCapacityPermit, DeviceIoGovernor, IoContext};
 
 use crate::block_format::{BlockedRunReader, BlockedStreamingRunWriter};
+use crate::buffer::{BufferedRecord, SourceProgress, sort_and_compact};
 use crate::codec_runtime::RunCodecCapability;
 use crate::faults::FaultPoint;
 use crate::merge::merge_all;
 use crate::namespace::{ScratchPermit, sync_directory};
 use crate::telemetry::{ExternalSortIoTelemetry, MeteredReader, MeteredWriter};
 use crate::{
-    DuplicatePolicy, ExternalSortAdmissionPlan, ExternalSortRuntimeAdmission, ScratchRoot,
-    SortPlan, SortRecord, corrupt, invalid, io_error, limit,
+    ExternalSortAdmissionPlan, ExternalSortRuntimeAdmission, ScratchRoot, SortPlan, SortRecord,
+    corrupt, invalid, io_error, limit,
 };
 
 pub type SortedRecordVisitor<'a> = dyn FnMut(&[SortRecord]) -> Result<bool> + 'a;
@@ -376,23 +377,13 @@ impl Drop for OwnedWorkspace {
 }
 
 #[derive(Debug)]
-struct BufferedRecord {
-    ordinal: u64,
-    record: SortRecord,
-}
-
-#[derive(Debug)]
 pub struct ExternalSorter {
     plan: SortPlan,
     workspace: OwnedWorkspace,
     buffer: Vec<BufferedRecord>,
     buffer_bytes: usize,
     runs: Vec<RunMeta>,
-    seen_records: u64,
-    seen_key_bytes: u64,
-    seen_value_bytes: u64,
-    maximum_key_bytes: u32,
-    maximum_value_bytes: u32,
+    progress: SourceProgress,
     _memory: MemoryReservation,
 }
 
@@ -462,11 +453,7 @@ impl ExternalSorter {
             buffer: Vec::new(),
             buffer_bytes: 0,
             runs: Vec::new(),
-            seen_records: 0,
-            seen_key_bytes: 0,
-            seen_value_bytes: 0,
-            maximum_key_bytes: 0,
-            maximum_value_bytes: 0,
+            progress: SourceProgress::default(),
             _memory: reservation,
         })
     }
@@ -477,37 +464,7 @@ impl ExternalSorter {
 
     pub fn push(&mut self, record: SortRecord) -> Result<()> {
         let owned = record.owned_memory_bytes()?;
-        if owned > self.plan.policy.run_memory_bytes {
-            return Err(limit("one owned record exceeds run memory"));
-        }
-        if record.key.capacity() > self.plan.shape.maximum_key_bytes as usize
-            || record.value.capacity() > self.plan.shape.maximum_value_bytes as usize
-        {
-            return Err(limit(
-                "sort record capacity exceeds its architecture-stable source shape",
-            ));
-        }
-        let next_records = self
-            .seen_records
-            .checked_add(1)
-            .ok_or_else(|| limit("external sort source record count overflows"))?;
-        let next_key_bytes = self
-            .seen_key_bytes
-            .checked_add(record.key.len() as u64)
-            .ok_or_else(|| limit("external sort source key bytes overflow"))?;
-        let next_value_bytes = self
-            .seen_value_bytes
-            .checked_add(record.value.len() as u64)
-            .ok_or_else(|| limit("external sort source value bytes overflow"))?;
-        if next_records > self.plan.shape.records
-            || next_key_bytes > self.plan.shape.key_bytes
-            || next_value_bytes > self.plan.shape.value_bytes
-            || record.key.is_empty()
-            || record.key.len() > self.plan.shape.maximum_key_bytes as usize
-            || record.value.len() > self.plan.shape.maximum_value_bytes as usize
-        {
-            return Err(limit("external sort source exceeds its frozen shape"));
-        }
+        let progress = self.progress.admit(&record, self.plan)?;
         let next_buffer_bytes = self
             .buffer_bytes
             .checked_add(owned)
@@ -525,29 +482,16 @@ impl ExternalSorter {
             .buffer_bytes
             .checked_add(owned)
             .ok_or_else(|| limit("external sort buffer bytes overflow"))?;
-        self.seen_records = next_records;
-        self.seen_key_bytes = next_key_bytes;
-        self.seen_value_bytes = next_value_bytes;
-        self.maximum_key_bytes = self.maximum_key_bytes.max(record.key.len() as u32);
-        self.maximum_value_bytes = self.maximum_value_bytes.max(record.value.len() as u32);
+        self.progress = progress;
         self.buffer.push(BufferedRecord {
-            ordinal: next_records,
+            ordinal: progress.records,
             record,
         });
         Ok(())
     }
 
     pub fn finish(mut self) -> Result<SortedOutput> {
-        if self.seen_records != self.plan.shape.records
-            || self.seen_key_bytes != self.plan.shape.key_bytes
-            || self.seen_value_bytes != self.plan.shape.value_bytes
-            || self.maximum_key_bytes != self.plan.shape.maximum_key_bytes
-            || self.maximum_value_bytes != self.plan.shape.maximum_value_bytes
-        {
-            return Err(invalid(
-                "external sort source did not reproduce its frozen shape",
-            ));
-        }
+        self.progress.finish(self.plan)?;
         self.spill()?;
         if self.runs.len() > self.plan.initial_runs as usize {
             return Err(limit(
@@ -570,13 +514,7 @@ impl ExternalSorter {
         }
         let first_source_ordinal = self.buffer[0].ordinal;
         let last_source_ordinal = self.buffer.last().expect("nonempty spill").ordinal;
-        self.buffer.sort_unstable_by(|left, right| {
-            left.record
-                .key
-                .cmp(&right.record.key)
-                .then_with(|| left.ordinal.cmp(&right.ordinal))
-        });
-        compact_duplicates(&mut self.buffer, self.plan.policy.duplicate_policy)?;
+        sort_and_compact(&mut self.buffer, self.plan.policy.duplicate_policy)?;
         let records = &self.buffer;
         let run =
             self.workspace
@@ -831,11 +769,7 @@ impl SortedOutput {
             buffer: Vec::new(),
             buffer_bytes: 0,
             runs: Vec::new(),
-            seen_records: 0,
-            seen_key_bytes: 0,
-            seen_value_bytes: 0,
-            maximum_key_bytes: 0,
-            maximum_value_bytes: 0,
+            progress: SourceProgress::default(),
             _memory: next_memory,
         };
         if let Some(reader) = source_reader.as_mut() {
@@ -961,35 +895,6 @@ impl SortedOutputIterator {
     }
 }
 
-fn compact_duplicates(records: &mut Vec<BufferedRecord>, policy: DuplicatePolicy) -> Result<()> {
-    let mut write = 0_usize;
-    for read in 0..records.len() {
-        if write == 0 || records[write - 1].record.key != records[read].record.key {
-            if write != read {
-                records.swap(write, read);
-            }
-            write += 1;
-            continue;
-        }
-        match policy {
-            DuplicatePolicy::Reject => {
-                return Err(corrupt("external sort encountered a duplicate key"));
-            }
-            DuplicatePolicy::Identical => {
-                if records[write - 1].record.value != records[read].record.value {
-                    return Err(corrupt(
-                        "external sort duplicate key has conflicting values",
-                    ));
-                }
-            }
-            DuplicatePolicy::KeepFirst => {}
-            DuplicatePolicy::KeepLast => records.swap(write - 1, read),
-        }
-    }
-    records.truncate(write);
-    Ok(())
-}
-
 fn capacity_upper(plan: SortPlan, unit: u64) -> Result<u64> {
     if unit == 0 {
         return Err(limit("external sort allocation unit is zero"));
@@ -1021,7 +926,7 @@ mod tests {
     use cognivium_resource_governor::IoGovernorConfig;
 
     use super::*;
-    use crate::{ScratchLimits, SortPolicy, SourceShape};
+    use crate::{DuplicatePolicy, ScratchLimits, SortPolicy, SourceShape};
 
     fn persistent_root() -> tempfile::TempDir {
         tempfile::Builder::new()
