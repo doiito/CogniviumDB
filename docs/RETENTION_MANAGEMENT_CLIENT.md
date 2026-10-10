@@ -202,8 +202,16 @@ cognivium-mcp --base-url https://database.example.com \
 request必填；expected_active显式null仅限首次activate，其余为规范非零u64
 十进制字符串；target=expected及rollback null拒绝。四项大资源上限均为非零
 十进制字符串；deadline_ms/tail为有界整数。scope/subject/token不能通过参数
-注入。switch错误不附build progress。Python/TypeScript/Go/Java切换helper仍待
-接线，不能将本节视为全部语言完成；设计见[ADR-0449](adr/0449-retention-switch-clients-and-strict-mcp-input.md)。
+注入。switch错误不附build progress；设计见[ADR-0449](adr/0449-retention-switch-clients-and-strict-mcp-input.md)。
+
+Python两Client现有`activate_retention_generation`和`rollback_retention_generation`，
+显式`RetentionSwitchRequest(expected_active=...)`及可选冻结`RetentionSwitchLimits`。
+TypeScript对应`activateRetentionGeneration`/`rollbackRetentionGeneration`，
+`RetentionSwitchRequest.expectedActive`必填，limits可省略；资源bigint、deadline/
+tail安全number。两者复用原管理credential、幂等key及单次有限传输；null仅首次
+activate，rollback非null，禁止自动刷新CAS。完整形态见两个包README，
+设计/284不同用例/真实进程及TERM证据见[语言专项](RETENTION_LANGUAGE_SWITCH_VERIFICATION.md)。
+Go/Java切换helper仍待接线，不能将本节视为全部语言完成。
 
 独立公开catch-up/reclaim/scrub继续推进；
 完整集成、production、双原生/物理HDD、性能/安全/长稳认证仍按需求矩阵执行。

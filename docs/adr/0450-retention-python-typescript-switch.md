@@ -1,7 +1,9 @@
 # ADR-0450：Python/TypeScript显式CAS激活与回滚
 
 - 日期：2026-10-10
-- 状态：先行设计，待实施及专项验收；完整产品execution_ready=false
+- 状态：按先行设计实施，专项L1/L2通过；完整产品execution_ready=false
+- 实施454d0e99，组件受测44ef5f79、最终实际组合1064d647；284不同用例
+  （52新/232相关）及可复现包/strict/原cross通过，见[专项验证](../RETENTION_LANGUAGE_SWITCH_VERIFICATION.md)
 - 前置：ADR-0442管理传输、ADR-0448 HTTP切换、ADR-0449共同switch合同
 
 ## 范围与结构
