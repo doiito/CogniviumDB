@@ -40,6 +40,9 @@ async fn duplicate_decoded_keys_anywhere_refuse_entire_frame_without_leaking_byt
         r#"{"a":[{"secret/path":"credential","secret/path":"other"}]}"#,
         r#"{"\uD83D\uDE80":1,"🚀":2}"#,
     ] {
+        // The old generic parser accepts each ambiguous frame; it cannot be
+        // the oracle for duplicate refusal after constructing a Value.
+        serde_json::from_str::<serde_json::Value>(input).unwrap();
         for width in [1, 7, 8192] {
             let connection = ConnectionLifetime::default();
             let mut reader = StrictJsonLineReader::new(
@@ -201,7 +204,7 @@ async fn invalid_json_utf8_blank_trailing_data_and_oversized_frames_fail_closed(
         b"{} {}\n",
         b"\xff\n",
         b"{\n",
-        b"[1,2,3]\n",
+        b"[1,2,3,4]\n",
     ] {
         let connection = ConnectionLifetime::default();
         let mut reader = StrictJsonLineReader::new(bytes, 7, 8, 64, connection.clone());

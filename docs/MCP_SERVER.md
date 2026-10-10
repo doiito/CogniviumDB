@@ -88,6 +88,12 @@ scope及retention.manage，不自动授read。generation和资源u64使用规范
 [管理写指南](RETENTION_MANAGEMENT_CLIENT.md)及
 [实际进程验收](RETENTION_MANAGEMENT_CLIENT_VERIFICATION.md)。
 
+`cognivium_retention_activate`、`cognivium_retention_rollback`为默认关闭的显式
+切换工具，两者均标记destructive；必填稳定key、目标generation和包含显式
+expected_active的request。仅首次activate允许null；其他CAS及大资源u64
+用十进制字符串，不自动读CAS/换key/重试，原Active收据不是当前health。
+合同及示例见[管理写指南](RETENTION_MANAGEMENT_CLIENT.md#rust与mcp显式激活与回滚)。
+
 ## 资源限制与运维
 
 下列环境变量或同名命令行参数可调，启动时会失败关闭地验证范围：
@@ -105,6 +111,19 @@ stdout 专用于协议帧，结构化审计写入 stderr。正常EOF仅表示请
 读取错误、帧超限或reader被丢弃会立即取消在途上游future并释放准入槽。编排器应设置
 重启策略、内存/CPU 限额，并只给 token 授予实际工具需要的 tenant 与 capability。当前只支持
 stdio；远程 transport 在认证、Origin、代理信任与限流门禁完成前保持禁用。
+
+生产stdio使用`StrictJsonLineReader`在通用JSON解码前验证完整frame：拒绝
+重复对象字段（含Unicode转义等价key）、畸形JSON/UTF-8及深度/节点超限。
+原深度/节点配置现同时约束整个JSON-RPC envelope，dispatch仍检查arguments；
+原数值上限不变。任一非法frame会关闭/取消连接，不再跳过畸形frame继续处理；
+该frame零上游调用，之前已经提交的合法操作不能因此撤销。错误为固定脱敏
+文本，不回显原key/value。options_json是字符串，不在预解码时解析其内部JSON。
+
+每帧按需保留至多原字节上限加newline，另有固定8KiB读取buffer及受帧/节点帽
+约束的对象key集合；不是整个进程RSS或硬内存配额承诺。额外形状扫描有成本，
+吞吐/RSS认证仍待完整N验证。库嵌入者同样应使用`StrictJsonLineReader`，不要
+仅用`BoundedLineReader`来宣称重复字段保护；后者仅提供历史字节帽，Value
+调用也不能发现已被调用方解析器丢弃的重复字段。
 
 验证命令：
 

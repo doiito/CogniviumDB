@@ -158,5 +158,52 @@ busy等标准诊断不保证有进展字段。正常完整成功/错误`CallTool
 大对象。该紧急诊断本身固定有界，极小配置（如1B）不能容纳它，不能承诺所有
 JSON-RPC字节都小于任意配置值。
 
-后续activate/rollback/catch-up/reclaim/scrub继续推进；
+## Rust与MCP：显式激活与回滚
+
+HTTP两项切换已接通；Rust SDK新增`activate_retention_generation`与
+`rollback_retention_generation`及各自`*_with_options`，复用原单次有限传输。
+generation仍仅由方法参数提供，body为`RetentionSwitchBody`；构造时必须显式
+选择CAS，不能省略后让客户端自动推断。以下片段假定该代已经Ready：
+
+```rust
+use cognivium_client::{RetentionSwitchBody, RetentionSwitchLimits};
+let first = RetentionSwitchBody {
+    expected_active: None, // 仅首次激活；替换必须为Some(current_generation)。
+    limits: RetentionSwitchLimits::default(),
+};
+let active = client.activate_retention_generation(ready.generation, "document-activate", &first).await?;
+```
+
+回滚目标必须Retired，body.expected_active必须是不同的当前Active代；不是
+任意“撤销上一步”。两操作返回原Active收据，不是当前健康状态，原键可在
+目标再次Retired或服务重启后重放。limits缺省30秒、tail64；原默认资源限额及
+服务端硬上限不扩大。网络期限不随业务deadline延长；保存原键、完整CAS/limits
+和身份，在不确定结果后显式重放，不能自动更新CAS或换键。
+
+MCP新增默认关闭的两项工具，均标记destructive：
+
+```bash
+cognivium-mcp --base-url https://database.example.com \
+  --tools cognivium_retention_activate,cognivium_retention_rollback
+```
+
+首次activate的arguments：
+
+```json
+{"generation":"1","idempotency_key":"document-activate","request":{"expected_active":null}}
+```
+
+当2为当前Active且1为Retired时，rollback的arguments：
+
+```json
+{"generation":"1","idempotency_key":"document-rollback","request":{"expected_active":"2","limits":{"maximum_candidates":"10000000","maximum_tail_commits":64,"deadline_ms":30000}}}
+```
+
+request必填；expected_active显式null仅限首次activate，其余为规范非零u64
+十进制字符串；target=expected及rollback null拒绝。四项大资源上限均为非零
+十进制字符串；deadline_ms/tail为有界整数。scope/subject/token不能通过参数
+注入。switch错误不附build progress。Python/TypeScript/Go/Java切换helper仍待
+接线，不能将本节视为全部语言完成；设计见[ADR-0449](adr/0449-retention-switch-clients-and-strict-mcp-input.md)。
+
+独立公开catch-up/reclaim/scrub继续推进；
 完整集成、production、双原生/物理HDD、性能/安全/长稳认证仍按需求矩阵执行。
