@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 from dataclasses import FrozenInstanceError, asdict, fields, replace
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -127,10 +128,10 @@ def test_key_and_transport_timeout_cannot_weaken_original_bounds(
 ) -> None:
     for key in ("", " key", "key ", "bad\n", "x" * 513, "密钥", None, 1):
         with pytest.raises(InvalidRequestError):
-            invoke(async_mode, [], lambda sdk: call(sdk, operation, key=key))
+            invoke(async_mode, [], partial(call, operation=operation, key=key))
     for timeout in (0, -1, True, "1", float("nan"), float("inf"), 10**1000, -(10**1000), 31):
         with pytest.raises(InvalidRequestError):
-            invoke(async_mode, [], lambda sdk: call(sdk, operation, timeout=timeout))
+            invoke(async_mode, [], partial(call, operation=operation, timeout=timeout))
     _, requests = invoke(
         async_mode, [_json_response(CORPUS["active"])], lambda sdk: call(sdk, operation, timeout=1)
     )
