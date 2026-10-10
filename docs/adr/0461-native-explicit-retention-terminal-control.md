@@ -94,3 +94,11 @@ pending、源内容保留、重开补偿及原key重放；不能用任意sleep�
 原Storage-prepared slot及其调用者不变。新增slot/hook只在cfg(test)，无
 产品回调/clock/配置。重放progress=None仅指没有物理隔离尝试；实际单点
 读取的设备收据另由io()给出，不伪造零账本。
+
+## 默认特性接线修正计划（2026-10-11）
+
+08985ceb相关模块L2实际执行通过，默认all-target编译发现新增WAL故障测试
+未按已有fault-injection条件隔离。仅为FaultPoint导入/对应矩阵及Unix进程
+子模块补cfg，不改变两项真实deadline测试或任何生产表达式。先复验默认
+编译及受影响strict，再续原未执行cross/static/普通服务三HTTP；保留原
+exit101及原all-feature程序/清单，差异证明后复用已完成L2，不重跑矩阵。
