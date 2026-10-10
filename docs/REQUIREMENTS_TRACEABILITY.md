@@ -4,6 +4,13 @@
 
 ## 当前状态摘要（2026-10-10）
 
+ADR-0443 Go/Java管理helper已实现但尚未验收：Go100叶用例/race/vet通过，
+Java新增119项L1通过，L2原401合同因HttpURLConnection固定长度streaming
+丢失错误正文而失败（handle16030终态1），后续实际进程/strict/cross未执行。
+旧真实Go/Java均消费POST后自动重发两次的反例已保留；Go修复有效，Java
+按[ADR0444](adr/0444-java-single-exchange-transport.md)先设计单次交换SPI
+与有界HTTP实现，不能用新用例通过代替原兼容失败关闭。本单元进行中。
+
 ADR-0442按117b0c24先设计，87ec519a实现Python sync/async与TypeScript三项
 管理helper/原options/精确整数/有界原收据/独立进展及共通编码端口。7a358a5e
 关闭None generation错误发网；4f4c7c02先补巨整数timeout设计/六项真实失败，
