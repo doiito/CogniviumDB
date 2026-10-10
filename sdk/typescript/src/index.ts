@@ -1,4 +1,5 @@
 export { Client } from "./client.js";
+export type { RetentionInspectionLimits, RetentionScrubRequest, RetentionScrubResponse } from "./retention-scrub-models.js";
 export type { RetentionRegisterRequest, RetentionBuildRequest, RetentionFailRequest, RetentionSwitchRequest, RetentionSwitchLimits, RetentionWriteResponse,
   RetentionBuildProgress, RetentionBuildIoProgress } from "./retention-write-models.js";
 export type { CallOptions, ExportOptions, MutationOptions, OutboxOptions } from "./client.js";

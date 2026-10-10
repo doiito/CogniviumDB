@@ -73,6 +73,30 @@ output limit and client configuration; single-generation/health reads are additi
 bounded to 2048 bytes before parsing, including custom transports. Invalid declared DTOs
 raise `ProtocolError`. These reads are not lifecycle writes or cryptographic verification.
 
+## Fresh Retention base inspection
+
+`Client` and `AsyncClient` provide `scrub_retention_generation(generation, request=None,
+timeout=None)` with a dedicated **system** `retention.manage` credential. This is a fresh
+read-only physical check on every invocation, not an idempotent write or a cached proof:
+
+```python
+from cogniviumdb import RetentionInspectionLimits, RetentionScrubRequest
+
+proof = client.scrub_retention_generation(
+    1, RetentionScrubRequest(RetentionInspectionLimits(deadline_ms=30000)), timeout=5
+)
+assert proof.full_artifact and proof.scope == "base_artifact"
+# AsyncClient: proof = await client.scrub_retention_generation(1)
+```
+
+All u64 fields are exact integers and DTOs are frozen. No idempotency key, approval,
+tenant, path, automatic retry or repair is accepted. The default business deadline is
+30 seconds; network timeout can only tighten configured timeout and does not rewrite
+that deadline or prove background work stopped. A complete report covers the immutable
+base only, not the current overlay/whole database. The 2048-byte success and 4096-byte
+transport/error limits also obey smaller client caps; partial/forged/over-budget proofs
+are rejected. Original `ServerError` diagnostics remain available explicitly.
+
 ## Explicit Retention management
 
 Management requires a separate credential with `retention.manage` and `system` scope.

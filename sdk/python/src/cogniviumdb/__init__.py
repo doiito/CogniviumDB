@@ -69,6 +69,11 @@ from .retention_models import (
     RetentionReadRequest,
     RetentionRuntimePhase,
 )
+from .retention_scrub_models import (
+    RetentionInspectionLimits,
+    RetentionScrubRequest,
+    RetentionScrubResponse,
+)
 from .retention_write_models import (
     RetentionBuildIoProgress,
     RetentionBuildProgress,
@@ -148,10 +153,13 @@ __all__ = [
     "RetentionGenerationsRequest",
     "RetentionGenerationsResponse",
     "RetentionHealthResponse",
+    "RetentionInspectionLimits",
     "RetentionLifecycleState",
     "RetentionReadRequest",
     "RetentionRegisterRequest",
     "RetentionRuntimePhase",
+    "RetentionScrubRequest",
+    "RetentionScrubResponse",
     "RetentionSwitchLimits",
     "RetentionSwitchRequest",
     "RetentionWriteResponse",

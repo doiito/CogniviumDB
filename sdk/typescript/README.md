@@ -76,6 +76,29 @@ byte limits are tightened before reading and rechecked before decoding custom re
 single-generation/health reads are capped at 2048 bytes. Malformed or ambiguous DTOs raise
 `ProtocolError`. These read helpers do not authenticate cursor MACs or implement lifecycle writes.
 
+## Fresh Retention base inspection
+
+`scrubRetentionGeneration(generation, request={}, options={})` requires a dedicated
+**system** `retention.manage` credential. Every invocation checks the physical base
+again; no key, approval, tenant/path injection, retry, cached proof or repair is implied.
+
+```ts
+const proof = await client.scrubRetentionGeneration(
+  "1", { limits: { deadlineMs: 30000, maximumMetadataOperations: 1000000n } },
+  { timeoutMs: 5000, signal: controller.signal },
+);
+if (!proof.fullArtifact || proof.scope !== "base_artifact") throw new Error("not a base proof");
+```
+
+Four resource limits and all result u64 fields use exact `bigint`; deadlineMs is a
+bounded integer number. Inputs are closed snapshots before the first await; output is
+frozen. Network timeout only tightens configured timeout, does not rewrite the business
+deadline (default 30 seconds), and cancellation does not prove server work stopped.
+The complete report covers immutable base only, not current overlay/whole DB health.
+Success is capped at 2048 bytes, transport/error at 4096, also honoring smaller client
+caps; partial/forged/over-budget proofs are rejected. Original `ServerError` diagnostics
+are available explicitly, never an instruction to automatically retry.
+
 ## Explicit Retention management
 
 Use a separate credential with `retention.manage` and `system` scope. Registration, build

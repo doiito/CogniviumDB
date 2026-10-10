@@ -1,7 +1,8 @@
 import type { Endpoint } from "./endpoints.js";
 import { InvalidRequestError, ProtocolError } from "./errors.js";
 import { encodeExactJson, parseExactJson } from "./exact-json.js";
-import { boolean, bound, closed, generationId, uint } from "./retention.js";
+import { boolean, closed, generationId, uint } from "./retention.js";
+import { deadline, snapshot } from "./retention-contract.js";
 import type { RetentionBuildRequest, RetentionFailRequest, RetentionRegisterRequest, RetentionWriteResponse } from "./retention-write-models.js";
 
 const encoder = new TextEncoder();
@@ -17,28 +18,10 @@ const LIMITS = [
   ["maximumMetadataOperations", "maximum_metadata_operations", 1_000_000n],
 ] as const;
 
-export function snapshot(value: unknown, fields: readonly string[]): Record<string, unknown> {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return invalid();
-  const prototype: unknown = Object.getPrototypeOf(value);
-  if (prototype !== null && prototype !== Object.prototype) return invalid();
-  const result: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
-  for (const key of Reflect.ownKeys(value)) {
-    if (typeof key !== "string" || !fields.includes(key)) return invalid();
-    const descriptor = Object.getOwnPropertyDescriptor(value, key);
-    if (descriptor === undefined || !("value" in descriptor)) return invalid();
-    result[key] = descriptor.value as unknown;
-  }
-  return result;
-}
 export function endpoint(operation: string, generation?: bigint): Endpoint {
   const path = "/v1/retention/generations" + (generation === undefined ? "" : `/${generation}/${operation}`);
   return Object.freeze({ name:`retention_${operation}`, method:"POST", pathAndQuery:path,
     body:"required", requiresIdempotency:true, response:"json", maxResponseBytes:4096 });
-}
-export function deadline(value: unknown, fallback: number, maximum: number): bigint {
-  if (value === undefined) value = fallback;
-  if (typeof value !== "number") return invalid();
-  return BigInt(bound(value, 1, maximum));
 }
 function rawObject(raw: unknown): string {
   if (typeof raw !== "string" || raw.length === 0 || raw.length > 65536) return invalid();

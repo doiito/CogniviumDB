@@ -67,6 +67,8 @@ from .retention_models import (
     RetentionHealthResponse,
     RetentionReadRequest,
 )
+from .retention_scrub import decode_scrub, prepare_scrub, scrub_command
+from .retention_scrub_models import RetentionScrubRequest, RetentionScrubResponse
 from .retention_switch import switch_command
 from .retention_write import (
     build_command,
@@ -168,6 +170,20 @@ class AsyncClient:
         if not isinstance(result, ApiResponse):
             raise ProtocolError("retention endpoint returned bytes")
         return result.value
+
+    async def scrub_retention_generation(
+        self,
+        generation: int,
+        request: RetentionScrubRequest | None = None,
+        *,
+        timeout: float | None = None,
+    ) -> RetentionScrubResponse:
+        """Fresh base check; network cancellation does not prove worker termination."""
+        self._ensure_open()
+        command = scrub_command(generation, RetentionScrubRequest() if request is None else request)
+        prepared = prepare_scrub(self._config, command, timeout)
+        response = await self._transport.execute(prepared)
+        return decode_scrub(self._config, command, response, generation)
 
     async def register_retention_generation(
         self,

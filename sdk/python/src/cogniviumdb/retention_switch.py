@@ -9,6 +9,7 @@ from ._wire import MAX_U64
 from .endpoint import Endpoint
 from .errors import InvalidRequestError
 from .retention import _bounded
+from .retention_limits import validate_limits
 from .retention_write import _endpoint
 from .retention_write_models import RetentionSwitchLimits, RetentionSwitchRequest
 
@@ -28,11 +29,7 @@ def switch_command(
     if type(request.limits) is not RetentionSwitchLimits:
         raise InvalidRequestError("expected RetentionSwitchLimits")
     limits = asdict(request.limits)
-    for name, value in limits.items():
-        maximum = 604800000 if name == "deadline_ms" else MAX_U64
-        if name == "maximum_tail_commits":
-            maximum = 64
-        _bounded(value, 1, maximum)
+    validate_limits(limits)
     return (
         _endpoint("rollback" if rollback else "activate", identity),
         json.dumps({"expected_active": expected, "limits": limits}, separators=(",", ":")).encode(),

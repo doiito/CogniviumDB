@@ -2,6 +2,8 @@ import { decodeResponse, prepareRequest, prepareEncodedRequest, type RequestOpti
 import { registerCommand, buildCommand, failCommand, parseReceipt, validateWriteKey } from "./retention-write.js";
 import type { RetentionRegisterRequest, RetentionBuildRequest, RetentionFailRequest, RetentionSwitchRequest, RetentionWriteResponse } from "./retention-write-models.js";
 import { switchCommand } from "./retention-switch.js";
+import { parseScrub, scrubCommand, scrubOptions } from "./retention-scrub.js";
+import type { RetentionScrubRequest, RetentionScrubResponse } from "./retention-scrub-models.js";
 import type { ClientConfig } from "./config.js";
 import {
   ACK_OUTBOX,
@@ -109,6 +111,17 @@ export class Client {
     if (response.body.byteLength > request.maxResponseBytes) throw new ResponseTooLargeError(request.maxResponseBytes);
     const result = decodeResponse(endpoint, response, parseExactJson);
     if (!("value" in result)) throw new ProtocolError("retention endpoint returned bytes");
+    return result.value;
+  }
+
+  async scrubRetentionGeneration(generation: bigint | string | number, request: RetentionScrubRequest = {}, options: CallOptions = {}): Promise<RetentionScrubResponse> {
+    this.#ensureOpen();
+    const command = scrubCommand(generation, request);
+    const prepared = prepareEncodedRequest(this.#config, command.endpoint, command.body, scrubOptions(options));
+    const response = await this.#transport.execute(prepared);
+    if (response.body.byteLength > prepared.maxResponseBytes) throw new ResponseTooLargeError(prepared.maxResponseBytes);
+    const result = decodeResponse(command.endpoint, response, (body) => parseScrub(body, command));
+    if (!("value" in result)) throw new ProtocolError("retention scrub returned bytes");
     return result.value;
   }
 
