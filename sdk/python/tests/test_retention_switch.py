@@ -122,7 +122,11 @@ def test_invalid_identity_typed_cas_and_limits_cause_zero_network(
         if field.name == "maximum_tail_commits":
             maximum = 64
         for value in (0, -1, maximum + 1, True, "1", 1.0, None):
-            invalid(request=replace(REQUEST, limits=replace(REQUEST.limits, **{field.name: value})))
+            invalid(
+                request=replace(
+                    REQUEST, limits=replace(REQUEST.limits, **{field.name: cast(Any, value)})
+                )
+            )
 
 
 @pytest.mark.parametrize("async_mode", [False, True])
