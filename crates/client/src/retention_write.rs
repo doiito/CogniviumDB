@@ -8,6 +8,7 @@ pub use cognivium_retention_control_api::{
 use serde::Serialize;
 
 use crate::operations::keyed;
+use crate::retention_contract::{canonical, require_key};
 use crate::{Client, ClientError, Endpoint, RequestOptions};
 
 mod endpoint;
@@ -102,14 +103,7 @@ impl Client {
         generation: Option<u64>,
         state: RetentionLifecycleState,
     ) -> Result<RetentionWriteResponse, ClientError> {
-        let key = options.idempotency_key.as_deref().ok_or_else(invalid)?;
-        if key.is_empty()
-            || key.len() > 512
-            || key.trim() != key
-            || key.bytes().any(|b| b.is_ascii_control())
-        {
-            return Err(invalid());
-        }
+        require_key(&options)?;
         // Includes bounded errors/progress. The configured smaller client cap
         // remains authoritative; success has its own stricter wire contract.
         let response = self
@@ -123,10 +117,7 @@ impl Client {
             || generation.is_some_and(|g| g != receipt.generation)
             || receipt.commit_seq == 0
             || receipt.state != state
-            || receipt.trace_id.is_empty()
-            || receipt.trace_id.len() > 128
-            || receipt.trace_id.trim() != receipt.trace_id
-            || receipt.trace_id.bytes().any(|b| b.is_ascii_control())
+            || !canonical(&receipt.trace_id, 128)
         {
             return Err(protocol());
         }

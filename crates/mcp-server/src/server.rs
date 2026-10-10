@@ -26,6 +26,9 @@ use crate::capabilities::{
     RETENTION_GENERATIONS_TOOL, RETENTION_HEALTH_TOOL, RETENTION_REGISTER_TOOL,
     RETENTION_ROLLBACK_TOOL, RETENTION_SCRUB_TOOL, SEMANTIC_EXPORT_TOOL, TOOL_SCHEMAS_URI,
 };
+use crate::capabilities::{
+    RETENTION_DISCARD_FAILED_TOOL, RETENTION_RECLAIM_TOOL, RETENTION_RECLAMATION_PLAN_TOOL,
+};
 use crate::config::McpConfig;
 use crate::lifetime::ConnectionLifetime;
 use crate::validation::{request_object, validate_json};
@@ -136,6 +139,16 @@ impl CogniviumMcpServer {
                 }
                 RETENTION_SCRUB_TOOL => {
                     crate::retention_scrub::dispatch(&self.adapter, arguments).await
+                }
+                RETENTION_RECLAMATION_PLAN_TOOL
+                | RETENTION_RECLAIM_TOOL
+                | RETENTION_DISCARD_FAILED_TOOL => {
+                    crate::retention_reclamation::dispatch(
+                        &self.adapter,
+                        request.name.as_ref(),
+                        arguments,
+                    )
+                    .await
                 }
                 RETENTION_GENERATIONS_TOOL | RETENTION_GENERATION_TOOL | RETENTION_HEALTH_TOOL => {
                     crate::retention_read::dispatch(&self.adapter, request.name.as_ref(), arguments)

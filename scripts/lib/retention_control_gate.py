@@ -29,6 +29,7 @@ CASES = tuple(PREFIX + suffix for suffix in (
     "sdk_languages::scrub::actual_python_sync_async_typescript_fresh_scrub_limits_tamper_audit_and_term_restart",
     "sdk_native_languages::scrub::actual_go_java_fresh_scrub_limits_tamper_audit_and_term_restart",
     "reclamation::actual_daemon_plan_reclaim_discard_permissions_audit_and_original_term_replays",
+    "client_mcp::reclamation::actual_sdk_mcp_plan_terminal_exact_receipts_permissions_audit_and_term_replay",
 ))
 MAX_OUTPUT_BYTES = 2 * 1024 * 1024
 SUMMARY = re.compile(

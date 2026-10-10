@@ -5,8 +5,10 @@ mod config;
 mod endpoint;
 mod error;
 mod operations;
+mod retention_contract;
 mod retention_endpoint;
 mod retention_read;
+mod retention_reclamation;
 mod retention_scrub;
 mod retention_write;
 mod semantic_export;
@@ -20,6 +22,13 @@ pub use retention_read::{
     RetentionCatalogContinuation, RetentionGenerationMetadata, RetentionGenerationsRequest,
     RetentionGenerationsResponse, RetentionHealthResponse, RetentionLifecycleState,
     RetentionReadRequest, RetentionReadRuntimePhase, encode_retention_continuation,
+};
+pub use retention_reclamation::{
+    RetentionDiscardFailedRequest, RetentionReclaimRequest, RetentionReclamationContinuation,
+    RetentionReclamationDisposition, RetentionReclamationPlanRequest,
+    RetentionReclamationPlanResponse, RetentionReclamationPlanRow, RetentionTerminalHttpResponse,
+    RetentionTerminalKind, RetentionTerminalProgress, RetentionTerminalResponse,
+    encode_retention_reclamation_continuation,
 };
 pub use retention_scrub::{
     RetentionInspectionLimits, RetentionScrubRequest, RetentionScrubResponse, RetentionScrubScope,

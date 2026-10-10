@@ -1,0 +1,39 @@
+{
+  "plan_request": {
+    "operation": "reclaim_retired",
+    "minimum_retired_commits": 1,
+    "continuation": null,
+    "limit": 64,
+    "maximum_examined": 256,
+    "maximum_output_bytes": 32768,
+    "limits": {
+      "deadline_ms": 30000,
+      "maximum_candidates": 10000000,
+      "maximum_logical_io_bytes": 137438953472,
+      "maximum_device_io_bytes": 274877906944,
+      "maximum_metadata_operations": 1000000
+    }
+  },
+  "plan_response": {
+    "operation": "reclaim_retired",
+    "revision": 18446744073709551615,
+    "observed_head": 18446744073709551615,
+    "minimum_retired_commits": 1,
+    "examined": 2,
+    "rows": [
+      {"generation": 1, "state": "retired", "retired_at": 18446744073709551614, "artifact_bytes": 18446744073709551615, "disposition": "eligible"},
+      {"generation": 2, "state": "active", "retired_at": null, "artifact_bytes": 64, "disposition": "incompatible_lifecycle"}
+    ],
+    "continuation": null
+  },
+  "reclaim_request": {"generations": [1,18446744073709551615], "expected_catalog_revision": 18446744073709551615, "minimum_retired_commits": 1},
+  "discard_request": {"generations": [1,18446744073709551615], "expected_catalog_revision": 18446744073709551615},
+  "reclaim_response": {
+    "receipt": {"operation": "reclaim_retired", "generations": [1,18446744073709551615], "state": "reclaimed", "commit_seq": 18446744073709551615, "trace_id": "original-terminal-trace", "idempotent_replay": false},
+    "physical_progress": {"quarantined": 1, "quarantined_bytes": 18446744073709551615, "physical_pending": 1}
+  },
+  "discard_response": {
+    "receipt": {"operation": "discard_failed", "generations": [1,18446744073709551615], "state": "reclaimed", "commit_seq": 18446744073709551615, "trace_id": "original-terminal-trace", "idempotent_replay": false},
+    "physical_progress": {"quarantined": 1, "quarantined_bytes": 18446744073709551615, "physical_pending": 0}
+  }
+}
