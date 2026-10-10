@@ -40,30 +40,7 @@ public final class RetentionWriteContractTest {
         StringBuilder output = new StringBuilder(); for (int index = 0; index < count; index++) { output.append(value); } return output.toString();
     }
     private static String json(Object value) {
-        if (value == null) { return "null"; }
-        if (value instanceof String) {
-            StringBuilder output = new StringBuilder("\"");
-            for (char current : ((String) value).toCharArray()) {
-                if (current == '"' || current == '\\') { output.append('\\').append(current); }
-                else if (current < 32 || Character.isSurrogate(current)) { output.append(String.format("\\u%04x", Integer.valueOf(current))); }
-                else { output.append(current); }
-            }
-            return output.append('"').toString();
-        }
-        if (value instanceof Map) {
-            StringBuilder output = new StringBuilder("{");
-            for (Map.Entry<?, ?> entry : ((Map<?, ?>) value).entrySet()) {
-                if (output.length() > 1) { output.append(','); }
-                output.append(json(entry.getKey())).append(':').append(json(entry.getValue()));
-            }
-            return output.append('}').toString();
-        }
-        if (value instanceof List) {
-            StringBuilder output = new StringBuilder("["); for (Object entry : (List<?>) value) {
-                if (output.length() > 1) { output.append(','); } output.append(json(entry));
-            } return output.append(']').toString();
-        }
-        return value.toString();
+        return RetentionTestJson.json(value);
     }
     private static byte[] bytes(Object value) { return json(value).getBytes(StandardCharsets.UTF_8); }
     private static Map<String, Object> copy(String field) { return new LinkedHashMap<String, Object>(map(fixture.get(field))); }

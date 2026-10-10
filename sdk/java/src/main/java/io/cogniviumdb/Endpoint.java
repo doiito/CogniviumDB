@@ -59,6 +59,12 @@ public final class Endpoint {
     public static Endpoint retentionFail(BigInteger generation) throws ClientException {
         return retentionWrite("/v1/retention/generations/" + RetentionCodec.generation(generation) + "/fail");
     }
+    public static Endpoint retentionActivate(BigInteger generation) throws ClientException {
+        return retentionWrite("/v1/retention/generations/" + RetentionCodec.generation(generation) + "/activate");
+    }
+    public static Endpoint retentionRollback(BigInteger generation) throws ClientException {
+        return retentionWrite("/v1/retention/generations/" + RetentionCodec.generation(generation) + "/rollback");
+    }
     private static Endpoint retentionWrite(String path) {
         return new Endpoint("POST", path, true, false, BodyPolicy.REQUIRED, 4096);
     }

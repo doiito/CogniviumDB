@@ -212,6 +212,40 @@ public final class CogniviumClient implements AutoCloseable {
             throws ClientException, ApiException {
         return failRetentionGeneration(RetentionCodec.generation(generation), request, options);
     }
+    public RetentionWriteResponse activateRetentionGeneration(BigInteger generation, RetentionSwitchRequest request, String key)
+            throws ClientException, ApiException {
+        return activateRetentionGeneration(generation, request, RequestOptions.idempotent(key));
+    }
+    public RetentionWriteResponse activateRetentionGeneration(BigInteger generation, RetentionSwitchRequest request, RequestOptions options)
+            throws ClientException, ApiException {
+        return retentionWrite(Endpoint.retentionActivate(generation), RetentionSwitchCodec.command(generation, request, false),
+                options, RetentionLifecycleState.ACTIVE, generation);
+    }
+    public RetentionWriteResponse activateRetentionGeneration(String generation, RetentionSwitchRequest request, String key)
+            throws ClientException, ApiException {
+        return activateRetentionGeneration(RetentionCodec.generation(generation), request, key);
+    }
+    public RetentionWriteResponse activateRetentionGeneration(String generation, RetentionSwitchRequest request, RequestOptions options)
+            throws ClientException, ApiException {
+        return activateRetentionGeneration(RetentionCodec.generation(generation), request, options);
+    }
+    public RetentionWriteResponse rollbackRetentionGeneration(BigInteger generation, RetentionSwitchRequest request, String key)
+            throws ClientException, ApiException {
+        return rollbackRetentionGeneration(generation, request, RequestOptions.idempotent(key));
+    }
+    public RetentionWriteResponse rollbackRetentionGeneration(BigInteger generation, RetentionSwitchRequest request, RequestOptions options)
+            throws ClientException, ApiException {
+        return retentionWrite(Endpoint.retentionRollback(generation), RetentionSwitchCodec.command(generation, request, true),
+                options, RetentionLifecycleState.ACTIVE, generation);
+    }
+    public RetentionWriteResponse rollbackRetentionGeneration(String generation, RetentionSwitchRequest request, String key)
+            throws ClientException, ApiException {
+        return rollbackRetentionGeneration(RetentionCodec.generation(generation), request, key);
+    }
+    public RetentionWriteResponse rollbackRetentionGeneration(String generation, RetentionSwitchRequest request, RequestOptions options)
+            throws ClientException, ApiException {
+        return rollbackRetentionGeneration(RetentionCodec.generation(generation), request, options);
+    }
     private RetentionWriteResponse retentionWrite(Endpoint endpoint, byte[] body, RequestOptions options,
             RetentionLifecycleState state, BigInteger generation) throws ClientException, ApiException {
         RetentionWriteCodec.options(options);

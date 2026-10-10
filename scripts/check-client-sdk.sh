@@ -31,6 +31,7 @@ test "$(rg -c 'major version: 52' "${java_classes}/class-versions.txt")" \
 java -cp "${java_classes}" io.cogniviumdb.ClientContractTest sdk/contract/v1-golden.json
 java -cp "${java_classes}" io.cogniviumdb.RetentionContractTest sdk/contract/v1-retention-read.json
 java -cp "${java_classes}" io.cogniviumdb.RetentionWriteContractTest sdk/contract/v1-retention-write.json
+java -cp "${java_classes}" io.cogniviumdb.RetentionSwitchContractTest sdk/contract/v1-retention-switch.json
 java -cp "${java_classes}" io.cogniviumdb.TransportReplayContractTest
 java -cp "${java_classes}" io.cogniviumdb.TransportSpiContractTest
 java -cp "${java_classes}" io.cogniviumdb.Http1CodecContractTest

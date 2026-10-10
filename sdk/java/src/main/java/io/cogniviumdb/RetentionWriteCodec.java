@@ -17,7 +17,7 @@ final class RetentionWriteCodec {
             if (value < 32 || value >= 127) { throw RawJsonObject.invalid(); }
         }
     }
-    private static void deadline(int value, int maximum) throws ClientException {
+    static void deadline(int value, int maximum) throws ClientException {
         if (value < 1 || value > maximum) { throw RawJsonObject.invalid(); }
     }
     static byte[] register(RetentionRegisterRequest request) throws ClientException {
