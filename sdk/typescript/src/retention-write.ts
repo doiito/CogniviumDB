@@ -2,7 +2,7 @@ import type { Endpoint } from "./endpoints.js";
 import { InvalidRequestError, ProtocolError } from "./errors.js";
 import { encodeExactJson, parseExactJson } from "./exact-json.js";
 import { boolean, closed, generationId, uint } from "./retention.js";
-import { deadline, snapshot } from "./retention-contract.js";
+import { deadline, snapshot, validTrace } from "./retention-contract.js";
 import type { RetentionBuildRequest, RetentionFailRequest, RetentionRegisterRequest, RetentionWriteResponse } from "./retention-write-models.js";
 
 const encoder = new TextEncoder();
@@ -78,8 +78,7 @@ export function parseReceipt(body: Uint8Array, state: RetentionWriteResponse["st
   const item = closed(parseExactJson(body), ["generation", "state", "commit_seq", "trace_id", "idempotent_replay"]);
   const id = uint(item.generation), commit = uint(item.commit_seq), trace = item.trace_id;
   if (id === 0n || commit === 0n || item.state !== state || (generation !== undefined && generation !== id) ||
-      typeof trace !== "string" || trace.length === 0 || encoder.encode(trace).byteLength > 128 || trace.trim() !== trace ||
-      /[\u0000-\u001f\u007f]/u.test(trace) || new TextDecoder("utf-8",{ignoreBOM:true}).decode(encoder.encode(trace)) !== trace) {
+      !validTrace(trace)) {
     throw new ProtocolError("invalid original retention receipt");
   }
   return Object.freeze({generation:id,state,commitSeq:commit,traceId:trace,idempotentReplay:boolean(item.idempotent_replay)});

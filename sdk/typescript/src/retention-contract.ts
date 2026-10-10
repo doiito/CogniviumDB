@@ -1,6 +1,7 @@
 /** Shared closed data snapshots and exact resource budgets for retention commands. */
 import { InvalidRequestError } from "./errors.js";
 import { bound } from "./retention.js";
+import type { RequestOptions } from "./core.js";
 
 const invalid = (): never => { throw new InvalidRequestError("invalid retention command fields"); };
 export const RESOURCE_LIMITS = [
@@ -37,4 +38,22 @@ export function resourceLimits(fields: Readonly<Record<string, unknown>>): Inspe
     wire[field] = value;
   }
   return wire as InspectionWireLimits;
+}
+
+export function inspectionOptions(options: unknown): RequestOptions {
+  const fields = snapshot(options, ["timeoutMs", "signal"]);
+  if (fields.timeoutMs !== undefined && (typeof fields.timeoutMs !== "number" || !Number.isFinite(fields.timeoutMs))) {
+    throw new InvalidRequestError("invalid retention transport timeout");
+  }
+  if (fields.signal !== undefined && !(fields.signal instanceof AbortSignal)) {
+    throw new InvalidRequestError("invalid retention cancellation signal");
+  }
+  return { ...(fields.timeoutMs === undefined ? {} : { timeoutMs: fields.timeoutMs }),
+    ...(fields.signal === undefined ? {} : { signal: fields.signal }) };
+}
+
+export function validTrace(trace: unknown): trace is string {
+  return typeof trace === "string" && trace.length > 0 && new TextEncoder().encode(trace).byteLength <= 128 &&
+    trace.trim() === trace && !/[\u0000-\u001f\u007f]/u.test(trace) &&
+    new TextDecoder("utf-8", {ignoreBOM:true}).decode(new TextEncoder().encode(trace)) === trace;
 }

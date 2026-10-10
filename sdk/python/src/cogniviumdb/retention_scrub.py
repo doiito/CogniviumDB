@@ -3,18 +3,18 @@
 from __future__ import annotations
 
 import json
-import math
 from dataclasses import asdict
 from typing import Literal, cast
 
 from ._core import RequestOptions, decode_response, prepare_encoded_request
 from ._exact_json import load_exact_json
 from ._wire import MAX_U64, _boolean, _uint
-from .config import MAX_TIMEOUT_SECONDS, ClientConfig
+from .config import ClientConfig
 from .endpoint import Endpoint
 from .errors import InvalidRequestError, ProtocolError
 from .models import ApiResponse
 from .retention import _bounded, _closed
+from .retention_contract import validate_timeout
 from .retention_limits import validate_limits
 from .retention_scrub_models import (
     RetentionInspectionLimits,
@@ -69,14 +69,7 @@ def prepare_scrub(
     command: tuple[Endpoint, bytes, RetentionInspectionLimits],
     timeout: float | None,
 ) -> TransportRequest:
-    if timeout is not None and (
-        isinstance(timeout, bool)
-        or not isinstance(timeout, (int, float))
-        or timeout <= 0
-        or timeout > MAX_TIMEOUT_SECONDS
-        or not math.isfinite(timeout)
-    ):
-        raise InvalidRequestError("invalid retention transport timeout")
+    validate_timeout(timeout)
     return prepare_encoded_request(config, command[0], command[1], RequestOptions(timeout=timeout))
 
 

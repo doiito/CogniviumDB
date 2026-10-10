@@ -4,6 +4,12 @@ import type { RetentionRegisterRequest, RetentionBuildRequest, RetentionFailRequ
 import { switchCommand } from "./retention-switch.js";
 import { parseScrub, scrubCommand, scrubOptions } from "./retention-scrub.js";
 import type { RetentionScrubRequest, RetentionScrubResponse } from "./retention-scrub-models.js";
+import { planCommand, parsePlan } from "./retention-reclamation-plan.js";
+import { terminalCommand, terminalOptions, type TerminalCommand } from "./retention-reclamation.js";
+import { parseTerminal } from "./retention-reclamation-terminal.js";
+import { inspectionOptions } from "./retention-contract.js";
+import type { RetentionReclamationPlanRequest, RetentionReclamationPlanResponse, RetentionReclaimRequest,
+  RetentionDiscardFailedRequest, RetentionTerminalHttpResponse } from "./retention-reclamation-models.js";
 import type { ClientConfig } from "./config.js";
 import {
   ACK_OUTBOX,
@@ -122,6 +128,36 @@ export class Client {
     if (response.body.byteLength > prepared.maxResponseBytes) throw new ResponseTooLargeError(prepared.maxResponseBytes);
     const result = decodeResponse(command.endpoint, response, (body) => parseScrub(body, command));
     if (!("value" in result)) throw new ProtocolError("retention scrub returned bytes");
+    return result.value;
+  }
+
+  async planRetentionReclamation(request: RetentionReclamationPlanRequest, options: CallOptions = {}): Promise<RetentionReclamationPlanResponse> {
+    this.#ensureOpen();
+    const command = planCommand(request);
+    const prepared = prepareEncodedRequest(this.#config,command.endpoint,command.body,inspectionOptions(options));
+    const response = await this.#transport.execute(prepared);
+    if (response.body.byteLength > prepared.maxResponseBytes) throw new ResponseTooLargeError(prepared.maxResponseBytes);
+    const result = decodeResponse(command.endpoint,response,(body) => parsePlan(body,command));
+    if (!("value" in result)) throw new ProtocolError("retention plan returned bytes");
+    return result.value;
+  }
+
+  async reclaimRetentionGenerations(request: RetentionReclaimRequest, options: MutationOptions): Promise<RetentionTerminalHttpResponse> {
+    this.#ensureOpen();
+    return this.#reclamationTerminal(terminalCommand(request,true),options);
+  }
+
+  async discardFailedRetentionGenerations(request: RetentionDiscardFailedRequest, options: MutationOptions): Promise<RetentionTerminalHttpResponse> {
+    this.#ensureOpen();
+    return this.#reclamationTerminal(terminalCommand(request,false),options);
+  }
+
+  async #reclamationTerminal(command: TerminalCommand, options: MutationOptions): Promise<RetentionTerminalHttpResponse> {
+    const prepared = prepareEncodedRequest(this.#config,command.endpoint,command.body,terminalOptions(options));
+    const response = await this.#transport.execute(prepared);
+    if (response.body.byteLength > prepared.maxResponseBytes) throw new ResponseTooLargeError(prepared.maxResponseBytes);
+    const result = decodeResponse(command.endpoint,response,(body) => parseTerminal(body,command));
+    if (!("value" in result)) throw new ProtocolError("retention terminal returned bytes");
     return result.value;
   }
 

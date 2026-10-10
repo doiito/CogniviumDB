@@ -1,4 +1,9 @@
 export { Client } from "./client.js";
+export type { RetentionTerminalKind, RetentionReclamationDisposition, RetentionReclamationPlanRequest,
+  RetentionReclamationPlanRow, RetentionReclamationPlanResponse, RetentionReclaimRequest, RetentionDiscardFailedRequest,
+  RetentionTerminalResponse, RetentionTerminalProgress, RetentionTerminalHttpResponse } from "./retention-reclamation-models.js";
+export { encodeRetentionReclaimRequest, decodeRetentionReclaimRequest, encodeRetentionDiscardFailedRequest,
+  decodeRetentionDiscardFailedRequest } from "./retention-reclamation.js";
 export type { RetentionInspectionLimits, RetentionScrubRequest, RetentionScrubResponse } from "./retention-scrub-models.js";
 export type { RetentionRegisterRequest, RetentionBuildRequest, RetentionFailRequest, RetentionSwitchRequest, RetentionSwitchLimits, RetentionWriteResponse,
   RetentionBuildProgress, RetentionBuildIoProgress } from "./retention-write-models.js";

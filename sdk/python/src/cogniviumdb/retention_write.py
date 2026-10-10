@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import math
 import re
 from dataclasses import asdict
 from typing import Literal, cast
@@ -11,11 +10,12 @@ from typing import Literal, cast
 from ._core import RequestOptions, decode_response, prepare_encoded_request
 from ._exact_json import load_exact_json
 from ._wire import MAX_U64, _boolean, _uint
-from .config import MAX_TIMEOUT_SECONDS, ClientConfig
+from .config import ClientConfig
 from .endpoint import Endpoint
 from .errors import InvalidRequestError, ProtocolError
 from .models import ApiResponse
 from .retention import _bounded, _closed
+from .retention_contract import valid_trace, validate_timeout
 from .retention_write_models import (
     RetentionBuildRequest,
     RetentionFailRequest,
@@ -34,14 +34,7 @@ def options(key: str, timeout: float | None) -> None:
         or any(ord(c) < 32 or ord(c) == 127 for c in key)
     ):
         raise InvalidRequestError("invalid retention idempotency key")
-    if timeout is not None and (
-        isinstance(timeout, bool)
-        or not isinstance(timeout, (int, float))
-        or timeout <= 0
-        or timeout > MAX_TIMEOUT_SECONDS
-        or not math.isfinite(timeout)
-    ):
-        raise InvalidRequestError("invalid retention transport timeout")
+    validate_timeout(timeout)
 
 
 def prepare_write(
@@ -179,20 +172,11 @@ def parse_receipt(body: bytes, state: str, generation: int | None) -> RetentionW
     identity = _uint(item, "generation", "receipt")
     commit = _uint(item, "commit_seq", "receipt")
     trace = item["trace_id"]
-    try:
-        valid_trace = (
-            isinstance(trace, str)
-            and 1 <= len(trace.encode("utf-8")) <= 128
-            and trace.strip() == trace
-            and not any(ord(c) < 32 or ord(c) == 127 for c in trace)
-        )
-    except UnicodeError:
-        valid_trace = False
     if (
         identity == 0
         or commit == 0
         or item["state"] != state
-        or not valid_trace
+        or not valid_trace(trace)
         or (generation is not None and identity != generation)
     ):
         raise ProtocolError("invalid original retention receipt")

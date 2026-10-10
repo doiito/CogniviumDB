@@ -22,7 +22,7 @@ export function uint(value: unknown): bigint {
 }
 export function nullable(value: unknown): bigint | null { return value === null ? null : uint(value); }
 export function boolean(value: unknown): boolean { return typeof value === "boolean" ? value : invalid(); }
-function state(value: unknown): RetentionLifecycleState | null {
+export function state(value: unknown): RetentionLifecycleState | null {
   if (value === null) return null;
   if (typeof value !== "string" || !STATES.includes(value as RetentionLifecycleState)) return invalid();
   return value as RetentionLifecycleState;
@@ -47,7 +47,7 @@ export function generationId(value: bigint | string | number): bigint {
   }
   return value;
 }
-function token(value: unknown): ObjectValue {
+export function token(value: unknown): ObjectValue {
   const item = closed(value, TOKEN_FIELDS);
   if (uint(item.version) !== 1n || uint(item.after_generation) === 0n) return invalid();
   uint(item.revision); state(item.state);

@@ -1,8 +1,8 @@
 import type { Endpoint } from "./endpoints.js";
-import { InvalidRequestError, ProtocolError } from "./errors.js";
+import { ProtocolError } from "./errors.js";
 import { encodeExactJson, parseExactJson } from "./exact-json.js";
 import { boolean, closed, generationId, uint } from "./retention.js";
-import { resourceLimits, RESOURCE_LIMITS, snapshot, type InspectionWireLimits } from "./retention-contract.js";
+import { inspectionOptions, resourceLimits, RESOURCE_LIMITS, snapshot, type InspectionWireLimits } from "./retention-contract.js";
 import type { RetentionScrubRequest, RetentionScrubResponse } from "./retention-scrub-models.js";
 import type { RequestOptions } from "./core.js";
 
@@ -31,15 +31,7 @@ export function scrubCommand(generation: bigint | string | number, request: Rete
   return { endpoint, body:new TextEncoder().encode(encodeExactJson({limits})), generation:id, limits };
 }
 export function scrubOptions(options: unknown): RequestOptions {
-  const fields = snapshot(options, ["timeoutMs", "signal"]);
-  if (fields.timeoutMs !== undefined && (typeof fields.timeoutMs !== "number" || !Number.isFinite(fields.timeoutMs))) {
-    throw new InvalidRequestError("invalid retention transport timeout");
-  }
-  if (fields.signal !== undefined && !(fields.signal instanceof AbortSignal)) {
-    throw new InvalidRequestError("invalid retention cancellation signal");
-  }
-  return { ...(fields.timeoutMs === undefined ? {} : { timeoutMs: fields.timeoutMs }),
-    ...(fields.signal === undefined ? {} : { signal: fields.signal }) };
+  return inspectionOptions(options);
 }
 export function parseScrub(body: Uint8Array, command: ScrubCommand): RetentionScrubResponse {
   if (body.byteLength > 2048) throw new ProtocolError("retention scrub proof byte limit");

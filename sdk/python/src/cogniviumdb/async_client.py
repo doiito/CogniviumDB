@@ -5,7 +5,7 @@ from collections.abc import AsyncIterator, Mapping
 from types import TracebackType
 from typing import Any, Literal
 
-from ._core import RequestOptions, decode_response, prepare_request
+from ._core import RequestOptions, decode_response, prepare_encoded_request, prepare_request
 from ._exact_json import load_exact_json
 from .config import ClientConfig
 from .endpoint import (
@@ -60,6 +60,7 @@ from .retention import (
     parse_page,
     read_endpoint,
 )
+from .retention_contract import validate_timeout
 from .retention_models import (
     RetentionGenerationMetadata,
     RetentionGenerationsRequest,
@@ -67,6 +68,16 @@ from .retention_models import (
     RetentionHealthResponse,
     RetentionReadRequest,
 )
+from .retention_reclamation import TerminalCommand, decode_reclamation, terminal_command
+from .retention_reclamation_models import (
+    RetentionDiscardFailedRequest,
+    RetentionReclaimRequest,
+    RetentionReclamationPlanRequest,
+    RetentionReclamationPlanResponse,
+    RetentionTerminalHttpResponse,
+)
+from .retention_reclamation_plan import parse_plan, plan_command
+from .retention_reclamation_terminal import parse_terminal
 from .retention_scrub import decode_scrub, prepare_scrub, scrub_command
 from .retention_scrub_models import RetentionScrubRequest, RetentionScrubResponse
 from .retention_switch import switch_command
@@ -184,6 +195,53 @@ class AsyncClient:
         prepared = prepare_scrub(self._config, command, timeout)
         response = await self._transport.execute(prepared)
         return decode_scrub(self._config, command, response, generation)
+
+    async def plan_retention_reclamation(
+        self, request: RetentionReclamationPlanRequest, *, timeout: float | None = None
+    ) -> RetentionReclamationPlanResponse:
+        self._ensure_open()
+        command = plan_command(request)
+        validate_timeout(timeout)
+        prepared = prepare_encoded_request(
+            self._config, command[0], command[1], RequestOptions(timeout=timeout)
+        )
+        response = await self._transport.execute(prepared)
+        return decode_reclamation(
+            self._config, command[0], response, lambda body: parse_plan(body, command[2])
+        )
+
+    async def reclaim_retention_generations(
+        self,
+        request: RetentionReclaimRequest,
+        *,
+        idempotency_key: str,
+        timeout: float | None = None,
+    ) -> RetentionTerminalHttpResponse:
+        self._ensure_open()
+        return await self._reclamation_terminal(
+            terminal_command(request, reclaim=True), idempotency_key, timeout
+        )
+
+    async def discard_failed_retention_generations(
+        self,
+        request: RetentionDiscardFailedRequest,
+        *,
+        idempotency_key: str,
+        timeout: float | None = None,
+    ) -> RetentionTerminalHttpResponse:
+        self._ensure_open()
+        return await self._reclamation_terminal(
+            terminal_command(request, reclaim=False), idempotency_key, timeout
+        )
+
+    async def _reclamation_terminal(
+        self, command: TerminalCommand, key: str, timeout: float | None
+    ) -> RetentionTerminalHttpResponse:
+        prepared = prepare_write(self._config, (command[0], command[1]), key, timeout)
+        response = await self._transport.execute(prepared)
+        return decode_reclamation(
+            self._config, command[0], response, lambda body: parse_terminal(body, command)
+        )
 
     async def register_retention_generation(
         self,
