@@ -90,7 +90,7 @@ public final class TransportSpiContractTest {
         body[0] = 'x'; TransportRequest request = observed.get(); byte[] copy = request.body(); copy[0] = 'x';
         equal("{\"secret\":1}", new String(request.body(), java.nio.charset.StandardCharsets.UTF_8));
         equal("Bearer contract-token", request.headers().get("Authorization")); equal("key", request.headers().get("Idempotency-Key"));
-        equal("POST", request.method()); equal("/v1/ingest", request.pathAndQuery()); equal(5000, request.connectTimeoutMillis());
+        equal("POST", request.method()); equal("/v1/knowledge/external-observations", request.pathAndQuery()); equal(5000, request.connectTimeoutMillis());
         if (request.deadlineNanos() - System.nanoTime() > 500000000L) { throw new AssertionError("deadline widened"); }
         try { request.headers().put("X-Test", "bad"); throw new AssertionError("mutable headers"); }
         catch (UnsupportedOperationException expected) { /* immutable */ }
