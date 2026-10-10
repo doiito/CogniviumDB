@@ -121,3 +121,22 @@ Java适配器直接调用未改ClientE2eTest（资源幂等/读回、Memory联�
 Outbox/ack及wrong-token 401）；TERM重开后after读取同资源/Memory/Outbox，
 最终离线verify。隔离DB避免污染管理写的原commit审计断言。适配器不复制
 原核心测试算法、不改变任何产品期限/帽，仅衔接原phase/base/file参数。
+
+### TLS取消所有权复核（先于反例与修复）
+
+00b29806 L2现有全部通过仍不证明TLS阻塞write的关闭锁行为。当前guard的
+attach把底层TCP替换成TLS wrapper，watchdog调用wrapper shutdown/close
+可能碰到provider输出锁；不能让共享单timer线程依赖provider锁进展。
+先补可控socket所有权反例：attach raw再wrapper，到期必须关闭raw而不
+触碰wrapper；另外加真实可信TLS复用连接上的8MiB阻塞write、实际栈与
+200ms原调用deadline验证。测试服务端有限延迟解除仅用于失败收尾，不能
+用它代替watchdog成功或增加产品期限。
+
+guard保留raw abortSocket，TLS attach仅更新读timeout目标；finish原子清掉
+两者，idle复用重新attach原raw及TLS。active集合只持raw，Connection保存
+raw/wrapper二者；终止先close raw再close wrapper，正常复用不关闭。
+watchdog/client cancel只关闭raw，provider清理由退出交换的线程执行。
+新连接失败、TLS包装/attach/池释放和client close竞态都不得遗失raw。
+所有权单元+实际TLS阻塞/原Socket合同L1；稳定后Java原读/写/401与三项
+真实daemon路径L2。Go/Rust生产/夹具未改，原实际程序与strict/cross经SHA/
+差异证明复用，不重新编译Engine或启动完整产品。Java8原生运行仍单独列门禁。
