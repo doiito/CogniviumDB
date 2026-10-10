@@ -476,6 +476,43 @@ components:
         maximum_device_io_bytes: { type: integer, minimum: 1, maximum: 18446744073709551615, default: 274877906944 }
         maximum_metadata_operations: { type: integer, minimum: 1, maximum: 18446744073709551615, default: 1000000 }
         maximum_tail_commits: { type: integer, minimum: 1, maximum: 64, default: 64 }
+    RetentionInspectionLimits:
+      type: object
+      additionalProperties: false
+      description: Finite cumulative limits, additionally bounded by server open configuration. Deadline includes body reception, parsing, blocking queue, verification and successful encoding. No budget refills.
+      properties:
+        deadline_ms: { type: integer, minimum: 1, maximum: 604800000, default: 30000 }
+        maximum_candidates: { type: integer, minimum: 1, maximum: 18446744073709551615, default: 10000000 }
+        maximum_logical_io_bytes: { type: integer, minimum: 1, maximum: 18446744073709551615, default: 137438953472 }
+        maximum_device_io_bytes: { type: integer, minimum: 1, maximum: 18446744073709551615, default: 274877906944 }
+        maximum_metadata_operations: { type: integer, minimum: 1, maximum: 18446744073709551615, default: 1000000 }
+    RetentionScrubRequest:
+      type: object
+      additionalProperties: false
+      description: Every request performs fresh immutable base inspection; no target, tenant, path, proof or idempotency key in the body. Unknown, duplicate and lossy integer fields are rejected.
+      properties:
+        limits: { $ref: '#/components/schemas/RetentionInspectionLimits' }
+    RetentionScrubResponse:
+      type: object
+      additionalProperties: false
+      description: Immutable base artifact proof only, not current overlay, authority history, backups or whole database health. Catalog revision is the initial observation; device counters are governor logical work, not physical HDD certification.
+      required: [generation, state, base_seq, catalog_revision, scope, full_artifact, checked_artifacts, checked_dependencies, checked_pages, checked_bytes, examined_candidates, logical_io_bytes, device_read_bytes, device_write_bytes, device_metadata_operations]
+      properties:
+        generation: { type: integer, minimum: 1, maximum: 18446744073709551615 }
+        state: { type: string, enum: [ready, active, retired] }
+        base_seq: { type: integer, minimum: 0, maximum: 18446744073709551615 }
+        catalog_revision: { type: integer, minimum: 0, maximum: 18446744073709551615 }
+        scope: { type: string, const: base_artifact }
+        full_artifact: { type: boolean, const: true }
+        checked_artifacts: { type: integer, minimum: 0, maximum: 18446744073709551615 }
+        checked_dependencies: { type: integer, minimum: 0, maximum: 18446744073709551615 }
+        checked_pages: { type: integer, minimum: 0, maximum: 18446744073709551615 }
+        checked_bytes: { type: integer, minimum: 0, maximum: 18446744073709551615 }
+        examined_candidates: { type: integer, minimum: 0, maximum: 18446744073709551615 }
+        logical_io_bytes: { type: integer, minimum: 0, maximum: 18446744073709551615 }
+        device_read_bytes: { type: integer, minimum: 0, maximum: 18446744073709551615 }
+        device_write_bytes: { type: integer, const: 0 }
+        device_metadata_operations: { type: integer, minimum: 0, maximum: 18446744073709551615 }
     RetentionBuildRequest:
       type: object
       additionalProperties: false
@@ -849,6 +886,39 @@ paths:
         '409': { description: Changed request/expected-active or target is not Retired. }
         '500': { description: Artifact/authority corruption or finite diagnostic encoding failure. }
         '503': { description: Shared admission/resource limit, native permit/commit contention, or recovery required including RETENTION_SWITCH_WORKER_FAILED. }
+  /v1/retention/generations/{generation}/scrub:
+    post:
+      summary: Explicitly verify one immutable Retention base artifact
+      description: Requires true system retention.manage before input parsing. Rejects all queries and every Idempotency-Key; each call reads actual artifact bytes again, without WAL, audit, outbox, activation, repair, reclaim or clearing runtime fences. Ready, Active and Retired targets only; read-only replicas allowed. Bounded blocking work and admission remain owned after caller disconnection. One absolute deadline covers receiving the body, parsing, queue, complete verification and successful response encoding. Body at most 66048 bytes and the server body limit. Native failures return finite redacted errors with empty details, not partial proof or physical progress. No implicit retry. Success proves only base_artifact at the reported base_seq and initial catalog_revision, never current overlay or whole database health.
+      x-cognivium-action: retention.manage
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/ProtocolVersion' }
+        - { $ref: '#/components/parameters/Purpose' }
+        - { $ref: '#/components/parameters/Workspace' }
+        - in: path
+          name: generation
+          required: true
+          schema: { type: integer, minimum: 1, maximum: 18446744073709551615 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RetentionScrubRequest' }
+      responses:
+        '200':
+          description: Fresh FullArtifact base report, no-store, exact Content-Length, at most 2048 bytes.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RetentionScrubResponse' }
+        '400': { description: Invalid input, query/key, zero target or limits exceeding server configuration. }
+        '401': { description: Missing or invalid credential. }
+        '403': { description: Missing retention.manage or non-system scope. }
+        '404': { description: Target generation does not exist. }
+        '408': { description: Original absolute deadline exceeded; no completed proof returned. }
+        '409': { description: Ineligible or changed target lifecycle or identity. }
+        '500': { description: Corrupt artifact or diagnostic failure; no completed proof. }
+        '503': { description: Shared resource/admission contention, recovery required, or RETENTION_SCRUB_WORKER_FAILED. }
   /v1/retention/health:
     get:
       summary: Observe Retention catalog and installed-runtime state

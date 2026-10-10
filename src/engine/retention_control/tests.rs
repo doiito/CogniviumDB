@@ -47,6 +47,10 @@ pub(crate) fn io_snapshot(db: &Database) -> cognivium_resource_governor::DeviceI
     db.resource_governor.device_io().snapshot().unwrap()
 }
 
+pub(crate) fn io_governor(db: &Database) -> cognivium_resource_governor::DeviceIoGovernor {
+    db.resource_governor.device_io().clone()
+}
+
 pub(crate) fn reopen(path: &std::path::Path) -> Arc<Database> {
     Arc::new(Database::open(test_config::bounded_database_fixture(path)).unwrap())
 }

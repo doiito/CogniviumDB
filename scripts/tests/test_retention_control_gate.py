@@ -46,10 +46,16 @@ class RetentionControlResultTests(unittest.TestCase):
                 f"test {name} ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; "
                 "0 measured; 747 filtered out; finished in 2.05s\n")
 
-    def test_closed_inventory_accepts_all_fourteen_distinct_contracts(self):
-        self.assertEqual(len(gate.CASES), 14)
-        self.assertEqual(len(set(gate.CASES)), 14)
+    def test_closed_inventory_accepts_all_fifteen_distinct_contracts(self):
+        self.assertEqual(len(gate.CASES), 15)
+        self.assertEqual(len(set(gate.CASES)), 15)
         gate.verify_inventory("\n".join(name + ": test" for name in reversed(gate.CASES)))
+
+    def test_fresh_scrub_process_is_bound_to_the_same_actual_daemon(self):
+        self.assertTrue(gate.CASES[-1].endswith("scrub::actual_daemon_fresh_scrub_permissions_tamper_readonly_effects_and_term_restart"))
+        script = (ROOT / "scripts/test-retention-control-clients.sh").read_text()
+        self.assertEqual(script.count('export COGNIVIUM_RETENTION_SCRUB_DAEMON="$daemon"'), 1)
+        self.assertIn('test "$ordinal" = 15', script)
 
     def test_inventory_missing_extra_duplicate_or_wrong_kind_is_rejected(self):
         expected = [name + ": test" for name in gate.CASES]
