@@ -35,6 +35,16 @@ rollback 耐久事件，却没有公开原生编排。现有提交同步在代�
    participant 在 Storage prepare **之前**取得唯一的实际 DurableRecord；不复制
    一套 audit/outbox/提交记录构造器。完成 WAL/Storage/Catalog 后才安装候选。
 
+2026-10-10 实现复核补充（先于加固代码）：安装输入改成独立、字段私有的
+`CertifiedRetentionSwitch`，仅消费已对拍实际 durable coverage 的线性候选产生，
+不能把普通 `OpenedRetentionCandidate` 直接传入切换安装。
+
+替换旧 runtime 时，只在状态锁内移动所有权。旧实例可能拥有很大的 delta，
+不能在 runtime 锁或数据库提交锁内析构它。安装返回不透明 retired ownership，
+由外层 SwitchSession 持有直到提交 guard 释放后再销毁；不以异步裸指针或
+Arc 引用数判定物理回收。测试冻结“锁已可再次获取时旧实例仍存活、外层释放
+后最终销毁”的顺序，旧读者的独立 lease 不受影响。
+
 ## 执行序列与失败语义
 
 短 try-commit：验证身份/限制、原幂等重放、CAS、Ready/Retired 冻结记录与 head，
@@ -85,6 +95,12 @@ L1 原生切换：Ready 激活、双代回滚、业务更新、控制空 delta�
 L2：默认并发相关 projection/runtime/control/Catalog 与直接恢复/backup/reaper
 合同；WAL 失败/异常、Storage prepare 后到期、实际重启原 key 重放。精准
 用例通过后再做此批次，不在每个编辑后启动整个 workspace。
+
+原生激活和回滚各覆盖全部 WAL append 边界与 FullArtifact 候选完成边界的
+独立 Exit/TERM/KILL（各 33、合计 66 场景），用 testkit 的 marker rendezvous
+确认实际进程停在目标边界；忽略的子进程入口不计覆盖。不把内存句柄丢失或
+catch_unwind 冒充操作系统进程故障。扩展现有架构门禁覆盖新增 proof/candidate
+模块，避免新文件绕过依赖约束。
 
 共通提交有变，原管理写与恢复相关结果需重验；未变 SDK 算法证据保留，但
 不能替代新 Engine 组合。冻结源码再执行；记录实际程序 SHA、编译/用例耗时、
