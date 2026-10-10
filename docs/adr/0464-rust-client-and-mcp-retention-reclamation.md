@@ -82,3 +82,14 @@ daemon+MCP+SDK组合case，closed process inventory19→20（不等于全20执�
 冒充真实服务/ARM64 native。沿用Rust1.98.1、GCC14.2.0/原交叉链、jobs2、
 incremental0、ext4 TMPDIR/8GiB保护，冻结候选及runner至具体handle终态。
 不改产品期限/预算/并发/样本，无专门清盘，无云测试，无物理HDD认证冒称。
+
+## 收敛记录
+
+首轮54bb8380的L1因三个路径字面量额外.into()产生E0283，08cd0a17移除
+多余转换后SDK12/MCP8/tool19及两crate strict通过。L2前7个旧client合同
+通过，6项旧HTTP因沙箱loopback EPERM拒绝；同一08cd0a17/原程序在获准
+本机沙箱外精确重测6项全部通过（handle46741），不涉及云。
+准备真实E2E时静态复核发现新夹具用manage-only credential读取health；
+仅改为独立read-key，不扩大管理身份权限。生产/两个crate与runner均未改，
+复用原L1及已通过的13个旧client合同，只续未执行client targets、MCP完整
+及root编译/静态/真实关联进程。该夹具发现不是未执行E2E的运行失败。

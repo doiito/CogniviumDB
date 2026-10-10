@@ -297,7 +297,11 @@ async fn actual_sdk_mcp_plan_terminal_exact_receipts_permissions_audit_and_term_
         assert!(value["physical_progress"].is_null());
     }
     assert_eq!(audit(&http, &base).await, after_audit);
-    let health = sdk.retention_health(Default::default()).await.unwrap();
+    // Management permission deliberately does not imply retention.read.
+    let health = client(&base, "read-key")
+        .retention_health(Default::default())
+        .await
+        .unwrap();
     assert_eq!(health.catalog_active_generation, Some(2));
     assert_eq!(health.runtime_generation, Some(2));
     assert_eq!(health.runtime_durable_head, Some(head + 2));
