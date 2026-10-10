@@ -4,6 +4,11 @@
 
 ## 当前状态摘要（2026-10-10）
 
+ADR-0446已先行设计有界驻留排序：实际旧程序精确strace观察到225次同步、
+其中projection-scratch33次；设计仅消除计划已容纳单run的小输入外排，保留
+最终制品耐久/完整校验。实现与L1/L2待完成，不关闭0445的7项并发失败，见
+[设计](adr/0446-budgeted-resident-retention-sort.md)。
+
 ADR-0445按ba30811b先设计，88d71bce实现原生activate/rollback及线性前缀证明；
 a663cebd先细化不透明安装证书、提交锁外析构与66进程场景，9132cebd加固，
 c74422f5为最终受测生产源码。193不同用例有通过证据（26新/167相关），含
@@ -542,6 +547,7 @@ production全目标/全特性构建于11:17:31 UTC退出0；SDK、C ABI及SDK/da
 | 失败代际耐久废弃 ADR-0403 | 2bf68cc9/a00d4b61先行设计，4bd4ba0e实现；新合同/组件及41项回归通过；后续6d2fc4ae默认Retention3轮各42/1忽略通过，见[耐久I/O验证](RETENTION_DURABILITY_IO_VERIFICATION.md) | 随本批次合入，新组合L3待验；旧两轮默认32通过/1失败保留，不宣称根因修复；公开控制/lease/物理协调仍开放 |
 | 有界构建阶段诊断 ADR-0404 | 9dfd5d33先设计，b00ef04b/ecb01b5b实施；共通4/实际账本4、原期限/默认37、组件/41项回归及严格/交叉/工具通过；ed4a1c29默认3轮及production CPU30对终态0，平均增量66.9627775 ns/条 | 随本批次合入，新组合L3待验；首轮Clippy及冻结漂移拒绝保留；相对简单基线增加3120.4833%，不记产品性能或旧根因关闭 |
 | 全产品生产验收 | 未完成，完整profile仍为 `execution_ready=false` | 原生ARM64/双向互换、物理HDD、真实模型质量/RSS/尾延迟、故障与24h/7d/30d长稳、独立安全门禁等仍开放 |
+| 有界驻留排序 ADR-0446 | Designed：精确实际程序strace已取证；共通shape/ordinal/duplicate内核、冻结单run驻留与原外排选择，见[设计](adr/0446-budgeted-resident-retention-sort.md) | 实现、等价字节/预算/期限/实际源漂移、模块及默认并发L2待验；不取消外排或final同步，不以局部减少工作关闭0445的7失败；HDD/双原生/30对及全部N开放 |
 | Retention原生激活/回滚及前缀证明 ADR-0445 | Implemented / 验收Partial：ba30811b先设计，a663cebd先补安装类型/锁外析构/进程矩阵，最终c74422f5；193不同用例通过（26新/167相关），含66进程和40 WAL嵌套场景、原HTTP两项实际daemon及strict/static/原cross。见[验证及失败](RETENTION_NATIVE_SWITCH_VERIFICATION.md) | 较大默认并发123通过/7失败/4忽略，未关闭，不能以隔离通过冒充L2组合；cold/scrub仍全验证，prefix非磁盘健康证书；新网络/客户端切换、独立catch-up/scrub/reclaim、性能/HDD/双原生/新L3及全部N开放，未合主线/未发布，execution_ready=false |
 | Retention Go/Java管理写 ADR-0443 | Implemented（专项L1/L2通过）：da1dfe83先设计、998f3ba3实施，Go Unicode与有body重发修复；Java最终65e17d93。与0444合计235新/162相关共397不同用例通过，含Go100/vet/race、Java294及真实管理/原读/core重启3项；见[验证](RETENTION_NATIVE_MANAGEMENT_VERIFICATION.md) | 原surface/Unicode/自动重发/401/夹具/TLS取消失败全部保留，Java原main另通过不累计，Go live1跳过不计；84个class52不是Java8原生，未变Rust严格/交叉以SHA/差异复用。其他生命周期及最新L3/production/全部N开放，未合主线/未发布，execution_ready=false |
 | Java单次交换传输 SPI ADR-0444 | Implemented（专项L1/L2通过）：1621e1e0先设计，ae422190分离SPI/DTO、HTTP1 codec、共享有界DNS/deadline和idle池；7b78ad47先补设计/真实TLS反例后65e17d93改为raw TCP优先取消。原401/407正文、actual fresh/reused断连、恶意帧/慢流/真实阻塞write、TLS正负及三实际daemon消费者通过；计数包含在0443共397内，不重复相加，见[验证](RETENTION_NATIVE_MANAGEMENT_VERIFICATION.md) | 默认直连/HTTP1、系统信任根/HTTPS hostname/TLS1.2+，无全局JVM重试设置；一万次有界突变仅1项smoke。Java8原生/长期并发/资源/DNS饱和/完整fuzz/独立安全/TLS性能待验；Go无body安全读底层重试另审计。Rust原cross非原生ARM64，execution_ready=false |
