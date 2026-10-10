@@ -4,6 +4,10 @@
 - 状态：两项精确诊断已执行；原组合失败未关闭；execution_ready=false
 - 前置：[0453验证](../RETENTION_GENERATION_SCRUB_VERIFICATION.md)
 
+后续[ADR-0459](0459-paged-deadline-concurrent-stage-diagnostic.md)补齐一次原默认
+并发阶段/fsync关联：116项通过但未重现旧失败，原根因仍开放；另发现resident
+类型化I/O错误被flatten的独立边界，待确定性反例与设计修复。下文保持原隔离快照。
+
 ## 问题与目标
 
 0453相关paged默认并发116项中两失败：28记录四表external build超过原30秒，

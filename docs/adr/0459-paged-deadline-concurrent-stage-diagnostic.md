@@ -1,6 +1,6 @@
 # ADR-0459：分页期限原并发阶段诊断
 
-- 日期2026-10-10；状态：先行设计，尚无根因修复证明
+- 日期2026-10-10；状态：原并发阶段诊断已执行，尚无原慢尾根因修复证明
 - 前置0453两项失败、0454隔离诊断；execution_ready=false
 
 ## 目标与裁决原则
@@ -55,3 +55,52 @@ run/cleanup、实际等待/其他CPU与调度时间；只有受控证据才设�
 
 原两失败、公开catch-up/reclaim、完整L3/18进程/production、双原生/物理
 HDD/质量/30对/RSS/P99/安全/fuzz/长稳仍开放。不把诊断通过标记为产品完成。
+
+## 实际结果与失败保留
+
+设计0cb92be7，受测e545dbf7，仅测试侧观测与独立诊断工具，无生产策略/
+同步屏障/期限/输入/断言改变。证据target/verification/adr-0459.concurrent.eFSWQpZ2，
+保留完整命令、源/runner/工具/程序摘要、成功Cargo流、paged.gz、原trace、
+阶段输出、I/O PSI和分阶段wall。程序SHA为
+676dcfec29996749fd81c313b87c624642bcb2a3d5898ecf593776add9a530e5。
+
+首runner/handle43413于14:55:51 UTC exit1：工具8、strict及编译已通过，
+但--list --format terse少了原清单末尾summary，字节cmp失败，尚未执行
+产品。116个ID完全相同，不降低inventory检查；续跑resume.sh改回原--list，
+exact cmp成功，复用已核验程序，只执行未完成阶段。handle4074于15:06:16 UTC
+exit0；default/原ARM64 cross/架构/正式文档/格式通过。postflight.py实际exit0，
+仅核对原终态/全部116唯一ID与原inventory/gzip/源码/runner及阶段统计，不
+重跑产品。首失败原样保留，不冒充产品行为失败或重新启动仍活跃的进程。
+
+本次原默认并发116通过/0失败/0ignored，实际harness30.47秒，guard31.040秒；
+工具新增8通过，strict3.040秒、测试编译5.038秒、default3.037秒、cross15.038秒。
+未改RUST_TEST_THREADS，保留原30秒/1秒及全部真实场景。nproc/工具版本/
+持久ext4/jobs2/incremental0/8GiB环境已记录；审批/观察时间不是产品耗时。
+
+关联工具精确处理641对unfinished/resumed，无遗漏；全trace2137次同步累计
+57.390522秒、最大113.213毫秒。累计含不同线程重叠，不等于harness wall。
+14个阶段事件对应三个真实attempt：
+
+| 原场景 | 同步 / 真实阶段结果 |
+|---|---|
+| 28记录四表build、原30秒 | 52次sync/2.499717秒；总阶段2.716203秒；source4→8；成功时剩27.283695秒；其中28个run sync累计1.308102秒 |
+| 原1秒scope、resident | 实际first replay、wait expired、publication return、recover完成；source4→5；返回ARTIFACT_WRITE；阶段1.014222秒，内含1次sync/37.900毫秒，原期限剩0 |
+| 原1秒scope、external | 实际first replay、wait expired、publication return、recover完成；source4→5；返回IO_OPERATION_DEADLINE；阶段1.007129秒，内含4次sync/125.241毫秒，原期限剩0 |
+
+本轮两场均实际生成debt、按新账户恢复并保持旧账户收据不变，原断言均通过。
+scope非sync时间主要含刻意等待到期，不能称为CPU开销；其余间隙仍可能含
+调度/其他I/O/观察。模块前PSI avg10 some/full0.97%，后29.89/29.86%，并非
+0453原75%～80%条件。没有重现旧失败，不能把环境差异当唯一因果或关闭
+旧30秒build/早于replay到期问题，也不无限重跑同候选挑绿。
+
+阶段证据另暴露错误语义风险：resident到期路径返回ARTIFACT_WRITE，而
+external返回IO_OPERATION_DEADLINE。代码审查发现locator scratch writer、
+data/tree emitter及三个range reader直接StableError::new(..., io.to_string())，
+丢弃内嵌StableError code/retryable，并绕过已有common::io_errors::stable_io_error。
+该边界是确定存在的代码问题，确切输入/传播及HTTP效果须新增确定性反例证明，
+不从本trace推断未观察的底层error message。下一单元先设计再修正这些I/O
+错误边界、实际governor预算/期限/容量分类及直接消费者合同；本次不改产品。
+
+诊断开销存在，Virtual Disk不作为物理HDD或SLA；没有删同步、放宽期限/预算/
+并发、专门清盘或上云。原两个失败保持开放、execution_ready=false；不合
+主线/发布。新生产改动后相关结果需按影响失效，旧124项诊断不能当作修复验收。
