@@ -27,6 +27,12 @@ ADR-0456再扩为16项，新增Rust SDK/MCP scrub；本L2一次client/MCP模块�
 
 ### 当前成本与频率判断
 
+ADR-0457新增Python/TS scrub，inventory现为17。本L2两SDK模块及新旧四进程
+通过；沙箱loopback、续跑cwd及保存证明原型夹具失败均保留。仅重测受影响
+项并续未完成链，最后只有TS夹具变化时不重新编译Engine/服务或重跑全部
+SDK。TS文件级退出不足以证明实际case，必须取得明细并扣除live skip；见
+[专项](RETENTION_LANGUAGE_SCRUB_VERIFICATION.md)。完整17项仍待稳定批次L3。
+
 现行verify.sh是完整产品验证入口，不适合作为每次小改动的默认命令；ci.yml
 仍对每次push和PR执行完整双原生quality。[已记录的一轮](INTEGRATION_0401_VERIFICATION.md)
 workspace执行62分49秒、production构建57分47秒，足以说明重型反馈成本。

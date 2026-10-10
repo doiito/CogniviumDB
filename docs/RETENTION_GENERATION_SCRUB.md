@@ -5,7 +5,8 @@
 scrub结果。原生专项通过；相关L2仍有两项失败，见[原生验证](RETENTION_GENERATION_SCRUB_VERIFICATION.md)。
 HTTP已专项接线通过，见[HTTP验证](RETENTION_HTTP_SCRUB_VERIFICATION.md)；
 Rust SDK/MCP也已专项接线，见[客户端验证](RETENTION_SCRUB_CLIENT_VERIFICATION.md)；
-Python/TS/Go/Java新scrub尚待接线，不表示全产品生产就绪。
+Python sync/async及TypeScript也已专项接线，见[验证](RETENTION_LANGUAGE_SCRUB_VERIFICATION.md)；
+Go/Java新scrub尚待接线，不表示全产品生产就绪。
 
 ## 调用
 
@@ -129,4 +130,36 @@ generation及四项资源上限须规范非零u64十进制字符串，deadline_m
 request/limits不能null或含未知/重复字段。输出12个u64字段同样是精确字符串，
 包括零写`"0"`，避免Agent宿主浮点数舍入。工具只读注解并不降低retention.manage
 权限要求，也不允许缓存证明或自动重试；仍只证明不可变base，不证明当前
-overlay或全库健康。Python/TS/Go/Java新scrub接线继续推进。
+overlay或全库健康。Go/Java新scrub接线继续推进。
+
+## Python与TypeScript
+
+同样使用可信system retention.manage凭据，不提供幂等key。Python的同步与
+异步接口返回同一冻结DTO，所有u64字段为精确整数：
+
+```python
+from cogniviumdb import RetentionInspectionLimits, RetentionScrubRequest
+
+proof = client.scrub_retention_generation(
+    1, RetentionScrubRequest(RetentionInspectionLimits(deadline_ms=30000)), timeout=5
+)
+assert proof.full_artifact and proof.scope == "base_artifact"
+# AsyncClient: proof = await async_client.scrub_retention_generation(1)
+```
+
+TypeScript资源上限与报告u64均为bigint，deadlineMs为有界整数number；target
+沿既有规范十进制string/bigint/安全number入口：
+
+```typescript
+const proof = await client.scrubRetentionGeneration(
+  "1", { limits: { maximumMetadataOperations: 1000000n } }, { timeoutMs: 5000 },
+);
+if (proof.scope !== "base_artifact" || !proof.fullArtifact) throw new Error("not a base proof");
+```
+
+省略请求采用原五项有限默认，不接受null limits或额外身份/key/approval。
+TS request/limits/options在首个await前closed快照；非法字段/访问器/symbol/
+非普通原型拒绝而非静默忽略。两语言检查成功目标、完整性、零写及原请求
+预算；每次真实传输、不缓存或重试。网络期限仅收紧配置、不改body deadline，
+超时/取消不表示后台检查已停。详细合同与参数见各[Python](../sdk/python/README.md#fresh-retention-base-inspection)/
+[TypeScript](../sdk/typescript/README.md#fresh-retention-base-inspection) SDK指南。

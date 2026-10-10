@@ -4,7 +4,12 @@
 - 服务特性补充设计/配置反例6deeb054，最终实现/受测2f8edda4
 - 本工具单元L1/L2通过；尚未执行新production组合/完整L3或远程双原生；execution_ready=false
 
-当前ADR-0456进一步扩为16项，新增Rust SDK/MCP scrub及同一普通MCP程序
+当前ADR-0457再扩为17项，新增Python sync/async与TS scrub及相同普通daemon/
+冻结SDK绑定；16工具及新旧四进程专项通过，完整17项组合待L3，见
+[最新语言专项](RETENTION_LANGUAGE_SCRUB_VERIFICATION.md)。下文16/15/14项为
+相应历史快照，不回写为17项已执行。
+
+此前ADR-0456进一步扩为16项，新增Rust SDK/MCP scrub及同一普通MCP程序
 绑定；15工具合同与新旧五进程专项通过，完整16项组合仍待L3，见
 [最新客户端专项](RETENTION_SCRUB_CLIENT_VERIFICATION.md)。下文0455/0452
 是历史inventory与实际验收快照，不回写成全16项已经执行。

@@ -83,6 +83,7 @@ single-generation/health reads are capped at 2048 bytes. Malformed or ambiguous 
 again; no key, approval, tenant/path injection, retry, cached proof or repair is implied.
 
 ```ts
+const controller = new AbortController();
 const proof = await client.scrubRetentionGeneration(
   "1", { limits: { deadlineMs: 30000, maximumMetadataOperations: 1000000n } },
   { timeoutMs: 5000, signal: controller.signal },

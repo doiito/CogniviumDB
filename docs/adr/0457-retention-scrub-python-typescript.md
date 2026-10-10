@@ -1,6 +1,6 @@
 # ADR-0457：Python与TypeScript的显式代际scrub
 
-- 日期2026-10-10；状态：设计，先于实现
+- 日期2026-10-10；状态：已实现，本单元L1/L2通过，完整产品尚未验收
 - 前置0453/0455/0456；完整目标不变，execution_ready=false
 
 ## 计划与公共合同
@@ -62,3 +62,7 @@ root strict/default/原cross/static；普通daemon重建并记录Cargo实际身�
 冻结候选/runner/程序摘要后执行并记录实际case、忽略/未执行与编译/执行wall。
 固定Rust1.98.1/原GCC及ARM64链、jobs2/incremental0、8GiB容量保护、持久
 ext4 TMPDIR；不专门清盘/上云，不改原期限/预算/样本数或用户main改动。
+
+最终实现7b3d6d46，仅TS保存证明夹具49accb28修正；327不同合同通过（28新/
+299相关），两项未配置live跳过不计。原沙箱/cwd/原型夹具失败保留，按影响
+续跑未完成项并复用未变生产代码/程序证据。详见[验证](../RETENTION_LANGUAGE_SCRUB_VERIFICATION.md)。
