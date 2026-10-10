@@ -114,6 +114,9 @@ func (client *Client) sendEncoded(ctx context.Context, endpoint Endpoint, encode
 	if err != nil {
 		return nil, invalidRequest(err.Error())
 	}
+	// An idempotency header otherwise makes buffered POSTs replayable by net/http.
+	// Unknown outcomes must be returned for explicit caller-controlled recovery.
+	request.GetBody = nil
 	request.Header.Set("Authorization", "Bearer "+client.config.bearerToken)
 	request.Header.Set("Accept", "application/json")
 	request.Header.Set("User-Agent", client.config.userAgent)

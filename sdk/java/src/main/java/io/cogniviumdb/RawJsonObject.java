@@ -7,6 +7,7 @@ import java.nio.charset.StandardCharsets;
 
 /** Bounded syntax-only validation: no DOM, numeric conversion or duplicate-key rewriting. */
 final class RawJsonObject {
+    private static final String[] LITERALS = {"true", "false", "null"};
     private final String input;
     private int position;
     private RawJsonObject(String value) { input = value; }
@@ -49,7 +50,7 @@ final class RawJsonObject {
             }
         }
         if (current == '"') { string(); return; }
-        for (String literal : new String[] {"true", "false", "null"}) {
+        for (String literal : LITERALS) {
             if (input.startsWith(literal, position)) { position += literal.length(); return; }
         }
         consume('-');

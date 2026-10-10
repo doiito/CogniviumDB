@@ -75,6 +75,8 @@ public final class CogniviumClient implements AutoCloseable {
             }
             if (jsonBody != null) {
                 connection.setDoOutput(true);
+                // Do not buffer a replayable POST after an uncertain connection failure.
+                connection.setFixedLengthStreamingMode(jsonBody.length);
                 connection.setRequestProperty("Content-Type", "application/json");
                 String key = options.idempotencyKey();
                 if (key != null) {
