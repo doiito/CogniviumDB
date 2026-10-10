@@ -1,8 +1,10 @@
 # ADR-0451：Go/Java显式CAS切换
 
 - 日期：2026-10-10
-- 状态：先行设计，待实施/专项验收；完整产品execution_ready=false
+- 状态：Implemented，专项L1/L2通过；完整产品execution_ready=false
 - 前置：0443/0444单次管理传输、0448 HTTP切换、0449共同fixture、0450语言切换
+- 先行设计7f397eb1，实施08bc09f8，持久化补充设计a60a194d，最终cefa4dce；
+  [580不同用例、全部反例与实际进程证据](../RETENTION_GO_JAVA_SWITCH_VERIFICATION.md)
 
 ## 模块与请求
 

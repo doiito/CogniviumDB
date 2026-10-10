@@ -211,7 +211,15 @@ TypeScript对应`activateRetentionGeneration`/`rollbackRetentionGeneration`，
 tail安全number。两者复用原管理credential、幂等key及单次有限传输；null仅首次
 activate，rollback非null，禁止自动刷新CAS。完整形态见两个包README，
 设计/284不同用例/真实进程及TERM证据见[语言专项](RETENTION_LANGUAGE_SWITCH_VERIFICATION.md)。
-Go/Java切换helper仍待接线，不能将本节视为全部语言完成。
+Go使用`NewRetentionSwitchRequest(expectedActive)`显式构造请求：nil参数仅首次
+activate，零值/nil request拒绝；`ActivateRetentionGeneration`与
+`RollbackRetentionGeneration`及WithOptions版本共享原管理合同。请求支持
+严格JSON持久化，必须保存完整CAS/limits与原key，不能仅保存目标。
+Java使用不可变`RetentionSwitchRequest(BigInteger expectedActive)`及
+`RetentionSwitchLimits`，nullable参数显式首次激活；两操作分别提供BigInteger/
+canonical String目标与key/RequestOptions重载。完整形态见Go/Java包README。
+五SDK/MCP均已专项接线，Go/Java的580不同用例及实际TERM证据见
+[最新专项](RETENTION_GO_JAVA_SWITCH_VERIFICATION.md)；常规组合门禁与批次L3仍待交付。
 
 独立公开catch-up/reclaim/scrub继续推进；
 完整集成、production、双原生/物理HDD、性能/安全/长稳认证仍按需求矩阵执行。
