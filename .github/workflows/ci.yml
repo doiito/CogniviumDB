@@ -82,6 +82,8 @@ jobs:
         run: ./scripts/check-mcp-server.sh
       - name: Run MCP adapter E2E on the native architecture
         run: ./scripts/test-mcp-server-e2e.sh
+      - name: Verify Retention lifecycle across HTTP, five SDKs and MCP on the native architecture
+        run: ./scripts/test-retention-control-clients.sh
       - name: Run isolated publication fault and process recovery gates
         run: ./scripts/test-publication-faults.sh
       - name: Check out pinned previous writer for downgrade rejection

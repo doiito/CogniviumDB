@@ -5,7 +5,7 @@ from pathlib import PurePath
 import sys
 
 MAX_LINE_CHARACTERS = 1024 * 1024
-KINDS = {"binary", "bin-test", "integration-test", "ffi-libraries"}
+KINDS = {"binary", "bin-test", "lib-test", "integration-test", "ffi-libraries"}
 
 
 def unique_object(pairs):
@@ -56,19 +56,22 @@ def select(stream, name, kind, *, detailed=False):
             raise ValueError("artifact target is absent")
         if target.get("name") != name:
             continue
-        expected_kind = "test" if kind == "integration-test" else "bin"
+        expected_kind = {"integration-test": "test", "lib-test": "lib"}.get(kind, "bin")
         kinds = target.get("kind")
         if not isinstance(kinds, list):
             raise ValueError("artifact target kind is absent")
         if kind == "ffi-libraries":
             if not {"cdylib", "staticlib"}.issubset(kinds):
                 continue
+        elif kind == "lib-test":
+            if not {"lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro"}.intersection(kinds):
+                continue
         elif expected_kind not in kinds:
             continue
         profile = message.get("profile")
         if not isinstance(profile, dict):
             raise ValueError("artifact profile is absent")
-        if profile.get("test") is not (kind in {"bin-test", "integration-test"}):
+        if profile.get("test") is not (kind in {"bin-test", "lib-test", "integration-test"}):
             continue
         files = message.get("filenames")
         if not isinstance(files, list):

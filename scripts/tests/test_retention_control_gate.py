@@ -3,12 +3,14 @@
 import io
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(ROOT / "scripts/lib"))
 import cargo_artifact
+import retention_control_gate as gate
 
 
 class RetentionControlSurfaceTests(unittest.TestCase):
@@ -27,6 +29,69 @@ class RetentionControlSurfaceTests(unittest.TestCase):
         self.assertEqual((ROOT / "scripts/verify.sh").read_text().count(invocation), 1)
         self.assertEqual((ROOT / ".github/workflows/ci.yml").read_text().count(invocation), 1)
         self.assertTrue((ROOT / invocation).is_file())
+
+
+class RetentionControlResultTests(unittest.TestCase):
+    def result(self, name=None):
+        name = name or gate.CASES[0]
+        return (f"\nrunning 1 test\nRETENTION before PASS\nRETENTION after PASS\n"
+                f"test {name} ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; "
+                "0 measured; 747 filtered out; finished in 2.05s\n")
+
+    def test_closed_inventory_accepts_all_fourteen_distinct_contracts(self):
+        self.assertEqual(len(gate.CASES), 14)
+        self.assertEqual(len(set(gate.CASES)), 14)
+        gate.verify_inventory("\n".join(name + ": test" for name in reversed(gate.CASES)))
+
+    def test_inventory_missing_extra_duplicate_or_wrong_kind_is_rejected(self):
+        expected = [name + ": test" for name in gate.CASES]
+        for lines in [expected[:-1], expected + [gate.PREFIX + "unexpected: test"],
+                      expected + expected[:1], expected[:-1] + [gate.CASES[-1] + ": benchmark"]]:
+            with self.subTest(lines=len(lines)), self.assertRaises(ValueError):
+                gate.verify_inventory("\n".join(lines))
+
+    def test_result_accepts_each_exact_non_skipped_contract(self):
+        for name in gate.CASES:
+            with self.subTest(name=name):
+                gate.verify_result(name, self.result(name))
+
+    def test_zero_ignored_failed_or_duplicate_results_are_rejected(self):
+        original = self.result()
+        for text in [original.replace("1 passed", "0 passed"),
+                     original.replace("0 ignored", "1 ignored"),
+                     original.replace("0 failed", "1 failed"),
+                     original.replace(" ... ok", " ... ignored"),
+                     original + original, original.replace("running 1 test", "running 0 tests"),
+                     original.replace(gate.CASES[0], gate.CASES[1]),
+                     original.replace("test result: ok.", "test result: FAILED.")]:
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                gate.verify_result(gate.CASES[0], text)
+
+    def test_wrong_or_absent_summary_and_unregistered_case_are_rejected(self):
+        for text in [self.result().split("test result:")[0],
+                     self.result().replace("0 measured", "1 measured"),
+                     self.result().replace("finished in 2.05s", "finished in NaNs")]:
+            with self.assertRaises(ValueError):
+                gate.verify_result(gate.CASES[0], text)
+        with self.assertRaises(ValueError):
+            gate.verify_result(gate.PREFIX + "unknown", self.result())
+
+    def test_output_bytes_are_bounded_and_utf8_is_strict(self):
+        with tempfile.TemporaryDirectory(prefix="retention-gate-test-") as directory:
+            path = Path(directory) / "output"
+            path.write_bytes(b"a" * gate.MAX_OUTPUT_BYTES)
+            self.assertEqual(len(gate.bounded_text(path)), gate.MAX_OUTPUT_BYTES)
+            path.write_bytes(b"a" * (gate.MAX_OUTPUT_BYTES + 1))
+            with self.assertRaises(ValueError):
+                gate.bounded_text(path)
+            path.write_bytes(b"\xff")
+            with self.assertRaises(UnicodeError):
+                gate.bounded_text(path)
+
+    def test_unknown_cli_is_rejected(self):
+        for arguments in [[], ["skip"], ["result"], ["inventory", "a", "b"]]:
+            with self.assertRaises(ValueError):
+                gate.main(arguments)
 
 
 if __name__ == "__main__":

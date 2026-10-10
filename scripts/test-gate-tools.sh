@@ -64,6 +64,7 @@ done
 unset -f cargo
 python3 ./scripts/tests/test_cargo_artifacts.py
 python3 ./scripts/tests/test_cargo_artifacts_real.py
+python3 ./scripts/tests/test_retention_control_gate.py
 python3 ./scripts/tests/test_capacity_guard.py
 python3 ./scripts/tests/test_sparse_pair_launch.py
 python3 ./scripts/tests/test_sparse_pair_acceptance.py

@@ -93,6 +93,24 @@ class CargoArtifactTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 PARSER.select(io.StringIO(text), "witness", "binary")
 
+    def test_lib_test_rejects_normal_library_and_other_harnesses(self):
+        library = artifact("/build/deps/witness-lib", test=True, kind=["lib"])
+        normal = artifact("/build/deps/libwitness.rlib", kind=["lib"])
+        normal["executable"] = None
+        binary = artifact("/build/deps/witness-bin", test=True)
+        integration = artifact("/build/deps/witness-integration", test=True, kind=["test"])
+        self.assertEqual(self.parse(normal, binary, integration, library, DONE, kind="lib-test"), library["executable"])
+        ffi_harness = artifact("/build/deps/ffi-test", test=True, kind=["cdylib", "staticlib"])
+        self.assertEqual(self.parse(ffi_harness, DONE, kind="lib-test"), ffi_harness["executable"])
+        for other in [normal, binary, integration]:
+            with self.assertRaises(ValueError):
+                self.parse(other, DONE, kind="lib-test")
+        self.assertEqual(self.parse(library, binary, DONE, kind="bin-test"), binary["executable"])
+        with self.assertRaises(ValueError):
+            self.parse(library, artifact("/build/deps/other-lib", test=True, kind=["lib"]), DONE, kind="lib-test")
+        with self.assertRaises(ValueError):
+            self.parse(library, {"reason":"build-finished", "success":False}, kind="lib-test")
+
     def test_unsafe_and_unbound_paths_are_rejected(self):
         for path in ["relative/witness", "/build/../witness", "/build/line\nname", "/build/nul\0name", ""]:
             with self.assertRaises(ValueError):

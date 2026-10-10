@@ -37,7 +37,7 @@ crate-type = ["cdylib", "staticlib"]
 inherits = "release"
 ''', encoding="utf-8")
             (project / "src/main.rs").write_text('fn main() { println!("artifact witness"); }\n', encoding="utf-8")
-            (project / "src/lib.rs").write_text('pub fn witness() -> u32 { 7 }\n', encoding="utf-8")
+            (project / "src/lib.rs").write_text('pub fn witness() -> u32 { 7 }\n#[test] fn library_contract() { assert_eq!(witness(), 7); }\n', encoding="utf-8")
             (project / "tests/probe.rs").write_text('#[test] fn witness() { assert_eq!(7, 7); }\n', encoding="utf-8")
             env = os.environ.copy()
             env.pop("CARGO_TARGET_DIR", None)
@@ -81,6 +81,12 @@ inherits = "release"
             self.assertEqual(ffi, shared / "production")
             self.assertTrue((ffi / "libwitness_lib.so").is_file())
             self.assertTrue((ffi / "libwitness_lib.a").is_file())
+            # A cdylib/staticlib crate's test artifact is also selectable as a
+            # library harness; Cargo reports those crate types rather than lib.
+            library = build("witness_lib", "lib-test")
+            self.assertEqual(library.parent, shared / "production/deps")
+            run = subprocess.run([str(library), "--exact", "library_contract"], check=True, capture_output=True, text=True)
+            self.assertIn("1 passed", run.stdout)
 
 
 if __name__ == "__main__":

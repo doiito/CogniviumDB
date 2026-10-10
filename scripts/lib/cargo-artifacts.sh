@@ -22,6 +22,7 @@ cognivium_cargo_artifact() (
   case "${kind}" in
     binary) operation=(build --bin "${target}") ;;
     bin-test) operation=(test --no-run --bin "${target}") ;;
+    lib-test) operation=(test --no-run --lib) ;;
     integration-test) operation=(test --no-run --test "${target}") ;;
     ffi-libraries) operation=(build --lib) ;;
     *) echo 'cargo artifact: unsupported target kind' >&2; exit 2 ;;
