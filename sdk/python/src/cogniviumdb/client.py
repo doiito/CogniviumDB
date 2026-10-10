@@ -67,6 +67,7 @@ from .retention_models import (
     RetentionHealthResponse,
     RetentionReadRequest,
 )
+from .retention_switch import switch_command
 from .retention_write import (
     build_command,
     decode_write,
@@ -78,6 +79,7 @@ from .retention_write_models import (
     RetentionBuildRequest,
     RetentionFailRequest,
     RetentionRegisterRequest,
+    RetentionSwitchRequest,
     RetentionWriteResponse,
 )
 from .retrieval import parse_evidence_bundle
@@ -195,6 +197,38 @@ class Client:
     ) -> RetentionWriteResponse:
         return self._retention_write(
             fail_command(generation, request), "failed", generation, idempotency_key, timeout
+        )
+
+    def activate_retention_generation(
+        self,
+        generation: int,
+        request: RetentionSwitchRequest,
+        *,
+        idempotency_key: str,
+        timeout: float | None = None,
+    ) -> RetentionWriteResponse:
+        return self._retention_write(
+            switch_command(generation, request, rollback=False),
+            "active",
+            generation,
+            idempotency_key,
+            timeout,
+        )
+
+    def rollback_retention_generation(
+        self,
+        generation: int,
+        request: RetentionSwitchRequest,
+        *,
+        idempotency_key: str,
+        timeout: float | None = None,
+    ) -> RetentionWriteResponse:
+        return self._retention_write(
+            switch_command(generation, request, rollback=True),
+            "active",
+            generation,
+            idempotency_key,
+            timeout,
         )
 
     def _retention_write(

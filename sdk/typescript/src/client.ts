@@ -1,6 +1,7 @@
 import { decodeResponse, prepareRequest, prepareEncodedRequest, type RequestOptions } from "./core.js";
 import { registerCommand, buildCommand, failCommand, parseReceipt, validateWriteKey } from "./retention-write.js";
-import type { RetentionRegisterRequest, RetentionBuildRequest, RetentionFailRequest, RetentionWriteResponse } from "./retention-write-models.js";
+import type { RetentionRegisterRequest, RetentionBuildRequest, RetentionFailRequest, RetentionSwitchRequest, RetentionWriteResponse } from "./retention-write-models.js";
+import { switchCommand } from "./retention-switch.js";
 import type { ClientConfig } from "./config.js";
 import {
   ACK_OUTBOX,
@@ -121,6 +122,14 @@ export class Client {
 
   async failRetentionGeneration(generation: bigint | string | number, request: RetentionFailRequest, options: MutationOptions): Promise<RetentionWriteResponse> {
     return this.#retentionWrite(failCommand(generation, request), "failed", options, generationId(generation));
+  }
+
+  async activateRetentionGeneration(generation: bigint | string | number, request: RetentionSwitchRequest, options: MutationOptions): Promise<RetentionWriteResponse> {
+    return this.#retentionWrite(switchCommand(generation, request, false), "active", options, generationId(generation));
+  }
+
+  async rollbackRetentionGeneration(generation: bigint | string | number, request: RetentionSwitchRequest, options: MutationOptions): Promise<RetentionWriteResponse> {
+    return this.#retentionWrite(switchCommand(generation, request, true), "active", options, generationId(generation));
   }
 
   async #retentionWrite(command: readonly [Endpoint, Uint8Array], state: RetentionWriteResponse["state"], options: MutationOptions, generation?: bigint): Promise<RetentionWriteResponse> {

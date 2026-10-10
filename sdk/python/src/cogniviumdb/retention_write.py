@@ -198,7 +198,7 @@ def parse_receipt(body: bytes, state: str, generation: int | None) -> RetentionW
         raise ProtocolError("invalid original retention receipt")
     return RetentionWriteResponse(
         identity,
-        cast(Literal["building", "ready", "failed"], state),
+        cast(Literal["building", "ready", "failed", "active"], state),
         commit,
         trace,
         _boolean(item, "idempotent_replay", "receipt"),

@@ -75,6 +75,8 @@ from .retention_write_models import (
     RetentionBuildRequest,
     RetentionFailRequest,
     RetentionRegisterRequest,
+    RetentionSwitchLimits,
+    RetentionSwitchRequest,
     RetentionWriteResponse,
 )
 from .transport import (
@@ -150,6 +152,8 @@ __all__ = [
     "RetentionReadRequest",
     "RetentionRegisterRequest",
     "RetentionRuntimePhase",
+    "RetentionSwitchLimits",
+    "RetentionSwitchRequest",
     "RetentionWriteResponse",
     "RetrievalMode",
     "RetrievalTrace",

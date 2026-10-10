@@ -21,10 +21,22 @@ export interface RetentionFailRequest {
 }
 export interface RetentionWriteResponse {
   readonly generation: bigint;
-  readonly state: "building" | "ready" | "failed";
+  readonly state: "building" | "ready" | "failed" | "active";
   readonly commitSeq: bigint;
   readonly traceId: string;
   readonly idempotentReplay: boolean;
+}
+export interface RetentionSwitchLimits {
+  readonly deadlineMs?: number;
+  readonly maximumCandidates?: bigint;
+  readonly maximumLogicalIoBytes?: bigint;
+  readonly maximumDeviceIoBytes?: bigint;
+  readonly maximumMetadataOperations?: bigint;
+  readonly maximumTailCommits?: number;
+}
+export interface RetentionSwitchRequest {
+  readonly expectedActive: bigint | string | number | null;
+  readonly limits?: RetentionSwitchLimits;
 }
 export interface RetentionBuildIoProgress {
   readonly admittedDataBytes: bigint;

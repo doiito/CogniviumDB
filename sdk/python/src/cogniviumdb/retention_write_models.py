@@ -33,9 +33,25 @@ class RetentionFailRequest:
 
 
 @dataclass(frozen=True)
+class RetentionSwitchLimits:
+    deadline_ms: int = 30_000
+    maximum_candidates: int = 10_000_000
+    maximum_logical_io_bytes: int = 128 * 1024**3
+    maximum_device_io_bytes: int = 256 * 1024**3
+    maximum_metadata_operations: int = 1_000_000
+    maximum_tail_commits: int = 64
+
+
+@dataclass(frozen=True)
+class RetentionSwitchRequest:
+    expected_active: int | None
+    limits: RetentionSwitchLimits = field(default_factory=RetentionSwitchLimits)
+
+
+@dataclass(frozen=True)
 class RetentionWriteResponse:
     generation: int
-    state: Literal["building", "ready", "failed"]
+    state: Literal["building", "ready", "failed", "active"]
     commit_seq: int
     trace_id: str
     idempotent_replay: bool

@@ -17,7 +17,7 @@ const LIMITS = [
   ["maximumMetadataOperations", "maximum_metadata_operations", 1_000_000n],
 ] as const;
 
-function snapshot(value: unknown, fields: readonly string[]): Record<string, unknown> {
+export function snapshot(value: unknown, fields: readonly string[]): Record<string, unknown> {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return invalid();
   const prototype: unknown = Object.getPrototypeOf(value);
   if (prototype !== null && prototype !== Object.prototype) return invalid();
@@ -30,12 +30,12 @@ function snapshot(value: unknown, fields: readonly string[]): Record<string, unk
   }
   return result;
 }
-function endpoint(operation: string, generation?: bigint): Endpoint {
+export function endpoint(operation: string, generation?: bigint): Endpoint {
   const path = "/v1/retention/generations" + (generation === undefined ? "" : `/${generation}/${operation}`);
   return Object.freeze({ name:`retention_${operation}`, method:"POST", pathAndQuery:path,
     body:"required", requiresIdempotency:true, response:"json", maxResponseBytes:4096 });
 }
-function deadline(value: unknown, fallback: number, maximum: number): bigint {
+export function deadline(value: unknown, fallback: number, maximum: number): bigint {
   if (value === undefined) value = fallback;
   if (typeof value !== "number") return invalid();
   return BigInt(bound(value, 1, maximum));
