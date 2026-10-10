@@ -56,6 +56,24 @@ async fn checked_json(
     response: Result<reqwest::Response, reqwest::Error>,
     maximum: usize,
 ) -> Result<serde_json::Value, String> {
+    checked_json_contract(response, maximum, true).await
+}
+
+pub(super) async fn ordinary_json(
+    response: Result<reqwest::Response, reqwest::Error>,
+    operation: &'static str,
+    maximum: usize,
+) -> serde_json::Value {
+    checked_json_contract(response, maximum, false)
+        .await
+        .unwrap_or_else(|error| panic!("HTTP {operation}: {error}"))
+}
+
+async fn checked_json_contract(
+    response: Result<reqwest::Response, reqwest::Error>,
+    maximum: usize,
+    retention_cache_contract: bool,
+) -> Result<serde_json::Value, String> {
     let response = response.map_err(|error| transport(&error))?;
     let status = response.status();
     let length = response
@@ -74,10 +92,11 @@ async fn checked_json(
         };
         return Err(format!("status={} error={summary}", status.as_u16()));
     }
-    if response
-        .headers()
-        .get("cache-control")
-        .is_none_or(|value| value != "no-store")
+    if (retention_cache_contract
+        && response
+            .headers()
+            .get("cache-control")
+            .is_none_or(|value| value != "no-store"))
         || response
             .headers()
             .get(crate::api::PROTOCOL_VERSION_HEADER)
@@ -184,5 +203,50 @@ mod tests {
                 .unwrap_err();
             assert!(!error.contains("SECRET"));
         }
+    }
+
+    #[tokio::test]
+    async fn ordinary_success_does_not_invent_cache_contract_or_relax_protocol_lengths_and_redaction()
+     {
+        fn public(status: u16, body: &str, length: Option<usize>) -> reqwest::Response {
+            let mut response = response(status, body, length);
+            response.headers_mut().remove("cache-control");
+            response
+        }
+        assert!(
+            checked_json(Ok(public(200, "{}", Some(2))), 2048)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            checked_json_contract(Ok(public(200, "{}", Some(2))), 2048, false)
+                .await
+                .unwrap(),
+            serde_json::json!({})
+        );
+        let mut wrong_version = public(200, "{}", Some(2));
+        wrong_version
+            .headers_mut()
+            .remove(crate::api::PROTOCOL_VERSION_HEADER);
+        assert!(
+            checked_json_contract(Ok(wrong_version), 2048, false)
+                .await
+                .is_err()
+        );
+        for (body, length) in [
+            ("{}", None),
+            ("{}", Some(3)),
+            ("SECRET", Some(6)),
+            ("{}", Some(2049)),
+        ] {
+            let error = checked_json_contract(Ok(public(200, body, length)), 2048, false)
+                .await
+                .unwrap_err();
+            assert!(!error.contains("SECRET"));
+        }
+        let error = checked_json_contract(Ok(public(503, "SECRET", Some(6))), 2048, false)
+            .await
+            .unwrap_err();
+        assert!(error.contains("status=503") && !error.contains("SECRET"));
     }
 }

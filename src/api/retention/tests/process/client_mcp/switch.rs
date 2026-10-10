@@ -162,7 +162,7 @@ async fn actual_sdk_mcp_switch_cas_raw_duplicates_audit_and_term_replay() {
         let health = super::super::read(&readiness, &base, "/v1/retention/health").await;
         assert_eq!(health["catalog_revision"], 2);
         assert_eq!(health["catalog_active_generation"], Value::Null);
-        let readiness_state = super::super::diagnostics::json(
+        let readiness_state = super::super::diagnostics::ordinary_json(
             readiness.get(format!("{base}/health/ready")).send().await,
             "readiness",
             2048,
@@ -284,7 +284,7 @@ async fn actual_sdk_mcp_switch_cas_raw_duplicates_audit_and_term_replay() {
         .bearer_auth("owner-key")
         .send()
         .await;
-    let audit = super::super::diagnostics::json(response, "audit", 131072).await;
+    let audit = super::super::diagnostics::ordinary_json(response, "audit", 131072).await;
     let audit: Vec<crate::model::AuditEvent> = serde_json::from_value(audit).unwrap();
     for (commit, action) in [(4, "activate"), (7, "activate"), (8, "rollback")] {
         let event = audit
