@@ -73,6 +73,13 @@ null不是零，观测不是提交证明；缺失与非法独立区别，原错�
 Unicode escape检查（有效pair保留），不放宽现有语法/深度/计数帽；不用于原
 provider options语法验证。影响包含原Go读取，纳入全部Go及原读取进程L2。
 
+实施前transport复核：仅一次SDK send不证明底层没有重放。补独立真实回环
+“服务端读完body后断连”反例，并绑定旧实际Go源码/Java class；若确认重发，
+Go共通sender清除GetBody以禁止带body请求的transport重放，Java共通execute
+使用固定长度streaming避免缓冲body自动重发。不得全局修改JVM/环境、deadline、
+key或服务端幂等语义；新旧全部SDK合同/真实进程需L2。不确定结果仍由调用方
+持原键显式重放，此处不自动改状态，也不把实际服务端幂等当隐式重试授权。
+
 ## 验证与证据卡
 
 - L1：两实际旧surface反例；共享v1-retention-write.json三命令/MAX/原状态/
