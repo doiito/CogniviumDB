@@ -4,6 +4,11 @@
 - 服务特性补充设计/配置反例6deeb054，最终实现/受测2f8edda4
 - 本工具单元L1/L2通过；尚未执行新production组合/完整L3或远程双原生；execution_ready=false
 
+后续ADR-0455已将closed inventory14扩为15，新增HTTP scrub及同一普通daemon
+绑定；14工具合同与新旧五HTTP专项通过，完整扩展15项组合尚待L3，见
+[HTTP专项](RETENTION_HTTP_SCRUB_VERIFICATION.md)。下文保留原2f8edda4的14项
+实际结果，不把本次inventory核验或局部执行回写成全15项通过。
+
 ## 交付范围
 
 [ADR-0452](adr/0452-retention-control-client-integration-gate.md)补齐手工专项与

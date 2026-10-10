@@ -17,6 +17,10 @@
 该入口属于稳定批次组合/L3，不加入每次SDK组件检查；不改变现有CI触发频率，
 也不表示新完整L3或远程双原生已通过，详见[验证](RETENTION_CONTROL_CLIENT_GATE_VERIFICATION.md)。
 
+ADR-0455进一步将closed inventory扩为15项，增加HTTP显式scrub；本单元L2
+只实际执行新scrub与原四HTTP，不重跑无影响的十项客户端组合。完整15项在
+稳定批次L3执行，不将inventory核验或ignored计作已执行，见[专项](RETENTION_HTTP_SCRUB_VERIFICATION.md)。
+
 ### 当前成本与频率判断
 
 现行verify.sh是完整产品验证入口，不适合作为每次小改动的默认命令；ci.yml

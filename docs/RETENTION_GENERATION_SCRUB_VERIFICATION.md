@@ -7,6 +7,9 @@
 - 分支：feat/retention-runtime-spi；未合主线/未发布，execution_ready=false
 - 用法：[显式完整校验](RETENTION_GENERATION_SCRUB.md)
 
+后续ADR-0455已独立实现并验证HTTP scrub，见[HTTP专项](RETENTION_HTTP_SCRUB_VERIFICATION.md)。
+下文保留3f752559原生单元当时的结果与未接线快照，不重写旧失败或程序身份。
+
 ## 范围与模块
 
 control-api的inspection合同、Engine共通inspection准备会话、scrub编排与

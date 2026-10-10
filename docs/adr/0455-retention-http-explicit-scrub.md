@@ -1,6 +1,6 @@
 # ADR-0455：Retention HTTP显式代际完整校验
 
-- 日期：2026-10-10；状态：先行设计，待实现/专项验证
+- 日期：2026-10-10；状态：已实现，HTTP单元L1/L2通过，完整产品仍未验收
 - 前置：0453原生scrub、0447 blocking dispatch、0448有限错误内核
 - 原0453/0454并发期限失败仍开放；execution_ready=false
 
@@ -66,3 +66,7 @@ L2一次默认并发Retention API（原读取/write/build/switch/failure/dispatc
 新真实scrub进程case加入原closed Retention门禁，14扩为15，沿用默认服务
 features与实际程序身份核验；只增加SCRUB_DAEMON接线及对应工具合同，不使
 本次L2默认执行原全SDK/MCP14项。后续L3会完整执行扩展后的15项。
+
+最终受测edb9678d，113不同合同通过（12新/101相关），原失败保留，详见
+[HTTP验证记录](../RETENTION_HTTP_SCRUB_VERIFICATION.md)。五SDK/MCP新scrub、
+原组合期限根因及完整L3/N继续开放，execution_ready=false。
