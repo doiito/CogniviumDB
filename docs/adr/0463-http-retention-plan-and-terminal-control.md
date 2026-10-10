@@ -1,6 +1,6 @@
 # ADR-0463：Retention规划与显式终态HTTP控制
 
-- 日期：2026-10-11；状态：先行设计，实施中
+- 日期：2026-10-11；状态：HTTP单元实施并通过专项L1/L2，完整产品未验收
 - 基线：8d28cc21；原始完整方案/ADR-0387及生产硬门禁不缩减
 
 ## 计划及影响
@@ -17,7 +17,7 @@ digest/path/head等附加控制；只能真正system的retention.manage。身份
 deny跨租户全部拒绝。规划也需管理身份，不扩大只读角色权限。
 
 复用现有严格provider-neutral原生请求DTO及read_body：唯一JSON Content-Type、
-服务max_body与64KiB合同帽取min、先支付输入工作费、未知/重复字段及不精确
+服务max_body与既有64KiB+512字节合同帽取min、先支付输入工作费、未知/重复字段及不精确
 u64拒绝。先解析才能得知请求期限，但从handler开始计时，读体/解析/排队/
 原生工作/成功编码消耗同一个绝对deadline，不阶段重置、不后台自动重试。
 
@@ -108,3 +108,13 @@ Virtual Disk不是物理HDD，不将软件通过冒充性能/安全/真实长稳
 reopen_readonly，真实binding→独立Store pin抽至共通cfg(test) fixture（原生
 plan也复用），HTTP已有error helper只开放给同级测试。该测试接线修正后先
 续root原缺失反例/新增合同/strict，已通过且未变DTO2不重复当新增成绩。
+
+## 实施结果
+
+最终661e82ea冻结验收通过：137不同case（18新/119相关），HTTP67/原生
+terminal13/plan7/API28/tool18及四普通daemon HTTP；ignored1不计。旧三404
+及首轮私有测试引用编译失败保留；strict/default/原cross/static通过。新
+普通daemon组合真实TERM重放两操作原逻辑收据、null物理进展与旧token409。
+见[使用合同](../RETENTION_HTTP_RECLAMATION.md)及
+[验证](../RETENTION_HTTP_RECLAMATION_VERIFICATION.md)。后续五SDK/MCP、
+独立catch-up及原全部L3/N继续推进，不将本单元当完整生命周期生产认证。

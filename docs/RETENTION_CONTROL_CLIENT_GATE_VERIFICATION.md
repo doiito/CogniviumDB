@@ -4,7 +4,11 @@
 - 服务特性补充设计/配置反例6deeb054，最终实现/受测2f8edda4
 - 本工具单元L1/L2通过；尚未执行新production组合/完整L3或远程双原生；execution_ready=false
 
-当前ADR-0458扩为18项，新增Go/Java scrub与实际编译程序/普通daemon绑定，
+当前ADR-0463扩为19项，新增普通daemon规划/回收/废弃及TERM重放组合，同一
+普通daemon绑定；18工具及新旧四HTTP专项通过。全19项组合仍待稳定L3，见
+[最新专项](RETENTION_HTTP_RECLAMATION_VERIFICATION.md)，不能以closed清单当实际执行。
+
+此前ADR-0458扩为18项，新增Go/Java scrub与实际编译程序/普通daemon绑定，
 17工具及新旧五进程专项通过；完整18项组合待L3，见
 [Go/Java专项](RETENTION_GO_JAVA_SCRUB_VERIFICATION.md)。下文均为对应历史快照。
 

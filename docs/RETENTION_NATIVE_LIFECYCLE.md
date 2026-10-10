@@ -17,7 +17,9 @@ Rust/MCP见[客户端验证](RETENTION_SWITCH_CLIENT_VERIFICATION.md)。
 0455～0458已补HTTP/五SDK/显式MCP scrub。0461新增下面两个原生批量
 终态入口；原生专项L1/L2通过，见[最新验证](RETENTION_NATIVE_TERMINAL_VERIFICATION.md)。
 0462新增有界只读回收计划及provider-neutral探测SPI，698不同case专项通过，
-见[计划验证](RETENTION_RECLAMATION_PLAN_VERIFICATION.md)；新HTTP/SDK/MCP仍待接线。
+见[计划验证](RETENTION_RECLAMATION_PLAN_VERIFICATION.md)。0463已交付规划/回收/
+Failed废弃HTTP三入口，[137不同用例专项](RETENTION_HTTP_RECLAMATION_VERIFICATION.md)
+通过；五SDK/MCP新helper仍待接线。
 
 ## 调用合同
 
@@ -114,7 +116,8 @@ WAL前失败不新增耐久切换；WAL开始后错误或unwind会fence数据库
 
 使用`Database::reclaim_retention_generations`回收Retired，或独立的
 `discard_failed_retention_generations`废弃Failed。必须由可信system管理
-宿主提供scope；当前仅Rust嵌入式入口，尚无这两个动作的HTTP/SDK/MCP接线。
+宿主提供scope；HTTP三入口见[网络用法](RETENTION_HTTP_RECLAMATION.md)，
+五SDK/显式MCP新helper尚待接线。
 不是自动过期清理，也不会purge quarantine。
 
 先从已有目录页revision或health.catalog_revision读取观察值，显式选择
@@ -194,6 +197,6 @@ io()提供本次真实设备收据。无目标状态也返回相应行，不全�
 
 ## 仍待交付
 
-独立公开catch-up、plan/回收/失败废弃HTTP三入口及五SDK/MCP、新production组合、
+独立公开catch-up、plan/回收/失败废弃五SDK/MCP helper、新production组合、
 历史并发间歇根因、稳定生命周期L3、双原生/互换、物理HDD及30对/RSS/P99/长稳/安全认证
 仍开放。内部候选suffix能力不等同独立公共catch-up API，也不等同生产认证。

@@ -103,6 +103,9 @@ cross是原workspace/all-target/all-feature编译，不是原生ARM64运行；�
 
 ## 尚未关闭
 
+后续2026-10-11：0463已完成下述HTTP三入口，见
+[最新专项](RETENTION_HTTP_RECLAMATION_VERIFICATION.md)；以下保留0462验收时边界。
+
 本轮只交付原生plan及共通只读SPI。plan/显式回收/Failed废弃的HTTP三入口、
 五SDK/显式MCP、独立公开catch-up仍需后续单元；完整生命周期稳定L3仍待验收。
 0453原四表30秒build与1秒scope慢尾根因仍开放，本轮paged122成功不冲销

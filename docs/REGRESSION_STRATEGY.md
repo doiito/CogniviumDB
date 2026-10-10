@@ -64,6 +64,15 @@ case（17新/681相关）通过。原25样本夹具触发building16帽后仅修�
 [记录](RETENTION_RECLAMATION_PLAN_VERIFICATION.md)。新网络合同后续触发
 对应入口E2E；本原生计划通过不等于网络接线、旧慢尾根因或非功能认证完成。
 
+ADR-0463交付HTTP三入口，closed inventory现19。本轮因HTTP/共通诊断合同
+变化执行HTTP整模块67与原生terminal13/plan7/API28、工具18及新旧四普通
+HTTP进程，去重137通过（18新/119相关）。首轮仅测试私有引用编译失败，
+修测试接线后续未完成root链；最终同一661e82ea冻结L1/L2/E2E，不重复已
+通过且不受影响的Local/paged全库/全SDK/workspace软件/production/全19。
+L2主链3分23秒，harness/编译分记；ignored1不计，见
+[记录](RETENTION_HTTP_RECLAMATION_VERIFICATION.md)。五SDK/MCP接线另触发
+相应语言模块与新入口E2E；全19留稳定批次L3，原全部N门禁不降低。
+
 现行verify.sh是完整产品验证入口，不适合作为每次小改动的默认命令；ci.yml
 仍对每次push和PR执行完整双原生quality。[已记录的一轮](INTEGRATION_0401_VERIFICATION.md)
 workspace执行62分49秒、production构建57分47秒，足以说明重型反馈成本。
