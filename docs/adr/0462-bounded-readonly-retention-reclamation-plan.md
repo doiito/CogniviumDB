@@ -41,7 +41,7 @@ envelope保守2048字节，按输出帽先求容量；中间metadata页及最终
 ## 分页与一致性
 
 新continuation包含现有已认证Catalog cursor和首次observed_head；嵌套两层
-均严格serde，长度最多既有2048字节。MAC scope域分离后绑定可信manage
+均严格serde，长度最多既有512字节（最大字段编码测试已证明）。MAC scope域分离后绑定可信manage
 身份、operation、minimum_retired_commits、首次head。原cursor继续绑定
 epoch/revision/after/state=None；不能把普通目录token当作计划token。
 跨页可收紧/改变页大小，但不能改变策略/身份或篡改head。普通业务提交不
@@ -62,6 +62,11 @@ opened/named inode、用共通bound_manifest验证原key/digest/manifest shape�
 quarantine或返回GenerationProtection删除能力；不创建锁文件/目录。
 只读exclusive探测仅暂时阻止合作读者进入，并不改变文件内容/命名空间。
 不验证payload健康；真正冷scrub仍须读全部字节。
+
+实现复核补充：Manifest读取后再比对锁FD与命名路径inode，避免在该观察窗口
+内路径被非合作方替换却返回Available；只新增两次受原帽治理的metadata检查。
+25项分页夹具按原building<=16限制逐项register→Failed，保留原25个样本，
+不放宽服务配置；原42d724e7失败留存，修复后只先重验该反例和受影响probe。
 
 抽取GenerationProtection已有开目录/try-lock/inode复核到共通内部函数，
 原shared/exclusive真实guard逻辑与capture_write_operation前置保持不变。

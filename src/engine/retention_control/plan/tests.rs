@@ -249,6 +249,7 @@ fn empty_and_nonmatching_pages_progress_by_examined_and_respect_both_caps() {
     business(&db, "plan-empty-seed");
     for id in 1..=25 {
         physical::register(&db, id);
+        fail(&db, id);
     }
     let mut request = RetentionReclamationPlanRequest {
         limit: 256,

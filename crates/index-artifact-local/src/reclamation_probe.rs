@@ -48,6 +48,13 @@ pub(crate) fn probe(
         Some(budget),
         operation,
     )?;
+    GenerationProtection::validate_path_impl(
+        operation.governor,
+        &directory,
+        &lock,
+        operation.context,
+        operation.deadline,
+    )?;
     budget.check_deadline()?;
     drop(manifest);
     drop(lock);

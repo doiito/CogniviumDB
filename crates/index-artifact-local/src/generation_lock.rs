@@ -221,7 +221,7 @@ impl GenerationProtection {
         self._memory.bytes()
     }
 
-    fn validate_path_impl(
+    pub(crate) fn validate_path_impl(
         device_io: &DeviceIoGovernor,
         directory: &Path,
         lock: &OwnedFileLock,
