@@ -76,8 +76,10 @@ fn zero_fields_and_deadline_above_hard_bound_are_rejected() {
             serde_json::from_str(&format!(r#"{{"limits":{{"{field}":0}}}}"#)).unwrap();
         assert!(request.limits.validate().is_err(), "{field}");
     }
-    let mut limits = RetentionInspectionLimits::default();
-    limits.deadline_ms = 7 * 24 * 60 * 60 * 1000;
+    let mut limits = RetentionInspectionLimits {
+        deadline_ms: 7 * 24 * 60 * 60 * 1000,
+        ..Default::default()
+    };
     limits.validate().unwrap();
     limits.deadline_ms += 1;
     assert!(limits.validate().is_err());
