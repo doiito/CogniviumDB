@@ -7,6 +7,7 @@ use cognivium_types::IndexId;
 use std::{sync::Arc, time::Duration};
 
 mod faults;
+#[cfg(all(unix, feature = "fault-injection"))]
 mod process;
 
 fn revision(db: &Database) -> u64 {

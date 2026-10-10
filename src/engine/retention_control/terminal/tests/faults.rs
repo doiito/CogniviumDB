@@ -1,6 +1,6 @@
 use super::*;
-use cognivium_testkit::fault::FaultAction;
-use cognivium_wal::FaultPoint;
+#[cfg(feature = "fault-injection")]
+use {cognivium_testkit::fault::FaultAction, cognivium_wal::FaultPoint};
 
 fn same_request(
     db: &Database,
@@ -29,6 +29,7 @@ fn same_request(
 }
 
 #[test]
+#[cfg(feature = "fault-injection")]
 fn both_public_terminal_wal_error_and_unwind_matrices_recover_one_original_batch() {
     for discard in [false, true] {
         for point in FaultPoint::APPEND {
