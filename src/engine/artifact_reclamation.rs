@@ -91,7 +91,7 @@ impl<'a> ReclamationBatch<'a> {
         Self::prepare(db, operation, seq, &mut budget).map(Some)
     }
 
-    fn prepare(
+    pub(super) fn prepare(
         db: &'a Database,
         operation: &IntegrationOperation,
         seq: u64,

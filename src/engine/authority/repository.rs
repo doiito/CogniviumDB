@@ -6,6 +6,7 @@ pub(in crate::engine) type AuthorityEvidenceVisitor<'a> = dyn FnMut(&Evidence) -
 pub(in crate::engine) type AuthorityClaimVisitor<'a> = dyn FnMut(&Claim) -> Result<bool> + 'a;
 pub(in crate::engine) type AuthorityDurableRecordVisitor<'a> =
     dyn FnMut(&DurableRecord) -> Result<()> + 'a;
+pub(in crate::engine) type AuthorityDurableBytesVisitor<'a> = dyn FnMut(&[u8]) -> Result<()> + 'a;
 
 /// Engine-facing, provider-neutral view of one durable authority snapshot.
 ///
@@ -13,6 +14,20 @@ pub(in crate::engine) type AuthorityDurableRecordVisitor<'a> =
 /// must not retain the filter or expose provider layout details.
 pub(in crate::engine) trait AuthorityReadSnapshot: Send + Sync {
     fn projection_source(&self) -> Result<ProjectionSourceDigest>;
+
+    /// One governed current-snapshot point, bounded before caller decoding.
+    /// The borrower owns decoder memory; unsupported providers fail closed.
+    fn visit_durable_record_bytes(
+        &self,
+        _seq: CommitSeq,
+        _maximum_payload_bytes: usize,
+        _deadline: Deadline,
+        _visitor: &mut AuthorityDurableBytesVisitor<'_>,
+    ) -> Result<()> {
+        Err(Error::Conflict(
+            "authority provider lacks bounded durable record points".into(),
+        ))
+    }
 
     /// Streams the current durable Resource winners without retaining a full
     /// result set. Historical snapshots must reject this current-only port.

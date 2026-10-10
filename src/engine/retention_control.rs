@@ -8,6 +8,8 @@ mod register;
 mod scrub;
 pub use scrub::RetentionScrubReceipt;
 mod switch;
+mod terminal;
+pub use terminal::{RetentionTerminalProgress, RetentionTerminalReceipt};
 mod write;
 pub use identity::RetentionManageScope;
 use std::sync::{Arc, TryLockError};

@@ -231,7 +231,8 @@ mod retention_catalog_admission;
 pub(crate) mod retention_control;
 pub use retention_control::{
     RetentionBuildFailure, RetentionBuildProgress, RetentionBuildReceipt, RetentionGenerationsPage,
-    RetentionManageScope, RetentionReadScope, RetentionScrubReceipt, RetentionWriteReceipt,
+    RetentionManageScope, RetentionReadScope, RetentionScrubReceipt, RetentionTerminalProgress,
+    RetentionTerminalReceipt, RetentionWriteReceipt,
 };
 #[cfg(test)]
 mod retention_catalog_tests;

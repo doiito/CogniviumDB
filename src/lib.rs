@@ -20,15 +20,18 @@ pub use cognivium_retention_catalog::{
 };
 pub use cognivium_retention_control_api::{
     RetentionBuildIoProgress, RetentionBuildProgressResponse, RetentionBuildRequest,
-    RetentionFailRequest, RetentionGenerationMetadata, RetentionGenerationsRequest,
-    RetentionGenerationsResponse, RetentionHealthResponse, RetentionInspectionLimits,
-    RetentionLifecycleState, RetentionReadRequest, RetentionReadRuntimePhase,
-    RetentionRegisterRequest, RetentionScrubRequest, RetentionScrubResponse, RetentionScrubScope,
-    RetentionSwitchBody, RetentionSwitchLimits, RetentionSwitchRequest, RetentionWriteResponse,
+    RetentionDiscardFailedRequest, RetentionFailRequest, RetentionGenerationMetadata,
+    RetentionGenerationsRequest, RetentionGenerationsResponse, RetentionHealthResponse,
+    RetentionInspectionLimits, RetentionLifecycleState, RetentionReadRequest,
+    RetentionReadRuntimePhase, RetentionReclaimRequest, RetentionRegisterRequest,
+    RetentionScrubRequest, RetentionScrubResponse, RetentionScrubScope, RetentionSwitchBody,
+    RetentionSwitchLimits, RetentionSwitchRequest, RetentionTerminalKind,
+    RetentionTerminalResponse, RetentionWriteResponse,
 };
 pub use engine::{
     RetentionBuildFailure, RetentionBuildProgress, RetentionBuildReceipt, RetentionGenerationsPage,
-    RetentionManageScope, RetentionReadScope, RetentionScrubReceipt, RetentionWriteReceipt,
+    RetentionManageScope, RetentionReadScope, RetentionScrubReceipt, RetentionTerminalProgress,
+    RetentionTerminalReceipt, RetentionWriteReceipt,
 };
 
 pub use cognivium_common::{Deadline, SharedMemoryBudget};

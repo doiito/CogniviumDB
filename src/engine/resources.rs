@@ -628,7 +628,41 @@ impl Database {
         audit_subject: &str,
         request_digest: Option<String>,
         deadline: Option<Deadline>,
+        participant: Option<&mut dyn integration_participant::IntegrationCommitParticipant>,
+    ) -> Result<(ManagedWriteResponse, ArtifactReconcileReport)> {
+        self.commit_integration_with_resources(
+            tenant,
+            idempotency_key,
+            operation,
+            action,
+            event_type,
+            aggregate_id,
+            version,
+            audit_subject,
+            request_digest,
+            deadline,
+            participant,
+            None,
+        )
+    }
+
+    /// Existing durable coordinator with an optional caller-owned reclamation
+    /// ledger. No independent WAL/audit/Storage implementation for terminal APIs.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn commit_integration_with_resources(
+        &self,
+        tenant: &str,
+        idempotency_key: &str,
+        operation: IntegrationOperation,
+        action: &str,
+        event_type: &str,
+        aggregate_id: &str,
+        version: u64,
+        audit_subject: &str,
+        request_digest: Option<String>,
+        deadline: Option<Deadline>,
         mut participant: Option<&mut dyn integration_participant::IntegrationCommitParticipant>,
+        reclamation_work: Option<&mut ResourceBudget>,
     ) -> Result<(ManagedWriteResponse, ArtifactReconcileReport)> {
         verification::check_deadline(deadline)?;
         if audit_subject.trim() != audit_subject
@@ -658,8 +692,12 @@ impl Database {
             seq,
         )?;
         drop(state);
-        let reclamation =
-            artifact_reclamation::ReclamationBatch::prepare_default(self, &operation, seq)?;
+        let reclamation = match reclamation_work {
+            Some(work) => Some(artifact_reclamation::ReclamationBatch::prepare(
+                self, &operation, seq, work,
+            )?),
+            None => artifact_reclamation::ReclamationBatch::prepare_default(self, &operation, seq)?,
+        };
         let now = now_millis();
         let audit = AuditEvent {
             id: resource_id(tenant, "audit"),

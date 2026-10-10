@@ -8,6 +8,7 @@ mod admission_tests;
 #[cfg(test)]
 mod bench;
 mod durable;
+mod durable_point;
 mod format;
 mod migration;
 mod read;
@@ -22,8 +23,8 @@ use format::*;
 pub(super) use migration::{MigrationEventShape, migrate, needs_migration, validate_coverage};
 pub(in crate::engine) use read::LocalAuthoritySnapshot;
 pub(super) use repository::{
-    AuthorityClaimVisitor, AuthorityDurableRecordVisitor, AuthorityEvidenceVisitor,
-    AuthorityReadSnapshot, AuthorityRepository, AuthorityResourceVisitor,
+    AuthorityClaimVisitor, AuthorityDurableBytesVisitor, AuthorityDurableRecordVisitor,
+    AuthorityEvidenceVisitor, AuthorityReadSnapshot, AuthorityRepository, AuthorityResourceVisitor,
 };
 pub(in crate::engine) use typed::{
     CLAIM_SCHEMA_ID, RESOURCE_SCHEMA_ID, TENANT_FIELD_ID, authority_candidate_key_space,

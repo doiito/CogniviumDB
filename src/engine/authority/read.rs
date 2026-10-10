@@ -435,6 +435,16 @@ impl LocalAuthoritySnapshot {
 }
 
 impl AuthorityReadSnapshot for LocalAuthoritySnapshot {
+    fn visit_durable_record_bytes(
+        &self,
+        seq: CommitSeq,
+        maximum_payload_bytes: usize,
+        deadline: Deadline,
+        visitor: &mut AuthorityDurableBytesVisitor<'_>,
+    ) -> Result<()> {
+        self.visit_record_bytes(seq, maximum_payload_bytes, deadline, visitor)
+    }
+
     fn projection_source(&self) -> Result<ProjectionSourceDigest> {
         if self.requested == 0 {
             return Ok(ProjectionSourceDigest::empty());

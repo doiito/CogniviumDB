@@ -13,6 +13,7 @@ mod build_progress;
 mod inspection;
 mod switch;
 mod switch_body;
+mod terminal;
 mod write;
 pub use build::RetentionBuildRequest;
 pub use build_progress::{RetentionBuildIoProgress, RetentionBuildProgressResponse};
@@ -23,6 +24,10 @@ pub use switch::{
     MAX_RETENTION_SWITCH_TAIL_COMMITS, RetentionSwitchLimits, RetentionSwitchRequest,
 };
 pub use switch_body::RetentionSwitchBody;
+pub use terminal::{
+    MAX_RETENTION_TERMINAL_GENERATIONS, RetentionDiscardFailedRequest, RetentionReclaimRequest,
+    RetentionTerminalKind, RetentionTerminalResponse,
+};
 pub use write::{
     MAX_RETENTION_WRITE_BODY_BYTES, MAX_RETENTION_WRITE_OPTIONS_BYTES,
     MAX_RETENTION_WRITE_TIMEOUT_MILLIS, RetentionFailRequest, RetentionRegisterRequest,
