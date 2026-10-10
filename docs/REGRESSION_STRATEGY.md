@@ -47,6 +47,14 @@ ADR-0460已修复六个I/O类型错误边界：先六红反例，局部L1收敛�
 未执行检查，旧终态保留。未重复全SDK/18进程/production/workspace，旧慢尾
 仍开放；编译与harness分别记时，见[本轮记录](PAGED_TYPED_IO_ERRORS_VERIFICATION.md)。
 
+ADR-0461新增原生显式回收/失败废弃，因共通提交/危险物理路径变化升级相关
+模块L2：292不同合同、40场新WAL故障及60场新独立进程通过。默认特性cfg
+编译失败后仅修正测试条件保护，差异证明复用原成功all-feature程序；清单
+输入/沙箱拒绝后只续三普通HTTP，不重跑矩阵。strict/default/原cross/static
+通过，7项ignored不计；原生通过不代表新HTTP/SDK/MCP接线。旧paged组件
+未变而复用0460证据，不重复全SDK/18链/production/workspace软件测试；
+成本与剩余项见[专项记录](RETENTION_NATIVE_TERMINAL_VERIFICATION.md)。
+
 现行verify.sh是完整产品验证入口，不适合作为每次小改动的默认命令；ci.yml
 仍对每次push和PR执行完整双原生quality。[已记录的一轮](INTEGRATION_0401_VERIFICATION.md)
 workspace执行62分49秒、production构建57分47秒，足以说明重型反馈成本。

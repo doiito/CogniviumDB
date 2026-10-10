@@ -1,6 +1,6 @@
 # ADR-0461：公开原生 Retention 显式批量回收与失败废弃
 
-- 日期：2026-10-10；状态：设计，实施中
+- 日期：2026-10-10；状态：原生单元已实现，专项L1/L2通过（2026-10-11）
 - 基线：873f37d6；完整ADR-0387及原始生产目标不变
 
 ## 计划与范围
@@ -102,3 +102,13 @@ pending、源内容保留、重开补偿及原key重放；不能用任意sleep�
 子模块补cfg，不改变两项真实deadline测试或任何生产表达式。先复验默认
 编译及受影响strict，再续原未执行cross/static/普通服务三HTTP；保留原
 exit101及原all-feature程序/清单，差异证明后复用已完成L2，不重跑矩阵。
+
+## 实施结果
+
+最终15e0772f仅修正测试feature接线；生产实现8194ff8b，相关模块实际受测
+08985ceb。去重292合同（16新/276相关）通过，含新入口40个WAL故障、60个
+独立进程场景及普通daemon三HTTP直接消费者；子场景不重复加计。默认/
+strict/原cross/static通过，原失败与清单/沙箱拒绝保留并按影响续跑。
+完整身份、成本与边界见[验证记录](../RETENTION_NATIVE_TERMINAL_VERIFICATION.md)。
+原生reclaim/discard不等于公开plan/HTTP/五SDK/MCP或独立catch-up已交付，
+原慢尾/L3/N仍开放，execution_ready=false；未合主线或发布。

@@ -1,4 +1,4 @@
-# Retention激活与回滚
+# Retention原生生命周期控制
 
 嵌入式Rust现提供`Database::activate_retention_generation`和
 `Database::rollback_retention_generation`。原生专项及0446后续默认并发132项
@@ -14,6 +14,8 @@ Rust/MCP见[客户端验证](RETENTION_SWITCH_CLIENT_VERIFICATION.md)。
 0453新增嵌入式Rust显式base-artifact scrub，不写WAL、不安装/修复/清fence；
 用法见[代际完整校验](RETENTION_GENERATION_SCRUB.md)。21项新增合同通过，
 相关L2两项失败未关闭，见[验证](RETENTION_GENERATION_SCRUB_VERIFICATION.md)。
+0455～0458已补HTTP/五SDK/显式MCP scrub。0461新增下面两个原生批量
+终态入口；原生专项L1/L2通过，见[最新验证](RETENTION_NATIVE_TERMINAL_VERIFICATION.md)。
 
 ## 调用合同
 
@@ -106,8 +108,53 @@ WAL前失败不新增耐久切换；WAL开始后错误或unwind会fence数据库
 仅凭逻辑收据宣称runtime可用。遵循原恢复流程重开后，用原key恢复原结果。
 旧读者保持原lease，旧大overlay在提交锁释放后析构，不等于物理artifact回收。
 
+## 原生显式回收与失败废弃
+
+使用`Database::reclaim_retention_generations`回收Retired，或独立的
+`discard_failed_retention_generations`废弃Failed。必须由可信system管理
+宿主提供scope；当前仅Rust嵌入式入口，尚无这两个动作的HTTP/SDK/MCP接线。
+不是自动过期清理，也不会purge quarantine。
+
+先从已有目录页revision或health.catalog_revision读取观察值，显式选择
+1..256个严格递增、非零、唯一generation；不自动排序、跳过或替换集合。
+以下假定已有db、可信scope和保存的observed_revision：
+
+```rust
+use cogniviumdb::{Deadline, RetentionReclaimRequest};
+
+let request = RetentionReclaimRequest {
+    generations: vec![1, 2], // 每一项必须Retired；不能含当前Active
+    expected_catalog_revision: observed_revision,
+    minimum_retired_commits: 1,
+    limits: Default::default(),
+};
+let receipt = db.reclaim_retention_generations(
+    "system", "retention-reclaim-001", &request, &scope, Deadline::unbounded(),
+)?;
+let logical = receipt.view();
+let physical_this_attempt = receipt.progress();
+```
+
+`minimum_retired_commits`至少1，单位是durable commit数而非秒；物理隔离后的
+墙钟保留策略仍独立管理。Failed用`RetentionDiscardFailedRequest`，字段为
+generations/expected_catalog_revision/limits，没有Retired grace；bound/unbound可以同批。
+任一状态/CAS/独立读pin/claim不合法，WAL前整批拒绝，不部分成功。释放读者
+后可按原请求/原key重试，不盲目换key。限制只能收紧服务端配置，caller与
+请求期限取min，并复用父费用/累计账本及单昂贵操作permit。
+
+logical包含原操作kind/完整集合/Reclaimed/commit/trace/replay，不表示文件
+已删除；原binding与failure仍保留。`progress()`记录本次quarantined数量、
+bytes和physical_pending，重放为None而非编造零收据；`io()`提供本次实际
+设备收据。保存原请求、scope语义、key与结果，同key重放先于目录CAS/状态/
+昂贵准入，以有界原durable单点复核，后续目录改变或重启仍返回原逻辑结果。
+receipt owner维持响应父费；不能以复制view替代宿主内存治理。
+
+WAL前取消释放全部claims且不写提交；WAL开始后仍完成或fence。已知耐久
+成功后到期可以留下physical_pending，启动/后台补偿恢复物理隔离，不重新
+执行逻辑提交。若runtime已fence则要求恢复，不能凭逻辑状态宣称服务健康。
+
 ## 仍待交付
 
-独立公开catch-up/reclaim、HTTP/五SDK/MCP scrub、新production组合、
+独立公开catch-up、只读reclaim-plan、HTTP/五SDK/MCP回收与失败废弃、新production组合、
 历史并发间歇根因、稳定生命周期L3、双原生/互换、物理HDD及30对/RSS/P99/长稳/安全认证
 仍开放。内部候选suffix能力不等同独立公共catch-up API，也不等同生产认证。
