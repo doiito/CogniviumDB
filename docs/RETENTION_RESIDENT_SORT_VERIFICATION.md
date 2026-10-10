@@ -1,8 +1,13 @@
 # 有界驻留排序验证与同步尾延迟
 
-- 日期：2026-10-10；状态：算法及原生组合通过，HTTP两项失败未关闭
+- 日期：2026-10-10；该轮算法及原生组合通过，HTTP两项失败保留
 - 先行设计488abf87 / [ADR-0446](adr/0446-budgeted-resident-retention-sort.md)
 - 最终受测源码a51a92a7；未合主线、未发布，`execution_ready=false`
+
+后续ADR-0447已修复register/fail的异步执行线程阻塞，当前新候选的真实HTTP
+write/build/read三项均在原期限通过，见[最新专项](RETENTION_HTTP_DISPATCH_VERIFICATION.md)。
+本报告的两项失败仍为该轮真实终态，不能据一次新成功声明历史慢同步根因
+全关闭；以下“当前”指该报告受测时点，最新状态以需求追踪首节为准。
 
 ## 实现与范围
 

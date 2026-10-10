@@ -1,7 +1,7 @@
 # ADR-0447：Retention HTTP 共通有界工作调度与失败取证
 
 - 日期：2026-10-10
-- 状态：设计先行，待实现与分层验证
+- 状态：已实现，专项L1/L2通过；全产品L3/N仍开放
 - 基线：a3143b6615a7ec06259b06fcd575fd80702ad09d
 
 ## 问题与边界
@@ -76,3 +76,13 @@ L3/N、物理HDD及双原生仍按原追踪门禁，不能由局部通过代替�
 非 daemon 的既有 SDK/MCP 子进程虽复用 Child owner，但仍不保存原始日志尾；
 其新字段显式None，仅实际数据库 daemon 持有原日志handle。不改变这些客户端
 的执行、输入或验收合同，不因初始化字段修正默认全客户端重跑。
+
+## 结果
+
+9865eabf先设计，9124e0f6取得旧同步handler真实阻塞反例，084bfe0c实现，
+0a6db822补常量引用及非daemon初始化；392a0ece先细化实际WAL验证、9bd2309e
+新增，81c4f5d4仅纠正零I/O夹具baseline。41不同用例通过（14新/27相关），
+33项默认并发API及实际daemon write/build/read三项原期限E2E通过；严格、默认、
+静态与原cross通过。首次编译/夹具失败保留，历史慢同步不据单次关闭。
+程序、终态及复用范围详见[专项验证](../RETENTION_HTTP_DISPATCH_VERIFICATION.md)。
+未合主线/未发布，execution_ready=false；其余功能和L3/N仍开放。
