@@ -1,6 +1,7 @@
 use super::*;
 
 mod body_deadline;
+mod scheduling;
 
 pub(super) const REGISTER: &str = r#"{"provider":"retention.paged","options":{"version":1}}"#;
 
