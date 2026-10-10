@@ -17,7 +17,7 @@ mod write;
 struct Daemon {
     child: Child,
     log: PathBuf,
-    log_handle: std::fs::File,
+    log_handle: Option<std::fs::File>,
 }
 
 impl Daemon {
@@ -56,7 +56,7 @@ impl Daemon {
         Self {
             child,
             log,
-            log_handle,
+            log_handle: Some(log_handle),
         }
     }
 
@@ -118,8 +118,10 @@ impl Drop for Daemon {
             let _ = self.child.kill();
             let _ = self.child.wait();
         }
-        if std::thread::panicking() {
-            diagnostics::preserve_daemon_log(&self.log_handle);
+        if std::thread::panicking()
+            && let Some(log) = &self.log_handle
+        {
+            diagnostics::preserve_daemon_log(log);
         }
     }
 }

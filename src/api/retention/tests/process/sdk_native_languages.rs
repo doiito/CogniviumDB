@@ -23,7 +23,11 @@ impl Runner {
             .stderr(output)
             .spawn()
             .unwrap();
-        let mut process = Daemon { child, log };
+        let mut process = Daemon {
+            child,
+            log,
+            log_handle: None,
+        };
         let started = std::time::Instant::now();
         loop {
             if let Some(status) = process.child.try_wait().unwrap() {

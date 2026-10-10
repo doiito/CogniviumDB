@@ -12,7 +12,7 @@ use axum::{
 };
 use cognivium_retention_control_api::RetentionBuildRequest;
 
-use super::write;
+use super::{dispatch::DISPATCH_MEMORY_BYTES, write};
 use crate::{
     Error, RetentionBuildProgress,
     api::{ApiError, AppState, authorization::RetentionManage},

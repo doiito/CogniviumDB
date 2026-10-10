@@ -5,7 +5,7 @@ use cognivium_common::MemoryReservation;
 
 use crate::{Database, Error, api::ApiError};
 
-const DISPATCH_MEMORY_BYTES: usize = 8192;
+pub(super) const DISPATCH_MEMORY_BYTES: usize = 8192;
 
 pub(super) async fn run<T: Send + 'static>(
     db: Arc<Database>,

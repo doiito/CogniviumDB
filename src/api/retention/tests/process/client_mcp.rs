@@ -66,7 +66,11 @@ async fn mcp(
         .stderr(std::fs::File::create(&log).unwrap())
         .spawn()
         .unwrap();
-    let mut child = Daemon { child, log };
+    let mut child = Daemon {
+        child,
+        log,
+        log_handle: None,
+    };
     let started = Instant::now();
     loop {
         if let Some(status) = child.child.try_wait().unwrap() {
