@@ -5,7 +5,7 @@ use crate::model::{ResourcePayload, ResourceWriteRequest};
 use cognivium_retention_control_api::{
     RetentionBuildRequest, RetentionLifecycleState, RetentionRegisterRequest,
 };
-use cognivium_types::{Generation, TenantId};
+use cognivium_types::TenantId;
 use std::{collections::BTreeMap, time::Duration};
 
 #[cfg(feature = "fault-injection")]
@@ -242,13 +242,14 @@ fn original_switch_key_rejects_semantic_limits_and_subject_drift() {
 #[test]
 fn cas_and_lifecycle_refusals_do_not_open_artifacts_or_commit() {
     let (_root, db) = fixture();
+    let manage = scope();
     for (req, rollback) in [(request(1, Some(2)), false), (request(1, Some(2)), true)] {
         let before = db.resource_governor.device_io().snapshot().unwrap();
         let result = db.begin_retention_switch(
             "system",
             "invalid",
             req,
-            &scope(),
+            &manage,
             Deadline::unbounded(),
             rollback,
         );
