@@ -1,9 +1,6 @@
 package cogniviumdb
 
-import (
-	"context"
-	"encoding/json"
-)
+import "context"
 
 func RetentionActivateEndpoint(generation uint64) (Endpoint, error) {
 	return retentionSwitchEndpoint(generation, false)
@@ -30,15 +27,7 @@ func switchRetentionCommand(generation uint64, request *RetentionSwitchRequest, 
 	if expected == nil && rollback || expected != nil && (*expected == 0 || *expected == generation) {
 		return nil, invalidRequest("invalid retention switch CAS")
 	}
-	limits := snapshot.Limits
-	if limits.DeadlineMs < 1 || limits.DeadlineMs > 604800000 || limits.MaximumTailCommits < 1 || limits.MaximumTailCommits > 64 ||
-		limits.MaximumCandidates == 0 || limits.MaximumLogicalIOBytes == 0 || limits.MaximumDeviceIOBytes == 0 || limits.MaximumMetadataOperations == 0 {
-		return nil, invalidRequest("invalid retention switch limits")
-	}
-	return json.Marshal(struct {
-		ExpectedActive *uint64               `json:"expected_active"`
-		Limits         RetentionSwitchLimits `json:"limits"`
-	}{expected, limits})
+	return snapshot.MarshalJSON()
 }
 func (client *Client) ActivateRetentionGeneration(ctx context.Context, generation uint64, key string, request *RetentionSwitchRequest) (*RetentionWriteResponse, error) {
 	return client.ActivateRetentionGenerationWithOptions(ctx, generation, request, RequestOptions{IdempotencyKey: key})

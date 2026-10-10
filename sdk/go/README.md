@@ -1,0 +1,42 @@
+# CogniviumDB Go SDK
+
+Typed administrative methods use the same configured client and transport as the core
+SDK. Retention mutations require a dedicated `system` credential with `retention.manage`;
+status observations require `retention.read`, not merely management permission.
+
+## Explicit activation and rollback
+
+After registration and build have produced a Ready generation, choose CAS explicitly:
+
+```go
+first := cogniviumdb.NewRetentionSwitchRequest(nil) // Only first activation.
+active, err := client.ActivateRetentionGeneration(ctx, ready.Generation, "activate-42", &first)
+// Handle err and persist the operation identity and original receipt.
+
+expected := observedActiveGeneration
+rollback := cogniviumdb.NewRetentionSwitchRequest(&expected)
+rolled, err := client.RollbackRetentionGeneration(ctx, retiredGeneration, "rollback-43", &rollback)
+```
+
+The target and expected active generation must be different nonzero `uint64` values;
+only first activation permits a null CAS. `RetentionSwitchRequest{}` and a nil request
+are invalid: use the constructor even for null. The constructor copies the supplied value;
+`ExpectedActive()` returns a copy. `Limits` starts with finite server-aligned defaults and
+can be adjusted before calling; never mutate a request concurrently with a call.
+
+`ActivateRetentionGenerationWithOptions` and `RollbackRetentionGenerationWithOptions`
+accept the existing `RequestOptions`. Its timeout can only tighten the configured network
+timeout; the 30-second default work deadline does not enlarge it or server configuration.
+The context controls cancellation. Calls make one attempt, with no automatic CAS refresh,
+key generation or retry, including an uncertain timeout after commit.
+
+Persist target, operation, original key, identity and complete request before sending.
+`json.Marshal(request)` retains explicit CAS and all limits; `json.Unmarshal` requires the
+closed complete shape, rejects duplicate/unknown fields and preserves the receiver on
+failure. Restoring a request never infers CAS. Explicitly replay identical requests to
+recover original `active` receipts after retirement or restart; read helpers report current
+status. Response parsing retains exact u64, fixed byte caps and original `APIError` details.
+
+Run `go test ./...`, `go vet ./...` and `go test -race ./...` from this directory for local
+contracts. Actual daemon process tests require explicitly configured programs; skipped
+live tests are not service acceptance or production certification.

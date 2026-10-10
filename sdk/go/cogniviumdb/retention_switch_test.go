@@ -35,6 +35,52 @@ func TestRetentionSwitchPersistencePreservesExplicitCAS(t *testing.T) {
 	}
 }
 
+func TestRetentionSwitchPersistenceRejectsAmbiguityAndIsAtomic(t *testing.T) {
+	for _, first := range []bool{false, true} {
+		t.Run(fmt.Sprint(first), func(t *testing.T) {
+			original := switchTestRequest()
+			if first {
+				original = NewRetentionSwitchRequest(nil)
+			}
+			encoded, err := json.Marshal(original)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var restored RetentionSwitchRequest
+			if err := json.Unmarshal(encoded, &restored); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(restored, original) {
+				t.Fatal("persisted CAS/limits changed")
+			}
+			for index, bad := range []string{
+				"{}", "null", `{"extra":"` + strings.Repeat("x", 4097) + `"}`,
+				strings.Replace(string(encoded), `"expected_active":`, `"extra":1,"expected_active":`, 1),
+				strings.Replace(string(encoded), `"expected_active":`, `"expected_active":null,"expected_active":`, 1),
+				strings.Replace(string(encoded), `"deadline_ms":30000`, `"deadline_ms":30000,"deadline_ms":30000`, 1),
+				strings.Replace(string(encoded), `"deadline_ms":30000`, `"deadline_ms":18446744073709551615`, 1),
+				strings.Replace(string(encoded), `"maximum_tail_commits":64`, `"maximum_tail_commits":65`, 1),
+				strings.Replace(string(encoded), `"maximum_candidates":10000000`, `"maximum_candidates":0`, 1),
+				strings.Replace(string(encoded), `"maximum_candidates":10000000`, `"maximum_candidates":1.0`, 1),
+				strings.Replace(string(encoded), `"maximum_candidates":10000000`, `"maximum_candidates":18446744073709551616`, 1),
+				strings.Replace(string(encoded), `"maximum_candidates":10000000`, `"maximum_candidates":-1`, 1),
+			} {
+				t.Run(fmt.Sprint(index), func(t *testing.T) {
+					err := json.Unmarshal([]byte(bad), &restored)
+					requireRetentionKind(t, err, FailureInvalidRequest)
+					if !reflect.DeepEqual(restored, original) {
+						t.Fatal("failed parse changed saved CAS")
+					}
+				})
+			}
+		})
+	}
+	for _, zero := range []RetentionSwitchRequest{{}, {Limits: DefaultRetentionSwitchLimits()}} {
+		_, err := json.Marshal(zero)
+		requireRetentionKind(t, err, FailureInvalidRequest)
+	}
+}
+
 func retentionSwitchFixture(t *testing.T) map[string]json.RawMessage {
 	t.Helper()
 	data, err := os.ReadFile("../../contract/v1-retention-switch.json")
