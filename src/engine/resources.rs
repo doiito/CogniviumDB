@@ -777,6 +777,10 @@ impl Database {
         if index_sync_failed || retention_sync_failed {
             self.metrics.ready.store(false, Ordering::Release);
         }
+        #[cfg(test)]
+        if reclamation.is_some() {
+            self.pause_reclamation_committed()?;
+        }
         let report = reclamation.map_or_else(ArtifactReconcileReport::default, |batch| {
             batch.finish(
                 self,

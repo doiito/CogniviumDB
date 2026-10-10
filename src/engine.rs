@@ -817,6 +817,8 @@ pub struct Database {
     commit_lock: Mutex<()>,
     #[cfg(test)]
     integration_storage_prepared_pause: commit_test_hooks::StoragePreparedPauseSlot,
+    #[cfg(test)]
+    reclamation_committed_pause: commit_test_hooks::StoragePreparedPauseSlot,
     metrics: Metrics,
     claim_index: RwLock<Arc<dyn MutableIndex>>,
     claim_vector_index: RwLock<Arc<dyn MutableIndex>>,
@@ -1448,6 +1450,8 @@ impl Database {
             commit_lock: Mutex::new(()),
             #[cfg(test)]
             integration_storage_prepared_pause: Mutex::new(None),
+            #[cfg(test)]
+            reclamation_committed_pause: Mutex::new(None),
             metrics,
             claim_index: RwLock::new(indexes.claim),
             claim_vector_index: RwLock::new(indexes.claim_vector),

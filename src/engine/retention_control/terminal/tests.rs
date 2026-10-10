@@ -6,6 +6,9 @@ use cognivium_retention_control_api::{RetentionFailRequest, RetentionTerminalRes
 use cognivium_types::IndexId;
 use std::{sync::Arc, time::Duration};
 
+mod faults;
+mod process;
+
 fn revision(db: &Database) -> u64 {
     db.state
         .read()

@@ -83,3 +83,14 @@ pin/backup/回收竞争。仅受影响target strict/default、原ARM64 cross/sta
 8GiB容量保护；验收前冻结HEAD/源码/runner，失败保留并只重跑受影响阶段。
 编译/执行/审批等待分记，不专门清盘/上云。没有新的物理HDD/双原生/性能
 认证，也不改变旧30秒/1秒期限或关闭慢尾根因，execution_ready=false。
+
+## 实现前补充的验证切点（2026-10-11）
+
+首轮8194ff8b的DTO2、原生6及外部public surface1已通过。接下来复用原
+test-only channel rendezvous的共通arm/wait实现，增加每DB独立的
+reclamation-committed slot；仅在共同耐久apply完成且即将finish quarantine
+时暂停。验证同一原5秒deadline跨过WAL后到期：已知逻辑结果仍返回、隔离
+pending、源内容保留、重开补偿及原key重放；不能用任意sleep猜测提交切点。
+原Storage-prepared slot及其调用者不变。新增slot/hook只在cfg(test)，无
+产品回调/clock/配置。重放progress=None仅指没有物理隔离尝试；实际单点
+读取的设备收据另由io()给出，不伪造零账本。
