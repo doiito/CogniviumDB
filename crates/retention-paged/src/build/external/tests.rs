@@ -554,20 +554,38 @@ fn four_table_external_generation_is_sequential_and_tracker_complete() {
     let governor = DeviceIoGovernor::new(IoGovernorConfig::default()).unwrap();
     let scratch = ScratchRoot::open(directory.path(), governor, ScratchLimits::default()).unwrap();
     let mut workspace = MemoryWorkspace::default();
-    let receipt = build_external_retention_generation(
+    let trace = crate::test_stage_trace::TestStageTrace::new(
+        "build::external::tests::four_table_external_generation_is_sequential_and_tracker_complete",
+        "external",
+        directory.path(),
+    );
+    let deadline = Deadline::after(Duration::from_secs(30));
+    trace.event(
+        "build_start",
+        Some(deadline),
+        opens.load(Ordering::Relaxed),
+        None,
+    );
+    let result = build_external_retention_generation(
         RetentionExternalGenerationBuildRequest {
             sources,
             policies,
             config,
             expected: plan,
             emergency_reserve_bytes: 0,
-            deadline: Deadline::after(Duration::from_secs(30)),
+            deadline,
         },
         &resources,
         &scratch,
         &mut workspace,
-    )
-    .unwrap();
+    );
+    trace.event(
+        "build_return",
+        Some(deadline),
+        opens.load(Ordering::Relaxed),
+        result.as_ref().err().map(|error| error.code.as_str()),
+    );
+    let receipt = result.unwrap();
     assert_eq!(receipt.generation.records, 28);
     assert_eq!(receipt.generation.workspace.final_write_calls, 8);
     assert_eq!(receipt.generation.workspace.scratch_write_calls, 4);

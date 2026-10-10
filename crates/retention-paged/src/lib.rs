@@ -10,6 +10,9 @@ pub mod publication;
 pub mod query;
 mod source;
 
+#[cfg(test)]
+mod test_stage_trace;
+
 pub use source::{
     DataPageLocatorCursor, DataPageLocatorSource, RetentionRecordCursor, RetentionRecordSource,
 };

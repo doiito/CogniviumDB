@@ -159,6 +159,7 @@ struct DelayedReplay {
     source: Arc<Source>,
     calls: AtomicUsize,
     expiry: OnceLock<Deadline>,
+    trace: crate::test_stage_trace::TestStageTrace,
 }
 
 impl RetentionGenerationSource for DelayedReplay {
@@ -176,9 +177,12 @@ impl RetentionGenerationSource for DelayedReplay {
     ) -> Result<()> {
         if self.calls.fetch_add(1, Ordering::Relaxed) == 4 {
             let expiry = self.expiry.get().expect("set after profile");
+            self.trace.event("first_replay", Some(*expiry), 5, None);
             while expiry.check().is_ok() {
                 std::thread::sleep(Duration::from_millis(10));
             }
+            self.trace
+                .event("replay_wait_expired", Some(*expiry), 5, None);
         }
         self.source.scan_table(table, deadline, sink)
     }
@@ -198,6 +202,11 @@ fn scope_expiry(external: bool) {
         source: fixture.source.clone(),
         calls: AtomicUsize::new(0),
         expiry: OnceLock::new(),
+        trace: crate::test_stage_trace::TestStageTrace::new(
+            "factory::build_tests::recovery::actual_build_scope_expiry_keeps_debt_recoverable_without_extending_the_old_deadline",
+            if external { "external" } else { "resident" },
+            fixture._root.path(),
+        ),
     });
     let mut request = fixture.request();
     request.source = source.clone();
@@ -206,13 +215,30 @@ fn scope_expiry(external: bool) {
         .prepare_build(request, fixture.verification.clone())
         .unwrap();
     assert_eq!(source.calls.load(Ordering::Relaxed), 4);
+    source.trace.event("profile_complete", None, 4, None);
     let deadline = Deadline::after(Duration::from_secs(1));
     source.expiry.set(deadline).unwrap();
+    source.trace.event("scope_start", Some(deadline), 4, None);
     let operation = fixture
         .governor
         .observe_scoped_operation(&fixture.memory, limits(100_000), deadline)
         .unwrap();
     let result = operation.run(|| prepared.publish_and_open(&fixture.store));
+    source.trace.event(
+        "publication_return",
+        Some(deadline),
+        source.calls.load(Ordering::Relaxed),
+        result.as_ref().err().map(|error| error.code.as_str()),
+    );
+    if source.trace.enabled() {
+        let receipt = operation.receipt();
+        let receipt = serde_json::json!({
+            "root": fixture._root.path(),
+            "receipt": receipt.as_ref().ok(),
+            "error": receipt.as_ref().err().map(|error| error.code.as_str()),
+        });
+        eprintln!("RETENTION_TEST_RECEIPT {receipt}");
+    }
     assert!(result.is_err());
     assert!(source.calls.load(Ordering::Relaxed) > 4);
     let original: DeviceIoOperationReceipt = operation.seal().unwrap();
@@ -224,6 +250,12 @@ fn scope_expiry(external: bool) {
     );
     assert!(!fixture.store.contains(&fixture.seed.key).unwrap());
     recover(&fixture, &preserved);
+    source.trace.event(
+        "recovery_complete",
+        Some(deadline),
+        source.calls.load(Ordering::Relaxed),
+        None,
+    );
     assert_eq!(operation.receipt().unwrap(), original);
     let memory = fixture.memory.clone();
     drop((source, result, operation, fixture));
