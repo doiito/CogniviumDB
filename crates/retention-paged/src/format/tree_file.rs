@@ -483,9 +483,9 @@ fn validate_plan_shape(plan: &TreePlan, config: TreeConfig) -> Result<()> {
 }
 
 fn write_all(output: &mut dyn Write, bytes: &[u8]) -> Result<()> {
-    output
-        .write_all(bytes)
-        .map_err(|error| StableError::new("PAGED_RETENTION_STREAM_IO", error.to_string()))
+    output.write_all(bytes).map_err(|error| {
+        cognivium_common::io_errors::stable_io_error("PAGED_RETENTION_STREAM_IO", error)
+    })
 }
 
 #[cfg(test)]

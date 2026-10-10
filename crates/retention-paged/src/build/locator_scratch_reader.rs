@@ -414,7 +414,7 @@ impl DataPageLocatorCursor for LocatorScratchCursor {
 fn read_at(source: &dyn ArtifactByteSource, offset: u64, output: &mut [u8]) -> Result<()> {
     source
         .read_exact_at(offset, output)
-        .map_err(|error| StableError::new("ARTIFACT_RANGE_IO", error.to_string()))
+        .map_err(|error| cognivium_common::io_errors::stable_io_error("ARTIFACT_RANGE_IO", error))
 }
 
 #[cfg(test)]

@@ -100,3 +100,38 @@ async fn invalid_provider_codes_and_internal_error_text_are_never_exposed() {
         assert_eq!(parent.usage().used, 0);
     }
 }
+
+#[tokio::test]
+async fn typed_io_codes_remain_retryable_and_private_on_http_failure() {
+    for code in [
+        "IO_OPERATION_DEADLINE",
+        "IO_OPERATION_LIMIT",
+        "IO_ADMISSION_TIMEOUT",
+        "DEVICE_CAPACITY_IO",
+        "ARTIFACT_RANGE_IO",
+        "PAGED_RETENTION_STREAM_IO",
+        "ARTIFACT_WRITE",
+    ] {
+        let parent = SharedMemoryBudget::new(super::super::DISPATCH_MEMORY_BYTES);
+        let paid = parent.reserve(parent.usage().limit).unwrap();
+        let response = failure(
+            &Error::Backpressure {
+                code: code.into(),
+                message: "private component detail".into(),
+            },
+            RetentionBuildProgress::default(),
+            paid,
+        )
+        .unwrap();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let bytes = axum::body::to_bytes(response.into_body(), OUTPUT_BYTES)
+            .await
+            .unwrap();
+        let envelope: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(envelope["code"], code);
+        assert_eq!(envelope["retryable"], true);
+        assert!(!std::str::from_utf8(&bytes).unwrap().contains("private"));
+        drop(bytes);
+        assert_eq!(parent.usage().used, 0);
+    }
+}

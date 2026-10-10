@@ -1576,3 +1576,50 @@ fn runtime_configuration_rejects_underbudget_and_arithmetic_edges() {
     };
     assert!(config.validate().is_err());
 }
+
+#[test]
+fn typed_io_failures_keep_retryable_codes_and_permanent_corruption() {
+    for code in [
+        "IO_OPERATION_DEADLINE",
+        "IO_OPERATION_LIMIT",
+        "IO_ADMISSION_TIMEOUT",
+        "DEVICE_CAPACITY_IO",
+        "ARTIFACT_RANGE_IO",
+        "PAGED_RETENTION_STREAM_IO",
+        "ARTIFACT_WRITE",
+    ] {
+        let mapped = super::runtime_error(cognivium_common::StableError {
+            code: code.into(),
+            message: "private component detail".into(),
+            retryable: true,
+        });
+        match mapped {
+            crate::Error::Backpressure {
+                code: actual,
+                message,
+            } => {
+                assert_eq!(actual, code);
+                assert_eq!(message, "private component detail");
+            }
+            other => panic!("typed retryable failure lost: {other:?}"),
+        }
+    }
+    for code in ["ARTIFACT_CORRUPTION", "ARTIFACT_RANGE_IO", "ARTIFACT_WRITE"] {
+        let mapped = super::runtime_error(cognivium_common::StableError {
+            code: code.into(),
+            message: "permanent component detail".into(),
+            retryable: false,
+        });
+        assert!(
+            matches!(mapped, crate::Error::Corruption { offset: 0, reason }
+            if reason == format!("{code}: permanent component detail"))
+        );
+    }
+    assert!(matches!(
+        super::runtime_error(cognivium_common::StableError::new(
+            "DEADLINE_EXCEEDED",
+            "expired"
+        )),
+        crate::Error::DeadlineExceeded
+    ));
+}

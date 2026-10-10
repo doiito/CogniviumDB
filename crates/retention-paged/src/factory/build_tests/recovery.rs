@@ -240,6 +240,9 @@ fn scope_expiry(external: bool) {
         eprintln!("RETENTION_TEST_RECEIPT {receipt}");
     }
     assert!(result.is_err());
+    let error = result.as_ref().unwrap_err();
+    assert_eq!(error.code, "IO_OPERATION_DEADLINE");
+    assert!(error.retryable);
     assert!(source.calls.load(Ordering::Relaxed) > 4);
     let original: DeviceIoOperationReceipt = operation.seal().unwrap();
     assert!(original.metadata_operations > 0);

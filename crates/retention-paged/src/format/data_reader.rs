@@ -314,9 +314,9 @@ fn read_range(
     }
     reads.admit(bytes_u64, budget)?;
     let mut output = vec![0; bytes];
-    source
-        .read_exact_at(offset, &mut output)
-        .map_err(|error| StableError::new("ARTIFACT_RANGE_IO", error.to_string()))?;
+    source.read_exact_at(offset, &mut output).map_err(|error| {
+        cognivium_common::io_errors::stable_io_error("ARTIFACT_RANGE_IO", error)
+    })?;
     Ok(output)
 }
 

@@ -226,7 +226,7 @@ impl<'a> BlockWriter<'a> {
 fn write(output: &mut dyn Write, bytes: &[u8]) -> Result<()> {
     output
         .write_all(bytes)
-        .map_err(|error| StableError::new("ARTIFACT_WRITE", error.to_string()))
+        .map_err(|error| cognivium_common::io_errors::stable_io_error("ARTIFACT_WRITE", error))
 }
 
 #[cfg(test)]
