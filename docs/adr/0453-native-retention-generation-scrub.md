@@ -1,7 +1,8 @@
 # ADR-0453：原生Retention代际显式完整scrub
 
 - 日期：2026-10-10
-- 状态：先行设计，待实现及专项验证；execution_ready=false
+- 状态：已实现，原生专项通过；相关L2两项失败未关闭；execution_ready=false
+- 验证：[原生scrub记录](../RETENTION_GENERATION_SCRUB_VERIFICATION.md)
 - 前置：0387完整生命周期、0437共享准入、0438公开Ready、0445原生切换
 
 ## 目标与范围

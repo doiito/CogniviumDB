@@ -11,6 +11,9 @@ ADR-0448接入下述HTTP路径；0449已交付Rust SDK/MCP切换helper并通过�
 [组合验证](RETENTION_CONTROL_CLIENT_GATE_VERIFICATION.md)；production批次L3仍待验收。
 Rust/MCP见[客户端验证](RETENTION_SWITCH_CLIENT_VERIFICATION.md)。
 尚未合主线或发布，完整生产验收仍开放，不能以单次HTTP通过关闭历史慢尾。
+0453新增嵌入式Rust显式base-artifact scrub，不写WAL、不安装/修复/清fence；
+用法见[代际完整校验](RETENTION_GENERATION_SCRUB.md)。21项新增合同通过，
+相关L2两项失败未关闭，见[验证](RETENTION_GENERATION_SCRUB_VERIFICATION.md)。
 
 ## 调用合同
 
@@ -105,6 +108,6 @@ WAL前失败不新增耐久切换；WAL开始后错误或unwind会fence数据库
 
 ## 仍待交付
 
-独立公开catch-up、scrub、reclaim、新production组合、
+独立公开catch-up/reclaim、HTTP/五SDK/MCP scrub、新production组合、
 历史并发间歇根因、稳定生命周期L3、双原生/互换、物理HDD及30对/RSS/P99/长稳/安全认证
 仍开放。内部候选suffix能力不等同独立公共catch-up API，也不等同生产认证。
