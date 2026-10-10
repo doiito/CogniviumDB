@@ -397,3 +397,136 @@ fn bounded_authority_record_point_checks_payload_sequence_snapshot_and_original_
             .is_err()
     );
 }
+
+#[test]
+fn terminal_parent_metadata_commit_gate_and_readonly_admission_leave_no_mutation() {
+    let (root, db) = fixture(true);
+    let request = discard_request(&db);
+    let head = db.metrics().unwrap().commit_seq;
+    let files = physical::namespace_bytes(root.path());
+    let paid = db
+        .retention_read_memory
+        .reserve(db.retention_read_memory.usage().limit)
+        .unwrap();
+    assert!(
+        db.discard_failed_retention_generations(
+            "system",
+            "admit-terminal",
+            &request,
+            &physical::manage(),
+            Deadline::unbounded()
+        )
+        .is_err()
+    );
+    drop(paid);
+    let guard = db.try_lock_commit().unwrap();
+    assert!(
+        matches!(db.discard_failed_retention_generations("system", "admit-terminal", &request, &physical::manage(), Deadline::unbounded()), Err(Error::Backpressure {ref code,..}) if code == "RETENTION_WRITE_BUSY")
+    );
+    drop(guard);
+    let mut bounded = request.clone();
+    bounded.limits.maximum_metadata_operations = 1;
+    assert!(
+        db.discard_failed_retention_generations(
+            "system",
+            "admit-terminal",
+            &bounded,
+            &physical::manage(),
+            Deadline::unbounded()
+        )
+        .is_err()
+    );
+    assert_eq!(db.metrics().unwrap().commit_seq, head);
+    assert_eq!(db.storage.head().unwrap(), CommitSeq(head));
+    assert_eq!(physical::namespace_bytes(root.path()), files);
+    assert_eq!(db.retention_read_memory.usage().used, 0);
+    drop(db);
+    let mut config = test_config::bounded_database_fixture(root.path());
+    config.access_mode = crate::engine::DatabaseAccessMode::ReadOnlyReplica;
+    let readonly = Database::open(config).unwrap();
+    let opened_files = physical::namespace_bytes(root.path());
+    assert!(
+        matches!(readonly.discard_failed_retention_generations("system", "admit-terminal", &request, &physical::manage(), Deadline::unbounded()), Err(Error::CodedConflict {ref code,..}) if code == "READ_ONLY_REPLICA")
+    );
+    assert_eq!(physical::namespace_bytes(root.path()), opened_files);
+    drop(readonly);
+    let writable = Database::open(test_config::bounded_database_fixture(root.path())).unwrap();
+    assert_eq!(
+        writable
+            .discard_failed_retention_generations(
+                "system",
+                "admit-terminal",
+                &request,
+                &physical::manage(),
+                Deadline::unbounded()
+            )
+            .unwrap()
+            .view()
+            .commit_seq,
+        head + 1
+    );
+}
+
+#[test]
+fn last_member_pin_releases_earlier_claims_and_prevents_any_partial_retired_batch() {
+    let (root, db) = physical::ready(3, true);
+    for generation in 1..=3 {
+        physical::activate(&db, generation, (generation > 1).then_some(generation - 1));
+    }
+    physical::register(&db, 4);
+    let mut request = reclaim_request(&db);
+    request.generations = vec![1, 2];
+    let second = db
+        .state
+        .read()
+        .unwrap()
+        .catalog
+        .retention_catalog
+        .get(Generation(2))
+        .unwrap()
+        .unwrap()
+        .artifact
+        .unwrap();
+    let range = db
+        .artifact_store
+        .open_range(&key(2), &second.manifest_digest)
+        .unwrap();
+    let pin = range.files.values().next().unwrap().source.clone();
+    drop(range);
+    let head = db.metrics().unwrap().commit_seq;
+    let files = physical::namespace_bytes(root.path());
+    assert!(
+        matches!(db.reclaim_retention_generations("system", "last-pin", &request, &physical::manage(), Deadline::unbounded()), Err(Error::Backpressure {ref code,..}) if code == "ARTIFACT_GENERATION_BUSY")
+    );
+    assert_eq!(db.metrics().unwrap().commit_seq, head);
+    assert_eq!(physical::namespace_bytes(root.path()), files);
+    let first = db
+        .state
+        .read()
+        .unwrap()
+        .catalog
+        .retention_catalog
+        .get(Generation(1))
+        .unwrap()
+        .unwrap()
+        .artifact
+        .unwrap();
+    drop(
+        db.artifact_store
+            .open_range(&key(1), &first.manifest_digest)
+            .unwrap(),
+    );
+    drop(pin);
+    let receipt = db
+        .reclaim_retention_generations(
+            "system",
+            "last-pin",
+            &request,
+            &physical::manage(),
+            Deadline::unbounded(),
+        )
+        .unwrap();
+    assert_eq!(receipt.view().generations, vec![1, 2]);
+    assert_eq!(receipt.progress().unwrap().quarantined, 2);
+    assert_eq!(receipt.progress().unwrap().physical_pending, 0);
+}

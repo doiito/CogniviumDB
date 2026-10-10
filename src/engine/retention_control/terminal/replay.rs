@@ -176,6 +176,45 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn maximum_original_terminal_set_fits_predecode_bound_for_both_operations() {
+        let ids: Vec<u64> = (u64::MAX - 255..=u64::MAX).collect();
+        for kind in [
+            RetentionTerminalKind::ReclaimRetired,
+            RetentionTerminalKind::DiscardFailed,
+        ] {
+            let command = Command {
+                kind,
+                generations: &ids,
+                revision: u64::MAX,
+                minimum_age: 1,
+                limits: Default::default(),
+            };
+            let transaction = ManagedWriteResponse {
+                id: "unused-in-decoder".into(),
+                version: 256,
+                commit_seq: u64::MAX,
+                trace_id: "trace".into(),
+                idempotent_replay: true,
+            };
+            let operation = match kind {
+                RetentionTerminalKind::ReclaimRetired => {
+                    json!({"type":"reclaim_retention_generations","reclamation":{"generations":ids,"commit_seq":u64::MAX}})
+                }
+                RetentionTerminalKind::DiscardFailed => {
+                    json!({"type":"discard_failed_retention_generations","discard":{"generations":ids,"commit_seq":u64::MAX}})
+                }
+            };
+            let value = json!({"format_version":1,"commit_seq":u64::MAX,"tenant_id":"system","idempotency_key":"key","request_digest":"digest","audit":{"id":"trace","commit_seq":u64::MAX},"operation":operation});
+            let bytes = serde_json::to_vec(&value).unwrap();
+            assert!(bytes.len() < MAX_REPLAY_BYTES);
+            assert_eq!(
+                decode(&bytes, "key", "digest", command, &transaction).unwrap(),
+                ids
+            );
+        }
+    }
+
+    #[test]
     fn projected_original_receipt_rejects_every_identity_and_unbounded_set() {
         let ids = [1, u64::MAX];
         let command = Command {
