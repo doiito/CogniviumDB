@@ -15,8 +15,9 @@ async fn wait_until(mut predicate: impl FnMut() -> bool) {
 #[tokio::test]
 async fn slow_body_consumes_original_scrub_deadline_before_artifact_io() {
     let (_root, db) = physical::ready(1, true);
-    let before = io_snapshot(&db);
     let head = db.metrics().unwrap().commit_seq;
+    // metrics() resolves governed storage metadata; snapshot only afterwards.
+    let before = io_snapshot(&db);
     let body = super::super::write::body_deadline::delayed_json(br#"{"limits":{"deadline_ms":1}}"#);
     let value = failure(
         app(db.clone())
@@ -85,6 +86,8 @@ fn real_blocking_queue_deadline_and_abort_keep_finite_parent_admission() {
 async fn real_metadata_admission_pause_keeps_executor_live_and_native_ownership_after_abort() {
     let (_root, db) = physical::ready(1, true);
     let app = app(db.clone());
+    // Do not run metrics() while all actual device slots are deliberately held.
+    let head = db.metrics().unwrap().commit_seq;
     let governor = crate::engine::retention_control::tests::io_governor(&db);
     let permits: Vec<_> = (0..governor.config().max_inflight_operations)
         .map(|_| {
@@ -97,7 +100,6 @@ async fn real_metadata_admission_pause_keeps_executor_live_and_native_ownership_
         })
         .collect();
     let parent = memory(&db);
-    let head = db.metrics().unwrap().commit_seq;
     let scrub = tokio::spawn(app.clone().oneshot(post(SCRUB, "owner-key", "{}")));
     wait_until(|| {
         governor
