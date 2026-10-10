@@ -1,0 +1,178 @@
+//! Shared bounded, non-mutating preparation for explicit physical inspection.
+use std::sync::TryLockError;
+
+use cognivium_common::{Deadline, MemoryReservation, ResourceBudget};
+use cognivium_resource_governor::{DeviceIoOperationLimits, DeviceIoScopedOperation};
+use cognivium_retention_catalog::{RetentionGenerationRecord, RetentionOpenState};
+use cognivium_retention_control_api::{RetentionInspectionLimits, RetentionLifecycleState};
+use cognivium_retention_runtime::{
+    OpenedRetentionProvider, RetentionArtifactOpenBinding, RetentionOpenRequest,
+};
+use cognivium_types::{CommitSeq, Generation};
+
+use super::{Database, ensure_system, write};
+use crate::engine::retention_runtime::{RetentionOperationPermit, runtime_error};
+use crate::{Error, Result};
+
+pub(super) struct InspectionSession<'a> {
+    db: &'a Database,
+    pub(super) record: RetentionGenerationRecord,
+    pub(super) revision: u64,
+    pub(super) limits: RetentionInspectionLimits,
+    pub(super) work: ResourceBudget,
+    pub(super) io: DeviceIoScopedOperation,
+    pub(super) response_memory: Option<MemoryReservation>,
+    _metadata: MemoryReservation,
+    _permit: RetentionOperationPermit<'a>,
+}
+
+impl<'a> InspectionSession<'a> {
+    pub(super) fn begin(
+        db: &'a Database,
+        tenant: &str,
+        generation: u64,
+        limits: RetentionInspectionLimits,
+        caller: Deadline,
+    ) -> Result<Self> {
+        ensure_system(tenant)?;
+        limits.validate().map_err(write::invalid)?;
+        if generation == 0 {
+            return Err(Error::InvalidInput("generation must be nonzero".into()));
+        }
+        let config = db.config.retention_runtime;
+        let candidates =
+            usize::try_from(limits.maximum_candidates).map_err(|_| invalid_limits())?;
+        if limits.deadline_ms > config.open_timeout_millis
+            || candidates > config.open_candidate_budget
+            || limits.maximum_logical_io_bytes > config.open_io_budget_bytes
+            || limits.maximum_device_io_bytes > config.open_io_budget_bytes
+            || limits.maximum_metadata_operations > config.open_candidate_budget as u64
+        {
+            return Err(invalid_limits());
+        }
+        let deadline = write::deadline(caller, limits.deadline_ms)?;
+        let metadata = db.reserve_retention_input(3 * 64 * 1024 + 16 * 1024)?;
+        let response_memory = db.reserve_retention_input(2048)?;
+        let state = db.state.try_read().map_err(state_error)?;
+        let catalog = &state.catalog.retention_catalog;
+        let record = catalog
+            .get(Generation(generation))
+            .map_err(runtime_error)?
+            .ok_or(Error::NotFound)?;
+        let expected = match record.state {
+            RetentionLifecycleState::Ready => RetentionOpenState::Ready,
+            RetentionLifecycleState::Active => RetentionOpenState::Active,
+            RetentionLifecycleState::Retired => RetentionOpenState::Retired,
+            _ => return Err(lifecycle_conflict()),
+        };
+        record
+            .validate_for_open(expected, CommitSeq(state.commit_seq))
+            .map_err(runtime_error)?;
+        let revision = catalog.summary().map_err(runtime_error)?.revision;
+        let permit = db.retention_runtime.try_admit_operation()?;
+        drop(state);
+        let mut work = ResourceBudget::new(candidates, limits.maximum_logical_io_bytes, deadline);
+        work.consume_candidates(1).map_err(runtime_error)?;
+        let binding = record.artifact.as_ref().ok_or_else(lifecycle_conflict)?;
+        // FullArtifact necessarily reads all declared bytes, not a cached prefix.
+        work.ensure_io(binding.total_bytes).map_err(runtime_error)?;
+        if limits.maximum_device_io_bytes < binding.total_bytes {
+            return Err(Error::Backpressure {
+                code: "RETENTION_SCRUB_LIMIT".into(),
+                message: "device byte budget cannot cover the declared artifact".into(),
+            });
+        }
+        let io = db
+            .resource_governor
+            .device_io()
+            .observe_scoped_read_operation(
+                db.retention_runtime.factory_registry().memory(),
+                DeviceIoOperationLimits {
+                    maximum_admitted_data_bytes: limits.maximum_device_io_bytes,
+                    maximum_metadata_operations: limits.maximum_metadata_operations,
+                },
+                deadline,
+            )
+            .map_err(runtime_error)?;
+        Ok(Self {
+            db,
+            record,
+            revision,
+            limits,
+            work,
+            io,
+            response_memory: Some(response_memory),
+            _metadata: metadata,
+            _permit: permit,
+        })
+    }
+
+    pub(super) fn open(&mut self) -> Result<OpenedRetentionProvider> {
+        self.work.check_deadline().map_err(runtime_error)?;
+        let registry = self.db.retention_runtime.factory_registry();
+        let prepared = registry
+            .prepare_open(RetentionOpenRequest {
+                descriptor: &self.record.descriptor,
+                provider_config: &self.record.provider_config,
+                base_seq: self.record.watermark.base_seq,
+                delta: self.db.config.retention_runtime.delta(),
+                deadline: self.work.deadline(),
+            })
+            .map_err(runtime_error)?;
+        let binding = self
+            .record
+            .artifact
+            .as_ref()
+            .ok_or_else(lifecycle_conflict)?;
+        prepared
+            .open(
+                &self.db.artifact_store,
+                RetentionArtifactOpenBinding {
+                    manifest_digest: &binding.manifest_digest,
+                    total_bytes: binding.total_bytes,
+                    authority: &binding.authority,
+                    verification: &binding.verification,
+                },
+                &mut self.work,
+            )
+            .map_err(runtime_error)
+    }
+
+    pub(super) fn revalidate(&self) -> Result<()> {
+        self.work.check_deadline().map_err(runtime_error)?;
+        let state = self.db.state.try_read().map_err(state_error)?;
+        let current = state
+            .catalog
+            .retention_catalog
+            .get(self.record.descriptor.generation)
+            .map_err(runtime_error)?;
+        if current.as_ref() != Some(&self.record) {
+            return Err(lifecycle_conflict());
+        }
+        self.work.check_deadline().map_err(runtime_error)
+    }
+}
+
+fn state_error<T>(error: TryLockError<T>) -> Error {
+    match error {
+        TryLockError::WouldBlock => Error::Backpressure {
+            code: "RETENTION_INSPECTION_BUSY".into(),
+            message: "database state is busy".into(),
+        },
+        TryLockError::Poisoned(_) => Error::RecoveryRequired {
+            code: "RETENTION_INSPECTION_POISONED".into(),
+            message: "database state is poisoned".into(),
+        },
+    }
+}
+
+fn invalid_limits() -> Error {
+    Error::InvalidInput("retention inspection exceeds configured limits".into())
+}
+
+fn lifecycle_conflict() -> Error {
+    Error::CodedConflict {
+        code: "RETENTION_SCRUB_LIFECYCLE".into(),
+        message: "retention scrub target lifecycle or identity changed".into(),
+    }
+}

@@ -3,6 +3,7 @@ use crate::engine::{retention_catalog_tests, test_config};
 use crate::model::IntegrationOperation;
 use std::time::Duration;
 
+pub(crate) mod fixture;
 mod write;
 
 pub(crate) fn fixture(count: u64) -> (tempfile::TempDir, Arc<Database>) {
