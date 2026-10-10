@@ -719,7 +719,12 @@ impl Database {
         let index_sync_failed = self.synchronize_indexes_after_commit(&state, seq).is_err();
         drop(state);
         let retention_sync_failed = if let Some(participant) = participant {
-            participant.synchronize(self, &durable)?;
+            participant
+                .synchronize(self, &durable)
+                .map_err(|_| Error::RecoveryRequired {
+                    code: "RETENTION_SWITCH_INSTALL".into(),
+                    message: "durable retention switch requires runtime recovery".into(),
+                })?;
             if index_sync_failed {
                 return Err(Error::RecoveryRequired {
                     code: "RETENTION_SWITCH_INDEX_SYNC".into(),

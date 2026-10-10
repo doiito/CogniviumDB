@@ -8,6 +8,7 @@ use cognivium_retention_control_api::{
 use cognivium_types::TenantId;
 use std::{collections::BTreeMap, time::Duration};
 
+mod deadline;
 #[cfg(feature = "fault-injection")]
 mod faults;
 mod prefix;
@@ -376,4 +377,33 @@ fn zero_work_candidate_failure_does_not_install_or_leak_permit() {
     assert_eq!(db.retention_read_memory.usage().used, 0);
     assert!(db.is_ready());
     activate(&db, "normal", 1, None);
+}
+
+#[test]
+fn catalog_failure_after_preparation_refuses_before_any_suffix_or_switch_commit() {
+    let (_root, db) = fixture();
+    let manage = scope();
+    let mut session = pending(&db, &manage, "catalog-drift", request(1, None));
+    session.prepare().unwrap();
+    db.fail_retention_generation(
+        "system",
+        1,
+        "failed-ready",
+        &cognivium_retention_control_api::RetentionFailRequest {
+            failure_code: "ADMIN_CANCELLED".into(),
+            deadline_ms: 30_000,
+        },
+        &manage,
+        Deadline::unbounded(),
+    )
+    .unwrap();
+    let before = session.io.receipt().unwrap();
+    assert!(
+        matches!(session.commit(), Err(Error::CodedConflict { code, .. }) if code == "RETENTION_SWITCH_CAS")
+    );
+    assert_eq!(session.io.receipt().unwrap(), before);
+    assert_eq!(db.metrics().unwrap().commit_seq, 4);
+    assert!(db.is_ready());
+    drop(session);
+    assert_eq!(db.retention_read_memory.usage().used, 0);
 }

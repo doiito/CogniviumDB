@@ -109,7 +109,7 @@ fn one_suffix_commit_does_not_revisit_long_verified_prefix() {
         .unwrap();
     assert_eq!(candidate.catch_up.examined_commits, 35);
     assert_eq!(repo.calls.load(Ordering::Relaxed), 4);
-    assert_eq!(before - session.budget.remaining_candidates(), 3); // one commit + two mutations
+    assert_eq!(before - session.budget.remaining_candidates(), 2); // one commit + one Schedule mutation
     assert_eq!(candidate.provider.watermark().delta_seq, CommitSeq(36));
 }
 
@@ -255,5 +255,10 @@ fn failed_authority_read_invalidates_candidate_proof_and_releases_owned_memory()
     // new attempt's release rather than pretending all DB memory is scratch.
     assert!(memory.usage().used >= baseline);
     assert_eq!(db.retention_read_memory.usage().used, 0);
+    let after_business = memory.usage().used;
+    let mut next = pending(&db, &manage, "another-proof", request(1, None));
+    next.prepare().unwrap();
+    drop(next);
+    assert_eq!(memory.usage().used, after_business);
     activate(&db, "after-failure", 1, None);
 }
