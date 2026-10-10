@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { Client, ClientConfig, ServerError, type RetentionScrubRequest } from "../src/index.js";
-import { encodeExactJson, parseExactJson } from "../src/exact-json.js";
+import { encodeExactJson } from "../src/exact-json.js";
 
 const [phase, base, file] = process.argv.slice(2);
 assert.ok(["before","damaged","restored","after"].includes(phase ?? "") && base && file);
@@ -35,7 +35,7 @@ try {
     }
     assert.deepEqual(proofs[0],proofs[1]);
     if (phase === "before") writeFileSync(file,encodeExactJson(proofs[0]));
-    else assert.deepEqual(proofs[0],parseExactJson(readFileSync(file)));
+    else assert.equal(encodeExactJson(proofs[0]),readFileSync(file,"utf8"));
   }
 } finally { sdk.close(); }
 console.log(`RETENTION SCRUB TypeScript ${phase ?? "invalid"} PASS`);
