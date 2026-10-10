@@ -19,6 +19,15 @@ Limits为可复制值结构，DefaultRetentionSwitchLimits及构造器提供六�
 调用前snapshot，uint64资源、int期限/tail。Client两操作均有key及WithOptions
 版本；endpoint工厂沿用其他管理操作的非零generation验证。
 
+### Go请求持久化补充（首轮L1后、实现前）
+
+私有CAS不能让标准json.Marshal静默遗漏expected_active，否则应用保存的原请求
+不完整。增加独立retention_switch_json.go及显式MarshalJSON/UnmarshalJSON：
+编码required CAS/完整limits，零值拒绝；解码4KiB帽、复用exact JSON拒绝重复/
+未知/非整数/溢出及缺CAS，closed完整六limits，非零CAS/有限预算验证，成功才
+原子替换receiver。显式null与非null都可严格往返；调用仍另外检查target/
+rollback限制。先执行遗漏CAS反例，再实施；不支持用反序列化绕过显式语义。
+
 Java final不可变RetentionSwitchRequest(BigInteger expectedActive)，null参数
 显式首次activate，但null request拒绝；默认immutable RetentionSwitchLimits，
 withLimits与六项with方法返回新对象，资源BigInteger、期限/tail int。target
@@ -55,7 +64,7 @@ L2一次Go全组件具名leaf/vet/race及编译实际新旧Go程序；Java全严
 实际Go→Java两代各七提交：register/build/activate、register/build/activate/
 rollback；错误CAS同key纠正、旧代Retired时原Active重放、limits漂移CONFLICT；
 读与tenant管理身份两操作403，状态观察使用独立read-key，不扩大manage权限。
-TERM前后原九字段/三收据保持，真实审计subject/action、runtime/head、离线verify；
+TERM前后每操作原收据保持，真实审计subject/action、runtime/head、离线verify；
 另验原管理/读/core三个直接消费者。复用原runner30秒与daemon配置，无新帽。
 
 Rust只加测试harness时root test编译/严格/default/原cross及静态；差异及SHA证明

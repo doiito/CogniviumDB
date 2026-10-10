@@ -23,6 +23,18 @@ func TestRetentionSwitchSurface(t *testing.T) {
 	}
 }
 
+func TestRetentionSwitchPersistencePreservesExplicitCAS(t *testing.T) {
+	request := switchTestRequest()
+	body, err := json.Marshal(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire := retentionValue(t, body).(map[string]any)
+	if wire["expected_active"] != uint64(math.MaxUint64-1) || len(wire) != 2 {
+		t.Fatalf("saved request silently lost explicit CAS: %s", body)
+	}
+}
+
 func retentionSwitchFixture(t *testing.T) map[string]json.RawMessage {
 	t.Helper()
 	data, err := os.ReadFile("../../contract/v1-retention-switch.json")
