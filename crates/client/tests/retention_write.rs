@@ -9,6 +9,7 @@ use std::{
     time::Duration,
 };
 
+#[path = "retention_write/switch.rs"]
 mod switch;
 
 fn fixture() -> Value {

@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 
 use super::{Daemon, fixture};
 
+mod switch;
 mod write;
 
 fn client(base: &str, token: &str) -> Client {
@@ -44,12 +45,35 @@ async fn mcp(
     requests: &[Value],
     ordinal: u8,
 ) -> Vec<Value> {
+    let frames = requests
+        .iter()
+        .map(|request| serde_json::to_vec(request).unwrap())
+        .collect::<Vec<_>>();
+    let (success, responses) =
+        mcp_frames(program, root, base, token, tools, &frames, ordinal).await;
+    assert!(
+        success,
+        "MCP process failed; inspect retained process evidence"
+    );
+    assert_eq!(responses.len(), requests.len());
+    responses
+}
+
+async fn mcp_frames(
+    program: &Path,
+    root: &Path,
+    base: &str,
+    token: &str,
+    tools: Option<&str>,
+    frames: &[Vec<u8>],
+    ordinal: u8,
+) -> (bool, Vec<Value>) {
     let input = root.join(format!("mcp-read-{ordinal}.input.jsonl"));
     let output = root.join(format!("mcp-read-{ordinal}.output.jsonl"));
     let log = root.join(format!("mcp-read-{ordinal}.log"));
     let mut file = std::fs::File::create(&input).unwrap();
-    for request in requests {
-        serde_json::to_writer(&mut file, request).unwrap();
+    for frame in frames {
+        file.write_all(frame).unwrap();
         file.write_all(b"\n").unwrap();
     }
     file.sync_all().unwrap();
@@ -72,10 +96,9 @@ async fn mcp(
         log_handle: None,
     };
     let started = Instant::now();
-    loop {
+    let success = loop {
         if let Some(status) = child.child.try_wait().unwrap() {
-            assert!(status.success(), "MCP failed: {}", child.log.display());
-            break;
+            break status.success();
         }
         assert!(
             started.elapsed() < Duration::from_secs(15),
@@ -83,7 +106,7 @@ async fn mcp(
             child.log.display()
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    };
     assert!(std::fs::metadata(&output).unwrap().len() <= 64 * 1024);
     let bytes = std::fs::read(&output).unwrap();
     let mut responses = bytes
@@ -92,8 +115,7 @@ async fn mcp(
         .map(|line| serde_json::from_slice::<Value>(line).unwrap())
         .collect::<Vec<_>>();
     responses.sort_by_key(|value| value["id"].as_u64().unwrap());
-    assert_eq!(responses.len(), requests.len());
-    responses
+    (success, responses)
 }
 
 #[tokio::test]
