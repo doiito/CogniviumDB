@@ -104,3 +104,11 @@ SPI可接受独立信任策略的实现，默认构造不增加不安全开关�
 新候选绑定HEAD、源/命令/工具SHA、实际Java class归档/程序、inventory与终态；
 编译和用例wall分开，保留0443所有失败、不重复相加。运行时冻结文件，失败
 只补受影响层级；Rust1.98.1/GCC14.2.0/原musl/jobs2/容量8GiB/持久盘不变。
+
+### 自动入口接线（先于脚本实现）
+
+check-client-sdk.sh现有Java严格编译后加入管理写、SPI/framing/socket/断连
+合同，class52校验扩大到全部实际class。TLS夹具提取check-java-tls.sh，
+只接收已有classes目录，自己在持久target新建唯一证据目录、生成三证书及
+有限测试truststore，分三个隔离JVM运行，不清理历史证据。L2只调用Java
+实际消费者与该TLS脚本；不为验证新增入口重跑完整五SDK。
