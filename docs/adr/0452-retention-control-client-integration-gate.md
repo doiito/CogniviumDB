@@ -26,6 +26,17 @@ Go三个live程序、Java严格release8全部类、TS严格编译。Engine test�
 daemon/MCP默认production，可显式--profile dev用于功能验证；报告必须标明，
 dev不替代production L3。禁止跳过构建或注入未经source绑定的旧二进制。
 
+### 首轮组合后、修正前：服务构建特性
+
+b18ab668的14项dev组合通过，但联合服务构建误带all-features：实际daemon
+启用了fault-injection/hdd-benchmark，MCP启用了fuzzing。该轮只作测试特性
+组合证据，不能作为正常产品服务门禁的最终验收。先补配置反例再修正：只有
+Engine harness显式all-features，daemon/MCP使用普通默认features；复用原
+check-publication-feature.sh拒绝默认依赖图的注入，并用完整Cargo detailed
+证据确认两个实际程序无fault-injection/hdd-benchmark/fuzzing。保存opt_level/
+debug_assertions/overflow_checks/features与profile选择，不把profile名等同功能
+特性。修正后只重验工具新边界及受影响14项真实组合，不重跑SDK组件/算法。
+
 独立retention_control_gate.py只维护14项case清单与严格inventory/结果验证，
 不启动进程/自行复制SDK解析器。先核实Engine ignored inventory，少项/新增未
 登记项/重复均失败；每项退出0仍必须精确1通过/0失败/0忽略/0测量，0项不能绿。

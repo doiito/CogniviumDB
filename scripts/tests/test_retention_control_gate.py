@@ -30,6 +30,13 @@ class RetentionControlSurfaceTests(unittest.TestCase):
         self.assertEqual((ROOT / ".github/workflows/ci.yml").read_text().count(invocation), 1)
         self.assertTrue((ROOT / invocation).is_file())
 
+    def test_service_build_does_not_enable_test_injection_or_fuzz_features(self):
+        script = (ROOT / "scripts/test-retention-control-clients.sh").read_text()
+        lines = [line for line in script.splitlines() if line.startswith("stage binaries-build ")]
+        self.assertEqual(len(lines), 1)
+        self.assertNotIn("--all-features", lines[0])
+        self.assertNotIn("--features", lines[0])
+
 
 class RetentionControlResultTests(unittest.TestCase):
     def result(self, name=None):
