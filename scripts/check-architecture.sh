@@ -119,6 +119,12 @@ gate_reject_matches 'architecture violation: retention Engine state/config/open 
   src/engine/retention_runtime/state.rs src/engine/retention_runtime/config.rs \
   src/engine/retention_runtime/open.rs src/engine/retention_runtime/candidate.rs
 
+gate_reject_matches 'architecture violation: terminal control bypasses provider or artifact resource SPI' \
+  -n 'cognivium_retention_paged|PagedRetention|LocalArtifactStore|std::fs::|fs::remove' \
+  src/engine/retention_control/terminal.rs \
+  src/engine/retention_control/terminal/receipt.rs \
+  src/engine/retention_control/terminal/replay.rs
+
 gate_reject_matches 'architecture violation: unsafe escaped RaBitQ architecture adapters' \
   -n 'unsafe[[:space:]]*\{|unsafe[[:space:]]+fn|unsafe[[:space:]]+extern|unsafe[[:space:]]+impl|unsafe[[:space:]]+trait' \
   crates/vector-rabitq-kernel/src/lib.rs \
