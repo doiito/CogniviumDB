@@ -284,15 +284,67 @@ async fn actual_sdk_mcp_plan_terminal_exact_receipts_permissions_audit_and_term_
         MANAGER,
         Some(TOOLS),
         &[
-            call(1, RECLAIM, reclaim_args),
-            call(2, DISCARD, discard_args),
+            call(1, RECLAIM, reclaim_args.clone()),
+            call(2, DISCARD, discard_args.clone()),
         ],
         148,
     )
     .await;
+    let mut successful = 0;
     for (i, seq) in [head + 1, head + 2].into_iter().enumerate() {
         let value = &replays[i]["result"]["structuredContent"];
+        if let Some(error) = value.get("error") {
+            assert_eq!(error["code"], "RETENTION_WRITE_BUSY", "{value}");
+            assert_eq!(error["retryable"], true);
+            assert!(value.get("receipt").is_none());
+            assert!(value.get("physical_progress").is_none());
+            continue;
+        }
         assert_eq!(value["receipt"]["commit_seq"], seq.to_string());
+        assert_eq!(value["receipt"]["idempotent_replay"], true);
+        assert!(value["physical_progress"].is_null());
+        successful += 1;
+    }
+    assert!(successful >= 1);
+    // Explicit caller recovery, not a hidden SDK/MCP retry or a changed key.
+    for (index, (name, arguments, original)) in [
+        (RECLAIM, reclaim_args, &expected),
+        (DISCARD, discard_args, &discarded.receipt),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let confirmed = mcp(
+            &program,
+            root.path(),
+            &base,
+            MANAGER,
+            Some(TOOLS),
+            &[call(1, name, arguments)],
+            149 + index as u8,
+        )
+        .await;
+        let value = content(&confirmed);
+        assert_eq!(
+            value["receipt"]["commit_seq"],
+            original.commit_seq.to_string()
+        );
+        assert_eq!(value["receipt"]["trace_id"], original.trace_id);
+        assert_eq!(
+            value["receipt"]["operation"],
+            serde_json::to_value(original.operation).unwrap()
+        );
+        assert_eq!(
+            value["receipt"]["generations"],
+            json!(
+                original
+                    .generations
+                    .iter()
+                    .map(u64::to_string)
+                    .collect::<Vec<_>>()
+            )
+        );
+        assert_eq!(value["receipt"]["state"], "reclaimed");
         assert_eq!(value["receipt"]["idempotent_replay"], true);
         assert!(value["physical_progress"].is_null());
     }

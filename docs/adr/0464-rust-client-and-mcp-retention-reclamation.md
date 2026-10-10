@@ -93,3 +93,13 @@ incremental0、ext4 TMPDIR/8GiB保护，冻结候选及runner至具体handle终�
 仅改为独立read-key，不扩大管理身份权限。生产/两个crate与runner均未改，
 复用原L1及已通过的13个旧client合同，只续未执行client targets、MCP完整
 及root编译/静态/真实关联进程。该夹具发现不是未执行E2E的运行失败。
+
+c02c5be2剩余SDK/MCP/default/root编译/原cross/static均通过，首次新普通
+E2E运行到TERM后两条并发重放：第一个null receipt断言失败，daemon保留
+503日志。原terminal在重放前仍try_lock_commit，竞争明确映射
+RETENTION_WRITE_BUSY；原oracle错误地要求两个并发写都成功。修夹具合同：
+保留原两个并发请求，仅接受原逻辑成功或明确可重试RETENTION_WRITE_BUSY，
+至少一项成功；之后显式逐项原键/原请求确认两份完整收据和null物理观察。
+不去掉并发、不自动重试、不改生产锁/期限/帽，增加而非减少确认调用。
+只改cfg(test)和本记录，复用不变两crate/普通产品成功证据，重编译root
+测试并续新失败case及原未执行四链。旧失败程序/终态和源码归档保留。
