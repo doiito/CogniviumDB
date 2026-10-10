@@ -12,6 +12,7 @@ mod process;
 
 mod build;
 mod dispatch;
+mod reclamation;
 mod scrub;
 mod switch;
 mod write;
