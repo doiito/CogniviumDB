@@ -9,16 +9,8 @@ async fn post(client: &Client, base: &str, path: &str, key: &str, body: &str) ->
         .header("content-type", "application/json")
         .body(body.to_owned())
         .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status(), reqwest::StatusCode::OK);
-    assert_eq!(response.headers()["cache-control"], "no-store");
-    assert_eq!(response.headers()[crate::api::PROTOCOL_VERSION_HEADER], "1");
-    let length = response.content_length().unwrap();
-    assert!(length <= 2048);
-    let bytes = response.bytes().await.unwrap();
-    assert_eq!(bytes.len() as u64, length);
-    serde_json::from_slice(&bytes).unwrap()
+        .await;
+    diagnostics::json(response, diagnostics::operation(path), 2048).await
 }
 
 #[tokio::test]

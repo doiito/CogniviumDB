@@ -21,6 +21,7 @@ use super::{ApiError, AppState};
 use crate::Error;
 
 mod build;
+mod dispatch;
 mod write;
 
 pub(super) fn routes() -> Router<AppState> {

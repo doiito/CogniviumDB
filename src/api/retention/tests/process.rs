@@ -9,6 +9,7 @@ use super::{KEYS, fixture, token_uri};
 
 mod build;
 mod client_mcp;
+mod diagnostics;
 mod sdk_languages;
 mod sdk_native_languages;
 mod write;
@@ -16,6 +17,7 @@ mod write;
 struct Daemon {
     child: Child,
     log: PathBuf,
+    log_handle: std::fs::File,
 }
 
 impl Daemon {
@@ -31,7 +33,15 @@ impl Daemon {
         keys: &str,
     ) -> Self {
         let log = root.join(format!("retention-read-daemon-{run}.log"));
-        let stdout = std::fs::File::create(&log).unwrap();
+        use std::os::unix::fs::OpenOptionsExt;
+        let stdout = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&log)
+            .unwrap();
+        let log_handle = stdout.try_clone().unwrap();
         let child = Command::new(program)
             .args(["serve", "--data-dir"])
             .arg(root)
@@ -43,7 +53,11 @@ impl Daemon {
             .stderr(stdout)
             .spawn()
             .unwrap();
-        Self { child, log }
+        Self {
+            child,
+            log,
+            log_handle,
+        }
     }
 
     async fn ready(&mut self, client: &Client, base: &str) {
@@ -104,6 +118,9 @@ impl Drop for Daemon {
             let _ = self.child.kill();
             let _ = self.child.wait();
         }
+        if std::thread::panicking() {
+            diagnostics::preserve_daemon_log(&self.log_handle);
+        }
     }
 }
 
@@ -112,16 +129,8 @@ async fn read(client: &Client, base: &str, path: &str) -> serde_json::Value {
         .get(format!("{base}{path}"))
         .bearer_auth("read-key")
         .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status(), reqwest::StatusCode::OK);
-    assert_eq!(response.headers()["cache-control"], "no-store");
-    assert_eq!(response.headers()[crate::api::PROTOCOL_VERSION_HEADER], "1");
-    let length = response.content_length().unwrap();
-    assert!(length <= 131072);
-    let bytes = response.bytes().await.unwrap();
-    assert_eq!(bytes.len() as u64, length);
-    serde_json::from_slice(&bytes).unwrap()
+        .await;
+    diagnostics::json(response, "read", 131072).await
 }
 
 #[tokio::test]

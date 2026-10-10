@@ -26,18 +26,24 @@ pub(super) async fn register_generation(
     let started = Instant::now();
     reject_query(&uri)?;
     let key = key(&headers)?;
-    let (request, _input): (RetentionRegisterRequest, _) =
+    let (request, input): (RetentionRegisterRequest, _) =
         read_body(&state, &headers, body, started).await?;
     request.validate().map_err(super::invalid)?;
     let deadline = deadline(started, request.deadline_ms);
-    let receipt = state.db.register_retention_generation(
-        auth.tenant(),
-        key,
-        &request,
-        &auth.scope()?,
-        deadline,
-    )?;
-    super::response(state.db.encode_retention_read(&receipt, 2048, deadline)?)
+    let key = key.to_owned();
+    let scope = auth.scope()?;
+    let tenant = auth.tenant().to_owned();
+    super::dispatch::run(
+        state.db,
+        input,
+        move |db, _dispatch| {
+            let receipt =
+                db.register_retention_generation(&tenant, &key, &request, &scope, deadline)?;
+            super::response(db.encode_retention_read(&receipt, 2048, deadline)?)
+        },
+        worker_error,
+    )
+    .await?
 }
 
 pub(super) async fn fail_generation(
@@ -51,19 +57,31 @@ pub(super) async fn fail_generation(
     let started = Instant::now();
     reject_query(&uri)?;
     let key = key(&headers)?;
-    let (request, _input): (RetentionFailRequest, _) =
+    let (request, input): (RetentionFailRequest, _) =
         read_body(&state, &headers, body, started).await?;
     request.validate().map_err(super::invalid)?;
     let deadline = deadline(started, request.deadline_ms);
-    let receipt = state.db.fail_retention_generation(
-        auth.tenant(),
-        generation,
-        key,
-        &request,
-        &auth.scope()?,
-        deadline,
-    )?;
-    super::response(state.db.encode_retention_read(&receipt, 2048, deadline)?)
+    let key = key.to_owned();
+    let scope = auth.scope()?;
+    let tenant = auth.tenant().to_owned();
+    super::dispatch::run(
+        state.db,
+        input,
+        move |db, _dispatch| {
+            let receipt = db
+                .fail_retention_generation(&tenant, generation, &key, &request, &scope, deadline)?;
+            super::response(db.encode_retention_read(&receipt, 2048, deadline)?)
+        },
+        worker_error,
+    )
+    .await?
+}
+
+fn worker_error() -> Error {
+    Error::RecoveryRequired {
+        code: "RETENTION_WRITE_WORKER_FAILED".into(),
+        message: "retention write worker failed; recover using the original key".into(),
+    }
 }
 
 pub(super) fn deadline(started: Instant, millis: u64) -> Deadline {
