@@ -315,6 +315,54 @@ impl ActiveRetentionRuntime {
         Ok(())
     }
 
+    /// Caller owns the database commit guard and has certified the exact
+    /// published switch record. No recursive open/admission or base I/O.
+    pub(in crate::engine) fn install_switched(
+        &self,
+        candidate: OpenedRetentionCandidate,
+        previous: Option<Generation>,
+    ) -> Result<()> {
+        candidate
+            .catalog_record
+            .validate_for_open(
+                cognivium_retention_catalog::RetentionOpenState::Active,
+                candidate.durable_head,
+            )
+            .map_err(runtime_error)?;
+        let mut state = self.write()?;
+        let actual_previous = state
+            .installed
+            .as_ref()
+            .map(|old| old.catalog_record.descriptor.generation);
+        if state.fenced_code.is_some()
+            || state.opening.is_some()
+            || previous != actual_previous
+            || candidate.provider.watermark().delta_seq != candidate.durable_head
+            || state.installed.as_ref().is_some_and(|old| {
+                old.durable_head.0.checked_add(1) != Some(candidate.durable_head.0)
+                    || old.provider.watermark().delta_seq != old.durable_head
+            })
+        {
+            return Err(Error::RecoveryRequired {
+                code: "RETENTION_SWITCH_INSTALL".into(),
+                message: "retention switch cannot replace the expected verified runtime".into(),
+            });
+        }
+        state.installed = Some(InstalledRetention {
+            catalog_record: candidate.catalog_record,
+            durable_head: candidate.durable_head,
+            provider: candidate.provider,
+            verified_pages: candidate.verification.checked_pages,
+            verified_bytes: candidate.verification.checked_bytes,
+            examined_commits: candidate.catch_up.examined_commits,
+            applied_commits: candidate.catch_up.applied_commits,
+            applied_mutations: candidate.catch_up.applied_mutations,
+        });
+        state.last_error_code = None;
+        state.abandoned_open = false;
+        Ok(())
+    }
+
     #[cfg(test)]
     pub(in crate::engine) fn active_provider(
         &self,

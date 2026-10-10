@@ -6,6 +6,7 @@ mod session;
 
 pub use receipt::{RetentionBuildFailure, RetentionBuildProgress, RetentionBuildReceipt};
 use session::BuildStart;
+pub(super) use session::run_engine;
 
 use cognivium_common::Deadline;
 use cognivium_retention_control_api::RetentionBuildRequest;

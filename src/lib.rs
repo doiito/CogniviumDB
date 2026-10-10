@@ -23,7 +23,7 @@ pub use cognivium_retention_control_api::{
     RetentionFailRequest, RetentionGenerationMetadata, RetentionGenerationsRequest,
     RetentionGenerationsResponse, RetentionHealthResponse, RetentionLifecycleState,
     RetentionReadRequest, RetentionReadRuntimePhase, RetentionRegisterRequest,
-    RetentionWriteResponse,
+    RetentionSwitchLimits, RetentionSwitchRequest, RetentionWriteResponse,
 };
 pub use engine::{
     RetentionBuildFailure, RetentionBuildProgress, RetentionBuildReceipt, RetentionGenerationsPage,

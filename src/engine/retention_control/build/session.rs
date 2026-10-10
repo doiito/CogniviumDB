@@ -43,7 +43,7 @@ pub(super) struct BuildSession<'a> {
 
 /// Preserve the original Engine error even if the observer's exit deadline
 /// check fails too. A post-success expiry remains an uncertain client result.
-pub(super) fn run_engine<T>(
+pub(in crate::engine::retention_control) fn run_engine<T>(
     io: &DeviceIoScopedOperation,
     operation: impl FnOnce() -> Result<T>,
 ) -> Result<T> {

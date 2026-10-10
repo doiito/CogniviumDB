@@ -12,7 +12,7 @@ use cognivium_types::CommitSeq;
 
 use crate::engine::authority::AuthorityRepository;
 use crate::engine::retention_projection::catch_up::{
-    RetentionCatchUpReport, catch_up_retention_delta,
+    RetentionCatchUpReport, VerifiedRetentionPrefix,
 };
 use crate::{Error, Result};
 
@@ -21,12 +21,13 @@ use super::config::RetentionRuntimeConfig;
 pub(in crate::engine) use cognivium_retention_runtime::RETENTION_ARTIFACT_INDEX_ID;
 
 #[derive(Debug)]
-pub(super) struct OpenedRetentionCandidate {
+pub(in crate::engine) struct OpenedRetentionCandidate {
     pub catalog_record: RetentionGenerationRecord,
     pub durable_head: CommitSeq,
     pub provider: Arc<dyn RetentionMutableProvider>,
     pub verification: RetentionVerificationReport,
     pub catch_up: RetentionCatchUpReport,
+    pub(super) prefix: Option<VerifiedRetentionPrefix>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -59,7 +60,7 @@ pub(super) fn open_active_candidate(
     )
 }
 
-pub(super) struct RetentionCandidateRequest<'a> {
+pub(in crate::engine) struct RetentionCandidateRequest<'a> {
     pub record: &'a RetentionGenerationRecord,
     pub expected: RetentionOpenState,
     pub durable_head: CommitSeq,
@@ -68,7 +69,7 @@ pub(super) struct RetentionCandidateRequest<'a> {
 
 /// Opens an isolated candidate; never installs it or changes durable lifecycle.
 /// All phases debit the caller's original ledger and absolute deadline.
-pub(super) fn open_candidate(
+pub(in crate::engine) fn open_candidate(
     request: RetentionCandidateRequest<'_>,
     artifact_store: &dyn ArtifactStore,
     repository: &dyn AuthorityRepository,
@@ -121,14 +122,14 @@ pub(super) fn open_candidate(
         )
         .map_err(runtime_error)?;
     let provider = opened.provider;
-    let catch_up = catch_up_retention_delta(
+    let (catch_up, prefix) = VerifiedRetentionPrefix::verify(
         repository,
-        provider.delta_target(),
+        &provider,
         registry.memory(),
+        super::candidate::immutable_identity(record)?,
         &artifact_binding.authority,
         durable_head,
         config.catch_up(),
-        deadline,
         budget,
     )?;
     if provider.watermark().delta_seq != durable_head {
@@ -142,6 +143,7 @@ pub(super) fn open_candidate(
         provider,
         verification: opened.verification,
         catch_up,
+        prefix: Some(prefix),
     })
 }
 

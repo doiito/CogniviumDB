@@ -4,6 +4,7 @@ mod fail;
 pub use build::{RetentionBuildFailure, RetentionBuildProgress, RetentionBuildReceipt};
 mod identity;
 mod register;
+mod switch;
 mod write;
 pub use identity::RetentionManageScope;
 use std::sync::{Arc, TryLockError};

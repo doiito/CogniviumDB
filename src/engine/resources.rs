@@ -600,6 +600,36 @@ impl Database {
         request_digest: Option<String>,
         deadline: Option<Deadline>,
     ) -> Result<(ManagedWriteResponse, ArtifactReconcileReport)> {
+        self.commit_integration_with_participant(
+            tenant,
+            idempotency_key,
+            operation,
+            action,
+            event_type,
+            aggregate_id,
+            version,
+            audit_subject,
+            request_digest,
+            deadline,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn commit_integration_with_participant(
+        &self,
+        tenant: &str,
+        idempotency_key: &str,
+        operation: IntegrationOperation,
+        action: &str,
+        event_type: &str,
+        aggregate_id: &str,
+        version: u64,
+        audit_subject: &str,
+        request_digest: Option<String>,
+        deadline: Option<Deadline>,
+        mut participant: Option<&mut dyn integration_participant::IntegrationCommitParticipant>,
+    ) -> Result<(ManagedWriteResponse, ArtifactReconcileReport)> {
         verification::check_deadline(deadline)?;
         if audit_subject.trim() != audit_subject
             || audit_subject.is_empty()
@@ -661,6 +691,9 @@ impl Database {
             outbox,
         };
         let durable = DurableRecord::Integration(Box::new(record.clone()));
+        if let Some(participant) = participant.as_deref_mut() {
+            participant.prepare(self, &durable)?;
+        }
         let prepared = self.prepare_storage_record(&durable)?;
         #[cfg(test)]
         self.pause_integration_storage_prepared()?;
@@ -670,6 +703,8 @@ impl Database {
         // Last cancellation boundary. Once WAL starts, finish/fence the durable
         // operation instead of abandoning apply because the deadline elapsed.
         verification::check_deadline(deadline)?;
+        let mut participant_guard =
+            integration_participant::ParticipantCommitGuard::new(self, participant.is_some());
         self.append_wal_record(&durable)?;
         self.publish_prepared_record(prepared, seq);
         let mut state = self.state.write().map_err(lock_error)?;
@@ -683,7 +718,19 @@ impl Database {
         }
         let index_sync_failed = self.synchronize_indexes_after_commit(&state, seq).is_err();
         drop(state);
-        let retention_sync_failed = !self.synchronize_retention_after_commit(&durable, seq);
+        let retention_sync_failed = if let Some(participant) = participant {
+            participant.synchronize(self, &durable)?;
+            if index_sync_failed {
+                return Err(Error::RecoveryRequired {
+                    code: "RETENTION_SWITCH_INDEX_SYNC".into(),
+                    message: "durable retention switch requires recovery after index synchronization failure".into(),
+                });
+            }
+            participant_guard.complete();
+            false
+        } else {
+            !self.synchronize_retention_after_commit(&durable, seq)
+        };
         if index_sync_failed || retention_sync_failed {
             self.metrics.ready.store(false, Ordering::Release);
         }

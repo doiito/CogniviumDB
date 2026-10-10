@@ -193,6 +193,7 @@ mod ordered_identity_provider_tests;
 #[cfg(test)]
 mod test_clock;
 pub use observation_quarantine::ObservationQuarantineConfig;
+mod integration_participant;
 #[cfg(test)]
 mod paged_fulltext_tests;
 #[cfg(test)]
