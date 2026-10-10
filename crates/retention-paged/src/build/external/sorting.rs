@@ -13,7 +13,7 @@ use crate::format::{RetentionRecord, RetentionTable};
 use crate::{RetentionRecordCursor, RetentionRecordSource};
 
 enum Sorter {
-    Resident(ResidentSorter),
+    Resident(Box<ResidentSorter>),
     External(Box<ExternalSorter>),
 }
 
@@ -54,12 +54,12 @@ pub(super) fn sort_source(
 ) -> Result<(Arc<dyn RetentionRecordSource>, ExternalSortIoTelemetry)> {
     deadline.check()?;
     let mut sorter = if ResidentSorter::supports(expected.sort) {
-        Sorter::Resident(ResidentSorter::create_with_runtime(
+        Sorter::Resident(Box::new(ResidentSorter::create_with_runtime(
             expected.admission,
             resources.codecs(),
             resources.memory(),
             deadline,
-        )?)
+        )?))
     } else {
         Sorter::External(Box::new(ExternalSorter::create_with_runtime(
             scratch,
