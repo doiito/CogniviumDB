@@ -1,7 +1,11 @@
 # ADR-0448：Retention HTTP 显式激活与回滚
 
 - 日期：2026-10-10；基线e0b57f68
-- 状态：设计先行，待实现与专项验证
+- 状态：ddbef03c先设计，e806f851旧路由反例，15767022实现；专项L1/L2通过
+
+结果与程序/源码身份见[专项验证](../RETENTION_HTTP_SWITCH_VERIFICATION.md)。
+71不同用例通过（16新/55相关），含四项实际daemon E2E；五SDK/MCP仍待接线。
+未合主线/未发布，execution_ready=false；原生双架构/HDD/生产门禁另验。
 
 ## 功能单元与计划
 
