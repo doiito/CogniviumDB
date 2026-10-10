@@ -4,6 +4,18 @@
 
 ## 当前状态摘要（2026-10-10）
 
+ADR-0458按6ac30d90先设计/2fb9f5a2旧接口反例，8e1efa36实现Go与Java fresh
+scrub。735不同合同通过（139新/596相关）：Go184、Java529、工具17及实际
+普通daemon五进程；Go父test/race重复、未配置live跳过1不计。vet/race、严格
+Java8/major52/TLS、root strict/default/原ARM64 cross/static通过，见
+[最新验证](RETENTION_GO_JAVA_SCRUB_VERIFICATION.md)。构建/沙箱/夹具失败均保留；
+仅修正测试夹具，未放宽产品预算或期限。inventory17扩18，完整18仍待L3。
+五SDK/MCP scrub专项接线已齐全；公开独立catch-up/reclaim、原两个paged期限
+组合失败/历史慢尾、新完整production/L3及全部N仍开放；未合主线/未发布，
+execution_ready=false。未专门清盘/上云/改main用户.gitignore。
+
+### 上一Python与TypeScript scrub单元与历史边界
+
 ADR-0457按27165a44先设计/c299bc56旧接口反例，7b3d6d46实现Python sync/
 async与TypeScript fresh scrub，最终49accb28仅修复保存报告的测试原型比较。
 327不同合同通过（28新/299相关）：Python247、TS60、工具16及普通daemon
@@ -681,7 +693,8 @@ production全目标/全特性构建于11:17:31 UTC退出0；SDK、C ABI及SDK/da
 | 失败代际耐久废弃 ADR-0403 | 2bf68cc9/a00d4b61先行设计，4bd4ba0e实现；新合同/组件及41项回归通过；后续6d2fc4ae默认Retention3轮各42/1忽略通过，见[耐久I/O验证](RETENTION_DURABILITY_IO_VERIFICATION.md) | 随本批次合入，新组合L3待验；旧两轮默认32通过/1失败保留，不宣称根因修复；公开控制/lease/物理协调仍开放 |
 | 有界构建阶段诊断 ADR-0404 | 9dfd5d33先设计，b00ef04b/ecb01b5b实施；共通4/实际账本4、原期限/默认37、组件/41项回归及严格/交叉/工具通过；ed4a1c29默认3轮及production CPU30对终态0，平均增量66.9627775 ns/条 | 随本批次合入，新组合L3待验；首轮Clippy及冻结漂移拒绝保留；相对简单基线增加3120.4833%，不记产品性能或旧根因关闭 |
 | 全产品生产验收 | 未完成，完整profile仍为 `execution_ready=false` | 原生ARM64/双向互换、物理HDD、真实模型质量/RSS/尾延迟、故障与24h/7d/30d长稳、独立安全门禁等仍开放 |
-| Retention Python/TypeScript显式scrub ADR-0457 | Implemented（专项L1/L2通过）：27165a44先设计/c299bc56反例，7b3d6d46实现，49accb28仅TS夹具修正；327不同合同通过（28新/299相关），Python247/TS60/工具16/普通daemon四进程，类型/制品/strict/default/原cross/static通过，见[验证](RETENTION_LANGUAGE_SCRUB_VERIFICATION.md) | 精确u64、closed快照/无key、完整证明/预算、真实损坏/还原/TERM及原read/write/switch均验证；沙箱/cwd/原型失败保留，两live跳过不计。inventory17完整组合尚未执行；Go/Java新scrub、原期限根因/catch-up/reclaim/L3/N/双原生/HDD开放；未合主线/未发布，execution_ready=false |
+| Retention Go/Java显式scrub ADR-0458 | Implemented（专项L1/L2通过）：6ac30d90先设计/2fb9f5a2反例，8e1efa36实现；735不同合同通过（139新/596相关），Go184/Java529/工具17及实际普通daemon五进程，vet/race/Java8/TLS/strict/default/原cross/static通过，见[验证](RETENTION_GO_JAVA_SCRUB_VERIFICATION.md) | 精确u64、Go标量快照/持久化atomic、Java不可变六入口、无key单次fresh、closed完整证明/预算、真实损坏/还原/TERM均验证；失败保留，live跳过不计。inventory18完整组合尚未执行；原期限根因/catch-up/reclaim/L3/N/双原生/HDD开放；未合主线/未发布，execution_ready=false |
+| Retention Python/TypeScript显式scrub ADR-0457 | Implemented（专项L1/L2通过）：27165a44先设计/c299bc56反例，7b3d6d46实现，49accb28仅TS夹具修正；327不同合同通过（28新/299相关），Python247/TS60/工具16/普通daemon四进程，类型/制品/strict/default/原cross/static通过，见[验证](RETENTION_LANGUAGE_SCRUB_VERIFICATION.md) | 精确u64、closed快照/无key、完整证明/预算、真实损坏/还原/TERM及原read/write/switch均验证；沙箱/cwd/原型失败保留，两live跳过不计。原inventory17快照保留，0458已补Go/Java及inventory18；原期限根因/catch-up/reclaim/L3/N/双原生/HDD开放；未合主线/未发布，execution_ready=false |
 | Retention Rust SDK/MCP显式scrub ADR-0456 | Implemented（专项L1/L2通过）：db3a0d73先设计/旧工具反例，最终实现受测cc9b8c94；137不同合同通过（17新/120相关），SDK48/MCP69/工具15及实际普通daemon/MCP五进程、strict/default/static/原cross，见[验证](RETENTION_SCRUB_CLIENT_VERIFICATION.md) | 无key单次fresh检查、精确u64、默认关闭/管理权限、closed/原始重复帧、响应与预算校验、错误脱敏及TERM均验证；共通限额供switch复用，原切换回归通过。原inventory16快照保留，0457已补Python/TS及inventory17；Go/Java新scrub、原期限根因/catch-up/reclaim/L3/N/双原生/HDD开放；未合主线/未发布，execution_ready=false |
 | Retention HTTP显式代际scrub ADR-0455 | Implemented（HTTP单元L1/L2通过）：f2e4b172/9b1d329d先设计、旧404反例，6b570dc0实现，最终edb9678d；113不同合同通过（12新/101相关），含默认并发API56/原生17/DTO21/工具14及实际普通daemon五HTTP、OpenAPI/strict/default/static/原cross，见[验证](RETENTION_HTTP_SCRUB_VERIFICATION.md) | fresh base检查、授权先行、无key/query、不写WAL/修复/清fence；真实队列/metadata暂停/abort父费及TERM已验证。原inventory15快照保留，0456已补Rust/MCP及inventory16；另四语言新scrub、原期限根因、公开catch-up/reclaim、完整L3/N及双原生/HDD仍开放；未合主线/未发布，execution_ready=false |
 | Retention期限慢尾/阶段可达性诊断 ADR-0454 | Diagnostic（原组合失败未关闭）：90db12e8先设计，f2e4b172记录原参数syscall结果；两项隔离诊断分别1.00/2.41秒通过，见[诊断](adr/0454-retention-deadline-tail-and-phase-reachability.md) | 初轮ptrace沙箱拒绝保留；未改期限/并发/同步策略，不把隔离通过计入0453或冒充慢尾根因修复，execution_ready=false |

@@ -6,7 +6,7 @@ scrub结果。原生专项通过；相关L2仍有两项失败，见[原生验证
 HTTP已专项接线通过，见[HTTP验证](RETENTION_HTTP_SCRUB_VERIFICATION.md)；
 Rust SDK/MCP也已专项接线，见[客户端验证](RETENTION_SCRUB_CLIENT_VERIFICATION.md)；
 Python sync/async及TypeScript也已专项接线，见[验证](RETENTION_LANGUAGE_SCRUB_VERIFICATION.md)；
-Go/Java新scrub尚待接线，不表示全产品生产就绪。
+Go/Java也已专项接线，见[验证](RETENTION_GO_JAVA_SCRUB_VERIFICATION.md)；不表示全产品生产就绪。
 
 ## 调用
 
@@ -130,7 +130,7 @@ generation及四项资源上限须规范非零u64十进制字符串，deadline_m
 request/limits不能null或含未知/重复字段。输出12个u64字段同样是精确字符串，
 包括零写`"0"`，避免Agent宿主浮点数舍入。工具只读注解并不降低retention.manage
 权限要求，也不允许缓存证明或自动重试；仍只证明不可变base，不证明当前
-overlay或全库健康。Go/Java新scrub接线继续推进。
+overlay或全库健康。
 
 ## Python与TypeScript
 
@@ -163,3 +163,30 @@ TS request/limits/options在首个await前closed快照；非法字段/访问器/
 预算；每次真实传输、不缓存或重试。网络期限仅收紧配置、不改body deadline，
 超时/取消不表示后台检查已停。详细合同与参数见各[Python](../sdk/python/README.md#fresh-retention-base-inspection)/
 [TypeScript](../sdk/typescript/README.md#fresh-retention-base-inspection) SDK指南。
+
+## Go与Java
+
+Go允许nil请求使用有限默认；自定义请求必须从完整默认构造，零值拒绝：
+
+```go
+request := cogniviumdb.DefaultRetentionScrubRequest()
+request.Limits.MaximumMetadataOperations = 10000
+proof, err := client.ScrubRetentionGeneration(ctx, generation, &request)
+```
+
+Go调用前复制全部标量限额，禁止调用方并发修改请求。持久化完整请求JSON
+精确往返，未知/重复/越界失败不修改receiver。报告12个u64保持uint64。
+
+Java接受BigInteger或规范十进制String target，支持generation-only、request、
+request/options六入口，null请求有限默认；请求/限额/响应不可变：
+
+```java
+RetentionScrubRequest bounded = RetentionScrubRequest.defaults().withLimits(
+    RetentionInspectionLimits.defaults().withMaximumMetadataOperations(BigInteger.valueOf(10000)));
+RetentionScrubResponse proof = client.scrubRetentionGeneration("1", bounded);
+```
+
+两语言同样需要system retention.manage、拒绝key/approval、每次fresh一尝试；
+响应仅是完整不可变base证明，不证明overlay/全库健康。网络timeout只收紧
+原配置，不改body deadline，不表示后台已停。详细合同见[Go](../sdk/go/README.md#fresh-immutable-base-verification)/
+[Java](../sdk/java/README.md#fresh-immutable-base-verification)指南。

@@ -1,6 +1,6 @@
 # ADR-0458：Go与Java的显式代际scrub
 
-- 日期2026-10-10；状态：设计，先于实现
+- 日期2026-10-10；状态：先行设计，8e1efa36实现；专项L1/L2通过
 - 前置0453/0455～0457；完整产品与原期限失败仍未关闭，execution_ready=false
 
 ## 计划与公共合同
@@ -46,6 +46,10 @@ Java完整整数解码复用JsonObjectParser与现有syntax-only RawJsonObject�
 doEncoded非重放传输，request.GetBody仍nil；不改Engine/HTTP/底层算法/
 依赖/WAL/格式/原预算/默认并发。
 
+实现细化：Java原write/progress的2048B syntax/exact入口独立为共通
+RetentionProofCodec，供三种closed报告复用；内容与帽不变。两个常规SDK
+测试入口明确使用原GCC14.2.0配置Go CGO，避免默认ccache只读失败。
+
 ## 验证卡与证据边界
 
 先提交Go及Java reflection公共surface正例，旧类/实际Go方法应缺失而失败；
@@ -68,3 +72,5 @@ default/原ARM64 cross/static。HTTP/native及Rust/MCP/Python/TS未变，按差�
 8GiB容量保护，不专门清盘/上云，不改main用户文件。稳定批次L3执行完整
 18项/production；原paged期限失败/慢尾、独立公开catch-up/reclaim、双原生/
 互换/物理HDD/质量/30对/RSS/P99/安全/fuzz/长稳仍开放，不提前声明生产就绪。
+
+实际终态、失败保留、735不同合同与范围边界见[验证记录](../RETENTION_GO_JAVA_SCRUB_VERIFICATION.md)。
