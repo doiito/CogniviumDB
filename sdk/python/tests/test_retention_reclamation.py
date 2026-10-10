@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import copy
 import json
 from dataclasses import FrozenInstanceError, fields, replace
@@ -8,19 +9,24 @@ from pathlib import Path
 from typing import Any, cast
 
 import pytest
-from test_client import _json_response
+from test_client import _config, _json_response
 from test_retention_write import invoke
 
 from cogniviumdb import (
+    AsyncClient,
+    Client,
     ClientConfig,
     InvalidRequestError,
     ProtocolError,
+    RequestTimeoutError,
+    RequestTooLargeError,
     ResponseTooLargeError,
     RetentionDiscardFailedRequest,
     RetentionInspectionLimits,
     RetentionReclaimRequest,
     RetentionReclamationPlanRequest,
     ServerError,
+    TransportRequest,
     TransportResponse,
     decode_retention_discard_failed_request,
     decode_retention_reclaim_request,
@@ -407,3 +413,53 @@ def test_server_error_is_single_call_and_preserves_classification(
             lambda sdk: call(sdk, operation),
         )
     assert captured.value.status == 503 and captured.value.retryable
+
+
+@pytest.mark.parametrize("async_mode", [False, True])
+@pytest.mark.parametrize("operation", ["plan", "reclaim", "discard"])
+def test_request_cap_timeout_and_closed_client_have_no_implicit_retry(
+    async_mode: bool, operation: str
+) -> None:
+    with pytest.raises(RequestTooLargeError):
+        invoke(
+            async_mode,
+            [],
+            partial(call, operation=operation),
+            ClientConfig("https://db.example", "secret-token", max_request_bytes=1),
+        )
+    observed: list[TransportRequest] = []
+
+    class SyncTimeout:
+        def execute(self, request: TransportRequest) -> TransportResponse:
+            observed.append(request)
+            raise RequestTimeoutError("unknown result")
+
+        def close(self) -> None:
+            pass
+
+    class AsyncTimeout:
+        async def execute(self, request: TransportRequest) -> TransportResponse:
+            observed.append(request)
+            raise RequestTimeoutError("unknown result")
+
+        async def aclose(self) -> None:
+            pass
+
+    sdk: Any = (
+        AsyncClient(_config(), transport=AsyncTimeout())
+        if async_mode
+        else Client(_config(), transport=SyncTimeout())
+    )
+    try:
+        with pytest.raises(RequestTimeoutError):
+            result = call(sdk, operation)
+            if async_mode:
+                asyncio.run(result)
+        assert len(observed) == 1
+    finally:
+        asyncio.run(sdk.aclose()) if async_mode else sdk.close()
+    with pytest.raises(InvalidRequestError):
+        result = call(sdk, operation)
+        if async_mode:
+            asyncio.run(result)
+    assert len(observed) == 1
