@@ -11,9 +11,16 @@ type RetentionSwitchLimits struct {
 }
 
 func DefaultRetentionSwitchLimits() RetentionSwitchLimits {
-	return RetentionSwitchLimits{DeadlineMs: 30000, MaximumCandidates: 10000000,
-		MaximumLogicalIOBytes: 128 << 30, MaximumDeviceIOBytes: 256 << 30,
-		MaximumMetadataOperations: 1000000, MaximumTailCommits: 64}
+	limits := DefaultRetentionInspectionLimits()
+	return RetentionSwitchLimits{DeadlineMs: limits.DeadlineMs, MaximumCandidates: limits.MaximumCandidates,
+		MaximumLogicalIOBytes: limits.MaximumLogicalIOBytes, MaximumDeviceIOBytes: limits.MaximumDeviceIOBytes,
+		MaximumMetadataOperations: limits.MaximumMetadataOperations, MaximumTailCommits: 64}
+}
+
+func (limits RetentionSwitchLimits) inspection() RetentionInspectionLimits {
+	return RetentionInspectionLimits{DeadlineMs: limits.DeadlineMs, MaximumCandidates: limits.MaximumCandidates,
+		MaximumLogicalIOBytes: limits.MaximumLogicalIOBytes, MaximumDeviceIOBytes: limits.MaximumDeviceIOBytes,
+		MaximumMetadataOperations: limits.MaximumMetadataOperations}
 }
 
 // RetentionSwitchRequest must be constructed explicitly, even for a null CAS.

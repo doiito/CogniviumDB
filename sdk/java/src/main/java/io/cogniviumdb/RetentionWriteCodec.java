@@ -49,18 +49,11 @@ final class RetentionWriteCodec {
         return ("{\"failure_code\":\"" + request.failureCode() + "\",\"deadline_ms\":" + request.deadlineMillis()
                 + "}").getBytes(StandardCharsets.UTF_8);
     }
-    private static Map<String, Object> exact(byte[] body) throws ClientException {
-        if (body.length > 2048) { throw RetentionCodec.protocol(); }
-        // Syntax-only check also excludes non-ASCII hexadecimal escapes accepted by Character.digit.
-        try { RawJsonObject.validate(CogniviumClient.decodeUtf8(body)); }
-        catch (ClientException error) { throw RetentionCodec.protocol(); }
-        return JsonObjectParser.parseExact(body);
-    }
     private static boolean whitespace(int value) {
         return Character.isWhitespace(value) || Character.isSpaceChar(value) || value == 0x85;
     }
     static RetentionWriteResponse receipt(byte[] body, RetentionLifecycleState expected, BigInteger generation) throws ClientException {
-        Map<String, Object> item = RetentionCodec.object(exact(body), new String[] {"generation", "commit_seq"},
+        Map<String, Object> item = RetentionCodec.object(RetentionProofCodec.exact(body), new String[] {"generation", "commit_seq"},
                 NONE, new String[] {"idempotent_replay"}, new String[] {"state", "trace_id"});
         BigInteger id = (BigInteger) item.get("generation"), commit = (BigInteger) item.get("commit_seq");
         Object trace = item.get("trace_id");
@@ -78,7 +71,7 @@ final class RetentionWriteCodec {
         if (raw == null) { return null; }
         byte[] bytes;
         try { bytes = RawJsonObject.utf8(raw, 2048); } catch (ClientException error) { throw RetentionCodec.protocol(); }
-        Map<String, Object> item = RetentionCodec.object(exact(bytes), new String[] {"version", "recovered_publication_bytes"},
+        Map<String, Object> item = RetentionCodec.object(RetentionProofCodec.exact(bytes), new String[] {"version", "recovered_publication_bytes"},
                 new String[] {"remaining_candidates", "remaining_logical_io_bytes"}, NONE, new String[] {"io"});
         if (!BigInteger.ONE.equals(item.get("version"))) { throw RetentionCodec.protocol(); }
         RetentionBuildIoProgress io = null;

@@ -2,6 +2,7 @@
 set -euo pipefail
 source ./scripts/lib/gates.sh
 require_gate_tools cargo find go gofmt javac java javap mkdir rg rm sed sort xargs wc
+export CC=/usr/local/gcc-14.2.0/bin/gcc CXX=/usr/local/gcc-14.2.0/bin/g++
 
 cargo test --locked --offline -p cognivium-client --tests
 cargo clippy --locked --offline -p cognivium-client --all-targets -- -D warnings
@@ -32,6 +33,7 @@ java -cp "${java_classes}" io.cogniviumdb.ClientContractTest sdk/contract/v1-gol
 java -cp "${java_classes}" io.cogniviumdb.RetentionContractTest sdk/contract/v1-retention-read.json
 java -cp "${java_classes}" io.cogniviumdb.RetentionWriteContractTest sdk/contract/v1-retention-write.json
 java -cp "${java_classes}" io.cogniviumdb.RetentionSwitchContractTest sdk/contract/v1-retention-switch.json
+java -cp "${java_classes}" io.cogniviumdb.RetentionScrubContractTest sdk/contract/v1-retention-scrub.json
 java -cp "${java_classes}" io.cogniviumdb.TransportReplayContractTest
 java -cp "${java_classes}" io.cogniviumdb.TransportSpiContractTest
 java -cp "${java_classes}" io.cogniviumdb.Http1CodecContractTest

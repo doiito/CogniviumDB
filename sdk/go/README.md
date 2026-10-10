@@ -37,6 +37,26 @@ failure. Restoring a request never infers CAS. Explicitly replay identical reque
 recover original `active` receipts after retirement or restart; read helpers report current
 status. Response parsing retains exact u64, fixed byte caps and original `APIError` details.
 
+## Fresh immutable-base verification
+
+```go
+proof, err := client.ScrubRetentionGeneration(ctx, generation, nil)
+request := cogniviumdb.DefaultRetentionScrubRequest()
+request.Limits.MaximumMetadataOperations = 10000
+proof, err = client.ScrubRetentionGenerationWithOptions(ctx, generation, &request,
+    cogniviumdb.RequestOptions{Timeout: 5 * time.Second})
+```
+
+Scrub requires a dedicated `system` identity with `retention.manage`, even though it is
+read-only. A nil request selects finite defaults; an explicit zero-valued request is invalid.
+All limits are scalar snapshots; never mutate requests concurrently. Full persisted requests
+round-trip through exact closed JSON with atomic rejection. Keys and approval tokens are
+not accepted. Each call makes one fresh bounded check, never a replay or cached proof.
+The complete report covers only the immutable `base_artifact`, not the current overlay or
+whole database. It never repairs, installs, reclaims or clears fences. Cancellation/timeout
+does not prove server work stopped. u64 values are exact `uint64`; a small network timeout
+does not rewrite the body work deadline. Original API errors are retained.
+
 Run `go test ./...`, `go vet ./...` and `go test -race ./...` from this directory for local
 contracts. Actual daemon process tests require explicitly configured programs; skipped
 live tests are not service acceptance or production certification.

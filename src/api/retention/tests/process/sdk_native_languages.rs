@@ -3,6 +3,7 @@ use super::{Daemon, Duration, Path, PathBuf, fixture};
 use std::process::Command;
 
 mod core;
+mod scrub;
 mod switch;
 mod write;
 

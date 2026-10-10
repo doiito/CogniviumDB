@@ -53,6 +53,13 @@ public final class Endpoint {
     public static Endpoint retentionRegister() {
         return retentionWrite("/v1/retention/generations");
     }
+    public static Endpoint retentionScrub(BigInteger generation) throws ClientException {
+        return new Endpoint("POST", "/v1/retention/generations/" + RetentionCodec.generation(generation) + "/scrub",
+                false, false, BodyPolicy.REQUIRED, 4096);
+    }
+    public static Endpoint retentionScrub(String generation) throws ClientException {
+        return retentionScrub(RetentionCodec.generation(generation));
+    }
     public static Endpoint retentionBuild(BigInteger generation) throws ClientException {
         return retentionWrite("/v1/retention/generations/" + RetentionCodec.generation(generation) + "/build");
     }

@@ -2,7 +2,6 @@ package io.cogniviumdb;
 
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
-import java.util.Map;
 
 /** Pure fixed-shape encoder; no CAS refresh, hidden key or transport bypass. */
 final class RetentionSwitchCodec {
@@ -20,10 +19,7 @@ final class RetentionSwitchCodec {
         StringBuilder wire = new StringBuilder("{\"expected_active\":").append(expected)
                 .append(",\"limits\":{\"deadline_ms\":").append(limits.deadlineMillis())
                 .append(",\"maximum_tail_commits\":").append(limits.maximumTailCommits());
-        for (Map.Entry<String, BigInteger> entry : limits.resources().entrySet()) {
-            BigInteger value = RetentionCodec.generation(entry.getValue());
-            wire.append(",\"").append(entry.getKey()).append("\":").append(value);
-        }
+        RetentionLimitsCodec.appendResources(wire, limits.resources());
         return wire.append("}}").toString().getBytes(StandardCharsets.UTF_8);
     }
 }

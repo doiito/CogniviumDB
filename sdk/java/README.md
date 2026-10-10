@@ -35,6 +35,26 @@ to recover its original `active` receipt, even if the target is now retired or t
 restarted. Current-state reads are separate. Errors preserve original status/code/trace/
 details/raw body; a missing build-progress observation is not fabricated as zero work.
 
+## Fresh immutable-base verification
+
+```java
+RetentionScrubResponse proof = client.scrubRetentionGeneration("42");
+RetentionScrubRequest bounded = RetentionScrubRequest.defaults().withLimits(
+    RetentionInspectionLimits.defaults().withMaximumMetadataOperations(BigInteger.valueOf(10000)));
+proof = client.scrubRetentionGeneration(BigInteger.valueOf(42), bounded,
+    RequestOptions.defaults().withTimeoutMillis(5000));
+```
+
+Scrub requires `system` plus `retention.manage` despite being read-only. A missing/null
+request selects finite defaults. Models are immutable and all twelve report u64 values
+remain exact `BigInteger`. Both target types support generation-only, request, and
+request/options overloads. Keys and approval tokens are forbidden. Each call performs a
+fresh bounded check, with no proof cache or automatic retry. Network timeout only tightens
+the configured transport; it does not rewrite the server-work deadline or prove cancellation
+stopped server work. The complete proof covers immutable `base_artifact` only, not current
+overlay or whole-database health. It does not repair, install, reclaim or clear fences.
+Partial, malformed, over-budget and oversized reports fail closed; original API errors remain.
+
 The repository SDK gate compiles with `--release 8 -Xlint:all -Werror` and executes
 contracts and real transport tests. Class major version 52 alone is not Java 8 native
 runtime acceptance. Full production, minimum-runtime and dual-native gates remain separate.

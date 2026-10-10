@@ -5,8 +5,7 @@ import "encoding/json"
 func validateRetentionSwitchSnapshot(request RetentionSwitchRequest) error {
 	limits := request.Limits
 	if !request.explicitCAS || request.expectedActive != nil && *request.expectedActive == 0 ||
-		limits.DeadlineMs < 1 || limits.DeadlineMs > 604800000 || limits.MaximumTailCommits < 1 || limits.MaximumTailCommits > 64 ||
-		limits.MaximumCandidates == 0 || limits.MaximumLogicalIOBytes == 0 || limits.MaximumDeviceIOBytes == 0 || limits.MaximumMetadataOperations == 0 {
+		limits.inspection().validate() != nil || limits.MaximumTailCommits < 1 || limits.MaximumTailCommits > 64 {
 		return invalidRequest("explicit retention CAS and bounded limits required")
 	}
 	return nil

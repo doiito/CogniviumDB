@@ -169,6 +169,32 @@ public final class CogniviumClient implements AutoCloseable {
         return RetentionCodec.health(JsonObjectParser.parseExact(response.getBody()));
     }
 
+    public RetentionScrubResponse scrubRetentionGeneration(BigInteger generation) throws ClientException, ApiException {
+        return scrubRetentionGeneration(generation, null, RequestOptions.defaults());
+    }
+    public RetentionScrubResponse scrubRetentionGeneration(String generation) throws ClientException, ApiException {
+        return scrubRetentionGeneration(RetentionCodec.generation(generation));
+    }
+    public RetentionScrubResponse scrubRetentionGeneration(BigInteger generation, RetentionScrubRequest request)
+            throws ClientException, ApiException {
+        return scrubRetentionGeneration(generation, request, RequestOptions.defaults());
+    }
+    public RetentionScrubResponse scrubRetentionGeneration(String generation, RetentionScrubRequest request)
+            throws ClientException, ApiException {
+        return scrubRetentionGeneration(RetentionCodec.generation(generation), request);
+    }
+    public RetentionScrubResponse scrubRetentionGeneration(String generation, RetentionScrubRequest request, RequestOptions options)
+            throws ClientException, ApiException {
+        return scrubRetentionGeneration(RetentionCodec.generation(generation), request, options);
+    }
+    public RetentionScrubResponse scrubRetentionGeneration(BigInteger generation, RetentionScrubRequest request, RequestOptions options)
+            throws ClientException, ApiException {
+        Endpoint endpoint = Endpoint.retentionScrub(generation);
+        RetentionScrubRequest snapshot = request == null ? RetentionScrubRequest.defaults() : request;
+        Response response = execute(endpoint, RetentionScrubCodec.command(snapshot), options);
+        return RetentionScrubCodec.proof(response.getBody(), generation, snapshot.limits());
+    }
+
     public RetentionWriteResponse registerRetentionGeneration(RetentionRegisterRequest request, String key)
             throws ClientException, ApiException {
         return registerRetentionGeneration(request, RequestOptions.idempotent(key));

@@ -30,6 +30,7 @@ fi
 printf 'filesystem=%s\nbinary_profile=%s\nengine_profile=dev\n' "$filesystem" "$profile" > "$evidence/environment.txt"
 export TMPDIR="$evidence/tmp" CARGO_BUILD_JOBS=2 CARGO_INCREMENTAL=0
 export GOTOOLCHAIN=local GOFLAGS=-p=2
+export CC=/usr/local/gcc-14.2.0/bin/gcc CXX=/usr/local/gcc-14.2.0/bin/g++
 export GOCACHE="$repo_root/target/client-sdk/go-cache"
 export PYTHONDONTWRITEBYTECODE=1 PYTHONPYCACHEPREFIX="$evidence/python-cache"
 export COGNIVIUM_TEST_EVIDENCE_DIR="$evidence/daemon-evidence"
@@ -76,7 +77,7 @@ gzip -n -1 -c "$engine" > "$evidence/engine.gz"
 gzip -n -1 -c "$daemon" > "$evidence/daemon.gz"
 gzip -n -1 -c "$mcp" > "$evidence/mcp.gz"
 
-for kind in read write switch; do
+for kind in read write switch scrub; do
   package="retention-$kind-live"
   if [[ "$kind" == read ]]; then package=retention-live; fi
   stage "go-$kind-build" bash -euo pipefail -c 'cd sdk/go; go build -o "$1/go-$2-live" "./cmd/$3"' _ "$evidence" "$kind" "$package"
@@ -105,6 +106,8 @@ export COGNIVIUM_RETENTION_LANGUAGE_SWITCH_DAEMON="$daemon" COGNIVIUM_RETENTION_
 export COGNIVIUM_RETENTION_LANGUAGE_SWITCH_PYTHON="$(command -v python3)" COGNIVIUM_RETENTION_LANGUAGE_SWITCH_NODE="$(command -v node)"
 export COGNIVIUM_RETENTION_NATIVE_SWITCH_DAEMON="$daemon" COGNIVIUM_RETENTION_NATIVE_SWITCH_GO="$evidence/go-switch-live"
 export COGNIVIUM_RETENTION_NATIVE_SWITCH_JAVA="$(command -v java)" COGNIVIUM_RETENTION_NATIVE_SWITCH_JAVA_CLASSES="$evidence/classes"
+export COGNIVIUM_RETENTION_NATIVE_SCRUB_DAEMON="$daemon" COGNIVIUM_RETENTION_NATIVE_SCRUB_GO="$evidence/go-scrub-live"
+export COGNIVIUM_RETENTION_NATIVE_SCRUB_JAVA="$(command -v java)" COGNIVIUM_RETENTION_NATIVE_SCRUB_JAVA_CLASSES="$evidence/classes"
 sha256sum --check --quiet "$evidence/source-files.sha256" "$evidence/tools.sha256" "$evidence/artifacts.sha256" "$evidence/sdk-programs.sha256"
 stage inventory "$engine" --list --ignored --format terse
 stage inventory-verify python3 scripts/lib/retention_control_gate.py inventory "$evidence/inventory.stdout"
@@ -121,10 +124,10 @@ while IFS= read -r name; do
     status=1
   fi
 done < "$evidence/cases.txt"
-test "$ordinal" = 17
+test "$ordinal" = 18
 sha256sum --check --quiet "$evidence/source-files.sha256" "$evidence/tools.sha256" "$evidence/artifacts.sha256" "$evidence/sdk-programs.sha256"
 test "$(git rev-parse HEAD)" = "$(< "$evidence/source.txt")"
 test -z "$(git status --porcelain)"
 sha256sum "$evidence/engine.gz" "$evidence/daemon.gz" "$evidence/mcp.gz" "$evidence/sdk-programs.tgz" "$evidence/cases.txt" > "$evidence/archives.sha256"
 if (( status != 0 )); then exit "$status"; fi
-echo "RETENTION CONTROL CLIENTS PASS: 17 exact contracts, binary profile=$profile; not full L3/N certification"
+echo "RETENTION CONTROL CLIENTS PASS: 18 exact contracts, binary profile=$profile; not full L3/N certification"
