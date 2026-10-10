@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { Client, ClientConfig, InvalidRequestError, ProtocolError, ResponseTooLargeError, ServerError, TransportResponse,
+import { Client, ClientConfig, FetchTransport, InvalidRequestError, ProtocolError, RequestCancelledError,
+  RequestTimeoutError, RequestTooLargeError, ResponseTooLargeError, ServerError, TransportResponse,
   encodeRetentionReclaimRequest, decodeRetentionReclaimRequest, encodeRetentionDiscardFailedRequest, decodeRetentionDiscardFailedRequest,
   type Transport, type TransportRequest, type RetentionReclamationPlanRequest, type RetentionReclaimRequest,
   type CallOptions, type MutationOptions } from "../src/index.js";
@@ -56,7 +57,7 @@ test("three helpers send exact golden u64 fixed commands, bounded timeout and im
     assert.equal(transport.requests.length,1);
     const sent = transport.requests[0]; assert.ok(sent);
     assert.equal(sent.method,"POST"); assert.equal(sent.url,"https://db.example/v1/retention/" + ({plan:"reclamation-plan",reclaim:"reclaim",discard:"discard-failed"} as Record<string,string>)[operation]);
-    assert.deepEqual(parseExactJson(sent.body() ?? new Uint8Array()),{...fixture[`${operation}_request`],limits:fixture.plan_request?.limits});
+    assert.deepEqual({...parseExactJson(sent.body() ?? new Uint8Array()) as Record<string,unknown>},{...fixture[`${operation}_request`],limits:fixture.plan_request?.limits});
     assert.equal(sent.headers()["idempotency-key"],operation === "plan" ? undefined : "original-key");
     assert.equal(sent.headers()["x-cognivium-approval-authorization"],undefined);
     assert.equal(sent.timeoutMs,1000); assert.equal(sent.maxResponseBytes,operation === "plan" ? 32768 : 8192);
@@ -236,5 +237,23 @@ test("exact JSON and all success/error byte caps precede parsing; errors stay si
     }
     await assert.rejects(invoke(operation,{code:"RETENTION_WRITE_BUSY",message:"busy",retryable:true,trace_id:"terminal-error-trace",details:{}},503),
       (error: unknown) => error instanceof ServerError && error.status === 503 && error.retryable);
+  }
+});
+
+test("request caps, timeout, closed client and pre-abort never retry or rewrite business deadline", async () => {
+  for (const operation of ["plan","reclaim","discard"]) {
+    const transport = new Recording([new RequestTimeoutError("unknown outcome")]), sdk = new Client(config(),{transport});
+    const controller = new AbortController();
+    const options = {idempotencyKey:"key",timeoutMs:1000,signal:controller.signal};
+    const action = (client: Client): Promise<unknown> => operation === "plan" ? client.planRetentionReclamation(plan,{timeoutMs:options.timeoutMs,signal:options.signal}) :
+      operation === "reclaim" ? client.reclaimRetentionGenerations(reclaim,options) : client.discardFailedRetentionGenerations(reclaim,options);
+    await assert.rejects(action(sdk),RequestTimeoutError);
+    assert.equal(transport.requests.length,1); assert.equal(transport.requests[0]?.signal,controller.signal);
+    sdk.close(); await assert.rejects(action(sdk),InvalidRequestError); assert.equal(transport.requests.length,1);
+    controller.abort(); let network = 0;
+    const fetch = new FetchTransport(() => {network++; throw new Error("unexpected fetch");});
+    await assert.rejects(action(new Client(config(),{transport:fetch})),RequestCancelledError); assert.equal(network,0);
+    const tiny = new Client(new ClientConfig({baseUrl:"https://db.example",bearerToken:"secret-token",maxRequestBytes:1}),{transport:new Recording([])});
+    await assert.rejects(action(tiny),RequestTooLargeError);
   }
 });
