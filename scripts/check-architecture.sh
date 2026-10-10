@@ -125,6 +125,15 @@ gate_reject_matches 'architecture violation: terminal control bypasses provider 
   src/engine/retention_control/terminal/receipt.rs \
   src/engine/retention_control/terminal/replay.rs
 
+gate_reject_matches 'architecture violation: retention plan bypasses provider or artifact SPI' \
+  -n 'cognivium_retention_paged|PagedRetention|LocalArtifactStore|std::fs::|fs::remove|claim_reclamation|\.records\(' \
+  src/engine/retention_control/plan.rs src/engine/retention_control/plan/cursor.rs \
+  src/engine/retention_control/plan/receipt.rs src/engine/retention_control/plan/snapshot.rs
+
+gate_reject_matches 'architecture violation: readonly reclamation probe obtains mutation authority' \
+  -n 'require_writable\(|capture_write_operation\(|quarantine\(|GenerationProtection::acquire' \
+  crates/index-artifact-local/src/reclamation_probe.rs
+
 gate_reject_matches 'architecture violation: unsafe escaped RaBitQ architecture adapters' \
   -n 'unsafe[[:space:]]*\{|unsafe[[:space:]]+fn|unsafe[[:space:]]+extern|unsafe[[:space:]]+impl|unsafe[[:space:]]+trait' \
   crates/vector-rabitq-kernel/src/lib.rs \

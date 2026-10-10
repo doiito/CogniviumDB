@@ -71,6 +71,33 @@ fn pin(
 }
 
 #[test]
+fn actual_catalog_change_after_head_capture_is_conflict_before_grace_classification() {
+    let (_root, db) = physical::ready(2, true);
+    physical::activate(&db, 1, None);
+    let captured = snapshot::CapturedCatalog::take(&db).unwrap();
+    physical::activate(&db, 2, Some(1));
+    assert!(
+        captured
+            .catalog
+            .metadata(Generation(1))
+            .unwrap()
+            .unwrap()
+            .retired_at
+            .unwrap()
+            > captured.head
+    );
+    let error = captured
+        .page(
+            RetentionCatalogPageRequest::default(),
+            &db.retention_read_memory,
+            &mut ResourceBudget::new(10, 1024, Deadline::unbounded()),
+        )
+        .unwrap_err();
+    assert!(matches!(error,Error::CodedConflict{code,..} if code=="RETENTION_CATALOG_CURSOR"));
+    assert_eq!(db.retention_read_memory.usage().used, 0);
+}
+
+#[test]
 fn retired_grace_is_commit_based_and_plan_is_a_readonly_owned_observation() {
     let (root, db) = retired(2);
     let request = RetentionReclamationPlanRequest::default();

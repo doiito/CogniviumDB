@@ -16,6 +16,7 @@ use cognivium_types::{Generation, IndexId};
 
 mod cursor;
 mod receipt;
+mod snapshot;
 pub use receipt::RetentionReclamationPlanPage;
 
 impl Database {
@@ -41,10 +42,9 @@ impl Database {
         let memory = self.reserve_retention_input(
             capacity * std::mem::size_of::<RetentionReclamationPlanRow>() + 1024,
         )?;
-        let (catalog, current_head) = {
-            let state = self.state.try_read().map_err(inspection::state_error)?;
-            (state.catalog.retention_catalog.clone(), state.commit_seq)
-        };
+        let captured = snapshot::CapturedCatalog::take(self)?;
+        let catalog = &captured.catalog;
+        let current_head = captured.head;
         let position = cursor::decode(request.continuation.as_deref())?;
         let head = position
             .as_ref()
@@ -60,19 +60,17 @@ impl Database {
             request.limits.maximum_logical_io_bytes,
             deadline,
         );
-        let metadata = catalog
-            .page(
-                RetentionCatalogPageRequest {
-                    after: after.as_ref(),
-                    state: None,
-                    limit: capacity,
-                    maximum_examined: request.maximum_examined,
-                    maximum_encoded_bytes: 1 + capacity * (RETENTION_ROW_JSON_UPPER_BYTES + 1),
-                },
-                &self.retention_read_memory,
-                &mut work,
-            )
-            .map_err(read_error)?;
+        let metadata = captured.page(
+            RetentionCatalogPageRequest {
+                after: after.as_ref(),
+                state: None,
+                limit: capacity,
+                maximum_examined: request.maximum_examined,
+                maximum_encoded_bytes: 1 + capacity * (RETENTION_ROW_JSON_UPPER_BYTES + 1),
+            },
+            &self.retention_read_memory,
+            &mut work,
+        )?;
         let revision = metadata.revision();
         let mut rows = Vec::new();
         rows.try_reserve_exact(capacity)

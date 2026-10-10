@@ -48,6 +48,9 @@ epoch/revision/after/state=None；不能把普通目录token当作计划token。
 改变目录revision，续页继续用原head计算grace；目录变化或重启则明确冲突。
 first head只能服务端短try-state读取，最后再检查目录revision（包括末页
 无token），不将不同目录快照混为一个成功计划。不持commit/state锁做I/O。
+首次head与revision在同一短state guard内观察；分页开始后若revision改变，
+在宽限分类之前返回冲突，不把新retired_at>旧head误报为数据损坏。独立
+snapshot helper的真实目录交错用例复用生产page路径验证该边界。
 
 ## 共通物理SPI及只读边界
 
