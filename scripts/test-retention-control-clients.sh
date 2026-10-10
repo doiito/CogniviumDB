@@ -63,7 +63,9 @@ stage() {
 
 stage engine-build cargo test --locked --offline -p cogniviumdb --lib --all-features --no-run --profile dev --message-format=json-render-diagnostics -j 2
 engine="$(python3 scripts/lib/cargo_artifact.py cogniviumdb lib-test < "$evidence/engine-build.stdout")"
-stage binaries-build cargo build --locked --offline -p cogniviumdb -p cognivium-mcp --bin cogniviumd --bin cognivium-mcp --all-features --profile "$profile" --message-format=json-render-diagnostics -j 2
+stage product-features ./scripts/check-publication-feature.sh
+stage binaries-build cargo build --locked --offline -p cogniviumdb -p cognivium-mcp --bin cogniviumd --bin cognivium-mcp --profile "$profile" --message-format=json-render-diagnostics -j 2
+stage product-build-verify python3 scripts/lib/retention_control_gate.py product-build "$evidence/binaries-build.stdout" "$profile"
 daemon="$(python3 scripts/lib/cargo_artifact.py cogniviumd binary < "$evidence/binaries-build.stdout")"
 mcp="$(python3 scripts/lib/cargo_artifact.py cognivium-mcp binary < "$evidence/binaries-build.stdout")"
 for program in "$engine" "$daemon" "$mcp"; do

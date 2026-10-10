@@ -1,6 +1,7 @@
 """Fail-closed integration scheduling and actual harness result contracts."""
 
 import io
+import json
 from pathlib import Path
 import sys
 import tempfile
@@ -99,6 +100,46 @@ class RetentionControlResultTests(unittest.TestCase):
         for arguments in [[], ["skip"], ["result"], ["inventory", "a", "b"]]:
             with self.assertRaises(ValueError):
                 gate.main(arguments)
+
+
+class RetentionProductBuildTests(unittest.TestCase):
+    def artifacts(self, profile="dev"):
+        return [{"reason":"compiler-artifact", "package_id":f"local#{name}@1",
+                 "manifest_path":f"/source/{name}/Cargo.toml", "target":{"name":name,"kind":["bin"]},
+                 "profile":{"test":False,"opt_level":"0" if profile=="dev" else "3",
+                            "debug_assertions":profile=="dev","overflow_checks":True},
+                 "features":["default"],"filenames":[f"/build/{name}"],"executable":f"/build/{name}"}
+                for name in ["cogniviumd", "cognivium-mcp"]]
+
+    def encoded(self, values):
+        return "\n".join(json.dumps(value) for value in values + [{"reason":"build-finished","success":True}])
+
+    def test_default_features_bind_each_actual_profile(self):
+        for profile in ["dev", "production"]:
+            details = gate.product_build_details(self.encoded(self.artifacts(profile)), profile)
+            self.assertEqual([value["program"] for value in details], ["cogniviumd", "cognivium-mcp"])
+            self.assertEqual(details[0]["features"], ["default"])
+
+    def test_any_injected_or_fuzz_feature_is_rejected_in_either_binary(self):
+        for ordinal in [0, 1]:
+            for feature in ["fault-injection", "hdd-benchmark", "fuzzing"]:
+                values = self.artifacts()
+                values[ordinal]["features"].append(feature)
+                with self.subTest(ordinal=ordinal,feature=feature), self.assertRaises(ValueError):
+                    gate.product_build_details(self.encoded(values), "dev")
+
+    def test_missing_binary_or_profile_drift_cannot_reuse_other_build(self):
+        with self.assertRaises(ValueError):
+            gate.product_build_details(self.encoded(self.artifacts()[:1]), "dev")
+        with self.assertRaises(ValueError):
+            gate.product_build_details(self.encoded(self.artifacts()), "production")
+        with self.assertRaises(ValueError):
+            gate.product_build_details(self.encoded(self.artifacts()), "arbitrary")
+        for field, value in [("opt_level","1"),("debug_assertions",False),("overflow_checks",False)]:
+            values = self.artifacts()
+            values[1]["profile"][field] = value
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                gate.product_build_details(self.encoded(values), "dev")
 
 
 if __name__ == "__main__":

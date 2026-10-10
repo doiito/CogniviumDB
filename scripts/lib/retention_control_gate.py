@@ -1,8 +1,12 @@
 """Closed inventory and exact non-skipped Rust harness acceptance for Retention."""
 
 from pathlib import Path
+import io
+import json
 import re
 import sys
+
+import cargo_artifact
 
 PREFIX = "api::retention::tests::process::"
 CASES = tuple(PREFIX + suffix for suffix in (
@@ -54,6 +58,22 @@ def verify_result(name, text):
         raise ValueError("single-test harness start is absent or duplicated")
 
 
+def product_build_details(text, profile):
+    if profile not in {"dev", "production"}:
+        raise ValueError("unsupported product build profile")
+    results = []
+    for name in ["cogniviumd", "cognivium-mcp"]:
+        details = cargo_artifact.select(io.StringIO(text), name, "binary", detailed=True)
+        if {"fault-injection", "hdd-benchmark", "fuzzing"}.intersection(details["features"]):
+            raise ValueError("service acceptance cannot enable injected test features")
+        if (details["opt_level"] != ("0" if profile == "dev" else "3")
+                or details["debug_assertions"] is not (profile == "dev")
+                or details["overflow_checks"] is not True):
+            raise ValueError("service artifact does not match expected profile settings")
+        results.append({"program": name, **details})
+    return results
+
+
 def main(arguments):
     if arguments == ["list"]:
         print("\n".join(CASES))
@@ -63,6 +83,8 @@ def main(arguments):
     elif len(arguments) == 3 and arguments[0] == "result":
         verify_result(arguments[1], bounded_text(arguments[2]))
         print(f"RETENTION CASE PASS: {arguments[1]}")
+    elif len(arguments) == 3 and arguments[0] == "product-build":
+        print(json.dumps(product_build_details(bounded_text(arguments[1]), arguments[2]), sort_keys=True))
     else:
         raise ValueError("expected list, inventory FILE, or result NAME FILE")
 
