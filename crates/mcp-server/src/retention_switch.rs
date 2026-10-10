@@ -5,19 +5,13 @@ use serde_json::Value;
 
 use crate::{
     adapter::CogniviumAdapter,
-    retention_contract::{decimal_object, decode, generation},
+    retention_contract::{decimal_object, decode, generation, normalize_resource_limits},
 };
 
 mod schema;
 pub(crate) use schema::definitions;
 pub const RETENTION_ACTIVATE_TOOL: &str = "cognivium_retention_activate";
 pub const RETENTION_ROLLBACK_TOOL: &str = "cognivium_retention_rollback";
-const RESOURCE_FIELDS: &[&str] = &[
-    "maximum_candidates",
-    "maximum_logical_io_bytes",
-    "maximum_device_io_bytes",
-    "maximum_metadata_operations",
-];
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -40,14 +34,7 @@ pub(crate) async fn dispatch(
     if !expected.is_null() {
         *expected = Value::from(generation(expected.as_str().ok_or_else(invalid)?)?);
     }
-    if let Some(limits) = fields.get_mut("limits") {
-        let limits = limits.as_object_mut().ok_or_else(invalid)?;
-        for field in RESOURCE_FIELDS {
-            if let Some(value) = limits.get_mut(*field) {
-                *value = Value::from(generation(value.as_str().ok_or_else(invalid)?)?);
-            }
-        }
-    }
+    normalize_resource_limits(&mut request)?;
     let request: RetentionSwitchBody = decode(request)?;
     let receipt = match name {
         RETENTION_ACTIVATE_TOOL => {

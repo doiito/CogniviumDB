@@ -5,6 +5,7 @@ mod json_frame;
 mod lifetime;
 mod retention_contract;
 mod retention_read;
+mod retention_scrub;
 mod retention_switch;
 mod retention_write;
 

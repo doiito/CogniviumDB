@@ -8,6 +8,7 @@ use serde_json::{Map, Value, json};
 pub use crate::retention_read::{
     RETENTION_GENERATION_TOOL, RETENTION_GENERATIONS_TOOL, RETENTION_HEALTH_TOOL,
 };
+pub use crate::retention_scrub::RETENTION_SCRUB_TOOL;
 pub use crate::retention_switch::{RETENTION_ACTIVATE_TOOL, RETENTION_ROLLBACK_TOOL};
 pub use crate::retention_write::{
     RETENTION_BUILD_TOOL, RETENTION_FAIL_TOOL, RETENTION_REGISTER_TOOL,
@@ -48,6 +49,7 @@ pub const ALL_TOOLS: &[&str] = &[
     RETENTION_FAIL_TOOL,
     RETENTION_ACTIVATE_TOOL,
     RETENTION_ROLLBACK_TOOL,
+    RETENTION_SCRUB_TOOL,
 ];
 
 pub const DEFAULT_TOOLS: &[&str] = &[
@@ -181,6 +183,7 @@ fn tool_definitions() -> Vec<Tool> {
     tools.extend(crate::retention_read::definitions());
     tools.extend(crate::retention_write::definitions());
     tools.extend(crate::retention_switch::definitions());
+    tools.extend(crate::retention_scrub::definitions());
     tools
 }
 

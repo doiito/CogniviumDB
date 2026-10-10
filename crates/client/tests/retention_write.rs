@@ -1,7 +1,6 @@
 use cognivium_client::{
     Client, ClientConfig, ClientError, Endpoint, HttpMethod, RequestOptions, RetentionBuildRequest,
-    RetentionFailRequest, RetentionRegisterRequest, RetentionWriteResponse, ServerError, Transport,
-    TransportFuture, TransportRequest, TransportResponse,
+    RetentionFailRequest, RetentionRegisterRequest, RetentionWriteResponse, ServerError,
 };
 use serde_json::{Value, json};
 use std::{
@@ -12,6 +11,10 @@ use std::{
 #[path = "retention_write/switch.rs"]
 mod switch;
 
+#[path = "support/retention.rs"]
+mod support;
+use support::{Recording, TimedOut, client};
+
 fn fixture() -> Value {
     serde_json::from_str(include_str!(
         "../../../sdk/contract/v1-retention-write.json"
@@ -19,60 +22,10 @@ fn fixture() -> Value {
     .unwrap()
 }
 
-#[derive(Debug)]
-struct Recording {
-    body: Vec<u8>,
-    status: u16,
-    requests: Mutex<Vec<TransportRequest>>,
-}
-impl Transport for Recording {
-    fn execute(&self, request: TransportRequest) -> TransportFuture<'_> {
-        self.requests.lock().unwrap().push(request);
-        Box::pin(async move {
-            Ok(TransportResponse::new(
-                self.status,
-                [
-                    ("content-type".into(), "application/json".into()),
-                    ("x-cognivium-protocol-version".into(), "1".into()),
-                ],
-                self.body.clone(),
-            ))
-        })
-    }
-}
-fn client(body: Vec<u8>, status: u16, limit: usize) -> (Client, Arc<Recording>) {
-    let recorded = Arc::new(Recording {
-        body,
-        status,
-        requests: Mutex::new(Vec::new()),
-    });
-    let config = ClientConfig::builder("https://db.example", "secret-token")
-        .request_timeout(Duration::from_secs(5))
-        .max_response_bytes(limit)
-        .build()
-        .unwrap();
-    (Client::with_transport(config, recorded.clone()), recorded)
-}
 fn key_options() -> RequestOptions {
     RequestOptions {
         idempotency_key: Some("stable-key".into()),
         ..Default::default()
-    }
-}
-
-#[derive(Debug, Default)]
-struct TimedOut {
-    requests: Mutex<Vec<TransportRequest>>,
-}
-impl Transport for TimedOut {
-    fn execute(&self, request: TransportRequest) -> TransportFuture<'_> {
-        self.requests.lock().unwrap().push(request);
-        Box::pin(async {
-            Err(ClientError::Transport {
-                kind: cognivium_client::TransportFailure::Timeout,
-                message: "unknown commit outcome".into(),
-            })
-        })
     }
 }
 

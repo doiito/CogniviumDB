@@ -5,6 +5,48 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 use std::sync::Arc;
 
+pub(crate) const RESOURCE_LIMIT_FIELDS: &[&str] = &[
+    "maximum_candidates",
+    "maximum_logical_io_bytes",
+    "maximum_device_io_bytes",
+    "maximum_metadata_operations",
+];
+
+/// Normalize only known exact resource values. DTO decoding rejects extras.
+pub(crate) fn normalize_resource_limits(request: &mut Value) -> Result<(), ClientError> {
+    let fields = request.as_object_mut().ok_or_else(invalid_limits)?;
+    if let Some(limits) = fields.get_mut("limits") {
+        let limits = limits.as_object_mut().ok_or_else(invalid_limits)?;
+        for field in RESOURCE_LIMIT_FIELDS {
+            if let Some(value) = limits.get_mut(*field) {
+                *value = Value::from(generation(value.as_str().ok_or_else(invalid_limits)?)?);
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn resource_limits_schema(defaults: &Value) -> Map<String, Value> {
+    let mut limits = Map::new();
+    for field in RESOURCE_LIMIT_FIELDS {
+        let mut schema = decimal_schema(false);
+        schema["pattern"] = json!("^[1-9][0-9]{0,19}$");
+        schema["default"] = json!(
+            defaults[*field]
+                .as_u64()
+                .expect("fixed u64 default")
+                .to_string()
+        );
+        limits.insert((*field).into(), schema);
+    }
+    limits.insert("deadline_ms".into(), json!({"type":"integer", "minimum":1, "maximum":604800000, "default":defaults["deadline_ms"]}));
+    limits
+}
+
+fn invalid_limits() -> ClientError {
+    ClientError::InvalidRequest("invalid retention resource limits".into())
+}
+
 pub(crate) fn decode<T: serde::de::DeserializeOwned>(arguments: Value) -> Result<T, ClientError> {
     serde_json::from_value(arguments)
         .map_err(|_| ClientError::InvalidRequest("invalid retention tool arguments".to_owned()))

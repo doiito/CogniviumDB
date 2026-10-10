@@ -2,26 +2,18 @@ use cognivium_client::RetentionSwitchLimits;
 use rmcp::model::{Tool, ToolAnnotations};
 use serde_json::{Map, Value, json};
 
-use super::{RESOURCE_FIELDS, RETENTION_ACTIVATE_TOOL, RETENTION_ROLLBACK_TOOL};
+use super::{RETENTION_ACTIVATE_TOOL, RETENTION_ROLLBACK_TOOL};
 use crate::{
     capabilities::write_tool,
-    retention_contract::{closed, decimal_schema, keyed_command_schema, receipt_schema},
+    retention_contract::{
+        closed, decimal_schema, keyed_command_schema, receipt_schema, resource_limits_schema,
+    },
 };
 
 pub(crate) fn definitions() -> Vec<Tool> {
     let defaults =
         serde_json::to_value(RetentionSwitchLimits::default()).expect("fixed numeric DTO");
-    let mut limits = Map::new();
-    for field in RESOURCE_FIELDS {
-        let mut schema = decimal_schema(false);
-        schema["pattern"] = json!("^[1-9][0-9]{0,19}$");
-        schema["default"] = json!(defaults[*field].as_u64().expect("u64").to_string());
-        limits.insert((*field).into(), schema);
-    }
-    limits.insert(
-        "deadline_ms".into(),
-        json!({"type":"integer","minimum":1,"maximum":604800000,"default":30000}),
-    );
+    let mut limits = resource_limits_schema(&defaults);
     limits.insert(
         "maximum_tail_commits".into(),
         json!({"type":"integer","minimum":1,"maximum":64,"default":64}),

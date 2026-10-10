@@ -3,6 +3,7 @@ use std::fmt;
 use cognivium_client::{Client, ClientError, SemanticExport, SemanticExportOptions};
 use serde_json::Value;
 
+mod retention_scrub;
 mod retention_switch;
 
 #[derive(Clone)]

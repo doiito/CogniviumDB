@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 
 use super::{Daemon, fixture};
 
+mod scrub;
 mod switch;
 mod write;
 

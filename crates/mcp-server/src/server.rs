@@ -24,7 +24,7 @@ use crate::capabilities::{
     MEMORY_FEEDBACK_SEARCH_TOOL, MEMORY_SEARCH_TOOL, MEMORY_UPSERT_TOOL, QUERY_TOOL,
     RETENTION_ACTIVATE_TOOL, RETENTION_BUILD_TOOL, RETENTION_FAIL_TOOL, RETENTION_GENERATION_TOOL,
     RETENTION_GENERATIONS_TOOL, RETENTION_HEALTH_TOOL, RETENTION_REGISTER_TOOL,
-    RETENTION_ROLLBACK_TOOL, SEMANTIC_EXPORT_TOOL, TOOL_SCHEMAS_URI,
+    RETENTION_ROLLBACK_TOOL, RETENTION_SCRUB_TOOL, SEMANTIC_EXPORT_TOOL, TOOL_SCHEMAS_URI,
 };
 use crate::config::McpConfig;
 use crate::lifetime::ConnectionLifetime;
@@ -133,6 +133,9 @@ impl CogniviumMcpServer {
                         arguments,
                     )
                     .await
+                }
+                RETENTION_SCRUB_TOOL => {
+                    crate::retention_scrub::dispatch(&self.adapter, arguments).await
                 }
                 RETENTION_GENERATIONS_TOOL | RETENTION_GENERATION_TOOL | RETENTION_HEALTH_TOOL => {
                     crate::retention_read::dispatch(&self.adapter, request.name.as_ref(), arguments)
