@@ -2,6 +2,7 @@
 use super::{Daemon, Duration, Path, PathBuf, fixture};
 use std::process::Command;
 
+mod core;
 mod write;
 
 struct Runner {
