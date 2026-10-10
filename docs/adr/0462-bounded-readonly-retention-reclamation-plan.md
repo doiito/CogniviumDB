@@ -70,6 +70,10 @@ Manifest解析/路径/摘要工作费在I/O前付给原Store父池；一次scope
 设备观察域贯穿所有probes，metadata/data和caller budget累计不补充。
 计划不拿昂贵build permit、无忙轮询；错误释放全部父费/短暂锁。
 
+已有scrub/terminal的configured limits检查和scoped observer构造抽到现有
+inspection共通模块，保留各调用方原InvalidInput错误及原期限；plan复用它们，
+不复制第三份限额逻辑。相关scrub/terminal纳入本轮control L2。
+
 ## 模块与验证卡
 
 control API独立reclamation_plan模块；Engine独立plan/receipt/cursor/tests；

@@ -23,15 +23,17 @@ pub use cognivium_retention_control_api::{
     RetentionDiscardFailedRequest, RetentionFailRequest, RetentionGenerationMetadata,
     RetentionGenerationsRequest, RetentionGenerationsResponse, RetentionHealthResponse,
     RetentionInspectionLimits, RetentionLifecycleState, RetentionReadRequest,
-    RetentionReadRuntimePhase, RetentionReclaimRequest, RetentionRegisterRequest,
+    RetentionReadRuntimePhase, RetentionReclaimRequest, RetentionReclamationContinuation,
+    RetentionReclamationDisposition, RetentionReclamationPlanRequest,
+    RetentionReclamationPlanResponse, RetentionReclamationPlanRow, RetentionRegisterRequest,
     RetentionScrubRequest, RetentionScrubResponse, RetentionScrubScope, RetentionSwitchBody,
     RetentionSwitchLimits, RetentionSwitchRequest, RetentionTerminalKind,
     RetentionTerminalResponse, RetentionWriteResponse,
 };
 pub use engine::{
     RetentionBuildFailure, RetentionBuildProgress, RetentionBuildReceipt, RetentionGenerationsPage,
-    RetentionManageScope, RetentionReadScope, RetentionScrubReceipt, RetentionTerminalProgress,
-    RetentionTerminalReceipt, RetentionWriteReceipt,
+    RetentionManageScope, RetentionReadScope, RetentionReclamationPlanPage, RetentionScrubReceipt,
+    RetentionTerminalProgress, RetentionTerminalReceipt, RetentionWriteReceipt,
 };
 
 pub use cognivium_common::{Deadline, SharedMemoryBudget};

@@ -4,6 +4,8 @@ mod fail;
 pub use build::{RetentionBuildFailure, RetentionBuildProgress, RetentionBuildReceipt};
 mod identity;
 mod inspection;
+mod plan;
+pub use plan::RetentionReclamationPlanPage;
 mod register;
 mod scrub;
 pub use scrub::RetentionScrubReceipt;

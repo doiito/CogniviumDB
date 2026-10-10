@@ -1,6 +1,5 @@
 //! Explicit terminal sets; durable truth and physical compensation stay shared.
 use cognivium_common::{Deadline, ResourceBudget, stream_io::DigestWriter};
-use cognivium_resource_governor::{DeviceIoOperationLimits, DeviceIoScopedOperation};
 use cognivium_retention_catalog::RetentionLifecycleState;
 use cognivium_retention_control_api::{
     RetentionDiscardFailedRequest, RetentionInspectionLimits, RetentionReclaimRequest,
@@ -8,7 +7,7 @@ use cognivium_retention_control_api::{
 };
 use cognivium_types::{CommitSeq, Generation};
 
-use super::{Database, RetentionManageScope, write};
+use super::{Database, RetentionManageScope, inspection, write};
 use crate::engine::{persistence::next_sequence, retention_runtime::runtime_error};
 use crate::model::{IntegrationOperation, ManagedWriteResponse};
 use crate::{Error, Result};
@@ -84,18 +83,9 @@ impl Database {
         caller: Deadline,
     ) -> Result<RetentionTerminalReceipt> {
         write::validate_identity(tenant, key)?;
-        let config = self.config.retention_runtime;
         let limits = command.limits;
         let candidates =
-            usize::try_from(limits.maximum_candidates).map_err(|_| invalid_limits())?;
-        if limits.deadline_ms > config.open_timeout_millis
-            || candidates > config.open_candidate_budget
-            || limits.maximum_logical_io_bytes > config.open_io_budget_bytes
-            || limits.maximum_device_io_bytes > config.open_io_budget_bytes
-            || limits.maximum_metadata_operations > config.open_candidate_budget as u64
-        {
-            return Err(invalid_limits());
-        }
+            inspection::configured_candidates(self, limits).ok_or_else(invalid_limits)?;
         let deadline = write::deadline(caller, limits.deadline_ms)?;
         let _input = self.reserve_retention_input(4 * replay::MAX_REPLAY_BYTES + 16 * 1024)?;
         let response_memory = self.reserve_retention_input(16 * 1024)?;
@@ -123,7 +113,7 @@ impl Database {
         let mut work = ResourceBudget::new(candidates, limits.maximum_logical_io_bytes, deadline);
         if let Some(transaction) = replay {
             // Replay comes before CAS, lifecycle and expensive-operation admission.
-            let io = self.terminal_io(limits, deadline, true)?;
+            let io = inspection::observe_io(self, limits, deadline, true)?;
             let generations = super::build::run_engine(&io, || {
                 replay::original_generations(self, key, &digest, command, &transaction, &mut work)
             })?;
@@ -195,7 +185,7 @@ impl Database {
             }
         };
         drop(state);
-        let io = self.terminal_io(limits, deadline, false)?;
+        let io = inspection::observe_io(self, limits, deadline, false)?;
         let (action, event, aggregate) = match command.kind {
             RetentionTerminalKind::ReclaimRetired => (
                 "retention.generation.reclaim",
@@ -251,26 +241,6 @@ impl Database {
             device,
             response_memory,
         )
-    }
-
-    fn terminal_io(
-        &self,
-        limits: RetentionInspectionLimits,
-        deadline: Deadline,
-        readonly: bool,
-    ) -> Result<DeviceIoScopedOperation> {
-        let device = self.resource_governor.device_io();
-        let memory = self.retention_runtime.factory_registry().memory();
-        let limits = DeviceIoOperationLimits {
-            maximum_admitted_data_bytes: limits.maximum_device_io_bytes,
-            maximum_metadata_operations: limits.maximum_metadata_operations,
-        };
-        if readonly {
-            device.observe_scoped_read_operation(memory, limits, deadline)
-        } else {
-            device.observe_scoped_operation(memory, limits, deadline)
-        }
-        .map_err(runtime_error)
     }
 }
 

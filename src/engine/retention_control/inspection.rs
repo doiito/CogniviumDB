@@ -26,6 +26,40 @@ pub(super) struct InspectionSession<'a> {
     _permit: RetentionOperationPermit<'a>,
 }
 
+pub(super) fn configured_candidates(
+    db: &Database,
+    limits: RetentionInspectionLimits,
+) -> Option<usize> {
+    let config = db.config.retention_runtime;
+    let candidates = usize::try_from(limits.maximum_candidates).ok()?;
+    (limits.deadline_ms <= config.open_timeout_millis
+        && candidates <= config.open_candidate_budget
+        && limits.maximum_logical_io_bytes <= config.open_io_budget_bytes
+        && limits.maximum_device_io_bytes <= config.open_io_budget_bytes
+        && limits.maximum_metadata_operations <= config.open_candidate_budget as u64)
+        .then_some(candidates)
+}
+
+pub(super) fn observe_io(
+    db: &Database,
+    limits: RetentionInspectionLimits,
+    deadline: Deadline,
+    readonly: bool,
+) -> Result<DeviceIoScopedOperation> {
+    let governor = db.resource_governor.device_io();
+    let memory = db.retention_runtime.factory_registry().memory();
+    let limits = DeviceIoOperationLimits {
+        maximum_admitted_data_bytes: limits.maximum_device_io_bytes,
+        maximum_metadata_operations: limits.maximum_metadata_operations,
+    };
+    if readonly {
+        governor.observe_scoped_read_operation(memory, limits, deadline)
+    } else {
+        governor.observe_scoped_operation(memory, limits, deadline)
+    }
+    .map_err(runtime_error)
+}
+
 impl<'a> InspectionSession<'a> {
     pub(super) fn begin(
         db: &'a Database,
@@ -39,17 +73,7 @@ impl<'a> InspectionSession<'a> {
         if generation == 0 {
             return Err(Error::InvalidInput("generation must be nonzero".into()));
         }
-        let config = db.config.retention_runtime;
-        let candidates =
-            usize::try_from(limits.maximum_candidates).map_err(|_| invalid_limits())?;
-        if limits.deadline_ms > config.open_timeout_millis
-            || candidates > config.open_candidate_budget
-            || limits.maximum_logical_io_bytes > config.open_io_budget_bytes
-            || limits.maximum_device_io_bytes > config.open_io_budget_bytes
-            || limits.maximum_metadata_operations > config.open_candidate_budget as u64
-        {
-            return Err(invalid_limits());
-        }
+        let candidates = configured_candidates(db, limits).ok_or_else(invalid_limits)?;
         let deadline = write::deadline(caller, limits.deadline_ms)?;
         let metadata = db.reserve_retention_input(3 * 64 * 1024 + 16 * 1024)?;
         let response_memory = db.reserve_retention_input(2048)?;
@@ -82,18 +106,7 @@ impl<'a> InspectionSession<'a> {
                 message: "device byte budget cannot cover the declared artifact".into(),
             });
         }
-        let io = db
-            .resource_governor
-            .device_io()
-            .observe_scoped_read_operation(
-                db.retention_runtime.factory_registry().memory(),
-                DeviceIoOperationLimits {
-                    maximum_admitted_data_bytes: limits.maximum_device_io_bytes,
-                    maximum_metadata_operations: limits.maximum_metadata_operations,
-                },
-                deadline,
-            )
-            .map_err(runtime_error)?;
+        let io = observe_io(db, limits, deadline, true)?;
         Ok(Self {
             db,
             record,
@@ -153,7 +166,7 @@ impl<'a> InspectionSession<'a> {
     }
 }
 
-fn state_error<T>(error: TryLockError<T>) -> Error {
+pub(super) fn state_error<T>(error: TryLockError<T>) -> Error {
     match error {
         TryLockError::WouldBlock => Error::Backpressure {
             code: "RETENTION_INSPECTION_BUSY".into(),

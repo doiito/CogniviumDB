@@ -39,6 +39,24 @@ impl RetentionCatalog {
     pub fn visit_selected_bindings<E>(
         &self,
         generations: &[Generation],
+        visitor: impl FnMut(Generation, Option<&Digest>) -> std::result::Result<(), E>,
+    ) -> Result<std::result::Result<(), E>> {
+        self.visit_selected_bindings_with_access(generations, false, visitor)
+    }
+
+    /// Same bounded borrowed contract, without waiting for a Catalog writer.
+    pub fn try_visit_selected_bindings<E>(
+        &self,
+        generations: &[Generation],
+        visitor: impl FnMut(Generation, Option<&Digest>) -> std::result::Result<(), E>,
+    ) -> Result<std::result::Result<(), E>> {
+        self.visit_selected_bindings_with_access(generations, true, visitor)
+    }
+
+    fn visit_selected_bindings_with_access<E>(
+        &self,
+        generations: &[Generation],
+        nonblocking: bool,
         mut visitor: impl FnMut(Generation, Option<&Digest>) -> std::result::Result<(), E>,
     ) -> Result<std::result::Result<(), E>> {
         if generations.is_empty()
@@ -50,7 +68,11 @@ impl RetentionCatalog {
                 "selected bindings require a bounded canonical set",
             ));
         }
-        let state = self.read()?;
+        let state = if nonblocking {
+            self.try_read()?
+        } else {
+            self.read()?
+        };
         // Reject a missing later member before invoking any visitor.
         for generation in generations {
             if !state.entries.contains_key(generation) {

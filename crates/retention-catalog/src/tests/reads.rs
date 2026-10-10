@@ -1,6 +1,53 @@
 use super::*;
 
 #[test]
+fn selected_try_inventory_is_nonblocking_and_rejects_whole_missing_batch() {
+    let catalog = RetentionCatalog::default();
+    catalog.register(building(1, 10)).unwrap();
+    catalog.publish_ready(ready(2, 10, 10)).unwrap();
+    {
+        let held = catalog.state.write().unwrap();
+        assert_eq!(
+            catalog
+                .try_visit_selected_bindings::<()>(&[Generation(1)], |_, _| panic!(
+                    "no visit behind writer"
+                ))
+                .unwrap_err()
+                .code,
+            "RETENTION_CATALOG_BUSY"
+        );
+        drop(held);
+    }
+    let mut seen = Vec::new();
+    catalog
+        .try_visit_selected_bindings(&[Generation(1), Generation(2)], |id, digest| {
+            seen.push((id, digest.is_some()));
+            Ok::<_, ()>(())
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(seen, [(Generation(1), false), (Generation(2), true)]);
+    for ids in [
+        vec![],
+        vec![Generation(1), Generation(3)],
+        vec![Generation(2), Generation(1)],
+        vec![Generation(1), Generation(1)],
+    ] {
+        assert!(
+            catalog
+                .try_visit_selected_bindings::<()>(&ids, |_, _| panic!("invalid whole batch"))
+                .is_err()
+        );
+    }
+    assert_eq!(
+        catalog
+            .try_visit_selected_bindings(&[Generation(1)], |_, _| Err("stop"))
+            .unwrap(),
+        Err("stop")
+    );
+}
+
+#[test]
 fn selected_inventory_is_canonical_borrowed_and_preserves_unbound_members() {
     let catalog = RetentionCatalog::default();
     catalog.register(building(1, 10)).unwrap();

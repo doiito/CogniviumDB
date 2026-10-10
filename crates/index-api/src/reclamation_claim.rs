@@ -3,6 +3,13 @@ use cognivium_common::{Digest, Result};
 
 use crate::{ArtifactKey, ArtifactQuarantineReceipt};
 
+/// Instantaneous advisory observation, never a retained reclamation claim.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArtifactReclamationAvailability {
+    Available,
+    Busy,
+}
+
 /// The adapter must hold actual exclusive physical protection until this owner
 /// is dropped or consumed. Identity binding is not a current payload scrub.
 /// Consumers acquire the entire batch before WAL and consume only after a
@@ -53,6 +60,25 @@ mod tests {
         fn sweep_quarantine(&self, _: u64, _: u32) -> Result<ArtifactSweepReport> {
             Err(StableError::new("UNSUPPORTED", "legacy adapter"))
         }
+    }
+
+    #[test]
+    fn legacy_adapter_refuses_readonly_probe_without_work_or_claim() {
+        let adapter: &dyn ArtifactStore = &LegacyAdapter;
+        let key = ArtifactKey {
+            index_id: IndexId::parse("legacy").unwrap(),
+            generation: Generation(1),
+        };
+        let mut budget = ResourceBudget::new(1, 64, Deadline::unbounded());
+        assert_eq!(
+            adapter
+                .probe_reclamation(&key, &Digest::blake3(b"bound"), &mut budget)
+                .unwrap_err()
+                .code,
+            "ARTIFACT_RECLAMATION_PROBE_UNSUPPORTED"
+        );
+        assert_eq!(budget.remaining_candidates(), 1);
+        assert_eq!(budget.remaining_io_bytes(), 64);
     }
 
     #[test]

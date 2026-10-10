@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 mod build;
 mod build_progress;
 mod inspection;
+mod reclamation_plan;
 mod switch;
 mod switch_body;
 mod terminal;
@@ -19,6 +20,11 @@ pub use build::RetentionBuildRequest;
 pub use build_progress::{RetentionBuildIoProgress, RetentionBuildProgressResponse};
 pub use inspection::{
     RetentionInspectionLimits, RetentionScrubRequest, RetentionScrubResponse, RetentionScrubScope,
+};
+pub use reclamation_plan::{
+    RETENTION_PLAN_ENVELOPE_UPPER_BYTES, RETENTION_PLAN_ROW_JSON_UPPER_BYTES,
+    RetentionReclamationContinuation, RetentionReclamationDisposition,
+    RetentionReclamationPlanRequest, RetentionReclamationPlanResponse, RetentionReclamationPlanRow,
 };
 pub use switch::{
     MAX_RETENTION_SWITCH_TAIL_COMMITS, RetentionSwitchLimits, RetentionSwitchRequest,

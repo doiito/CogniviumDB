@@ -33,7 +33,7 @@ pub use external_build::{
 };
 pub use quarantine_preparation::ArtifactQuarantinePreparation;
 pub use quarantine_sweep::{ArtifactQuarantineSweep, ArtifactSweepProgress};
-pub use reclamation_claim::ArtifactReclamationClaim;
+pub use reclamation_claim::{ArtifactReclamationAvailability, ArtifactReclamationClaim};
 pub use reclamation_recovery::{ArtifactReclamationOutcome, ArtifactReclamationRecovery};
 pub use tracked_workspace::{ArtifactWorkspaceUsage, TrackedArtifactBuildWorkspace};
 pub use workspace_publish::{
@@ -864,6 +864,20 @@ pub trait ArtifactStore: Send + Sync + std::fmt::Debug {
         Err(StableError::new(
             "ARTIFACT_RECLAMATION_UNSUPPORTED",
             "artifact store does not support bound exclusive reclamation claims",
+        ))
+    }
+
+    /// Read-only, nonblocking observation of exact bound identity and physical
+    /// protection. It reserves no future right; mutation must acquire a claim.
+    fn probe_reclamation(
+        &self,
+        _key: &ArtifactKey,
+        _expected_manifest: &Digest,
+        _budget: &mut ResourceBudget,
+    ) -> Result<ArtifactReclamationAvailability> {
+        Err(StableError::new(
+            "ARTIFACT_RECLAMATION_PROBE_UNSUPPORTED",
+            "artifact store does not support readonly reclamation observation",
         ))
     }
 

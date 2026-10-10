@@ -112,7 +112,37 @@ impl GenerationProtection {
             FileLockMode::Exclusive => operation.governor.capture_write_operation()?,
             FileLockMode::Shared => operation.governor.clone(),
         };
-        let named = io::metadata_with_deadline(&device_io, context, deadline, || {
+        let (lock, identity) = Self::open_lock(
+            directory,
+            mode,
+            io::OperationIo {
+                governor: &device_io,
+                context,
+                deadline,
+            },
+        )?;
+        Ok(Arc::new(Self {
+            _lock: lock,
+            _memory: memory,
+            mode,
+            deadline,
+            device_io,
+            context,
+            identity,
+        }))
+    }
+
+    /// Internal primitive only. A readonly probe never constructs the
+    /// GenerationProtection capability required by namespace mutation.
+    pub(crate) fn open_lock(
+        directory: &Path,
+        mode: FileLockMode,
+        operation: io::OperationIo<'_>,
+    ) -> Result<(OwnedFileLock, DirectoryIdentity)> {
+        let device_io = operation.governor;
+        let context = operation.context;
+        let deadline = operation.deadline;
+        let named = io::metadata_with_deadline(device_io, context, deadline, || {
             fs::symlink_metadata(directory)
         })?;
         if !named.is_dir() || named.file_type().is_symlink() {
@@ -121,10 +151,9 @@ impl GenerationProtection {
                 "artifact protection requires a regular directory",
             ));
         }
-        let file = io::metadata_with_deadline(&device_io, context, deadline, || {
-            open_directory(directory)
-        })?;
-        let lock = io::metadata_result_with_deadline(&device_io, context, deadline, || {
+        let file =
+            io::metadata_with_deadline(device_io, context, deadline, || open_directory(directory))?;
+        let lock = io::metadata_result_with_deadline(device_io, context, deadline, || {
             OwnedFileLock::try_acquire(file, mode).map_err(|value| match value {
                 TryLockError::WouldBlock => cognivium_common::StableError {
                     code: "ARTIFACT_GENERATION_BUSY".into(),
@@ -135,16 +164,8 @@ impl GenerationProtection {
                 TryLockError::Error(value) => io_error(value),
             })
         })?;
-        let identity = Self::validate_path_impl(&device_io, directory, &lock, context, deadline)?;
-        Ok(Arc::new(Self {
-            _lock: lock,
-            _memory: memory,
-            mode,
-            deadline,
-            device_io,
-            context,
-            identity,
-        }))
+        let identity = Self::validate_path_impl(device_io, directory, &lock, context, deadline)?;
+        Ok((lock, identity))
     }
 
     #[cfg(test)]

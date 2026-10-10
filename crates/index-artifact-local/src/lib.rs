@@ -47,6 +47,7 @@ mod range_open;
 mod reclamation_claim;
 #[cfg(any(test, feature = "fault-injection"))]
 mod reclamation_faults;
+mod reclamation_probe;
 mod reclamation_recovery;
 mod staging;
 mod stream_publish;
@@ -581,6 +582,15 @@ impl ArtifactStore for LocalArtifactStore {
             expected_manifest,
             budget,
         )?))
+    }
+
+    fn probe_reclamation(
+        &self,
+        key: &ArtifactKey,
+        expected_manifest: &Digest,
+        budget: &mut cognivium_common::ResourceBudget,
+    ) -> Result<cognivium_index_api::ArtifactReclamationAvailability> {
+        reclamation_probe::probe(self, key, expected_manifest, budget)
     }
 
     fn sweep_quarantine(&self, before_unix_millis: u64, limit: u32) -> Result<ArtifactSweepReport> {
