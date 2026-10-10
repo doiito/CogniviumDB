@@ -223,5 +223,7 @@ canonical String目标与key/RequestOptions重载。完整形态见Go/Java包REA
 正常服务特性14项dev流程通过，见[组合验证](RETENTION_CONTROL_CLIENT_GATE_VERIFICATION.md)；
 新production组合与完整批次L3仍待验收。
 
-独立公开catch-up/reclaim/scrub继续推进；
+显式scrub与上述管理写不同：Rust SDK及默认关闭的MCP工具已专项交付，不
+接受幂等key，每次重新读取并检查不可变base；见[scrub指南](RETENTION_GENERATION_SCRUB.md)。
+Python/TS/Go/Java新scrub及独立公开catch-up/reclaim继续推进；
 完整集成、production、双原生/物理HDD、性能/安全/长稳认证仍按需求矩阵执行。

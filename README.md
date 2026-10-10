@@ -40,7 +40,9 @@ HTTP新增每次真实读取的代际FullArtifact scrub，明确只证明不可�
 安装/修复/清除fence，见[用法](docs/RETENTION_GENERATION_SCRUB.md)。HTTP单元
 113不同合同通过，并将常规inventory扩为15项，完整15项组合尚待L3；
 见[HTTP验证](docs/RETENTION_HTTP_SCRUB_VERIFICATION.md)。原相关L2两项期限
-失败仍开放，原参数诊断通过不能替代根因修复。五SDK/MCP新scrub、
+失败仍开放，原参数诊断通过不能替代根因修复。Rust SDK/MCP新scrub也已通过
+[137不同合同专项](docs/RETENTION_SCRUB_CLIENT_VERIFICATION.md)，常规inventory
+进一步扩为16，完整16项组合待L3；Python/TS/Go/Java新scrub、
 独立公开catch-up/reclaim、历史间歇根因、
 新完整production/L3及非功能认证仍开放。
 Active重开已有每DB非排队共享准入及error/unwind清理，见[专项验证](docs/RETENTION_OPERATION_ADMISSION_VERIFICATION.md)；

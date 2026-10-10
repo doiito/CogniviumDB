@@ -1,6 +1,6 @@
 # ADR-0456：Retention显式scrub的Rust SDK与MCP接线
 
-- 日期2026-10-10；状态：先行设计，待实现/专项验证
+- 日期2026-10-10；状态：已实现，本单元L1/L2通过，完整产品尚未验收
 - 前置0453原生检查、0455已验证HTTP；原组合期限两失败仍开放
 - 本单元不是五语言全量或全产品验收，execution_ready=false
 
@@ -61,3 +61,7 @@ Python/TS/Go/Java独立单元随后接线，稳定批次L3执行完整扩展组�
 固定Rust1.98.1/原GCC与musl链、jobs2/incremental0/8GiB保护、持久TMPDIR。
 候选冻结后验收并记录源码/runner/程序SHA与编译/执行wall；不专门清盘或上云，
 每个源文件≤3000行。不改Engine/WAL/格式/底层索引算法/业务期限/默认并发。
+
+最终实现/受测cc9b8c94，137不同合同通过（17新/120相关），含实际正常服务
+新旧五进程链。详见[客户端验证](../RETENTION_SCRUB_CLIENT_VERIFICATION.md)；
+另四语言及原期限失败/L3/N仍开放，execution_ready=false。

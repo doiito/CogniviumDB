@@ -21,6 +21,10 @@ ADR-0455进一步将closed inventory扩为15项，增加HTTP显式scrub；本单
 只实际执行新scrub与原四HTTP，不重跑无影响的十项客户端组合。完整15项在
 稳定批次L3执行，不将inventory核验或ignored计作已执行，见[专项](RETENTION_HTTP_SCRUB_VERIFICATION.md)。
 
+ADR-0456再扩为16项，新增Rust SDK/MCP scrub；本L2一次client/MCP模块及
+新旧五条直接消费者进程链通过，未执行原全语言16项，不重复无影响的API/
+原生/paged模块。完整16项在稳定批次L3执行，见[专项](RETENTION_SCRUB_CLIENT_VERIFICATION.md)。
+
 ### 当前成本与频率判断
 
 现行verify.sh是完整产品验证入口，不适合作为每次小改动的默认命令；ci.yml

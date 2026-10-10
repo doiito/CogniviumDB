@@ -4,6 +4,11 @@
 - 服务特性补充设计/配置反例6deeb054，最终实现/受测2f8edda4
 - 本工具单元L1/L2通过；尚未执行新production组合/完整L3或远程双原生；execution_ready=false
 
+当前ADR-0456进一步扩为16项，新增Rust SDK/MCP scrub及同一普通MCP程序
+绑定；15工具合同与新旧五进程专项通过，完整16项组合仍待L3，见
+[最新客户端专项](RETENTION_SCRUB_CLIENT_VERIFICATION.md)。下文0455/0452
+是历史inventory与实际验收快照，不回写成全16项已经执行。
+
 后续ADR-0455已将closed inventory14扩为15，新增HTTP scrub及同一普通daemon
 绑定；14工具合同与新旧五HTTP专项通过，完整扩展15项组合尚待L3，见
 [HTTP专项](RETENTION_HTTP_SCRUB_VERIFICATION.md)。下文保留原2f8edda4的14项

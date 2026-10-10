@@ -95,6 +95,15 @@ expected_active的request。仅首次activate允许null；其他CAS及大资源u
 合同及示例见[管理写指南](RETENTION_MANAGEMENT_CLIENT.md#rust与mcp显式激活与回滚)。
 实际双客户端/原始重复输入/TERM重放证据见[切换客户端专项](RETENTION_SWITCH_CLIENT_VERIFICATION.md)。
 
+`cognivium_retention_scrub`同样默认关闭，要求真正system scope及retention.manage，
+但它是fresh只读物理检查：不接受幂等key/tenant/token/path，不重放或缓存成功。
+最简arguments为`{"generation":"1"}`；可选request.limits中的四项大资源值
+使用规范非零十进制字符串，deadline_ms为有界整数。输出12个u64全部精确
+字符串、scope固定base_artifact；不证明当前overlay/全库健康，不写WAL/audit、
+安装/修复/回收或清fence。断连不代表后台检查已停止。调用与预算边界见
+[scrub指南](RETENTION_GENERATION_SCRUB.md#rust-sdk与mcp)，实际新旧五进程
+与137不同合同证据见[专项验证](RETENTION_SCRUB_CLIENT_VERIFICATION.md)。
+
 ## 资源限制与运维
 
 下列环境变量或同名命令行参数可调，启动时会失败关闭地验证范围：

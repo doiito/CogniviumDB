@@ -8,6 +8,14 @@
 
 ## Rust
 
+显式完整性检查提供`Client::scrub_retention_generation`及`*_with_options`，
+接收`RetentionScrubRequest`，返回精确u64的`RetentionScrubResponse`；每次为
+fresh物理base检查，不接受key/approval、不缓存或自动重试。原网络期限和
+4096/2048字节帽不扩大。调用示例及默认关闭的MCP工具见
+[scrub指南](../docs/RETENTION_GENERATION_SCRUB.md#rust-sdk与mcp)，
+[专项验证](../docs/RETENTION_SCRUB_CLIENT_VERIFICATION.md)记录实际daemon/MCP
+与重启。Python/TypeScript/Go/Java新scrub仍在接线，不表示全部生产认证完成。
+
 workspace crate 名为 `cognivium-client`。`Client` 提供异步 helper 和低层 `execute`，`Transport` trait 可用于测试、代理或受控运行时集成；默认 transport 使用平台信任根、TLS 1.2+、连接池、有界流式响应读取和单次调用语义。
 
 Retention新增`retention_generations`、`retention_generation`、`retention_health`

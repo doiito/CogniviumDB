@@ -4,7 +4,8 @@
 不可变制品并执行`FullArtifact`校验，不复用运行时的verified-prefix或先前
 scrub结果。原生专项通过；相关L2仍有两项失败，见[原生验证](RETENTION_GENERATION_SCRUB_VERIFICATION.md)。
 HTTP已专项接线通过，见[HTTP验证](RETENTION_HTTP_SCRUB_VERIFICATION.md)；
-五SDK/MCP新scrub尚未接线，不表示全产品生产就绪。
+Rust SDK/MCP也已专项接线，见[客户端验证](RETENTION_SCRUB_CLIENT_VERIFICATION.md)；
+Python/TS/Go/Java新scrub尚待接线，不表示全产品生产就绪。
 
 ## 调用
 
@@ -93,3 +94,39 @@ Content-Length，最多2048B的既有base_artifact报告。原生失败为有限
 body接收、解析、真实blocking排队、物理校验和成功编码共用同一原期限；
 断开连接不代表后台工作已停止，排队/执行项继续持有费用及实际native准入，
 直到真正完成或到期。可通过原health观察状态，但不能用health响应替代scrub。
+
+## Rust SDK与MCP
+
+网络Rust Client与嵌入式Database是不同接口。已有`client`及可信system管理
+凭据时，网络调用不需要scope参数或幂等键：
+
+```rust
+use cognivium_client::{RetentionScrubRequest, RetentionScrubScope};
+let checked = client.scrub_retention_generation(1, &RetentionScrubRequest::default()).await?;
+assert_eq!(checked.scope, RetentionScrubScope::BaseArtifact);
+assert!(checked.full_artifact);
+```
+
+`*_with_options`使用原RequestOptions；只可收紧配置网络timeout，不接受
+idempotency_key或approval_bearer_token。Client默认30秒网络期限不随业务
+deadline变大，调用方应显式配置合适期限，不能把超时当后台检查已停止。
+成功收据按目标/状态/完整性/零写与原请求预算校验，不隐式缓存或重试。
+
+MCP默认关闭，部署者精确启用并从`tools/list`取得schema：
+
+```bash
+cognivium-mcp --base-url https://database.example.com --tools cognivium_retention_scrub
+```
+
+最简arguments为`{"generation":"1"}`，省略request使用原有限默认；显式限额
+示意如下，不能提供tenant/token/path/key：
+
+```json
+{"generation":"1","request":{"limits":{"deadline_ms":30000,"maximum_metadata_operations":"1000000"}}}
+```
+
+generation及四项资源上限须规范非零u64十进制字符串，deadline_ms为有界整数；
+request/limits不能null或含未知/重复字段。输出12个u64字段同样是精确字符串，
+包括零写`"0"`，避免Agent宿主浮点数舍入。工具只读注解并不降低retention.manage
+权限要求，也不允许缓存证明或自动重试；仍只证明不可变base，不证明当前
+overlay或全库健康。Python/TS/Go/Java新scrub接线继续推进。
