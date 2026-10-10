@@ -93,7 +93,7 @@ fn building_and_failed_targets_are_not_opened_or_repaired() {
         "inspection-fail-building",
         &RetentionFailRequest {
             failure_code: "BUILD_FAILED".into(),
-                deadline_ms: 30_000,
+            deadline_ms: 30_000,
         },
         &manage(),
         Deadline::unbounded(),
@@ -102,6 +102,31 @@ fn building_and_failed_targets_are_not_opened_or_repaired() {
     let before = io_counts(&db);
     assert!(scrub(&db, 1).is_err());
     assert_eq!(io_counts(&db), before);
+}
+
+#[test]
+fn reclaimed_target_is_rejected_before_opening_remaining_bytes() {
+    let (_root, db) = ready(2, true);
+    activate(&db, 1, None);
+    activate(&db, 2, Some(1));
+    crate::engine::retention_catalog_tests::commit(
+        &db,
+        "inspection-reclaim-1",
+        crate::engine::IntegrationOperation::ReclaimRetentionGenerations {
+            reclamation: cognivium_retention_catalog::RetentionReclamation {
+                generations: vec![Generation(1)],
+                commit_seq: cognivium_types::CommitSeq(db.metrics().unwrap().commit_seq + 1),
+            },
+        },
+    );
+    let before = io_counts(&db);
+    assert!(matches!(
+        scrub(&db, 1),
+        Err(Error::CodedConflict { ref code, .. }) if code == "RETENTION_SCRUB_LIFECYCLE"
+    ));
+    assert_eq!(io_counts(&db), before);
+    assert_eq!(db.retention_read_memory.usage().used, 0);
+    assert!(scrub(&db, 2).unwrap().view().full_artifact);
 }
 
 #[test]

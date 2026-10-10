@@ -81,3 +81,13 @@ root strict/default及原ARM64 cross/格式/架构/正式文档。只有Engine/D
 全SDK/MCP显式scrub及其E2E另升级，完整catch-up/reclaim、历史慢尾预检、原生
 x86-64/ARM64/互换、物理HDD、30对/质量/RSS/P99、安全/fuzz/长稳仍开放。
 固定Rust1.98.1/GCC14.2.0/原musl链、jobs2/incremental0/8GiB保护与持久TMPDIR。
+
+## 首轮L1反馈与局部补验
+
+9ec92ba2首轮DTO4通过、原生16中15通过1失败，失败原件保留于
+target/verification/adr-0453.l1.DvtqvSmq。失败断言错误地要求响应owner存活时
+总retained父费回到基线；实际多出的2048字节正是设计要求保留的响应费用。
+仅修正测试：存活时基线+2048，drop后子/父账户均回到基线，不改生产预算。
+同时补验真实data尾字节损坏（不只header）、修复原字节后重新成功，以及通过
+原WAL Catalog事件构造Reclaimed后零Artifact I/O拒绝。该夹具不是公开回收
+功能交付。终态后精确复测三项受影响测试，收敛后一次L2，旧失败不得删除。

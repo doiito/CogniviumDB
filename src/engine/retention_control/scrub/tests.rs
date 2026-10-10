@@ -100,10 +100,14 @@ fn ready_scrub_is_fresh_parent_owned_read_only_and_does_not_install() {
         assert!(db.retention_runtime.active_provider().unwrap().is_none());
         assert_eq!(
             db.resource_governor.retained_memory().usage().used,
-            retained
+            retained + 2048
         );
         drop(receipt);
         assert_eq!(db.retention_read_memory.usage().used, 0);
+        assert_eq!(
+            db.resource_governor.retained_memory().usage().used,
+            retained
+        );
     }
     assert_eq!(namespace_bytes(root.path()), before);
 }
@@ -160,17 +164,22 @@ fn physical_tamper_is_detected_even_after_success_and_health_observation() {
             1
         ))
         .join("schedule.data");
-    let mut bytes = std::fs::read(&path).unwrap();
-    bytes[0] ^= 1;
-    std::fs::write(&path, bytes).unwrap();
+    let original = std::fs::read(&path).unwrap();
     let head = db.metrics().unwrap().commit_seq;
-    assert!(db.retention_health("system", Deadline::unbounded()).is_ok());
-    assert!(scrub(&db, 1).is_err());
-    assert_eq!(db.metrics().unwrap().commit_seq, head);
-    assert_eq!(db.retention_read_memory.usage().used, 0);
-    drop(db.retention_runtime.try_admit_operation().unwrap());
-    // Failure must also release the real shared file protection.
-    drop(claim(&db, 1).unwrap());
+    for offset in [0, original.len() - 1] {
+        let mut bytes = original.clone();
+        bytes[offset] ^= 1;
+        std::fs::write(&path, bytes).unwrap();
+        assert!(db.retention_health("system", Deadline::unbounded()).is_ok());
+        assert!(scrub(&db, 1).is_err());
+        assert_eq!(db.metrics().unwrap().commit_seq, head);
+        assert_eq!(db.retention_read_memory.usage().used, 0);
+        drop(db.retention_runtime.try_admit_operation().unwrap());
+        // Failure must also release the real shared file protection.
+        drop(claim(&db, 1).unwrap());
+        std::fs::write(&path, &original).unwrap();
+        assert!(scrub(&db, 1).unwrap().view().full_artifact);
+    }
 }
 
 #[test]
@@ -195,7 +204,7 @@ fn target_transition_during_inspection_is_not_reported_as_current_success() {
         "inspection-fail",
         &RetentionFailRequest {
             failure_code: "BUILD_FAILED".into(),
-                deadline_ms: 30_000,
+            deadline_ms: 30_000,
         },
         &manage(),
         Deadline::unbounded(),
