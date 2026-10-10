@@ -354,9 +354,7 @@ async fn readonly_replica_can_scrub_without_namespace_or_data_changes() {
     let (root, db) = physical::ready(1, true);
     drop(db);
     let before = physical::namespace_bytes(root.path());
-    let mut config = crate::engine::test_config::bounded_database_fixture(root.path());
-    config.access_mode = crate::DatabaseAccessMode::ReadOnlyReplica;
-    let db = Arc::new(crate::Database::open(config).unwrap());
+    let db = crate::engine::retention_control::tests::reopen_readonly(root.path());
     assert_eq!(
         json(
             app(db.clone())

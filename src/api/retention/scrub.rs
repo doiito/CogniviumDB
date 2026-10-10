@@ -59,6 +59,7 @@ pub(super) async fn scrub_generation(
                 let receipt =
                     db.scrub_retention_generation(&tenant, generation, &request, &scope, deadline)?;
                 super::response(db.encode_retention_read(&receipt, 2048, deadline)?)
+                    .map_err(|_| Error::InvalidInput("scrub response length is invalid".into()))
             }));
             match result {
                 Ok(Ok(response)) => Ok(response),

@@ -55,6 +55,12 @@ pub(crate) fn reopen(path: &std::path::Path) -> Arc<Database> {
     Arc::new(Database::open(test_config::bounded_database_fixture(path)).unwrap())
 }
 
+pub(crate) fn reopen_readonly(path: &std::path::Path) -> Arc<Database> {
+    let mut config = test_config::bounded_database_fixture(path);
+    config.access_mode = crate::engine::DatabaseAccessMode::ReadOnlyReplica;
+    Arc::new(Database::open(config).unwrap())
+}
+
 fn scope() -> RetentionReadScope {
     RetentionReadScope::new("operator-a", 1, [1; 32]).unwrap()
 }
