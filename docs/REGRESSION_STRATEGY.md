@@ -33,6 +33,14 @@ ADR-0457新增Python/TS scrub，inventory现为17。本L2两SDK模块及新旧�
 SDK。TS文件级退出不足以证明实际case，必须取得明细并扣除live skip；见
 [专项](RETENTION_LANGUAGE_SCRUB_VERIFICATION.md)。完整17项仍待稳定批次L3。
 
+ADR-0458完成Go/Java scrub，inventory现为18；L2两SDK与新旧五条直接消费者
+实际通过，不重跑无影响的其他SDK，全18组合仍待L3，见
+[专项](RETENTION_GO_JAVA_SCRUB_VERIFICATION.md)。ADR-0459因原两项期限组合
+失败尚未关闭，明确升级为一次原默认并发paged116项阶段诊断；只加测试观测，
+不重复Engine/production/全SDK。116项本次通过不等于根因修复，下一步按新
+发现的类型化I/O错误边界补反例/修复及受影响模块，禁止同候选反复挑绿；见
+[裁决](adr/0459-paged-deadline-concurrent-stage-diagnostic.md)。
+
 现行verify.sh是完整产品验证入口，不适合作为每次小改动的默认命令；ci.yml
 仍对每次push和PR执行完整双原生quality。[已记录的一轮](INTEGRATION_0401_VERIFICATION.md)
 workspace执行62分49秒、production构建57分47秒，足以说明重型反馈成本。
