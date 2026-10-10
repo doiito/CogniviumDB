@@ -63,7 +63,10 @@ def test_exact_active_receipt_default_wire_fixed_route_and_original_key(
     async_mode: bool, operation: str
 ) -> None:
     receipt, requests = invoke(
-        async_mode, [_json_response(CORPUS["active"])], lambda sdk: call(sdk, operation)
+        async_mode,
+        [_json_response(CORPUS["active"])],
+        lambda sdk: call(sdk, operation),
+        ClientConfig("https://db.example", "secret-token"),
     )
     assert receipt.generation == receipt.commit_seq == MAX
     assert receipt.state == "active" and receipt.idempotent_replay
@@ -75,7 +78,7 @@ def test_exact_active_receipt_default_wire_fixed_route_and_original_key(
     assert request.url == f"https://db.example/v1/retention/generations/{MAX}/{operation}"
     assert request.method == "POST" and request.headers["idempotency-key"] == "original-key"
     assert request.max_response_bytes == 4096 and request.timeout == 30
-    assert json.loads(request.body) == dict(CORPUS["body"], limits=CORPUS["defaults"])
+    assert json.loads(request.body or b"") == dict(CORPUS["body"], limits=CORPUS["defaults"])
     assert "secret-token" not in repr(request)
 
 
@@ -87,7 +90,7 @@ def test_explicit_null_is_only_first_activation_and_dtos_are_frozen(async_mode: 
         lambda sdk: call(sdk, "activate", request=RetentionSwitchRequest(None)),
     )
     assert receipt.state == "active"
-    assert json.loads(requests[0].body)["expected_active"] is None
+    assert json.loads(requests[0].body or b"")["expected_active"] is None
     with pytest.raises(TypeError):
         RetentionSwitchRequest()  # type: ignore[call-arg]
     for instance, name in ((REQUEST, "expected_active"), (REQUEST.limits, "deadline_ms")):
@@ -258,7 +261,7 @@ def test_unknown_outcome_and_closed_client_never_retry_or_change_wire(
             call(sdk, operation)
     assert len(observed) == 1
     assert observed[0].headers["idempotency-key"] == "original-key"
-    assert json.loads(observed[0].body) == dict(CORPUS["body"], limits=CORPUS["defaults"])
+    assert json.loads(observed[0].body or b"") == dict(CORPUS["body"], limits=CORPUS["defaults"])
 
 
 def test_maximum_and_minimum_limits_use_exact_wire_without_product_cap_changes() -> None:

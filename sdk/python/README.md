@@ -76,7 +76,7 @@ raise `ProtocolError`. These reads are not lifecycle writes or cryptographic ver
 ## Explicit Retention management
 
 Management requires a separate credential with `retention.manage` and `system` scope.
-Both clients expose register, build and fail operations; none activates or deletes a
+Both clients expose register, build, fail, activate and rollback operations; none activates or deletes a
 generation automatically. The asynchronous client uses the same request types with `await`.
 
 ```python
@@ -109,3 +109,27 @@ may happen after commit: explicitly replay the same operation and key, not a new
 Replays return the original operation receipt even if the current generation state changed.
 The default one-hour build work deadline does not extend the configured network timeout;
 `timeout` can only tighten it. Clients do not retry, poll or infer success from progress.
+
+Activation and rollback require an explicit compare-and-swap observation. Do not automatically
+refresh it after a conflict. `None` means first activation only; rollback needs a nonzero
+expected active generation different from the target.
+
+```python
+from cogniviumdb import RetentionSwitchRequest, RetentionSwitchLimits
+
+active = client.activate_retention_generation(
+    ready.generation, RetentionSwitchRequest(expected_active=None),
+    idempotency_key="activate-job-42",
+)
+# Later, after explicitly choosing another active generation:
+rolled = client.rollback_retention_generation(
+    previous_generation, RetentionSwitchRequest(expected_active=current_generation),
+    idempotency_key="rollback-job-43",
+)
+```
+
+The same methods are available with `await` on `AsyncClient`. Optional immutable
+`RetentionSwitchLimits` defaults to a 30-second server work deadline and finite budgets;
+it does not enlarge the network timeout or server configuration. Keep the original target,
+CAS, limits and key for explicit replay. An `active` receipt is the original operation's
+result, not a current status observation, including after retirement or server restart.

@@ -113,3 +113,24 @@ receipt, whose state may differ from the current generation state. `timeoutMs` o
 the configured network timeout; the one-hour default server build deadline does not enlarge
 it. Progress is a bounded observation, not proof of commit. Invalid progress raises
 `ProtocolError` without replacing the original `ServerError`.
+
+Activation and rollback have explicit compare-and-swap inputs. `null` is required for
+first activation; missing `expectedActive` is invalid. Rollback requires a nonzero expected
+active generation different from the target. Never automatically refresh CAS on conflict.
+
+```typescript
+const active = await client.activateRetentionGeneration(
+  ready.generation, { expectedActive: null }, { idempotencyKey: "activate-job-42" },
+);
+const rolled = await client.rollbackRetentionGeneration(
+  previousGeneration, { expectedActive: currentGeneration },
+  { idempotencyKey: "rollback-job-43" },
+);
+```
+
+`RetentionSwitchRequest.limits` accepts optional `RetentionSwitchLimits`; resource counters
+are `bigint`, `deadlineMs` and `maximumTailCommits` are safe integer numbers. Omitted limits
+use a 30-second server work deadline and finite budgets, not a longer network timeout or
+larger server configuration. Requests are snapshotted before awaiting. Explicit replay
+must retain the original target, CAS, limits and key. The original `active` receipt can be
+replayed after retirement or restart; use the read helpers for current status.
