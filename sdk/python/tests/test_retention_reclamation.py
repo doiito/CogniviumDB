@@ -383,11 +383,11 @@ def test_server_error_is_single_call_and_preserves_classification(
             [
                 _json_response(
                     {
-                        "error": {
-                            "code": "RETENTION_WRITE_BUSY",
-                            "message": "busy",
-                            "retryable": True,
-                        }
+                        "code": "RETENTION_WRITE_BUSY",
+                        "message": "busy",
+                        "retryable": True,
+                        "trace_id": "terminal-error-trace",
+                        "details": {},
                     },
                     status=503,
                 )

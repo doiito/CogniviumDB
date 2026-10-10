@@ -4,7 +4,7 @@ import test from "node:test";
 import { Client, ClientConfig, InvalidRequestError, ProtocolError, ResponseTooLargeError, ServerError, TransportResponse,
   encodeRetentionReclaimRequest, decodeRetentionReclaimRequest, encodeRetentionDiscardFailedRequest, decodeRetentionDiscardFailedRequest,
   type Transport, type TransportRequest, type RetentionReclamationPlanRequest, type RetentionReclaimRequest,
-  type RetentionDiscardFailedRequest, type CallOptions, type MutationOptions } from "../src/index.js";
+  type CallOptions, type MutationOptions } from "../src/index.js";
 import { encodeExactJson, parseExactJson } from "../src/exact-json.js";
 
 const encoder = new TextEncoder(), max = 18446744073709551615n;
@@ -202,7 +202,7 @@ test("terminal original-set receipt, replay-null and physical arithmetic are str
     const receipt = original.receipt as Record<string,unknown>;
     const replay = {...original,receipt:{...receipt,idempotent_replay:true},physical_progress:null};
     const accepted = await invoke(operation,replay) as {physicalProgress:unknown}; assert.equal(accepted.physicalProgress,null);
-    const bad = [{...original,physical_progress:null},{...replay,physical_progress:original.physical_progress},{...original,extra:1n}];
+    const bad: Array<Record<string,unknown>> = [{...original,physical_progress:null},{...replay,physical_progress:original.physical_progress},{...original,extra:1n}];
     for (const [field,value] of [["generations",[max,1n]],["generations",[1n]],["operation","wrong"],["state","active"],
       ["commit_seq",0n],["commit_seq",true],["trace_id"," padded "],["trace_id","\u0000"],["trace_id","x".repeat(129)],
       ["idempotent_replay",1n],["extra",1n]] as const) bad.push({...original,receipt:{...receipt,[field]:value}});
@@ -234,7 +234,7 @@ test("exact JSON and all success/error byte caps precede parsing; errors stay si
         sdk.reclaimRetentionGenerations(reclaim,{idempotencyKey:"key"}) : sdk.discardFailedRetentionGenerations(reclaim,{idempotencyKey:"key"});
       await assert.rejects(pending,ResponseTooLargeError);
     }
-    await assert.rejects(invoke(operation,{error:{code:"RETENTION_WRITE_BUSY",message:"busy",retryable:true}},503),
+    await assert.rejects(invoke(operation,{code:"RETENTION_WRITE_BUSY",message:"busy",retryable:true,trace_id:"terminal-error-trace",details:{}},503),
       (error: unknown) => error instanceof ServerError && error.status === 503 && error.retryable);
   }
 });
