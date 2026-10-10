@@ -55,6 +55,15 @@ ADR-0461新增原生显式回收/失败废弃，因共通提交/危险物理路�
 未变而复用0460证据，不重复全SDK/18链/production/workspace软件测试；
 成本与剩余项见[专项记录](RETENTION_NATIVE_TERMINAL_VERIFICATION.md)。
 
+ADR-0462补原生只读回收计划，因共通真实inode锁/SPI/借用visitor变动升级
+Local、index API、Catalog、paged及Engine直接消费者的一次L2，698不同
+case（17新/681相关）通过。原25样本夹具触发building16帽后仅修夹具，
+先验原失败/新交错边界，再冻结最终56c915ee；不沿用旧物理锁消费者成绩。
+主链10分45秒，三普通HTTP另执行；编译/guard与harness分开记录，14ignored
+不计。未重复完整workspace软件链/production/全SDK/18项组合，见
+[记录](RETENTION_RECLAMATION_PLAN_VERIFICATION.md)。新网络合同后续触发
+对应入口E2E；本原生计划通过不等于网络接线、旧慢尾根因或非功能认证完成。
+
 现行verify.sh是完整产品验证入口，不适合作为每次小改动的默认命令；ci.yml
 仍对每次push和PR执行完整双原生quality。[已记录的一轮](INTEGRATION_0401_VERIFICATION.md)
 workspace执行62分49秒、production构建57分47秒，足以说明重型反馈成本。

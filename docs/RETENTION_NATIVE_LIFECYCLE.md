@@ -16,6 +16,8 @@ Rust/MCP见[客户端验证](RETENTION_SWITCH_CLIENT_VERIFICATION.md)。
 相关L2两项失败未关闭，见[验证](RETENTION_GENERATION_SCRUB_VERIFICATION.md)。
 0455～0458已补HTTP/五SDK/显式MCP scrub。0461新增下面两个原生批量
 终态入口；原生专项L1/L2通过，见[最新验证](RETENTION_NATIVE_TERMINAL_VERIFICATION.md)。
+0462新增有界只读回收计划及provider-neutral探测SPI，698不同case专项通过，
+见[计划验证](RETENTION_RECLAMATION_PLAN_VERIFICATION.md)；新HTTP/SDK/MCP仍待接线。
 
 ## 调用合同
 
@@ -153,8 +155,45 @@ WAL前取消释放全部claims且不写提交；WAL开始后仍完成或fence。
 成功后到期可以留下physical_pending，启动/后台补偿恢复物理隔离，不重新
 执行逻辑提交。若runtime已fence则要求恢复，不能凭逻辑状态宣称服务健康。
 
+## 原生只读回收计划
+
+`Database::plan_retention_reclamation`接受可信system管理scope，支持只读副本，
+不需要幂等key、不写WAL/审计、不预留制品，不替代实际终态操作的重新检查。
+以下假定已有db及可信scope：
+
+```rust
+use cogniviumdb::{Deadline, RetentionReclamationPlanRequest, RetentionTerminalKind};
+
+let request = RetentionReclamationPlanRequest {
+    operation: RetentionTerminalKind::ReclaimRetired,
+    minimum_retired_commits: 1,
+    ..Default::default()
+};
+let page = db.plan_retention_reclamation(
+    "system", &request, &scope, Deadline::unbounded(),
+)?;
+let observation = page.view();
+// observation.revision可用于构造后续显式CAS，但执行时可能已经失效。
+// 仅自行选择Eligible项；计划不会自动执行或跳过Busy/GracePending等代际。
+```
+
+Failed规划显式设置DiscardFailed；minimum_retired_commits保持1，不对Failed
+应用退休宽限。rows包含所有遇到的代际，用Eligible/Busy/GracePending/
+IncompatibleLifecycle解释每项；不提供path/config或完整payload健康证明。
+Eligible仅表示观察瞬间可用，读者可能随后进入；实际回收失败时不得盲目换key。
+
+limit默认64、1..256，maximum_examined默认256、1..4096，maximum_output_bytes
+默认32KiB、4..128KiB；输出帽也会降低实际页容量。limits只能收紧服务端，
+caller/request共用原绝对期限和累计资源帽；page owner存活期间保持响应父费，
+io()提供本次真实设备收据。无目标状态也返回相应行，不全历史复制后再分页。
+
+续页将返回continuation完整序列化为JSON字符串传回请求，不自行拼token。
+最多512字节；可信身份、operation、grace及首次observed_head均被绑定，
+业务提交不推进该head。目录变化/重启/token篡改会冲突，应重新观察而非拼接
+不同快照。计划revision/head不是当前健康认证，更不是可逃逸的删除claim。
+
 ## 仍待交付
 
-独立公开catch-up、只读reclaim-plan、HTTP/五SDK/MCP回收与失败废弃、新production组合、
+独立公开catch-up、plan/回收/失败废弃HTTP三入口及五SDK/MCP、新production组合、
 历史并发间歇根因、稳定生命周期L3、双原生/互换、物理HDD及30对/RSS/P99/长稳/安全认证
 仍开放。内部候选suffix能力不等同独立公共catch-up API，也不等同生产认证。

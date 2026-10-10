@@ -105,6 +105,9 @@ cfg修正后default11.038/strict12.038秒、原cross16.038秒。原失败default
 
 ## 剩余范围
 
+后续2026-10-11：0462已完成下述原生有界只读plan，见
+[最新专项](RETENTION_RECLAMATION_PLAN_VERIFICATION.md)；以下保留0461验收时边界。
+
 这里只交付两个原生显式终态入口，不是完整生命周期客户端。受预算只读
 reclaim-plan、HTTP/五SDK/显式MCP回收与废弃、独立公开catch-up和稳定
 生命周期组合仍待实现/验收；没有用三条旧HTTP消费者冒充新接口E2E。

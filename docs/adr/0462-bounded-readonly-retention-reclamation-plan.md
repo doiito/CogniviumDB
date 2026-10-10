@@ -1,6 +1,6 @@
 # ADR-0462：有界只读 Retention 回收计划及共通物理可用性探测
 
-- 日期：2026-10-11；状态：设计，实施中
+- 日期：2026-10-11；状态：原生单元实施并通过专项L1/L2，完整产品未验收
 - 基线：6e10ef58；完整ADR-0387、原生产目标与硬门禁保持不变
 
 ## 计划与范围
@@ -107,3 +107,14 @@ strict/default、原ARM64 cross/static。实际case/ignored/进程子场景去�
 8GiB容量保护。验收前冻结HEAD/源码/runner；失败保留具体终态，只续受影响
 阶段，不改期限/cap/并发/样本，不专门清盘/上云。旧paged慢尾、双原生/
 物理HDD、性能/安全/长稳及所有完整生产门禁仍开放，execution_ready=false。
+
+## 实施结果
+
+先行e21143f2/旧surface反例8cdf1568，实施42d724e7/2d06323e/56c915ee。
+最终候选冻结验收及普通daemon直接消费者三HTTP均通过：698不同case
+（17新/681相关）、14项ignored不计；strict/default/原ARM64 cross/static通过。
+原夹具失败保留，25样本及building<=16均未放宽；head/revision交错先复核
+目录再分类grace。编译与实际harness分别记账，详见
+[验证记录](../RETENTION_RECLAMATION_PLAN_VERIFICATION.md)。
+后续HTTP三入口/五SDK/MCP与独立catch-up另实施，历史慢尾、稳定L3/全部N
+仍开放；未合主线/未发布，不能以本原生单元替代完整ADR-0387或生产认证。
