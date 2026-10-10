@@ -47,10 +47,16 @@ impl ResidentSorter {
         let bytes = usize::try_from(admission.main_memory_bytes)
             .map_err(|_| limit("resident sort memory plan exceeds address space"))?;
         let memory = memory.reserve(bytes)?;
+        let slots = usize::try_from(plan.shape.records)
+            .map_err(|_| limit("resident sort record count exceeds address space"))?;
+        let mut records = Vec::new();
+        records
+            .try_reserve_exact(slots)
+            .map_err(|_| limit("resident sort record slot allocation failed"))?;
         Ok(Self {
             plan,
             deadline,
-            records: Vec::new(),
+            records,
             owned_bytes: 0,
             progress: SourceProgress::default(),
             telemetry: ExternalSortIoTelemetry::new(),
@@ -70,9 +76,8 @@ impl ResidentSorter {
         {
             return Err(limit("resident sort exceeds its frozen run bound"));
         }
-        self.records
-            .try_reserve_exact(1)
-            .map_err(|_| limit("resident sort record slot allocation failed"))?;
+        // Exact frozen count was reserved once; admit() rejects count drift.
+        // Do not reallocate/copy the vector at each input row.
         self.records.push(BufferedRecord {
             ordinal: progress.records,
             record,

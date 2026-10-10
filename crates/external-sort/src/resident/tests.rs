@@ -319,3 +319,27 @@ fn registered_adaptive_codecs_still_validate_without_encoding_resident_bytes() {
         assert_eq!(memory.usage().used, 0);
     }
 }
+
+#[test]
+fn frozen_record_slots_allocate_once_and_never_grow_during_ingestion() {
+    let input: Vec<_> = (0..4096)
+        .rev()
+        .map(|index| record(&format!("{index:04}"), "x"))
+        .collect();
+    let plan = plan(&input, DuplicatePolicy::Reject);
+    let memory = SharedMemoryBudget::new(plan.maximum_operation_memory_bytes as usize);
+    let mut sorter = create(plan, &memory).unwrap();
+    let pointer = sorter.records.as_ptr();
+    let capacity = sorter.records.capacity();
+    assert!(capacity >= input.len());
+    for r in input {
+        sorter.push(r).unwrap();
+        assert_eq!(sorter.records.as_ptr(), pointer);
+        assert_eq!(sorter.records.capacity(), capacity);
+    }
+    let output = sorter.finish().unwrap();
+    assert_eq!(output.get(0).unwrap().key(), b"0000");
+    assert_eq!(output.get(4095).unwrap().key(), b"4095");
+    drop(output);
+    assert_eq!(memory.usage().used, 0);
+}
