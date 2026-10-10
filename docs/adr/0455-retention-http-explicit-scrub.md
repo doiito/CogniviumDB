@@ -59,3 +59,10 @@ L2一次默认并发Retention API（原读取/write/build/switch/failure/dispatc
 生命周期批次L3/N仍必需。冻结候选后执行，记录程序/输入/源码/runner SHA和
 编译/执行wall。Rust1.98.1/原GCC与musl链、jobs2/incremental0、8GiB保护、
 持久TMPDIR，不专门清盘/上云；每源文件不超过3000行。
+
+外层dispatch准入/Join失败仍用原有限ApiError分类/JSON，没有物理观察；本handler
+补no-store及精确Content-Length，不把它伪称已有worker预付owner。worker内的
+普通/native/编码/panic错误才复用固定4096B带dispatch owner的诊断路径。
+新真实scrub进程case加入原closed Retention门禁，14扩为15，沿用默认服务
+features与实际程序身份核验；只增加SCRUB_DAEMON接线及对应工具合同，不使
+本次L2默认执行原全SDK/MCP14项。后续L3会完整执行扩展后的15项。
