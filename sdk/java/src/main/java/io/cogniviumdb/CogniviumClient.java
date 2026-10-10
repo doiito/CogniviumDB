@@ -1,13 +1,8 @@
 package io.cogniviumdb;
 
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.io.InputStream;
-import java.io.OutputStream;
 import java.math.BigInteger;
-import java.net.HttpURLConnection;
 import java.net.SocketTimeoutException;
-import java.net.URL;
 import java.nio.ByteBuffer;
 import java.nio.CharBuffer;
 import java.nio.charset.CharacterCodingException;
@@ -17,7 +12,6 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
-import javax.net.ssl.HttpsURLConnection;
 
 public final class CogniviumClient implements AutoCloseable {
     public static final String PROTOCOL_VERSION = "1";
@@ -25,16 +19,28 @@ public final class CogniviumClient implements AutoCloseable {
     private static final int MAX_IDEMPOTENCY_KEY_BYTES = 512;
 
     private final ClientConfig config;
-    private final Tls12SocketFactory tlsFactory;
+    private final HttpTransport transport;
     private final AtomicBoolean closed = new AtomicBoolean();
 
     public CogniviumClient(ClientConfig config) throws ClientException {
+        this(config, defaultTransport(config));
+    }
+
+    /** Transfers exclusive ownership of the transport to this client. */
+    public CogniviumClient(ClientConfig config, HttpTransport transport) throws ClientException {
+        if (config == null || transport == null) {
+            throw new ClientException(ClientException.Kind.CONFIGURATION, "config and transport are required");
+        }
+        this.config = config;
+        this.transport = transport;
+    }
+
+    private static HttpTransport defaultTransport(ClientConfig config) throws ClientException {
         if (config == null) {
             throw new ClientException(ClientException.Kind.CONFIGURATION, "config is required");
         }
-        this.config = config;
         try {
-            this.tlsFactory = new Tls12SocketFactory(HttpsURLConnection.getDefaultSSLSocketFactory());
+            return new SocketHttpTransport(config.baseUri());
         } catch (RuntimeException error) {
             throw new ClientException(ClientException.Kind.CONFIGURATION, "TLS initialization failed", error);
         }
@@ -54,67 +60,50 @@ public final class CogniviumClient implements AutoCloseable {
                     "request exceeds " + config.maxRequestBytes() + " bytes");
         }
         long deadlineNanos = System.nanoTime() + millisToNanos(effectiveTimeout(options));
-        HttpURLConnection connection = null;
         try {
-            URL url = new URL(trimSlash(config.baseUri().toASCIIString()) + endpoint.pathAndQuery());
-            connection = (HttpURLConnection) url.openConnection();
-            connection.setInstanceFollowRedirects(false);
-            connection.setRequestMethod(endpoint.method());
-            connection.setConnectTimeout(Math.min(config.connectTimeoutMillis(), remainingMillis(deadlineNanos)));
-            connection.setReadTimeout(remainingMillis(deadlineNanos));
-            connection.setRequestProperty("Authorization", "Bearer " + config.bearerToken());
-            connection.setRequestProperty("Accept", "application/json");
-            connection.setRequestProperty("User-Agent", config.userAgent());
-            connection.setRequestProperty(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION);
+            Map<String, String> headers = new LinkedHashMap<String, String>();
+            headers.put("Authorization", "Bearer " + config.bearerToken());
+            headers.put("Accept", "application/json");
+            headers.put("User-Agent", config.userAgent());
+            headers.put(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION);
             String approval = options.approvalBearerToken();
             if (approval != null) {
-                connection.setRequestProperty("X-Cognivium-Approval-Authorization", "Bearer " + approval);
-            }
-            if (connection instanceof HttpsURLConnection) {
-                ((HttpsURLConnection) connection).setSSLSocketFactory(tlsFactory);
+                headers.put("X-Cognivium-Approval-Authorization", "Bearer " + approval);
             }
             if (jsonBody != null) {
-                connection.setDoOutput(true);
-                // Do not buffer a replayable POST after an uncertain connection failure.
-                connection.setFixedLengthStreamingMode(jsonBody.length);
-                connection.setRequestProperty("Content-Type", "application/json");
+                headers.put("Content-Type", "application/json");
                 String key = options.idempotencyKey();
                 if (key != null) {
-                    connection.setRequestProperty("Idempotency-Key", key);
+                    headers.put("Idempotency-Key", key);
                 }
-                try (OutputStream output = connection.getOutputStream()) {
-                    output.write(jsonBody);
-                }
-            } else {
-                connection.connect();
             }
-            connection.setReadTimeout(remainingMillis(deadlineNanos));
-            int status = connection.getResponseCode();
             int maximum = endpoint.maxResponseBytes() > 0
                     ? Math.min(config.maxResponseBytes(), endpoint.maxResponseBytes()) : config.maxResponseBytes();
-            long declaredLength = connection.getContentLengthLong();
-            if (declaredLength > maximum) {
-                connection.disconnect();
-                throw new ClientException(ClientException.Kind.RESPONSE_TOO_LARGE,
-                        "response exceeds " + maximum + " bytes");
+            TransportDeadline.remainingMillis(deadlineNanos);
+            TransportResponse received = transport.exchange(new TransportRequest(config.baseUri(), endpoint.method(),
+                    endpoint.pathAndQuery(), headers, jsonBody, deadlineNanos, config.connectTimeoutMillis(), maximum));
+            TransportDeadline.remainingMillis(deadlineNanos);
+            if (received == null) { throw Http1Codec.protocol(); }
+            int status = received.status();
+            byte[] body = received.bodyBytes();
+            String declared = received.header("Content-Length");
+            if (body.length > maximum || (status != 204 && status != 304 && declared != null
+                    && Http1Codec.number(declared, 10, Long.MAX_VALUE) > maximum)) {
+                throw Http1Codec.tooLarge();
             }
-            String version = connection.getHeaderField(PROTOCOL_VERSION_HEADER);
+            String version = received.header(PROTOCOL_VERSION_HEADER);
             if (!PROTOCOL_VERSION.equals(version)) {
-                connection.disconnect();
                 throw new ClientException(ClientException.Kind.PROTOCOL,
                         "missing or unsupported response protocol version " + version);
             }
-            connection.setReadTimeout(remainingMillis(deadlineNanos));
-            InputStream stream = responseStream(connection, status);
-            byte[] body = stream == null ? new byte[0] : readBounded(stream, maximum, connection, deadlineNanos);
-            if (body.length != 0 && !"application/json".equals(mediaType(connection.getContentType()))) {
+            if (body.length != 0 && !"application/json".equals(mediaType(received.header("Content-Type")))) {
                 throw new ClientException(ClientException.Kind.PROTOCOL,
                         "non-empty response is not application/json");
             }
             if (status < 200 || status >= 300) {
                 throw apiError(status, body);
             }
-            return new Response(status, version, connection.getHeaderField("X-Request-ID"), body);
+            return new Response(status, version, received.header("X-Request-ID"), body);
         } catch (SocketTimeoutException error) {
             throw new ClientException(ClientException.Kind.TIMEOUT, "request deadline exceeded", error);
         } catch (ClientException | ApiException error) {
@@ -311,7 +300,7 @@ public final class CogniviumClient implements AutoCloseable {
 
     @Override
     public void close() {
-        closed.set(true);
+        if (closed.compareAndSet(false, true)) { transport.close(); }
     }
 
     @Override
@@ -356,50 +345,6 @@ public final class CogniviumClient implements AutoCloseable {
 
     private int effectiveTimeout(RequestOptions options) {
         return options.timeoutMillis() == 0 ? config.requestTimeoutMillis() : options.timeoutMillis();
-    }
-
-    private static byte[] readBounded(InputStream input, int maximum, HttpURLConnection connection, long deadlineNanos)
-            throws IOException, ClientException {
-        try (InputStream source = input; ByteArrayOutputStream output = new ByteArrayOutputStream(Math.min(maximum, 8192))) {
-            byte[] buffer = new byte[8192];
-            int total = 0;
-            while (true) {
-                connection.setReadTimeout(remainingMillis(deadlineNanos));
-                int read = source.read(buffer, 0, Math.min(buffer.length, maximum - total + 1));
-                if (read < 0) {
-                    return output.toByteArray();
-                }
-                total = Math.addExact(total, read);
-                if (total > maximum) {
-                    throw new ClientException(ClientException.Kind.RESPONSE_TOO_LARGE,
-                            "response exceeds " + maximum + " bytes");
-                }
-                output.write(buffer, 0, read);
-            }
-        } catch (ArithmeticException error) {
-            throw new ClientException(ClientException.Kind.RESPONSE_TOO_LARGE,
-                    "response length overflow", error);
-        }
-    }
-
-    private static InputStream responseStream(HttpURLConnection connection, int status)
-            throws IOException {
-        if (status < 400) {
-            return connection.getInputStream();
-        }
-        InputStream stream = connection.getErrorStream();
-        if (stream != null) {
-            return stream;
-        }
-        try {
-            return connection.getInputStream();
-        } catch (IOException error) {
-            stream = connection.getErrorStream();
-            if (stream != null) {
-                return stream;
-            }
-            throw error;
-        }
     }
 
     private static ApiException apiError(int status, byte[] body) throws ClientException {
@@ -457,25 +402,12 @@ public final class CogniviumClient implements AutoCloseable {
         }
     }
 
-    private static int remainingMillis(long deadlineNanos) throws SocketTimeoutException {
-        long remaining = deadlineNanos - System.nanoTime();
-        if (remaining <= 0L) {
-            throw new SocketTimeoutException("request deadline exceeded");
-        }
-        long millis = (remaining + 999999L) / 1000000L;
-        return (int) Math.min(Integer.MAX_VALUE, Math.max(1L, millis));
-    }
-
     private static long millisToNanos(int millis) throws ClientException {
         try {
             return Math.multiplyExact((long) millis, 1000000L);
         } catch (ArithmeticException error) {
             throw invalid("request timeout overflow");
         }
-    }
-
-    private static String trimSlash(String value) {
-        return value.endsWith("/") ? value.substring(0, value.length() - 1) : value;
     }
 
     private static String mediaType(String value) {
