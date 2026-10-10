@@ -36,6 +36,7 @@ struct Source {
     authority: RetentionAuthorityBinding,
     memory: SharedMemoryBudget,
     empty: bool,
+    copies: usize,
     calls: AtomicUsize,
     _reservation: MemoryReservation,
 }
@@ -55,9 +56,23 @@ impl RetentionGenerationSource for Source {
         deadline.check()?;
         self.calls.fetch_add(1, Ordering::Relaxed);
         if !self.empty {
-            for record in linked_records(table) {
-                if !sink(record)? {
-                    break;
+            for copy in 0..self.copies {
+                for mut record in linked_records(table) {
+                    if copy != 0 {
+                        use crate::format::{RetentionKey, RetentionRecord};
+                        let (RetentionRecord::Schedule { key, .. }
+                        | RetentionRecord::Chunk { key, .. }
+                        | RetentionRecord::Evidence { key, .. }
+                        | RetentionRecord::Claim { key, .. }) = &mut record;
+                        let (RetentionKey::Schedule { tenant, .. }
+                        | RetentionKey::Chunk { tenant, .. }
+                        | RetentionKey::Evidence { tenant, .. }
+                        | RetentionKey::Claim { tenant, .. }) = key;
+                        *tenant = format!("tenant-{copy}");
+                    }
+                    if !sink(record)? {
+                        return Ok(());
+                    }
                 }
             }
         }
@@ -154,6 +169,9 @@ struct Fixture {
 }
 impl Fixture {
     fn new(empty: bool, io_bytes: u64) -> Self {
+        Self::with_sort_mode(empty, io_bytes, false)
+    }
+    fn with_sort_mode(empty: bool, io_bytes: u64, external: bool) -> Self {
         let root = tempfile::Builder::new()
             .prefix(".retention-factory-")
             .tempdir_in(std::env::current_dir().unwrap())
@@ -165,13 +183,24 @@ impl Fixture {
             ScratchRoot::open(&scratch_path, governor.clone(), ScratchLimits::default()).unwrap();
         let memory = SharedMemoryBudget::new(256 * 1024 * 1024);
         let codecs = PageCodecRuntime::with_builtins(memory.child(16 * 1024 * 1024)).unwrap();
+        let mut policies = policies();
+        if external {
+            for policy in [
+                &mut policies.schedule,
+                &mut policies.chunk,
+                &mut policies.evidence,
+                &mut policies.claim,
+            ] {
+                policy.maximum_records_per_run = 1;
+            }
+        }
         let factory = PagedRetentionFactory::new(
             PagedRetentionResources::new(memory.clone(), codecs).unwrap(),
         )
         .unwrap()
         .with_build_services(PagedRetentionBuildServices {
             scratch,
-            policies: policies(),
+            policies,
             locator_reads: LocatorScratchReadLimits {
                 maximum_read_calls: 100_000,
                 maximum_read_bytes: 64 * 1024 * 1024,
@@ -205,6 +234,7 @@ impl Fixture {
                 },
                 memory: memory.clone(),
                 empty,
+                copies: if external { 2 } else { 1 },
                 calls: AtomicUsize::new(0),
                 _reservation: memory.reserve(4096).unwrap(),
             }),

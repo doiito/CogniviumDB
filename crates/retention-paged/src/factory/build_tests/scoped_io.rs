@@ -10,6 +10,10 @@ fn limits(bytes: u64, metadata: u64) -> DeviceIoOperationLimits {
 
 pub(super) fn build_receipt() -> DeviceIoOperationReceipt {
     let fixture = Fixture::new(false, 64 * 1024 * 1024);
+    build_receipt_for(fixture)
+}
+
+pub(super) fn build_receipt_for(fixture: Fixture) -> DeviceIoOperationReceipt {
     let operation = fixture
         .governor
         .observe_scoped_operation(

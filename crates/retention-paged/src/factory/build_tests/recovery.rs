@@ -101,7 +101,17 @@ fn recover(fixture: &Fixture, preserved: &ArtifactManifest) {
 
 #[test]
 fn exhausted_metadata_builds_leave_owned_debt_then_reconcile_under_a_new_account() {
-    let reference = super::scoped_io::build_receipt();
+    for external in [false, true] {
+        metadata_cutoff_matrix(external);
+    }
+}
+
+fn metadata_cutoff_matrix(external: bool) {
+    let reference = super::scoped_io::build_receipt_for(Fixture::with_sort_mode(
+        false,
+        64 * 1024 * 1024,
+        external,
+    ));
     let limits = (1..=32)
         .chain([64, 128, 256, reference.metadata_operations - 1])
         .filter(|limit| *limit < reference.metadata_operations)
@@ -110,7 +120,7 @@ fn exhausted_metadata_builds_leave_owned_debt_then_reconcile_under_a_new_account
     let mut scratch_seen = false;
     let mut published_seen = false;
     for metadata in limits {
-        let fixture = Fixture::new(false, 64 * 1024 * 1024);
+        let fixture = Fixture::with_sort_mode(false, 64 * 1024 * 1024, external);
         let preserved = preserve_generation(&fixture);
         let operation = fixture
             .governor
@@ -133,9 +143,10 @@ fn exhausted_metadata_builds_leave_owned_debt_then_reconcile_under_a_new_account
         drop((result, operation, fixture));
         assert_eq!(memory.usage().used, 0, "cutoff {metadata}");
     }
-    assert!(
-        staging_seen && scratch_seen,
-        "exercise actual owned cleanup debt, not only preflight failures"
+    assert!(staging_seen, "exercise actual staging cleanup debt");
+    assert_eq!(
+        scratch_seen, external,
+        "actual multi-run debt must remain covered; resident sort creates none"
     );
     assert!(
         published_seen,
@@ -175,7 +186,13 @@ impl RetentionGenerationSource for DelayedReplay {
 
 #[test]
 fn actual_build_scope_expiry_keeps_debt_recoverable_without_extending_the_old_deadline() {
-    let fixture = Fixture::new(false, 64 * 1024 * 1024);
+    for external in [false, true] {
+        scope_expiry(external);
+    }
+}
+
+fn scope_expiry(external: bool) {
+    let fixture = Fixture::with_sort_mode(false, 64 * 1024 * 1024, external);
     let preserved = preserve_generation(&fixture);
     let source = Arc::new(DelayedReplay {
         source: fixture.source.clone(),
@@ -201,7 +218,10 @@ fn actual_build_scope_expiry_keeps_debt_recoverable_without_extending_the_old_de
     let original: DeviceIoOperationReceipt = operation.seal().unwrap();
     assert!(original.metadata_operations > 0);
     assert!(debt(&fixture._root.path().join("artifacts/staging"), "build-") > 0);
-    assert!(debt(&fixture._root.path().join("scratch"), ".cognivium-sort-") > 0);
+    assert_eq!(
+        debt(&fixture._root.path().join("scratch"), ".cognivium-sort-") > 0,
+        external
+    );
     assert!(!fixture.store.contains(&fixture.seed.key).unwrap());
     recover(&fixture, &preserved);
     assert_eq!(operation.receipt().unwrap(), original);
