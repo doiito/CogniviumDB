@@ -10,7 +10,7 @@ import (
 
 // decodeExactJSON preserves numeric type and u64 precision, with bounded structure.
 func decodeExactJSON(body []byte) (any, error) {
-	if len(body) > 131072 || !utf8.Valid(body) {
+	if len(body) > 131072 || !utf8.Valid(body) || !validJSONUnicode(body) {
 		return nil, retentionProtocol()
 	}
 	decoder := json.NewDecoder(bytes.NewReader(body))

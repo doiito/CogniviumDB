@@ -71,29 +71,43 @@ func (client *Client) String() string {
 }
 
 func (client *Client) Do(ctx context.Context, endpoint Endpoint, body any, options RequestOptions) (*Response, error) {
-	if ctx == nil {
-		return nil, invalidRequest("context is required")
-	}
-	hasBody := body != nil
-	if endpoint.bodyPolicy == bodyRequired && !hasBody {
-		return nil, invalidRequest("this endpoint requires a JSON body")
-	}
-	if endpoint.bodyPolicy == bodyForbidden && hasBody {
-		return nil, invalidRequest("this endpoint does not accept a body")
-	}
-	if err := validateOptions(endpoint, options, client.config.requestTimeout); err != nil {
+	if err := client.validateCall(ctx, endpoint, body != nil, options); err != nil {
 		return nil, err
 	}
 	var encoded []byte
-	var err error
 	if body != nil {
+		var err error
 		encoded, err = json.Marshal(body)
 		if err != nil {
 			return nil, invalidRequest("request is not valid JSON: " + err.Error())
 		}
-		if int64(len(encoded)) > client.config.maxRequestBytes {
-			return nil, &ClientError{Kind: FailureRequestTooLarge, Message: fmt.Sprintf("request exceeds %d bytes", client.config.maxRequestBytes)}
-		}
+	}
+	return client.sendEncoded(ctx, endpoint, encoded, body != nil, options)
+}
+
+func (client *Client) validateCall(ctx context.Context, endpoint Endpoint, hasBody bool, options RequestOptions) error {
+	if ctx == nil {
+		return invalidRequest("context is required")
+	}
+	if endpoint.bodyPolicy == bodyRequired && !hasBody {
+		return invalidRequest("this endpoint requires a JSON body")
+	}
+	if endpoint.bodyPolicy == bodyForbidden && hasBody {
+		return invalidRequest("this endpoint does not accept a body")
+	}
+	return validateOptions(endpoint, options, client.config.requestTimeout)
+}
+
+func (client *Client) doEncoded(ctx context.Context, endpoint Endpoint, body []byte, options RequestOptions) (*Response, error) {
+	if err := client.validateCall(ctx, endpoint, body != nil, options); err != nil {
+		return nil, err
+	}
+	return client.sendEncoded(ctx, endpoint, body, body != nil, options)
+}
+
+func (client *Client) sendEncoded(ctx context.Context, endpoint Endpoint, encoded []byte, hasBody bool, options RequestOptions) (*Response, error) {
+	if int64(len(encoded)) > client.config.maxRequestBytes {
+		return nil, &ClientError{Kind: FailureRequestTooLarge, Message: fmt.Sprintf("request exceeds %d bytes", client.config.maxRequestBytes)}
 	}
 	requestURL := strings.TrimSuffix(client.config.baseURL.String(), "/") + endpoint.pathAndQuery
 	request, err := http.NewRequestWithContext(ctx, endpoint.method, requestURL, bytes.NewReader(encoded))
@@ -104,7 +118,7 @@ func (client *Client) Do(ctx context.Context, endpoint Endpoint, body any, optio
 	request.Header.Set("Accept", "application/json")
 	request.Header.Set("User-Agent", client.config.userAgent)
 	request.Header.Set(ProtocolVersionHeader, ProtocolVersion)
-	if body != nil {
+	if hasBody {
 		request.Header.Set("Content-Type", "application/json")
 	}
 	if options.IdempotencyKey != "" {

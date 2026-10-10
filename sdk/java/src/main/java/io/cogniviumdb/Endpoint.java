@@ -50,6 +50,18 @@ public final class Endpoint {
     static Endpoint retentionRead(String path, int cap) {
         return new Endpoint("GET", path, false, false, BodyPolicy.FORBIDDEN, cap);
     }
+    public static Endpoint retentionRegister() {
+        return retentionWrite("/v1/retention/generations");
+    }
+    public static Endpoint retentionBuild(BigInteger generation) throws ClientException {
+        return retentionWrite("/v1/retention/generations/" + RetentionCodec.generation(generation) + "/build");
+    }
+    public static Endpoint retentionFail(BigInteger generation) throws ClientException {
+        return retentionWrite("/v1/retention/generations/" + RetentionCodec.generation(generation) + "/fail");
+    }
+    private static Endpoint retentionWrite(String path) {
+        return new Endpoint("POST", path, true, false, BodyPolicy.REQUIRED, 4096);
+    }
     int maxResponseBytes() { return maxResponseBytes; }
 
     public static Endpoint ingest() {

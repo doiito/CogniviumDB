@@ -178,6 +178,55 @@ public final class CogniviumClient implements AutoCloseable {
         return RetentionCodec.health(JsonObjectParser.parseExact(response.getBody()));
     }
 
+    public RetentionWriteResponse registerRetentionGeneration(RetentionRegisterRequest request, String key)
+            throws ClientException, ApiException {
+        return registerRetentionGeneration(request, RequestOptions.idempotent(key));
+    }
+    public RetentionWriteResponse registerRetentionGeneration(RetentionRegisterRequest request, RequestOptions options)
+            throws ClientException, ApiException {
+        return retentionWrite(Endpoint.retentionRegister(), RetentionWriteCodec.register(request), options,
+                RetentionLifecycleState.BUILDING, null);
+    }
+    public RetentionWriteResponse buildRetentionGeneration(BigInteger generation, RetentionBuildRequest request, String key)
+            throws ClientException, ApiException {
+        return buildRetentionGeneration(generation, request, RequestOptions.idempotent(key));
+    }
+    public RetentionWriteResponse buildRetentionGeneration(BigInteger generation, RetentionBuildRequest request, RequestOptions options)
+            throws ClientException, ApiException {
+        return retentionWrite(Endpoint.retentionBuild(generation), RetentionWriteCodec.build(request), options,
+                RetentionLifecycleState.READY, generation);
+    }
+    public RetentionWriteResponse buildRetentionGeneration(String generation, RetentionBuildRequest request, String key)
+            throws ClientException, ApiException {
+        return buildRetentionGeneration(RetentionCodec.generation(generation), request, key);
+    }
+    public RetentionWriteResponse buildRetentionGeneration(String generation, RetentionBuildRequest request, RequestOptions options)
+            throws ClientException, ApiException {
+        return buildRetentionGeneration(RetentionCodec.generation(generation), request, options);
+    }
+    public RetentionWriteResponse failRetentionGeneration(BigInteger generation, RetentionFailRequest request, String key)
+            throws ClientException, ApiException {
+        return failRetentionGeneration(generation, request, RequestOptions.idempotent(key));
+    }
+    public RetentionWriteResponse failRetentionGeneration(BigInteger generation, RetentionFailRequest request, RequestOptions options)
+            throws ClientException, ApiException {
+        return retentionWrite(Endpoint.retentionFail(generation), RetentionWriteCodec.fail(request), options,
+                RetentionLifecycleState.FAILED, generation);
+    }
+    public RetentionWriteResponse failRetentionGeneration(String generation, RetentionFailRequest request, String key)
+            throws ClientException, ApiException {
+        return failRetentionGeneration(RetentionCodec.generation(generation), request, key);
+    }
+    public RetentionWriteResponse failRetentionGeneration(String generation, RetentionFailRequest request, RequestOptions options)
+            throws ClientException, ApiException {
+        return failRetentionGeneration(RetentionCodec.generation(generation), request, options);
+    }
+    private RetentionWriteResponse retentionWrite(Endpoint endpoint, byte[] body, RequestOptions options,
+            RetentionLifecycleState state, BigInteger generation) throws ClientException, ApiException {
+        RetentionWriteCodec.options(options);
+        return RetentionWriteCodec.receipt(execute(endpoint, body, options).getBody(), state, generation);
+    }
+
     public Response graphRag(String jsonBody) throws ClientException, ApiException {
         return execute(Endpoint.graphRag(), jsonBody, RequestOptions.defaults());
     }

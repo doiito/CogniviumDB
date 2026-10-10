@@ -60,7 +60,7 @@ final class RetentionCodec {
         return Endpoint.retentionRead(path + "?" + query, cap);
     }
 
-    private static Map<String, Object> object(Object value, String[] integers, String[] nullable,
+    static Map<String, Object> object(Object value, String[] integers, String[] nullable,
             String[] booleans, String[] other) throws ClientException {
         if (!(value instanceof Map)) { throw protocol(); }
         @SuppressWarnings("unchecked")
