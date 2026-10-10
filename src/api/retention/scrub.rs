@@ -5,13 +5,10 @@ use crate::{
     api::{ApiError, AppState, authorization::RetentionManage},
 };
 use axum::{
-    body::{Body, HttpBody},
+    body::Body,
     extract::{Path, State},
-    http::{
-        HeaderMap, HeaderValue, Uri,
-        header::{CACHE_CONTROL, CONTENT_LENGTH},
-    },
-    response::{IntoResponse, Response},
+    http::{HeaderMap, Uri},
+    response::Response,
 };
 use cognivium_retention_control_api::RetentionScrubRequest;
 use serde::Serialize;
@@ -74,20 +71,7 @@ pub(super) async fn scrub_generation(
         Ok(result) => result,
         // Only finite dispatch admission/Join errors reach here. Preserve the
         // original common classification; there is no physical observation.
-        Err(error) => {
-            let mut response = error.into_response();
-            let length =
-                response.body().size_hint().exact().ok_or_else(|| {
-                    Error::InvalidInput("dispatch error size is unavailable".into())
-                })?;
-            let length = HeaderValue::from_str(&length.to_string())
-                .map_err(|_| Error::InvalidInput("dispatch error size is invalid".into()))?;
-            response
-                .headers_mut()
-                .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
-            response.headers_mut().insert(CONTENT_LENGTH, length);
-            Ok(response)
-        }
+        Err(error) => failure::dispatch_response(error),
     }
 }
 

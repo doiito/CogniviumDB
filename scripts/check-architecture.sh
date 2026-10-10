@@ -134,6 +134,10 @@ gate_reject_matches 'architecture violation: readonly reclamation probe obtains 
   -n 'require_writable\(|capture_write_operation\(|quarantine\(|GenerationProtection::acquire' \
   crates/index-artifact-local/src/reclamation_probe.rs
 
+gate_reject_matches 'architecture violation: retention HTTP lifecycle bypasses Database controls' \
+  -n 'cognivium_retention_paged|PagedRetention|LocalArtifactStore|std::fs::|claim_reclamation|\.records\(' \
+  src/api/retention/plan.rs src/api/retention/terminal.rs
+
 gate_reject_matches 'architecture violation: unsafe escaped RaBitQ architecture adapters' \
   -n 'unsafe[[:space:]]*\{|unsafe[[:space:]]+fn|unsafe[[:space:]]+extern|unsafe[[:space:]]+impl|unsafe[[:space:]]+trait' \
   crates/vector-rabitq-kernel/src/lib.rs \

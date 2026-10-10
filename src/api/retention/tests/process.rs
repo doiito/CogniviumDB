@@ -10,6 +10,7 @@ use super::{KEYS, fixture, token_uri};
 mod build;
 mod client_mcp;
 mod diagnostics;
+mod reclamation;
 mod scrub;
 mod sdk_languages;
 mod sdk_native_languages;

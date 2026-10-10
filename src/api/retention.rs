@@ -23,8 +23,10 @@ use crate::Error;
 mod build;
 mod dispatch;
 mod failure;
+mod plan;
 mod scrub;
 mod switch;
+mod terminal;
 mod write;
 
 pub(super) fn routes() -> Router<AppState> {
@@ -55,6 +57,15 @@ pub(super) fn routes() -> Router<AppState> {
         )
         .route("/v1/retention/generations/{generation}", get(generation))
         .route("/v1/retention/health", get(health))
+        .route(
+            "/v1/retention/reclamation-plan",
+            post(plan::reclamation_plan),
+        )
+        .route("/v1/retention/reclaim", post(terminal::reclaim))
+        .route(
+            "/v1/retention/discard-failed",
+            post(terminal::discard_failed),
+        )
 }
 
 async fn generations(

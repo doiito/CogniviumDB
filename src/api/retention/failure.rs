@@ -1,5 +1,12 @@
 //! Prepaid finite errors: trusted details, fixed message, sanitized code, no heap JSON.
-use axum::{http::StatusCode, response::Response};
+use axum::{
+    body::HttpBody,
+    http::{
+        HeaderValue, StatusCode,
+        header::{CACHE_CONTROL, CONTENT_LENGTH},
+    },
+    response::{IntoResponse, Response},
+};
 use bytes::Bytes;
 use cognivium_common::MemoryReservation;
 use serde::Serialize;
@@ -30,6 +37,26 @@ pub(super) struct Contract {
     pub message: &'static str,
     pub fallback_code: &'static str,
     pub fallback_body: &'static [u8],
+}
+
+#[derive(Serialize)]
+pub(super) struct EmptyDetails {}
+
+/// Only known finite pre-dispatch/admission/Join errors. Provider work must use encode.
+pub(super) fn dispatch_response(error: ApiError) -> Result<Response, ApiError> {
+    let mut response = error.into_response();
+    let length = response
+        .body()
+        .size_hint()
+        .exact()
+        .ok_or_else(|| Error::InvalidInput("dispatch error size is unavailable".into()))?;
+    let length = HeaderValue::from_str(&length.to_string())
+        .map_err(|_| Error::InvalidInput("dispatch error size is invalid".into()))?;
+    response
+        .headers_mut()
+        .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response.headers_mut().insert(CONTENT_LENGTH, length);
+    Ok(response)
 }
 
 #[derive(Serialize)]

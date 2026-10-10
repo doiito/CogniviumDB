@@ -3,17 +3,11 @@ use crate::engine::{ArtifactReconcileReport, persistence::corrupt_message};
 use crate::model::ManagedWriteResponse;
 use cognivium_common::MemoryReservation;
 use cognivium_resource_governor::DeviceIoOperationReceipt;
+pub use cognivium_retention_control_api::RetentionTerminalProgress;
 use cognivium_retention_control_api::{
     RetentionLifecycleState, RetentionTerminalKind, RetentionTerminalResponse,
 };
 use serde::Serialize;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-pub struct RetentionTerminalProgress {
-    pub quarantined: u64,
-    pub quarantined_bytes: u64,
-    pub physical_pending: u64,
-}
 
 #[derive(Debug)]
 pub struct RetentionTerminalReceipt {

@@ -99,6 +99,7 @@ for kind in READ WRITE; do
 done
 export COGNIVIUM_RETENTION_BUILD_DAEMON="$daemon" COGNIVIUM_RETENTION_SWITCH_DAEMON="$daemon" COGNIVIUM_RETENTION_SWITCH_MCP="$mcp"
 export COGNIVIUM_RETENTION_SCRUB_DAEMON="$daemon"
+export COGNIVIUM_RETENTION_TERMINAL_DAEMON="$daemon"
 export COGNIVIUM_RETENTION_SCRUB_MCP="$mcp"
 export COGNIVIUM_RETENTION_LANGUAGE_SCRUB_DAEMON="$daemon" COGNIVIUM_RETENTION_LANGUAGE_SCRUB_SDK_ROOT="$evidence/sdk"
 export COGNIVIUM_RETENTION_LANGUAGE_SCRUB_PYTHON="$(command -v python3)" COGNIVIUM_RETENTION_LANGUAGE_SCRUB_NODE="$(command -v node)"
@@ -124,10 +125,10 @@ while IFS= read -r name; do
     status=1
   fi
 done < "$evidence/cases.txt"
-test "$ordinal" = 18
+test "$ordinal" = 19
 sha256sum --check --quiet "$evidence/source-files.sha256" "$evidence/tools.sha256" "$evidence/artifacts.sha256" "$evidence/sdk-programs.sha256"
 test "$(git rev-parse HEAD)" = "$(< "$evidence/source.txt")"
 test -z "$(git status --porcelain)"
 sha256sum "$evidence/engine.gz" "$evidence/daemon.gz" "$evidence/mcp.gz" "$evidence/sdk-programs.tgz" "$evidence/cases.txt" > "$evidence/archives.sha256"
 if (( status != 0 )); then exit "$status"; fi
-echo "RETENTION CONTROL CLIENTS PASS: 18 exact contracts, binary profile=$profile; not full L3/N certification"
+echo "RETENTION CONTROL CLIENTS PASS: 19 exact contracts, binary profile=$profile; not full L3/N certification"

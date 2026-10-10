@@ -27,8 +27,8 @@ pub use cognivium_retention_control_api::{
     RetentionReclamationDisposition, RetentionReclamationPlanRequest,
     RetentionReclamationPlanResponse, RetentionReclamationPlanRow, RetentionRegisterRequest,
     RetentionScrubRequest, RetentionScrubResponse, RetentionScrubScope, RetentionSwitchBody,
-    RetentionSwitchLimits, RetentionSwitchRequest, RetentionTerminalKind,
-    RetentionTerminalResponse, RetentionWriteResponse,
+    RetentionSwitchLimits, RetentionSwitchRequest, RetentionTerminalHttpResponse,
+    RetentionTerminalKind, RetentionTerminalResponse, RetentionWriteResponse,
 };
 pub use engine::{
     RetentionBuildFailure, RetentionBuildProgress, RetentionBuildReceipt, RetentionGenerationsPage,
