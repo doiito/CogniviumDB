@@ -5,7 +5,7 @@ Building构建、发布、最终目录完整打开，再耐久提交Ready。专�
 后续无副作用预检已消除确定的无效I/O，当前候选runtime默认并发29项及相关
 L2通过，见[预检验证](RETENTION_REPLAY_PREFLIGHT_VERIFICATION.md)；历史间歇根因
 不据此全部关闭。[HTTP构建](RETENTION_HTTP_BUILD.md)现已专项交付，见[网络验证](RETENTION_HTTP_BUILD_VERIFICATION.md)；
-SDK/MCP构建helper仍待交付。详见[设计](adr/0438-retention-build-ready-coordinator.md)与
+五SDK/MCP构建helper后续已专项交付，见[客户端验证](RETENTION_NATIVE_MANAGEMENT_VERIFICATION.md)。详见[设计](adr/0438-retention-build-ready-coordinator.md)与
 [实际验证及失败](RETENTION_BUILD_READY_VERIFICATION.md)。不是全产品生产就绪声明。
 
 ## 使用与易用性
@@ -41,7 +41,7 @@ match outcome {
 
 登记与构建使用两个不同key，是两次显式耐久操作，不是一个原子事务。
 构建不会自动Active、自动Failed或激活其他代际。普通业务提交可以在构建中
-推进；base/delta固定为登记时target，未来激活负责追平，不能替换成最新head。
+推进；base/delta固定为登记时target，原生激活负责追平，不能替换成最新head。
 
 ## 预算、重试与恢复
 
@@ -73,7 +73,9 @@ Storage prepare后、WAL前最后检查期限，取消退款且同key可重试�
 
 ## 未交付范围
 
-HTTP build、五SDK/MCP管理写、activate/rollback/catch-up/reclaim/scrub、长稳窗口
-预检仍待实现。历史并发失败根因、新组合L3/production、双原生/互换、
+HTTP build及五SDK/MCP三项管理写后续已专项交付；原生activate/rollback见
+[原生生命周期](RETENTION_NATIVE_LIFECYCLE.md)，较大并发L2尚有失败。新切换的
+HTTP/SDK/MCP、独立公开catch-up/reclaim/scrub、长稳窗口预检仍待交付。
+历史并发失败根因、新组合L3/production、双原生/互换、
 物理HDD、30对/RSS/P99、断电/安全/fuzz/长稳认证仍开放；不把交叉编译或虚拟
 磁盘上的成功场景当成这些认证。
