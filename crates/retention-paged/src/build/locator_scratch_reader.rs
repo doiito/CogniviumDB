@@ -417,6 +417,14 @@ fn read_at(source: &dyn ArtifactByteSource, offset: u64, output: &mut [u8]) -> R
         .map_err(|error| cognivium_common::io_errors::stable_io_error("ARTIFACT_RANGE_IO", error))
 }
 
+fn corrupt(message: impl Into<String>) -> StableError {
+    StableError::new("PAGED_RETENTION_SCRATCH_CORRUPT", message)
+}
+
+fn limit(message: impl Into<String>) -> StableError {
+    StableError::new("PAGED_RETENTION_SCRATCH_LIMIT", message)
+}
+
 #[cfg(test)]
 mod io_error_tests {
     #[test]
@@ -425,12 +433,4 @@ mod io_error_tests {
             super::read_at(source, 0, &mut [0; 128])
         });
     }
-}
-
-fn corrupt(message: impl Into<String>) -> StableError {
-    StableError::new("PAGED_RETENTION_SCRATCH_CORRUPT", message)
-}
-
-fn limit(message: impl Into<String>) -> StableError {
-    StableError::new("PAGED_RETENTION_SCRATCH_LIMIT", message)
 }

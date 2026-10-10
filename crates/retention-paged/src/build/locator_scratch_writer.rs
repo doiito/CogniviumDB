@@ -229,6 +229,14 @@ fn write(output: &mut dyn Write, bytes: &[u8]) -> Result<()> {
         .map_err(|error| cognivium_common::io_errors::stable_io_error("ARTIFACT_WRITE", error))
 }
 
+fn corrupt(message: impl Into<String>) -> StableError {
+    StableError::new("PAGED_RETENTION_SCRATCH_CORRUPT", message)
+}
+
+fn limit(message: impl Into<String>) -> StableError {
+    StableError::new("PAGED_RETENTION_SCRATCH_LIMIT", message)
+}
+
 #[cfg(test)]
 mod io_error_tests {
     #[test]
@@ -237,12 +245,4 @@ mod io_error_tests {
             super::write(output, b"abcd")
         });
     }
-}
-
-fn corrupt(message: impl Into<String>) -> StableError {
-    StableError::new("PAGED_RETENTION_SCRATCH_CORRUPT", message)
-}
-
-fn limit(message: impl Into<String>) -> StableError {
-    StableError::new("PAGED_RETENTION_SCRATCH_LIMIT", message)
 }
