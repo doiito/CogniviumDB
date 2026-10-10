@@ -112,3 +112,12 @@ check-client-sdk.sh现有Java严格编译后加入管理写、SPI/framing/socket
 只接收已有classes目录，自己在持久target新建唯一证据目录、生成三证书及
 有限测试truststore，分三个隔离JVM运行，不清理历史证据。L2只调用Java
 实际消费者与该TLS脚本；不为验证新增入口重跑完整五SDK。
+
+### 共通传输直接消费者补验（先于进程夹具实施）
+
+除了Retention读/管理写，新默认传输还影响原Java Resource/Memory/Outbox。
+新增独立core进程夹具，复用原30秒Runner/64KiB日志和原daemon：before由小
+Java适配器直接调用未改ClientE2eTest（资源幂等/读回、Memory联合检索、
+Outbox/ack及wrong-token 401）；TERM重开后after读取同资源/Memory/Outbox，
+最终离线verify。隔离DB避免污染管理写的原commit审计断言。适配器不复制
+原核心测试算法、不改变任何产品期限/帽，仅衔接原phase/base/file参数。
