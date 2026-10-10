@@ -22,6 +22,8 @@ use crate::Error;
 
 mod build;
 mod dispatch;
+mod failure;
+mod switch;
 mod write;
 
 pub(super) fn routes() -> Router<AppState> {
@@ -37,6 +39,14 @@ pub(super) fn routes() -> Router<AppState> {
         .route(
             "/v1/retention/generations/{generation}/fail",
             post(write::fail_generation),
+        )
+        .route(
+            "/v1/retention/generations/{generation}/activate",
+            post(switch::activate_generation),
+        )
+        .route(
+            "/v1/retention/generations/{generation}/rollback",
+            post(switch::rollback_generation),
         )
         .route("/v1/retention/generations/{generation}", get(generation))
         .route("/v1/retention/health", get(health))

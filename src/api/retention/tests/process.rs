@@ -12,6 +12,7 @@ mod client_mcp;
 mod diagnostics;
 mod sdk_languages;
 mod sdk_native_languages;
+mod switch;
 mod write;
 
 struct Daemon {

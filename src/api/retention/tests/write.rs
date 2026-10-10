@@ -1,6 +1,6 @@
 use super::*;
 
-mod body_deadline;
+pub(super) mod body_deadline;
 #[cfg(feature = "fault-injection")]
 mod faults;
 mod scheduling;

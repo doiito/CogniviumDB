@@ -10,9 +10,27 @@ pub(super) fn operation(path: &str) -> &'static str {
         "build"
     } else if path.ends_with("/fail") {
         "fail"
+    } else if path.ends_with("/activate") {
+        "activate"
+    } else if path.ends_with("/rollback") {
+        "rollback"
     } else {
         "write"
     }
+}
+
+pub(super) async fn expected_error(
+    response: Result<reqwest::Response, reqwest::Error>,
+    expected: reqwest::StatusCode,
+) -> String {
+    let response = response.unwrap_or_else(|error| panic!("{}", transport(&error)));
+    let status = response.status();
+    let error = match checked_json(Ok(response), 2048).await {
+        Err(error) => error,
+        Ok(_) => panic!("expected an error response, received successful JSON"),
+    };
+    assert_eq!(status, expected, "{error}");
+    error
 }
 
 pub(super) async fn json(

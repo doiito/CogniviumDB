@@ -22,7 +22,7 @@ pub use cognivium_retention_control_api::{
     RetentionBuildIoProgress, RetentionBuildProgressResponse, RetentionBuildRequest,
     RetentionFailRequest, RetentionGenerationMetadata, RetentionGenerationsRequest,
     RetentionGenerationsResponse, RetentionHealthResponse, RetentionLifecycleState,
-    RetentionReadRequest, RetentionReadRuntimePhase, RetentionRegisterRequest,
+    RetentionReadRequest, RetentionReadRuntimePhase, RetentionRegisterRequest, RetentionSwitchBody,
     RetentionSwitchLimits, RetentionSwitchRequest, RetentionWriteResponse,
 };
 pub use engine::{

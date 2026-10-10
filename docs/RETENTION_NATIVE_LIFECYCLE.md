@@ -1,9 +1,10 @@
-# Retention原生激活与回滚
+# Retention激活与回滚
 
 嵌入式Rust现提供`Database::activate_retention_generation`和
 `Database::rollback_retention_generation`。原生专项及0446后续默认并发132项
-通过，但当前HTTP两项失败，仍不可集成/发布，见[最新验证](RETENTION_RESIDENT_SORT_VERIFICATION.md)。
-新操作尚未接入HTTP、五SDK或MCP；已有register/build/fail客户端不受此改变。
+通过；0447后续实际HTTP读/写/build通过，见[调度验证](RETENTION_HTTP_DISPATCH_VERIFICATION.md)。
+ADR-0448接入下述HTTP路径，专项验证状态见需求追踪；五SDK/MCP helper随后交付。
+尚未合主线或发布，完整生产验收仍开放，不能以单次HTTP通过关闭历史慢尾。
 
 ## 调用合同
 
@@ -34,7 +35,39 @@ let original_outcome = receipt.view();
 `expected_active`必须为当前不同的非零代际。激活目标必须为Ready；None仅
 表示“目前没有active”的CAS，不是跳过检查。JSON DTO也要求显式
 `expected_active`（包括null），严格拒绝未知、重复、负数、非整数及溢出字段。
-当前没有可据此直接调用的新HTTP路径。
+
+## HTTP调用
+
+POST `/v1/retention/generations/{generation}/activate`与`/rollback`复用原生协议，
+要求真正system作用域的`retention.manage`，不是普通writer/index_admin/operator。
+generation只在路径；body为`RetentionSwitchBody`，不重复提供generation。
+不接受query、provider/path/head/proof或额外字段。单个规范Idempotency-Key及
+application/json必需；未知/重复字段或会舍入的u64输入拒绝。
+
+首次Ready代1激活的wire形态（示意凭据不是可用密钥）：
+
+```http
+POST /v1/retention/generations/1/activate
+Authorization: Bearer <system-management-token>
+Idempotency-Key: retention-activate-001
+Content-Type: application/json
+X-Cognivium-Protocol-Version: 1
+
+{"expected_active":null}
+```
+
+替换为Ready代2时用新的操作key和body `{"expected_active":1}`；代1成为Retired。
+随后回滚代1使用 `/v1/retention/generations/1/rollback`、独立的新key及
+`{"expected_active":2}`。不能将null当作“不关心当前active”；回滚null为400。
+可选`limits`与Rust原生相同，缺省各字段不省略CAS。u64必须由精确整数客户端
+编码；大整数不得先经过JavaScript Number，不能以字符串绕过服务端类型校验。
+
+成功为200原操作Active收据、no-store及精确Content-Length，保留generation/
+commit_seq/trace_id/idempotent_replay。HTTP读体、解析、blocking排队与成功编码
+也消耗原期限。断连仅丢响应，不中止已经派发的WAL提交；原工作项仍持有费用。
+失败保留稳定status/code/retryable，message固定脱敏、details为空，不提供伪造
+的物理进展；`RETENTION_SWITCH_WORKER_FAILED`要求原键恢复。不要在408/503后
+自动换key或盲目补偿；先按原恢复流程确认runtime，再恢复原请求/观察当前health。
 
 ## 工作、期限与并发
 
@@ -66,6 +99,6 @@ WAL前失败不新增耐久切换；WAL开始后错误或unwind会fence数据库
 
 ## 仍待交付
 
-独立公开catch-up、scrub、reclaim及新切换的HTTP/SDK/MCP接线、当前HTTP失败与
+独立公开catch-up、scrub、reclaim及新切换的SDK/MCP helper、
 历史并发间歇根因、稳定生命周期L3、双原生/互换、物理HDD及30对/RSS/P99/长稳/安全认证
 仍开放。内部候选suffix能力不等同独立公共catch-up API，也不等同生产认证。

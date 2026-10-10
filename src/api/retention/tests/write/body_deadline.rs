@@ -27,19 +27,22 @@ impl futures_core::Stream for DelayedBody {
     }
 }
 
+pub(in crate::api::retention::tests) fn delayed_json(bytes: &'static [u8]) -> Body {
+    Body::from_stream(DelayedBody {
+        next: Box::pin(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            bytes::Bytes::from_static(bytes)
+        }),
+        finished: false,
+    })
+}
+
 #[tokio::test]
 async fn slow_body_consumes_original_deadline_and_leaves_key_available() {
     let (_root, db) = fixture(0);
     let app = app(db.clone());
-    let body = Body::from_stream(DelayedBody {
-        next: Box::pin(async {
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-            bytes::Bytes::from_static(
-                br#"{"provider":"retention.paged","options":{"version":1},"deadline_ms":1}"#,
-            )
-        }),
-        finished: false,
-    });
+    let body =
+        delayed_json(br#"{"provider":"retention.paged","options":{"version":1},"deadline_ms":1}"#);
     let response = app
         .clone()
         .oneshot(post(

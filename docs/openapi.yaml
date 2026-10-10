@@ -453,10 +453,29 @@ components:
       required: [generation, state, commit_seq, trace_id, idempotent_replay]
       properties:
         generation: { type: integer, minimum: 1, maximum: 18446744073709551615 }
-        state: { type: string, enum: [building, ready, failed] }
+        state: { type: string, enum: [building, ready, active, failed] }
         commit_seq: { type: integer, minimum: 1, maximum: 18446744073709551615 }
         trace_id: { type: string, maxLength: 128 }
         idempotent_replay: { type: boolean }
+    RetentionSwitchBody:
+      type: object
+      additionalProperties: false
+      required: [expected_active]
+      description: Target generation comes only from the path. Explicit null CAS is permitted only for the first activation; rollback requires a different nonzero current active generation. Unknown/duplicate fields and lossy integers are rejected. No provider, path, head or proof is accepted.
+      properties:
+        expected_active: { type: [integer, 'null'], minimum: 1, maximum: 18446744073709551615 }
+        limits: { $ref: '#/components/schemas/RetentionSwitchLimits' }
+    RetentionSwitchLimits:
+      type: object
+      additionalProperties: false
+      description: All fields default independently. Finite cumulative upper bounds, not preallocation; every value must also fit server configuration. Deadline includes body reception, parsing, queueing, preparation, commit and successful receipt encoding. A switch attempt never retries CAS or refills its budget.
+      properties:
+        deadline_ms: { type: integer, minimum: 1, maximum: 604800000, default: 30000 }
+        maximum_candidates: { type: integer, minimum: 1, maximum: 18446744073709551615, default: 10000000 }
+        maximum_logical_io_bytes: { type: integer, minimum: 1, maximum: 18446744073709551615, default: 137438953472 }
+        maximum_device_io_bytes: { type: integer, minimum: 1, maximum: 18446744073709551615, default: 274877906944 }
+        maximum_metadata_operations: { type: integer, minimum: 1, maximum: 18446744073709551615, default: 1000000 }
+        maximum_tail_commits: { type: integer, minimum: 1, maximum: 64, default: 64 }
     RetentionBuildRequest:
       type: object
       additionalProperties: false
@@ -756,6 +775,80 @@ paths:
         '408': { description: Absolute deadline exceeded; retry with the same key to recover a committed receipt. }
         '409': { description: Changed idempotent request or generation is not Building/Ready. }
         '503': { description: Busy, shared memory exhausted or database fenced/unavailable. }
+  /v1/retention/generations/{generation}/activate:
+    post:
+      summary: Explicitly activate a verified Ready Retention generation
+      description: Requires retention.manage and true system scope before untrusted input. No query parameters. The target is only in the path; expected_active is a required CAS (explicit null for first activation). One bounded blocking attempt uses the native preparation/commit/runtime-install protocol. Caller disconnection does not cancel a durable commit or release queued-work admission early. No implicit retry or automatic activation after build. Lost/uncertain responses must be recovered with the original key and identical request. An original Active receipt is not current-state or health evidence.
+      x-cognivium-action: retention.manage
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/ProtocolVersion' }
+        - { $ref: '#/components/parameters/Purpose' }
+        - { $ref: '#/components/parameters/Workspace' }
+        - in: path
+          name: generation
+          required: true
+          schema: { type: integer, minimum: 1, maximum: 18446744073709551615 }
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 512 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RetentionSwitchBody' }
+      responses:
+        '200':
+          description: Immutable original Active receipt; no-store, exact Content-Length, original trace/commit on replay even after retirement.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RetentionWriteResponse' }
+        '400': { description: Invalid body, identity, CAS form, key, limits, headers or query. }
+        '401': { description: Missing or invalid credential. }
+        '403': { description: Missing retention.manage or non-system scope. }
+        '404': { description: Target generation does not exist. }
+        '408': { description: Absolute deadline exceeded; a commit may already be durable, recover the original key. }
+        '409': { description: Idempotent request drift, changed expected-active/target state or non-Ready target. }
+        '500': { description: Artifact/authority corruption or finite diagnostic encoding failure; no internal paths or physical progress are returned. }
+        '503': { description: Finite admission, shared native permit/commit gate, resource/work/tail limit, or fenced recovery required. Worker panic is RETENTION_SWITCH_WORKER_FAILED; do not switch keys or retry blindly. }
+  /v1/retention/generations/{generation}/rollback:
+    post:
+      summary: Explicitly reactivate a verified Retired Retention generation
+      description: Same bounded authorization, admission, deadlines, immutable receipts and uncertain-result recovery as activation. Target must be Retired; expected_active is required and must be a different nonzero generation, never null. Preparation includes retained history and the bounded native suffix before the exact rollback commit. No implicit inverse operation or CAS retry. Error details are empty, not a fabricated physical work ledger.
+      x-cognivium-action: retention.manage
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/ProtocolVersion' }
+        - { $ref: '#/components/parameters/Purpose' }
+        - { $ref: '#/components/parameters/Workspace' }
+        - in: path
+          name: generation
+          required: true
+          schema: { type: integer, minimum: 1, maximum: 18446744073709551615 }
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 512 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RetentionSwitchBody' }
+      responses:
+        '200':
+          description: Immutable original Active rollback receipt, not current state; no-store and exact Content-Length.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RetentionWriteResponse' }
+        '400': { description: Invalid input, null rollback CAS or limits exceeding server configuration. }
+        '401': { description: Missing or invalid credential. }
+        '403': { description: Missing retention.manage or non-system scope. }
+        '404': { description: Target generation does not exist. }
+        '408': { description: Absolute deadline exceeded; recover any durable result using the original key. }
+        '409': { description: Changed request/expected-active or target is not Retired. }
+        '500': { description: Artifact/authority corruption or finite diagnostic encoding failure. }
+        '503': { description: Shared admission/resource limit, native permit/commit contention, or recovery required including RETENTION_SWITCH_WORKER_FAILED. }
   /v1/retention/health:
     get:
       summary: Observe Retention catalog and installed-runtime state

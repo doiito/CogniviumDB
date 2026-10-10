@@ -11,12 +11,14 @@ use serde::{Deserialize, Serialize};
 mod build;
 mod build_progress;
 mod switch;
+mod switch_body;
 mod write;
 pub use build::RetentionBuildRequest;
 pub use build_progress::{RetentionBuildIoProgress, RetentionBuildProgressResponse};
 pub use switch::{
     MAX_RETENTION_SWITCH_TAIL_COMMITS, RetentionSwitchLimits, RetentionSwitchRequest,
 };
+pub use switch_body::RetentionSwitchBody;
 pub use write::{
     MAX_RETENTION_WRITE_BODY_BYTES, MAX_RETENTION_WRITE_OPTIONS_BYTES,
     MAX_RETENTION_WRITE_TIMEOUT_MILLIS, RetentionFailRequest, RetentionRegisterRequest,

@@ -1,0 +1,93 @@
+//! Prepaid finite errors: trusted details, fixed message, sanitized code, no heap JSON.
+use axum::{http::StatusCode, response::Response};
+use bytes::Bytes;
+use cognivium_common::MemoryReservation;
+use serde::Serialize;
+use uuid::Uuid;
+
+use crate::{
+    Error,
+    api::{ApiError, error_response::classification},
+    wire_json::FixedSliceWriter,
+};
+
+pub(super) const OUTPUT_BYTES: usize = 4096;
+const _: () =
+    assert!(std::mem::size_of::<DiagnosticOwner>() + 256 < super::dispatch::DISPATCH_MEMORY_BYTES);
+
+struct DiagnosticOwner {
+    bytes: [u8; OUTPUT_BYTES],
+    length: usize,
+    _reservation: MemoryReservation,
+}
+impl AsRef<[u8]> for DiagnosticOwner {
+    fn as_ref(&self) -> &[u8] {
+        &self.bytes[..self.length]
+    }
+}
+
+pub(super) struct Contract {
+    pub message: &'static str,
+    pub fallback_code: &'static str,
+    pub fallback_body: &'static [u8],
+}
+
+#[derive(Serialize)]
+struct Envelope<'a, D: Serialize> {
+    code: &'a str,
+    retryable: bool,
+    message: &'static str,
+    trace_id: &'a str,
+    details: D,
+}
+
+pub(super) fn encode(
+    error: &Error,
+    details: impl Serialize,
+    reservation: MemoryReservation,
+    contract: &Contract,
+) -> Result<Response, ApiError> {
+    let (status, code) = classification(error);
+    let code = if !code.is_empty()
+        && code.len() <= 128
+        && code
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+    {
+        code
+    } else {
+        contract.fallback_code
+    };
+    let mut owner = DiagnosticOwner {
+        bytes: [0; OUTPUT_BYTES],
+        length: 0,
+        _reservation: reservation,
+    };
+    let uuid = Uuid::now_v7();
+    let mut trace_buffer = Uuid::encode_buffer();
+    let trace_id = uuid.hyphenated().encode_lower(&mut trace_buffer);
+    let envelope = Envelope {
+        code,
+        retryable: matches!(error, Error::Backpressure { .. }),
+        message: contract.message,
+        trace_id,
+        details,
+    };
+    let mut writer = FixedSliceWriter::new(&mut owner.bytes);
+    if serde_json::to_writer(&mut writer, &envelope).is_err() {
+        return fallback(contract);
+    }
+    owner.length = writer.position;
+    let mut response = super::response(Bytes::from_owner(owner))?;
+    *response.status_mut() = status;
+    Ok(response)
+}
+
+pub(super) fn fallback(contract: &Contract) -> Result<Response, ApiError> {
+    let mut response = super::response(Bytes::from_static(contract.fallback_body))?;
+    *response.status_mut() = StatusCode::INTERNAL_SERVER_ERROR;
+    Ok(response)
+}
+
+#[cfg(test)]
+mod tests;

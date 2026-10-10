@@ -19,7 +19,7 @@ fn default_limits() -> RetentionSwitchLimits {
     RetentionSwitchLimits::default()
 }
 
-fn required_optional_generation<'de, D: serde::Deserializer<'de>>(
+pub(super) fn required_optional_generation<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> std::result::Result<Option<u64>, D::Error> {
     Option::<u64>::deserialize(deserializer)
