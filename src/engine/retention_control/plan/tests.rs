@@ -1,7 +1,6 @@
 use super::super::tests::fixture as physical;
 use super::*;
 use crate::engine::test_config;
-use cognivium_index_artifact_local::LocalArtifactStore;
 use cognivium_retention_control_api::{RetentionDiscardFailedRequest, RetentionFailRequest};
 use std::time::Duration;
 
@@ -46,28 +45,7 @@ fn pin(
     root: &std::path::Path,
     generation: u64,
 ) -> cognivium_index_api::ArtifactRangeSnapshot {
-    let digest = db
-        .state
-        .read()
-        .unwrap()
-        .catalog
-        .retention_catalog
-        .get(Generation(generation))
-        .unwrap()
-        .unwrap()
-        .artifact
-        .unwrap()
-        .manifest_digest;
-    LocalArtifactStore::open(root.join("index-artifacts"))
-        .unwrap()
-        .open_range(
-            &ArtifactKey {
-                index_id: IndexId::parse("retention").unwrap(),
-                generation: Generation(generation),
-            },
-            &digest,
-        )
-        .unwrap()
+    physical::pin_generation(db, root, generation)
 }
 
 #[test]

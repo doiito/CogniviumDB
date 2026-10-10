@@ -74,7 +74,7 @@ async fn apply(
     .await
 }
 
-async fn error(response: Response, status: StatusCode) -> serde_json::Value {
+pub(super) async fn error(response: Response, status: StatusCode) -> serde_json::Value {
     assert_eq!(response.status(), status);
     assert_eq!(response.headers()[CACHE_CONTROL], "no-store");
     let length: usize = response.headers()[CONTENT_LENGTH]

@@ -101,3 +101,35 @@ pub(crate) fn namespace_bytes(root: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>>
     visit(root, root, &mut result);
     result
 }
+
+pub(crate) fn pin_generation(
+    db: &Database,
+    root: &Path,
+    generation: u64,
+) -> cognivium_index_api::ArtifactRangeSnapshot {
+    use cognivium_index_api::{ArtifactKey, ArtifactStore};
+    use cognivium_index_artifact_local::LocalArtifactStore;
+    use cognivium_types::IndexId;
+    let digest = db
+        .state
+        .read()
+        .unwrap()
+        .catalog
+        .retention_catalog
+        .get(Generation(generation))
+        .unwrap()
+        .unwrap()
+        .artifact
+        .unwrap()
+        .manifest_digest;
+    LocalArtifactStore::open(root.join("index-artifacts"))
+        .unwrap()
+        .open_range(
+            &ArtifactKey {
+                index_id: IndexId::parse("retention").unwrap(),
+                generation: Generation(generation),
+            },
+            &digest,
+        )
+        .unwrap()
+}

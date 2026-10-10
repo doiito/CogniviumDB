@@ -102,3 +102,9 @@ scrub三HTTP，共4；全19/全SDK/production稳定L3，不能将inventory当执
 8GiB保护。冻结候选源码/runner直到具体handle终态，失败保留只续受影响项；
 不延长期限/资源帽/并发/样本，不专门清盘、不上云。cross不是ARM64原生，
 Virtual Disk不是物理HDD，不将软件通过冒充性能/安全/真实长稳认证。
+
+首轮f557f332：DTO2通过；root测试编译因新夹具引用私有state/test_config及
+兄弟测试helper而拒绝（E0603/E0616）。不改变生产可见性：复用已有
+reopen_readonly，真实binding→独立Store pin抽至共通cfg(test) fixture（原生
+plan也复用），HTTP已有error helper只开放给同级测试。该测试接线修正后先
+续root原缺失反例/新增合同/strict，已通过且未变DTO2不重复当新增成绩。

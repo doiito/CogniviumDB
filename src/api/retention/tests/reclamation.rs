@@ -1,8 +1,5 @@
 use super::*;
 use crate::engine::retention_control::tests::{fixture as physical, io_snapshot};
-use cognivium_index_api::{ArtifactKey, ArtifactStore};
-use cognivium_index_artifact_local::LocalArtifactStore;
-use cognivium_types::{Generation, IndexId};
 
 #[cfg(feature = "fault-injection")]
 mod faults;
@@ -61,30 +58,6 @@ fn path(discard: bool) -> &'static str {
 }
 fn plan_body(discard: bool) -> serde_json::Value {
     serde_json::json!({"operation": if discard { "discard_failed" } else { "reclaim_retired" }, "limit":1})
-}
-
-fn pin(db: &crate::Database, root: &std::path::Path) -> cognivium_index_api::ArtifactRangeSnapshot {
-    let binding = db
-        .state
-        .read()
-        .unwrap()
-        .catalog
-        .retention_catalog
-        .get(Generation(1))
-        .unwrap()
-        .unwrap()
-        .artifact
-        .unwrap();
-    LocalArtifactStore::open(root.join("index-artifacts"))
-        .unwrap()
-        .open_range(
-            &ArtifactKey {
-                index_id: IndexId::parse("retention").unwrap(),
-                generation: Generation(1),
-            },
-            &binding.manifest_digest,
-        )
-        .unwrap()
 }
 
 async fn error(response: Response, status: StatusCode) -> serde_json::Value {
@@ -295,7 +268,7 @@ async fn actual_pin_blocks_plan_and_whole_terminal_without_writes_then_original_
         let (root, db) = prepared(discard);
         let app = app(db.clone());
         let request = terminal_body(&db, discard).to_string();
-        let range = pin(&db, root.path());
+        let range = physical::pin_generation(&db, root.path(), 1);
         let retained = range.files.values().next().unwrap().source.clone();
         drop(range);
         let head = db.metrics().unwrap().commit_seq;
@@ -477,9 +450,7 @@ async fn readonly_replica_http_can_plan_without_writes_but_cannot_reclaim() {
     let (root, db) = prepared(false);
     let body = terminal_body(&db, false).to_string();
     drop(db);
-    let mut config = crate::engine::test_config::bounded_database_fixture(root.path());
-    config.access_mode = crate::DatabaseAccessMode::ReadOnlyReplica;
-    let db = Arc::new(crate::Database::open(config).unwrap());
+    let db = crate::engine::retention_control::tests::reopen_readonly(root.path());
     let before = physical::namespace_bytes(root.path());
     let app = app(db.clone());
     let plan = json(
