@@ -124,6 +124,7 @@ impl Database {
             record,
             head,
             candidate: None,
+            retired: None,
             budget: ResourceBudget::new(candidates, limits.maximum_logical_io_bytes, deadline),
             io,
             response_memory: Some(response_memory),

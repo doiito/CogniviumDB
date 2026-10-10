@@ -112,6 +112,7 @@ struct InstallFailure<'a> {
     budget: &'a mut ResourceBudget,
     after_install: bool,
     unwind: bool,
+    retired: &'a mut Option<RetiredRetentionHandle>,
 }
 
 impl IntegrationCommitParticipant for InstallFailure<'_> {
@@ -124,7 +125,7 @@ impl IntegrationCommitParticipant for InstallFailure<'_> {
     }
     fn synchronize(&mut self, db: &Database, _record: &DurableRecord) -> Result<()> {
         if self.after_install {
-            let mut candidate = self.candidate.take().unwrap();
+            let candidate = self.candidate.take().unwrap();
             let active = db
                 .state
                 .read()
@@ -134,9 +135,11 @@ impl IntegrationCommitParticipant for InstallFailure<'_> {
                 .active()
                 .unwrap()
                 .unwrap();
-            candidate.certify_switch(active, &db.storage)?;
-            db.retention_runtime
-                .install_switched(candidate, Some(Generation(1)))?;
+            let certified = candidate.certify_switch(active, &db.storage)?;
+            *self.retired = Some(
+                db.retention_runtime
+                    .install_switched(certified, Some(Generation(1)))?,
+            );
         }
         assert!(!self.unwind, "injected post-WAL participant unwind");
         Err(Error::Conflict(
@@ -163,6 +166,7 @@ fn real_durable_switch_install_error_and_unwind_before_or_after_swap_fence_witho
                     budget: &mut session.budget,
                     after_install,
                     unwind,
+                    retired: &mut session.retired,
                 };
                 db.commit_integration_with_participant(
                     "system",

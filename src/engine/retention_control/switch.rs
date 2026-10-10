@@ -11,7 +11,8 @@ use cognivium_types::CommitSeq;
 use super::{Database, RetentionManageScope, RetentionWriteReceipt};
 use crate::Result;
 use crate::engine::retention_runtime::{
-    OpenedRetentionCandidate, RetentionCandidateRequest, RetentionOperationPermit, open_candidate,
+    OpenedRetentionCandidate, RetentionCandidateRequest, RetentionOperationPermit,
+    RetiredRetentionHandle, open_candidate,
 };
 
 struct SwitchSession<'a> {
@@ -24,6 +25,7 @@ struct SwitchSession<'a> {
     record: RetentionGenerationRecord,
     head: CommitSeq,
     candidate: Option<OpenedRetentionCandidate>,
+    retired: Option<RetiredRetentionHandle>,
     budget: ResourceBudget,
     io: DeviceIoScopedOperation,
     response_memory: Option<MemoryReservation>,

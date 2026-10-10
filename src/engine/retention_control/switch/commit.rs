@@ -12,6 +12,7 @@ struct SwitchParticipant<'a> {
     candidate: Option<OpenedRetentionCandidate>,
     budget: &'a mut ResourceBudget,
     previous: Option<Generation>,
+    retired: &'a mut Option<RetiredRetentionHandle>,
 }
 
 impl IntegrationCommitParticipant for SwitchParticipant<'_> {
@@ -46,10 +47,13 @@ impl IntegrationCommitParticipant for SwitchParticipant<'_> {
             return Err(admission::conflict());
         }
         drop(state);
-        let mut candidate = self.candidate.take().ok_or_else(admission::conflict)?;
-        candidate.certify_switch(active, &db.storage)?;
-        db.retention_runtime
-            .install_switched(candidate, self.previous)
+        let candidate = self.candidate.take().ok_or_else(admission::conflict)?;
+        let certified = candidate.certify_switch(active, &db.storage)?;
+        *self.retired = Some(
+            db.retention_runtime
+                .install_switched(certified, self.previous)?,
+        );
+        Ok(())
     }
 }
 
@@ -122,6 +126,7 @@ impl SwitchSession<'_> {
                 candidate: Some(candidate),
                 budget: &mut self.budget,
                 previous: self.request.expected_active.map(Generation),
+                retired: &mut self.retired,
             };
             self.db
                 .commit_integration_with_participant(

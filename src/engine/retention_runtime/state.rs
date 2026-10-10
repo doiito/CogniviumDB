@@ -55,6 +55,12 @@ struct InstalledRetention {
     applied_mutations: u64,
 }
 
+/// Destruction belongs to the caller outside the database commit guard.
+#[must_use = "retain the replaced runtime until the database commit guard is released"]
+pub(in crate::engine) struct RetiredRetentionHandle {
+    _installed: Option<InstalledRetention>,
+}
+
 #[derive(Debug)]
 struct OpeningRetention {
     attempt: u64,
@@ -319,9 +325,10 @@ impl ActiveRetentionRuntime {
     /// published switch record. No recursive open/admission or base I/O.
     pub(in crate::engine) fn install_switched(
         &self,
-        candidate: OpenedRetentionCandidate,
+        certified: super::candidate::CertifiedRetentionSwitch,
         previous: Option<Generation>,
-    ) -> Result<()> {
+    ) -> Result<RetiredRetentionHandle> {
+        let candidate = certified.candidate;
         candidate
             .catalog_record
             .validate_for_open(
@@ -348,7 +355,7 @@ impl ActiveRetentionRuntime {
                 message: "retention switch cannot replace the expected verified runtime".into(),
             });
         }
-        state.installed = Some(InstalledRetention {
+        let old = state.installed.replace(InstalledRetention {
             catalog_record: candidate.catalog_record,
             durable_head: candidate.durable_head,
             provider: candidate.provider,
@@ -360,7 +367,8 @@ impl ActiveRetentionRuntime {
         });
         state.last_error_code = None;
         state.abandoned_open = false;
-        Ok(())
+        drop(state);
+        Ok(RetiredRetentionHandle { _installed: old })
     }
 
     #[cfg(test)]

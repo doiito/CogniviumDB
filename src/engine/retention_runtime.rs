@@ -21,7 +21,7 @@ pub(super) use open::runtime_error;
 pub(in crate::engine) use open::{
     OpenedRetentionCandidate, RetentionCandidateRequest, open_candidate,
 };
-pub(super) use state::{ActiveRetentionRuntime, RetentionCommitSync};
+pub(super) use state::{ActiveRetentionRuntime, RetentionCommitSync, RetiredRetentionHandle};
 
 #[cfg(test)]
 mod tests;

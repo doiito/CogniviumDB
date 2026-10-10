@@ -9,6 +9,12 @@ use crate::engine::authority::AuthorityRepository;
 use crate::engine::persistence::corrupt_message;
 use crate::model::{DurableRecord, IntegrationOperation};
 
+/// Only this module can construct it after matching actual durable coverage.
+#[must_use]
+pub(in crate::engine) struct CertifiedRetentionSwitch {
+    pub(super) candidate: OpenedRetentionCandidate,
+}
+
 pub(super) fn immutable_identity(record: &RetentionGenerationRecord) -> Result<[u8; 32]> {
     let mut writer = DigestWriter::default();
     serde_json::to_writer(
@@ -112,10 +118,10 @@ impl OpenedRetentionCandidate {
     }
 
     pub(in crate::engine) fn certify_switch(
-        &mut self,
+        mut self,
         record: RetentionGenerationRecord,
         repository: &dyn AuthorityRepository,
-    ) -> Result<()> {
+    ) -> Result<CertifiedRetentionSwitch> {
         let prefix = self.prefix.take().ok_or_else(invalid_prefix)?;
         record
             .validate_for_open(RetentionOpenState::Active, self.durable_head)
@@ -126,7 +132,7 @@ impl OpenedRetentionCandidate {
         }
         prefix.certify_committed(repository, &self.provider, identity, self.durable_head)?;
         self.catalog_record = record;
-        Ok(())
+        Ok(CertifiedRetentionSwitch { candidate: self })
     }
 }
 

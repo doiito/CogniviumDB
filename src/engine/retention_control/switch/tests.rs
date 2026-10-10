@@ -12,6 +12,8 @@ mod deadline;
 #[cfg(feature = "fault-injection")]
 mod faults;
 mod prefix;
+#[cfg(all(unix, feature = "fault-injection"))]
+mod process;
 
 fn scope() -> RetentionManageScope {
     RetentionManageScope::new("switch-admin", 7, [6; 32]).unwrap()
@@ -405,5 +407,30 @@ fn catalog_failure_after_preparation_refuses_before_any_suffix_or_switch_commit(
     assert_eq!(db.metrics().unwrap().commit_seq, 4);
     assert!(db.is_ready());
     drop(session);
+    assert_eq!(db.retention_read_memory.usage().used, 0);
+}
+
+#[test]
+fn retired_provider_destruction_is_owned_outside_database_commit_guard() {
+    let (_root, db) = fixture();
+    activate(&db, "first", 1, None);
+    ready(&db, 2);
+    let old = db
+        .retention_runtime
+        .active_provider_at(CommitSeq(6))
+        .unwrap();
+    let weak = std::sync::Arc::downgrade(&old);
+    drop(old);
+    let manage = scope();
+    let mut session = pending(&db, &manage, "second", request(2, Some(1)));
+    session.prepare().unwrap();
+    session.commit().unwrap();
+    assert!(session.retired.is_some());
+    assert!(weak.upgrade().is_some());
+    let released_commit_guard = db.try_lock_commit().unwrap();
+    assert!(weak.upgrade().is_some());
+    drop(released_commit_guard);
+    drop(session);
+    assert!(weak.upgrade().is_none());
     assert_eq!(db.retention_read_memory.usage().used, 0);
 }
