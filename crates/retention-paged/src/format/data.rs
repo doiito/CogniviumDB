@@ -1,7 +1,7 @@
 use std::io::Write;
 use std::sync::Arc;
 
-use cognivium_common::{Result, StableError, checksum};
+use cognivium_common::{Result, checksum};
 use cognivium_index_api::ArtifactFileEmitter;
 use cognivium_page_codec::{PageCodecEncoderPool, PageCodecKey, PageCodecRuntime};
 use serde::{Deserialize, Serialize};
