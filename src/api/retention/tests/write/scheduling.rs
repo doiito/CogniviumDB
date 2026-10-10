@@ -148,8 +148,10 @@ fn queued_short_writes_keep_absolute_deadline_and_finite_admission_after_abort()
             let (_root, db) = fixture(0);
             let app = runtime.block_on(operation.prepare(db.clone()));
             let parent = memory(&db);
-            let before = io_snapshot(&db);
             let head = db.metrics().unwrap().commit_seq;
+            // metrics includes a governed Storage directory inventory. Freeze
+            // the baseline AFTER that observation, not before its own I/O.
+            let before = io_snapshot(&db);
             let (entered, seen) = sync_channel(1);
             let (release, released) = sync_channel(1);
             let held_thread = runtime.spawn_blocking(move || {
