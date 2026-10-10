@@ -64,3 +64,15 @@ L3/N、物理HDD及双原生仍按原追踪门禁，不能由局部通过代替�
 工具链Rust1.98.1、原GCC14.2.0、jobs2、8GiB保护及持久盘TMPDIR不变；不用云端
 或磁盘清理扩张本轮范围。每个源文件少于3000行；记录编译和测试wall，冻结
 运行候选直到 handle 终态，不在后台验证期间改源码/HEAD/文档。
+
+## 异常路径验证细化（先于新增夹具）
+
+实际异步 worker 的 JoinError 不能只用合成 panic 证明。新增 register/fail 各自
+真实 WAL AppendBegin 的 Error/Panic 组合，在公共 router 验证非成功结果；Panic
+必须映射原设计503错误码。真实故障触发、父费用归零、关闭数据库并重新打开、
+原键/原请求成功恢复和 verify 都实际执行。不替换 Engine 原20项 WAL矩阵，
+也不将4个嵌套场景当4个新增独立case。客户端及产品期限保持不变。
+
+非 daemon 的既有 SDK/MCP 子进程虽复用 Child owner，但仍不保存原始日志尾；
+其新字段显式None，仅实际数据库 daemon 持有原日志handle。不改变这些客户端
+的执行、输入或验收合同，不因初始化字段修正默认全客户端重跑。
