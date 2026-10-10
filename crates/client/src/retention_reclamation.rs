@@ -16,7 +16,7 @@ impl Endpoint {
     pub fn plan_retention_reclamation() -> Self {
         Self::fixed(
             HttpMethod::Post,
-            "/v1/retention/reclamation-plan".into(),
+            "/v1/retention/reclamation-plan",
             false,
             BodyPolicy::Required,
         )
@@ -24,7 +24,7 @@ impl Endpoint {
     pub fn reclaim_retention_generations() -> Self {
         Self::fixed(
             HttpMethod::Post,
-            "/v1/retention/reclaim".into(),
+            "/v1/retention/reclaim",
             true,
             BodyPolicy::Required,
         )
@@ -32,7 +32,7 @@ impl Endpoint {
     pub fn discard_failed_retention_generations() -> Self {
         Self::fixed(
             HttpMethod::Post,
-            "/v1/retention/discard-failed".into(),
+            "/v1/retention/discard-failed",
             true,
             BodyPolicy::Required,
         )
