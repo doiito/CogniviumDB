@@ -25,7 +25,8 @@ daemon/重启证据见[管理写指南](../docs/RETENTION_MANAGEMENT_CLIENT.md)�
 [专项验证](../docs/RETENTION_MANAGEMENT_CLIENT_VERIFICATION.md)。Python sync/async
 和TypeScript三项typed管理helper及独立进展也已专项交付，原options/精确整数/
 原收据及实际daemon重启证据见[语言管理写验证](../docs/RETENTION_LANGUAGE_MANAGEMENT_VERIFICATION.md)。
-Go/Java三项管理helper也已实现，正在完成专项L2，不因fixture或单元通过称为已验收。
+Go/Java三项管理helper也已通过专项L1/L2及实际进程/TERM重放；范围、原失败及
+最低运行时等开放门禁见[最新验证](../docs/RETENTION_NATIVE_MANAGEMENT_VERIFICATION.md)。
 Python返回冻结模型与精确int，TypeScript返回只读模型与精确bigint；两者均
 提供可原样传回的不透明continuation字符串，不隐式翻页或重试。用法见各包
 README，实际sync/async/Node到daemon和重启证据见

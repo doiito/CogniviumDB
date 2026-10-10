@@ -4,12 +4,19 @@
 
 ## 当前状态摘要（2026-10-10）
 
-ADR-0443 Go/Java管理helper已实现但尚未验收：Go100叶用例/race/vet通过，
-Java新增119项L1通过，L2原401合同因HttpURLConnection固定长度streaming
-丢失错误正文而失败（handle16030终态1），后续实际进程/strict/cross未执行。
-旧真实Go/Java均消费POST后自动重发两次的反例已保留；Go修复有效，Java
-按[ADR0444](adr/0444-java-single-exchange-transport.md)先设计单次交换SPI
-与有界HTTP实现，不能用新用例通过代替原兼容失败关闭。本单元进行中。
+ADR-0443/0444 Go/Java三项管理写及Java模块化单次传输专项L1/L2通过。
+da1dfe83先设计、998f3ba3实施；旧真实两SDK消费POST后各重发两次，Go清除
+GetBody修复。Java固定长度streaming丢失401的原L2失败保留；1621e1e0先
+设计SPI/HTTP1/deadline/socket分层再实施。7b78ad47先补TLS取消设计，
+cbb5b79a取得原raw未关闭与真实TLS阻塞写失败，65e17d93先终止TCP最终修复。
+Go100、Java294、真实进程3，共397不同有效用例（235新/162相关）；原Java
+main另外通过不臆造内部计数，Go live1跳过不计。严格Java8编译/84个class52、
+Go vet/race、实际管理权限/进展/审计/原收据TERM重放、原读及Java core持久
+读回通过；Rust strict/default/static/原cross绑定未变源码复用。末handle58700
+于01:39:07 UTC终态0，见[专项验证](RETENTION_NATIVE_MANAGEMENT_VERIFICATION.md)。
+最低原生运行时、新传输完整安全/并发/资源/性能矩阵、其余生命周期、长稳
+预检/历史间歇根因、新L3/production及全部N仍开放；未合主线/未发布，
+execution_ready=false。未专门清盘/上云/改main用户.gitignore。
 
 ADR-0442按117b0c24先设计，87ec519a实现Python sync/async与TypeScript三项
 管理helper/原options/精确整数/有界原收据/独立进展及共通编码端口。7a358a5e
@@ -21,7 +28,7 @@ lint/cwd失败保留，只补受影响与未执行阶段；新写E2E权限/物�
 strict/static/原cross通过，末handle56696于23:38:25 UTC（10月9日）终态0，
 见[语言管理写验证](RETENTION_LANGUAGE_MANAGEMENT_VERIFICATION.md)。
 Rust SDK/MCP及Python sync/async/TypeScript的register/build/fail已专项交付；
-Go/Java管理helper、其余生命周期、长稳预检/历史间歇根因、新L3/production及
+Go/Java后续0443/0444专项通过，其余生命周期、长稳预检/历史间歇根因、新L3/production及
 全部N仍开放。未合主线/未发布，execution_ready=false；未专门清盘/上云/
 改main用户.gitignore，cross不替代原生ARM64或物理HDD。
 
@@ -500,7 +507,7 @@ production全目标/全特性构建于11:17:31 UTC退出0；SDK、C ABI及SDK/da
 | 严格配对准入、执行与资源观察 ADR-0384 | 先设计9bf72eb2/c57adba0/b4e7a938/8a805937；6e5e9fe6准入/资源观察、9f1591b3执行/同步收据/失败保留后，85a65442/0e325e36接通源Manifest冻结、完整provenance、实际产物及原生持久根/容量准入的真实入口；新源码tmpfs备份18项、配对26项、工具门禁、全workspace严格Clippy/固定GCC ARM64交叉/静态门禁通过，完整soak功能95通过/6忽略（35.50秒），见[配对验证](SPARSE_PAIRED_ACCEPTANCE_VERIFICATION.md) | 已合入；59457c3b基础软件整链通过，真实模型及非功能另验；真实入口在持久卷零可用空间下被SPARSE_PAIR_CAPACITY拒绝（退出2），未启动编译或模型；dc9854b1的production优化真实pilot已于2026-10-06 23:51:53 UTC退出101：关闭复用60.173秒、240/256条后DEADLINE_EXCEEDED；恢复填充复用29.333秒、256/256条通过，两臂关闭后资源账本归零，整组失败且现场保留；后续771ffb90严格pilot两臂52.475/25.762秒通过、资源归零，不能覆盖旧失败或证明SLA；正式30对已结束，60臂功能成功但两臂wall超60秒；详见[正式采样审计](SPARSE_FORMAL_REPEAT_VERIFICATION.md)。旧完整soak71通过/17容量失败/5忽略原样保留，tmpfs功能复核不替代持久盘失败。本次资源账本归零不等于RSS回收；当前源码真实模型/正式配对/双原生/物理HDD/质量/RSS/P99/长稳均未关闭 |
 | SDK Memory类型化响应 ADR-0385 | 先设计737e64ac，75badab1实现独立模型/共通wire校验/十一项Python sync+async及TypeScript helper；44fae97d修正真实TTL夹具后Rust wire对拍、Python53项/TypeScript15项单元、严格类型/可复现制品、Clippy/ARM64交叉及dev-profile持久ext4双SDK服务E2E通过；verify valid=true、head22，见[验证记录](SDK_TYPED_MEMORY_VERIFICATION.md) | 已合入；59457c3b基础软件整链通过，真实模型及非功能另验；初次监听权限及两次TTL夹具失败保留。其他领域typed接口/typed request、最低运行时、当前源码真实模型专项、原生ARM64、性能/物理HDD/安全仍开放；不移记主线或全产品认证 |
 | 原生稀疏推理期限取消 ADR-0386 | 先设计dba256e1/68efcade，再实现d9c721d2；4a511f6f设计预算修正后a0c4d5e3将控制开销纳入原驻留总额。33项adapter单元/1项隐私进程、Engine指标、Clippy/ARM64交叉/静态门禁通过；持久ext4真实取消三次及session复用、原模型数值/Engine生命周期、文档复用数值/生命周期均通过，见[验证记录](NATIVE_SPARSE_CANCELLATION_VERIFICATION.md) | 已合入；59457c3b基础软件整链通过，真实模型及非功能另验；首轮Engine内存拒绝保留。协作取消不是硬实时保证或吞吐优化；771ffb90的production固定快照pilot两臂52.475/25.762秒通过且资源归零；当前源码真实模型专项、正式配对、原生ARM64/物理HDD/RSS/P99/长稳仍开放；原60秒/4 GiB不变 |
-| Retention可扩展公开代际控制 ADR-0387 | 目录分页/统计/借用备份、工厂/claim/启动协调、HTTP/五SDK/显式MCP读取、历史父费、内部精确恢复和有限硬限制已专项交付。0436公开Rust/HTTP register/fail、0438原生Ready、0439预检、0440 HTTP build、0441 Rust SDK/MCP及0442 Python sync/async/TS三项管理写已有独立行为/恢复证据；最新见[语言管理写验证](RETENTION_LANGUAGE_MANAGEMENT_VERIFICATION.md) | Go/Java管理helper及其余写生命周期、长稳窗口预检/历史间歇根因、目录性能仍开放；公开Ready原矩阵已有0438/0439证据，不等同完整生命周期新组合L3/production、双原生/HDD和全部N；execution_ready=false，不把三项写等同完整控制面 |
+| Retention可扩展公开代际控制 ADR-0387 | 目录分页/统计/借用备份、工厂/claim/启动协调、HTTP/五SDK/显式MCP读取、历史父费、内部精确恢复和有限硬限制已专项交付。0436公开Rust/HTTP register/fail、0438原生Ready、0439预检、0440 HTTP build、0441 Rust SDK/MCP及0442 Python sync/async/TS三项管理写已有独立行为/恢复证据；0443/0444 Go/Java三项写及模块化Java传输专项也通过；最新见[验证](RETENTION_NATIVE_MANAGEMENT_VERIFICATION.md) | 其余写生命周期、长稳窗口预检/历史间歇根因、目录性能仍开放；公开Ready原矩阵已有0438/0439证据，不等同完整生命周期新组合L3/production、双原生/HDD和全部N；execution_ready=false，不把三项写等同完整控制面 |
 | 配对build wall双门禁 ADR-0388 | 先设计efd332c2，再以61f861ae实现固定60秒policy、功能/wall分别计数、综合失败现场保留和启动器逐帧校验；隔离旧反例确定性失败，新配对27项、持久盘完整soak99项/6忽略、Python9项、严格Clippy/ARM64交叉/静态与工具门禁通过，见[验证记录](PAIRED_WALL_ACCEPTANCE_VERIFICATION.md) | 已合入；59457c3b基础软件整链通过，真实模型及非功能另验；首次共享target编译失败单独保留，不冒充负例。修复判定不是性能优化；新版真实模型pilot/30对、构建阶段归因、真实模型新组合与原生双架构/物理HDD/RSS/P99/长稳仍开放 |
 | 上一主线组合 `609f7c2d` / 受测 `59457c3b` | 按11673a3f计划合并；持久盘fmt/架构/正式文档/gate-tools/严格Clippy、完整workspace、ARM64交叉、production、五SDK/C ABI/MCP合同及SDK/八配置daemon/MCP E2E整链通过，08:29:31 UTC退出0，见[集成记录](INTEGRATION_0388_VERIFICATION.md) | 首轮容量退出75保留；显式真实模型专项、新policy真实pilot/30对及生产认证未关闭。历史CI run37561380935因账户限制steps=0，不计双原生通过 |
 | Retention逻辑合同与可变SPI ADR-0389 | 独立分支feat/retention-runtime-spi实现5d15a885/ca62a535；逻辑合同、受治理准备、共享lineage、可变SPI及真实catch-up/提交同步已实现，API20/分页80/跨crate2/Engine18项及严格Clippy/ARM64交叉通过；见[专项验证](RETENTION_DELTA_SPI_VERIFICATION.md) | 已随39ab5add合入主线，合并首轮workspace失败；ADR-0392修复后b33c907b完整软件链通过，旧失败保留；8a7559d4新增组合基础软件整链通过；完整公开生命周期、历史预算、共享lease及控制面仍待实现 |
@@ -525,9 +532,11 @@ production全目标/全特性构建于11:17:31 UTC退出0；SDK、C ABI及SDK/da
 | 失败代际耐久废弃 ADR-0403 | 2bf68cc9/a00d4b61先行设计，4bd4ba0e实现；新合同/组件及41项回归通过；后续6d2fc4ae默认Retention3轮各42/1忽略通过，见[耐久I/O验证](RETENTION_DURABILITY_IO_VERIFICATION.md) | 随本批次合入，新组合L3待验；旧两轮默认32通过/1失败保留，不宣称根因修复；公开控制/lease/物理协调仍开放 |
 | 有界构建阶段诊断 ADR-0404 | 9dfd5d33先设计，b00ef04b/ecb01b5b实施；共通4/实际账本4、原期限/默认37、组件/41项回归及严格/交叉/工具通过；ed4a1c29默认3轮及production CPU30对终态0，平均增量66.9627775 ns/条 | 随本批次合入，新组合L3待验；首轮Clippy及冻结漂移拒绝保留；相对简单基线增加3120.4833%，不记产品性能或旧根因关闭 |
 | 全产品生产验收 | 未完成，完整profile仍为 `execution_ready=false` | 原生ARM64/双向互换、物理HDD、真实模型质量/RSS/尾延迟、故障与24h/7d/30d长稳、独立安全门禁等仍开放 |
-| Retention Python/TypeScript管理写 ADR-0442 | Implemented（专项L1/L2通过）：117b0c24先设计，87ec519a实施、7a358a5e真实None修复；4f4c7c02先补超大timeout反例/设计，96977cc4最终修复及受测。95新增/137相关共232不同用例成功，含实际sync/async/Node→daemon三代权限/物理失败进展/审计/TERM原收据；严格/可复现包/离线安装/static/原cross通过，见[验证](RETENTION_LANGUAGE_MANAGEMENT_VERIFICATION.md) | 公共surface、None、lint/type/cwd及六项OverflowError反例保留；两项live跳过不计，程序/输入相同的未变结果复用有SHA与差异证明。Go/Java三项管理helper、其他生命周期、长稳预检/历史间歇根因、新L3/production及全部N仍开放，未合主线/未发布，execution_ready=false |
-| Retention Rust SDK/MCP管理写 ADR-0441 | Implemented（专项L1/L2通过）：18f7e859先设计/真实旧工具反例，ae3f2362实施、e1309cd4最终受测；20新/64相关共84不同用例，实际SDK/MCP交叉操作/权限/物理失败进展/审计/TERM重放及strict/static/原cross通过，见[验证](RETENTION_MANAGEMENT_CLIENT_VERIFICATION.md) | 帧/沙箱/strict失败保留；后续Python/TS已由0442专项交付，不计入本行84项。Go/Java及其他生命周期、长稳预检/历史间歇根因、新组合L3/production和全部N仍开放，未合主线/未发布，execution_ready=false |
-| Retention HTTP build→Ready ADR-0440 | Implemented（专项L1/L2通过）：0c1f298e先设计/真实404反例，09640670实施、ec0bb1b9最终受测；12新/89相关共101不同用例成功，含有界排队/abort持费/实际失败进展、真实daemon审计/TERM重启、strict/static/原cross，见[验证](RETENTION_HTTP_BUILD_VERIFICATION.md) | 编译夹具/沙箱失败保留；Rust/MCP与Python/TS管理写后续见0441/0442；Go/Java及其他生命周期、长稳预检、原间歇根因、新组合L3/production及全部N仍开放，未合主线/未发布，execution_ready=false |
+| Retention Go/Java管理写 ADR-0443 | Implemented（专项L1/L2通过）：da1dfe83先设计、998f3ba3实施，Go Unicode与有body重发修复；Java最终65e17d93。与0444合计235新/162相关共397不同用例通过，含Go100/vet/race、Java294及真实管理/原读/core重启3项；见[验证](RETENTION_NATIVE_MANAGEMENT_VERIFICATION.md) | 原surface/Unicode/自动重发/401/夹具/TLS取消失败全部保留，Java原main另通过不累计，Go live1跳过不计；84个class52不是Java8原生，未变Rust严格/交叉以SHA/差异复用。其他生命周期及最新L3/production/全部N开放，未合主线/未发布，execution_ready=false |
+| Java单次交换传输 SPI ADR-0444 | Implemented（专项L1/L2通过）：1621e1e0先设计，ae422190分离SPI/DTO、HTTP1 codec、共享有界DNS/deadline和idle池；7b78ad47先补设计/真实TLS反例后65e17d93改为raw TCP优先取消。原401/407正文、actual fresh/reused断连、恶意帧/慢流/真实阻塞write、TLS正负及三实际daemon消费者通过；计数包含在0443共397内，不重复相加，见[验证](RETENTION_NATIVE_MANAGEMENT_VERIFICATION.md) | 默认直连/HTTP1、系统信任根/HTTPS hostname/TLS1.2+，无全局JVM重试设置；一万次有界突变仅1项smoke。Java8原生/长期并发/资源/DNS饱和/完整fuzz/独立安全/TLS性能待验；Go无body安全读底层重试另审计。Rust原cross非原生ARM64，execution_ready=false |
+| Retention Python/TypeScript管理写 ADR-0442 | Implemented（专项L1/L2通过）：117b0c24先设计，87ec519a实施、7a358a5e真实None修复；4f4c7c02先补超大timeout反例/设计，96977cc4最终修复及受测。95新增/137相关共232不同用例成功，含实际sync/async/Node→daemon三代权限/物理失败进展/审计/TERM原收据；严格/可复现包/离线安装/static/原cross通过，见[验证](RETENTION_LANGUAGE_MANAGEMENT_VERIFICATION.md) | 公共surface、None、lint/type/cwd及六项OverflowError反例保留；两项live跳过不计，程序/输入相同的未变结果复用有SHA与差异证明。Go/Java后续0443/0444专项通过；其他生命周期、长稳预检/历史间歇根因、新L3/production及全部N仍开放，未合主线/未发布，execution_ready=false |
+| Retention Rust SDK/MCP管理写 ADR-0441 | Implemented（专项L1/L2通过）：18f7e859先设计/真实旧工具反例，ae3f2362实施、e1309cd4最终受测；20新/64相关共84不同用例，实际SDK/MCP交叉操作/权限/物理失败进展/审计/TERM重放及strict/static/原cross通过，见[验证](RETENTION_MANAGEMENT_CLIENT_VERIFICATION.md) | 帧/沙箱/strict失败保留；后续Python/TS已由0442专项交付，不计入本行84项。Go/Java后续0443/0444专项通过；其他生命周期、长稳预检/历史间歇根因、新组合L3/production和全部N仍开放，未合主线/未发布，execution_ready=false |
+| Retention HTTP build→Ready ADR-0440 | Implemented（专项L1/L2通过）：0c1f298e先设计/真实404反例，09640670实施、ec0bb1b9最终受测；12新/89相关共101不同用例成功，含有界排队/abort持费/实际失败进展、真实daemon审计/TERM重启、strict/static/原cross，见[验证](RETENTION_HTTP_BUILD_VERIFICATION.md) | 编译夹具/沙箱失败保留；Rust/MCP与Python/TS管理写后续见0441/0442；Go/Java后续0443/0444专项通过；其他生命周期、长稳预检、原间歇根因、新组合L3/production及全部N仍开放，未合主线/未发布，execution_ready=false |
 | Retention源回放无副作用预检 ADR-0439 | Implemented（本优化专项通过）：53caa14a先设计及真实Engine零I/O反例，bd41c29d实施共通只读candidate检查/可选逻辑source SPI/原Engine账本与Prepared构建接线；5新/209相关共214不同用例通过，含原默认并发runtime29、Ready20/33/3矩阵、strict/static/原cross，见[验证](RETENTION_REPLAY_PREFLIGHT_VERIFICATION.md) | 确定的无效workspace I/O归零，不宣称完整工作计划/健康证明或所有历史超时根因已修复；HTTP build已由0440专项交付；其余生命周期/五SDK/MCP写/长稳预检/新L3/production及全部N仍开放，未合主线，execution_ready=false |
 | Retention原生build→Ready ADR-0438 | Partial（原生已实现、后续0439所选L2通过）：0abb7e83/6113598d先设计，6589f157/ed821f74实施实际固定源/共享预算与permit/精确隔离/最终FullArtifact/原Ready幂等提交；016587df边界与导出。22新测试含WAL20/进程33/prepare后到期3场景通过，其余172相关及strict/static/原cross通过，见[验证及历史失败](RETENTION_BUILD_READY_VERIFICATION.md) | 原runtime默认并发28通过/1失败保留；后续0439确定优化及新候选runtime29/所选L2通过，不追溯改写旧失败或宣称全部间歇根因关闭。HTTP build见0440专项；其余生命周期/五SDK/MCP写/长稳预检/新L3及全部N开放，未合主线，execution_ready=false |
 | Retention昂贵操作共享准入 ADR-0437 | Implemented（原Active专项；0438已接原生build）：9797fba5先设计，真实并发反例后b3cc7938实现单AtomicBool/RAII permit、重开接线及error/unwind清理；14新增/151相关共165不同用例有效成功，含真实分页制品、旧handle保留和held permit期间业务delta/reaper，strict/static/原cross通过，见[验证](RETENTION_OPERATION_ADMISSION_VERIFICATION.md) | 低层算法内核不含Engine锁；0438原生build/Ready及精准prepare交错/WAL20/进程33已有专项证据，但其默认并发失败未关闭；HTTP build见0440专项；其余生命周期及五SDK/MCP写、原间歇根因、长稳预检与L3/production/全部N仍开放，未合主线，execution_ready=false |

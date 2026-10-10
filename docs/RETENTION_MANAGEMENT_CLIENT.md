@@ -4,7 +4,8 @@
 [专项验证](RETENTION_MANAGEMENT_CLIENT_VERIFICATION.md)已覆盖真实客户端、MCP
 进程、daemon与重启。Python sync/async与TypeScript也已实现三项typed helper，
 并通过[实际三客户端专项](RETENTION_LANGUAGE_MANAGEMENT_VERIFICATION.md)。
-Go/Java三项helper已实现，专项L2进行中；不代表全部生命周期或全产品生产认证完成。
+Go/Java三项helper也通过[专项L1/L2及实际进程](RETENTION_NATIVE_MANAGEMENT_VERIFICATION.md)；
+不代表全部生命周期或全产品生产认证完成。
 
 ## Rust：三个操作，三个稳定键
 
@@ -157,5 +158,5 @@ busy等标准诊断不保证有进展字段。正常完整成功/错误`CallTool
 大对象。该紧急诊断本身固定有界，极小配置（如1B）不能容纳它，不能承诺所有
 JSON-RPC字节都小于任意配置值。
 
-后续activate/rollback/catch-up/reclaim/scrub及Go/Java专项验收继续推进；
+后续activate/rollback/catch-up/reclaim/scrub继续推进；
 完整集成、production、双原生/物理HDD、性能/安全/长稳认证仍按需求矩阵执行。
