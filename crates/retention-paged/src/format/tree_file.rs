@@ -487,3 +487,13 @@ fn write_all(output: &mut dyn Write, bytes: &[u8]) -> Result<()> {
         .write_all(bytes)
         .map_err(|error| StableError::new("PAGED_RETENTION_STREAM_IO", error.to_string()))
 }
+
+#[cfg(test)]
+mod io_error_tests {
+    #[test]
+    fn preserves_typed_io_errors() {
+        crate::test_io_errors::assert_write_failures("PAGED_RETENTION_STREAM_IO", |output| {
+            super::write_all(output, b"abcd")
+        });
+    }
+}

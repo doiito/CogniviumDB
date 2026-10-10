@@ -417,3 +417,35 @@ pub(super) fn read_range(
         .map_err(|error| StableError::new("ARTIFACT_RANGE_IO", error.to_string()))?;
     Ok(output)
 }
+
+#[cfg(test)]
+mod io_error_tests {
+    use super::*;
+    use cognivium_common::Deadline;
+    use std::time::Duration;
+
+    #[test]
+    fn preserves_typed_io_errors() {
+        crate::test_io_errors::assert_read_failures(|source| {
+            let mut budget =
+                ResourceBudget::new(100, 4096, Deadline::after(Duration::from_secs(30)));
+            let mut reads = TreeReadSession::new(TreeReadLimits {
+                maximum_read_calls: 4,
+                maximum_read_bytes: 4096,
+            })
+            .unwrap();
+            let result = read_range(source, 0, 128, &mut budget, &mut reads);
+            assert_eq!(budget.remaining_io_bytes(), 4096 - 128);
+            assert_eq!(budget.remaining_candidates(), 100);
+            assert_eq!(
+                reads.receipt(),
+                TreeReadReceipt {
+                    read_calls: 1,
+                    read_bytes: 128,
+                    ..TreeReadReceipt::default()
+                }
+            );
+            result.map(|_| ())
+        });
+    }
+}

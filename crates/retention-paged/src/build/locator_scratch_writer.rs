@@ -229,6 +229,16 @@ fn write(output: &mut dyn Write, bytes: &[u8]) -> Result<()> {
         .map_err(|error| StableError::new("ARTIFACT_WRITE", error.to_string()))
 }
 
+#[cfg(test)]
+mod io_error_tests {
+    #[test]
+    fn preserves_typed_io_errors() {
+        crate::test_io_errors::assert_write_failures("ARTIFACT_WRITE", |output| {
+            super::write(output, b"abcd")
+        });
+    }
+}
+
 fn corrupt(message: impl Into<String>) -> StableError {
     StableError::new("PAGED_RETENTION_SCRATCH_CORRUPT", message)
 }

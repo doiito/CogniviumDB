@@ -417,6 +417,16 @@ fn read_at(source: &dyn ArtifactByteSource, offset: u64, output: &mut [u8]) -> R
         .map_err(|error| StableError::new("ARTIFACT_RANGE_IO", error.to_string()))
 }
 
+#[cfg(test)]
+mod io_error_tests {
+    #[test]
+    fn preserves_typed_io_errors() {
+        crate::test_io_errors::assert_read_failures(|source| {
+            super::read_at(source, 0, &mut [0; 128])
+        });
+    }
+}
+
 fn corrupt(message: impl Into<String>) -> StableError {
     StableError::new("PAGED_RETENTION_SCRATCH_CORRUPT", message)
 }
