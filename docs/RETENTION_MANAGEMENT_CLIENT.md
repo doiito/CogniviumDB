@@ -226,5 +226,7 @@ canonical String目标与key/RequestOptions重载。完整形态见Go/Java包REA
 显式scrub与上述管理写不同：Rust SDK及默认关闭的MCP工具已专项交付，不
 接受幂等key，每次重新读取并检查不可变base；见[scrub指南](RETENTION_GENERATION_SCRUB.md)。
 Python sync/async与TS新scrub已专项通过，见[验证](RETENTION_LANGUAGE_SCRUB_VERIFICATION.md)；
-Go/Java新scrub及独立公开catch-up/reclaim继续推进；
+Go/Java新scrub也已[专项交付](RETENTION_GO_JAVA_SCRUB_VERIFICATION.md)。
+Rust SDK/MCP规划、回收及Failed废弃见[新指南](RETENTION_RECLAMATION_CLIENT.md)；
+其他四语言新helper及独立公开catch-up继续推进；
 完整集成、production、双原生/物理HDD、性能/安全/长稳认证仍按需求矩阵执行。

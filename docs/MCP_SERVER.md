@@ -45,6 +45,11 @@ export COGNIVIUM_API_TOKEN='replace-with-a-scoped-token'
 
 ## 工具与资源
 
+保留代际规划/回收/Failed废弃有三个默认关闭的管理工具，要求真正system
+`retention.manage`；闭合schema、精确十进制u64、opaque continuation及原键
+恢复示例见[生命周期客户端指南](RETENTION_RECLAMATION_CLIENT.md)。规划是
+只读建议而非租约；终态工具destructive，不隐式purge或自动重试。
+
 默认工具：
 
 - `cognivium_query`：执行稳定 `/v1/query` 请求；

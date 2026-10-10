@@ -44,8 +44,12 @@ HTTP新增每次真实读取的代际FullArtifact scrub，明确只证明不可�
 [137不同合同专项](docs/RETENTION_SCRUB_CLIENT_VERIFICATION.md)，常规inventory
 进一步扩为16；Python sync/async与TypeScript新scrub也已通过
 [327不同合同专项](docs/RETENTION_LANGUAGE_SCRUB_VERIFICATION.md)，inventory现为17，
-完整17项组合待L3；Go/Java新scrub、
-独立公开catch-up/reclaim、历史间歇根因、
+当轮完整17项组合待L3；Go/Java新scrub现已[专项交付](docs/RETENTION_GO_JAVA_SCRUB_VERIFICATION.md)。
+HTTP及Rust SDK/MCP已增加有界规划、显式回收与Failed废弃，见
+[客户端指南](docs/RETENTION_RECLAMATION_CLIENT.md)及
+[161不同合同专项](docs/RETENTION_RECLAMATION_CLIENT_VERIFICATION.md)。常规
+process inventory现20，完整20项组合仍待稳定L3；其他四语言新helper、
+独立公开catch-up、历史间歇根因、
 新完整production/L3及非功能认证仍开放。
 Active重开已有每DB非排队共享准入及error/unwind清理，见[专项验证](docs/RETENTION_OPERATION_ADMISSION_VERIFICATION.md)；
 原生build/Ready已复用同一准入；不将此基础等同完整网络生命周期或生产认证。

@@ -1,6 +1,6 @@
 # ADR-0464：Rust SDK及显式MCP保留代际规划与终态
 
-- 日期：2026-10-11；状态：设计，待实施验证
+- 日期：2026-10-11；状态：Rust SDK/MCP单元实施并通过专项L1/L2，完整产品未验收
 - 基线：f288fd27；完整方案及原生产硬门禁不缩减
 
 ## 计划、模块及影响
@@ -103,3 +103,10 @@ RETENTION_WRITE_BUSY；原oracle错误地要求两个并发写都成功。修夹
 不去掉并发、不自动重试、不改生产锁/期限/帽，增加而非减少确认调用。
 只改cfg(test)和本记录，复用不变两crate/普通产品成功证据，重编译root
 测试并续新失败case及原未执行四链。旧失败程序/终态和源码归档保留。
+
+最终1179c2c1冻结验收去重161不同合同通过（22新/139相关），含真实普通
+产品新生命周期和旧关联四链；strict/default/原cross/static通过。
+soft skip1及ignored1不计，closed process inventory现20，全20留稳定L3。
+见[使用指南](../RETENTION_RECLAMATION_CLIENT.md)及
+[验证记录](../RETENTION_RECLAMATION_CLIENT_VERIFICATION.md)。其他四语言、
+独立catch-up、历史慢尾与全部N继续，不将局部交付称全产品生产就绪。

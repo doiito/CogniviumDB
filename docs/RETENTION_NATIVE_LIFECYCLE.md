@@ -19,7 +19,9 @@ Rust/MCP见[客户端验证](RETENTION_SWITCH_CLIENT_VERIFICATION.md)。
 0462新增有界只读回收计划及provider-neutral探测SPI，698不同case专项通过，
 见[计划验证](RETENTION_RECLAMATION_PLAN_VERIFICATION.md)。0463已交付规划/回收/
 Failed废弃HTTP三入口，[137不同用例专项](RETENTION_HTTP_RECLAMATION_VERIFICATION.md)
-通过；五SDK/MCP新helper仍待接线。
+通过。0464 Rust SDK/MCP新规划/回收/废弃helper也已专项通过，见
+[客户端指南](RETENTION_RECLAMATION_CLIENT.md)及
+[161不同合同验证](RETENTION_RECLAMATION_CLIENT_VERIFICATION.md)；其他四语言新helper继续接线。
 
 ## 调用合同
 

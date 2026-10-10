@@ -4,6 +4,18 @@
 
 ## 当前状态摘要（2026-10-11）
 
+ADR-0464按61ee7e61先设计/51a5eaaf旧SDK编译与MCP注册反例，54bb8380/
+08cd0a17实现Rust SDK及默认关闭MCP规划/回收/Failed废弃。c02c5be2/
+1179c2c1只修E2E读取身份及并发背压oracle，生产不变。去重161不同合同
+（22新/139相关）通过：Client60/MCP77/tool19及新旧五条普通产品真实链；
+strict/default/原cross/static通过，见[最新验证](RETENTION_RECLAMATION_CLIENT_VERIFICATION.md)。
+E0283、沙箱EPERM及首并发oracle失败均保留，soft skip1/ignored1不计。
+closed process inventory现20，完整20项尚待稳定L3。Python/TS/Go/Java新helper、
+独立catch-up、原慢尾根因、最新production/L3与全部N仍开放；未合主线/
+发布，execution_ready=false。未专门清盘/上云/修改main用户.gitignore。
+
+### 上一HTTP规划及终态单元与历史边界
+
 ADR-0463按108c7df5先设计/72229f11真实三路由404反例，f557f332实现HTTP
 规划/显式回收/Failed废弃。661e82ea只修正测试私有引用边界，共通真实pin/
 readonly重开，不扩大生产可见性；最终冻结137不同case（18新/119相关）

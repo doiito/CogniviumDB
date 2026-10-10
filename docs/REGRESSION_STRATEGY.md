@@ -73,6 +73,16 @@ L2主链3分23秒，harness/编译分记；ignored1不计，见
 [记录](RETENTION_HTTP_RECLAMATION_VERIFICATION.md)。五SDK/MCP接线另触发
 相应语言模块与新入口E2E；全19留稳定批次L3，原全部N门禁不降低。
 
+ADR-0464接通Rust SDK/MCP三入口，inventory现20。L1精确合同收敛后一次
+两crate L2，共161不同通过（22新/139相关），含五真实普通产品关联链。
+沙箱loopback拒绝只重测六HTTP，余项续跑；E2E夹具身份/并发oracle修改
+均以生产diff为空复用两crate/普通产品，只重编译root及原cross/静态并续
+失败/未执行链，不重复客户端全模块。保留两个并发请求并验证原背压，
+再显式原key确认，不以自动重试/修改锁/延长期限换绿。编译、harness、
+审批等待分别记账，soft skip1/ignored1不计，见
+[记录](RETENTION_RECLAMATION_CLIENT_VERIFICATION.md)。全20/production/全SDK
+留稳定L3；下一语言接线只触发相关模块及入口E2E，原全部N不降级。
+
 现行verify.sh是完整产品验证入口，不适合作为每次小改动的默认命令；ci.yml
 仍对每次push和PR执行完整双原生quality。[已记录的一轮](INTEGRATION_0401_VERIFICATION.md)
 workspace执行62分49秒、production构建57分47秒，足以说明重型反馈成本。
