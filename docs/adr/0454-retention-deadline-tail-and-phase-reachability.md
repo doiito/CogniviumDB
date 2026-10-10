@@ -1,7 +1,7 @@
 # ADR-0454：Retention期限慢尾与阶段到达性诊断
 
 - 日期：2026-10-10
-- 状态：先行诊断设计，未关闭失败；execution_ready=false
+- 状态：两项精确诊断已执行；原组合失败未关闭；execution_ready=false
 - 前置：[0453验证](../RETENTION_GENERATION_SCRUB_VERIFICATION.md)
 
 ## 问题与目标
@@ -51,3 +51,31 @@ metadata治理，审查等待、重复同步、cleanup与错误保留语义。�
 不因此关闭。必要补丁先精确反例/L1；收敛后一次受影响paged/factory/Engine
 直接消费者L2并保留原默认并发。共享锁/I/O/持久屏障变更必须升级对应恢复/
 进程矩阵，稳定生命周期批次仍需L3/N。未知根因或其他新失败不得标记可集成。
+
+## 本次真实结果与裁决
+
+90db12e8受测产品相对3f752559完全未改，实际paged程序SHA为
+d42d6cb2a1982111e9b970d9bffc9193290cdf4aaf1b535ea0bd6d114a409cb5。
+证据target/verification/adr-0454.diagnostic.t27nTl6h，handle42540于11:39:44 UTC
+exit1：沙箱PTRACE_TRACEME被拒绝，trace为空，不计行为测试。获准仅跟踪本次
+子树后，diagnostic-host.zpiHk6kk/handle91749于11:40:50 UTC exit0。
+
+原外排ID精确1项通过，主harness执行1.00秒；52次fsync累计0.859120秒，最大
+0.072225秒，其中28次run文件同步累计0.394210秒。原scope到期ID精确1项
+通过，执行2.41秒（含resident/external两场真实1秒到期）；38次同步累计
+0.399837秒，最大0.033009秒。strace开销与审批等待不算编译或产品性能。
+前述计数基于完整带耗时fsync行；本次没有unfinished/resumed同步行。
+
+只算2项诊断通过，不把它们与0453相同ID叠加，不把原114/2组合重写为116/0。
+两项均未重现，缺乏原失败时逐调用trace，不能关闭并发根因。当前PSI低于
+原观察值只是环境差异，不能确证唯一因果。
+
+审查workspace.write_stream确认每个run在完整flush后同步并强校验再删除输入；
+namespace恢复只协调私有工作区，不恢复中间merge，但ADR-0115仍明确承诺
+每组输出durable后才删输入，ADR-0118命名切点覆盖RunFileSynced。本轮不
+擅自删除/合并同步、不把flush冒充fsync、不修改命名矩阵。临时run可否另设
+显式易失策略需要独立语义/故障/物理HDD设计和验证，未启用任何新默认。
+
+原失败保持开放，后续必须在原并发故障环境下取得阶段/同步等待证据并验证
+受控修正。诊断没有生产改动，不阻止继续独立HTTP功能开发，但不允许合主线
+或声称完整L2/L3/N完成。无需重复已通过且未受影响的0453正例或全workspace。
