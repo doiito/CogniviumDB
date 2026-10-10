@@ -56,7 +56,8 @@ test("three helpers send exact golden u64 fixed commands, bounded timeout and im
     }
     assert.equal(transport.requests.length,1);
     const sent = transport.requests[0]; assert.ok(sent);
-    assert.equal(sent.method,"POST"); assert.equal(sent.url,"https://db.example/v1/retention/" + ({plan:"reclamation-plan",reclaim:"reclaim",discard:"discard-failed"} as Record<string,string>)[operation]);
+    const suffix = ({plan:"reclamation-plan",reclaim:"reclaim",discard:"discard-failed"} as Record<string,string>)[operation]; assert.ok(suffix);
+    assert.equal(sent.method,"POST"); assert.equal(sent.url,"https://db.example/v1/retention/" + suffix);
     assert.deepEqual({...parseExactJson(sent.body() ?? new Uint8Array()) as Record<string,unknown>},{...fixture[`${operation}_request`],limits:fixture.plan_request?.limits});
     assert.equal(sent.headers()["idempotency-key"],operation === "plan" ? undefined : "original-key");
     assert.equal(sent.headers()["x-cognivium-approval-authorization"],undefined);
@@ -80,7 +81,7 @@ test("complete request persistence is exact, bounded, closed and deeply frozen",
       assert.throws(() => decode(encodeExactJson(bad)),InvalidRequestError);
     }
     for (const field of Object.keys(wire)) {
-      const bad = {...wire}; delete bad[field];
+      const bad = Object.fromEntries(Object.entries(wire).filter(([name]) => name !== field));
       assert.throws(() => decode(encodeExactJson(bad)),InvalidRequestError);
     }
     for (const bad of [""," ".repeat(8193),"\ud800",text.replace('"generations":','"generations":[],"generations":'),
@@ -208,7 +209,7 @@ test("terminal original-set receipt, replay-null and physical arithmetic are str
       ["commit_seq",0n],["commit_seq",true],["trace_id"," padded "],["trace_id","\u0000"],["trace_id","x".repeat(129)],
       ["idempotent_replay",1n],["extra",1n]] as const) bad.push({...original,receipt:{...receipt,[field]:value}});
     for (const field of Object.keys(receipt)) {
-      const missing = {...receipt}; delete missing[field]; bad.push({...original,receipt:missing});
+      const missing = Object.fromEntries(Object.entries(receipt).filter(([name]) => name !== field)); bad.push({...original,receipt:missing});
     }
     for (const progress of [{quarantined:max,quarantined_bytes:1n,physical_pending:1n},{quarantined:3n,quarantined_bytes:1n,physical_pending:0n},
       {quarantined:0n,quarantined_bytes:1n,physical_pending:2n},{quarantined:0n,quarantined_bytes:0n,physical_pending:0n}]) {

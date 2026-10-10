@@ -14,8 +14,8 @@ from cogniviumdb import (
     Client,
     ClientConfig,
     RetentionDiscardFailedRequest,
-    RetentionReclamationPlanRequest,
     RetentionReclaimRequest,
+    RetentionReclamationPlanRequest,
     ServerError,
     decode_retention_discard_failed_request,
     decode_retention_reclaim_request,
@@ -64,7 +64,7 @@ async def exercise(base: str, async_mode: bool, phase: str, saved: Any, partner:
             for token in ("read-key", "tenant-manager"):
                 denied = client(token)
                 try:
-                    for method, request in (
+                    for method, denied_request in (
                         (
                             "plan_retention_reclamation",
                             RetentionReclamationPlanRequest("reclaim_retired"),
@@ -79,7 +79,7 @@ async def exercise(base: str, async_mode: bool, phase: str, saved: Any, partner:
                             await call(
                                 denied,
                                 method,
-                                request,
+                                denied_request,
                                 **(
                                     {}
                                     if method.startswith("plan_")

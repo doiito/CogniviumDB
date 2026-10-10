@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import json
 from dataclasses import FrozenInstanceError, fields, replace
+from functools import partial
 from pathlib import Path
 from typing import Any, cast
 
@@ -152,6 +153,7 @@ def test_complete_persisted_request_exact_roundtrip_and_closed_decode(reclaim: b
 
 @pytest.mark.parametrize("async_mode", [False, True])
 def test_invalid_requests_limits_keys_and_timeouts_never_reach_transport(async_mode: bool) -> None:
+    value: Any
     invalid: list[Any] = [{}, PLAN, RetentionReclaimRequest(cast(Any, [1]), 1)]
     for value in (
         (),
@@ -174,7 +176,7 @@ def test_invalid_requests_limits_keys_and_timeouts_never_reach_transport(async_m
         )
     for request in invalid:
         with pytest.raises(InvalidRequestError):
-            invoke(async_mode, [], lambda sdk: call(sdk, "reclaim", request))
+            invoke(async_mode, [], partial(call, operation="reclaim", request=request))
     for name, values in {
         "operation": ("unknown", None),
         "limit": (0, 257, True, 1.0),
@@ -186,7 +188,9 @@ def test_invalid_requests_limits_keys_and_timeouts_never_reach_transport(async_m
         for value in values:
             with pytest.raises(InvalidRequestError):
                 invoke(
-                    async_mode, [], lambda sdk: call(sdk, "plan", replace(PLAN, **{name: value}))
+                    async_mode,
+                    [],
+                    partial(call, operation="plan", request=replace(PLAN, **{name: value})),
                 )
     with pytest.raises(InvalidRequestError):
         invoke(
@@ -203,20 +207,21 @@ def test_invalid_requests_limits_keys_and_timeouts_never_reach_transport(async_m
                 ("discard", RetentionDiscardFailedRequest((1,), MAX, limits)),
             ):
                 with pytest.raises(InvalidRequestError):
-                    invoke(async_mode, [], lambda sdk: call(sdk, operation, request))
+                    invoke(async_mode, [], partial(call, operation=operation, request=request))
     for operation in ("plan", "reclaim", "discard"):
         for timeout in (0, -1, True, "1", float("nan"), float("inf"), 10**1000, 31):
             with pytest.raises(InvalidRequestError):
-                invoke(async_mode, [], lambda sdk: call(sdk, operation, timeout=timeout))
+                invoke(async_mode, [], partial(call, operation=operation, timeout=timeout))
     for key in (None, "", " padded", "nonascii中", "key\n", "x" * 513):
         with pytest.raises(InvalidRequestError):
-            invoke(async_mode, [], lambda sdk: call(sdk, "discard", idempotency_key=key))
+            invoke(async_mode, [], partial(call, operation="discard", idempotency_key=key))
     with pytest.raises(TypeError):
         invoke(async_mode, [], lambda sdk: call(sdk, "plan", idempotency_key="no-plan-key"))
 
 
 @pytest.mark.parametrize("async_mode", [False, True])
 def test_plan_page_token_shape_progress_policy_and_frozen_head(async_mode: bool) -> None:
+    value: Any
     response = dict(CORPUS["plan_response"], continuation=continuation(2))
     page, _ = invoke(async_mode, [_json_response(response)], lambda sdk: call(sdk, "plan"))
     assert json.loads(page.continuation) == response["continuation"]
@@ -269,17 +274,24 @@ def test_plan_page_token_shape_progress_policy_and_frozen_head(async_mode: bool)
             }
             value = dict(CORPUS["plan_response"], operation=op, rows=[row], examined=1)
             if accepted:
-                invoke(async_mode, [_json_response(value)], lambda sdk: call(sdk, "plan", request))
+                invoke(
+                    async_mode,
+                    [_json_response(value)],
+                    partial(call, operation="plan", request=request),
+                )
             else:
                 with pytest.raises(ProtocolError):
                     invoke(
-                        async_mode, [_json_response(value)], lambda sdk: call(sdk, "plan", request)
+                        async_mode,
+                        [_json_response(value)],
+                        partial(call, operation="plan", request=request),
                     )
 
 
 @pytest.mark.parametrize("async_mode", [False, True])
 @pytest.mark.parametrize("operation", ["reclaim", "discard"])
 def test_terminal_replay_and_strict_receipt_arithmetic(async_mode: bool, operation: str) -> None:
+    value: Any
     original = CORPUS[f"{operation}_response"]
     replay = {
         "receipt": dict(original["receipt"], idempotent_replay=True),
