@@ -1,6 +1,6 @@
 # ADR-0460：分页 I/O 类型错误边界统一
 
-- 日期：2026-10-10；状态：设计批准执行，尚未实现/验收
+- 日期：2026-10-10；状态：已实现，专项L1/L2通过；全产品验收仍未完成
 - 前置：0459发现六处错误字符串化；原0453两项慢尾失败保持开放
 
 ## 计划、范围与语义
@@ -57,3 +57,28 @@ inventory仍校验，不将只选执行项冒充18项完成）。编译与执行
 协议未改，用差异证明复用0455–0458专项，不重复全SDK/18进程/production/
 workspace。稳定批次L3仍须实际全链。0453原两个慢尾失败、公开独立catch-up/
 reclaim及全产品生产认证仍开放，execution_ready=false，不合主线/发布。
+
+## 执行结果
+
+设计0596c33f、反例83512136；六个实际边界在旧实现全部失败，完整exit101
+原样保留。bb0662a4统一共通映射，e8403198清理失效import；原六反例、common1、
+governor17、真实1秒scope及Engine/HTTP新增分类合同通过。严格检查随后因
+两个cfg(test)模块放在生产helper前而失败，终态保留；d2df93df仅移动这两个
+测试模块，生产字节/依赖及Engine测试源码不变，复用原成功Cargo JSON绑定
+的Engine程序，不重新跑全部L1。
+
+最终去重304项通过（8新/296相关）：paged122、Engine runtime30、control78、
+HTTP53、common1、governor17及普通daemon实际HTTP build/switch/scrub三进程。
+runtime基准ignored1、control child entry ignored2不计；父矩阵实际99个
+独立进程exit/TERM/KILL场景包含在对应已通过case中，不额外相加。
+closed inventory18核验，实际只执行其中三条，不宣称全部18已验收。
+
+strict/default/原ARM64 cross/架构/正式文档/feature/fmt均通过。L2首runner
+因沙箱拒绝127.0.0.1 bind于15:27:28 UTC exit101；获准后仅续未完成三进程
+和余下检查，handle50400于15:38:27 UTC exit0。postflight独立exit0核对全部
+清单/唯一ID/ignored/摘要/归档及失败保留，不重跑产品或计作新增case。
+
+具体候选、程序、命令、耗时和边界见[验证记录](../PAGED_TYPED_IO_ERRORS_VERIFICATION.md)。
+本次只证明确定的I/O类型错误修复，不关闭0453原30秒/1秒并发慢尾根因，
+也不以普通dev单测、交叉检查或持久Virtual Disk冒充production/双原生/HDD
+认证；execution_ready=false。

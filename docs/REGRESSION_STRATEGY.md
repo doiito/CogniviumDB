@@ -41,6 +41,12 @@ ADR-0458完成Go/Java scrub，inventory现为18；L2两SDK与新旧五条直接�
 发现的类型化I/O错误边界补反例/修复及受影响模块，禁止同候选反复挑绿；见
 [裁决](adr/0459-paged-deadline-concurrent-stage-diagnostic.md)。
 
+ADR-0460已修复六个I/O类型错误边界：先六红反例，局部L1收敛后一次paged完整
+原默认并发122与Engine/HTTP直接消费者L2，去重304通过。仅两个cfg(test)位置
+改变时复用不受影响的原成功Engine程序；沙箱bind拒绝后只续三HTTP进程和
+未执行检查，旧终态保留。未重复全SDK/18进程/production/workspace，旧慢尾
+仍开放；编译与harness分别记时，见[本轮记录](PAGED_TYPED_IO_ERRORS_VERIFICATION.md)。
+
 现行verify.sh是完整产品验证入口，不适合作为每次小改动的默认命令；ci.yml
 仍对每次push和PR执行完整双原生quality。[已记录的一轮](INTEGRATION_0401_VERIFICATION.md)
 workspace执行62分49秒、production构建57分47秒，足以说明重型反馈成本。
