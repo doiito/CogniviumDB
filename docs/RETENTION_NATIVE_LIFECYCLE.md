@@ -7,7 +7,9 @@ ADR-0448接入下述HTTP路径；0449已交付Rust SDK/MCP切换helper并通过�
 0450已交付Python同步/异步及TypeScript切换并通过[专项验证](RETENTION_LANGUAGE_SWITCH_VERIFICATION.md)。
 0451已交付Go/Java显式CAS、严格请求持久化与实际TERM重放，见
 [580不同用例专项](RETENTION_GO_JAVA_SWITCH_VERIFICATION.md)。五SDK/MCP已接线；
-常规Retention组合门禁与批次L3仍待交付，Rust/MCP见[客户端验证](RETENTION_SWITCH_CLIENT_VERIFICATION.md)。
+0452常规14项Retention组合门禁已接线并通过dev验证，见
+[组合验证](RETENTION_CONTROL_CLIENT_GATE_VERIFICATION.md)；production批次L3仍待验收。
+Rust/MCP见[客户端验证](RETENTION_SWITCH_CLIENT_VERIFICATION.md)。
 尚未合主线或发布，完整生产验收仍开放，不能以单次HTTP通过关闭历史慢尾。
 
 ## 调用合同
@@ -103,6 +105,6 @@ WAL前失败不新增耐久切换；WAL开始后错误或unwind会fence数据库
 
 ## 仍待交付
 
-独立公开catch-up、scrub、reclaim、常规Retention组合门禁、
+独立公开catch-up、scrub、reclaim、新production组合、
 历史并发间歇根因、稳定生命周期L3、双原生/互换、物理HDD及30对/RSS/P99/长稳/安全认证
 仍开放。内部候选suffix能力不等同独立公共catch-up API，也不等同生产认证。

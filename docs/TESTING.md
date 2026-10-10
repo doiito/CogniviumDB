@@ -13,6 +13,15 @@
 执行前按[日常执行卡](REGRESSION_STRATEGY.md#日常执行卡)选择范围并登记升级理由；
 模块闭环运行受影响E2E，稳定集成才运行全客户端/全配置矩阵。
 
+稳定Retention控制客户端批次使用`./scripts/test-retention-control-clients.sh`，
+已接入verify.sh与CI双原生quality各一次：同源实际程序覆盖14项HTTP/五SDK/MCP
+读取、管理写、切换与TERM合同。默认普通服务features/production优化，Engine
+harness dev/all-features；显式`--profile dev`只作功能验证。要求干净冻结HEAD、
+锁定TS依赖和持久数据根；inventory与结果闭合，0项/ignored不能绿，证据保留。
+不是日常小改动必跑链，当前39不同工具/实际合同及初轮特性缺陷见
+[组合门禁验证](RETENTION_CONTROL_CLIENT_GATE_VERIFICATION.md)。本地最终只执行
+dev分支，完整L3/N与远程双原生未关闭；原产品期限/预算/场景不变。
+
 ADR-0432 Go/Java新读取及真实daemon重启专项已通过，162可枚举不同列项与
 原Java合同、候选/补验边界见[Go/Java验证](RETENTION_GO_JAVA_VERIFICATION.md)。
 日常只跑受影响语言：Go全部tests/vet/race（fixture cwd为sdk/go/cogniviumdb），

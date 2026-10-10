@@ -1,8 +1,9 @@
 # ADR-0452：Retention控制客户端常规组合门禁
 
 - 日期：2026-10-10
-- 状态：先行设计，待实现及真实组合验收；execution_ready=false
+- 状态：Implemented，专项L1/L2及14项真实组合通过；execution_ready=false
 - 前置：0441～0451五SDK/MCP管理写与切换专项闭环
+- 最终2f8edda4；[全部反例、39不同合同、原件及未验production边界](../RETENTION_CONTROL_CLIENT_GATE_VERIFICATION.md)
 
 ## 缺口与范围
 

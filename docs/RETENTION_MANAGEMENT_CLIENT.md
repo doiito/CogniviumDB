@@ -219,7 +219,9 @@ Java使用不可变`RetentionSwitchRequest(BigInteger expectedActive)`及
 `RetentionSwitchLimits`，nullable参数显式首次激活；两操作分别提供BigInteger/
 canonical String目标与key/RequestOptions重载。完整形态见Go/Java包README。
 五SDK/MCP均已专项接线，Go/Java的580不同用例及实际TERM证据见
-[最新专项](RETENTION_GO_JAVA_SWITCH_VERIFICATION.md)；常规组合门禁与批次L3仍待交付。
+[专项](RETENTION_GO_JAVA_SWITCH_VERIFICATION.md)。0452常规组合门禁已接入verify/CI，
+正常服务特性14项dev流程通过，见[组合验证](RETENTION_CONTROL_CLIENT_GATE_VERIFICATION.md)；
+新production组合与完整批次L3仍待验收。
 
 独立公开catch-up/reclaim/scrub继续推进；
 完整集成、production、双原生/物理HDD、性能/安全/长稳认证仍按需求矩阵执行。

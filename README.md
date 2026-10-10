@@ -31,8 +31,12 @@ Go/Java三项管理helper及Java模块化单次传输也已通过本机真实进
 原生activate/rollback及实例绑定前缀证明的增量追赶，见[调用说明](docs/RETENTION_NATIVE_LIFECYCLE.md)。
 原生专项与后续默认并发132项通过；有界驻留排序复用原预算/duplicate内核，
 只让完整单run免去外排，小输入同步工作减少而最终制品耐久校验不变。
-当前HTTP构建超时/管理写408两项仍失败，新切换HTTP/SDK/MCP及其余公开
-生命周期尚未交付，见[最新验证与失败](docs/RETENTION_RESIDENT_SORT_VERIFICATION.md)。
+原HTTP构建超时/管理写408失败保留；后续有界调度与HTTP/五SDK/MCP的
+activate/rollback已专项交付，最新Go/Java显式CAS及原请求持久化见
+[580不同用例验证](docs/RETENTION_GO_JAVA_SWITCH_VERIFICATION.md)。读取、管理写、
+切换及TERM的14项真实合同已接常规集成门禁，并通过正常服务特性的dev组合，
+见[组合验证](docs/RETENTION_CONTROL_CLIENT_GATE_VERIFICATION.md)。历史间歇根因、
+独立公开catch-up/scrub/reclaim、新完整production/L3及非功能认证仍开放。
 Active重开已有每DB非排队共享准入及error/unwind清理，见[专项验证](docs/RETENTION_OPERATION_ADMISSION_VERIFICATION.md)；
 原生build/Ready已复用同一准入；不将此基础等同完整网络生命周期或生产认证。
 完整生命周期写控制、双原生/物理HDD等生产认证仍未完成，不将局部交付称为
