@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+set -euo pipefail
+source ./scripts/lib/gates.sh
+require_gate_tools java keytool mktemp mkdir sha256sum rg sort xargs
+
+if [[ $# != 1 || ! -f "$1/io/cogniviumdb/TlsTransportContractTest.class" ]]; then
+  echo 'usage: bash scripts/check-java-tls.sh <compiled-Java-classes-directory>' >&2
+  exit 2
+fi
+readonly java_classes="$1"
+mkdir -p target/client-sdk
+readonly tls_evidence="$(mktemp -d "$PWD/target/client-sdk/tls.XXXXXXXX")"
+echo "Java TLS evidence: ${tls_evidence}"
+finish() {
+  local terminal=$?
+  printf 'TERMINAL exit=%s\n' "${terminal}" > "${tls_evidence}/terminal.txt"
+}
+trap finish EXIT
+sha256sum "$(command -v java)" "$(command -v keytool)" "$0" \
+  "${java_classes}/io/cogniviumdb/TlsTransportContractTest.class" > "${tls_evidence}/inputs.sha256"
+rg --files "${java_classes}" -g '*.class' | sort | xargs sha256sum > "${tls_evidence}/classes.sha256"
+for identity in good badhostname untrusted; do
+  address=127.0.0.1
+  if [[ "${identity}" = badhostname ]]; then address=127.0.0.2; fi
+  keytool -genkeypair -alias server -keyalg RSA -keysize 2048 -sigalg SHA256withRSA \
+    -validity 2 -dname 'CN=CogniviumDB local test' -ext "SAN=IP:${address}" \
+    -keystore "${tls_evidence}/${identity}.p12" -storetype PKCS12 \
+    -storepass local-test-only -keypass local-test-only -noprompt \
+    > "${tls_evidence}/${identity}-generate.stdout" 2> "${tls_evidence}/${identity}-generate.stderr"
+  keytool -exportcert -alias server -keystore "${tls_evidence}/${identity}.p12" \
+    -storepass local-test-only -file "${tls_evidence}/${identity}.cer" \
+    > "${tls_evidence}/${identity}-export.stdout" 2> "${tls_evidence}/${identity}-export.stderr"
+done
+for identity in good badhostname; do
+  keytool -importcert -alias "${identity}" -file "${tls_evidence}/${identity}.cer" \
+    -keystore "${tls_evidence}/trust.p12" -storetype PKCS12 -storepass local-test-only -noprompt \
+    > "${tls_evidence}/${identity}-trust.stdout" 2> "${tls_evidence}/${identity}-trust.stderr"
+done
+sha256sum "${tls_evidence}/good.p12" "${tls_evidence}/badhostname.p12" \
+  "${tls_evidence}/untrusted.p12" "${tls_evidence}/trust.p12" > "${tls_evidence}/artifacts.sha256"
+for mode in trusted wrong-hostname untrusted; do
+  java_options=()
+  identity=untrusted
+  if [[ "${mode}" != untrusted ]]; then
+    java_options=("-Djavax.net.ssl.trustStore=${tls_evidence}/trust.p12"
+      -Djavax.net.ssl.trustStoreType=PKCS12 -Djavax.net.ssl.trustStorePassword=local-test-only)
+    identity=good
+    if [[ "${mode}" = wrong-hostname ]]; then identity=badhostname; fi
+  fi
+  printf '%q ' java "${java_options[@]}" -cp "${java_classes}" \
+    io.cogniviumdb.TlsTransportContractTest "${tls_evidence}/${identity}.p12" "${mode}" \
+    > "${tls_evidence}/${mode}.command"
+  java "${java_options[@]}" -cp "${java_classes}" io.cogniviumdb.TlsTransportContractTest \
+    "${tls_evidence}/${identity}.p12" "${mode}" \
+    > "${tls_evidence}/${mode}.stdout" 2> "${tls_evidence}/${mode}.stderr"
+done
+sha256sum --check --quiet "${tls_evidence}/inputs.sha256" "${tls_evidence}/artifacts.sha256" "${tls_evidence}/classes.sha256"
+echo 'JAVA TLS PASS: trusted HTTPS, hostname mismatch and untrusted certificate'

@@ -4,7 +4,7 @@
 [专项验证](RETENTION_MANAGEMENT_CLIENT_VERIFICATION.md)已覆盖真实客户端、MCP
 进程、daemon与重启。Python sync/async与TypeScript也已实现三项typed helper，
 并通过[实际三客户端专项](RETENTION_LANGUAGE_MANAGEMENT_VERIFICATION.md)。
-Go/Java三项helper仍待交付；不代表全部生命周期或全产品生产认证完成。
+Go/Java三项helper已实现，专项L2进行中；不代表全部生命周期或全产品生产认证完成。
 
 ## Rust：三个操作，三个稳定键
 
@@ -66,6 +66,42 @@ build request可传{}；资源限额必须bigint，deadlineMs为安全number。
 配置仍有效；配置网络timeout不随build工作deadline变大。进展是观测而非
 提交证明；没有隐藏重试/轮询或自动fail，保存原请求/键/身份再显式重放。
 
+## Go与Java
+
+Go的request是值字段struct，build请求nil使用有限默认，非nil请求必须完整；
+register/fail nil拒绝。调用开始复制请求时，调用方不得并发修改同一struct。
+以下片段假定已有`client`和`ctx`，每一步先处理err再使用收据：
+
+```go
+register := cogniviumdb.DefaultRetentionRegisterRequest("retention.paged", `{"version":1}`)
+building, err := client.RegisterRetentionGeneration(ctx, "document-register", &register)
+if err != nil { return err }
+ready, err := client.BuildRetentionGeneration(ctx, building.Generation, "document-build", nil)
+if err != nil { return err }
+_ = ready
+```
+
+上例位于返回error的调用函数内；Go收据使用uint64。
+WithOptions只从RequestOptions提供key；APIError.RetentionBuildProgress()
+缺失返回nil,nil，非法返回FailureProtocol，不修改原error；模型每次独立。
+
+Java使用不可变请求与BigInteger精确值，示例同样假定已有client并由调用方
+处理ClientException/ApiException，不把错误自动转换为fail：
+
+```java
+RetentionWriteResponse building = client.registerRetentionGeneration(
+    new RetentionRegisterRequest("retention.paged", "{\"version\":1}"), "document-register");
+RetentionBuildRequest request = RetentionBuildRequest.defaults()
+    .withMaximumExternalScratchBytes(java.math.BigInteger.ZERO);
+RetentionWriteResponse ready = client.buildRetentionGeneration(
+    building.generation(), request, "document-build");
+```
+
+build可传null使用默认，其余null拒绝。ApiException.retentionBuildProgress()
+缺失返回null、非法ClientException(PROTOCOL)，保留原status/rawBody等。
+两语言仍使用原4096/2048响应/成功帽和原网络期限，原options不重新编码；
+各操作用不同稳定key。Java可注入单次传输SPI，详情见[SDK](../sdk/README.md#java-8)。
+
 ## MCP：默认关闭，精确字符串
 
 部署者只开放需要的工具；token仍由环境变量传入，不放在参数或版本控制中：
@@ -121,5 +157,5 @@ busy等标准诊断不保证有进展字段。正常完整成功/错误`CallTool
 大对象。该紧急诊断本身固定有界，极小配置（如1B）不能容纳它，不能承诺所有
 JSON-RPC字节都小于任意配置值。
 
-后续activate/rollback/catch-up/reclaim/scrub以及Go/Java管理helper继续实施；
+后续activate/rollback/catch-up/reclaim/scrub及Go/Java专项验收继续推进；
 完整集成、production、双原生/物理HDD、性能/安全/长稳认证仍按需求矩阵执行。

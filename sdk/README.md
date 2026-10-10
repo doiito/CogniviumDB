@@ -25,7 +25,7 @@ daemon/重启证据见[管理写指南](../docs/RETENTION_MANAGEMENT_CLIENT.md)�
 [专项验证](../docs/RETENTION_MANAGEMENT_CLIENT_VERIFICATION.md)。Python sync/async
 和TypeScript三项typed管理helper及独立进展也已专项交付，原options/精确整数/
 原收据及实际daemon重启证据见[语言管理写验证](../docs/RETENTION_LANGUAGE_MANAGEMENT_VERIFICATION.md)。
-Go/Java管理helper继续实施，不能因fixture存在称为已经完成。
+Go/Java三项管理helper也已实现，正在完成专项L2，不因fixture或单元通过称为已验收。
 Python返回冻结模型与精确int，TypeScript返回只读模型与精确bigint；两者均
 提供可原样传回的不透明continuation字符串，不隐式翻页或重试。用法见各包
 README，实际sync/async/Node到daemon和重启证据见
@@ -42,9 +42,28 @@ Retention提供`RetentionGenerations/RetentionGeneration/RetentionHealth`及对�
 可直接放回请求。实现没有自动翻页/重试；调用开始时复制请求，调用方仍不得
 与该初始复制并发修改同一个请求。读请求拒绝幂等键/审批，timeout仅收紧。
 
+管理写提供`RegisterRetentionGeneration/BuildRetentionGeneration/FailRetentionGeneration`
+及`WithOptions`；build请求nil使用有限默认，register/fail nil非法。
+`APIError.RetentionBuildProgress()`独立返回已知进展，不覆盖原错误。请求原
+options保持字节/数字精度；带body发送清除GetBody，防止底层重发不确定写。
+用法见[管理写指南](../docs/RETENTION_MANAGEMENT_CLIENT.md#go与java)。
+
 ## Java 8
 
-源码位于 `sdk/java`，只使用 Java 标准库。发布门禁以当前 JDK 的 `javac --release 8` 编译，并以 `javap` 验证 classfile major version 52。`CogniviumClient` 实现 `AutoCloseable`；调用 `close` 后的新请求会被拒绝。请求体在进入 JDK HTTP 层前已经过硬上限检查，使用有界缓冲发送以确保 401 等错误的结构化正文可读取且不会触发自动重试；响应始终按声明长度和实际读取量双重限流。
+源码位于 `sdk/java`，只使用 Java 标准库。门禁以当前 JDK 的 `javac --release 8` 严格编译并验证所有classfile major version 52，不能替代Java8原生运行时验收。`CogniviumClient` 实现 `AutoCloseable`；close拒绝新请求并取消默认传输的活动连接。
+
+默认传输直连origin，标准Socket/JSSE TLS1.2+和系统信任根/HTTPS主机名校验，
+HTTP/1.1单次交换、不自动认证/重定向/重发（包含缓存连接失效），保留原401/
+407错误正文；最多8个idle连接、60秒idle TTL，活动调用并发没有缩减。响应
+按原body帽、声明长度/实际读取双限额，另有32KiB header/trailer、8KiB行和
+1MiB chunk framing帽。固定8KiB输入buffer允许有界read-ahead，body帽不是
+网络socket读取总字节为零的证明。绝对deadline覆盖DNS/connect/TLS/阻塞write/
+慢流，超时关闭socket而不是重发；没有HTTP2、自动代理或压缩解码。
+
+`new CogniviumClient(config, transport)`可注入线程安全的`HttpTransport`，
+专属所有权移交Client，不能多client共享同一有状态实例。扩展须遵守单次/
+绝对deadline/response cap合同；Client复核有界响应和业务协议，不能强行
+中断任意不遵守合同的自定义代码。request/response快照不可变且toString脱敏。
 
 Retention提供`retentionGenerations/retentionGeneration/retentionHealth`，
 可追加RequestOptions只收紧网络期限。请求/响应immutable，请求null用默认值，
@@ -55,6 +74,11 @@ Retention提供`retentionGenerations/retentionGeneration/retentionHealth`，
 不改变旧raw响应解析；用法及实际服务证据见
 [公共读取](../docs/RETENTION_PUBLIC_READ.md)和
 [Go/Java验证](../docs/RETENTION_GO_JAVA_VERIFICATION.md)。
+
+管理写对应`registerRetentionGeneration/buildRetentionGeneration/failRetentionGeneration`，
+key字符串或RequestOptions只能选一个入口。build null使用默认，其他null非法；
+不可变请求用withX组合，资源/generation/commit为BigInteger，不经long/double。
+`ApiException.retentionBuildProgress()`缺失null、非法PROTOCOL，保留原错误。
 
 ## Python 3.10+
 
@@ -75,7 +99,7 @@ cargo build --locked --workspace --profile production --offline
 ./scripts/check-client-abi.sh
 ```
 
-第一条命令执行 Rust tests/Clippy、Go test/vet/race、Java 8 `-Werror` 编译、Python lint/严格类型/测试/可复现制品，以及TypeScript strict compile/ESLint/测试/可复现npm制品和离线安装门禁；第二条 E2E 使用仓库 `target/` 下的持久文件目录启动一个 production 服务实例，让五种语言顺序验证各自已实现的核心合同，并在停服后执行离线校验。Linux x86-64 与原生 ARM64 CI 都运行相同门禁。
+第一条命令执行 Rust tests/Clippy、Go test/vet/race、Java 8 `-Werror` 编译及读取/管理/传输合同（含隔离TLS正负验证）、Python lint/严格类型/测试/可复现制品，以及TypeScript strict compile/ESLint/测试/可复现npm制品和离线安装门禁；第二条 E2E 使用仓库 `target/` 下的持久文件目录启动一个 production 服务实例，让五种语言顺序验证各自已实现的核心合同，并在停服后执行离线校验。Linux x86-64 与原生 ARM64 CI 都运行相同门禁。日常开发按[分层回归策略](../docs/REGRESSION_STRATEGY.md)，不每次小改动执行完整入口。
 
 ## C ABI v1
 
