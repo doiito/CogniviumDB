@@ -3,7 +3,8 @@
 嵌入式Rust现提供`Database::activate_retention_generation`和
 `Database::rollback_retention_generation`。原生专项及0446后续默认并发132项
 通过；0447后续实际HTTP读/写/build通过，见[调度验证](RETENTION_HTTP_DISPATCH_VERIFICATION.md)。
-ADR-0448接入下述HTTP路径，专项验证状态见需求追踪；五SDK/MCP helper随后交付。
+ADR-0448接入下述HTTP路径；0449已交付Rust SDK/MCP切换helper并通过专项L1/L2。
+Python/TypeScript/Go/Java切换随后接线，见[客户端验证](RETENTION_SWITCH_CLIENT_VERIFICATION.md)。
 尚未合主线或发布，完整生产验收仍开放，不能以单次HTTP通过关闭历史慢尾。
 
 ## 调用合同
@@ -99,6 +100,6 @@ WAL前失败不新增耐久切换；WAL开始后错误或unwind会fence数据库
 
 ## 仍待交付
 
-独立公开catch-up、scrub、reclaim及新切换的SDK/MCP helper、
+独立公开catch-up、scrub、reclaim及新切换的四语言SDK helper、
 历史并发间歇根因、稳定生命周期L3、双原生/互换、物理HDD及30对/RSS/P99/长稳/安全认证
 仍开放。内部候选suffix能力不等同独立公共catch-up API，也不等同生产认证。

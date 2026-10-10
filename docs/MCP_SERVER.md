@@ -93,6 +93,7 @@ scope及retention.manage，不自动授read。generation和资源u64使用规范
 expected_active的request。仅首次activate允许null；其他CAS及大资源u64
 用十进制字符串，不自动读CAS/换key/重试，原Active收据不是当前health。
 合同及示例见[管理写指南](RETENTION_MANAGEMENT_CLIENT.md#rust与mcp显式激活与回滚)。
+实际双客户端/原始重复输入/TERM重放证据见[切换客户端专项](RETENTION_SWITCH_CLIENT_VERIFICATION.md)。
 
 ## 资源限制与运维
 
