@@ -12,6 +12,7 @@ mod process;
 
 mod build;
 mod dispatch;
+mod switch;
 mod write;
 
 const KEYS: &str = "legacy-key=system,reader-key=system|roles=reader,writer-key=system|roles=writer,index-key=system|roles=index_admin,operator-key=system|roles=operator,replica-key=system|roles=replica,tenant-owner=tenant-a|roles=owner,tenant-read=tenant-a|allow=retention.read,read-key=system|subject=admin-a|allow=retention.read,other-key=system|subject=admin-b|allow=retention.read,owner-key=system|roles=owner,denied-key=system|roles=owner|deny=retention.read";
