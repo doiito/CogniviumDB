@@ -29,8 +29,10 @@ Python sync/async与TypeScript三项typed管理写及独立进展也已通过实
 Go/Java三项管理helper及Java模块化单次传输也已通过本机真实进程/重启专项，
 见[客户端验证](docs/RETENTION_NATIVE_MANAGEMENT_VERIFICATION.md)。嵌入式Rust新增
 原生activate/rollback及实例绑定前缀证明的增量追赶，见[调用说明](docs/RETENTION_NATIVE_LIFECYCLE.md)。
-原生专项通过，但较大默认并发L2仍有7项失败；新切换HTTP/SDK/MCP及其余公开
-生命周期尚未交付，见[最新验证与失败](docs/RETENTION_NATIVE_SWITCH_VERIFICATION.md)。
+原生专项与后续默认并发132项通过；有界驻留排序复用原预算/duplicate内核，
+只让完整单run免去外排，小输入同步工作减少而最终制品耐久校验不变。
+当前HTTP构建超时/管理写408两项仍失败，新切换HTTP/SDK/MCP及其余公开
+生命周期尚未交付，见[最新验证与失败](docs/RETENTION_RESIDENT_SORT_VERIFICATION.md)。
 Active重开已有每DB非排队共享准入及error/unwind清理，见[专项验证](docs/RETENTION_OPERATION_ADMISSION_VERIFICATION.md)；
 原生build/Ready已复用同一准入；不将此基础等同完整网络生命周期或生产认证。
 完整生命周期写控制、双原生/物理HDD等生产认证仍未完成，不将局部交付称为

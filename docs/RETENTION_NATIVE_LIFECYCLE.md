@@ -1,8 +1,8 @@
 # Retention原生激活与回滚
 
 嵌入式Rust现提供`Database::activate_retention_generation`和
-`Database::rollback_retention_generation`。原生专项通过，但较大默认并发L2
-仍有7项失败，尚不可集成/发布，见[验证](RETENTION_NATIVE_SWITCH_VERIFICATION.md)。
+`Database::rollback_retention_generation`。原生专项及0446后续默认并发132项
+通过，但当前HTTP两项失败，仍不可集成/发布，见[最新验证](RETENTION_RESIDENT_SORT_VERIFICATION.md)。
 新操作尚未接入HTTP、五SDK或MCP；已有register/build/fail客户端不受此改变。
 
 ## 调用合同
@@ -66,6 +66,6 @@ WAL前失败不新增耐久切换；WAL开始后错误或unwind会fence数据库
 
 ## 仍待交付
 
-独立公开catch-up、scrub、reclaim及新切换的HTTP/SDK/MCP接线、较大并发L2根因
-修复、稳定生命周期L3、双原生/互换、物理HDD及30对/RSS/P99/长稳/安全认证
+独立公开catch-up、scrub、reclaim及新切换的HTTP/SDK/MCP接线、当前HTTP失败与
+历史并发间歇根因、稳定生命周期L3、双原生/互换、物理HDD及30对/RSS/P99/长稳/安全认证
 仍开放。内部候选suffix能力不等同独立公共catch-up API，也不等同生产认证。

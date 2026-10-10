@@ -74,7 +74,8 @@ Storage prepare后、WAL前最后检查期限，取消退款且同key可重试�
 ## 未交付范围
 
 HTTP build及五SDK/MCP三项管理写后续已专项交付；原生activate/rollback见
-[原生生命周期](RETENTION_NATIVE_LIFECYCLE.md)，较大并发L2尚有失败。新切换的
+[原生生命周期](RETENTION_NATIVE_LIFECYCLE.md)，后续原生默认并发通过，但当前
+HTTP两项仍失败，见[最新验证](RETENTION_RESIDENT_SORT_VERIFICATION.md)。新切换的
 HTTP/SDK/MCP、独立公开catch-up/reclaim/scrub、长稳窗口预检仍待交付。
 历史并发失败根因、新组合L3/production、双原生/互换、
 物理HDD、30对/RSS/P99、断电/安全/fuzz/长稳认证仍开放；不把交叉编译或虚拟
