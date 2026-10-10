@@ -5,7 +5,7 @@ use std::time::Duration;
 use cognivium_client::{
     Client, ClientConfig, Transport, TransportFuture, TransportRequest, TransportResponse,
 };
-use cognivium_mcp::{BoundedLineReader, CogniviumAdapter, CogniviumMcpServer, McpConfig};
+use cognivium_mcp::{CogniviumAdapter, CogniviumMcpServer, McpConfig, StrictJsonLineReader};
 use rmcp::ServiceExt;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -97,7 +97,7 @@ pub(crate) async fn call_with_message_limit(
         let connection = server.connection_lifetime();
         server
             .serve((
-                BoundedLineReader::new(read, message_limit, connection),
+                StrictJsonLineReader::new(read, message_limit, 16, 1024, connection),
                 write,
             ))
             .await

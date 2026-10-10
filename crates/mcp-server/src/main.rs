@@ -3,7 +3,7 @@ use std::io;
 use clap::Parser;
 use cognivium_client::Client;
 use cognivium_mcp::{
-    BoundedLineReader, CapabilityCatalog, Cli, CogniviumAdapter, CogniviumMcpServer, McpConfig,
+    CapabilityCatalog, Cli, CogniviumAdapter, CogniviumMcpServer, McpConfig, StrictJsonLineReader,
 };
 use rmcp::{ServiceExt, transport::stdio};
 use tracing_subscriber::EnvFilter;
@@ -30,7 +30,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let (stdin, stdout) = stdio();
     server
         .serve((
-            BoundedLineReader::new(stdin, config.max_message_bytes, connection),
+            StrictJsonLineReader::new(
+                stdin,
+                config.max_message_bytes,
+                config.max_json_depth,
+                config.max_json_nodes,
+                connection,
+            ),
             stdout,
         ))
         .await?

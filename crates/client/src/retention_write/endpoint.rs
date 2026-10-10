@@ -17,6 +17,14 @@ impl Endpoint {
     pub fn fail_retention_generation(generation: u64) -> Result<Self, ClientError> {
         command(generation, "fail")
     }
+
+    pub fn activate_retention_generation(generation: u64) -> Result<Self, ClientError> {
+        command(generation, "activate")
+    }
+
+    pub fn rollback_retention_generation(generation: u64) -> Result<Self, ClientError> {
+        command(generation, "rollback")
+    }
 }
 
 fn command(generation: u64, action: &str) -> Result<Endpoint, ClientError> {

@@ -59,3 +59,50 @@ pub(crate) fn unsigned(value: &str) -> Result<u64, ClientError> {
         generation(value)
     }
 }
+
+pub(crate) fn receipt_schema(states: &[&str]) -> Arc<JsonObject> {
+    closed(
+        Map::from_iter([
+            ("generation".into(), decimal_schema(false)),
+            ("commit_seq".into(), decimal_schema(false)),
+            ("state".into(), json!({"type":"string", "enum":states})),
+            (
+                "trace_id".into(),
+                json!({"type":"string", "minLength":1, "maxLength":128}),
+            ),
+            ("idempotent_replay".into(), json!({"type":"boolean"})),
+        ]),
+        &[
+            "generation",
+            "commit_seq",
+            "state",
+            "trace_id",
+            "idempotent_replay",
+        ],
+    )
+}
+
+pub(crate) fn keyed_command_schema(
+    request: Value,
+    has_generation: bool,
+    request_required: bool,
+) -> Arc<JsonObject> {
+    let mut properties = Map::from_iter([
+        (
+            "idempotency_key".into(),
+            json!({"type":"string", "minLength":1, "maxLength":512, "description":"Caller-generated stable retry key; never replace it after uncertainty."}),
+        ),
+        ("request".into(), request),
+    ]);
+    let mut required = vec!["idempotency_key"];
+    if request_required {
+        required.push("request");
+    }
+    if has_generation {
+        let mut id = decimal_schema(false);
+        id["pattern"] = json!("^[1-9][0-9]{0,19}$");
+        properties.insert("generation".into(), id);
+        required.push("generation");
+    }
+    closed(properties, &required)
+}

@@ -43,6 +43,11 @@ pub fn exercise_json_validation(data: &[u8]) {
     });
     let maximum_depth = selector % MAXIMUM_JSON_DEPTH + 1;
     let maximum_nodes = selector.rotate_left(11) % MAXIMUM_JSON_NODES + 1;
+    // Exercise predecode before the Value-based oracle: duplicates may have
+    // already been erased by that oracle, so only acceptance implies shape.
+    if crate::json_frame::validate_fuzz_frame(data, maximum_depth, maximum_nodes) {
+        assert!(actual_depth <= maximum_depth && actual_nodes <= maximum_nodes);
+    }
     match validate_json(&value, maximum_depth, maximum_nodes) {
         Ok(()) => {
             assert!(actual_depth <= maximum_depth);

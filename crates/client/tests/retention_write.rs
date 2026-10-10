@@ -9,6 +9,8 @@ use std::{
     time::Duration,
 };
 
+mod switch;
+
 fn fixture() -> Value {
     serde_json::from_str(include_str!(
         "../../../sdk/contract/v1-retention-write.json"

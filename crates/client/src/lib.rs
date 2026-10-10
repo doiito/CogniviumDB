@@ -22,7 +22,8 @@ pub use retention_read::{
 };
 pub use retention_write::{
     RetentionBuildIoProgress, RetentionBuildProgressResponse, RetentionBuildRequest,
-    RetentionFailRequest, RetentionRegisterRequest, RetentionWriteResponse,
+    RetentionFailRequest, RetentionRegisterRequest, RetentionSwitchBody, RetentionSwitchLimits,
+    RetentionWriteResponse,
 };
 pub use semantic_export::{SemanticExport, SemanticExportFormat, SemanticExportOptions};
 pub use transport::{

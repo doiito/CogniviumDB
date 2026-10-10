@@ -2,7 +2,8 @@
 use cognivium_retention_control_api::RetentionLifecycleState;
 pub use cognivium_retention_control_api::{
     RetentionBuildIoProgress, RetentionBuildProgressResponse, RetentionBuildRequest,
-    RetentionFailRequest, RetentionRegisterRequest, RetentionWriteResponse,
+    RetentionFailRequest, RetentionRegisterRequest, RetentionSwitchBody, RetentionSwitchLimits,
+    RetentionWriteResponse,
 };
 use serde::Serialize;
 
@@ -11,6 +12,7 @@ use crate::{Client, ClientError, Endpoint, RequestOptions};
 
 mod endpoint;
 mod progress;
+mod switch;
 
 impl Client {
     pub async fn register_retention_generation(

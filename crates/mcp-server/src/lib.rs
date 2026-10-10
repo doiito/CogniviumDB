@@ -1,9 +1,11 @@
 #![forbid(unsafe_code)]
 
 mod admission;
+mod json_frame;
 mod lifetime;
 mod retention_contract;
 mod retention_read;
+mod retention_switch;
 mod retention_write;
 
 #[cfg(feature = "fuzzing")]
@@ -22,5 +24,6 @@ pub use adapter::CogniviumAdapter;
 pub use capabilities::{CapabilityCatalog, MCP_PROTOCOL_REVISION};
 pub use config::{Cli, McpConfig};
 pub use framing::BoundedLineReader;
+pub use json_frame::StrictJsonLineReader;
 pub use lifetime::ConnectionLifetime;
 pub use server::CogniviumMcpServer;
