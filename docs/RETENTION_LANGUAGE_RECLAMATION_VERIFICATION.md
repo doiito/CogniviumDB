@@ -74,9 +74,17 @@ strict20.51秒、原cross14.17秒。E2E整链18秒，新链harness3.81秒、旧w
 本单元不运行MCP。普通产品来自c02c5be2 source-bound dev正常特性构建；
 生产src/crates/Cargo/工具链差异为空（排除cfg(test)目录），SHA复核后复用。
 SDK代码有实质变化，已全模块重测，不冒用旧客户端成功。
-随后README进入包内容，须单独复核最终制品可复现性和离线安装；仅文档/制品
-变化不触发重复SDK运行或重编译Engine。该复验记录使用adr-0465-docs目录，
-并以源码diff证明0de7352d后的程序/测试/runner未变。
+随后README进入包内容，e5b752a7只重验架构/正式文档/空白、两次最终制品构建
+及离线新surface/精确u64持久化smoke，不重复SDK运行或重编译Engine。
+adr-0465-docs的handle84751退出226：Python两制品/安装/smoke与TS两次打包
+均通过，npm安装因默认用户缓存只读EROFS失败。保留原日志及所有原制品，
+resume.sh按现有规范显式项目缓存，只续未完成安装/TS smoke并核实Python
+实际来自新venv；handle43171于00:03:10 UTC终态0，未写用户缓存或联网。
+源码diff证明0de7352d后的程序/测试/产品runner未变；最终本段证据文档不进入
+SDK包，包内README及程序未再改变。packages.sha256保留最终身份：
+Python wheel ed8cdb56a8fb829719c8cb273e93fdd3a05559ed2a634013a8c99224f1e5e27d，
+sdist 11dec9762901dd97113f0023a7839c700c759a8cda7d362ae7dd8a577ff806be，
+TS 602a7f0964af983040a226f2776c907a1ed32e279c91396f43b02816ecc45758。
 
 Rust1.98.1、GCC14.2.0/原ARM64交叉链，jobs2/incremental0，ext4持久TMPDIR、
 8GiB容量保护，未清盘/上云/修改main用户.gitignore。交叉不是ARM64原生，
