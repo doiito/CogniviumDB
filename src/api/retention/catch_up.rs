@@ -181,22 +181,59 @@ async fn execute(
     }
 }
 
-macro_rules! route {
-    ($name:ident, $action:ident) => {
-        pub(super) async fn $name(
-            State(state): State<AppState>,
-            auth: RetentionManage,
-            uri: Uri,
-            headers: HeaderMap,
-            body: Body,
-        ) -> Result<Response, ApiError> {
-            execute(state, auth, uri, headers, body, Action::$action).await
-        }
-    };
+// Explicit signatures keep the fail-closed authorization architecture gate
+// able to inspect every registered route; all behavior stays in execute.
+pub(super) async fn status(
+    State(state): State<AppState>,
+    auth: RetentionManage,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Body,
+) -> Result<Response, ApiError> {
+    execute(state, auth, uri, headers, body, Action::Status).await
 }
-route!(status, Status);
-route!(advance, Advance);
-route!(refresh, Refresh);
-route!(cancel, Cancel);
-route!(activate, Activate);
-route!(rollback, Rollback);
+pub(super) async fn advance(
+    State(state): State<AppState>,
+    auth: RetentionManage,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Body,
+) -> Result<Response, ApiError> {
+    execute(state, auth, uri, headers, body, Action::Advance).await
+}
+pub(super) async fn refresh(
+    State(state): State<AppState>,
+    auth: RetentionManage,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Body,
+) -> Result<Response, ApiError> {
+    execute(state, auth, uri, headers, body, Action::Refresh).await
+}
+pub(super) async fn cancel(
+    State(state): State<AppState>,
+    auth: RetentionManage,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Body,
+) -> Result<Response, ApiError> {
+    execute(state, auth, uri, headers, body, Action::Cancel).await
+}
+pub(super) async fn activate(
+    State(state): State<AppState>,
+    auth: RetentionManage,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Body,
+) -> Result<Response, ApiError> {
+    execute(state, auth, uri, headers, body, Action::Activate).await
+}
+pub(super) async fn rollback(
+    State(state): State<AppState>,
+    auth: RetentionManage,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Body,
+) -> Result<Response, ApiError> {
+    execute(state, auth, uri, headers, body, Action::Rollback).await
+}
