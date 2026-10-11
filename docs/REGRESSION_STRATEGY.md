@@ -194,7 +194,18 @@ Rust局部11包含于批次、工具20包含于25，不重复加数。下一生�
 设计且按共通耐久/共享资源风险升级相关L2/N，不调整期限/并发或删同步。
 
 现行verify.sh是完整产品验证入口，不适合作为每次小改动的默认命令；ci.yml
-仍对每次push和PR执行完整双原生quality。[已记录的一轮](INTEGRATION_0401_VERIFICATION.md)
+仍对每次push和PR执行完整双原生quality。
+
+ADR-0475先共通同步组件L1，再一次治理模块123通过/4ignored及strict/default/
+原cross/static。仅测试门闩防悬挂变化后只重建小target、重测受影响两项/
+新缺peer及component严格/原cross，不重复原模块/Engine链；去重124（14新/
+110相关），见[记录](GOVERNED_DURABILITY_BARRIER.md)。既有capture方法体不变、
+新严格wrapper及屏障尚未接入Local发布/default，旧消费者行为有源差异证明
+时复用，不启动全SDK/26进程/production/workspace软件或同候选Retention。
+下一B发布接线按共通耐久/资源风险立即升级真实恢复/故障及消费者L2，C保留
+全部性能/双原生门禁，不以A组件通过关闭旧期限失败或宣布端到端优化。
+
+现行完整quality重型反馈成本见[已记录的一轮](INTEGRATION_0401_VERIFICATION.md)：
 workspace执行62分49秒、production构建57分47秒，足以说明重型反馈成本。
 这些是历史wall，不是当前预测；没有完整开发时间账本，不能断言实际测试
 占比或所有历史回归均多余。为不同稳定候选做必要集成与同候选无理由重复，

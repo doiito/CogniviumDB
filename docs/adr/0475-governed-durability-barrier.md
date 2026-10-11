@@ -1,6 +1,6 @@
 # ADR-0475：原账户绑定的共通有界耐久屏障
 
-- 日期：2026-10-11；状态：先行设计，待实现和验证
+- 日期：2026-10-11；状态：A共通组件实现及L1/L2通过，B/C接线与性能待实施
 - 基线c88709f1；承接0474同步等待证据，不关闭三项期限失败
 
 ## 总体计划与本单元边界
@@ -72,3 +72,13 @@ Rust1.98.1/GCC14.2.0/原ARM链、jobs2/incremental0、持久ext4 TMPDIR和
 保留原终态，只续受影响及未执行步骤；无专门清盘/上云。A本身不宣称
 性能提升或期限根因修复。B接线后升级真实发布/WAL/进程故障/消费者L2，
 C保留原30配对及全部N/双原生/HDD/RSS/安全长稳门禁，execution_ready=false。
+
+## 实际交付
+
+a8455f14实施账户strict wrapper与共通屏障/SPI；一次治理模块123通过/
+4ignored及strict/default/原cross/static通过。原rlib surface探针E0599
+与局部测试编译错误保留。4336ec17仅加固测试门闩、受影响两项及新缺peer
+反例实际通过，并补component严格及原cross/static；不重跑原整链。
+本轮去重124（14新/110相关），ignored不计；详见
+[接口、验证与未完成边界](../GOVERNED_DURABILITY_BARRIER.md)。
+Local发布/default仍未接线，不宣称期限修复、端到端提速或完整生产认证。
