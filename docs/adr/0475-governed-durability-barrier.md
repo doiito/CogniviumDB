@@ -17,11 +17,13 @@
 
 ## 共通接口及算法
 
-resource-governor新增DeviceIoGovernor::bind_current_operation：通过已有
-resolve校验TLS/显式账户、调度domain及冲突，要求确有原observer且可用；
+resource-governor复用既有capture_write_operation：通过已有resolve校验
+TLS/显式账户、调度domain及冲突，新增capture_required_write_operation
+严格wrapper要求确有原observer且可用；
 返回同domain/同observer的显式绑定clone。不新建observer/期限/预算，
 无作用域或原账户过期/封印/冲突均拒绝。允许可信worker携带原账户，不
-授权绕开治理或跨domain。原scope仍不隐式跨线程；seal后所有绑定均拒绝。
+授权绕开治理或跨domain。只读账户拒绝同步写能力，原scope仍不隐式跨线程；
+seal后所有绑定均拒绝。不改变既有capture对无observer维护任务的合法行为。
 
 新增独立durability模块，算法中立FileSyncBackend SPI接收借用File；
 首backend使用File::sync_all，不改变耐久语义。入口SyncBarrierAccounts
