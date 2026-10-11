@@ -13,7 +13,10 @@
 环境拒绝记为产品通过或失败，也不能续接。下一步已由
 [ADR-0486](adr/0486-loopback-capability-qualified-software-l3.md)先行设计：先用
 原SHA程序在获准本机loopback边界资格验证，再以带双向回环preflight的全新
-证据根完整执行，不上云、不降并发。
+证据根完整执行，不上云、不降并发。A资格现已按冻结程序一次6通过/0失败/
+0忽略，双向探针及容量守卫通过，见
+[资格记录](LOOPBACK_CAPABILITY_0486_VERIFICATION.md)；该结果不拼接为L3，
+新的完整B批次仍尚未执行。
 
 此前[ADR-0483](adr/0483-l3-failure-separation-and-diagnosis.md)完成长路径
 test-only夹具修复及四项冻结程序隔离，[ADR-0484](adr/0484-retention-intensive-test-admission.md)

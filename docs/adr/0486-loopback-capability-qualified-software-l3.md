@@ -1,6 +1,6 @@
 # ADR-0486：回环能力资格与新软件L3批次
 
-- 日期：2026-10-11；状态：先行设计，尚未执行
+- 日期：2026-10-11；状态：A资格通过，B新完整L3尚未执行
 - 输入：ADR-0485唯一L3在workspace HTTP合同的loopback bind处终止101
 - 产品/测试候选：`17ee06f8821e5db0c32f4d6c5088bf0f7631079c`
 
@@ -44,3 +44,17 @@ publication/legacy、八配置daemon及MCP E2E和最终身份复核。执行必�
 新批次`software_l3_pass=true`；A的6项资格通过不计入新链通过数。即使软件
 L3通过，物理HDD、原生x86-64/ARM64双向互产互读、规模/RSS/P99、故障注入、
 断电、安全及24h/7d/30d长稳仍为独立N门禁，`execution_ready=false`。
+
+## A实施终态
+
+资格证据根`target/verification/adr-0486-qualification/loopback.800rSjvx`于
+14:30:57 UTC启动、14:31:01 UTC退出0。预检可用212,793,016,320字节，I/O
+PSI full avg10/avg60为0/0.17%；双向临时端口探针通过；冻结程序SHA与0485
+一致并一次取得6通过/0失败/0忽略，harness为0.15秒。没有重编译、过滤、
+`--test-threads`、重跑或源码修改。
+
+因此只确认0485六项失败由受限执行环境的loopback能力造成；0485 L3终态不变，
+资格结果不拼入B。详细记录见
+[验证记录](../LOOPBACK_CAPABILITY_0486_VERIFICATION.md)及
+[结构化证据](../evidence/loopback-capability-0486.json)。B现在可以按上文设计
+创建全新控制HEAD、证据根和runner，但仍须重新满足PSI等全部前置条件。

@@ -1,0 +1,53 @@
+{
+  "schema": 1,
+  "kind": "loopback-capability-qualification",
+  "control_revision": "ddb543e91980029ea9ce20fece3d9b66fdfcea93",
+  "control_tree": "3292cdf2048baf0c5f04b444495975ce924b7a88",
+  "product_revision": "17ee06f8821e5db0c32f4d6c5088bf0f7631079c",
+  "product_tree": "13c4b32c66521c884000f1af74169c446706f6b2",
+  "evidence_root_basename": "loopback.800rSjvx",
+  "runner_sha256": "b0b20889347a0ccff3e2f950b961fe391035a8e8b106f734224c0908806f69f0",
+  "started_utc": "2026-10-11T14:30:57Z",
+  "terminal_utc": "2026-10-11T14:31:01Z",
+  "terminal_exit": 0,
+  "preflight": {
+    "available_bytes": 212793016320,
+    "io_pressure_full_avg10_percent": 0.0,
+    "io_pressure_full_avg60_percent": 0.17,
+    "persistent_ext4": true
+  },
+  "loopback_probe": {
+    "bind_ephemeral_ipv4": true,
+    "listen_connect_accept": true,
+    "bidirectional_single_byte": true
+  },
+  "frozen_test_binary": {
+    "path_basename": "http_contract-504e94ed38f19136",
+    "sha256": "3df938c07ab6a06081ca800667242983d5bc4016f838345eb8905a4591d57154",
+    "compiled_during_qualification": false
+  },
+  "test_result": {
+    "passed": 6,
+    "failed": 0,
+    "ignored": 0,
+    "filtered": 0,
+    "harness_seconds": 0.15,
+    "minimum_available_bytes": 212792987648
+  },
+  "raw_evidence_sha256": {
+    "stage_journal": "91c05de1630b6d5d0e66f395bb6d9642d93e11d13034e177bbc6913ed0b7ad98",
+    "preflight_stdout": "31a2658e57fb3c78fb8edaad79fe98d10e2653a8e1166944b2f106a2c3646649",
+    "loopback_stdout": "82fd574ad932b9a046b0f3538b6be2844b58a903b6e51878d4525a2176049e1e",
+    "test_stdout": "4af8ac85fd77c04684e9f19fb00832d409e606693c5613456ec5a7869e0443c5",
+    "test_stderr": "3ab5408c27dcc19e2d88c206a41af39aa43e9e1e4190acac321b4ccb8de8f295",
+    "environment": "0f78b3b0c9446dde75b627ce911354934dbe30314df7cd624bd51332f9c91e34",
+    "evidence_manifest": "400d1ec74328d83c0bad991a8015f503e42bf2862f355f976d1fc076f2a30fd2"
+  },
+  "decision": {
+    "qualification_pass": true,
+    "adr_0485_result_changed": false,
+    "new_full_l3_authorized_by_design": true,
+    "software_l3_pass": false,
+    "execution_ready": false
+  }
+}
