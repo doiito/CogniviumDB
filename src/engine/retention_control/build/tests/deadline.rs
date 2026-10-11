@@ -1,4 +1,6 @@
 use super::*;
+mod trace;
+use trace::{Stage, Trace};
 
 #[test]
 fn real_register_fail_and_ready_expiry_after_storage_prepare_is_before_wal_and_retryable() {
@@ -7,8 +9,10 @@ fn real_register_fail_and_ready_expiry_after_storage_prepare_is_before_wal_and_r
         let before = durable(&db);
         let (entered, release) = db.arm_integration_storage_prepared_pause();
         let deadline = Deadline::after(Duration::from_secs(5));
+        let trace = Trace::new(operation, deadline);
         std::thread::scope(|threads| {
             let running = threads.spawn(|| {
+                trace.emit(Stage::Started, None, None);
                 let manage = scope();
                 match operation {
                     "register" => {
@@ -18,6 +22,7 @@ fn real_register_fail_and_ready_expiry_after_storage_prepare_is_before_wal_and_r
                         let error = db.register_retention_generation(
                             "system", "after-prepare", &request, &manage, deadline,
                         ).unwrap_err();
+                        trace.emit(Stage::Returned, Some(&error), None);
                         assert!(matches!(error, Error::DeadlineExceeded));
                     }
                     "fail" => {
@@ -27,18 +32,21 @@ fn real_register_fail_and_ready_expiry_after_storage_prepare_is_before_wal_and_r
                         let error = db.fail_retention_generation(
                             "system", 1, "after-prepare", &request, &manage, deadline,
                         ).unwrap_err();
+                        trace.emit(Stage::Returned, Some(&error), None);
                         assert!(matches!(error, Error::DeadlineExceeded));
                     }
                     _ => {
                         let error = db.build_retention_generation(
                             "system", 1, "after-prepare", &request(), &manage, deadline,
                         ).unwrap_err();
+                        trace.emit(Stage::Returned, Some(error.error()), Some(error.progress()));
                         assert!(matches!(error.error(), Error::DeadlineExceeded));
                     }
                 }
             });
             // Bounded fixture wait, never mistake a missing boundary for success.
             entered.recv_timeout(Duration::from_secs(30)).unwrap();
+            trace.emit(Stage::Entered, None, None);
             assert_eq!(durable(&db), before);
             assert_eq!(db.storage.head().unwrap(), CommitSeq(2));
             assert!(
@@ -49,6 +57,7 @@ fn real_register_fail_and_ready_expiry_after_storage_prepare_is_before_wal_and_r
             );
             std::thread::sleep(deadline.remaining() + Duration::from_millis(5));
             release.send(()).unwrap();
+            trace.emit(Stage::Released, None, None);
             running.join().unwrap();
         });
         assert_eq!(durable(&db), before);
