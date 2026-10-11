@@ -195,6 +195,29 @@ public final class CogniviumClient implements AutoCloseable {
         return RetentionScrubCodec.proof(response.getBody(), generation, snapshot.limits());
     }
 
+    public RetentionReclamationPlanResponse planRetentionReclamation(RetentionReclamationPlanRequest request) throws ClientException, ApiException {
+        return planRetentionReclamation(request,RequestOptions.defaults());
+    }
+    public RetentionReclamationPlanResponse planRetentionReclamation(RetentionReclamationPlanRequest request,RequestOptions options) throws ClientException, ApiException {
+        return RetentionReclamationPlanCodec.page(execute(Endpoint.retentionReclamationPlan(request),RetentionReclamationPlanCodec.command(request),options).getBody(),request);
+    }
+    public RetentionTerminalHttpResponse reclaimRetentionGenerations(RetentionReclaimRequest request,String key) throws ClientException, ApiException {
+        return reclaimRetentionGenerations(request,RequestOptions.idempotent(key));
+    }
+    public RetentionTerminalHttpResponse reclaimRetentionGenerations(RetentionReclaimRequest request,RequestOptions options) throws ClientException, ApiException {
+        if(request==null || request.minimumRetiredCommits()==null) { throw RawJsonObject.invalid(); }
+        RetentionWriteCodec.options(options);
+        return RetentionTerminalCodec.response(execute(Endpoint.retentionReclaim(),request.toJson().getBytes(StandardCharsets.UTF_8),options).getBody(),RetentionTerminalKind.RECLAIM_RETIRED,request.generations());
+    }
+    public RetentionTerminalHttpResponse discardFailedRetentionGenerations(RetentionDiscardFailedRequest request,String key) throws ClientException, ApiException {
+        return discardFailedRetentionGenerations(request,RequestOptions.idempotent(key));
+    }
+    public RetentionTerminalHttpResponse discardFailedRetentionGenerations(RetentionDiscardFailedRequest request,RequestOptions options) throws ClientException, ApiException {
+        if(request==null) { throw RawJsonObject.invalid(); }
+        RetentionWriteCodec.options(options);
+        return RetentionTerminalCodec.response(execute(Endpoint.retentionDiscardFailed(),request.toJson().getBytes(StandardCharsets.UTF_8),options).getBody(),RetentionTerminalKind.DISCARD_FAILED,request.generations());
+    }
+
     public RetentionWriteResponse registerRetentionGeneration(RetentionRegisterRequest request, String key)
             throws ClientException, ApiException {
         return registerRetentionGeneration(request, RequestOptions.idempotent(key));

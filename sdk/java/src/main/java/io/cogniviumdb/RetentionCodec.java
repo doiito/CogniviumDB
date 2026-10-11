@@ -101,7 +101,7 @@ final class RetentionCodec {
                 new String[] {"runtime_has_error"}, new String[] {"runtime_phase"});
         return new RetentionHealthResponse(item, RetentionRuntimePhase.parse(item.get("runtime_phase")));
     }
-    private static Map<String, Object> token(Object value) throws ClientException {
+    static Map<String, Object> token(Object value) throws ClientException {
         Map<String, Object> item = object(value,
                 new String[] {"version", "revision", "after_generation"}, NONE, NONE,
                 new String[] {"state", "catalog_epoch", "authentication"});
@@ -176,7 +176,7 @@ final class RetentionCodec {
         }
         return output.append(']').toString();
     }
-    private static String encodeToken(Map<String, Object> item) {
+    static String encodeToken(Map<String, Object> item) {
         String state = item.get("state") == null ? "null" : "\"" + item.get("state") + "\"";
         return "{\"version\":" + item.get("version") + ",\"catalog_epoch\":" + arrayJson(item.get("catalog_epoch"))
                 + ",\"revision\":" + item.get("revision") + ",\"after_generation\":" + item.get("after_generation")

@@ -25,7 +25,10 @@ final class RawJsonObject {
         } catch (CharacterCodingException error) { throw invalid(); }
     }
     static byte[] validate(String value) throws ClientException {
-        byte[] bytes = utf8(value, 65536);
+        return validate(value, 65536);
+    }
+    static byte[] validate(String value, int maximum) throws ClientException {
+        byte[] bytes = utf8(value, maximum);
         RawJsonObject parser = new RawJsonObject(value);
         parser.space();
         if (parser.position == value.length() || value.charAt(parser.position) != '{') { throw invalid(); }

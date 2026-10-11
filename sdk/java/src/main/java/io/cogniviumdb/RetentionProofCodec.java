@@ -6,9 +6,12 @@ import java.util.Map;
 final class RetentionProofCodec {
     private RetentionProofCodec() {}
     static Map<String, Object> exact(byte[] body) throws ClientException {
-        if (body.length > 2048) { throw RetentionCodec.protocol(); }
+        return exact(body, 2048);
+    }
+    static Map<String, Object> exact(byte[] body, int maximum) throws ClientException {
+        if (body == null || body.length > maximum) { throw RetentionCodec.protocol(); }
         // Excludes non-ASCII hexadecimal escapes before the exact integer parser.
-        try { RawJsonObject.validate(CogniviumClient.decodeUtf8(body)); }
+        try { RawJsonObject.validate(CogniviumClient.decodeUtf8(body), maximum); }
         catch (ClientException error) { throw RetentionCodec.protocol(); }
         return JsonObjectParser.parseExact(body);
     }

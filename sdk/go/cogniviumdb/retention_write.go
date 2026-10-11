@@ -137,20 +137,14 @@ func parseRetentionReceipt(body []byte, expected RetentionLifecycleState, genera
 	id, commit := m["generation"].(uint64), m["commit_seq"].(uint64)
 	trace, ok := m["trace_id"].(string)
 	if id == 0 || commit == 0 || m["state"] != string(expected) || generation != 0 && id != generation ||
-		!ok || len(trace) < 1 || len(trace) > 128 || strings.TrimSpace(trace) != trace {
+		!ok || !validRetentionTrace(trace) {
 		return nil, retentionProtocol()
-	}
-	for _, value := range trace {
-		if value < 32 || value == 127 {
-			return nil, retentionProtocol()
-		}
 	}
 	return &RetentionWriteResponse{Generation: id, State: expected, CommitSeq: commit, TraceID: trace, IdempotentReplay: m["idempotent_replay"].(bool)}, nil
 }
 func (client *Client) retentionWrite(ctx context.Context, endpoint Endpoint, body []byte, options RequestOptions, state RetentionLifecycleState, generation uint64) (*RetentionWriteResponse, error) {
-	key := options.IdempotencyKey
-	if strings.TrimSpace(key) != key || !retentionASCII(key, 512, func(value byte) bool { return value >= 32 && value < 127 }) {
-		return nil, invalidRequest("invalid retention idempotency key")
+	if err := validateRetentionWriteOptions(options); err != nil {
+		return nil, err
 	}
 	response, err := client.doEncoded(ctx, endpoint, body, options)
 	if err != nil {

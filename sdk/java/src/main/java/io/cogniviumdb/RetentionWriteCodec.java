@@ -59,13 +59,18 @@ final class RetentionWriteCodec {
         Object trace = item.get("trace_id");
         if (id.signum() == 0 || commit.signum() == 0 || !expected.wireValue().equals(item.get("state"))
                 || generation != null && !generation.equals(id) || !(trace instanceof String)) { throw RetentionCodec.protocol(); }
+        String text = trace(trace);
+        return new RetentionWriteResponse(id, expected, commit, text, ((Boolean) item.get("idempotent_replay")).booleanValue());
+    }
+    static String trace(Object trace) throws ClientException {
+        if (!(trace instanceof String)) { throw RetentionCodec.protocol(); }
         String text = (String) trace;
         if (text.isEmpty() || text.getBytes(StandardCharsets.UTF_8).length > 128 || whitespace(text.codePointAt(0))
                 || whitespace(text.codePointBefore(text.length()))) { throw RetentionCodec.protocol(); }
         for (int index = 0; index < text.length(); index++) {
             char value = text.charAt(index); if (value < 32 || value == 127) { throw RetentionCodec.protocol(); }
         }
-        return new RetentionWriteResponse(id, expected, commit, text, ((Boolean) item.get("idempotent_replay")).booleanValue());
+        return text;
     }
     static RetentionBuildProgress progress(String raw) throws ClientException {
         if (raw == null) { return null; }

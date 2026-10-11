@@ -53,6 +53,12 @@ public final class Endpoint {
     public static Endpoint retentionRegister() {
         return retentionWrite("/v1/retention/generations");
     }
+    public static Endpoint retentionReclamationPlan(RetentionReclamationPlanRequest request) throws ClientException {
+        RetentionReclamationPlanCodec.validate(request);
+        return new Endpoint("POST","/v1/retention/reclamation-plan",false,false,BodyPolicy.REQUIRED,request.maximumOutputBytes());
+    }
+    public static Endpoint retentionReclaim() { return new Endpoint("POST","/v1/retention/reclaim",true,false,BodyPolicy.REQUIRED,8192); }
+    public static Endpoint retentionDiscardFailed() { return new Endpoint("POST","/v1/retention/discard-failed",true,false,BodyPolicy.REQUIRED,8192); }
     public static Endpoint retentionScrub(BigInteger generation) throws ClientException {
         return new Endpoint("POST", "/v1/retention/generations/" + RetentionCodec.generation(generation) + "/scrub",
                 false, false, BodyPolicy.REQUIRED, 4096);
