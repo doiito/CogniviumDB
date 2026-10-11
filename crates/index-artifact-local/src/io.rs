@@ -258,12 +258,11 @@ pub(crate) fn metadata<T>(
     metadata_operation(governor, context, operation).map_err(component_io_error)
 }
 
-pub(crate) fn component_io_error(value: StableError) -> StableError {
+pub(crate) fn component_io_error(mut value: StableError) -> StableError {
     if value.code == "IO_ERROR" {
-        error("ARTIFACT_IO", value.message)
-    } else {
-        value
+        value.code = "ARTIFACT_IO".into();
     }
+    value
 }
 
 pub(crate) fn metadata_result<T>(
