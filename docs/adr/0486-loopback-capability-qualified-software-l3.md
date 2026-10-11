@@ -1,6 +1,6 @@
 # ADR-0486：回环能力资格与新软件L3批次
 
-- 日期：2026-10-11；状态：A资格通过，B新完整L3尚未执行
+- 日期：2026-10-11；状态：A资格通过；B首次新批次被PSI preflight拒绝
 - 输入：ADR-0485唯一L3在workspace HTTP合同的loopback bind处终止101
 - 产品/测试候选：`17ee06f8821e5db0c32f4d6c5088bf0f7631079c`
 
@@ -58,3 +58,21 @@ PSI full avg10/avg60为0/0.17%；双向临时端口探针通过；冻结程序SH
 [验证记录](../LOOPBACK_CAPABILITY_0486_VERIFICATION.md)及
 [结构化证据](../evidence/loopback-capability-0486.json)。B现在可以按上文设计
 创建全新控制HEAD、证据根和runner，但仍须重新满足PSI等全部前置条件。
+
+## B首次启动终态
+
+新证据根`target/verification/integration-0486/software.3cMwCm2F`冻结控制HEAD
+`e428cc5d`及runner SHA-256
+`48ea487277289cfdbcde73ed565e44077811c0d08c6ebf77f7926c8b0377389a`。
+外部观察达标后提交获准执行，但实际进程到2026-10-11 22:24:54 UTC才启动；
+其启动环境记录I/O PSI full avg10/avg60为13.84/3.44%，因此preflight按
+“二者均不高于5%”正确退出1。最低可用211,108,904,960字节，源码、工具链、
+ext4、legacy及容量没有漂移。
+
+本次未执行双向探针、Cargo或任何后续阶段，不是产品测试失败，也不得重用该
+证据根。`software_l3_pass=false`、`execution_ready=false`。终态见
+[记录](../INTEGRATION_0486_PREFLIGHT_VERIFICATION.md)和
+[结构化证据](../evidence/integration-0486-preflight-refusal.json)。审批/调度间隙
+使外部观察与实际启动存在竞态；新批次改由
+[ADR-0487](0487-stable-pressure-admission-for-software-l3.md)设计的独立有界
+稳定窗口launcher准入，不能放宽本ADR阈值。

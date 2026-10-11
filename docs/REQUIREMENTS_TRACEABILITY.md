@@ -18,6 +18,13 @@
 [资格记录](LOOPBACK_CAPABILITY_0486_VERIFICATION.md)；该结果不拼接为L3，
 新的完整B批次仍尚未执行。
 
+0486 B首次新批次实际启动时I/O PSI full avg10已反弹至13.84%，preflight在
+任何loopback/Cargo阶段前正确拒绝；源码、工具链、ext4、legacy和约196.6 GiB
+可用空间无漂移，见[终态](INTEGRATION_0486_PREFLIGHT_VERIFICATION.md)。这不是
+产品失败，也不能原地重跑。下一步按
+[ADR-0487](adr/0487-stable-pressure-admission-for-software-l3.md)先由同一获准进程
+等待三个连续达标样本，再无间隙`exec`全新runner；5%阈值和完整范围均不放宽。
+
 此前[ADR-0483](adr/0483-l3-failure-separation-and-diagnosis.md)完成长路径
 test-only夹具修复及四项冻结程序隔离，[ADR-0484](adr/0484-retention-intensive-test-admission.md)
 实现容量2的有界FIFO测试准入并在默认并发Retention L2取得138通过/0失败/

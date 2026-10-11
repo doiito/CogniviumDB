@@ -1,0 +1,54 @@
+{
+  "schema": 1,
+  "kind": "software-l3-preflight-refusal",
+  "product_revision": "17ee06f8821e5db0c32f4d6c5088bf0f7631079c",
+  "product_tree": "13c4b32c66521c884000f1af74169c446706f6b2",
+  "control_revision": "e428cc5d5a9c1a9c79ba6d2b1693d8eef06ae5fd",
+  "control_tree": "66c3d3f7cb7826f5711d8db263646831356cdf87",
+  "evidence_root_basename": "software.3cMwCm2F",
+  "runner_sha256": "48ea487277289cfdbcde73ed565e44077811c0d08c6ebf77f7926c8b0377389a",
+  "started_utc": "2026-10-11T22:24:54Z",
+  "terminal_utc": "2026-10-11T22:24:55Z",
+  "terminal_exit": 1,
+  "failed_stage": {
+    "name": "preflight",
+    "exit": 1,
+    "minimum_available_bytes": 211108904960,
+    "io_pressure_full_avg10_percent": 13.84,
+    "io_pressure_full_avg60_percent": 3.44,
+    "threshold_percent": 5.0,
+    "classification": "start-time pressure precondition rejected"
+  },
+  "not_executed": [
+    "loopback-probe",
+    "fmt",
+    "architecture",
+    "formal-docs",
+    "gate-tools",
+    "strict-clippy",
+    "workspace-build",
+    "workspace-tests",
+    "arm64-cross",
+    "production-build",
+    "all-sdk-abi-mcp",
+    "retention-publication-legacy",
+    "eight-daemon-e2e",
+    "mcp-e2e",
+    "final-verify"
+  ],
+  "raw_evidence_sha256": {
+    "stage_journal": "dba8e88c0ebd9caaf51215da0a3ad05a1ee68bb666ae733bb111ebbaf1aab76b",
+    "preflight_stdout": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "preflight_stderr": "2dd09a2807f9c6f9271582b1eaf51af4631a9cd069be3c87f50a2d873964fcea",
+    "environment": "d2597e37d979ec67d4274aff621ab92ba3b47c75e4878e0bcfa4b50ccef7cdcb",
+    "source_manifest": "45685fac9b742acf74259c28dbb4d1fb6e8adf490518e64487ca1d238939a4b6",
+    "evidence_manifest": "971242d34953831f9930e6d3e07a537a22450f35de1ba7bee0a9a58e531398ce"
+  },
+  "decision": {
+    "software_l3_pass": false,
+    "execution_ready": false,
+    "product_test_started": false,
+    "same_evidence_resume_allowed": false,
+    "pressure_threshold_relaxed": false
+  }
+}
