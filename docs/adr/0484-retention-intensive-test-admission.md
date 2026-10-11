@@ -1,6 +1,6 @@
 # ADR-0484：Retention耗盘故障矩阵的有界并发准入
 
-- 日期：2026-10-11；状态：先行设计，尚未实施
+- 日期：2026-10-11；状态：二路资格已通过，资源类清单已校正，尚未实施
 - 基线：`aa9ea322`；承接ADR-0482失败与ADR-0483隔离诊断
 - 原则：保留产品期限和默认test harness并发，以显式资源类准入替代碰运气
 
@@ -18,7 +18,14 @@ deadline内未完成时拒绝是正确语义，不能延长期限、自动重试
 0481未获数值资格的策略来让测试变绿。默认`DatabaseRuntime`不使用隐式全局
 registry也是公开隔离合同；不能为测试把所有独立数据库暗中接到生产单例。
 
-本ADR只治理四个会自行展开完整故障矩阵的test-only负载。不改变生产Rust/API、
+本ADR治理所有会自行遍历完整WAL或进程故障点的Retention test-only负载，而不
+只给0482失败项加特例。静态清单共11项：build的actual/batched WAL及
+native/batched process四项，catch-up的warm WAL/public prepared两项，switch的
+activation/rollback WAL及native process三项，terminal的WAL/process两项。
+四个child entry仍保持ignored且不单独取得permit；四场景的switch install测试
+不是全故障点矩阵，不进入该资源类。
+
+本ADR不改变生产Rust/API、
 格式1.3、I/O governor、耐久屏障、矩阵内容、内部进程并发、资源帽、产品期限、
 libtest默认线程数或ignored状态。跨进程生产部署仍应使用明确的实例/runtime
 规划与操作系统I/O隔离；本次不把测试调度器伪装成生产host governor。
@@ -43,10 +50,13 @@ exit、wall、前后PSI及stdout/stderr摘要。任一失败就拒绝容量2，�
 单调期限和RAII permit。构造时拒绝0容量；等待者按ticket顺序进入，permit Drop
 归还并唤醒；mutex poison、ticket溢出、期限到达均返回明确错误，绝不soft skip。
 快照至少暴露capacity、active和waiting，用于合同断言，不暴露路径、payload或
-环境秘密。只使用safe Rust标准库，x86-64与ARM64语义一致。
+环境秘密。只使用safe Rust标准库，x86-64与ARM64语义一致。资格实际于
+13:47:32～13:50:07 UTC执行，预检full avg60为0.01%；两组4/4退出0，单项wall
+40.040、73.046、82.048、59.044秒。第二组开始时full avg60已为19.09%仍通过，
+但这只支持固定容量选择，不形成压力阈值或性能声明。
 
 Retention测试父模块拥有唯一test-only静态gate，容量固定为2且无环境变量降级。
-上述四个外层矩阵在创建第一个fixture前获取permit并保持到全部内部场景结束；
+上述11个外层矩阵在创建第一个fixture前获取permit并保持到全部内部场景结束；
 子进程不重复获取，因为其生命周期被父permit覆盖。最多两个矩阵并发，不是
 全局串行；其余约893个主库测试仍由原默认harness调度。等待上限固定10分钟，
 超时必须panic并包含有界快照，不能转为ignored、return或重试。
@@ -58,8 +68,8 @@ channel/barrier建立happens-before，不以sleep先后冒充FIFO证明。所有
 
 ## 验证与裁决
 
-实施顺序是：先提交本设计；执行一次资格测量；资格通过后实现共通gate和四处
-显式接线；运行testkit精确/L2、四项精确接线路径及root strict Clippy/原ARM64
+实施顺序是：先提交本设计；执行一次资格测量；资格通过后实现共通gate和11处
+显式接线；运行testkit精确/L2、11项清单/精确接线路径及root strict Clippy/原ARM64
 交叉静态门禁。随后用一次默认并发`engine::retention_control::`组合确认gate在
 真实harness中被竞争，而不是仅靠单元测试。失败保留终态并回到设计，不重跑。
 
