@@ -57,9 +57,9 @@ fn response(action: usize) -> Value {
 
 #[tokio::test]
 async fn all_seven_enabled_tools_execute_exact_once_and_return_lossless_decimal_observations() {
-    for action in 0..7 {
+    for (action, tool) in TOOLS.iter().enumerate() {
         let (server, observed) = server(response(action), 200, &TOOLS, 65536);
-        let result = call(server, TOOLS[action], arguments(action)).await;
+        let result = call(server, tool, arguments(action)).await;
         assert!(result.get("error").is_none(), "{result}");
         assert_ne!(result["result"]["isError"], true, "{result}");
         let value = &result["result"]["structuredContent"];

@@ -138,4 +138,4 @@ test "$(git rev-parse HEAD)" = "$(< "$evidence/source.txt")"
 test -z "$(git status --porcelain)"
 sha256sum "$evidence/engine.gz" "$evidence/daemon.gz" "$evidence/mcp.gz" "$evidence/sdk-programs.tgz" "$evidence/cases.txt" > "$evidence/archives.sha256"
 if (( status != 0 )); then exit "$status"; fi
-echo "RETENTION CONTROL CLIENTS PASS: 23 exact contracts, binary profile=$profile; not full L3/N certification"
+echo "RETENTION CONTROL CLIENTS PASS: 24 exact contracts, binary profile=$profile; not full L3/N certification"
