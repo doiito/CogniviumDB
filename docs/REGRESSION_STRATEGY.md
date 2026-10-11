@@ -104,6 +104,20 @@ switch/scrub/core五实际链覆盖共通校验消费者。生产source diff为�
 race/L1/父test不重复加数，Go live跳过不计；最终仅文档变更只验静态/diff。
 全22/全SDK/production和原全部N保留稳定批次，不降低参数或样本。
 
+ADR-0467接通公开原生catch-up真实所有权、增量advance、prepared激活/回滚和
+Active易失刷新。先旧surface反例，再17项L1、补资源/证书边界至21项后
+一次严格检查；稳定候选只做一次默认并发Engine Retention193、恢复/backup/
+物理回收/HTTP/DTO直接消费者及当前普通daemon三E2E，去重339（30新/309相关），
+见[记录](RETENTION_NATIVE_CATCH_UP_VERIFICATION.md)。新40场WAL/66场真实进程
+及原cold66共同回归，不能将内部场景再加到合同数。生产Engine有变，明确
+重建普通产品，不沿用0466旧程序；原工具链/default/cross/static通过。
+行为补齐时只重编译相关target/跑局部，不重启全链；末尾文档变更只验源码
+diff/静态，28个ignored/编译843/L1重复不算通过。L2约387秒（含归档），
+其中Retentionharness194.76秒、普通产品构建38.04秒；审批等待单列，不推断
+总开发测试占比。下一网络接线重新设计有界所有权，触发相关HTTP/入口E2E，
+不因线性原生API通过就宣布网络合同完成。全22/全SDK/production稳定L3及
+原全部N、历史慢尾根因仍保持开放，期限/并发/资源帽/样本不变。
+
 现行verify.sh是完整产品验证入口，不适合作为每次小改动的默认命令；ci.yml
 仍对每次push和PR执行完整双原生quality。[已记录的一轮](INTEGRATION_0401_VERIFICATION.md)
 workspace执行62分49秒、production构建57分47秒，足以说明重型反馈成本。

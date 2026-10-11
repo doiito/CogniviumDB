@@ -1,6 +1,6 @@
 # ADR-0467：公开原生Catch-up与线性候选所有权
 
-- 日期：2026-10-11；状态：设计，待实施/验证
+- 日期：2026-10-11；状态：原生实施及相关L1/L2通过，网络入口/完整生产认证开放
 - 基线：e346099b；承接0387/0401/0437/0445，原全部目标与生产门禁不缩减
 
 ## 计划、取舍与完整目标
@@ -56,8 +56,9 @@ catch-up可消费为switch，故从开始保留可写scoped I/O账本；准备/a
 新旧begin复用有限配置准入/父预算/真实共享昂贵permit与实际lease，不建新池。
 
 句柄持有permit直到消费或Drop，至多一个每DB昂贵操作；这是显式RAII资源，
-不能把deadline误称自动销毁句柄。过期后的任何工作失败并释放；未调用的句柄
-仍需调用方Drop，文档明确作用域。候选先析构，再归还permit，费用释放不可早于
+不能把deadline误称自动销毁句柄。消费方法过期失败并释放；借用型response()
+到期失败仍保留owner，未消费句柄需调用方Drop，文档明确作用域。候选先析构，
+再归还permit，费用释放不可早于
 真实provider/lease销毁。无全局无限缓存或后台裸线程。
 
 准入冻结记录/revision/head，结构/角色/预算在制品I/O前校验；昂贵FullArtifact
@@ -86,7 +87,7 @@ CAS/目标复核、suffix及actual record参加者。准备失败不提交；WAL
 L1：外部旧surface实际编译失败；DTO精确u64/闭合unknown/duplicate/limits；
 真实Ready/Retired/Active完整打开、原生命周期/目录/WAL/audit不变、lease/父费用/
 单permit；同head零历史/物理I/O与无费用刷新、业务suffix逐条正确与预算累计；
-不可Clone/Serialize编译反例。非法角色/tenant/generation/超配置/到期/锁忙/内存/
+不可Clone/Serialize/Deserialize编译反例。非法角色/tenant/generation/超配置/到期/锁忙/内存/
 IO预算、物理损坏/authority失败、目标漂移、resume失败后不可复用均覆盖。
 
 消费：Ready激活/Retired回滚实际复用同一provider/已读base，原key普通API确认；
@@ -105,3 +106,12 @@ catalog与恢复/backup/reaper直接合同；现有原生switch完整故障矩�
 批次再L3；原双原生/互换/物理HDD/真实模型/30对性能/长稳/安全全部N仍开放。
 Rust1.98.1、原GCC14.2.0/ARM64链、jobs2/incremental0、持久ext4 TMPDIR与8GiB
 容量保护，不专门清盘/上云；运行中HEAD/源码/docs/runner冻结，保留失败与精确handle。
+
+## 本单元结果
+
+e2a30aae先设计/旧surface反例，ca8291c9实施，b2dcdbb0补边界并最终受测。
+339不同合同（30新/309相关）及新40场WAL/66场独立进程通过；原cold66场
+同时回归，当前普通daemon三相关E2E通过。strict/default/原cross/架构/格式
+通过；ignored/重复/编译不算实际通过。见[验证](../RETENTION_NATIVE_CATCH_UP_VERIFICATION.md)
+与[调用指南](../RETENTION_NATIVE_CATCH_UP.md)。HTTP/五SDK/MCP追平、历史慢尾/
+完整L3/production/全部N仍开放，未合主线/发布，execution_ready=false。

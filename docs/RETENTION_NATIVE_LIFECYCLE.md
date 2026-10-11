@@ -21,7 +21,12 @@ Rust/MCP见[客户端验证](RETENTION_SWITCH_CLIENT_VERIFICATION.md)。
 Failed废弃HTTP三入口，[137不同用例专项](RETENTION_HTTP_RECLAMATION_VERIFICATION.md)
 通过。0464 Rust SDK/MCP新规划/回收/废弃helper也已专项通过，见
 [客户端指南](RETENTION_RECLAMATION_CLIENT.md)及
-[161不同合同验证](RETENTION_RECLAMATION_CLIENT_VERIFICATION.md)；其他四语言新helper继续接线。
+[161不同合同验证](RETENTION_RECLAMATION_CLIENT_VERIFICATION.md)；0465/0466已补
+Python sync/async/TypeScript及Go/Java三helper，五SDK/MCP专项接线已齐全。
+0467新增独立公开原生catch-up，持有并可推进真实实例，直接供激活/回滚消费，
+另支持无WAL Active刷新；见[指南](RETENTION_NATIVE_CATCH_UP.md)及
+[339不同合同验证](RETENTION_NATIVE_CATCH_UP_VERIFICATION.md)。HTTP/五SDK/MCP
+追平入口、完整生产认证仍开放。
 
 ## 调用合同
 
@@ -119,7 +124,7 @@ WAL前失败不新增耐久切换；WAL开始后错误或unwind会fence数据库
 使用`Database::reclaim_retention_generations`回收Retired，或独立的
 `discard_failed_retention_generations`废弃Failed。必须由可信system管理
 宿主提供scope；HTTP三入口见[网络用法](RETENTION_HTTP_RECLAMATION.md)，
-五SDK/显式MCP新helper尚待接线。
+五SDK/显式MCP新helper已专项接线，见[最新Go/Java验证](RETENTION_GO_JAVA_RECLAMATION_VERIFICATION.md)。
 不是自动过期清理，也不会purge quarantine。
 
 先从已有目录页revision或health.catalog_revision读取观察值，显式选择
