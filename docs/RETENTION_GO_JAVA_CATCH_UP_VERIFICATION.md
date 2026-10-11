@@ -77,6 +77,12 @@ L2 04:08:15～04:10:38为143秒；Go test含guard2.036秒，race另计；Java
 E2E恢复包含复制/单class编译/六链与结果门禁47秒，新链harness4.31秒。
 审批等待、编译和执行分开，不据此推断总测试占比或数据库性能提升。
 
+文档候选b9a6deef收尾handle87104于04:18:00 UTC终态0：独立ledger逐个
+实际命名结果去重1045（含独立TLS四份stdout及六精确harness结果），复核
+源码行为无差异、正式文档/架构/diff与原程序/SDK SHA；制品归档和ledger
+SHA在`adr-0473-postflight/artifacts.sha256`。仅文档变化不重复SDK模块或
+E2E，也不将日志清单核验计为新合同或全产品生产验收。
+
 五SDK/MCP本组七入口现已接齐，但原native两期限失败/历史paged慢尾根因、
 稳定全26/全SDK/workspace/production L3及全部N、双原生/互换/真实模型/
 质量/物理HDD/30对性能/RSS/P99/安全/长稳仍开放。未合主线或发布，
