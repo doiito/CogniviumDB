@@ -79,6 +79,7 @@ fn scrub(workspace: &MemoryWorkspace, records: u64) {
 
 #[test]
 fn resident_and_multi_run_have_identical_final_bytes_and_full_scrub() {
+    let _physical_build_permit = crate::test_load_admission::physical_build_permit();
     let opens = Arc::new(AtomicUsize::new(0));
     let source = profiled((0..17).rev().map(record).collect(), opens.clone());
     let mut resident_policy = policy();
@@ -100,6 +101,7 @@ fn resident_and_multi_run_have_identical_final_bytes_and_full_scrub() {
 
 #[test]
 fn empty_source_is_actually_rescanned_and_emits_valid_empty_pair_without_sort_io() {
+    let _physical_build_permit = crate::test_load_admission::physical_build_permit();
     let opens = Arc::new(AtomicUsize::new(0));
     let source = profiled(vec![], opens.clone());
     let mut workspace = MemoryWorkspace::default();
@@ -137,6 +139,7 @@ impl RetentionExternalRecordSource for ChangedSource {
 
 #[test]
 fn changed_empty_count_duplicate_or_table_fail_before_any_final_emission() {
+    let _physical_build_permit = crate::test_load_admission::physical_build_permit();
     for (before, after) in [
         (vec![], vec![record(0)]),
         (vec![record(0)], vec![]),

@@ -21,6 +21,7 @@ serde_json = "1.0.151"
 [dev-dependencies]
 cognivium-index-artifact-local = { path = "../index-artifact-local" }
 cognivium-resource-governor = { path = "../resource-governor" }
+cognivium-testkit = { path = "../testkit" }
 tempfile = "3.27.0"
 
 [lints]

@@ -306,6 +306,7 @@ fn profiled_table(
 
 #[test]
 fn unordered_multi_run_source_builds_and_reopens_without_a_second_spool() {
+    let _physical_build_permit = crate::test_load_admission::physical_build_permit();
     let opens = Arc::new(AtomicUsize::new(0));
     let source = profiled((0..17).rev().map(record).collect(), opens.clone());
     assert_eq!(opens.load(Ordering::Relaxed), 1);
@@ -394,6 +395,7 @@ fn unordered_multi_run_source_builds_and_reopens_without_a_second_spool() {
 
 #[test]
 fn recomputable_and_durable_runs_emit_identical_artifacts_with_exact_sync_receipts() {
+    let _physical_build_permit = crate::test_load_admission::physical_build_permit();
     let build = |durability| {
         let opens = Arc::new(AtomicUsize::new(0));
         let source = profiled((0..5).rev().map(record).collect(), opens.clone());
@@ -501,6 +503,7 @@ fn recomputable_and_durable_runs_emit_identical_artifacts_with_exact_sync_receip
 
 #[test]
 fn duplicate_and_insufficient_combined_memory_fail_before_final_output() {
+    let _physical_build_permit = crate::test_load_admission::physical_build_permit();
     let opens = Arc::new(AtomicUsize::new(0));
     let source = profiled(vec![record(1), record(1)], opens.clone());
     let config = config();
@@ -604,6 +607,7 @@ fn duplicate_and_insufficient_combined_memory_fail_before_final_output() {
 
 #[test]
 fn four_table_external_generation_is_sequential_and_tracker_complete() {
+    let _physical_build_permit = crate::test_load_admission::physical_build_permit();
     let opens = Arc::new(AtomicUsize::new(0));
     let source = |table| {
         profiled_table(

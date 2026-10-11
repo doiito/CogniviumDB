@@ -167,12 +167,14 @@ struct Fixture {
     wire: Vec<u8>,
     deadline: Deadline,
     _root: tempfile::TempDir,
+    _physical_build_permit: crate::test_load_admission::PhysicalBuildPermit,
 }
 impl Fixture {
     fn new(empty: bool, io_bytes: u64) -> Self {
         Self::with_sort_mode(empty, io_bytes, false)
     }
     fn with_sort_mode(empty: bool, io_bytes: u64, external: bool) -> Self {
+        let physical_build_permit = crate::test_load_admission::physical_build_permit();
         let root = tempfile::Builder::new()
             .prefix(".retention-factory-")
             .tempdir_in(std::env::current_dir().unwrap())
@@ -263,6 +265,7 @@ impl Fixture {
             wire,
             deadline,
             _root: root,
+            _physical_build_permit: physical_build_permit,
         }
     }
     fn request(&self) -> RetentionBuildRequest<'_> {
@@ -289,6 +292,7 @@ impl Fixture {
 
 #[test]
 fn recomputable_runs_require_an_explicit_fixed_authority_restart_contract() {
+    let _physical_build_permit = crate::test_load_admission::physical_build_permit();
     let root = tempfile::Builder::new()
         .prefix(".retention-recomputable-capability-")
         .tempdir_in(std::env::current_dir().unwrap())

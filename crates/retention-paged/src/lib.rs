@@ -13,6 +13,8 @@ mod source;
 #[cfg(test)]
 mod test_io_errors;
 #[cfg(test)]
+mod test_load_admission;
+#[cfg(test)]
 mod test_stage_trace;
 
 pub use source::{
