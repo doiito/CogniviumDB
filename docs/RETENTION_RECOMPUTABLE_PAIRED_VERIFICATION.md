@@ -4,7 +4,8 @@
 - ADR：[ADR-0481](adr/0481-recomputable-run-paired-acceptance.md)
 - 设计提交：`184e60f7`
 - 实现提交：`8b7879ec`
-- 结论：测量合同、物理收据及持久盘smoke通过；formal/N未执行，默认保持Durable
+- formal冻结源码：`f281ffea445fd2fff41b0ee157f7accb316c6a50`
+- 结论：软件与180 actor production formal完整；数值候选被拒绝，默认保持Durable
 
 ## 实现与不变量
 
@@ -58,16 +59,53 @@ replay key写死为`paired-build`，新actor使用另一key，因而正确得到
 物理/受治理I/O恒等式全部成立。external单对wall由1.891194898秒变为
 0.592211199秒（约-68.69%），但这只是debug smoke单样本。
 
+## Production formal
+
+在源码、runner、shape、阈值和资源帽冻结后，从干净提交`f281ffea`构建普通
+production lib-test。Cargo流证明`opt-level=3`、`debug_assertions=false`、
+`overflow_checks=true`、默认features及Rust/Cargo 1.98.1；实际程序SHA-256为
+`39a8f3848e54a6bcf8f400cff5242dd51d597405ade474acd2f4b75df2906533`。
+三类各30对、AB/BA交替共180个不同PID全部退出0，185帧series完整，runner
+用时141.15秒。180次均通过公开build、最终Store发布/重开、Ready WAL、四表
+查询、同key replay、FullArtifact和`Database::verify`。
+
+| case | Durable P50/P95 | Recomputable P50/P95 | 配对均值变化95% CI | wall门禁 | VmHWM门禁 |
+|---|---:|---:|---:|---:|---:|
+| empty | 201.779/267.356 ms | 229.355/317.614 ms | -4.58%～+34.26% | 失败 | 通过 |
+| linked-resident | 207.674/276.486 ms | 208.337/292.786 ms | -9.46%～+28.72% | 失败 | 通过 |
+| linked-external | 1,864.888/2,174.704 ms | 609.943/765.585 ms | -69.33%～-64.96% | 通过 | 通过 |
+
+每个external样本的物理收据都完全一致：created/verified 68、removed 64、
+workspace/owner 4、directory sync 8、parent sync 4、live峰值17个文件/14,800
+字节；Durable/Recomputable仅有file sync 72/4和skip 0/68的预期差异。
+受治理metadata operation为1555/1487，其余账本、最终八文件和语义输出逐对
+相同。三类Durable/Recomputable的VmHWM P95分别为23,625,728/23,543,808、
+24,334,336/24,469,504、25,559,040/25,559,040字节，均通过4 MiB门槛。
+
+正式运行启动前`I/O PSI full avg60=0.00%`，运行中最高30.60%，超过冻结的
+5%；主机也是非独占WSL2 Virtual Disk。因此离线工具正确以退出码2给出
+`io_pressure_eligible=false`、`numeric_candidate_pass=false`和
+`default_eligible=false`。这份退出码2表示完整有效series未获得数值资格，
+不是解析、actor或正确性失败。逐样本固定证据见
+[retention-recomputable-paired-0481.json](evidence/retention-recomputable-paired-0481.json)。
+
+证据SHA-256：Cargo JSON
+`941d5d0b4200d2c5295fb32da1ac88dca8b4fe48e0d37f4a28e851230b9e6d42`；
+原始formal JSONL
+`b28b37031aead0eff344970828c3dde3f7a68142c49d1703b356a5a0fb7d745a`；
+runner stdout
+`e05c43f9cccd47bc8820cf4131905413040748d5bf1c5a2f315e991873d05485`；
+离线输出
+`1caf937ceda492aef6c2aceba828b3f6fc4c02261fa7f12e30be64977f3ba457`。
+
 ## 当前裁决与开放门禁
 
-smoke启动时`I/O PSI full avg60=4.71%`，系列中升至7.03%，超过冻结的5%；
-主机还是非独占WSL2 Virtual Disk。离线输出因此为
-`io_pressure_eligible=false`、`numeric_candidate_pass=false`和
-`default_eligible=false`。没有执行普通production干净程序的三类各30对，
-也没有因单样本调整阈值、轮次、deadline、fan-in或资源帽。
+smoke与formal都保留原始结果；formal没有因高压、控制组失败或external通过
+而删除样本、调整阈值、轮次、deadline、fan-in或资源帽，也没有自动重跑。
+它关闭“本机普通production 30对未执行”缺口，但没有获得本机数值候选资格。
 
-默认继续是Durable。尚需一次冻结干净production artifact的180 actor formal，
-然后才可进入目标物理HDD cold/warm/mixed、独占主机、原生x86-64/ARM64、
+默认继续是Durable。尚需目标物理HDD cold/warm/mixed、独占主机、原生
+x86-64/ARM64、
 双向互产互读、规模/RSS/P99、前台干扰、设备断电、完整最终发布故障、安全、
 fuzz、长稳及全L3/N。以上完成前`execution_ready=false`；本轮未上云、合主线
 或发布。

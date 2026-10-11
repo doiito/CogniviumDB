@@ -1,7 +1,8 @@
 # ADR-0481：可重算Retention run的真实配对验收
 
-- 日期：2026-10-11；状态：软件实现及L1/L2已验证，formal/N待执行
+- 日期：2026-10-11；状态：软件实现及L1/L2已验证，formal已执行但数值候选拒绝，N待执行
 - 基线5c8abfb1；设计提交184e60f7；实现提交8b7879ec
+- formal冻结源码提交f281ffea
 - 承接ADR-0480软件正确性，不复用0479 trace推算收益
 
 ## 目标与候选冻结
@@ -87,6 +88,28 @@ series，并独立重算P50/P95/P99和固定2000次配对bootstrap均值变化95
 保留默认Durable，不调bootstrap seed、阈值或case。RSS门槛的4 MiB是进程
 采样噪声上限，不取代后续cgroup/规模RSS硬门禁。
 
+## Formal裁决
+
+冻结提交`f281ffea`以普通production profile生成干净lib-test程序，实际
+`opt-level=3`、`debug_assertions=false`、Rust/Cargo 1.98.1，程序SHA-256为
+`39a8f3848e54a6bcf8f400cff5242dd51d597405ade474acd2f4b75df2906533`。
+三类各30对共180个不同PID全部退出0，series为185帧、`complete=true`，
+Rust runner用时141.15秒；公开build、最终重开、八文件、查询、replay、
+FullArtifact和`Database::verify`全部通过。external 30次均精确观察到
+Durable/Recomputable file sync 72/4、skip 0/68、metadata operation
+1555/1487，其他物理计数与数据I/O相同。
+
+external的P50由1.864888102秒降至0.609942603秒，P95由2.174704003秒降至
+0.765585199秒；配对均值相对变化95%区间为[-69.33%, -64.96%]，主效果门槛
+通过。empty控制的区间上界为+34.26%、P95回退18.80%；resident控制的区间
+上界为+28.72%、P95回退5.90%，均未通过冻结的无run回归门槛。三类VmHWM
+P95均通过4 MiB噪声门槛，但`I/O PSI full avg60`由启动前0.00%升至最高
+30.60%，故`io_pressure_eligible=false`。严格离线工具以退出码2输出
+`numeric_candidate_pass=false`和`default_eligible=false`；这是有效但被拒绝
+的正式结果，不自动重跑、不删除样本，也不将external的显著收益外推为默认
+资格。逐样本结果见
+[固定证据](../evidence/retention-recomputable-paired-0481.json)。
+
 ## 模块与验证调度
 
 实现保持模块化：通用观察类型在`retention-runtime/build_contract.rs`；Paged
@@ -102,7 +125,8 @@ L1先覆盖checked聚合、未知/Replay为None、成功progress透传、内部�
 不重跑180臂、全SDK/26E2E或完整workspace。冻结干净production artifact后
 才执行一次formal 180臂并离线裁决。
 
-本机通过后仍需目标物理HDD cold/warm/mixed、独占主机、原生x86-64与ARM64、
+本机formal已执行但因控制组和PSI门槛被拒绝。仍需目标物理HDD
+cold/warm/mixed、独占主机、原生x86-64与ARM64、
 双向互产互读、规模/RSS/P99、前台干扰、设备断电、完整最终发布故障、安全/
 fuzz/长稳及全L3/N。完成前默认保持Durable，`execution_ready=false`；不专门
 清盘、上云、合主线或发布，原完整产品目标不缩减。

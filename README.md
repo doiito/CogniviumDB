@@ -9,8 +9,10 @@ Retention构建新增显式可选的有界耐久合批，冻结原存储与资�
 P95回退，整体数值门槛未通过，默认不变；完整样本、RSS及硬件边界见
 [配对验证](docs/RETENTION_PUBLICATION_PAIRED_VERIFICATION.md)。
 可重算中间run现已增加provider-neutral物理观察及独立真实Engine配对裁决器；
-持久盘6/6 smoke证明68次run sync与metadata差分、八文件和查询恒等式，但
-共享盘PSI越过冻结上限且不是production formal，数值与默认资格均未通过。
+干净production三类各30对共180 actor完整，external P95由2.175秒降至
+0.766秒且95%区间为-69.33%～-64.96%，68次run sync与metadata差分、八文件
+和查询恒等式成立；但两个无run控制组未过冻结回归线，运行中PSI越过上限，
+数值与默认资格仍未通过。
 边界和原始证据摘要见[可重算配对验证](docs/RETENTION_RECOMPUTABLE_PAIRED_VERIFICATION.md)。
 
 Retention目录已增加Engine/HTTP有界分页、单代metadata和health读取，要求
@@ -220,9 +222,9 @@ Memory。报告介质是持久ext4 Virtual Disk且重开physical read为0，因�
 
 ADR-0135～0151段落末尾的“原子worker未完成”是其阶段性结论；当前状态由ADR-0152/0153及[worker验证记录](docs/ARTIFACT_RETENTION_WORKER_VERIFICATION.md)取代：原子worker与Deletion Intent已经交付，尚未完成的是六个物理域proof、物理artifact backup回收及物理HDD/ARM64认证。
 
-[ADR-0480](docs/adr/0480-plan-bound-recomputable-sort-runs.md)为Retention固定authority构建增加显式、计划绑定的可重算中间run策略。默认仍为Durable且保持既有计划/外排摘要；只有声明固定authority全量重建能力的物理调用方才能启用Recomputable。该模式只跳过已完整flush并重开验证的私有run同步，owner/root以及最终八文件、Manifest、FullArtifact和Ready WAL耐久不变；精确sync/skip收据、故障后清理重建和最终字节等价已经通过软件L1/L2及ARM64交叉门禁。当前开关仍是受控opt-in，新的30对、物理HDD、原生双架构、规模/RSS/P99、断电和长稳未完成，不能据此切换默认或宣称发布就绪，详见[专项验证](docs/RETENTION_RECOMPUTABLE_RUNS_VERIFICATION.md)。
+[ADR-0480](docs/adr/0480-plan-bound-recomputable-sort-runs.md)为Retention固定authority构建增加显式、计划绑定的可重算中间run策略。默认仍为Durable且保持既有计划/外排摘要；只有声明固定authority全量重建能力的物理调用方才能启用Recomputable。该模式只跳过已完整flush并重开验证的私有run同步，owner/root以及最终八文件、Manifest、FullArtifact和Ready WAL耐久不变；精确sync/skip收据、故障后清理重建和最终字节等价已经通过软件L1/L2及ARM64交叉门禁。当前开关仍是受控opt-in；后续30对formal已执行但数值候选被拒绝，物理HDD、原生双架构、规模/RSS/P99、断电和长稳仍未完成，不能据此切换默认或宣称发布就绪，详见[专项验证](docs/RETENTION_RECOMPUTABLE_RUNS_VERIFICATION.md)。
 
-[ADR-0481](docs/adr/0481-recomputable-run-paired-acceptance.md)新增不进入持久/wire身份的物理构建观察、独立AB/BA进程矩阵和有界离线裁决。当前仅完成持久Virtual Disk上的六臂debug smoke；虽然external单对较快且68次metadata差分精确成立，I/O PSI资格失败、正式180 actor与全部硬件门禁未执行，故默认仍为Durable，详见[配对验证](docs/RETENTION_RECOMPUTABLE_PAIRED_VERIFICATION.md)。
+[ADR-0481](docs/adr/0481-recomputable-run-paired-acceptance.md)新增不进入持久/wire身份的物理构建观察、独立AB/BA进程矩阵和有界离线裁决。冻结production程序的三类各30对共180 actor已经完整执行；external效果和68次metadata差分成立，但空集/驻留控制组与I/O PSI资格失败，离线裁决拒绝数值候选，全部硬件门禁仍开放，故默认仍为Durable，详见[配对验证](docs/RETENTION_RECOMPUTABLE_PAIRED_VERIFICATION.md)。
 
 [ADR-0086](docs/adr/0086-versioned-memory-retrieval-indexes.md)冻结并实现了Memory独立domain、历史authority、`memory-fulltext`/`memory-temporal`可替换索引和text/agent/kind/event-time联合检索。持久虚拟ext4的100k production A/B在默认2 GiB Provider子池中完成构建、发布和重开；选择性current查询P95相对authority scan加速43.95倍、复核0.1%行，构建内存峰值从旧模型的27.51 GB降为1.67 GB。原始不利原型和最终30对样本均保留在[验证记录](docs/MEMORY_RETRIEVAL_VERIFICATION.md)。该结果是warm resident路径，1m/低选择率/干扰、物理HDD和原生ARM64性能仍保持开放。
 

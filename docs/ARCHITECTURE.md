@@ -48,6 +48,7 @@ HDD profile、资源账本与内核边界见 [ADR-0048](adr/0048-hdd-profile-and
 [ADR-0480](adr/0480-plan-bound-recomputable-sort-runs.md)把中间run耐久性收敛为External Sort计划SPI，而不是在Retention里复制排序实现。`Durable`是所有消费者的默认；`Recomputable`只允许固定authority、可重扫且重启时全量重建的Retention物理adapter显式选择。执行层仅在完整flush后跳过run文件同步，仍重开并完成CRC/BLAKE3/shape验证；owner/root同步和最终Store发布链不变。计划摘要、运行收据及Retention run-chain摘要同时绑定非默认策略和精确skip数，projection migration明确拒绝该模式。策略定义、telemetry、workspace执行、Retention能力证明与Engine配置/CLI分别位于独立模块，未向`engine.rs`堆叠实现。
 
 [ADR-0481](adr/0481-recomputable-run-paired-acceptance.md)再把一次物理构建观察定义为provider-neutral固定宽合同：Provider可返回`None`，Paged只在四表计划/收据复核后checked聚合，Engine仅在进程内build progress透传，durable receipt、Catalog、Manifest、HTTP/OpenAPI/SDK与format均不承载该执行指标。真实测量位于既有`paired_perf`的独立子模块，并复用fixture/copy/query验证；Linux PSI与leaf block stat位于testkit，严格离线裁决位于独立工具。旧0478发布策略矩阵和`engine.rs`均未扩张。
+冻结production程序的180 actor formal已完整证明外排路径每次精确跳过68个run sync且最终身份/语义不变；共享Virtual Disk的PSI和两个无run控制组门槛失败，因此该结果没有改变默认Durable或发布资格。
 
 [ADR-0142](adr/0142-durable-authority-retention-projection.md)把上述source连接到磁盘权威而不穿透Provider布局。Engine authority port以对象安全visitor复用Storage的256行类型批扫描，只允许current durable head，并在每行前检查deadline及校验对象身份/版本。一次capture的`Arc` capability同时拥有epoch-2 coverage head/digest和四表profile/execution source；schedule/chunk各顺扫Resource域，evidence/claim分别顺扫对应域，任何阶段都不依赖Engine State HashMap或全表集合。legacy class-only Artifact不可调度，未绑定旧Evidence忽略，Claim按全部Evidence关系展开且仅Verified/Contested标记可过期。父Artifact存在性、最终八文件读回及跨表关系证明仍属于后续`FullArtifact`阶段。
 

@@ -72,16 +72,16 @@ target/TMPDIR，不把`/tmp` tmpfs结果当磁盘证据。
 
 ## 当前裁决与开放门禁
 
-后续ADR-0481已经交付独立性能A/B基础设施及6个debug smoke actor；它实际
-证明68次metadata差分，但系列I/O PSI越过5%且不是production 30对，离线
-裁决仍为numeric/default false，见
+后续ADR-0481已经交付独立性能A/B基础设施，并完成6个debug smoke及冻结
+production三类各30对、180个actor。external正式区间全负且P95改善64.80%，
+68次metadata差分在30次样本中精确成立；但两个无run控制组及系列I/O PSI
+门槛失败，离线裁决仍为numeric/default false，见
 [配对记录](RETENTION_RECOMPUTABLE_PAIRED_VERIFICATION.md)。因此仍不能根据
-逻辑sync或单样本推导P95、RSS或HDD收益，也不能把0479的strace累计耗时直接
-相减。生产默认继续是Durable；0478的Batched最终同步数值失败保持原结论。
+共享Virtual Disk结果推导物理HDD、原生双架构或发布SLO，也不能把0479的
+strace累计耗时直接相减。生产默认继续是Durable；0478的Batched最终同步
+数值失败保持原结论。
 
-默认资格需要另一个先行设计冻结普通production程序、Immediate最终发布、
-30对交替顺序、source/artifact/收据身份、RSS/process-I/O和skip见证，再比较
-Durable Immediate与Recomputable Immediate。目标物理HDD、原生x86-64与
+本机上述正式比较已执行且被拒绝，不自动重跑。目标物理HDD、原生x86-64与
 ARM64、双向互产互读、规模/RSS/P99、混合前台干扰、设备断电、完整最终
 发布故障、安全/fuzz/长稳及全L3/N仍是硬门禁。以上完成前
 `execution_ready=false`，显式开关只用于受控验证。

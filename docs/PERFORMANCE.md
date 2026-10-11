@@ -820,11 +820,21 @@ file sync为72/4、skip为0/68，受治理metadata operation为1555/1487，差�
 精确68。最终八文件、Manifest、查询、replay、FullArtifact与其余数据I/O
 账本相同，策略绑定publication digest按设计不同。
 
-该结果不是性能通过：它只有一对、是debug程序、主机非独占且设备为Virtual
-Disk，系列中的`/proc/pressure/io full avg60`从4.71%升至7.03%，超过冻结
-上限5%。离线工具明确输出`numeric_candidate_pass=false`和
-`default_eligible=false`。普通production干净程序三类各30对、目标物理HDD
-及原生双架构复验仍未执行，不能引用-68.69%单样本作为发布SLO或默认依据。
+后续冻结提交`f281ffea`的普通production程序完成三类各30对、180个独立
+actor。external P50/P95由1.864888102/2.174704003秒降至
+0.609942603/0.765585199秒，配对均值相对变化95%区间为
+[-69.33%, -64.96%]；30次都精确减少68个run file sync及68个metadata
+operation，且正确性、数据I/O和VmHWM门槛通过。empty控制的区间上界+34.26%、
+P95回退18.80%，resident控制的区间上界+28.72%、P95回退5.90%，均未通过
+冻结的无run门槛。
+
+该formal仍不是性能通过：启动前`I/O PSI full avg60=0.00%`，运行中最高
+30.60%，主机非独占且设备为Virtual Disk。离线工具以退出码2明确输出
+`io_pressure_eligible=false`、`numeric_candidate_pass=false`和
+`default_eligible=false`，没有挑样或自动重跑。结果强烈支持外排同步是有效
+优化点，但不能隔离共享宿主噪声，也没有目标物理HDD和原生双架构复验，不能
+作为发布SLO或默认依据；逐样本见
+[固定证据](evidence/retention-recomputable-paired-0481.json)。
 
 ## 长稳Authority双槽加速消融
 
