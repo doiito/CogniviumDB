@@ -262,9 +262,17 @@ ADR-0481把默认裁决基础设施作为独立功能单元：先实现provider-
 31、HTTP3、Python8和六臂持久盘smoke；功能稳定后一次strict Clippy、原
 ARM64 cross/static。首次smoke因夹具复用了错误replay key失败并保留，只
 参数化夹具后在新目录续跑；没有覆盖现场或重跑已有效模块。第二次6/6通过，
-但系列PSI超过5%，故只算软件/正确性smoke，不启动180臂formal、不据单样本
-切默认。后续须等共享盘压力满足前置条件，再用干净production artifact执行
-一次完整formal；不得按结果增加轮次、删样本或更改原期限/shape/帽。
+但系列PSI超过5%，故只算软件/正确性smoke，不据单样本切默认。后续冻结
+`f281ffea`的干净production artifact已执行一次三类各30对、180 actor formal；
+external主效果通过，但两个无run控制组和运行中PSI门槛失败，严格裁决退出2，
+numeric/default仍为false。没有增加轮次、删样本或更改原期限/shape/帽。
+
+ADR-0482把0475～0481定义为稳定功能批次并触发一次完整软件L3。设计先冻结
+workspace/all-target/all-feature、固定ARM64交叉、production、五SDK/C ABI/
+MCP合同、Retention 26项控制客户端、publication/legacy兼容、SDK/八配置daemon/
+MCP E2E顺序及单一持久证据根。该链只在设计提交后的干净HEAD执行一次；失败
+立即保留终态，不自动重跑同候选。0481 formal不重复，N层物理HDD、双原生、
+性能/RSS/P99、安全和长稳不由L3替代。
 
 现行完整quality重型反馈成本见[已记录的一轮](INTEGRATION_0401_VERIFICATION.md)：
 workspace执行62分49秒、production构建57分47秒，足以说明重型反馈成本。
