@@ -7,6 +7,9 @@ use cognivium_common::{
 use cognivium_resource_governor::{DeviceIoOperationReceipt, DeviceIoScopedOperation};
 use cognivium_testkit::phase::PhaseTimeline;
 
+mod sync_trace;
+pub(super) use sync_trace::write_identity as write_sync_identity;
+
 #[derive(Debug, Clone, Copy)]
 pub(super) struct BuildAccounts<'a> {
     pub memory: &'a SharedMemoryBudget,
@@ -36,6 +39,7 @@ impl BudgetCounters {
 
 #[derive(Debug, Clone, Copy)]
 struct BuildSnapshot {
+    wall_unix_ns: Option<u128>,
     failed: bool,
     deadline_remaining: Duration,
     memory: MemoryUsage,
@@ -48,6 +52,7 @@ struct BuildSnapshot {
 pub(super) struct BuildDiagnostics {
     timeline: PhaseTimeline<BuildSnapshot, 8>,
     capture_failed: bool,
+    sync_trace: bool,
     _reservation: MemoryReservation,
 }
 
@@ -55,10 +60,15 @@ const _: () = assert!(size_of::<BuildDiagnostics>() <= 4096);
 
 impl BuildDiagnostics {
     pub(super) fn new(memory: &SharedMemoryBudget) -> Result<Self> {
+        Self::with_sync_trace(memory, sync_trace::enabled())
+    }
+
+    fn with_sync_trace(memory: &SharedMemoryBudget, sync_trace: bool) -> Result<Self> {
         let reservation = memory.reserve(size_of::<Self>())?;
         Ok(Self {
             timeline: PhaseTimeline::new(),
             capture_failed: false,
+            sync_trace,
             _reservation: reservation,
         })
     }
@@ -70,6 +80,7 @@ impl BuildDiagnostics {
         failed: bool,
     ) {
         let result = self.timeline.capture(label, || BuildSnapshot {
+            wall_unix_ns: self.sync_trace.then(sync_trace::timestamp).flatten(),
             failed,
             deadline_remaining: accounts.deadline.remaining(),
             memory: accounts.memory.usage(),
@@ -115,6 +126,15 @@ impl BuildDiagnostics {
                 snapshot.source_work,
                 snapshot.verification
             )?;
+            if self.sync_trace {
+                sync_trace::write_phase(
+                    writer,
+                    mark.label,
+                    snapshot.wall_unix_ns,
+                    mark.elapsed,
+                    mark.capture_elapsed,
+                )?;
+            }
         }
         Ok(())
     }

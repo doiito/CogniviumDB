@@ -222,4 +222,31 @@ fn deferred_output_uses_owned_marks_and_writer_errors_are_not_panics() {
     assert_eq!(fixture.io.receipt().unwrap(), Default::default());
 }
 
+#[test]
+fn opt_in_wall_marks_leave_accounts_deadline_and_disabled_output_unchanged() {
+    let fixture = Fixture::new();
+    for enabled in [false, true] {
+        let mut diagnostics = BuildDiagnostics::with_sync_trace(&fixture.memory, enabled).unwrap();
+        let before_source = fixture.source.snapshot().unwrap();
+        let before_io = fixture.io.receipt().unwrap();
+        let before = sync_trace::timestamp().unwrap();
+        diagnostics.record("before", fixture.accounts(), false);
+        let after = sync_trace::timestamp().unwrap();
+        let snapshot = diagnostics.timeline.marks().next().unwrap().snapshot;
+        if enabled {
+            assert!((before..=after).contains(&snapshot.wall_unix_ns.unwrap()));
+        } else {
+            assert!(snapshot.wall_unix_ns.is_none());
+        }
+        let mut output = Vec::new();
+        diagnostics.write_to(&mut output).unwrap();
+        let text = std::str::from_utf8(&output).unwrap();
+        assert_eq!(text.contains("RETENTION_BUILD_SYNC_PHASE "), enabled);
+        assert_eq!(text.lines().count(), if enabled { 3 } else { 2 });
+        assert_eq!(fixture.source.snapshot().unwrap(), before_source);
+        assert_eq!(fixture.io.receipt().unwrap(), before_io);
+        assert_eq!(snapshot.deadline_remaining, Duration::MAX);
+    }
+}
+
 mod bench;

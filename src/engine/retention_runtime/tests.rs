@@ -556,6 +556,7 @@ fn persistent_artifact_is_scrubbed_caught_up_installed_and_reused_without_second
 
     // Exercise actual persisted authority reads through already-open handles.
     db.checkpoint().unwrap();
+    build_diagnostics::write_sync_identity(root.path());
     let build_memory = SharedMemoryBudget::new(512 * 1024 * 1024);
     let deadline = Deadline::after(Duration::from_secs(10));
     let source_work =
