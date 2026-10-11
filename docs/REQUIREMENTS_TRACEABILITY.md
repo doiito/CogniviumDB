@@ -4,6 +4,24 @@
 
 ## 当前状态摘要（2026-10-11）
 
+最新软件组合批次按[ADR-0485](adr/0485-retention-test-admission-stable-batch-l3.md)
+冻结`17ee06f8`并执行一次：preflight/L0/strict/完整测试编译通过，workspace
+默认并发在`cognivium-client`六项HTTP合同时因受限执行环境拒绝
+`TcpListener::bind(127.0.0.1:0)`而退出101；此前失败前缀38通过/0失败/2忽略，
+后续ARM64/production/SDK/E2E均未执行，见
+[终态](INTEGRATION_0485_VERIFICATION.md)。该harness未进入产品行为，不能把
+环境拒绝记为产品通过或失败，也不能续接。下一步已由
+[ADR-0486](adr/0486-loopback-capability-qualified-software-l3.md)先行设计：先用
+原SHA程序在获准本机loopback边界资格验证，再以带双向回环preflight的全新
+证据根完整执行，不上云、不降并发。
+
+此前[ADR-0483](adr/0483-l3-failure-separation-and-diagnosis.md)完成长路径
+test-only夹具修复及四项冻结程序隔离，[ADR-0484](adr/0484-retention-intensive-test-admission.md)
+实现容量2的有界FIFO测试准入并在默认并发Retention L2取得138通过/0失败/
+7忽略、peak active2/waiting9；生产deadline、资源帽和libtest默认线程未改。
+这些结果形成`17ee06f8`候选，但不覆盖0482或0485失败。所有物理HDD、双原生、
+规模/RSS/P99、安全和长稳N门禁保持开放，`execution_ready=false`。
+
 ADR-0481按184e60f7先设计、8b7879ec实现provider-neutral物理观察、Paged
 checked聚合、Engine进程内透传、独立真实配对actor/series和严格离线裁决。
 testkit35、runtime18、Paged129、Engine build31、HTTP3、Python8通过，strict

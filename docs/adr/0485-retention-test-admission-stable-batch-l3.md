@@ -1,6 +1,6 @@
 # ADR-0485：Retention测试准入稳定批次完整软件L3
 
-- 日期：2026-10-11；状态：先行设计，尚未执行
+- 日期：2026-10-11；状态：已执行，受限执行环境拒绝loopback，L3失败
 - 冻结候选：`17ee06f8821e5db0c32f4d6c5088bf0f7631079c`
 - 源码tree：`13c4b32c66521c884000f1af74169c446706f6b2`
 - 承接：ADR-0482失败、0483分层修复、0484有界并发准入
@@ -59,3 +59,20 @@ runner、工具、环境、源码manifest和各阶段stdout/stderr均记录SHA-2
 组合门禁。原生x86-64/ARM64、物理HDD、规模/RSS/P99、故障注入、断电、安全及
 24h/7d/30d长稳是独立N门禁；交叉编译不代替原生ARM64。L3前后默认仍为
 Durable，0481被拒绝的数值候选不得自动启用，`execution_ready=false`。
+
+## 执行终态
+
+唯一证据根`target/verification/integration-0485/software.9eKTw7s1`于
+14:19:02 UTC启动、14:25:43 UTC以101终止。preflight、L0、严格Clippy和
+完整测试编译通过；默认并发workspace在`cognivium-client`的六项HTTP合同
+同时尝试`TcpListener::bind(127.0.0.1:0)`时均收到`EPERM`，该harness为
+0通过/6失败，尚未进入HTTP协议或产品断言。此前完成的五个harness合计
+38通过/0失败/2忽略，只是失败前缀。
+
+runner没有跳过或软化socket合同，并按fail-fast停止；ARM64、production、
+SDK/ABI/MCP、Retention客户端、publication/legacy、八配置daemon E2E及最终
+复核均未执行。该环境失败不能改记产品通过或失败，也不能续接后续阶段；
+`software_l3_pass=false`、`execution_ready=false`。终态见
+[验证记录](../INTEGRATION_0485_VERIFICATION.md)和
+[结构化证据](../evidence/integration-0485-failure.json)。后续能力资格及新批次
+须遵循[ADR-0486](0486-loopback-capability-qualified-software-l3.md)。

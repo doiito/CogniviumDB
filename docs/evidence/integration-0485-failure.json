@@ -1,0 +1,81 @@
+{
+  "schema": 1,
+  "kind": "retention-test-admission-stable-batch-l3-failure",
+  "product_revision": "17ee06f8821e5db0c32f4d6c5088bf0f7631079c",
+  "product_tree": "13c4b32c66521c884000f1af74169c446706f6b2",
+  "control_revision": "a6f2fcf795fa16ca02aef664d34c9732aa9b83e2",
+  "control_tree": "b79050fd0aa7ae1a774fc74c2a99b360b1ef33a7",
+  "evidence_root_basename": "software.9eKTw7s1",
+  "runner_sha256": "b9118a10609838d98ca391c339c0ad5e272c028f678652c47b6d9127b3fdd0da",
+  "started_utc": "2026-10-11T14:19:02Z",
+  "terminal_utc": "2026-10-11T14:25:43Z",
+  "terminal_exit": 101,
+  "completed_stages": [
+    "preflight",
+    "fmt",
+    "architecture",
+    "formal-docs",
+    "gate-tools",
+    "strict-clippy",
+    "workspace-build"
+  ],
+  "failed_stage": {
+    "name": "workspace-tests",
+    "exit": 101,
+    "wall_seconds": 9.136,
+    "minimum_available_bytes": 212793073664,
+    "completed_harness_results": {
+      "result_lines": 6,
+      "passed": 38,
+      "failed": 6,
+      "ignored": 2
+    },
+    "failed_harness": {
+      "package": "cognivium-client",
+      "target": "http_contract",
+      "passed": 0,
+      "failed": 6,
+      "ignored": 0,
+      "wall_seconds": 0.02,
+      "failure_site": "crates/client/tests/http_contract.rs:15",
+      "failure": "TcpListener loopback bind returned OS EPERM before HTTP behavior"
+    }
+  },
+  "not_executed": [
+    "arm64-cross",
+    "production-build",
+    "production-artifacts",
+    "five-language-sdk",
+    "c-abi",
+    "mcp-contract",
+    "client-sdk-e2e",
+    "retention-control-26",
+    "publication-faults",
+    "legacy-writer",
+    "eight-daemon-e2e",
+    "mcp-e2e",
+    "final-verify"
+  ],
+  "frozen_test_binary": {
+    "path_basename": "http_contract-504e94ed38f19136",
+    "sha256": "3df938c07ab6a06081ca800667242983d5bc4016f838345eb8905a4591d57154",
+    "bytes": 79214720,
+    "tests": 6
+  },
+  "raw_evidence_sha256": {
+    "workspace_stdout": "3cc55aeb2cd8fa1d76db0a058ac1d56a942e2f831bcd385422e0c67c5ef08823",
+    "workspace_stderr": "c108ee02ccc97bbd784b744fca5e57c3b44aebb1da5e290c1a25e0282625c80a",
+    "stage_journal": "fb426fb3a3498e5ca8e459f89d7d073848ba2ca8c049228a700ddcda86c7fe8e",
+    "source_manifest": "0a6d61d0cd5e9047454a487df525fec16046ec2471011f47742772f9fe618fca",
+    "environment": "27cc8b02cd12722849eed4e3d1373ab48a77901cdad4647ee0aa5e40a864d4b4",
+    "workspace_build_cargo_json": "975365e02d1b832d70d169d05f4a83a6e39f0260cbeadfce85f42d5dafc44898",
+    "evidence_manifest": "1fd830bdd932dce322e4bc3e7efca5584105adb1e94dd84f51d33d9e656082b2"
+  },
+  "decision": {
+    "software_l3_pass": false,
+    "execution_ready": false,
+    "product_behavior_reached_by_failed_harness": false,
+    "same_evidence_resume_allowed": false,
+    "new_batch_requires_loopback_preflight": true
+  }
+}
