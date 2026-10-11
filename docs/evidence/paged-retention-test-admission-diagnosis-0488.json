@@ -1,0 +1,67 @@
+{
+  "schema": 1,
+  "kind": "paged-retention-test-load-isolation-diagnosis",
+  "control_revision": "96c32cc8d62feb8e549e437c087a1235a0eabf72",
+  "control_tree": "b402942fc34ec634f4e9f358abaa07c81d554ec2",
+  "product_revision": "17ee06f8821e5db0c32f4d6c5088bf0f7631079c",
+  "evidence_root_basename": "isolated.T5Cuyr4k",
+  "runner_sha256": "05fce278e4b7677d22e0f610bc1ef56ddfdbe973dd2bbd3bcb361eee4937b391",
+  "test_binary_sha256": "01b477fa6eb6df874f93260faf78b0d03003c864d7b08036da49bba12e1076c5",
+  "started_utc": "2026-10-11T23:16:00Z",
+  "test_started_utc": "2026-10-11T23:16:21Z",
+  "terminal_utc": "2026-10-11T23:16:24Z",
+  "terminal_exit": 0,
+  "stable_pressure_samples": [
+    {"avg10_percent": 0.0, "avg60_percent": 0.0},
+    {"avg10_percent": 0.0, "avg60_percent": 0.0},
+    {"avg10_percent": 0.0, "avg60_percent": 0.0}
+  ],
+  "test_result": {
+    "passed": 1,
+    "failed": 0,
+    "ignored": 0,
+    "filtered": 128,
+    "harness_seconds": 2.18,
+    "runner_wall_seconds": 3.036,
+    "minimum_available_bytes": 209390297088
+  },
+  "variants": [
+    {
+      "name": "resident",
+      "first_replay_elapsed_us": 11141,
+      "scope_start_elapsed_us": 952,
+      "first_replay_remaining_us": 989806,
+      "publication_error": "IO_OPERATION_DEADLINE",
+      "source_calls": 5,
+      "receipt_metadata_operations": 3,
+      "receipt_completed_write_bytes": 0,
+      "recovery_complete": true
+    },
+    {
+      "name": "external",
+      "first_replay_elapsed_us": 41889,
+      "scope_start_elapsed_us": 786,
+      "first_replay_remaining_us": 958890,
+      "publication_error": "IO_OPERATION_DEADLINE",
+      "source_calls": 5,
+      "receipt_metadata_operations": 12,
+      "receipt_completed_write_bytes": 68,
+      "recovery_complete": true
+    }
+  ],
+  "raw_evidence_sha256": {
+    "stage_journal": "47f1121bfde73e5099f48070ebc7f868db51bd6761255e854665bedb6ac13681",
+    "test_stdout": "c92785b904b1fb0c0163f5b3423c540f18839480f1e98faef9eff96d6146ca21",
+    "test_stderr": "3077916269185aaaee50510ffa185b8f9234a713cbc5f2cc9bb70b9d42ebd922",
+    "environment": "9336b80757b5ad759590585d101ff07660241a4e0ec6a6bafe6db430d86e09d8",
+    "evidence_manifest": "d8abc41445e65033b0d1ef1a2b6f157a754141c2c512439e783452ad0538ca00"
+  },
+  "decision": {
+    "isolated_contract_pass": true,
+    "full_harness_load_race_confirmed": true,
+    "test_only_admission_authorized": true,
+    "deadline_change_authorized": false,
+    "software_l3_pass": false,
+    "execution_ready": false
+  }
+}

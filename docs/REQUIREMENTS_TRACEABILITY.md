@@ -34,6 +34,12 @@ L0、strict及完整编译通过；workspace默认并发599.267秒后以1,861通
 阶段trace隔离一次，再决定完整crate物理构建test-only FIFO准入；不增加产品或
 测试deadline，不续接0487。
 
+ADR-0488 A已复用0487冻结程序一次隔离通过：resident/external分别在原期限
+尚余989,806/958,890 us时抵达第5次scan，均等到原期限到期、返回
+`IO_OPERATION_DEADLINE`并完成恢复；1通过/0失败，见
+[诊断记录](PAGED_RETENTION_TEST_ADMISSION_DIAGNOSIS.md)。由此确认完整harness
+负载竞态并授权B的crate内test-only FIFO准入；尚未实施或关闭0487失败。
+
 此前[ADR-0483](adr/0483-l3-failure-separation-and-diagnosis.md)完成长路径
 test-only夹具修复及四项冻结程序隔离，[ADR-0484](adr/0484-retention-intensive-test-admission.md)
 实现容量2的有界FIFO测试准入并在默认并发Retention L2取得138通过/0失败/

@@ -1,6 +1,6 @@
 # ADR-0488：Paged Retention测试负载准入
 
-- 日期：2026-10-12；状态：先行设计，尚未诊断或实施
+- 日期：2026-10-12；状态：A隔离诊断通过，B已授权尚未实施
 - 输入：ADR-0487 workspace唯一失败及冻结程序`01b477fa...1076c5`
 - 原则：保持生产deadline与默认libtest并发，消除test-only注入点的负载竞态
 
@@ -45,3 +45,19 @@ dev-dependency不进入production依赖图。若盘点发现无法证明所有�
 129通过/0失败并核对准入日志覆盖与peak active=1；随后strict Clippy、testkit
 回归、原ARM64交叉与架构/正式文档门禁。只有相关L2稳定后才能设计新完整L3，
 0487不能续接。所有N门禁和`execution_ready=false`不变。
+
+## A实施终态
+
+证据根`target/verification/adr-0488-diagnosis/isolated.T5Cuyr4k`于
+23:16:00 UTC启动，在full avg10/avg60连续三次0/0后，复用SHA匹配的0487
+程序执行一次；1通过/0失败/0忽略、128过滤，harness 2.18秒，runner 3.036秒。
+
+resident从`scope_start`到`first_replay`约10.2 ms，抵达时原期限剩余
+989,806 us；external约41.1 ms，剩余958,890 us。两者随后在同一第5次scan
+等到剩余为0，publication均返回`IO_OPERATION_DEADLINE`，source_calls=5；
+resident/external恢复均完成，原operation收据没有续期。该结果证明0487失败
+是完整harness负载下的注入点竞态，并授权按B实施；不改变0487失败终态。
+
+runner、stage journal、stdout/stderr及全部证据哈希见
+[诊断记录](../PAGED_RETENTION_TEST_ADMISSION_DIAGNOSIS.md)和
+[结构化证据](../evidence/paged-retention-test-admission-diagnosis-0488.json)。
