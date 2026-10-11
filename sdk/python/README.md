@@ -97,6 +97,46 @@ base only, not the current overlay/whole database. The 2048-byte success and 409
 transport/error limits also obey smaller client caps; partial/forged/over-budget proofs
 are rejected. Original `ServerError` diagnostics remain available explicitly.
 
+## Retention reclamation planning and explicit terminal commands
+
+Both clients expose `plan_retention_reclamation`, `reclaim_retention_generations` and
+`discard_failed_retention_generations` using dedicated system `retention.manage` credentials.
+Planning is advisory, not a lease, base-health proof or automatic deletion selection.
+
+```python
+from cogniviumdb import (
+    RetentionReclamationPlanRequest, RetentionReclaimRequest,
+    encode_retention_reclaim_request, decode_retention_reclaim_request,
+)
+
+page = client.plan_retention_reclamation(RetentionReclamationPlanRequest("reclaim_retired"))
+# Targets must be explicitly chosen by the application, not inferred from Eligible rows.
+saved_request = encode_retention_reclaim_request(RetentionReclaimRequest((1, 3), page.revision))
+key = "application-reclaim-001"
+# Reliably save saved_request, key and trusted identity before sending (no credential logging).
+outcome = client.reclaim_retention_generations(
+    decode_retention_reclaim_request(saved_request), idempotency_key=key,
+)
+```
+
+AsyncClient uses the same types with `await`. Failed-generation discard uses
+`RetentionDiscardFailedRequest` and the corresponding
+`encode_retention_discard_failed_request` / `decode_retention_discard_failed_request`.
+The helpers persist complete CAS/grace/default budgets, not credentials or atomic files.
+Generations must be an immutable tuple of 1..256 nonzero strictly ascending exact integers;
+requests/results are frozen. Explicit plan operation is required; opaque continuation is
+returned unchanged on the next request with the same policy. No automatic paging, sorting,
+deduplication, retry, CAS refresh or compensation occurs.
+
+Fresh `physical_progress` observes this attempt; replay returns the original receipt and
+`None` progress. Pending does not prove physical deletion completed. Timeout may follow a
+commit: explicitly confirm the complete original request and key, never guess new CAS/key.
+Concurrent commands can return `RETENTION_WRITE_BUSY`. Network timeout only tightens config,
+never rewrites business deadline. Plan response cap is min(client cap, requested output cap),
+terminal cap min(client cap,8192), before JSON decoding including errors/custom transports.
+See the [full guide](../../docs/RETENTION_LANGUAGE_RECLAMATION.md) and
+[scoped verification](../../docs/RETENTION_LANGUAGE_RECLAMATION_VERIFICATION.md).
+
 ## Explicit Retention management
 
 Management requires a separate credential with `retention.manage` and `system` scope.

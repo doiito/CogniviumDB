@@ -100,6 +100,46 @@ Success is capped at 2048 bytes, transport/error at 4096, also honoring smaller 
 caps; partial/forged/over-budget proofs are rejected. Original `ServerError` diagnostics
 are available explicitly, never an instruction to automatically retry.
 
+## Retention reclamation planning and explicit terminal commands
+
+`planRetentionReclamation`, `reclaimRetentionGenerations` and
+`discardFailedRetentionGenerations` require a dedicated system `retention.manage` credential.
+Planning is advisory, not a lease/health proof or automatic deletion selection.
+
+```typescript
+import { encodeRetentionReclaimRequest, decodeRetentionReclaimRequest } from "cogniviumdb";
+
+const page = await client.planRetentionReclamation({ operation: "reclaim_retired" });
+// Targets must be explicitly chosen by the application, not inferred from Eligible rows.
+const savedRequest = encodeRetentionReclaimRequest({
+  generations: [1n, 3n], expectedCatalogRevision: page.revision,
+});
+const key = "application-reclaim-001";
+// Reliably persist savedRequest, key and trusted identity before sending.
+const outcome = await client.reclaimRetentionGenerations(
+  decodeRetentionReclaimRequest(savedRequest), { idempotencyKey: key },
+);
+```
+
+Failed discard has corresponding `encodeRetentionDiscardFailedRequest` /
+`decodeRetentionDiscardFailedRequest` helpers. Complete normalized CAS/grace/limits are
+preserved; credentials and atomic file persistence remain the application's responsibility.
+All u64 values, including generation arrays/CAS/grace, require exact `bigint`; page/output
+bounds and deadlineMs are safe integer numbers. Closed own-data snapshots happen before
+await; getters, symbols, custom inherited fields, array holes and extended arrays are rejected.
+Results and nested arrays are actually frozen. Do not directly JSON.stringify bigint DTOs.
+
+Plan operation is required; pass opaque continuation back unchanged with the same policy.
+No automatic paging, sorting, deduplication, retry, CAS refresh or compensation occurs.
+Fresh `physicalProgress` is a this-attempt observation; replay returns the original receipt
+and `null` progress. Pending is not proof of completed deletion. Timeout/abort may follow
+commit: explicitly confirm the original complete request/key. Concurrent commands can
+return `RETENTION_WRITE_BUSY`. Options retain timeoutMs/signal without rewriting business
+deadline. Plan cap is min(client cap, requested output cap), terminal min(client cap,8192),
+before decoding including errors/custom transports. See the
+[full guide](../../docs/RETENTION_LANGUAGE_RECLAMATION.md) and
+[scoped verification](../../docs/RETENTION_LANGUAGE_RECLAMATION_VERIFICATION.md).
+
 ## Explicit Retention management
 
 Use a separate credential with `retention.manage` and `system` scope. Registration, build

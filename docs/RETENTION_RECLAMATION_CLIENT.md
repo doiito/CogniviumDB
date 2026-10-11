@@ -3,7 +3,8 @@
 三个入口均需要真正system作用域的`retention.manage`，不自动获得
 `retention.read`。HTTP合同见[接口指南](RETENTION_HTTP_RECLAMATION.md)，
 专项证据见[验证记录](RETENTION_RECLAMATION_CLIENT_VERIFICATION.md)。
-本单元已接通Rust SDK和显式MCP；其他四语言的新helper仍待接线。
+Rust SDK和显式MCP已接通；Python同步/异步及TypeScript后续也已专项交付，
+见[语言客户端指南](RETENTION_LANGUAGE_RECLAMATION.md)。Go/Java三个新helper仍待接线。
 
 ## Rust SDK
 

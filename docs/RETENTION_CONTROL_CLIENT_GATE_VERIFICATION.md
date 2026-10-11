@@ -4,7 +4,15 @@
 - 服务特性补充设计/配置反例6deeb054，最终实现/受测2f8edda4
 - 本工具单元L1/L2通过；尚未执行新production组合/完整L3或远程双原生；execution_ready=false
 
-当前ADR-0463扩为19项，新增普通daemon规划/回收/废弃及TERM重放组合，同一
+当前ADR-0465扩为21项，新增Python sync/async/TypeScript三入口、完整参数
+持久化、跨客户端与TERM原键重放，同一普通daemon及冻结SDK/显式运行时绑定。
+20工具及新旧四实际语言链专项通过，见[最新验证](RETENTION_LANGUAGE_RECLAMATION_VERIFICATION.md)。
+全21仍待稳定L3，不把清单、交叉编译或原14组合成功当全21实际执行。
+
+此前ADR-0464扩为20项，新增Rust SDK/MCP三入口及真实原键/TERM验证，19工具
+及新旧五实际链专项通过，见[验证](RETENTION_RECLAMATION_CLIENT_VERIFICATION.md)。
+
+此前ADR-0463扩为19项，新增普通daemon规划/回收/废弃及TERM重放组合，同一
 普通daemon绑定；18工具及新旧四HTTP专项通过。全19项组合仍待稳定L3，见
 [最新专项](RETENTION_HTTP_RECLAMATION_VERIFICATION.md)，不能以closed清单当实际执行。
 

@@ -83,6 +83,16 @@ ADR-0464接通Rust SDK/MCP三入口，inventory现20。L1精确合同收敛后�
 [记录](RETENTION_RECLAMATION_CLIENT_VERIFICATION.md)。全20/production/全SDK
 留稳定L3；下一语言接线只触发相关模块及入口E2E，原全部N不降级。
 
+ADR-0465接通Python sync/async与TypeScript三入口及完整参数持久化，inventory
+现21。L1反例/行为收敛后一次两个受影响SDK全模块L2，可复现包/离线安装、
+20工具与新旧四实际语言进程通过，378不同合同（49新/329相关），见
+[记录](RETENTION_LANGUAGE_RECLAMATION_VERIFICATION.md)。原共通scrub/write
+消费者在本L2覆盖；生产Engine/HTTP不变，以source diff/SHA复用普通daemon，
+root只编译新cfg(test)及相关strict/default/cross/static，不跑无影响Rust/MCP
+模块或全21运行。失败夹具只重测受影响链，不重复全模块；后续README变化
+仅重新验证受影响制品/静态，源码行为证据保留。Go/Java接线触发相应模块及
+新入口E2E；全21/全SDK/production和原全部N仍留稳定批次，不降低原门槛。
+
 现行verify.sh是完整产品验证入口，不适合作为每次小改动的默认命令；ci.yml
 仍对每次push和PR执行完整双原生quality。[已记录的一轮](INTEGRATION_0401_VERIFICATION.md)
 workspace执行62分49秒、production构建57分47秒，足以说明重型反馈成本。

@@ -1,6 +1,6 @@
 # ADR-0465：Python与TypeScript保留代际规划和终态
 
-- 日期：2026-10-11；状态：设计，待实施验证
+- 日期：2026-10-11；状态：Implemented，相关L1/L2通过，完整生产验收未完成
 - 基线：ed5dd28b；完整方案/全部生产门禁不缩减
 
 ## 计划及影响
@@ -76,3 +76,11 @@ write/switch/scrub三链，共4。全21/全SDK/production仅稳定L3，不能将
 只失效相关证据，不在中间补丁重复完整链。源码/runner冻结到handle终态。
 Rust1.98.1/原GCC14.2.0及交叉链、jobs2/incremental0、ext4 TMPDIR/8GiB保护；
 不改产品期限/帽/并发/样本、不专门清盘、不上云，不冒称物理HDD/双原生。
+
+## 实施结果
+
+686ea0be先设计，852db9af先记录旧surface缺失；6cc2ccc8实现模块与公共助手，
+后续只修测试类型/夹具并补实际进程，最终受测0de7352d。378不同合同通过
+（49新/329相关），两SDK全模块、可复现包/离线安装、20工具及4条实际语言
+进程通过；strict/default/原cross/static通过。21项closed inventory只验其中
+4项，不宣称全21/L3/N。详见[验证记录](../RETENTION_LANGUAGE_RECLAMATION_VERIFICATION.md)。
