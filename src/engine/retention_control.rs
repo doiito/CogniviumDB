@@ -1,5 +1,7 @@
 //! Public bounded control; algorithms and durable truth remain behind their SPIs.
 mod build;
+mod catch_up;
+pub use catch_up::{RetentionCatchUpReceipt, RetentionCaughtUpGeneration};
 mod fail;
 pub use build::{RetentionBuildFailure, RetentionBuildProgress, RetentionBuildReceipt};
 mod identity;

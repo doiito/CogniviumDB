@@ -14,6 +14,56 @@ pub(super) fn conflict() -> Error {
     }
 }
 
+pub(in crate::engine::retention_control) fn validate_limits(
+    db: &Database,
+    limits: cognivium_retention_control_api::RetentionSwitchLimits,
+) -> Result<usize> {
+    let config = db.config.retention_runtime;
+    let candidates = usize::try_from(limits.maximum_candidates).map_err(|_| conflict())?;
+    if limits.deadline_ms > config.open_timeout_millis
+        || candidates > config.open_candidate_budget
+        || limits.maximum_logical_io_bytes > config.open_io_budget_bytes
+        || limits.maximum_device_io_bytes > config.open_io_budget_bytes
+        || limits.maximum_metadata_operations > config.open_candidate_budget as u64
+        || limits.maximum_tail_commits > config.maximum_catch_up_commits
+    {
+        return Err(Error::InvalidInput(
+            "retention switch exceeds configured limits".into(),
+        ));
+    }
+    Ok(candidates)
+}
+
+pub(in crate::engine::retention_control) fn request_digest(
+    db: &Database,
+    tenant: &str,
+    key: &str,
+    request: RetentionSwitchRequest,
+    scope: &RetentionManageScope,
+    rollback: bool,
+) -> Result<String> {
+    write::validate_identity(tenant, key)?;
+    request.validate(rollback).map_err(write::invalid)?;
+    validate_limits(db, request.limits)?;
+    let limits = request.limits;
+    let values = [
+        request.generation,
+        request.expected_active.unwrap_or(0),
+        limits.maximum_candidates,
+        limits.maximum_logical_io_bytes,
+        limits.maximum_device_io_bytes,
+        limits.maximum_metadata_operations,
+        limits.maximum_tail_commits as u64,
+    ]
+    .map(u64::to_be_bytes);
+    Ok(write::digest(
+        scope,
+        if rollback { b"rollback" } else { b"activate" },
+        &values.each_ref().map(|value| value.as_slice()),
+        limits.deadline_ms,
+    ))
+}
+
 impl Database {
     pub(super) fn begin_retention_switch<'a>(
         &'a self,
@@ -24,41 +74,12 @@ impl Database {
         caller_deadline: Deadline,
         rollback: bool,
     ) -> Result<SwitchStart<'a>> {
-        write::validate_identity(tenant, key)?;
-        request.validate(rollback).map_err(write::invalid)?;
+        let digest = request_digest(self, tenant, key, request, scope, rollback)?;
         let limits = request.limits;
-        let config = self.config.retention_runtime;
         let candidates = usize::try_from(limits.maximum_candidates).map_err(|_| conflict())?;
-        if limits.deadline_ms > config.open_timeout_millis
-            || candidates > config.open_candidate_budget
-            || limits.maximum_logical_io_bytes > config.open_io_budget_bytes
-            || limits.maximum_device_io_bytes > config.open_io_budget_bytes
-            || limits.maximum_metadata_operations > config.open_candidate_budget as u64
-            || limits.maximum_tail_commits > config.maximum_catch_up_commits
-        {
-            return Err(Error::InvalidInput(
-                "retention switch exceeds configured limits".into(),
-            ));
-        }
         let deadline = write::deadline(caller_deadline, limits.deadline_ms)?;
         let metadata = self.reserve_retention_input(3 * 64 * 1024 + 16 * 1024)?;
         let response_memory = self.reserve_retention_input(1024)?;
-        let values = [
-            request.generation,
-            request.expected_active.unwrap_or(0),
-            limits.maximum_candidates,
-            limits.maximum_logical_io_bytes,
-            limits.maximum_device_io_bytes,
-            limits.maximum_metadata_operations,
-            limits.maximum_tail_commits as u64,
-        ]
-        .map(u64::to_be_bytes);
-        let digest = write::digest(
-            scope,
-            if rollback { b"rollback" } else { b"activate" },
-            &values.each_ref().map(|value| value.as_slice()),
-            limits.deadline_ms,
-        );
         let guard = self.try_lock_commit()?;
         deadline.check().map_err(|_| Error::DeadlineExceeded)?;
         if let Some(transaction) = self.integration_replay_for_request(tenant, key, &digest)? {

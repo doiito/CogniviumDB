@@ -117,7 +117,14 @@ gate_reject_matches 'architecture violation: retention runtime depends on a phys
 gate_reject_matches 'architecture violation: retention Engine state/config/open must use the factory SPI' \
   -n 'cognivium_retention_paged|PagedRetention' \
   src/engine/retention_runtime/state.rs src/engine/retention_runtime/config.rs \
-  src/engine/retention_runtime/open.rs src/engine/retention_runtime/candidate.rs
+  src/engine/retention_runtime/open.rs src/engine/retention_runtime/candidate.rs \
+  src/engine/retention_runtime/state/refresh.rs
+
+gate_reject_matches 'architecture violation: catch-up bypasses candidate/provider lifecycle SPI' \
+  -n 'cognivium_retention_paged|PagedRetention|LocalArtifactStore|std::fs::|fs::remove|\.records\(' \
+  src/engine/retention_control/catch_up.rs \
+  src/engine/retention_control/catch_up/consume.rs \
+  src/engine/retention_control/catch_up/response.rs
 
 gate_reject_matches 'architecture violation: terminal control bypasses provider or artifact resource SPI' \
   -n 'cognivium_retention_paged|PagedRetention|LocalArtifactStore|std::fs::|fs::remove' \

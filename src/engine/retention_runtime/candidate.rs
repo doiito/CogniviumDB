@@ -15,6 +15,12 @@ pub(in crate::engine) struct CertifiedRetentionSwitch {
     pub(super) candidate: OpenedRetentionCandidate,
 }
 
+/// Nonprospective observed prefix, certified without inventing a WAL event.
+#[must_use]
+pub(in crate::engine) struct CertifiedRetentionRefresh {
+    pub(super) candidate: OpenedRetentionCandidate,
+}
+
 pub(super) fn immutable_identity(record: &RetentionGenerationRecord) -> Result<[u8; 32]> {
     let mut writer = DigestWriter::default();
     serde_json::to_writer(
@@ -33,6 +39,27 @@ pub(super) fn immutable_identity(record: &RetentionGenerationRecord) -> Result<[
 }
 
 impl OpenedRetentionCandidate {
+    pub(in crate::engine) fn certify_refresh(
+        mut self,
+        repository: &dyn AuthorityRepository,
+        memory: &SharedMemoryBudget,
+        budget: &ResourceBudget,
+    ) -> Result<CertifiedRetentionRefresh> {
+        self.catalog_record
+            .validate_for_open(RetentionOpenState::Active, self.durable_head)
+            .map_err(super::open::runtime_error)?;
+        let prefix = self.prefix.take().ok_or_else(invalid_prefix)?;
+        prefix.certify_observed(
+            repository,
+            &self.provider,
+            memory,
+            immutable_identity(&self.catalog_record)?,
+            self.durable_head,
+            budget,
+        )?;
+        Ok(CertifiedRetentionRefresh { candidate: self })
+    }
+
     pub(in crate::engine) fn advance(
         &mut self,
         repository: &dyn AuthorityRepository,

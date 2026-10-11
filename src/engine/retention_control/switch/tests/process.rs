@@ -13,6 +13,7 @@ const POINT: &str = "COGNIVIUM_SWITCH_CHILD_POINT";
 const MODE: &str = "COGNIVIUM_SWITCH_CHILD_MODE";
 const ROLLBACK: &str = "COGNIVIUM_SWITCH_CHILD_ROLLBACK";
 const MARKER: &str = "COGNIVIUM_SWITCH_CHILD_MARKER";
+const PREPARED: &str = "COGNIVIUM_SWITCH_CHILD_PREPARED";
 const CHILD: &str = "engine::retention_control::switch::tests::process::switch_process_child";
 
 fn invoke(db: &Database, rollback: bool) -> RetentionWriteReceipt {
@@ -42,6 +43,50 @@ fn switch_process_child() {
     let rollback = std::env::var(ROLLBACK).unwrap() == "true";
     let exit = std::env::var(MODE).unwrap() == "exit";
     let marker: std::path::PathBuf = std::env::var_os(MARKER).unwrap().into();
+    if std::env::var(PREPARED).as_deref() == Ok("true") {
+        let manage = scope();
+        let caught = db
+            .catch_up_retention_generation(
+                "system",
+                &crate::RetentionCatchUpRequest {
+                    generation: 1,
+                    limits: Default::default(),
+                },
+                &manage,
+                Deadline::unbounded(),
+            )
+            .unwrap();
+        if index == FaultPoint::APPEND.len() {
+            let hook: FaultController<u8> = FaultController::default();
+            if exit {
+                hook.arm(1, 1, FaultAction::Exit).unwrap();
+            } else {
+                hook.arm_pause(1, 1, marker, b"verified-catch-up-candidate".to_vec())
+                    .unwrap();
+            }
+            hook.hit(1).unwrap();
+            panic!("prepared interruption must terminate child");
+        }
+        let hook = db.wal_faults().unwrap();
+        if exit {
+            hook.arm(FaultPoint::APPEND[index], 1, FaultAction::Exit)
+                .unwrap();
+        } else {
+            hook.arm_pause(
+                FaultPoint::APPEND[index],
+                1,
+                marker,
+                b"prepared-wal-paused".to_vec(),
+            )
+            .unwrap();
+        }
+        let result = if rollback {
+            caught.rollback("process-switch", 2, &manage)
+        } else {
+            caught.activate("process-switch", None, &manage)
+        };
+        panic!("prepared WAL interruption must terminate child: {result:?}");
+    }
     if index == FaultPoint::APPEND.len() {
         let manage = scope();
         let req = request(1, rollback.then_some(2));
@@ -89,6 +134,10 @@ fn switch_process_child() {
 
 #[test]
 fn native_activate_and_rollback_all_append_and_candidate_exit_term_kill_recover_exactly_once() {
+    run_matrix(false);
+}
+
+pub(in crate::engine::retention_control) fn run_matrix(prepared: bool) {
     for rollback in [false, true] {
         for index in 0..=FaultPoint::APPEND.len() {
             for mode in ["exit", "term", "kill"] {
@@ -111,6 +160,7 @@ fn native_activate_and_rollback_all_append_and_candidate_exit_term_kill_recover_
                     .env(MODE, mode)
                     .env(ROLLBACK, rollback.to_string())
                     .env(MARKER, &marker)
+                    .env(PREPARED, prepared.to_string())
                     .stdout(Stdio::null())
                     .stderr(Stdio::inherit());
                 let mut child = ChildGuard(command.spawn().unwrap());
@@ -158,7 +208,7 @@ fn native_activate_and_rollback_all_append_and_candidate_exit_term_kill_recover_
                 assert_eq!(db.metrics().unwrap().commit_seq, previous_head + 1);
                 db.verify().unwrap();
                 println!(
-                    "SWITCH_PROCESS rollback={rollback} index={index} mode={mode} recovered_head={recovered_head} final_head={}",
+                    "SWITCH_PROCESS prepared={prepared} rollback={rollback} index={index} mode={mode} recovered_head={recovered_head} final_head={}",
                     previous_head + 1
                 );
             }

@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 mod build;
 mod build_progress;
+mod catch_up;
 mod inspection;
 mod reclamation_plan;
 mod switch;
@@ -19,6 +20,9 @@ mod terminal_http;
 mod write;
 pub use build::RetentionBuildRequest;
 pub use build_progress::{RetentionBuildIoProgress, RetentionBuildProgressResponse};
+pub use catch_up::{
+    MAX_RETENTION_CATCH_UP_RESPONSE_BYTES, RetentionCatchUpRequest, RetentionCatchUpResponse,
+};
 pub use inspection::{
     RetentionInspectionLimits, RetentionScrubRequest, RetentionScrubResponse, RetentionScrubScope,
 };

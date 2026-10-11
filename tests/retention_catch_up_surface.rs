@@ -10,18 +10,28 @@ fn prepare<'a>(
     scope: &RetentionManageScope,
 ) -> cogniviumdb::Result<RetentionCaughtUpGeneration<'a>> {
     db.catch_up_retention_generation(
-        "system", &RetentionCatchUpRequest { generation: 1, limits: Default::default() },
-        scope, Deadline::unbounded(),
+        "system",
+        &RetentionCatchUpRequest {
+            generation: 1,
+            limits: Default::default(),
+        },
+        scope,
+        Deadline::unbounded(),
     )
 }
 
 #[allow(dead_code)]
-fn observe(handle: &RetentionCaughtUpGeneration<'_>) -> cogniviumdb::Result<RetentionCatchUpResponse> {
+fn observe(
+    handle: &RetentionCaughtUpGeneration<'_>,
+) -> cogniviumdb::Result<RetentionCatchUpResponse> {
     handle.response()
 }
 
 #[test]
 fn explicit_generation_and_finite_defaults_are_public() {
-    let request = RetentionCatchUpRequest { generation: 1, limits: Default::default() };
+    let request = RetentionCatchUpRequest {
+        generation: 1,
+        limits: Default::default(),
+    };
     request.validate().unwrap();
 }

@@ -18,6 +18,8 @@ use super::config::RetentionRuntimeConfig;
 use super::open::{OpenedRetentionCandidate, open_active_candidate, runtime_error};
 use super::{RetentionOperationPermit, admission::RetentionOperationAdmission};
 
+mod refresh;
+
 const ABORTED_OPEN_CODE: &str = "RETENTION_RUNTIME_OPEN_ABORTED";
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
@@ -53,6 +55,21 @@ struct InstalledRetention {
     examined_commits: u64,
     applied_commits: u64,
     applied_mutations: u64,
+}
+
+impl InstalledRetention {
+    fn from_candidate(candidate: OpenedRetentionCandidate) -> Self {
+        Self {
+            catalog_record: candidate.catalog_record,
+            durable_head: candidate.durable_head,
+            provider: candidate.provider,
+            verified_pages: candidate.verification.checked_pages,
+            verified_bytes: candidate.verification.checked_bytes,
+            examined_commits: candidate.catch_up.examined_commits,
+            applied_commits: candidate.catch_up.applied_commits,
+            applied_mutations: candidate.catch_up.applied_mutations,
+        }
+    }
 }
 
 /// Destruction belongs to the caller outside the database commit guard.
@@ -355,16 +372,9 @@ impl ActiveRetentionRuntime {
                 message: "retention switch cannot replace the expected verified runtime".into(),
             });
         }
-        let old = state.installed.replace(InstalledRetention {
-            catalog_record: candidate.catalog_record,
-            durable_head: candidate.durable_head,
-            provider: candidate.provider,
-            verified_pages: candidate.verification.checked_pages,
-            verified_bytes: candidate.verification.checked_bytes,
-            examined_commits: candidate.catch_up.examined_commits,
-            applied_commits: candidate.catch_up.applied_commits,
-            applied_mutations: candidate.catch_up.applied_mutations,
-        });
+        let old = state
+            .installed
+            .replace(InstalledRetention::from_candidate(candidate));
         state.last_error_code = None;
         state.abandoned_open = false;
         drop(state);
@@ -560,16 +570,7 @@ impl ActiveRetentionRuntime {
             ));
         }
         let provider = candidate.provider.clone();
-        state.installed = Some(InstalledRetention {
-            catalog_record: candidate.catalog_record,
-            durable_head: candidate.durable_head,
-            provider: candidate.provider,
-            verified_pages: candidate.verification.checked_pages,
-            verified_bytes: candidate.verification.checked_bytes,
-            examined_commits: candidate.catch_up.examined_commits,
-            applied_commits: candidate.catch_up.applied_commits,
-            applied_mutations: candidate.catch_up.applied_mutations,
-        });
+        state.installed = Some(InstalledRetention::from_candidate(candidate));
         state.opening = None;
         state.last_error_code = None;
         state.abandoned_open = false;

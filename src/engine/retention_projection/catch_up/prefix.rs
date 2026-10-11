@@ -234,6 +234,34 @@ impl VerifiedRetentionPrefix {
         Ok(self)
     }
 
+    /// Consume nonprospective evidence against an already durable fixed head.
+    pub(in crate::engine) fn certify_observed(
+        self,
+        repository: &dyn AuthorityRepository,
+        provider: &Arc<dyn RetentionMutableProvider>,
+        memory: &SharedMemoryBudget,
+        identity: [u8; 32],
+        head: CommitSeq,
+        budget: &ResourceBudget,
+    ) -> Result<()> {
+        self.check(provider, memory, identity, budget)?;
+        if self.prospective || self.head != head {
+            return Err(corrupt_message(
+                "retention observed prefix phase or head disagrees",
+            ));
+        }
+        let actual = repository
+            .capture_authority(head.0, head.0)?
+            .projection_source()?;
+        budget.check_deadline().map_err(common_error)?;
+        if actual.head() != head.0 || actual.digest() != self.source_digest {
+            return Err(corrupt_message(
+                "retention observed prefix differs from durable authority",
+            ));
+        }
+        Ok(())
+    }
+
     /// Post-WAL: cannot be cancelled; compare the actual published authority.
     pub(in crate::engine) fn certify_committed(
         self,

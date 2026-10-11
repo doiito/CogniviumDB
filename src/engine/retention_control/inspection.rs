@@ -15,15 +15,36 @@ use crate::engine::retention_runtime::{RetentionOperationPermit, runtime_error};
 use crate::{Error, Result};
 
 pub(super) struct InspectionSession<'a> {
-    db: &'a Database,
+    pub(super) db: &'a Database,
+    pub(super) head: CommitSeq,
+    pub(super) expected: RetentionOpenState,
     pub(super) record: RetentionGenerationRecord,
     pub(super) revision: u64,
     pub(super) limits: RetentionInspectionLimits,
     pub(super) work: ResourceBudget,
     pub(super) io: DeviceIoScopedOperation,
     pub(super) response_memory: Option<MemoryReservation>,
-    _metadata: MemoryReservation,
-    _permit: RetentionOperationPermit<'a>,
+    pub(super) _metadata: MemoryReservation,
+    pub(super) _permit: RetentionOperationPermit<'a>,
+    purpose: InspectionPurpose,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum InspectionPurpose {
+    Scrub,
+    CatchUp,
+}
+
+impl InspectionPurpose {
+    fn conflict(self) -> Error {
+        match self {
+            Self::Scrub => lifecycle_conflict(),
+            Self::CatchUp => Error::CodedConflict {
+                code: "RETENTION_CATCH_UP_LIFECYCLE".into(),
+                message: "retention catch-up target lifecycle or identity changed".into(),
+            },
+        }
+    }
 }
 
 pub(super) fn configured_candidates(
@@ -68,6 +89,24 @@ impl<'a> InspectionSession<'a> {
         limits: RetentionInspectionLimits,
         caller: Deadline,
     ) -> Result<Self> {
+        Self::begin_for(
+            db,
+            tenant,
+            generation,
+            limits,
+            caller,
+            InspectionPurpose::Scrub,
+        )
+    }
+
+    pub(super) fn begin_for(
+        db: &'a Database,
+        tenant: &str,
+        generation: u64,
+        limits: RetentionInspectionLimits,
+        caller: Deadline,
+        purpose: InspectionPurpose,
+    ) -> Result<Self> {
         ensure_system(tenant)?;
         limits.validate().map_err(write::invalid)?;
         if generation == 0 {
@@ -76,7 +115,12 @@ impl<'a> InspectionSession<'a> {
         let candidates = configured_candidates(db, limits).ok_or_else(invalid_limits)?;
         let deadline = write::deadline(caller, limits.deadline_ms)?;
         let metadata = db.reserve_retention_input(3 * 64 * 1024 + 16 * 1024)?;
-        let response_memory = db.reserve_retention_input(2048)?;
+        let response_memory = db.reserve_retention_input(match purpose {
+            InspectionPurpose::Scrub => 2048,
+            InspectionPurpose::CatchUp => {
+                cognivium_retention_control_api::MAX_RETENTION_CATCH_UP_RESPONSE_BYTES
+            }
+        })?;
         let state = db.state.try_read().map_err(state_error)?;
         let catalog = &state.catalog.retention_catalog;
         let record = catalog
@@ -87,28 +131,40 @@ impl<'a> InspectionSession<'a> {
             RetentionLifecycleState::Ready => RetentionOpenState::Ready,
             RetentionLifecycleState::Active => RetentionOpenState::Active,
             RetentionLifecycleState::Retired => RetentionOpenState::Retired,
-            _ => return Err(lifecycle_conflict()),
+            _ => return Err(purpose.conflict()),
         };
+        let head = CommitSeq(state.commit_seq);
         record
-            .validate_for_open(expected, CommitSeq(state.commit_seq))
+            .validate_for_open(expected, head)
             .map_err(runtime_error)?;
         let revision = catalog.summary().map_err(runtime_error)?.revision;
         let permit = db.retention_runtime.try_admit_operation()?;
         drop(state);
         let mut work = ResourceBudget::new(candidates, limits.maximum_logical_io_bytes, deadline);
         work.consume_candidates(1).map_err(runtime_error)?;
-        let binding = record.artifact.as_ref().ok_or_else(lifecycle_conflict)?;
+        let binding = record.artifact.as_ref().ok_or_else(|| purpose.conflict())?;
         // FullArtifact necessarily reads all declared bytes, not a cached prefix.
         work.ensure_io(binding.total_bytes).map_err(runtime_error)?;
         if limits.maximum_device_io_bytes < binding.total_bytes {
             return Err(Error::Backpressure {
-                code: "RETENTION_SCRUB_LIMIT".into(),
+                code: match purpose {
+                    InspectionPurpose::Scrub => "RETENTION_SCRUB_LIMIT",
+                    InspectionPurpose::CatchUp => "RETENTION_CATCH_UP_LIMIT",
+                }
+                .into(),
                 message: "device byte budget cannot cover the declared artifact".into(),
             });
         }
-        let io = observe_io(db, limits, deadline, true)?;
+        let io = observe_io(
+            db,
+            limits,
+            deadline,
+            matches!(purpose, InspectionPurpose::Scrub),
+        )?;
         Ok(Self {
             db,
+            head,
+            expected,
             record,
             revision,
             limits,
@@ -117,6 +173,7 @@ impl<'a> InspectionSession<'a> {
             response_memory: Some(response_memory),
             _metadata: metadata,
             _permit: permit,
+            purpose,
         })
     }
 
@@ -152,6 +209,10 @@ impl<'a> InspectionSession<'a> {
     }
 
     pub(super) fn revalidate(&self) -> Result<()> {
+        self.snapshot_current().map(|_| ())
+    }
+
+    pub(super) fn snapshot_current(&self) -> Result<(CommitSeq, u64)> {
         self.work.check_deadline().map_err(runtime_error)?;
         let state = self.db.state.try_read().map_err(state_error)?;
         let current = state
@@ -160,9 +221,18 @@ impl<'a> InspectionSession<'a> {
             .get(self.record.descriptor.generation)
             .map_err(runtime_error)?;
         if current.as_ref() != Some(&self.record) {
-            return Err(lifecycle_conflict());
+            return Err(self.purpose.conflict());
         }
-        self.work.check_deadline().map_err(runtime_error)
+        self.work.check_deadline().map_err(runtime_error)?;
+        Ok((
+            CommitSeq(state.commit_seq),
+            state
+                .catalog
+                .retention_catalog
+                .summary()
+                .map_err(runtime_error)?
+                .revision,
+        ))
     }
 }
 

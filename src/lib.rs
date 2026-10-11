@@ -20,19 +20,21 @@ pub use cognivium_retention_catalog::{
 };
 pub use cognivium_retention_control_api::{
     RetentionBuildIoProgress, RetentionBuildProgressResponse, RetentionBuildRequest,
-    RetentionDiscardFailedRequest, RetentionFailRequest, RetentionGenerationMetadata,
-    RetentionGenerationsRequest, RetentionGenerationsResponse, RetentionHealthResponse,
-    RetentionInspectionLimits, RetentionLifecycleState, RetentionReadRequest,
-    RetentionReadRuntimePhase, RetentionReclaimRequest, RetentionReclamationContinuation,
-    RetentionReclamationDisposition, RetentionReclamationPlanRequest,
-    RetentionReclamationPlanResponse, RetentionReclamationPlanRow, RetentionRegisterRequest,
-    RetentionScrubRequest, RetentionScrubResponse, RetentionScrubScope, RetentionSwitchBody,
-    RetentionSwitchLimits, RetentionSwitchRequest, RetentionTerminalHttpResponse,
-    RetentionTerminalKind, RetentionTerminalResponse, RetentionWriteResponse,
+    RetentionCatchUpRequest, RetentionCatchUpResponse, RetentionDiscardFailedRequest,
+    RetentionFailRequest, RetentionGenerationMetadata, RetentionGenerationsRequest,
+    RetentionGenerationsResponse, RetentionHealthResponse, RetentionInspectionLimits,
+    RetentionLifecycleState, RetentionReadRequest, RetentionReadRuntimePhase,
+    RetentionReclaimRequest, RetentionReclamationContinuation, RetentionReclamationDisposition,
+    RetentionReclamationPlanRequest, RetentionReclamationPlanResponse, RetentionReclamationPlanRow,
+    RetentionRegisterRequest, RetentionScrubRequest, RetentionScrubResponse, RetentionScrubScope,
+    RetentionSwitchBody, RetentionSwitchLimits, RetentionSwitchRequest,
+    RetentionTerminalHttpResponse, RetentionTerminalKind, RetentionTerminalResponse,
+    RetentionWriteResponse,
 };
 pub use engine::{
-    RetentionBuildFailure, RetentionBuildProgress, RetentionBuildReceipt, RetentionGenerationsPage,
-    RetentionManageScope, RetentionReadScope, RetentionReclamationPlanPage, RetentionScrubReceipt,
+    RetentionBuildFailure, RetentionBuildProgress, RetentionBuildReceipt, RetentionCatchUpReceipt,
+    RetentionCaughtUpGeneration, RetentionGenerationsPage, RetentionManageScope,
+    RetentionReadScope, RetentionReclamationPlanPage, RetentionScrubReceipt,
     RetentionTerminalProgress, RetentionTerminalReceipt, RetentionWriteReceipt,
 };
 

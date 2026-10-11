@@ -1,5 +1,5 @@
 //! One attempt, one ledger, one exact durable record. No implicit activation retry.
-mod admission;
+pub(super) mod admission;
 mod commit;
 
 use cognivium_common::{Deadline, MemoryReservation, ResourceBudget};
@@ -63,6 +63,64 @@ impl SwitchSession<'_> {
     }
 }
 
+pub(super) fn consume_caught_up<'a>(
+    caught: super::catch_up::RetentionCaughtUpGeneration<'a>,
+    key: &'a str,
+    expected_active: Option<u64>,
+    scope: &'a RetentionManageScope,
+    rollback: bool,
+) -> Result<RetentionWriteReceipt> {
+    use cognivium_retention_api::RetentionLifecycleState;
+    let request = RetentionSwitchRequest {
+        generation: caught.session.record.descriptor.generation.0,
+        expected_active,
+        limits: caught.limits,
+    };
+    let db = caught.session.db;
+    let digest = admission::request_digest(db, "system", key, request, scope, rollback)?;
+    if caught.identity != scope.digest
+        || caught.session.record.state
+            != if rollback {
+                RetentionLifecycleState::Retired
+            } else {
+                RetentionLifecycleState::Ready
+            }
+    {
+        return Err(admission::conflict());
+    }
+    let super::catch_up::RetentionCaughtUpGeneration {
+        candidate, session, ..
+    } = caught;
+    let super::inspection::InspectionSession {
+        record,
+        head,
+        work,
+        io,
+        response_memory,
+        _metadata,
+        _permit,
+        ..
+    } = session;
+    let mut session = SwitchSession {
+        db,
+        key,
+        scope,
+        request,
+        rollback,
+        digest,
+        record,
+        head,
+        candidate: Some(candidate),
+        retired: None,
+        budget: work,
+        io,
+        response_memory,
+        _metadata,
+        _permit,
+    };
+    session.commit()
+}
+
 impl Database {
     pub fn activate_retention_generation(
         &self,
@@ -106,4 +164,4 @@ impl Database {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

@@ -13,7 +13,7 @@ mod deadline;
 mod faults;
 mod prefix;
 #[cfg(all(unix, feature = "fault-injection"))]
-mod process;
+pub(in crate::engine::retention_control) mod process;
 
 fn scope() -> RetentionManageScope {
     RetentionManageScope::new("switch-admin", 7, [6; 32]).unwrap()
