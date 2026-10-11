@@ -321,6 +321,19 @@ impl DeviceIoGovernor {
         Ok(Self(self.0.clone(), observer))
     }
 
+    /// Strict capture for bounded work that must debit an original account.
+    /// Unlike maintenance capture, an unobserved handle is insufficient.
+    pub fn capture_required_write_operation(&self) -> Result<Self> {
+        let captured = self.capture_write_operation()?;
+        if captured.1.is_none() {
+            return Err(StableError::new(
+                "IO_OPERATION_REQUIRED",
+                "an original I/O account is required",
+            ));
+        }
+        Ok(captured)
+    }
+
     /// Intersects a caller's single absolute deadline with the actual current
     /// write operation. Does not create an observer or refill its allowances.
     pub fn write_operation_deadline(&self, requested: Deadline) -> Result<Deadline> {

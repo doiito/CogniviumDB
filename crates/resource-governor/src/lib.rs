@@ -5,6 +5,7 @@ mod config;
 mod context;
 pub mod directory_cleanup;
 pub mod directory_io;
+pub mod durability;
 mod filesystem;
 mod io;
 mod registry;
