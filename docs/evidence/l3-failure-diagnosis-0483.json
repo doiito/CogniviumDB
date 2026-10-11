@@ -1,0 +1,67 @@
+{
+  "schema": 1,
+  "kind": "l3-failure-separation-and-diagnosis",
+  "frozen_source_revision": "98faa366a2a6b6a14641139d9d39b4620096166e",
+  "frozen_test_binary_sha256": "f3a5c4422aaa2f4be2d3cca8193688af9de4e421a06c129fb32b1ca158cd332e",
+  "isolation": {
+    "runner_sha256": "ef0c16fa2c38c1967d78099d2bcb76db21b57bae9ddfbb9d9b6a8ba2f2fe4832",
+    "stage_journal_sha256": "28f09678d29c0c2a479e6bef18eaba58b7ca8aed57364214021edf292809f1f5",
+    "started_utc": "2026-10-11T13:31:19Z",
+    "terminal_utc": "2026-10-11T13:34:12Z",
+    "preflight_io_psi_full_avg60_percent": 3.34,
+    "terminal_exit": 0,
+    "cases": [
+      {
+        "ordinal": 1,
+        "wall_seconds": 22.038,
+        "io_psi_full_avg60_percent_before": 3.34,
+        "io_psi_full_avg60_percent_after": 9.91,
+        "exit": 0,
+        "stdout_sha256": "061647dd8eb1a5c5d57c1421281738f5971959be780451d5624128cf577a10c7",
+        "stderr_sha256": "8a2a2d022729a8ca6f67e5e1a5856f01e814cfc64d1c437e79a3877a307bd490"
+      },
+      {
+        "ordinal": 2,
+        "wall_seconds": 32.043,
+        "io_psi_full_avg60_percent_before": 9.91,
+        "io_psi_full_avg60_percent_after": 16.65,
+        "exit": 0,
+        "stdout_sha256": "61d765c97b7804f2d9a3fe32064a8cec68b38ae7ef1aa4aa9632cb1ce6ad685c",
+        "stderr_sha256": "cebad4f1be15b4c3ca08f132e4d9556ff94c4d52a2a491172549fda357cf60de"
+      },
+      {
+        "ordinal": 3,
+        "wall_seconds": 62.045,
+        "io_psi_full_avg60_percent_before": 16.65,
+        "io_psi_full_avg60_percent_after": 23.39,
+        "exit": 0,
+        "stdout_sha256": "1c32ab68cd962f5ad53c9a22b63ce417d2e6728ff5ac9b7c7cc378b5cf48e421",
+        "stderr_sha256": "34b603ae0fa61d6ac9e1e58d7dd81225b7f73c2f51c4c81426b69883410ddfc0"
+      },
+      {
+        "ordinal": 4,
+        "wall_seconds": 57.045,
+        "io_psi_full_avg60_percent_before": 23.39,
+        "io_psi_full_avg60_percent_after": 21.42,
+        "exit": 0,
+        "stdout_sha256": "43c0abdb053b9538234e8f14e234ac7e83567715d29994afac8514fd6aeecfbf",
+        "stderr_sha256": "8b31aac012245aa1ad3587f416476a7a0828404e64de2b4cbb401854b7ab341d"
+      }
+    ]
+  },
+  "fixture_fix": {
+    "scope": "test-only PathResolver uses a unique UTF-8 temporary-directory basename",
+    "production_identity_limit_changed": false,
+    "exact_test": { "passed": 1, "failed": 0 },
+    "device_io_module": { "passed": 7, "failed": 0 },
+    "strict_workspace_clippy_exit": 0,
+    "new_test_binary_sha256": "e9c8f14935a867f08835f663d855b619152e2b7d2ee2e5718804c83586e3019f"
+  },
+  "decision": {
+    "fixture_fix_pass": true,
+    "retention_isolated_reproduction": false,
+    "original_l3_failures_closed": false,
+    "software_l3_pass": false,
+    "execution_ready": false
+  }
+}

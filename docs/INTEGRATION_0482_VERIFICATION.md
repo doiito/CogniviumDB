@@ -65,3 +65,8 @@ Disk存在强干扰，但不是充分根因证明，不能把四项标为环境�
 `software_l3_pass=false`、`execution_ready=false`；默认仍为Durable。修复与
 诊断先按[ADR-0483](adr/0483-l3-failure-separation-and-diagnosis.md)推进，形成
 新稳定候选前不得续跑本L3的后续阶段。
+
+后续0483诊断已完成：四项Retention失败使用本记录冻结程序各隔离一次均通过，
+设备身份test-only夹具也已完成精确与模块回归；详见
+[验证记录](L3_FAILURE_DIAGNOSIS_0483_VERIFICATION.md)。这些结果不改变本页L3
+失败终态，也不授权续接未执行阶段。

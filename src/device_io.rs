@@ -402,6 +402,20 @@ mod tests {
         #[derive(Debug)]
         struct PathResolver;
 
+        impl PathResolver {
+            fn identity(path: &Path) -> Result<DeviceIdentity> {
+                let basename =
+                    path.file_name()
+                        .and_then(|name| name.to_str())
+                        .ok_or_else(|| {
+                            Error::InvalidInput(
+                                "test device path must have a non-empty UTF-8 basename".to_owned(),
+                            )
+                        })?;
+                DeviceIdentity::parse(basename.to_owned()).map_err(registry_error)
+            }
+        }
+
         impl DeviceIdentityResolver for PathResolver {
             fn identify_directory(
                 &self,
@@ -409,7 +423,7 @@ mod tests {
                 context: &DeviceIdentityResolutionContext<'_>,
             ) -> Result<DeviceIdentity> {
                 context.metadata_operation(|| std::fs::symlink_metadata("."))?;
-                DeviceIdentity::parse(path.display().to_string()).map_err(registry_error)
+                Self::identity(path)
             }
         }
 
@@ -417,6 +431,10 @@ mod tests {
             DatabaseRuntime::new(DeviceIoRegistry::new(1).unwrap(), Arc::new(PathResolver));
         let first = tempfile::tempdir().unwrap();
         let second = tempfile::tempdir().unwrap();
+        assert_ne!(
+            PathResolver::identity(first.path()).unwrap(),
+            PathResolver::identity(second.path()).unwrap()
+        );
         runtime
             .acquire_existing_directory(first.path(), &IoGovernorConfig::default())
             .unwrap();

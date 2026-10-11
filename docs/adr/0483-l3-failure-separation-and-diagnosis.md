@@ -1,6 +1,6 @@
 # ADR-0483：L3失败分层修复与Retention期限诊断
 
-- 日期：2026-10-11；状态：先行设计，尚未实施
+- 日期：2026-10-11；状态：A已修复并通过L1/L2静态门禁，B已完成隔离诊断
 - 输入：ADR-0482受测`98faa366`的一次L3终态101
 - 原则：确定性夹具修复与I/O期限诊断分开，不重跑同候选碰绿
 
@@ -49,3 +49,18 @@ Retention失败各以`--exact --nocapture`隔离执行一次。每项使用全�
 合同得到真实覆盖，才设计并启动新的完整L3；0482后续未执行阶段不能直接续接。
 物理HDD、原生双架构、性能/RSS/P99、安全和长稳仍为独立N门禁，
 `execution_ready=false`。
+
+## 实施终态
+
+B严格在源码修改前执行。旧程序SHA与设计一致，预检
+`I/O PSI full avg60=3.34%`，四项按固定顺序各隔离一次且均退出0，wall依次为
+22.038、32.043、62.045、57.045秒。各项本身把full avg60最高推到23.39%，
+所以“失败仅由某个压力读数造成”也没有得到证明；有效结论限于失败与完整默认
+并发组合相关、单项隔离未复现。原0482失败仍保持开放。
+
+A随后只改测试`PathResolver`：真实metadata admission不变，身份改取唯一basename
+并显式验证两个身份不同。原精确失败项1/1、`device_io`模块7/7及workspace
+all-target/all-feature严格Clippy均退出0。生产身份上限、deadline、并发、矩阵、
+资源帽和格式均未改变。完整记录见
+[ADR-0483验证](../L3_FAILURE_DIAGNOSIS_0483_VERIFICATION.md)及
+[结构化证据](../evidence/l3-failure-diagnosis-0483.json)。
