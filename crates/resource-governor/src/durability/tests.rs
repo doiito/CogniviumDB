@@ -1,12 +1,10 @@
 use super::*;
+mod gate;
 use crate::{
     DeviceIoOperationLimits, DeviceIoScopedOperation, IoGovernorConfig, IoOutcome, IoRequest,
 };
-use std::{
-    io::Write,
-    sync::{Arc, Barrier},
-    time::Duration,
-};
+use gate::TimedBarrier;
+use std::{io::Write, sync::Arc, time::Duration};
 
 struct Fixture {
     _root: tempfile::TempDir,
@@ -322,7 +320,7 @@ fn bounded_parallel_workers_have_no_duplicate_jobs_or_second_wave_before_release
     struct Parallel<'a> {
         files: &'a [File],
         seen: [AtomicUsize; 8],
-        rendezvous: Barrier,
+        rendezvous: TimedBarrier,
         active: AtomicUsize,
         maximum: AtomicUsize,
     }
@@ -336,7 +334,7 @@ fn bounded_parallel_workers_have_no_duplicate_jobs_or_second_wave_before_release
             self.seen[index].fetch_add(1, Ordering::SeqCst);
             let active = self.active.fetch_add(1, Ordering::SeqCst) + 1;
             self.maximum.fetch_max(active, Ordering::SeqCst);
-            self.rendezvous.wait();
+            self.rendezvous.wait()?;
             self.active.fetch_sub(1, Ordering::SeqCst);
             Ok(())
         }
@@ -345,7 +343,7 @@ fn bounded_parallel_workers_have_no_duplicate_jobs_or_second_wave_before_release
     let backend = Parallel {
         files: &fixture.files,
         seen: std::array::from_fn(|_| AtomicUsize::new(0)),
-        rendezvous: Barrier::new(4),
+        rendezvous: TimedBarrier::new(4),
         active: AtomicUsize::new(0),
         maximum: AtomicUsize::new(0),
     };
@@ -475,14 +473,14 @@ fn error_and_unwind_wait_for_other_inflight_file_and_release_original_permits() 
     struct Held<'a> {
         first: &'a File,
         entered: mpsc::SyncSender<()>,
-        ready: Arc<Barrier>,
-        release: Arc<Barrier>,
+        ready: Arc<TimedBarrier>,
+        release: Arc<TimedBarrier>,
         panic: bool,
     }
     impl FileSyncBackend for Held<'_> {
         fn sync_all(&self, file: &File) -> io::Result<()> {
             self.entered.send(()).unwrap();
-            self.ready.wait();
+            self.ready.wait()?;
             if std::ptr::eq(file, self.first) {
                 if self.panic {
                     std::panic::panic_any(4715_u64);
@@ -493,7 +491,7 @@ fn error_and_unwind_wait_for_other_inflight_file_and_release_original_permits() 
                     retryable: true,
                 }));
             }
-            self.release.wait();
+            self.release.wait()?;
             Ok(())
         }
     }
@@ -501,8 +499,8 @@ fn error_and_unwind_wait_for_other_inflight_file_and_release_original_permits() 
         let fixture = Fixture::new(2, 2, Deadline::unbounded());
         let baseline = fixture.memory.usage().used;
         let (entered, received) = mpsc::sync_channel(2);
-        let ready = Arc::new(Barrier::new(3));
-        let release = Arc::new(Barrier::new(2));
+        let ready = Arc::new(TimedBarrier::new(3));
+        let release = Arc::new(TimedBarrier::new(2));
         let backend = Held {
             first: &fixture.files[0],
             entered,
@@ -542,9 +540,9 @@ fn error_and_unwind_wait_for_other_inflight_file_and_release_original_permits() 
                         .required_memory_bytes(2)
                         .unwrap()
             );
-            ready.wait();
+            ready.wait().unwrap();
             assert!(completion.try_recv().is_err());
-            release.wait();
+            release.wait().unwrap();
             let result = worker.join().unwrap();
             if panic {
                 assert_eq!(*result.unwrap_err().downcast::<u64>().unwrap(), 4715);
@@ -676,4 +674,22 @@ fn concurrent_workers_exhaust_the_single_metadata_cap_and_settle_all_tickets() {
     assert_eq!(fixture.operation.seal().unwrap().metadata_operations, 2);
     assert_eq!(fixture.memory.usage().used, baseline);
     fixture.settled();
+}
+
+#[test]
+fn test_gate_missing_peer_fails_all_waiters_without_stranding_scoped_threads() {
+    let gate = TimedBarrier::with_timeout(3, Duration::from_millis(20));
+    thread::scope(|scope| {
+        let first = scope.spawn(|| gate.wait());
+        let second = scope.spawn(|| gate.wait());
+        assert_eq!(
+            first.join().unwrap().unwrap_err().kind(),
+            io::ErrorKind::TimedOut
+        );
+        assert_eq!(
+            second.join().unwrap().unwrap_err().kind(),
+            io::ErrorKind::TimedOut
+        );
+    });
+    assert_eq!(gate.wait().unwrap_err().kind(), io::ErrorKind::TimedOut);
 }
