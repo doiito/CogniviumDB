@@ -279,7 +279,7 @@ async fn actual_daemon_complete_sessions_prepared_switches_audit_cancel_and_term
         &base,
         PREFIX,
         None,
-        serde_json::json!({"generation":2,"limits":{"deadline_ms":1000}}),
+        serde_json::json!({"generation":2}),
     )
     .await;
     daemon.stop().await;

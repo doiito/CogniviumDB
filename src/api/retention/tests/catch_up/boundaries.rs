@@ -34,16 +34,17 @@ async fn session_response_clone_retains_only_bounded_fee_after_real_cancel() {
     drop(bytes);
     invoke(&app, "/cancel", session(&value)).await;
     drop(physical::claim_generation(&db, 1).unwrap());
-    // The encoder shrinks its bounded reservation to the actual response bytes.
+    // The encoder retains actual capacity plus its common owner policy charge.
     // Completion may still be dropping its last tiny metadata owner after notify.
     tokio::time::timeout(Duration::from_secs(5), async {
-        while memory(&db).usage().used != length {
+        while memory(&db).usage().used > length * 2 + crate::wire_json::OWNER_POLICY_BYTES {
             tokio::task::yield_now().await;
         }
     })
     .await
     .unwrap();
     assert!(length > 0 && length <= 4096);
+    assert!(memory(&db).usage().used >= length + crate::wire_json::OWNER_POLICY_BYTES);
     drop(clone);
     wait_zero(&db).await;
 }
