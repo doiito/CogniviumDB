@@ -8,6 +8,7 @@ use reqwest::Client;
 use super::{KEYS, fixture, token_uri};
 
 mod build;
+mod catch_up;
 mod client_mcp;
 mod diagnostics;
 mod reclamation;

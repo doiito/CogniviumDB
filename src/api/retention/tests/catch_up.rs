@@ -4,6 +4,7 @@ use crate::engine::retention_control::tests::{io_snapshot, reopen_readonly};
 use std::time::Duration;
 
 mod admission;
+mod boundaries;
 #[cfg(feature = "fault-injection")]
 mod faults;
 mod scheduling;

@@ -133,6 +133,16 @@ mod tests {
                 serde_json::from_slice::<RetentionCatchUpResponse>(&wire).unwrap(),
                 response
             );
+            let session = crate::RetentionCatchUpSessionResponse {
+                session: crate::RetentionCatchUpSessionId::from_bytes([255; 16]),
+                observation: response,
+            };
+            let wire = serde_json::to_vec(&session).unwrap();
+            assert!(wire.len() < MAX_RETENTION_CATCH_UP_RESPONSE_BYTES);
+            assert_eq!(
+                serde_json::from_slice::<crate::RetentionCatchUpSessionResponse>(&wire).unwrap(),
+                session
+            );
         }
     }
 }

@@ -15,7 +15,6 @@ use axum::{
     http::{HeaderMap, Uri},
     response::Response,
 };
-use cognivium_common::Deadline;
 use cognivium_retention_control_api::{
     RetentionCatchUpCancelled, RetentionCatchUpRequest, RetentionCatchUpSessionId,
     RetentionCatchUpSessionRequest, RetentionCatchUpSessionResponse,

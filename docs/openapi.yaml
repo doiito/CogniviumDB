@@ -37,6 +37,28 @@ components:
       description: Selected wire protocol major version.
       required: true
       schema: { type: string, const: "1" }
+  requestBodies:
+    RetentionSession:
+      required: true
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/RetentionCatchUpSessionRequest' }
+    RetentionSessionSwitch:
+      required: true
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/RetentionCatchUpSessionSwitchRequest' }
+  responses:
+    RetentionSessionObservation:
+      description: Same live candidate and cumulative ledger, no-store, exact Content-Length, at most 4096 bytes. Observation is not a durable capability or current-state health certificate.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/RetentionCatchUpSessionResponse' }
+    RetentionSessionFailure:
+      description: Finite error. Invalid input 400; unauthenticated 401; non-system or denied manage 403; unknown, foreign, consumed, expired or restarted session 404; original deadline 408; lifecycle or CAS conflict 409; corruption 500; busy, work/resource limit or recovery required 503. A dispatched execution failure consumes the session. Confirm uncertain switches through the original ordinary activate/rollback key and request; never automatically retry with a new key.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
   schemas:
     ErrorEnvelope:
       type: object
@@ -476,6 +498,72 @@ components:
         maximum_device_io_bytes: { type: integer, minimum: 1, maximum: 18446744073709551615, default: 274877906944 }
         maximum_metadata_operations: { type: integer, minimum: 1, maximum: 18446744073709551615, default: 1000000 }
         maximum_tail_commits: { type: integer, minimum: 1, maximum: 64, default: 64 }
+    RetentionCatchUpRequest:
+      type: object
+      additionalProperties: false
+      required: [generation]
+      description: Prepare one actual Ready, Active or Retired candidate. All subsequent calls retain these original limits and absolute deadline, including body reception, blocking queue and network idle. Unknown and duplicate fields and lossy integers are rejected.
+      properties:
+        generation: { type: integer, minimum: 1, maximum: 18446744073709551615 }
+        limits: { $ref: '#/components/schemas/RetentionSwitchLimits' }
+    RetentionCatchUpSessionId:
+      type: string
+      minLength: 32
+      maxLength: 32
+      pattern: '^[0-9a-f]{32}$'
+      description: Ephemeral random opaque locator, never an authorization credential or durable proof. Bound to the preparing principal, policy and request context on this Router. Keep it out of URLs and logs. Not valid after consumption, cancellation, expiry or restart.
+    RetentionCatchUpSessionRequest:
+      type: object
+      additionalProperties: false
+      required: [session]
+      properties:
+        session: { $ref: '#/components/schemas/RetentionCatchUpSessionId' }
+    RetentionCatchUpSessionSwitchRequest:
+      type: object
+      additionalProperties: false
+      required: [session, expected_active]
+      description: Consumes the original candidate and original limits, not a newly prepared candidate. Explicit null CAS only for first activation; rollback requires a different nonzero current Active generation. No new generation, limits, deadline, provider or proof may be supplied.
+      properties:
+        session: { $ref: '#/components/schemas/RetentionCatchUpSessionId' }
+        expected_active: { type: [integer, 'null'], minimum: 1, maximum: 18446744073709551615 }
+    RetentionCatchUpSessionResponse:
+      type: object
+      additionalProperties: false
+      required: [session, observation]
+      properties:
+        session: { $ref: '#/components/schemas/RetentionCatchUpSessionId' }
+        observation: { $ref: '#/components/schemas/RetentionCatchUpResponse' }
+    RetentionCatchUpCancelled:
+      type: object
+      additionalProperties: false
+      required: [released]
+      description: Acknowledges actual worker/candidate release, not just removal of a locator. Cancellation never undoes a dispatched durable switch; recover its original key. Deadline failure does not claim release.
+      properties:
+        released: { type: boolean, const: true }
+    RetentionCatchUpResponse:
+      type: object
+      additionalProperties: false
+      description: Fixed-size cumulative observation of one actual pinned instance. Exact unsigned 64-bit counters must not be rounded to JS Number. FullArtifact refers to the verified immutable base, not a whole-database certificate or physical HDD throughput measurement. Status does not revalidate current head; advance reads only the necessary suffix and never refills budgets.
+      required: [generation, state, base_seq, catalog_revision, observed_head, full_artifact, checked_artifacts, checked_dependencies, checked_pages, checked_bytes, examined_commits, applied_commits, applied_mutations, examined_candidates, logical_io_bytes, device_read_bytes, device_write_bytes, device_metadata_operations]
+      properties:
+        generation: { type: integer, minimum: 1, maximum: 18446744073709551615 }
+        state: { type: string, enum: [ready, active, retired] }
+        base_seq: { type: integer, minimum: 0, maximum: 18446744073709551615 }
+        catalog_revision: { type: integer, minimum: 0, maximum: 18446744073709551615 }
+        observed_head: { type: integer, minimum: 0, maximum: 18446744073709551615 }
+        full_artifact: { type: boolean, const: true }
+        checked_artifacts: { type: integer, minimum: 0, maximum: 18446744073709551615 }
+        checked_dependencies: { type: integer, minimum: 0, maximum: 18446744073709551615 }
+        checked_pages: { type: integer, minimum: 0, maximum: 18446744073709551615 }
+        checked_bytes: { type: integer, minimum: 0, maximum: 18446744073709551615 }
+        examined_commits: { type: integer, minimum: 0, maximum: 18446744073709551615 }
+        applied_commits: { type: integer, minimum: 0, maximum: 18446744073709551615 }
+        applied_mutations: { type: integer, minimum: 0, maximum: 18446744073709551615 }
+        examined_candidates: { type: integer, minimum: 0, maximum: 18446744073709551615 }
+        logical_io_bytes: { type: integer, minimum: 0, maximum: 18446744073709551615 }
+        device_read_bytes: { type: integer, minimum: 0, maximum: 18446744073709551615 }
+        device_write_bytes: { type: integer, minimum: 0, maximum: 18446744073709551615 }
+        device_metadata_operations: { type: integer, minimum: 0, maximum: 18446744073709551615 }
     RetentionInspectionLimits:
       type: object
       additionalProperties: false
@@ -919,6 +1007,106 @@ paths:
         '409': { description: Ineligible or changed target lifecycle or identity. }
         '500': { description: Corrupt artifact or diagnostic failure; no completed proof. }
         '503': { description: Shared resource/admission contention, recovery required, or RETENTION_SCRUB_WORKER_FAILED. }
+  /v1/retention/catch-up:
+    post:
+      summary: Prepare a real pinned Retention candidate for bounded cross-request work
+      description: Requires true system retention.manage before input. Rejects query and Idempotency-Key. Exactly one bounded live session per Router, sharing native expensive-operation admission per database. No unsafe lifetime extension or unbounded session map. Original finite deadline includes initial body, queue, work, network idle, continuation bodies and encoding, never renewed. Read-only observation is permitted; later durable consumers still require writable mode. Abandoned sessions release at original expiry or Router shutdown; disconnection after a response was sent is not guaranteed to cancel immediately. Keep original prepare limits and intended switch key/CAS for uncertain-result recovery.
+      x-cognivium-action: retention.manage
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RetentionCatchUpRequest' }
+      responses:
+        '200': { $ref: '#/components/responses/RetentionSessionObservation' }
+        default: { $ref: '#/components/responses/RetentionSessionFailure' }
+  /v1/retention/catch-up/status:
+    post:
+      summary: Observe the session's fixed head and cumulative budget without new artifact I/O
+      description: Requires the original system manage principal, policy and request context. Rejects all query and Idempotency-Key. Neither a heartbeat nor a deadline extension. Busy is 503; unavailable or foreign locator is 404. This is the last verified snapshot, not automatic current-head revalidation.
+      x-cognivium-action: retention.manage
+      security: [{ bearerAuth: [] }]
+      requestBody: { $ref: '#/components/requestBodies/RetentionSession' }
+      responses:
+        '200': { $ref: '#/components/responses/RetentionSessionObservation' }
+        default: { $ref: '#/components/responses/RetentionSessionFailure' }
+  /v1/retention/catch-up/advance:
+    post:
+      summary: Advance the same real candidate through a bounded durable suffix
+      description: Requires original system manage scope. Rejects query and Idempotency-Key. Reuses the real instance, lease, native permit and cumulative original ledger; same-head advance has no history rescan or device I/O. Execution failure destroys the session. No retry, reprepare, deadline renewal or budget refill.
+      x-cognivium-action: retention.manage
+      security: [{ bearerAuth: [] }]
+      requestBody: { $ref: '#/components/requestBodies/RetentionSession' }
+      responses:
+        '200': { $ref: '#/components/responses/RetentionSessionObservation' }
+        default: { $ref: '#/components/responses/RetentionSessionFailure' }
+  /v1/retention/catch-up/activate:
+    post:
+      summary: Consume the original Ready candidate for an explicit CAS activation
+      description: Requires original system manage scope and canonical single Idempotency-Key. Rejects query. Explicit expected_active null only for the first activation. Original generation and limits are implicit in the real candidate, including final suffix cap. Native durable Integration, runtime installation, fences and immutable receipt semantics are unchanged. Consumption destroys the session on success or dispatched execution failure. An uncertain response or cancellation can still have committed; confirm with the ordinary generations/{generation}/activate endpoint using original key, CAS and prepare limits. Never retry via a new key.
+      x-cognivium-action: retention.manage
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 512 }
+      requestBody: { $ref: '#/components/requestBodies/RetentionSessionSwitch' }
+      responses:
+        '200':
+          description: Immutable original Active receipt, no-store and exact Content-Length, at most 2048 bytes.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RetentionWriteResponse' }
+        default: { $ref: '#/components/responses/RetentionSessionFailure' }
+  /v1/retention/catch-up/rollback:
+    post:
+      summary: Consume the original Retired candidate for an explicit CAS rollback
+      description: Same scope, original budget and uncertain-result recovery rules as prepared activation. Requires different nonzero expected_active, never null. Rejects query. A dispatched failure consumes the session. Confirm uncertain results through the ordinary rollback endpoint with original key, CAS and prepare limits; no automatic inverse operation or new-key retry.
+      x-cognivium-action: retention.manage
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 512 }
+      requestBody: { $ref: '#/components/requestBodies/RetentionSessionSwitch' }
+      responses:
+        '200':
+          description: Immutable original Active rollback receipt, no-store and exact Content-Length, at most 2048 bytes.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RetentionWriteResponse' }
+        default: { $ref: '#/components/responses/RetentionSessionFailure' }
+  /v1/retention/catch-up/refresh:
+    post:
+      summary: Consume an Active candidate for certified volatile runtime refresh without WAL
+      description: Requires original system manage scope and native writable admission. Rejects query and Idempotency-Key. Certifies an observed prefix, never inventing a prospective commit. No WAL, audit, catalog watermark advancement, fence reset or durable receipt. Success or dispatched failure consumes the session. The returned observation has no session locator.
+      x-cognivium-action: retention.manage
+      security: [{ bearerAuth: [] }]
+      requestBody: { $ref: '#/components/requestBodies/RetentionSession' }
+      responses:
+        '200':
+          description: Fixed-size consumed observation, no-store and exact Content-Length, at most 4096 bytes.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RetentionCatchUpResponse' }
+        default: { $ref: '#/components/responses/RetentionSessionFailure' }
+  /v1/retention/catch-up/cancel:
+    post:
+      summary: Revoke a session and await actual candidate release within the original deadline
+      description: Requires original system manage scope. Rejects query and Idempotency-Key. Revokes the locator immediately, closes the bounded command channel and waits for actual worker completion. Idle workers wake immediately; running native calls finish at safe boundaries, not forced kernel I/O interruption. Success means candidate ownership really ended, not merely a metadata flag. Cancellation cannot undo a durable switch already dispatched; use its original key for recovery. Deadline failure does not promise immediate release. Not an idempotent durable operation.
+      x-cognivium-action: retention.manage
+      security: [{ bearerAuth: [] }]
+      requestBody: { $ref: '#/components/requestBodies/RetentionSession' }
+      responses:
+        '200':
+          description: Actual worker release acknowledged, no-store and exact Content-Length, at most 2048 bytes.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RetentionCatchUpCancelled' }
+        default: { $ref: '#/components/responses/RetentionSessionFailure' }
   /v1/retention/health:
     get:
       summary: Observe Retention catalog and installed-runtime state

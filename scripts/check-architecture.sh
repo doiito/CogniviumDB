@@ -145,6 +145,10 @@ gate_reject_matches 'architecture violation: retention HTTP lifecycle bypasses D
   -n 'cognivium_retention_paged|PagedRetention|LocalArtifactStore|std::fs::|claim_reclamation|\.records\(' \
   src/api/retention/plan.rs src/api/retention/terminal.rs
 
+gate_reject_matches 'architecture violation: HTTP catch-up bypasses native capability or extends lifetimes unsafely' \
+  -n 'cognivium_retention_paged|PagedRetention|LocalArtifactStore|std::fs::|claim_reclamation|\.records\(|unsafe[[:space:]]*\{|transmute' \
+  src/api/retention/catch_up.rs src/api/retention/catch_up
+
 gate_reject_matches 'architecture violation: unsafe escaped RaBitQ architecture adapters' \
   -n 'unsafe[[:space:]]*\{|unsafe[[:space:]]+fn|unsafe[[:space:]]+extern|unsafe[[:space:]]+impl|unsafe[[:space:]]+trait' \
   crates/vector-rabitq-kernel/src/lib.rs \

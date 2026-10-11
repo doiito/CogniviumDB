@@ -66,39 +66,31 @@ fn real_blocking_queue_expiry_and_abort_hold_original_finite_admission_until_wor
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn cancel_waits_for_actual_inflight_suffix_and_executor_stays_live() {
+async fn cancel_waits_for_actual_inflight_switch_without_undoing_commit_and_executor_stays_live() {
     let (_root, db) = physical::ready(1, true);
     let app = app(db.clone());
     let value = prepare(&app, 1).await;
     assert!(
         matches!(physical::claim_generation(&db, 1), Err(error) if error.code == "ARTIFACT_GENERATION_BUSY")
     );
-    unrelated(&db);
-    let governor = crate::engine::retention_control::tests::io_governor(&db);
-    let held: Vec<_> = (0..governor.config().max_inflight_operations)
-        .map(|_| {
-            governor
-                .acquire(
-                    IoRequest::metadata(IoClass::Maintenance, WorkloadId(997)),
-                    Deadline::unbounded(),
-                )
-                .unwrap()
-        })
-        .collect();
+    let (entered, release) = db.arm_integration_storage_prepared_pause();
+    let (observed, reached) = tokio::sync::oneshot::channel();
+    let observer = std::thread::spawn(move || {
+        let entered = entered.recv_timeout(Duration::from_secs(30)).is_ok();
+        let _ = observed.send(entered);
+    });
     let running = tokio::spawn(app.clone().oneshot(post(
-        "/advance",
+        "/activate",
         "owner-key",
-        session(&value).to_string(),
+        serde_json::json!({"session":value["session"],"expected_active":null}).to_string(),
     )));
-    wait_until(|| {
-        governor
-            .snapshot()
+    assert!(
+        tokio::time::timeout(Duration::from_secs(30), reached)
+            .await
             .unwrap()
-            .classes
-            .values()
-            .any(|value| value.queued > 0)
-    })
-    .await;
+            .unwrap()
+    );
+    observer.join().unwrap();
     assert_eq!(
         app.clone()
             .oneshot(post("/status", "owner-key", session(&value).to_string()))
@@ -141,12 +133,31 @@ async fn cancel_waits_for_actual_inflight_suffix_and_executor_stays_live() {
         .status(),
         StatusCode::OK
     );
-    drop(held);
-    let result = running.await.unwrap().unwrap();
-    assert!(!result.status().is_success());
-    drop(result);
+    release.send(()).unwrap();
+    let receipt = json(running.await.unwrap().unwrap()).await;
     assert_eq!(json(cancel.await.unwrap().unwrap()).await["released"], true);
-    drop(physical::claim_generation(&db, 1).unwrap());
+    let mut expected = receipt;
+    expected["idempotent_replay"] = true.into();
+    assert_eq!(
+        json(
+            app.clone()
+                .oneshot(super::super::write::post(
+                    "/v1/retention/generations/1/activate",
+                    "owner-key",
+                    "prepared-switch",
+                    r#"{"expected_active":null}"#,
+                ))
+                .await
+                .unwrap()
+        )
+        .await,
+        expected
+    );
+    // The installed Active runtime legitimately retains its own read lease.
+    // A fresh real candidate proves the session's shared admission was freed.
+    wait_zero(&db).await;
+    let fresh = prepare(&app, 1).await;
+    invoke(&app, "/cancel", session(&fresh)).await;
     wait_zero(&db).await;
 }
 
