@@ -67,6 +67,20 @@ TS整检查/包12.038秒；root编译45.18秒/含guard46.045秒。四进程链�
 门禁共25秒，新链harness2.47秒。审批等待不当测试/编译时间，不据此推断
 全开发测试占比或性能改善；文档后的包制品另精确验证，不重复完整模块。
 
+最终文档候选9594f994另做包制品收尾：Python wheel/sdist、TypeScript tgz
+各独立构建两次并逐字节一致；离线安装wheel后新增40合同实际通过（重复，
+不再加到431）。handle89770于03:46:37 UTC终态226：npm默认缓存/root/.npm
+在沙箱中只读，失败发生于安装而非SDK调用。获准后沿用项目npm缓存，
+handle40849离线安装通过，随后于03:50:29 UTC终态1：新写的安装检查脚本
+示例token仅7字节，被原配置校验正确拒绝，未进入网络。仅修该检查脚本为
+合法token，不改产品或阈值；handle11046于03:51:11 UTC终态0，安装后的
+七方法导出、cancel固定POST/单次调用/frozen响应以及余下正式文档/架构/
+diff检查通过。已通过的包构建、Python合同和npm安装均未重复。
+三段收尾的源码/runner/命令/stdout/stderr分别保存在
+`adr-0472-postflight`、`adr-0472-postflight-resume`、
+`adr-0472-postflight-finish`；最后一段保存制品SHA清单，并复核原普通产品、
+Engine与冻结SDK身份均未变。上述安装验证不是新一轮真实进程E2E或性能认证。
+
 Engine SHA256 `f55ac68b4ab5f07144c278b025dbf96d694eb3c550a2f780918d3d25f2ba74bc`。
 普通daemon `e2f8a92679833d9deb147091710cb7d9c5f51cc278e732a608579cc5f7096502`；
 普通MCP `8ed26b91c2a2eec82d014eabe607fca809c143c15567a3124d2de769b3511864`
