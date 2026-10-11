@@ -3,8 +3,9 @@ use cognivium_external_sort::{DuplicatePolicy, ScratchRoot, SortPlan, SourceShap
 use cognivium_index_api::ArtifactWorkspaceBuildOutput;
 use cognivium_retention_api::RetentionVerificationReport;
 use cognivium_retention_runtime::{
-    RetentionBuildAlgorithm, RetentionBuildOperation, RetentionBuildPlan, RetentionBuildRequest,
-    RetentionPublicationNormalizer, RetentionPublicationProof,
+    RetentionBuildAlgorithm, RetentionBuildOperation, RetentionBuildPhysicalObservation,
+    RetentionBuildPlan, RetentionBuildRequest, RetentionPublicationNormalizer,
+    RetentionPublicationProof,
 };
 
 use crate::build::{
@@ -238,7 +239,28 @@ impl RetentionPublicationNormalizer for Normalizer {
             {
                 return Err(contract("retention native receipt source shape changed"));
             }
+            crate::build::validate_sort_io(self.expected.tables[index], table.sort_io)?;
         }
+        let physical_observation = build.tables.iter().try_fold(
+            RetentionBuildPhysicalObservation::default(),
+            |aggregate, table| {
+                let sort = table.sort_io;
+                aggregate.checked_merge(RetentionBuildPhysicalObservation {
+                    scratch_runs_created: sort.runs_created,
+                    scratch_runs_verified: sort.runs_verified,
+                    scratch_runs_removed: sort.runs_removed,
+                    scratch_file_sync_calls: sort.file_sync_calls,
+                    scratch_directory_sync_calls: sort.directory_sync_calls,
+                    recomputable_run_sync_skips: sort.recomputable_run_sync_skips,
+                    scratch_workspaces_created: sort.workspaces_created,
+                    scratch_workspaces_removed: sort.workspaces_removed,
+                    scratch_workspace_parent_syncs_completed: sort.workspace_parent_syncs_completed,
+                    scratch_owner_markers_installed: sort.owner_markers_installed,
+                    scratch_peak_live_run_files: u64::from(sort.peak_live_run_files),
+                    scratch_peak_live_run_bytes: sort.peak_live_run_bytes,
+                })
+            },
+        )?;
         let checked_bytes = receipt
             .scrub
             .sequential_read_bytes
@@ -254,6 +276,7 @@ impl RetentionPublicationNormalizer for Normalizer {
                 full_artifact: true,
             },
             publication_digest: receipt.publication_digest,
+            physical_observation: Some(physical_observation),
         })
     }
 }

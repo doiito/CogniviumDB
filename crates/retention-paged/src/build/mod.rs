@@ -33,6 +33,7 @@ mod locator_scratch_format_tests;
 mod locator_scratch_writer_tests;
 #[cfg(test)]
 mod table_kernel_tests;
+pub(crate) use external::validate_sort_io;
 pub use external::{
     ProfiledRetentionGenerationSources, RetentionExternalGenerationBuildPlan,
     RetentionExternalGenerationBuildReceipt, RetentionExternalGenerationBuildRequest,

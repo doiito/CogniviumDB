@@ -10,6 +10,7 @@ use std::{
 
 mod actor;
 mod fixture;
+mod recomputable;
 mod series;
 
 const ROOT: &str = "COGNIVIUM_RETENTION_PAIR_ROOT";

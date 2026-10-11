@@ -73,14 +73,25 @@ pub fn build_external_retention_table(
     })
 }
 
-fn validate_sort_io(
+pub(crate) fn validate_sort_io(
     expected: RetentionExternalTableBuildPlan,
     sort_io: ExternalSortIoStats,
 ) -> Result<()> {
     use cognivium_external_sort::ScratchRunDurability;
 
     if sort_io.runs_created == 0 {
-        if sort_io.file_sync_calls != 0 || sort_io.recomputable_run_sync_skips != 0 {
+        if sort_io.runs_verified != 0
+            || sort_io.runs_removed != 0
+            || sort_io.file_sync_calls != 0
+            || sort_io.recomputable_run_sync_skips != 0
+            || sort_io.directory_sync_calls != 0
+            || sort_io.workspaces_created != 0
+            || sort_io.workspaces_removed != 0
+            || sort_io.workspace_parent_syncs_completed != 0
+            || sort_io.owner_markers_installed != 0
+            || sort_io.peak_live_run_files != 0
+            || sort_io.peak_live_run_bytes != 0
+        {
             return Err(contract(
                 "resident retention sort reported run durability work",
             ));
@@ -97,13 +108,60 @@ fn validate_sort_io(
         ),
         ScratchRunDurability::Recomputable => (1, sort_io.runs_created),
     };
-    if sort_io.owner_markers_installed != 1
-        || sort_io.runs_verified != sort_io.runs_created
-        || sort_io.file_sync_calls != file_sync_calls
-        || sort_io.recomputable_run_sync_skips != skips
-    {
+    let removed = sort_io
+        .runs_created
+        .checked_sub(1)
+        .ok_or_else(|| contract("retention sort reported an invalid run chain"))?;
+    let checks = [
+        (
+            sort_io.workspaces_created == 1,
+            "retention sort workspace-create receipt disagrees with its frozen plan",
+        ),
+        (
+            sort_io.workspaces_removed == 1,
+            "retention sort workspace-remove receipt disagrees with its frozen plan",
+        ),
+        (
+            sort_io.workspace_parent_syncs_completed == 1,
+            "retention sort parent-sync receipt disagrees with its frozen plan",
+        ),
+        (
+            sort_io.owner_markers_installed == 1,
+            "retention sort owner receipt disagrees with its frozen plan",
+        ),
+        (
+            sort_io.runs_verified == sort_io.runs_created,
+            "retention sort run-verification receipt disagrees with its frozen plan",
+        ),
+        (
+            sort_io.runs_removed == removed,
+            "retention sort run-removal receipt disagrees with its frozen plan",
+        ),
+        (
+            sort_io.file_sync_calls == file_sync_calls,
+            "retention sort file-sync receipt disagrees with its frozen plan",
+        ),
+        (
+            sort_io.recomputable_run_sync_skips == skips,
+            "retention sort sync-skip receipt disagrees with its frozen plan",
+        ),
+        (
+            sort_io.peak_live_run_files > 0
+                && sort_io.peak_live_run_files <= expected.sort.maximum_live_files,
+            "retention sort live-file receipt disagrees with its frozen plan",
+        ),
+        (
+            sort_io.peak_live_run_bytes > 0
+                && sort_io.peak_live_run_bytes <= expected.sort.maximum_scratch_bytes,
+            "retention sort live-byte receipt disagrees with its frozen plan",
+        ),
+    ];
+    if let Some((_, message)) = checks.into_iter().find(|(valid, _)| !valid) {
+        return Err(contract(message));
+    }
+    if sort_io.directory_sync_calls != 2 {
         return Err(contract(
-            "retention sort durability receipt disagrees with its frozen plan",
+            "retention sort directory-sync receipt disagrees with its frozen plan",
         ));
     }
     Ok(())

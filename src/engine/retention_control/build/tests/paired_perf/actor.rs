@@ -64,7 +64,7 @@ pub(super) fn run() -> io::Result<()> {
             drop(receipt);
         }
     }
-    let validation = validate(&db, &case, head);
+    let validation = validate(&db, &case, head, "paired-build");
     match validation {
         Ok((ready, manifest, witness)) => {
             report["ready"] = ready;
@@ -84,7 +84,12 @@ pub(super) fn run() -> io::Result<()> {
     save(&path.join("result.json"), &report)
 }
 
-fn validate(db: &Database, case: &str, head: u64) -> io::Result<(Value, Value, Value)> {
+pub(super) fn validate(
+    db: &Database,
+    case: &str,
+    head: u64,
+    replay_key: &str,
+) -> io::Result<(Value, Value, Value)> {
     let groups = case_groups(case)?;
     let ready = record(db);
     if ready.state != RetentionLifecycleState::Ready
@@ -146,7 +151,7 @@ fn validate(db: &Database, case: &str, head: u64) -> io::Result<(Value, Value, V
     if artifact.manifest.body.files.len() != 8 {
         return Err(error("not eight final files"));
     }
-    let command = build(db, "paired-build").map_err(error)?;
+    let command = build(db, replay_key).map_err(error)?;
     if !command.view().idempotent_replay || command.view().commit_seq != head + 1 {
         return Err(error("same key did not replay exact Ready"));
     }

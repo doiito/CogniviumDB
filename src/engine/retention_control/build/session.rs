@@ -17,6 +17,10 @@ use crate::engine::retention_projection::capture::capture_authority_retention_so
 use crate::engine::retention_runtime::{RetentionOperationPermit, runtime_error};
 use crate::{Error, Result};
 
+// This value crosses one stack frame. Boxing Replay would add an unaccounted
+// heap allocation to the prepaid response path merely to reduce this transient
+// enum's stack size; Pending already owns its long-lived state through a Box.
+#[allow(clippy::large_enum_variant)]
 pub(super) enum BuildStart<'a> {
     Replay(RetentionBuildReceipt),
     Pending(Box<BuildSession<'a>>),
@@ -120,6 +124,10 @@ impl<'a> BuildSession<'a> {
             io: self.io.receipt().ok(),
             remaining_candidates: work.map(|value| value.remaining_candidates as u64),
             remaining_logical_io_bytes: work.map(|value| value.remaining_io_bytes),
+            physical_observation: self
+                .verified
+                .as_ref()
+                .and_then(|verified| verified.proof().physical_observation),
         }
     }
 

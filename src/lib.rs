@@ -61,6 +61,7 @@ pub use cognivium_resource_governor::{
     DeviceIoRegistrySnapshot, IoClass, IoDirection, IoGovernorConfig, IoWeights,
     OPERATION_OBSERVER_MEMORY_BYTES, ResourceGovernorConfig,
 };
+pub use cognivium_retention_runtime::RetentionBuildPhysicalObservation;
 pub use cognivium_storage_api::{CheckpointRange, RangeCheckpoint, RangeCheckpointStats};
 pub use cognivium_storage_columnar::PayloadCompression;
 pub use cognivium_storage_local::LocalStorageConfig;

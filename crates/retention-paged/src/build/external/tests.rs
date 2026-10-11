@@ -447,11 +447,12 @@ fn recomputable_and_durable_runs_emit_identical_artifacts_with_exact_sync_receip
                 .next()
                 .is_none()
         );
-        (receipt, workspace)
+        (receipt, workspace, plan)
     };
 
-    let (durable, durable_workspace) = build(ScratchRunDurability::Durable);
-    let (recomputable, recomputable_workspace) = build(ScratchRunDurability::Recomputable);
+    let (durable, durable_workspace, durable_plan) = build(ScratchRunDurability::Durable);
+    let (recomputable, recomputable_workspace, recomputable_plan) =
+        build(ScratchRunDurability::Recomputable);
     assert_eq!(durable.table, recomputable.table);
     assert_eq!(
         durable.sort_io.runs_created,
@@ -468,6 +469,25 @@ fn recomputable_and_durable_runs_emit_identical_artifacts_with_exact_sync_receip
         recomputable.sort_io.recomputable_run_sync_skips,
         recomputable.sort_io.runs_created
     );
+    validate_sort_io(durable_plan, durable.sort_io).unwrap();
+    validate_sort_io(recomputable_plan, recomputable.sort_io).unwrap();
+    for mutation in 0..5 {
+        let mut forged = durable.sort_io;
+        match mutation {
+            0 => forged.workspaces_removed = 0,
+            1 => forged.runs_removed += 1,
+            2 => forged.directory_sync_calls -= 1,
+            3 => forged.peak_live_run_files = durable_plan.sort.maximum_live_files + 1,
+            4 => forged.peak_live_run_bytes = durable_plan.sort.maximum_scratch_bytes + 1,
+            _ => unreachable!(),
+        }
+        assert!(validate_sort_io(durable_plan, forged).is_err());
+    }
+    let forged_resident = cognivium_external_sort::ExternalSortIoStats {
+        directory_sync_calls: 1,
+        ..Default::default()
+    };
+    assert!(validate_sort_io(durable_plan, forged_resident).is_err());
     assert_eq!(
         durable_workspace.finals.keys().collect::<Vec<_>>(),
         recomputable_workspace.finals.keys().collect::<Vec<_>>()

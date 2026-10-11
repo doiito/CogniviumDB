@@ -184,3 +184,17 @@ fn original_ready_receipt_replays_after_failed_discard_restart_and_backup_withou
         db.verify().unwrap();
     }
 }
+
+#[test]
+fn fresh_provider_build_exposes_physical_observation_but_replay_does_not_invent_one() {
+    let (_root, db) = fixture(true);
+    let fresh = build(&db, "physical-observation").unwrap();
+    assert_eq!(
+        fresh.progress().physical_observation,
+        Some(Default::default())
+    );
+    drop(fresh);
+    let replay = build(&db, "physical-observation").unwrap();
+    assert!(replay.view().idempotent_replay);
+    assert_eq!(replay.progress().physical_observation, None);
+}

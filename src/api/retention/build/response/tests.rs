@@ -10,6 +10,7 @@ async fn prepaid_diagnostic_keeps_all_maximum_counters_even_when_parent_is_full(
         recovered_publication_bytes: u64::MAX,
         remaining_candidates: Some(u64::MAX),
         remaining_logical_io_bytes: Some(u64::MAX),
+        physical_observation: Some(Default::default()),
         io: Some(DeviceIoOperationReceipt {
             admitted_data_bytes: u64::MAX,
             data_operations: u64::MAX,

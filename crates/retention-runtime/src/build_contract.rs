@@ -96,6 +96,63 @@ pub struct RetentionPublicationProof {
     pub authority: RetentionAuthorityBinding,
     pub verification: RetentionVerificationReport,
     pub publication_digest: Digest,
+    /// Provider-neutral evidence from this physical build attempt. Providers
+    /// that cannot observe the work leave this as `None`, never a synthetic
+    /// all-zero receipt.
+    pub physical_observation: Option<RetentionBuildPhysicalObservation>,
+}
+
+/// Fixed-width, operation-local evidence for recomputable build scratch.
+///
+/// Count fields add across sequential provider components; live fields are
+/// maxima because the components do not execute concurrently. This receipt is
+/// diagnostic evidence and is deliberately outside every durable identity.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RetentionBuildPhysicalObservation {
+    pub scratch_runs_created: u64,
+    pub scratch_runs_verified: u64,
+    pub scratch_runs_removed: u64,
+    pub scratch_file_sync_calls: u64,
+    pub scratch_directory_sync_calls: u64,
+    pub recomputable_run_sync_skips: u64,
+    pub scratch_workspaces_created: u64,
+    pub scratch_workspaces_removed: u64,
+    pub scratch_workspace_parent_syncs_completed: u64,
+    pub scratch_owner_markers_installed: u64,
+    pub scratch_peak_live_run_files: u64,
+    pub scratch_peak_live_run_bytes: u64,
+}
+
+impl RetentionBuildPhysicalObservation {
+    pub fn checked_merge(self, next: Self) -> Result<Self> {
+        macro_rules! add {
+            ($field:ident) => {
+                self.$field
+                    .checked_add(next.$field)
+                    .ok_or_else(|| contract("retention physical observation overflows"))?
+            };
+        }
+        Ok(Self {
+            scratch_runs_created: add!(scratch_runs_created),
+            scratch_runs_verified: add!(scratch_runs_verified),
+            scratch_runs_removed: add!(scratch_runs_removed),
+            scratch_file_sync_calls: add!(scratch_file_sync_calls),
+            scratch_directory_sync_calls: add!(scratch_directory_sync_calls),
+            recomputable_run_sync_skips: add!(recomputable_run_sync_skips),
+            scratch_workspaces_created: add!(scratch_workspaces_created),
+            scratch_workspaces_removed: add!(scratch_workspaces_removed),
+            scratch_workspace_parent_syncs_completed: add!(
+                scratch_workspace_parent_syncs_completed
+            ),
+            scratch_owner_markers_installed: add!(scratch_owner_markers_installed),
+            scratch_peak_live_run_files: self
+                .scratch_peak_live_run_files
+                .max(next.scratch_peak_live_run_files),
+            scratch_peak_live_run_bytes: self
+                .scratch_peak_live_run_bytes
+                .max(next.scratch_peak_live_run_bytes),
+        })
+    }
 }
 
 pub trait RetentionPublicationNormalizer: std::fmt::Debug + Send {
@@ -118,4 +175,42 @@ pub trait RetentionBuildAlgorithm: std::fmt::Debug + Send {
         self: Box<Self>,
         verification: SharedResourceBudget,
     ) -> Result<RetentionBuildOperation>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RetentionBuildPhysicalObservation;
+
+    #[test]
+    fn physical_observation_adds_counts_and_takes_live_maxima() {
+        let left = RetentionBuildPhysicalObservation {
+            scratch_runs_created: 2,
+            scratch_peak_live_run_files: 7,
+            scratch_peak_live_run_bytes: 11,
+            ..Default::default()
+        };
+        let right = RetentionBuildPhysicalObservation {
+            scratch_runs_created: 3,
+            scratch_peak_live_run_files: 5,
+            scratch_peak_live_run_bytes: 13,
+            ..Default::default()
+        };
+        let merged = left.checked_merge(right).unwrap();
+        assert_eq!(merged.scratch_runs_created, 5);
+        assert_eq!(merged.scratch_peak_live_run_files, 7);
+        assert_eq!(merged.scratch_peak_live_run_bytes, 13);
+    }
+
+    #[test]
+    fn physical_observation_rejects_count_overflow() {
+        let left = RetentionBuildPhysicalObservation {
+            scratch_file_sync_calls: u64::MAX,
+            ..Default::default()
+        };
+        let right = RetentionBuildPhysicalObservation {
+            scratch_file_sync_calls: 1,
+            ..Default::default()
+        };
+        assert!(left.checked_merge(right).is_err());
+    }
 }

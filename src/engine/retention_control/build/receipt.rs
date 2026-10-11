@@ -1,6 +1,7 @@
 use cognivium_common::MemoryReservation;
 use cognivium_resource_governor::DeviceIoOperationReceipt;
 use cognivium_retention_control_api::RetentionWriteResponse;
+use cognivium_retention_runtime::RetentionBuildPhysicalObservation;
 use serde::Serialize;
 
 use super::super::RetentionWriteReceipt;
@@ -14,6 +15,10 @@ pub struct RetentionBuildProgress {
     pub io: Option<DeviceIoOperationReceipt>,
     pub remaining_candidates: Option<u64>,
     pub remaining_logical_io_bytes: Option<u64>,
+    /// Process-local provider evidence. It is intentionally excluded from
+    /// every serialized API response and durable idempotency receipt.
+    #[serde(skip_serializing)]
+    pub physical_observation: Option<RetentionBuildPhysicalObservation>,
 }
 
 #[derive(Debug)]
@@ -84,3 +89,26 @@ impl std::fmt::Display for RetentionBuildFailure {
     }
 }
 impl std::error::Error for RetentionBuildFailure {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn physical_observation_is_process_local_and_not_serialized() {
+        let progress = RetentionBuildProgress {
+            physical_observation: Some(RetentionBuildPhysicalObservation {
+                scratch_runs_created: 9,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert_eq!(
+            progress.physical_observation.unwrap().scratch_runs_created,
+            9
+        );
+        let value = serde_json::to_value(progress).unwrap();
+        assert!(value.get("physical_observation").is_none());
+        assert_eq!(RetentionBuildProgress::default().physical_observation, None);
+    }
+}

@@ -11,6 +11,7 @@ pub use source::{
     RetentionExternalRecordSink, RetentionExternalRecordSource, RetentionExternalTableSource,
     RetentionExternalTableSourceShape, profile_external_retention_source,
 };
+pub(crate) use table::validate_sort_io;
 pub use table::{
     RetentionExternalTableBuildReceipt, RetentionExternalTableBuildRequest,
     build_external_retention_table,

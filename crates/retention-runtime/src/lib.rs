@@ -14,8 +14,9 @@ pub use build::{
     VerifiedRetentionBuild,
 };
 pub use build_contract::{
-    RetentionBuildAlgorithm, RetentionBuildLimits, RetentionBuildOperation, RetentionBuildPlan,
-    RetentionBuildRequest, RetentionPublicationNormalizer, RetentionPublicationProof,
+    RetentionBuildAlgorithm, RetentionBuildLimits, RetentionBuildOperation,
+    RetentionBuildPhysicalObservation, RetentionBuildPlan, RetentionBuildRequest,
+    RetentionPublicationNormalizer, RetentionPublicationProof,
 };
 pub use factory::{
     OpenedRetentionProvider, RetentionGenerationFactory, RetentionOpenAlgorithm,
