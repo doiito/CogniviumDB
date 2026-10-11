@@ -46,7 +46,7 @@ impl<'de> Deserialize<'de> for RetentionCatchUpSessionId {
                     return Err(E::custom("invalid retention session"));
                 }
                 let mut bytes = [0; 16];
-                for (index, pair) in value.as_bytes().chunks_exact(2).enumerate() {
+                for (index, pair) in value.as_bytes().as_chunks::<2>().0.iter().enumerate() {
                     bytes[index] = (digit(pair[0])
                         .ok_or_else(|| E::custom("invalid retention session"))?
                         << 4)
