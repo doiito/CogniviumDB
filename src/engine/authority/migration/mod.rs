@@ -281,6 +281,7 @@ fn validate_external_sort_io(
         || io.peak_live_run_bytes > pipeline_scratch_upper_bytes
         || io.data_write_bytes == 0
         || io.runs_created.checked_add(1) != Some(io.file_sync_calls)
+        || io.recomputable_run_sync_skips != 0
         // Root creation and owner publication use two logical wrappers. The
         // owner-last common cleanup completes its own physical parent fsync;
         // the removed redundant Drop wrapper cannot serve as its proof.

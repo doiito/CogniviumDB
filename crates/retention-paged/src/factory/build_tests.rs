@@ -207,6 +207,7 @@ impl Fixture {
                 maximum_read_bytes: 64 * 1024 * 1024,
             },
             emergency_reserve_bytes: 0,
+            source_recovery: super::RetentionBuildSourceRecovery::FixedAuthorityRestart,
         })
         .unwrap();
         let mut registry = RetentionFactoryRegistryBuilder::new(&memory).unwrap();
@@ -284,6 +285,43 @@ impl Fixture {
         self.registry
             .prepare_build(self.request(), self.verification.clone())
     }
+}
+
+#[test]
+fn recomputable_runs_require_an_explicit_fixed_authority_restart_contract() {
+    let root = tempfile::Builder::new()
+        .prefix(".retention-recomputable-capability-")
+        .tempdir_in(std::env::current_dir().unwrap())
+        .unwrap();
+    let scratch_path = root.path().join("scratch");
+    std::fs::create_dir(&scratch_path).unwrap();
+    let scratch = ScratchRoot::open(
+        &scratch_path,
+        DeviceIoGovernor::new(IoGovernorConfig::default()).unwrap(),
+        ScratchLimits::default(),
+    )
+    .unwrap();
+    let mut policies = policies();
+    policies.claim.scratch_run_durability =
+        cognivium_external_sort::ScratchRunDurability::Recomputable;
+    let services = |source_recovery| PagedRetentionBuildServices {
+        scratch: scratch.clone(),
+        policies,
+        locator_reads: LocatorScratchReadLimits {
+            maximum_read_calls: 100,
+            maximum_read_bytes: 1024 * 1024,
+        },
+        emergency_reserve_bytes: 0,
+        source_recovery,
+    };
+
+    let error = services(super::RetentionBuildSourceRecovery::Unproven)
+        .validate()
+        .unwrap_err();
+    assert_eq!(error.code, "PAGED_RETENTION_BUILD_FACTORY_CONTRACT");
+    services(super::RetentionBuildSourceRecovery::FixedAuthorityRestart)
+        .validate()
+        .unwrap();
 }
 
 #[test]

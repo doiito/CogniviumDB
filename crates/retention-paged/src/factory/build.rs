@@ -24,6 +24,14 @@ pub struct PagedRetentionBuildServices {
     pub policies: RetentionExternalGenerationPolicies,
     pub locator_reads: LocatorScratchReadLimits,
     pub emergency_reserve_bytes: u64,
+    pub source_recovery: RetentionBuildSourceRecovery,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RetentionBuildSourceRecovery {
+    Unproven,
+    /// Restart re-captures the same fixed authority and rebuilds all scratch.
+    FixedAuthorityRestart,
 }
 
 impl PagedRetentionBuildServices {
@@ -50,6 +58,14 @@ impl PagedRetentionBuildServices {
                 },
                 policy,
             )?;
+            if policy.scratch_run_durability
+                == cognivium_external_sort::ScratchRunDurability::Recomputable
+                && self.source_recovery != RetentionBuildSourceRecovery::FixedAuthorityRestart
+            {
+                return Err(contract(
+                    "recomputable retention runs require fixed-authority restart recovery",
+                ));
+            }
         }
         Ok(())
     }

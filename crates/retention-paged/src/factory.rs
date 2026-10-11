@@ -2,7 +2,7 @@
 
 mod build;
 mod options;
-pub use build::PagedRetentionBuildServices;
+pub use build::{PagedRetentionBuildServices, RetentionBuildSourceRecovery};
 pub use options::{
     PagedRetentionOptions, RetentionDataOptions, RetentionLocatorOptions, RetentionTreeOptions,
     RetentionVerificationOptions,

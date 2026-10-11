@@ -637,6 +637,7 @@ fn persistent_artifact_is_scrubbed_caught_up_installed_and_reused_without_second
                     maximum_read_bytes: 512 * 1024 * 1024,
                 },
                 emergency_reserve_bytes: 0,
+                source_recovery: cognivium_retention_paged::factory::RetentionBuildSourceRecovery::FixedAuthorityRestart,
             },
         )
         .unwrap();
@@ -1552,6 +1553,15 @@ fn persistent_artifact_is_scrubbed_caught_up_installed_and_reused_without_second
 #[test]
 fn runtime_configuration_rejects_underbudget_and_arithmetic_edges() {
     let default = RetentionRuntimeConfig::default();
+    assert!(!default.build_recomputable_sort_runs);
+    assert!(
+        RetentionRuntimeConfig {
+            build_recomputable_sort_runs: true,
+            ..default
+        }
+        .validate()
+        .is_ok()
+    );
     let config = RetentionRuntimeConfig {
         open_candidate_budget: default.open_candidate_budget - 1,
         ..default

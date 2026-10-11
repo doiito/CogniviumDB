@@ -194,6 +194,27 @@ fn external_digest(
     generation: &RetentionGenerationBuildReceipt,
     tables: &[RetentionExternalTableBuildReceipt; 4],
 ) -> Digest {
+    let mut digest = legacy_external_digest_hasher(plan, generation, tables);
+    for (plan, receipt) in plan.tables.iter().zip(tables) {
+        if plan.sort.policy.scratch_run_durability
+            == cognivium_external_sort::ScratchRunDurability::Recomputable
+        {
+            digest.update(b"cognivium-retention-recomputable-run-sync-v1\0");
+            digest.update(&[plan.source.table as u8]);
+            digest.update(
+                &u64::from(plan.sort.policy.scratch_run_durability.digest_tag()).to_be_bytes(),
+            );
+            digest.update(&receipt.sort_io.recomputable_run_sync_skips.to_be_bytes());
+        }
+    }
+    Digest::from_blake3_bytes(*digest.finalize().as_bytes())
+}
+
+fn legacy_external_digest_hasher(
+    plan: &RetentionExternalGenerationBuildPlan,
+    generation: &RetentionGenerationBuildReceipt,
+    tables: &[RetentionExternalTableBuildReceipt; 4],
+) -> blake3::Hasher {
     let mut digest = blake3::Hasher::new();
     digest.update(b"cognivium-retention-external-generation-v1\0");
     for value in [
@@ -220,7 +241,29 @@ fn external_digest(
             digest.update(&value.to_be_bytes());
         }
     }
-    Digest::from_blake3_bytes(*digest.finalize().as_bytes())
+    digest
+}
+
+#[cfg(test)]
+pub(super) fn legacy_external_digest_for_test(
+    plan: &RetentionExternalGenerationBuildPlan,
+    generation: &RetentionGenerationBuildReceipt,
+    tables: &[RetentionExternalTableBuildReceipt; 4],
+) -> Digest {
+    Digest::from_blake3_bytes(
+        *legacy_external_digest_hasher(plan, generation, tables)
+            .finalize()
+            .as_bytes(),
+    )
+}
+
+#[cfg(test)]
+pub(super) fn external_digest_for_test(
+    plan: &RetentionExternalGenerationBuildPlan,
+    generation: &RetentionGenerationBuildReceipt,
+    tables: &[RetentionExternalTableBuildReceipt; 4],
+) -> Digest {
+    external_digest(plan, generation, tables)
 }
 
 fn update_digest(hasher: &mut blake3::Hasher, digest: &Digest) {

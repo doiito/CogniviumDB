@@ -64,12 +64,49 @@ pub fn build_external_retention_table(
     drop(sorted);
     let table = table?;
     let sort_io = telemetry.snapshot()?;
+    validate_sort_io(expected, sort_io)?;
     Ok(RetentionExternalTableBuildReceipt {
         source_snapshot: expected.source.snapshot,
         source_records: expected.source.records,
         sort_io,
         table,
     })
+}
+
+fn validate_sort_io(
+    expected: RetentionExternalTableBuildPlan,
+    sort_io: ExternalSortIoStats,
+) -> Result<()> {
+    use cognivium_external_sort::ScratchRunDurability;
+
+    if sort_io.runs_created == 0 {
+        if sort_io.file_sync_calls != 0 || sort_io.recomputable_run_sync_skips != 0 {
+            return Err(contract(
+                "resident retention sort reported run durability work",
+            ));
+        }
+        return Ok(());
+    }
+    let (file_sync_calls, skips) = match expected.sort.policy.scratch_run_durability {
+        ScratchRunDurability::Durable => (
+            sort_io
+                .runs_created
+                .checked_add(1)
+                .ok_or_else(|| limit("retention sort sync count overflows"))?,
+            0,
+        ),
+        ScratchRunDurability::Recomputable => (1, sort_io.runs_created),
+    };
+    if sort_io.owner_markers_installed != 1
+        || sort_io.runs_verified != sort_io.runs_created
+        || sort_io.file_sync_calls != file_sync_calls
+        || sort_io.recomputable_run_sync_skips != skips
+    {
+        return Err(contract(
+            "retention sort durability receipt disagrees with its frozen plan",
+        ));
+    }
+    Ok(())
 }
 
 pub(super) fn contract(message: impl Into<String>) -> StableError {

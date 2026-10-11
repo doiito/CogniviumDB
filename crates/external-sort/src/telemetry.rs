@@ -17,6 +17,8 @@ pub struct ExternalSortIoStats {
     pub flush_calls: u64,
     pub metadata_calls: u64,
     pub file_sync_calls: u64,
+    /// Completed run flushes whose plan explicitly permits restart rebuild.
+    pub recomputable_run_sync_skips: u64,
     pub directory_sync_calls: u64,
     pub workspaces_created: u64,
     pub workspaces_removed: u64,
@@ -67,6 +69,10 @@ impl ExternalSortIoTelemetry {
     pub(crate) fn file_sync<T>(&self, operation: impl FnOnce() -> Result<T>) -> Result<T> {
         self.increment(|stats| &mut stats.file_sync_calls)?;
         operation()
+    }
+
+    pub(crate) fn recomputable_run_sync_skipped(&self) -> Result<()> {
+        self.increment(|stats| &mut stats.recomputable_run_sync_skips)
     }
 
     pub(crate) fn directory_sync<T>(&self, operation: impl FnOnce() -> Result<T>) -> Result<T> {

@@ -19,8 +19,8 @@ use crate::merge::merge_all;
 use crate::namespace::{ScratchPermit, sync_directory};
 use crate::telemetry::{ExternalSortIoTelemetry, MeteredReader, MeteredWriter};
 use crate::{
-    ExternalSortAdmissionPlan, ExternalSortRuntimeAdmission, ScratchRoot, SortPlan, SortRecord,
-    corrupt, invalid, io_error, limit,
+    ExternalSortAdmissionPlan, ExternalSortRuntimeAdmission, ScratchRoot, ScratchRunDurability,
+    SortPlan, SortRecord, corrupt, invalid, io_error, limit,
 };
 
 pub type SortedRecordVisitor<'a> = dyn FnMut(&[SortRecord]) -> Result<bool> + 'a;
@@ -201,10 +201,17 @@ impl OwnedWorkspace {
             self.workspace_hit(FaultPoint::RunWritten)?;
             let governed = metered.into_inner();
             let file = governed.into_inner();
-            self.telemetry.file_sync(|| {
-                metadata_operation(&self.governor, self.context, || file.sync_all())
-            })?;
-            self.workspace_hit(FaultPoint::RunFileSynced)?;
+            match self.plan.policy.scratch_run_durability {
+                ScratchRunDurability::Durable => {
+                    self.telemetry.file_sync(|| {
+                        metadata_operation(&self.governor, self.context, || file.sync_all())
+                    })?;
+                    self.workspace_hit(FaultPoint::RunFileSynced)?;
+                }
+                ScratchRunDurability::Recomputable => {
+                    self.telemetry.recomputable_run_sync_skipped()?;
+                }
+            }
             let bytes = self.telemetry.metadata(|| {
                 metadata_operation(&self.governor, self.context, || {
                     fs::metadata(&path).map(|metadata| metadata.len())
@@ -1199,12 +1206,61 @@ mod tests {
         assert!(stats.data_write_bytes > 68);
         assert!(stats.seek_calls >= stats.runs_verified * 4);
         assert_eq!(stats.file_sync_calls, stats.runs_created + 1);
+        assert_eq!(stats.recomputable_run_sync_skips, 0);
         assert_eq!(stats.peak_live_run_files, 8);
         assert!(stats.peak_live_run_bytes > 0);
         assert!(
             stats.peak_live_run_bytes
                 <= first_plan.maximum_scratch_bytes + second_plan.maximum_scratch_bytes
         );
+        assert_eq!(memory.usage().used, 0);
+        assert!(fs::read_dir(root.path()).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn recomputable_runs_skip_only_run_sync_and_remain_verified_and_bounded() {
+        let root = persistent_root();
+        let records = ["d", "c", "b", "a"].map(|key| record(key, key)).to_vec();
+        let plan = SortPlan::build(
+            shape(&records),
+            SortPolicy {
+                maximum_records_per_run: 1,
+                fan_in: 2,
+                scratch_run_durability: ScratchRunDurability::Recomputable,
+                duplicate_policy: DuplicatePolicy::Reject,
+                ..SortPolicy::default()
+            },
+        )
+        .unwrap();
+        let memory = SharedMemoryBudget::new(plan.maximum_operation_memory_bytes as usize);
+        let governor = DeviceIoGovernor::new(IoGovernorConfig::default()).unwrap();
+        let scratch = ScratchRoot::open(root.path(), governor, ScratchLimits::default()).unwrap();
+        let mut sorter = ExternalSorter::create(&scratch, plan, &memory, 0).unwrap();
+        let telemetry = sorter.io_telemetry();
+        for record in records {
+            sorter.push(record).unwrap();
+        }
+        let output = sorter.finish().unwrap();
+        let mut keys = Vec::new();
+        output
+            .visit(Deadline::after(Duration::from_secs(30)), &mut |batch| {
+                keys.extend(batch.iter().map(|record| record.key().to_vec()));
+                Ok(true)
+            })
+            .unwrap();
+        assert_eq!(
+            keys,
+            [b"a".to_vec(), b"b".to_vec(), b"c".to_vec(), b"d".to_vec(),]
+        );
+        drop(output);
+        let stats = telemetry.snapshot().unwrap();
+        assert_eq!(stats.runs_created, 7);
+        assert_eq!(stats.runs_verified, 7);
+        assert_eq!(stats.runs_removed, 6);
+        assert_eq!(stats.recomputable_run_sync_skips, 7);
+        assert_eq!(stats.file_sync_calls, 1); // Durable owner marker only.
+        assert_eq!(stats.owner_markers_installed, 1);
+        assert_eq!(stats.workspace_parent_syncs_completed, 1);
         assert_eq!(memory.usage().used, 0);
         assert!(fs::read_dir(root.path()).unwrap().next().is_none());
     }

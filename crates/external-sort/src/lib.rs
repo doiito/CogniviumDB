@@ -27,7 +27,7 @@ pub use faults::FaultPoint;
 pub use faults::{FaultAction, FaultController};
 pub use format::{RunReader, RunWriter, StreamingRunWriter, raw_run_file_bytes};
 pub use namespace::{ScratchLimits, ScratchReconcileReport, ScratchRoot};
-pub use plan::{DuplicatePolicy, SortPlan, SortPolicy, SourceShape};
+pub use plan::{DuplicatePolicy, ScratchRunDurability, SortPlan, SortPolicy, SourceShape};
 pub use record::SortRecord;
 pub use resident::{ResidentSortedOutput, ResidentSorter};
 pub use run_block::{

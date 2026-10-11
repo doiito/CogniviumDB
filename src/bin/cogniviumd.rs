@@ -1561,6 +1561,8 @@ fn database_config(
     config.artifact_purge = tuning.artifact_purge.config()?;
     config.retention_catalog_limits = tuning.retention_catalog.config()?;
     config.retention_runtime.build_sync_participants = tuning.retention_build.participants()?;
+    config.retention_runtime.build_recomputable_sort_runs =
+        tuning.retention_build.recomputable_sort_runs();
     config.index_scrub_io_budget_bytes = tuning.index_scrub_io_budget_bytes;
     config.index_scrub_timeout_millis = tuning.index_scrub_timeout_millis;
     config.backup_capacity_emergency_reserve_bytes = tuning.backup_capacity_emergency_reserve_bytes;

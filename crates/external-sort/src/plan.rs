@@ -28,6 +28,29 @@ pub enum DuplicatePolicy {
     KeepLast,
 }
 
+#[derive(Debug, Default, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ScratchRunDurability {
+    /// Every completed run is synchronized before it can replace merge inputs.
+    #[default]
+    Durable,
+    /// Runs are verified process-local scratch and are rebuilt after restart.
+    Recomputable,
+}
+
+impl ScratchRunDurability {
+    fn is_durable(value: &Self) -> bool {
+        matches!(value, Self::Durable)
+    }
+
+    pub const fn digest_tag(self) -> u8 {
+        match self {
+            Self::Durable => 0,
+            Self::Recomputable => 1,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SourceShape {
     pub records: u64,
@@ -70,6 +93,9 @@ pub struct SortPolicy {
     pub io_buffer_bytes: usize,
     pub run_block_bytes: u32,
     pub run_compression: RunCompression,
+    /// Omitted from the canonical default encoding to preserve existing plans.
+    #[serde(default, skip_serializing_if = "ScratchRunDurability::is_durable")]
+    pub scratch_run_durability: ScratchRunDurability,
     pub output_batch_rows: u16,
     pub duplicate_policy: DuplicatePolicy,
 }
@@ -85,6 +111,7 @@ impl Default for SortPolicy {
             io_buffer_bytes: 256 * 1024,
             run_block_bytes: 256 * 1024,
             run_compression: RunCompression::Raw,
+            scratch_run_durability: ScratchRunDurability::Durable,
             output_batch_rows: 256,
             duplicate_policy: DuplicatePolicy::Identical,
         }
@@ -426,6 +453,43 @@ mod tests {
             };
             assert!(SortPlan::build(shape, policy).is_err());
         }
+    }
+
+    #[test]
+    fn durable_default_encoding_stays_absent_and_recomputable_is_digest_bound() {
+        let durable = SortPlan::build(
+            SourceShape {
+                records: 1,
+                key_bytes: 1,
+                value_bytes: 0,
+                maximum_key_bytes: 1,
+                maximum_value_bytes: 0,
+            },
+            SortPolicy::default(),
+        )
+        .unwrap();
+        let encoded = serde_json::to_value(durable.policy).unwrap();
+        assert!(encoded.get("scratch_run_durability").is_none());
+        assert_eq!(
+            serde_json::from_value::<SortPolicy>(encoded).unwrap(),
+            durable.policy
+        );
+
+        let recomputable = SortPlan::build(
+            durable.shape,
+            SortPolicy {
+                scratch_run_durability: ScratchRunDurability::Recomputable,
+                ..durable.policy
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(recomputable.policy).unwrap()["scratch_run_durability"],
+            "recomputable"
+        );
+        assert_ne!(durable.digest().unwrap(), recomputable.digest().unwrap());
+        assert_eq!(ScratchRunDurability::Durable.digest_tag(), 0);
+        assert_eq!(ScratchRunDurability::Recomputable.digest_tag(), 1);
     }
 
     #[test]

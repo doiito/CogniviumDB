@@ -3,7 +3,7 @@
 use super::*;
 use cognivium_external_sort::{
     ExternalSortAdmissionPlan, RunCompression, ScratchLimits, ScratchReconcileReport, ScratchRoot,
-    SortPlan, SortPolicy, SourceShape,
+    ScratchRunDurability, SortPlan, SortPolicy, SourceShape,
 };
 use cognivium_page_codec::PageCodecRuntime;
 use cognivium_resource_governor::{IoContext, ResourceGovernor, ResourceGovernorConfig};
@@ -19,6 +19,7 @@ pub struct ProjectionSortPlanStats {
     pub maximum_live_files: u32,
     pub run_block_bytes: u32,
     pub run_compression: RunCompression,
+    pub scratch_run_durability: ScratchRunDurability,
     pub maximum_decoded_block_bytes: u64,
     pub maximum_run_blocks: u64,
     pub maximum_run_body_bytes: u64,
@@ -41,6 +42,7 @@ impl ProjectionSortPlanStats {
             maximum_live_files: plan.maximum_live_files,
             run_block_bytes: plan.policy.run_block_bytes,
             run_compression: plan.policy.run_compression,
+            scratch_run_durability: plan.policy.scratch_run_durability,
             maximum_decoded_block_bytes: plan.maximum_decoded_block_bytes,
             maximum_run_blocks: plan.maximum_run_blocks,
             maximum_run_body_bytes: plan.maximum_run_body_bytes,
@@ -115,6 +117,12 @@ impl ProjectionMigrationConfig {
             },
             self.sort_policy,
         )?;
+        if self.sort_policy.scratch_run_durability != ScratchRunDurability::Durable {
+            return Err(cognivium_common::StableError::new(
+                "PROJECTION_MIGRATION_CONFIG",
+                "projection migration requires durable external-sort runs",
+            ));
+        }
         if empty.maximum_operation_memory_bytes > self.memory_hard_bytes as u64 {
             return Err(cognivium_common::StableError::new(
                 "PROJECTION_MIGRATION_CONFIG",
@@ -309,6 +317,18 @@ mod tests {
             probe: cognivium_page_codec::CompressionProbeKey::sampled_correlation(),
             minimum_savings_bps: 1_250,
         };
+        assert!(Database::open(config).is_err());
+        assert!(!directory.path().join(SCRATCH_DIRECTORY).exists());
+    }
+
+    #[test]
+    fn projection_migration_rejects_recomputable_runs_before_scratch_io() {
+        let directory = persistent_root();
+        let mut config = DatabaseConfig::new(directory.path());
+        config
+            .projection_migration
+            .sort_policy
+            .scratch_run_durability = ScratchRunDurability::Recomputable;
         assert!(Database::open(config).is_err());
         assert!(!directory.path().join(SCRATCH_DIRECTORY).exists());
     }

@@ -57,6 +57,7 @@ pub(super) fn registry(db: &Database, memory: &SharedMemoryBudget) -> RetentionF
                     maximum_read_bytes: 1024 * 1024 * 1024,
                 },
                 emergency_reserve_bytes: 0,
+                source_recovery: cognivium_retention_paged::factory::RetentionBuildSourceRecovery::FixedAuthorityRestart,
             },
         )
         .unwrap();

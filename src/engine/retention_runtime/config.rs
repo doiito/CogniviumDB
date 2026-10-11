@@ -27,6 +27,9 @@ pub struct RetentionRuntimeConfig {
     /// None keeps immediate per-file durability. Some(1..=8) explicitly batches
     /// final-file syncs before Manifest publication; no default performance claim.
     pub build_sync_participants: Option<usize>,
+    /// Explicit opt-in; intermediate runs are rebuilt from fixed authority.
+    /// Final artifact and Ready durability are unchanged.
+    pub build_recomputable_sort_runs: bool,
 }
 
 impl Default for RetentionRuntimeConfig {
@@ -44,6 +47,7 @@ impl Default for RetentionRuntimeConfig {
             worker_io_budget_bytes: 8 * 1024 * 1024 * 1024,
             worker_max_encoded_bytes: 64 * 1024 * 1024,
             build_sync_participants: None,
+            build_recomputable_sort_runs: false,
         }
     }
 }
