@@ -1,5 +1,19 @@
 # CogniviumDB Java SDK
 
+## Finite catch-up sessions
+
+Seven typed helpers cover prepare/status/advance, prepared activation/rollback, Active
+refresh and cancellation. Immutable `RetentionCatchUpRequest` retains complete initial
+limits with exact `BigInteger` generation; `toJson/fromJson` preserve the closed command.
+Continuation requests contain only a redacted session; switches require explicit CAS
+and key/options. Management session observations require `retention.manage`; ordinary
+health reads independently require `retention.read`. No automatic retry, renewal, budget
+refill or close-time cancellation. An uncertain switch needs explicit original ordinary
+switch confirmation with unchanged initial limits, generation, CAS, key and scope; this
+may complete an uncommitted operation. Sessions do not survive server restart.
+See the [Go/Java guide](../../docs/RETENTION_GO_JAVA_CATCH_UP.md) and
+[verification scope](../../docs/RETENTION_GO_JAVA_CATCH_UP_VERIFICATION.md).
+
 The Java 8 source API has typed Retention administrative operations using the existing
 single-exchange transport. A dedicated `system` credential with `retention.manage` is
 required for writes; use a separate `retention.read` identity for status observations.

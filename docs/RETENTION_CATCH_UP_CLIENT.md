@@ -2,7 +2,7 @@
 
 七个入口共享[HTTP会话合同](RETENTION_HTTP_CATCH_UP.md)，要求真正system scope
 及`retention.manage`。Rust SDK/MCP已专项交付，Python/TypeScript也已
-[接线](RETENTION_LANGUAGE_CATCH_UP.md)，Go/Java追平helper尚待实现；不是
+[接线](RETENTION_LANGUAGE_CATCH_UP.md)，Go/Java也已[专项交付](RETENTION_GO_JAVA_CATCH_UP.md)；不是
 全部管理面或全产品生产认证完成。
 
 ## Rust

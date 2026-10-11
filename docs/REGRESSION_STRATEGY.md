@@ -174,6 +174,16 @@ strict/default/原cross/static。生产diff为空/SHA复用普通daemon及原Car
 产品流，不重复Rust/MCP/native全库、workspace/production/全25；文档后只
 验证受影响包/静态，行为证据保留。全25/全SDK/L3和原全部N仍开放。
 
+ADR-0473接通Go/Java七helper及完整prepare保存恢复，inventory现26。L1局部
+夹具/类型错误精确收敛后，一次受影响Go全模块/vet/race、Java全合同/
+release8/TLS及工具/root cfg(test)/strict/default/原cross/static通过；新旧
+六实际链最终通过，1045不同合同（203新/842相关），见
+[记录](RETENTION_GO_JAVA_CATCH_UP_VERIFICATION.md)。首真实链因manage-only
+测试身份读health403，保留终态；仅修独立read观察客户端、重编译一个
+Java live class、续失败新链和未执行五链。不重编译未变Engine/Go/daemon
+或重复两SDK模块/全26/其他语言/原生Retention。文档后只验L0/证据记账，
+全26/全SDK/workspace/production L3和原全部N、原失败根因仍开放。
+
 现行verify.sh是完整产品验证入口，不适合作为每次小改动的默认命令；ci.yml
 仍对每次push和PR执行完整双原生quality。[已记录的一轮](INTEGRATION_0401_VERIFICATION.md)
 workspace执行62分49秒、production构建57分47秒，足以说明重型反馈成本。

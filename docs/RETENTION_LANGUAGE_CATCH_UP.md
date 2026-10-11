@@ -2,7 +2,7 @@
 
 两语言共享[HTTP七入口](RETENTION_HTTP_CATCH_UP.md)，要求system scope和
 `retention.manage`；Python同步/异步及Node实际进程专项已通过，Go/Java
-helper尚待接线，全产品生产认证未完成。
+helper也已[接线验证](RETENTION_GO_JAVA_CATCH_UP.md)，全产品生产认证未完成。
 
 ## Python同步与异步
 

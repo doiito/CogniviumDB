@@ -2,7 +2,21 @@
 
 Typed administrative methods use the same configured client and transport as the core
 SDK. Retention mutations require a dedicated `system` credential with `retention.manage`;
-status observations require `retention.read`, not merely management permission.
+ordinary catalog/health observations require `retention.read`, not merely management
+permission. Catch-up session observations use `retention.manage`.
+
+## Finite catch-up sessions
+
+Seven typed helpers cover prepare/status/advance, prepared activation/rollback, Active
+refresh and cancellation, each with `WithOptions`. Use `NewRetentionCatchUpRequest`
+and `NewRetentionCatchUpSessionSwitchRequest`; the latter copies an explicit CAS, even
+nil for first activation. All values remain exact `uint64`; snapshots do not permit
+concurrent request mutation. Sessions are redacted from ordinary diagnostics, not durable
+across server restart. No automatic retry, renewal, budget refill or close-time cancellation.
+For an uncertain switch, explicitly confirm the original ordinary switch using its complete
+initial limits, generation, CAS, key and scope; that can complete an uncommitted operation.
+See the [Go/Java guide](../../docs/RETENTION_GO_JAVA_CATCH_UP.md) and
+[verification scope](../../docs/RETENTION_GO_JAVA_CATCH_UP_VERIFICATION.md).
 
 ## Explicit activation and rollback
 

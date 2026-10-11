@@ -14,7 +14,9 @@ typed helper及`*_with_options`，原有限期限/累计预算不补额、不隐
 用法见[指南](../docs/RETENTION_CATCH_UP_CLIENT.md)，实际SDK/stdio MCP/daemon
 及TERM证据见[专项验证](../docs/RETENTION_CATCH_UP_CLIENT_VERIFICATION.md)。
 Python同步/异步及TypeScript七helper也已[专项接线](../docs/RETENTION_LANGUAGE_CATCH_UP.md)，
-Go/Java追平helper尚待接线，不表示五SDK管理面已全部覆盖。
+Go/Java七helper也已[专项交付](../docs/RETENTION_GO_JAVA_CATCH_UP.md)，见
+[1045不同合同/六实际链](../docs/RETENTION_GO_JAVA_CATCH_UP_VERIFICATION.md)。
+本组入口已覆盖五SDK/MCP，不表示全部管理面或全产品生产认证完成。
 
 显式完整性检查提供`Client::scrub_retention_generation`及`*_with_options`，
 接收`RetentionScrubRequest`，返回精确u64的`RetentionScrubResponse`；每次为

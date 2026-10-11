@@ -73,7 +73,9 @@ Rust SDK/MCP现已接通追平七入口，覆盖跨客户端推进/消费、Acti
 Python同步/异步与TypeScript七helper也已专项交付，见
 [指南](docs/RETENTION_LANGUAGE_CATCH_UP.md)及
 [431不同合同/四真实链](docs/RETENTION_LANGUAGE_CATCH_UP_VERIFICATION.md)。
-inventory现25；Go/Java追平接线、完整25组合、历史间歇根因、
+Go/Java七helper也已接线，见[指南](docs/RETENTION_GO_JAVA_CATCH_UP.md)及
+[1045不同合同/六真实链](docs/RETENTION_GO_JAVA_CATCH_UP_VERIFICATION.md)。
+inventory现26；完整26组合、历史间歇根因、
 最新production/L3及原全部非功能认证仍开放，不将专项交付等同生产完成。
 Active重开已有每DB非排队共享准入及error/unwind清理，见[专项验证](docs/RETENTION_OPERATION_ADMISSION_VERIFICATION.md)；
 原生build/Ready已复用同一准入；不将此基础等同完整网络生命周期或生产认证。
