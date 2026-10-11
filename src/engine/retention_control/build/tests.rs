@@ -17,6 +17,8 @@ mod deadline;
 #[cfg(feature = "fault-injection")]
 mod faults;
 mod lifecycle;
+#[cfg(target_os = "linux")]
+mod paired_perf;
 #[cfg(all(unix, feature = "fault-injection"))]
 mod process;
 mod publication_policy;

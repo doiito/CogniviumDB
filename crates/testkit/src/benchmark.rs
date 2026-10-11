@@ -1,6 +1,7 @@
 //! Shared, non-production reporting for opt-in CPU/component experiments.
 pub mod block_device;
 pub mod native_architecture;
+pub mod process_memory;
 pub mod replication_hdd;
 pub mod replication_hdd_operational;
 

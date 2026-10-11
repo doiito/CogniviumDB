@@ -1,6 +1,6 @@
 # ADR-0478：Retention耐久策略的真实Engine配对测量
 
-- 日期：2026-10-11；状态：先行设计，待实施
+- 日期：2026-10-11；状态：按先行设计实施，L1通过；L2/正式测量待验
 - 基线3b804506；C测量基础设施，不改变默认或缩减完整生产认证范围
 
 ## 计划及不变量
@@ -62,6 +62,10 @@ L1：进程内存缺失/重复/单位/溢出、case/模式/环境/配对顺序�
 不重复完整Retention、Local清理循环、全SDK/26E2E/workspace软件链。
 正式180臂仅在稳定工具和实际production artifact上一次执行，编译与
 执行分记；若编译或工具失败只修受影响项，不重跑已有效的无影响测量。
+正式程序使用普通默认features（不带fault-injection等诊断开关），实际
+Cargo JSON须证明features为空及production profile；严格检查和原ARM
+cross仍保留all-features。编译前以干净提交冻结revision/dirty=false，
+启动前校验实际程序/profile/源码身份并归档，不能只相信目录名。
 
 原Rust1.98.1/GCC14.2.0/ARM链、持久ext4/每源≤3000保持；不专门清盘、
 上云或改用户main .gitignore，不合主线/发布。C仍需目标HDD、原生双架构/
