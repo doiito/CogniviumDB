@@ -45,7 +45,8 @@ runner、工具、环境、源码manifest和各阶段stdout/stderr均记录SHA-2
    八配置daemon E2E与MCP E2E；其中压缩配置以1-byte row-group cache强制覆盖
    受限缓存路径，filtered两配置同时覆盖4 KiB WAL segment、blocked-bloom-12
    point filter及1-byte row-group cache；本轮不虚构独立strict-deletion配置；
-9. 最终`verify.sh`及源码/工具/程序身份复核。
+9. `verify.sh`覆盖面已由上述更严格的显式阶段逐项展开；最终只执行源码、
+   runner、工具、production程序与容量身份复核，避免重复整链制造额外I/O压力。
 
 同一阶段失败即保存真实终态并停止，后续标未执行；不得自动重跑、续接旧0482
 阶段、选择通过样本或把编译/ignored/filtered记为执行通过。若workspace再次
