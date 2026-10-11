@@ -441,6 +441,9 @@ L1清单；L2清单；L3/N触发点：
   worktree的HEAD/源码/文档；用独立worktree、target与数据继续开发。
 - 同物理设备的重型I/O/性能测量原则上排队；CPU测试只在资源允许时并行。普通
   并发回归与性能认证的环境分别记录，不能因并发负载放宽原deadline。
+- 会在单项内展开完整故障/进程矩阵的耗盘测试使用显式、可审计、有证据定容的
+  共通资源类准入；保持默认harness及矩阵内部并发。准入必须FIFO、有界等待并
+  超时失败关闭，不能使用全局串行锁、ignored、soft skip或环境变量降级。
 - TMPDIR用持久盘；Rust1.98.1、固定GCC14.2.0/原musl链、jobs2和8 GiB容量
   保护不变。Virtual Disk/tmpfs结果不作物理HDD认证。
 

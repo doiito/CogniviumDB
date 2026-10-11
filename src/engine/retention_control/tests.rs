@@ -1,10 +1,38 @@
 use super::*;
 use crate::engine::{retention_catalog_tests, test_config};
 use crate::model::IntegrationOperation;
-use std::time::Duration;
+use cognivium_testkit::concurrency_gate::{ConcurrencyGate, ConcurrencyPermit};
+use std::{sync::OnceLock, time::Duration};
 
 pub(crate) mod fixture;
 mod write;
+
+const INTENSIVE_IO_CAPACITY: usize = 2;
+const INTENSIVE_IO_MAXIMUM_WAITERS: usize = 32;
+const INTENSIVE_IO_MAXIMUM_WAIT: Duration = Duration::from_secs(600);
+static INTENSIVE_IO_GATE: OnceLock<ConcurrencyGate> = OnceLock::new();
+
+pub(crate) fn intensive_io_permit(test_name: &'static str) -> ConcurrencyPermit<'static> {
+    let gate = INTENSIVE_IO_GATE.get_or_init(|| {
+        ConcurrencyGate::new(INTENSIVE_IO_CAPACITY, INTENSIVE_IO_MAXIMUM_WAITERS)
+            .expect("fixed Retention intensive I/O gate bounds are valid")
+    });
+    let permit = gate
+        .acquire(INTENSIVE_IO_MAXIMUM_WAIT)
+        .unwrap_or_else(|error| panic!("Retention intensive I/O admission failed: {error}"));
+    let admission = permit.admission();
+    eprintln!(
+        "RETENTION_INTENSIVE_IO_ADMISSION test={test_name} ticket={} contended={} capacity={} active={} waiting={} peak_active={} peak_waiting={}",
+        admission.ticket,
+        admission.contended,
+        admission.snapshot.capacity,
+        admission.snapshot.active,
+        admission.snapshot.waiting,
+        admission.snapshot.peak_active,
+        admission.snapshot.peak_waiting
+    );
+    permit
+}
 
 pub(crate) fn fixture(count: u64) -> (tempfile::TempDir, Arc<Database>) {
     let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();

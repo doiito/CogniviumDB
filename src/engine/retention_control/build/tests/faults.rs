@@ -4,11 +4,15 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 #[test]
 fn actual_ready_wal_all_append_error_and_unwind_points_recover_same_key() {
+    let _intensive_io =
+        crate::engine::retention_control::tests::intensive_io_permit("build.actual_ready_wal");
     ready_wal_matrix(None);
 }
 
 #[test]
 fn batched_ready_wal_all_append_error_and_unwind_points_recover_same_key() {
+    let _intensive_io =
+        crate::engine::retention_control::tests::intensive_io_permit("build.batched_ready_wal");
     ready_wal_matrix(Some(4));
 }
 

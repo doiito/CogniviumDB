@@ -8,6 +8,9 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 #[test]
 fn native_activation_wal_error_and_unwind_matrix_fences_and_recovers_original_key() {
+    let _intensive_io = crate::engine::retention_control::tests::intensive_io_permit(
+        "switch.native_activation_wal",
+    );
     for point in FaultPoint::APPEND {
         for action in [FaultAction::Error, FaultAction::Panic] {
             let (root, db) = fixture();
@@ -53,6 +56,8 @@ fn native_activation_wal_error_and_unwind_matrix_fences_and_recovers_original_ke
 
 #[test]
 fn native_rollback_wal_error_and_unwind_matrix_preserves_durable_truth_and_replays() {
+    let _intensive_io =
+        crate::engine::retention_control::tests::intensive_io_permit("switch.native_rollback_wal");
     for point in FaultPoint::APPEND {
         for action in [FaultAction::Error, FaultAction::Panic] {
             let (root, db) = fixture();

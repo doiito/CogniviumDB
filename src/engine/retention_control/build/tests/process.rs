@@ -60,11 +60,15 @@ fn ready_process_child() {
 
 #[test]
 fn native_ready_all_append_and_final_open_exit_term_kill_recover_exact_generation_and_key() {
+    let _intensive_io =
+        crate::engine::retention_control::tests::intensive_io_permit("build.native_ready_process");
     ready_process_matrix(None);
 }
 
 #[test]
 fn batched_ready_all_append_and_final_open_exit_term_kill_recover_exact_generation_and_key() {
+    let _intensive_io =
+        crate::engine::retention_control::tests::intensive_io_permit("build.batched_ready_process");
     ready_process_matrix(Some(4));
 }
 

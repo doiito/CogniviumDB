@@ -31,6 +31,8 @@ fn same_request(
 #[test]
 #[cfg(feature = "fault-injection")]
 fn both_public_terminal_wal_error_and_unwind_matrices_recover_one_original_batch() {
+    let _intensive_io =
+        crate::engine::retention_control::tests::intensive_io_permit("terminal.public_wal");
     for discard in [false, true] {
         for point in FaultPoint::APPEND {
             for action in [FaultAction::Error, FaultAction::Panic] {

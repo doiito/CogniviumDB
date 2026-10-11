@@ -3,6 +3,8 @@ use cognivium_wal::{FaultAction, FaultPoint};
 
 #[test]
 fn warm_activation_and_rollback_all_wal_error_unwind_boundaries_recover_original_key() {
+    let _intensive_io =
+        crate::engine::retention_control::tests::intensive_io_permit("catch_up.warm_wal");
     for rollback in [false, true] {
         for point in FaultPoint::APPEND {
             for action in [FaultAction::Error, FaultAction::Panic] {

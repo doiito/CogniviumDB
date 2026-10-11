@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "retention-intensive-test-admission",
+  "base_revision": "16b4c649e260c9cd4350c75b0e7236220a68f11a",
+  "qualification": {
+    "frozen_test_binary_sha256": "f3a5c4422aaa2f4be2d3cca8193688af9de4e421a06c129fb32b1ca158cd332e",
+    "runner_sha256": "880ca21837acac6958256f0dc21393290dd202ab2c7f306b94110e12ced18f7b",
+    "stage_journal_sha256": "c4554d86bf14280146e01adde092d77429606cfef16d7391ca36f01cc3554e3d",
+    "started_utc": "2026-10-11T13:47:32Z",
+    "terminal_utc": "2026-10-11T13:50:07Z",
+    "preflight_io_psi_full_avg60_percent": 0.01,
+    "terminal_exit": 0,
+    "cases": [
+      { "ordinal": 1, "wall_seconds": 40.040, "exit": 0, "stdout_sha256": "8a45f89c42240d0a4c5467056f9bba93981a75fece3097a24ea6d17c95432601", "stderr_sha256": "18c10557f6fc3a2d6cf03cc51b1ef8a5bcbb1530678e7d683fd04048536a5491" },
+      { "ordinal": 2, "wall_seconds": 73.046, "exit": 0, "stdout_sha256": "9a76769efb39ce663a1a5569768af1fe46deceb5bd67fe99ce935f721758d19d", "stderr_sha256": "03069e08d113023c1a7dc00a4f132f0682fc7d1e6a20f11850c2554efecc180b" },
+      { "ordinal": 3, "wall_seconds": 82.048, "exit": 0, "stdout_sha256": "4db9c7a3c3dfbd9af2fd31e0d9236c59cba756c99099382aabe8e3611b192a40", "stderr_sha256": "94761ede0874ad698fb38b58f9be3d2057448f5a8c9f3b0143d6b0dd8ab2fb1d" },
+      { "ordinal": 4, "wall_seconds": 59.044, "exit": 0, "stdout_sha256": "dc24c00fa6a5ee95309be5872b48e4d1215b41b5ed939c632770618b952b33f4", "stderr_sha256": "dcd94be76b20f835758f30e86a05f01c6a0d0e9c042efde65012f658b57be529" }
+    ]
+  },
+  "implementation": {
+    "gate_capacity": 2,
+    "maximum_waiters": 32,
+    "maximum_wait_seconds": 600,
+    "wired_outer_matrices": 11,
+    "production_behavior_changed": false,
+    "gate_contract_tests": { "passed": 6, "failed": 0 },
+    "testkit_module_tests": { "passed": 41, "failed": 0 },
+    "strict_clippy_exit": 0,
+    "arm64_cross_gcc": "14.2.0",
+    "arm64_cross_exit": 0
+  },
+  "retention_l2": {
+    "runner_sha256": "9f729723f58e38420cd68f9ae56a79ea7d8bf0c7b752eec03300b9600fd4e77d",
+    "stage_journal_sha256": "2dad921221a3e7097e5c7e9268c12eb096d7cf3e1080fddc4e32e7e18a31eabc",
+    "source_manifest_sha256": "6a98960e2ca0d37837f1ab8086363dc4e52725e2259d80d88731a41364ca26ee",
+    "test_binary_sha256": "4a326571c6f0259f7efe91bffc9415234cbfc7dbd4ceda45ed2bbb9c83b9d94b",
+    "started_utc": "2026-10-11T14:04:02Z",
+    "terminal_utc": "2026-10-11T14:09:13Z",
+    "terminal_exit": 0,
+    "listed": 145,
+    "passed": 138,
+    "failed": 0,
+    "ignored": 7,
+    "filtered_out": 752,
+    "harness_seconds": 310.32,
+    "wall_seconds": 311.091,
+    "minimum_available_bytes": 212824268800,
+    "io_psi_full_avg10_percent_before": 0.30,
+    "io_psi_full_avg60_percent_before": 4.06,
+    "io_psi_full_avg10_percent_after": 24.05,
+    "io_psi_full_avg60_percent_after": 28.74,
+    "admissions": 11,
+    "contended_admissions": 9,
+    "ticket_first": 0,
+    "ticket_last": 10,
+    "peak_active": 2,
+    "peak_waiting": 9,
+    "stdout_sha256": "2959e12f3f7652a1490c884c66452f74665650d17e1c7d5f12eab78ff797823f",
+    "stderr_sha256": "85d8df8caf593222e8162ee2d1206ff48dd2415c52ecdd91eb468fea625a6d51"
+  },
+  "decision": {
+    "qualification_pass": true,
+    "gate_contract_pass": true,
+    "retention_l2_pass": true,
+    "software_l3_pass": false,
+    "execution_ready": false
+  }
+}

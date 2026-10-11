@@ -44,6 +44,8 @@ fn terminal_process_child() {
 
 #[test]
 fn both_public_terminal_exit_term_kill_matrices_recover_exact_original_sets() {
+    let _intensive_io =
+        crate::engine::retention_control::tests::intensive_io_permit("terminal.public_process");
     for discard in [false, true] {
         for index in 0..FaultPoint::APPEND.len() {
             for mode in ["exit", "term", "kill"] {

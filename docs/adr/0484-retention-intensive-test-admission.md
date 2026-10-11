@@ -1,6 +1,6 @@
 # ADR-0484：Retention耗盘故障矩阵的有界并发准入
 
-- 日期：2026-10-11；状态：二路资格已通过，资源类清单已校正，尚未实施
+- 日期：2026-10-11；状态：已实施并通过默认并发Retention L2
 - 基线：`aa9ea322`；承接ADR-0482失败与ADR-0483隔离诊断
 - 原则：保留产品期限和默认test harness并发，以显式资源类准入替代碰运气
 
@@ -78,3 +78,15 @@ channel/barrier建立happens-before，不以sleep先后冒充FIFO证明。所有
 必须验证实际gate快照/竞争合同，不能把不同源码的隔离绿灯拼成通过。完整L3、
 原生双架构、物理HDD、性能/RSS/P99、安全和长稳仍分别裁决，
 `execution_ready=false`。
+
+## 实施终态
+
+共通gate、11处外层接线及固定诊断已按设计实施。gate合同6/6、testkit 41/41、
+代表性process精确项、root/testkit严格Clippy和原ARM64交叉静态门禁通过。唯一
+一次默认并发Retention L2清单145，实际138通过/0失败/7 ignored；11条ticket
+为0～10，`peak_active=2`、`peak_waiting=9`，证明容量和FIFO在真实harness中
+生效。完整结果见[验证](../RETENTION_TEST_LOAD_ADMISSION_VERIFICATION.md)及
+[结构化证据](../evidence/retention-test-load-admission-0484.json)。
+
+本结果关闭0484的L1/L2交付，不改写0482原失败。新软件L3尚未执行；其余N门禁
+保持开放，`execution_ready=false`。

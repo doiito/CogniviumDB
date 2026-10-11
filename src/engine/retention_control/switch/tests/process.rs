@@ -134,6 +134,8 @@ fn switch_process_child() {
 
 #[test]
 fn native_activate_and_rollback_all_append_and_candidate_exit_term_kill_recover_exactly_once() {
+    let _intensive_io =
+        crate::engine::retention_control::tests::intensive_io_permit("switch.native_process");
     run_matrix(false);
 }
 
