@@ -1,6 +1,6 @@
 # ADR-0469：构建准备后到期反例的阶段可达性诊断
 
-- 日期：2026-10-11；状态：已设计，待实施及执行
+- 日期：2026-10-11；状态：测试侧诊断已实施和执行，原失败未复现，另有相关失败开放
 - 前置：0468关联L2的真实失败，192通过/1失败；不关闭历史paged慢尾
 
 ## 问题与范围
@@ -44,3 +44,28 @@ default/原cross/static按最终单元执行。若生产共享预算/提交/错�
 沿用Rust1.98.1、原GCC/ARM64链、jobs2、持久ext4和8GiB保护；执行期间
 冻结候选/程序/runner，保留0468原失败，不专门清盘/上云。不缩减全产品
 功能、五SDK/MCP追平及全部L3/N/双原生/物理HDD目标。
+
+## 执行结果与新失败
+
+受测aa928333仅修改原deadline测试和新增独立trace模块。L1三个固定输出
+合同、原失败隔离一次及root strict通过；原caller5秒/request30秒、默认
+并发和全部断言未改。唯一一次默认并发组合195通过/1失败/5ignored，三个
+新合同已含其中，隔离四项不重复加数；root编译867不等于全部执行。
+
+原register/fail/build都到达真实prepared边界并在原期限后返回精确
+DeadlineExceeded，原key同head重试成功。隔离build到达252301微秒，
+并发1150765微秒；原0468未记录错误的失败仍开放，不能由本轮未复现关闭。
+
+本轮新失败是原runtime持久化构建/安装/复用合同，在tests.rs:743的
+publish-open返回PAGED_RETENTION_BUILD_CLEANUP，primary和cleanup均含
+IO_OPERATION_DEADLINE；沿用原10秒，阶段elapsed11.823680301秒/remaining0。
+完整phase和收据已存在，不能推断必是fsync、CPU、调度或原0468同根因。
+没有取消失败或将其改作成功；后续只能按实际阶段进一步归因及先设计修复。
+
+组合handle95227于02:16:33 UTC终态101；只续未执行检查，handle27654于
+02:17:44 UTC终态0，default/原cross/architecture/formal/fmt通过。首L1
+终态02:11:20 UTC为0；原恢复/HTTP/普通产品代码完全不变，复用0468专项，
+不重新执行全SDK/E2E/production。source/runner/Engine gzip与逐case inventory
+及独立postflight已核验，见[诊断记录](../RETENTION_PREPARED_DEADLINE_DIAGNOSTIC.md)。
+相关L2仍未全绿、两条不同Engine失败与历史paged慢尾分别开放，
+execution_ready=false；没有主线合并/发布或性能改善声明。

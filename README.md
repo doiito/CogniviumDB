@@ -63,7 +63,9 @@ HTTP及Rust SDK/MCP已增加有界规划、显式回收与Failed废弃，见
 为380不同通过（25新/355相关），**另1项关联构建期限回归失败开放**，不能
 称完整L2通过；HTTP91、新40 WAL和当前普通daemon新旧四E2E通过。常规
 inventory现23，完整23组合、五SDK/MCP追平helper、历史间歇根因、最新
-production/L3及非功能认证仍开放。
+production/L3及非功能认证仍开放。[后续测试侧诊断](docs/RETENTION_PREPARED_DEADLINE_DIAGNOSTIC.md)
+在原默认并发195通过/1失败；原失败未复现，另一个持久化构建在原10秒下
+publish-open到期并清理失败。两条失败分别开放，相关L2仍未全绿；生产代码未改。
 Active重开已有每DB非排队共享准入及error/unwind清理，见[专项验证](docs/RETENTION_OPERATION_ADMISSION_VERIFICATION.md)；
 原生build/Ready已复用同一准入；不将此基础等同完整网络生命周期或生产认证。
 完整生命周期写控制、双原生/物理HDD等生产认证仍未完成，不将局部交付称为

@@ -132,6 +132,19 @@ Engine编译45秒/普通产品34秒，审批等待单列；不据此推断总测
 隔离成功不能关闭组合失败，不反复同候选全193挑绿。五SDK/MCP追平、
 全23/全SDK/production稳定L3和原全部N/双原生/HDD不降级。
 
+ADR-0469仅在测试侧增加固定有界阶段/错误/progress观测；L1三个输出合同和
+原失败隔离一次通过后，只做一次原默认并发相关组合。结果195通过/1失败/
+5ignored，原0468失败未复现，但另一原10秒runtime持久化构建publish-open
+返回PAGED_RETENTION_BUILD_CLEANUP（primary/cleanup均IO_OPERATION_DEADLINE），
+所以不能宣布相关L2成功。原组合handle95227终态101保留，仅续未执行
+default/原cross/static，handle27654终态0；strict已在L1通过，不再重做。
+原期限、并发、输入/帽/断言未变；未变HTTP/四E2E/普通产品专项复用，不跑
+全SDK/workspace/production。三个新合同已含在195内、隔离四项不重复加数。
+组合harness232.83秒，编译42.043秒，与新增诊断3项/原隔离15.95秒分开，
+见[当前证据](RETENTION_PREPARED_DEADLINE_DIAGNOSTIC.md)。下一步只针对已观察
+publish-open阶段归因，不同候选也不能无理由重复全组合；根因未证实前不
+删同步、改映射或放宽deadline。历史两条Engine与paged慢尾分别保持开放。
+
 现行verify.sh是完整产品验证入口，不适合作为每次小改动的默认命令；ci.yml
 仍对每次push和PR执行完整双原生quality。[已记录的一轮](INTEGRATION_0401_VERIFICATION.md)
 workspace执行62分49秒、production构建57分47秒，足以说明重型反馈成本。

@@ -64,6 +64,13 @@ register、fail两段已输出真实POST_STORAGE_PREPARE和原key重试成功；
 先补测试侧阶段/原类型码/progress与真实边界到达信息，再根据证据修复。
 历史paged两期限慢尾另保持开放，不能混为同一已知根因。
 
+0469现已实施并执行，见[后续诊断](RETENTION_PREPARED_DEADLINE_DIAGNOSTIC.md)：
+只改测试，L1与原失败隔离通过；一次原默认并发组合195通过/1失败/5ignored。
+原prepared期限用例本轮未复现，但另一个runtime持久化构建在原10秒期限下
+publish-open返回PAGED_RETENTION_BUILD_CLEANUP/IO_OPERATION_DEADLINE，阶段
+11.823680301秒。两条不同失败都不关闭，不覆盖本记录380通过加1失败的
+历史终态；当前相关L2仍未全绿，后续按具体阶段进一步归因。
+
 ## 身份、门禁和失败保留
 
 首L1一个调度夹具错误：缓存记录不会触发它预期的metadata队列，14通过/
