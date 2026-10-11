@@ -34,8 +34,16 @@ async fn session_response_clone_retains_only_bounded_fee_after_real_cancel() {
     drop(bytes);
     invoke(&app, "/cancel", session(&value)).await;
     drop(physical::claim_generation(&db, 1).unwrap());
-    // Native candidate and control are gone; only the last response clone owns 4 KiB.
-    assert_eq!(memory(&db).usage().used, 4096);
+    // The encoder shrinks its bounded reservation to the actual response bytes.
+    // Completion may still be dropping its last tiny metadata owner after notify.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while memory(&db).usage().used != length {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(length > 0 && length <= 4096);
     drop(clone);
     wait_zero(&db).await;
 }
