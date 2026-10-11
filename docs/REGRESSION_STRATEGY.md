@@ -236,6 +236,16 @@ ADR-0478只新增testkit RSS、cfg(test)模块化真实测量和离线工具。�
 先设计，再升级相关耐久/故障验证；目标HDD/双原生、规模/混合尾延迟和
 全L3/N不因本机三类30对完整而关闭。
 
+ADR-0479只新增离线归因工具，无Rust/产品源码变化。先定向新工具9、复用
+同步解析12和配对裁决10，再architecture/formal-docs及相对受测程序的
+Rust差异证明；直接复用0478实际production artifact执行一次六臂strace，
+不重编译、不重跑180臂或任何SDK/E2E。沙箱ptrace失败证明产品未启动后，
+仅续获准自有进程树；实际handle终态后再写文档。诊断144.059秒受共享
+Virtual Disk高I/O压力和ptrace扰动，只支持路径归因，不覆盖数值门槛。
+后续Recomputable候选会改变共通scratch耐久合同，必须新ADR、红反例、
+external-sort完整故障/进程恢复及Retention直接消费者L2；稳定后才另做
+正式A/B，不能复用本次trace wall声称收益或降低原期限/帽。
+
 现行完整quality重型反馈成本见[已记录的一轮](INTEGRATION_0401_VERIFICATION.md)：
 workspace执行62分49秒、production构建57分47秒，足以说明重型反馈成本。
 这些是历史wall，不是当前预测；没有完整开发时间账本，不能断言实际测试

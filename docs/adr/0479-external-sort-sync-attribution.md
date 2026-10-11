@@ -1,6 +1,6 @@
 # ADR-0479：外排run同步的独立归因
 
-- 日期：2026-10-11；状态：按先行设计实施；实际取证/L2待验
+- 日期：2026-10-11；状态：工具L1/L2及实际六臂归因通过，下一优化另行设计
 - 基线dacaa8e4；承接0478外排数值拒绝，不修改已完成原30对
 
 ## 计划和问题
@@ -55,3 +55,19 @@ baseline污染及实际artifact漂移。L2一次新工具及直接复用trace/se
 采用SIMD/io_uring。原三期限失败/慢尾、默认裁决、目标HDD/双原生/规模/
 混合尾延迟及原全L3/N保持开放。原工具链/jobs2/8GiB/持久TMPDIR保持，
 不专门清盘/上云/合主线/发布，execution_ready=false，完整目标不缩减。
+
+## 实际裁决
+
+7b1f6956实现严格工具；冻结同一提交后在已归档f71ed3ef普通production程序
+执行。六臂完整正确，外排每臂实际得到4个规范workspace及各17个run同步，
+共68次；Immediate/Batched4 run同步累计12.629215/14.451492秒，对应受
+ptrace扰动的build wall 19.839533/21.262028秒。空/驻留均为零run同步。
+因此“run同步是该强制小run外排的主要成本”得到路径级证据，仍不能从共享
+虚拟盘单样本给出无扰动收益百分比。详情见
+[归因记录](../RETENTION_EXTERNAL_SYNC_ATTRIBUTION.md)。
+
+现行共通合同及ADR-0115/0118要求每组输出同步后才删输入，不能直接删除。
+下一单元须设计plan-bound、默认保持Durable的可扩展scratch durability策略；
+只有明确可从固定authority全量重建、崩溃不续中间merge且最终authority另行
+完整同步/验证的调用方才可选择Recomputable。owner/root仍必须耐久以便
+先证后删；默认共享排序消费者、格式和故障矩阵不随Retention候选静默变化。
