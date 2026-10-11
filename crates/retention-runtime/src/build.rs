@@ -9,11 +9,13 @@ use cognivium_retention_api::source::RetentionGenerationSource;
 use crate::{
     MAX_RETENTION_CONFIG_BYTES, OpenedRetentionProvider, PreparedRetentionOpen,
     RETENTION_ARTIFACT_INDEX_ID, RetentionArtifactOpenBinding, RetentionBuildAlgorithm,
-    RetentionBuildPlan, RetentionBuildRequest, RetentionFactoryRegistry, RetentionOpenRequest,
-    RetentionPublicationProof, contract, limit,
+    RetentionBuildLimits, RetentionBuildPlan, RetentionBuildRequest, RetentionFactoryRegistry,
+    RetentionOpenRequest, RetentionPublicationProof, contract, limit,
 };
 
+mod publication_policy;
 mod recovery;
+pub use publication_policy::{PreparedRetentionPublication, RetentionPublicationPolicy};
 
 #[derive(Debug)]
 pub struct PreparedRetentionBuild {
@@ -25,6 +27,7 @@ pub struct PreparedRetentionBuild {
     memory: SharedMemoryBudget,
     deadline: Deadline,
     operation_memory: usize,
+    limits: RetentionBuildLimits,
     _reservation: MemoryReservation,
 }
 
@@ -140,6 +143,7 @@ impl RetentionFactoryRegistry {
             memory: self.memory().clone(),
             deadline: request.deadline,
             operation_memory,
+            limits: request.limits,
             _reservation: reservation,
         })
     }
@@ -151,6 +155,14 @@ impl PreparedRetentionBuild {
     }
 
     pub fn publish_and_open(self, store: &dyn ArtifactStore) -> Result<VerifiedRetentionBuild> {
+        self.publish_and_open_with_policy(store, RetentionPublicationPolicy::Immediate)
+    }
+
+    fn publish_and_open_with_policy(
+        self,
+        store: &dyn ArtifactStore,
+        policy: RetentionPublicationPolicy,
+    ) -> Result<VerifiedRetentionBuild> {
         self.deadline.check()?;
         self.verification.with_budget(|_| Ok(()))?;
         if self.algorithm.plan() != &self.plan
@@ -170,7 +182,18 @@ impl PreparedRetentionBuild {
         }
         operation.producer.validate_seed(&self.plan.seed)?;
         self.deadline.check()?;
-        let published = store.publish_workspace(self.plan.seed.clone(), operation.producer)?;
+        let published = match policy {
+            RetentionPublicationPolicy::Immediate => {
+                store.publish_workspace(self.plan.seed.clone(), operation.producer)?
+            }
+            RetentionPublicationPolicy::Batched { participants } => store
+                .publish_workspace_with_sync(
+                    self.plan.seed.clone(),
+                    operation.producer,
+                    &self.memory,
+                    participants,
+                )?,
+        };
         self.deadline.check()?;
         let manifest = published.manifest;
         let usage = published.workspace;

@@ -72,7 +72,11 @@ fn nonzero_head_with_empty_four_tables_builds_a_real_empty_ready_generation() {
 
 #[test]
 fn historical_target_after_business_commit_and_checkpoint_is_not_replaced_by_latest_head() {
-    let (_root, db) = fixture(true);
+    historical_target(None);
+}
+
+pub(super) fn historical_target(participants: Option<usize>) {
+    let (_root, db) = fixture_with_sync(true, participants);
     db.upsert_resource("tenant", "later", &resource("later", true))
         .unwrap();
     db.checkpoint().unwrap();

@@ -4,9 +4,18 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 #[test]
 fn actual_ready_wal_all_append_error_and_unwind_points_recover_same_key() {
+    ready_wal_matrix(None);
+}
+
+#[test]
+fn batched_ready_wal_all_append_error_and_unwind_points_recover_same_key() {
+    ready_wal_matrix(Some(4));
+}
+
+fn ready_wal_matrix(participants: Option<usize>) {
     for point in FaultPoint::APPEND {
         for action in [FaultAction::Error, FaultAction::Panic] {
-            let (root, db) = fixture(true);
+            let (root, db) = fixture_with_sync(true, participants);
             let controller = db.wal_faults().unwrap();
             controller.arm(point, 1, action).unwrap();
             let result = catch_unwind(AssertUnwindSafe(|| build(&db, "fault-ready")));
@@ -17,7 +26,7 @@ fn actual_ready_wal_all_append_error_and_unwind_points_recover_same_key() {
             }
             assert!(controller.was_triggered());
             drop(db);
-            let db = Database::open(test_config::bounded_database_fixture(root.path())).unwrap();
+            let db = Database::open(sync_config(root.path(), participants)).unwrap();
             let recovered_head = db.metrics().unwrap().commit_seq;
             assert!(
                 [2, 3].contains(&recovered_head),

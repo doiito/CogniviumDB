@@ -47,7 +47,7 @@ impl BuildSession<'_> {
                 self.prepared
                     .take()
                     .ok_or_else(phase_error)?
-                    .publish_and_open(&self.db.artifact_store)
+                    .publish_and_open()
                     .map_err(runtime_error)?,
             );
             Ok(())
@@ -93,7 +93,7 @@ impl BuildSession<'_> {
                     .prepared
                     .as_ref()
                     .ok_or_else(phase_error)?
-                    .quarantine_interrupted_publication(&self.db.artifact_store)
+                    .quarantine_interrupted_publication()
                     .map_err(runtime_error)?;
                 // Record the move before any later deadline check or rebuild.
                 self.recovery = Some(receipt);

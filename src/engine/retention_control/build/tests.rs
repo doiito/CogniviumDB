@@ -19,6 +19,7 @@ mod faults;
 mod lifecycle;
 #[cfg(all(unix, feature = "fault-injection"))]
 mod process;
+mod publication_policy;
 
 fn scope() -> RetentionManageScope {
     RetentionManageScope::new("build-admin", 7, [5; 32]).unwrap()
@@ -46,8 +47,16 @@ fn resource(id: &str, retained: bool) -> ResourceWriteRequest {
     }
 }
 fn fixture(retained: bool) -> (tempfile::TempDir, Database) {
+    fixture_with_sync(retained, None)
+}
+fn sync_config(root: &std::path::Path, participants: Option<usize>) -> crate::DatabaseConfig {
+    let mut config = test_config::bounded_database_fixture(root);
+    config.retention_runtime.build_sync_participants = participants;
+    config
+}
+fn fixture_with_sync(retained: bool, participants: Option<usize>) -> (tempfile::TempDir, Database) {
     let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
-    let db = Database::open(test_config::bounded_database_fixture(root.path())).unwrap();
+    let db = Database::open(sync_config(root.path(), participants)).unwrap();
     db.upsert_resource("tenant", "seed", &resource("original", retained))
         .unwrap();
     let register: RetentionRegisterRequest = serde_json::from_str(

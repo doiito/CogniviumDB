@@ -21,6 +21,8 @@ mod generation_options;
 mod learned_sparse_options;
 #[path = "cogniviumd/managed_replica.rs"]
 mod managed_replica;
+#[path = "cogniviumd/retention_build_options.rs"]
+mod retention_build_options;
 #[path = "cogniviumd/retention_catalog_options.rs"]
 mod retention_catalog_options;
 #[path = "cogniviumd/scrub_options.rs"]
@@ -919,6 +921,8 @@ struct StorageTuning {
     artifact_purge: artifact_purge_options::ArtifactPurgeOptions,
     #[command(flatten)]
     retention_catalog: retention_catalog_options::RetentionCatalogOptions,
+    #[command(flatten)]
+    retention_build: retention_build_options::RetentionBuildOptions,
     #[arg(
         long,
         env = "COGNIVIUM_INDEX_SCRUB_IO_BUDGET_BYTES",
@@ -1556,6 +1560,7 @@ fn database_config(
     config.index_artifact_emergency_reserve_bytes = tuning.index_artifact_emergency_reserve_bytes;
     config.artifact_purge = tuning.artifact_purge.config()?;
     config.retention_catalog_limits = tuning.retention_catalog.config()?;
+    config.retention_runtime.build_sync_participants = tuning.retention_build.participants()?;
     config.index_scrub_io_budget_bytes = tuning.index_scrub_io_budget_bytes;
     config.index_scrub_timeout_millis = tuning.index_scrub_timeout_millis;
     config.backup_capacity_emergency_reserve_bytes = tuning.backup_capacity_emergency_reserve_bytes;

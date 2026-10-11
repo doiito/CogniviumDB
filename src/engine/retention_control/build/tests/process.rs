@@ -13,15 +13,16 @@ const POINT: &str = "COGNIVIUM_READY_CHILD_POINT";
 const MODE: &str = "COGNIVIUM_READY_CHILD_MODE";
 const MARKER: &str = "COGNIVIUM_READY_CHILD_MARKER";
 const CHILD: &str = "engine::retention_control::build::tests::process::ready_process_child";
+const SYNC: &str = "COGNIVIUM_READY_CHILD_SYNC_PARTICIPANTS";
 
 #[test]
 #[ignore = "child entry, executed explicitly by the process matrix"]
 fn ready_process_child() {
     let root = std::env::var_os(ROOT).expect("owned child root required");
-    let db = Database::open(test_config::bounded_database_fixture(std::path::Path::new(
-        &root,
-    )))
-    .unwrap();
+    let participants = std::env::var(SYNC)
+        .ok()
+        .map(|value| value.parse::<usize>().unwrap());
+    let db = Database::open(sync_config(std::path::Path::new(&root), participants)).unwrap();
     let index: usize = std::env::var(POINT).unwrap().parse().unwrap();
     let exit = std::env::var(MODE).unwrap() == "exit";
     let marker: std::path::PathBuf = std::env::var_os(MARKER).unwrap().into();
@@ -59,9 +60,18 @@ fn ready_process_child() {
 
 #[test]
 fn native_ready_all_append_and_final_open_exit_term_kill_recover_exact_generation_and_key() {
+    ready_process_matrix(None);
+}
+
+#[test]
+fn batched_ready_all_append_and_final_open_exit_term_kill_recover_exact_generation_and_key() {
+    ready_process_matrix(Some(4));
+}
+
+fn ready_process_matrix(participants: Option<usize>) {
     for index in 0..=FaultPoint::APPEND.len() {
         for mode in ["exit", "term", "kill"] {
-            let (root, db) = fixture(true);
+            let (root, db) = fixture_with_sync(true, participants);
             let building = record(&db);
             drop(db);
             let markers = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
@@ -75,6 +85,10 @@ fn native_ready_all_append_and_final_open_exit_term_kill_recover_exact_generatio
                 .env(MARKER, &marker)
                 .stdout(Stdio::null())
                 .stderr(Stdio::inherit());
+            command.env_remove(SYNC);
+            if let Some(participants) = participants {
+                command.env(SYNC, participants.to_string());
+            }
             let mut child = ChildGuard(command.spawn().unwrap());
             let pid = child.0.id();
             assert_ne!(pid, std::process::id());
@@ -97,7 +111,7 @@ fn native_ready_all_append_and_final_open_exit_term_kill_recover_exact_generatio
                 "term" => assert_eq!(status.signal(), Some(15)),
                 _ => assert_eq!(status.signal(), Some(9)),
             }
-            let db = Database::open(test_config::bounded_database_fixture(root.path())).unwrap();
+            let db = Database::open(sync_config(root.path(), participants)).unwrap();
             let head = db.metrics().unwrap().commit_seq;
             assert!([2, 3].contains(&head));
             if index == FaultPoint::APPEND.len() {

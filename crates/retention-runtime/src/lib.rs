@@ -9,7 +9,10 @@ mod options;
 mod registry;
 
 pub use bind::{BoundRetentionConfiguration, RetentionBindRequest, RetentionConfiguration};
-pub use build::{PreparedRetentionBuild, VerifiedRetentionBuild};
+pub use build::{
+    PreparedRetentionBuild, PreparedRetentionPublication, RetentionPublicationPolicy,
+    VerifiedRetentionBuild,
+};
 pub use build_contract::{
     RetentionBuildAlgorithm, RetentionBuildLimits, RetentionBuildOperation, RetentionBuildPlan,
     RetentionBuildRequest, RetentionPublicationNormalizer, RetentionPublicationProof,

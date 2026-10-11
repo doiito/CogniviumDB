@@ -7,7 +7,8 @@ use cognivium_retention_api::source::RetentionGenerationSource;
 use cognivium_retention_catalog::RetentionGenerationRecord;
 use cognivium_retention_control_api::RetentionBuildRequest;
 use cognivium_retention_runtime::{
-    PreparedRetentionBuild, RetentionBuildRequest as RuntimeBuildRequest, VerifiedRetentionBuild,
+    PreparedRetentionPublication, RetentionBuildRequest as RuntimeBuildRequest,
+    VerifiedRetentionBuild,
 };
 
 use super::super::{Database, RetentionManageScope};
@@ -31,7 +32,7 @@ pub(super) struct BuildSession<'a> {
     pub(super) building: RetentionGenerationRecord,
     pub(super) seed: ArtifactManifestSeed,
     pub(super) source: Option<Arc<dyn RetentionGenerationSource>>,
-    pub(super) prepared: Option<PreparedRetentionBuild>,
+    pub(super) prepared: Option<PreparedRetentionPublication<'a>>,
     pub(super) verified: Option<VerifiedRetentionBuild>,
     pub(super) work: SharedResourceBudget,
     pub(super) io: DeviceIoScopedOperation,
@@ -67,12 +68,13 @@ pub(in crate::engine::retention_control) fn run_engine<T>(
     }
 }
 
-impl BuildSession<'_> {
+impl<'a> BuildSession<'a> {
     pub(super) fn prepare(&mut self) -> Result<()> {
         if self.source.is_some() || self.prepared.is_some() || self.verified.is_some() {
             return Err(super::publication::phase_error());
         }
         let io = self.io.clone();
+        let db: &'a Database = self.db;
         run_engine(&io, || {
             let registry = self.db.retention_runtime.factory_registry();
             let source = capture_authority_retention_source(
@@ -99,6 +101,12 @@ impl BuildSession<'_> {
                         },
                         self.work.clone(),
                     )
+                    .and_then(|prepared| {
+                        prepared.bind_publication(
+                            &db.artifact_store,
+                            db.config.retention_runtime.publication_policy(),
+                        )
+                    })
                     .map_err(runtime_error)?,
             );
             Ok(())
