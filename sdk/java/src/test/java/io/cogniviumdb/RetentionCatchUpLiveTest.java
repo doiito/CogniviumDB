@@ -62,10 +62,12 @@ public final class RetentionCatchUpLiveTest {
                 require(client.retentionCatchUpStatus(session).observation().state()==RetentionLifecycleState.RETIRED,"Go retired target");
                 RetentionWriteResponse result=client.rollbackRetentionCatchUpSession(new RetentionCatchUpSessionSwitchRequest(token,BigInteger.valueOf(2)),"native-catch-rollback");
                 require(result.generation().equals(BigInteger.ONE),"rollback target");record(value,"rollback","native-catch-rollback",BigInteger.valueOf(2),result);unknown(client,token);
-                RetentionHealthResponse before=client.retentionHealth(null);prepare(client,value,1);
-                RetentionCatchUpResponse refreshed=client.refreshRetentionCatchUpSession(new RetentionCatchUpSessionRequest((String)value.get("session")));
-                require(refreshed.state()==RetentionLifecycleState.ACTIVE && refreshed.observedHead().equals(number(value,"head")),"active refresh");
-                RetentionHealthResponse after=client.retentionHealth(null);require(before.catalogRevision().equals(after.catalogRevision()) && before.runtimeDurableHead().equals(after.runtimeDurableHead()),"refresh wrote durable state");
+                try (CogniviumClient observer=new CogniviumClient(ClientConfig.builder(args[1],"read-key").allowInsecureLoopback(true).requestTimeoutMillis(5000).build())) {
+                    RetentionHealthResponse before=observer.retentionHealth(null);prepare(client,value,1);
+                    RetentionCatchUpResponse refreshed=client.refreshRetentionCatchUpSession(new RetentionCatchUpSessionRequest((String)value.get("session")));
+                    require(refreshed.state()==RetentionLifecycleState.ACTIVE && refreshed.observedHead().equals(number(value,"head")),"active refresh");
+                    RetentionHealthResponse after=observer.retentionHealth(null);require(before.catalogRevision().equals(after.catalogRevision()) && before.runtimeDurableHead().equals(after.runtimeDurableHead()),"refresh wrote durable state");
+                }
                 prepare(client,value,2);String cancelled=(String)value.get("session");
                 require(client.cancelRetentionCatchUpSession(new RetentionCatchUpSessionRequest(cancelled)).released(),"cancel release");unknown(client,cancelled);prepare(client,value,2);
             } else {
