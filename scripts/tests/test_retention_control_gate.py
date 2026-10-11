@@ -46,16 +46,16 @@ class RetentionControlResultTests(unittest.TestCase):
                 f"test {name} ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; "
                 "0 measured; 747 filtered out; finished in 2.05s\n")
 
-    def test_closed_inventory_accepts_all_twenty_four_distinct_contracts(self):
-        self.assertEqual(len(gate.CASES), 24)
-        self.assertEqual(len(set(gate.CASES)), 24)
+    def test_closed_inventory_accepts_all_twenty_five_distinct_contracts(self):
+        self.assertEqual(len(gate.CASES), 25)
+        self.assertEqual(len(set(gate.CASES)), 25)
         gate.verify_inventory("\n".join(name + ": test" for name in reversed(gate.CASES)))
 
     def test_fresh_scrub_process_is_bound_to_the_same_actual_daemon(self):
         self.assertTrue(gate.CASES[14].endswith("scrub::actual_daemon_fresh_scrub_permissions_tamper_readonly_effects_and_term_restart"))
         script = (ROOT / "scripts/test-retention-control-clients.sh").read_text()
         self.assertEqual(script.count('export COGNIVIUM_RETENTION_SCRUB_DAEMON="$daemon"'), 1)
-        self.assertIn('test "$ordinal" = 24', script)
+        self.assertIn('test "$ordinal" = 25', script)
 
     def test_full_http_catch_up_session_uses_the_same_regular_daemon(self):
         self.assertTrue(gate.CASES[22].endswith("catch_up::actual_daemon_complete_sessions_prepared_switches_audit_cancel_and_term_receipt_recovery"))
@@ -66,6 +66,14 @@ class RetentionControlResultTests(unittest.TestCase):
         self.assertTrue(gate.CASES[23].endswith("client_mcp::catch_up::actual_sdk_mcp_catch_up_suffix_consumers_cancel_audit_and_original_term_confirmation"))
         script = (ROOT / "scripts/test-retention-control-clients.sh").read_text()
         self.assertEqual(script.count('export COGNIVIUM_RETENTION_CATCH_UP_MCP="$mcp"'), 1)
+
+    def test_language_catch_up_binds_frozen_sdk_and_actual_runtimes(self):
+        self.assertTrue(gate.CASES[24].endswith("sdk_languages::catch_up::actual_python_sync_async_typescript_catch_up_consumers_cancel_and_original_term_confirmation"))
+        script = (ROOT / "scripts/test-retention-control-clients.sh").read_text()
+        self.assertIn('COGNIVIUM_RETENTION_LANGUAGE_CATCH_UP_DAEMON="$daemon"', script)
+        self.assertIn('COGNIVIUM_RETENTION_LANGUAGE_CATCH_UP_SDK_ROOT="$evidence/sdk"', script)
+        self.assertIn('COGNIVIUM_RETENTION_LANGUAGE_CATCH_UP_PYTHON="$(command -v python3)"', script)
+        self.assertIn('COGNIVIUM_RETENTION_LANGUAGE_CATCH_UP_NODE="$(command -v node)"', script)
 
     def test_fresh_scrub_sdk_mcp_process_uses_the_same_regular_product_binaries(self):
         self.assertTrue(gate.CASES[15].endswith("client_mcp::scrub::actual_sdk_mcp_fresh_scrub_permissions_limits_tamper_raw_duplicates_and_term_restart"))
