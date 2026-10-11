@@ -101,7 +101,7 @@ class RetentionControlResultTests(unittest.TestCase):
             'COGNIVIUM_RETENTION_NATIVE_SCRUB_JAVA_CLASSES="$evidence/classes"',
         ]:
             self.assertEqual(script.count(binding), 1)
-        self.assertIn('for kind in read write switch scrub reclamation; do', script)
+        self.assertIn('for kind in read write switch scrub reclamation catch-up; do', script)
         self.assertIn('export CC=/usr/local/gcc-14.2.0/bin/gcc CXX=/usr/local/gcc-14.2.0/bin/g++', script)
 
     def test_terminal_lifecycle_uses_same_regular_daemon_without_replacing_old_cases(self):
