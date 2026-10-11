@@ -138,6 +138,17 @@ class PairAcceptanceTests(unittest.TestCase):
             path.write_text("".join(json.dumps(frame) + "\n" for frame in fixture()))
             self.assertEqual(len(acceptance.load(path)), 11)
 
+    def test_actual_default_artifact_profile_features_and_path_are_required(self):
+        artifact = {"executable": "/owned/actor", "opt_level": "3", "debug_assertions": False,
+                    "overflow_checks": True, "test": True, "features": ["default"]}
+        acceptance.validate_artifact(artifact, "/owned/actor")
+        for key, value in [("features", []), ("features", ["default", "fault-injection"]),
+                           ("features", ["default", "hdd-benchmark"]), ("opt_level", "0"),
+                           ("debug_assertions", True), ("overflow_checks", False),
+                           ("test", False), ("executable", "/other/actor")]:
+            with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                acceptance.validate_artifact(dict(artifact, **{key: value}), "/owned/actor")
+
 
 if __name__ == "__main__":
     unittest.main()

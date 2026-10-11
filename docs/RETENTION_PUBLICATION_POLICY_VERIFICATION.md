@@ -97,7 +97,8 @@ JSON SHA256：548914d0fc66c38659f9a405e2b1c8fb4b607bcbb4fcfa7e04ed2f83a91e087b�
 
 ## 仍开放
 
-C原30配对、默认裁决、真实HDD/RSS/尾延迟、双原生/制品互换、模型质量、
+C本机三类原30配对后续已由[0478测量](RETENTION_PUBLICATION_PAIRED_VERIFICATION.md)
+完整执行，但外排数值拒绝；默认裁决、真实HDD/RSS/尾延迟、双原生/制品互换、模型质量、
 长稳/安全/fuzz及全L3/N未完成。持久ext4不等于已认证物理HDD，原ARM
 cross不等于ARM64原生执行。旧三项期限失败/历史慢尾保持开放，不宣称
 端到端提速或生产认证。原Rust1.98.1/GCC14.2.0/ARM链、jobs2/

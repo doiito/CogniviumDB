@@ -1,6 +1,6 @@
 # ADR-0478：Retention耐久策略的真实Engine配对测量
 
-- 日期：2026-10-11；状态：按先行设计实施，L1通过；L2/正式测量待验
+- 日期：2026-10-11；状态：测量基础设施及相关L1/L2交付；正式180臂完整，数值门槛未通过
 - 基线3b804506；C测量基础设施，不改变默认或缩减完整生产认证范围
 
 ## 计划及不变量
@@ -63,7 +63,8 @@ L1：进程内存缺失/重复/单位/溢出、case/模式/环境/配对顺序�
 正式180臂仅在稳定工具和实际production artifact上一次执行，编译与
 执行分记；若编译或工具失败只修受影响项，不重跑已有效的无影响测量。
 正式程序使用普通默认features（不带fault-injection等诊断开关），实际
-Cargo JSON须证明features为空及production profile；严格检查和原ARM
+Cargo JSON须证明仅有`default`标记且Cargo.toml的default组为空，以及
+production profile；严格检查和原ARM
 cross仍保留all-features。编译前以干净提交冻结revision/dirty=false，
 启动前校验实际程序/profile/源码身份并归档，不能只相信目录名。
 
@@ -71,3 +72,15 @@ cross仍保留all-features。编译前以干净提交冻结revision/dirty=false�
 上云或改用户main .gitignore，不合主线/发布。C仍需目标HDD、原生双架构/
 互换、规模/RSS/混合尾延迟、安全/fuzz/长稳、原全部L3/N才能裁决默认，
 execution_ready=false，完整产品目标保持。
+
+## 实施后裁决与工具收尾
+
+123853e5先设计，f71ed3ef实施。实际三类各30对完成，完整性/源身份/原
+账本/四表查询及归档通过；外排区间跨零且P95回退，不满足全case数值
+门槛，默认保持Immediate。详情见[专项记录](../RETENTION_PUBLICATION_PAIRED_VERIFICATION.md)。
+启动前工具错误把空default组等同空Cargo特性列表，在任何正式样本启动
+前拒绝。保留终态，仅按实际Cargo语义修正工具，不重编译/重跑已通过L2。
+将实际artifact默认特性断言也收进共通离线工具，并补诊断特性/profile/
+路径漂移反例；工具收尾仅Python定向及同一原始系列离线重放，不重复180臂。
+后续外排优化须先归因、设计并验证耐久边界，不能由元数据操作多直接
+断言同步就是全部瓶颈，不能降低原同步/期限/资源帽换取通过。

@@ -224,6 +224,18 @@ EOF/峰值oracle及无Drop测试写法失败仅重测受影响项并续未执行
 编译/guard及harness分记；文档收尾只L0，不重启软件验收。本相关模块通过
 不关闭旧混合并发三失败或替代L3/N、性能/双原生/HDD认证，默认不改变。
 
+ADR-0478只新增testkit RSS、cfg(test)模块化真实测量和离线工具。精确L1及
+六臂smoke收敛后一次testkit benchmark18、default/原cross/static；strict
+复用最终源码L1，生产差异为空时复用0477真实故障及消费者，不重复SDK/
+26E2E/完整Retention。production构建304.093秒与正式series172.064秒
+分记。启动前工具误把空default组等同空Cargo列表，保留失败，只修工具
+续未执行测量，不重编译/重跑已有效回归；最终artifact predicate补反例
+只Python定向与同一原始系列离线重放。31不同合同及180臂完整通过，但
+外排数值门槛失败保持退出2，不增加轮次、剔除极值或称默认获准，见
+[记录](RETENTION_PUBLICATION_PAIRED_VERIFICATION.md)。后续阶段归因/优化须
+先设计，再升级相关耐久/故障验证；目标HDD/双原生、规模/混合尾延迟和
+全L3/N不因本机三类30对完整而关闭。
+
 现行完整quality重型反馈成本见[已记录的一轮](INTEGRATION_0401_VERIFICATION.md)：
 workspace执行62分49秒、production构建57分47秒，足以说明重型反馈成本。
 这些是历史wall，不是当前预测；没有完整开发时间账本，不能断言实际测试

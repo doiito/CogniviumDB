@@ -202,6 +202,12 @@ def validate(frames):
             "remaining": ["physical HDD", "exclusive host", "native x64 and ARM64", "scale/RSS/tails", "all L3/N gates"]}
 
 
+def validate_artifact(artifact, executable):
+    require(artifact["executable"] == str(Path(executable).resolve()) and artifact["opt_level"] == "3"
+            and artifact["debug_assertions"] is False and artifact["overflow_checks"] is True
+            and artifact["test"] is True and artifact["features"] == ["default"], "production artifact differs")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("series")
@@ -214,8 +220,7 @@ def main():
         require(args.cargo_json and args.executable, "formal actual artifact evidence required")
         with open(args.cargo_json) as stream:
             artifact = cargo_artifact.select(stream, "cogniviumdb", "lib-test", detailed=True)
-        require(artifact["executable"] == str(Path(args.executable).resolve()) and artifact["opt_level"] == "3"
-                and artifact["debug_assertions"] is False and artifact["overflow_checks"] is True, "production artifact differs")
+        validate_artifact(artifact, args.executable)
         with open(args.executable, "rb") as stream:
             result["executable_sha256"] = hashlib.file_digest(stream, "sha256").hexdigest()
     print(json.dumps(result, ensure_ascii=False, indent=2))
