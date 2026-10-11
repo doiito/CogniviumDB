@@ -88,6 +88,9 @@ model=Virtual Disk，host_exclusive=false，未采硬件计数器。ROTA=1不能
   所以未启动正式样本。保留原runner，只修新续跑工具，复用同一程序/回归。
 - adr-0478-formal-resume，handle35877，07:01:36 exit2：完整180臂、原始完整性/
   归档postflight通过；2表示完整有效测量的数值拒绝，非缺样本或进程失败。
+- adr-0478-final，handle79376，07:06:49 exit0：冻结df5b574a的最终工具10项、
+  同一原系列离线重放仍为数值拒绝2、postflight及L0门禁通过。Rust/生产
+  source与受测f71ed3ef完全相同，不重跑计时/编译或已通过回归。
 
 构建与执行单列：production编译实际5m03s（guard304.093s）；正式series
 172.064s（含复制、子进程启动/open/验证/报告，不是被测build时间之和）。
@@ -104,6 +107,7 @@ wall样本、180个HWM和重算统计，不冒充完整原始收据。完整185�
 - 实际程序SHA256：c302ab788c5b22b874c099b6d280e1254597bc7e17d60ef0dd1f31dbd1257dc9
 - 原始JSONL SHA256：5534bb013a770061bc23f3b0464b3a68e7fe32bcc0464a549ba26a87156a5a40
 - 原postflight SHA256：840322d1fa077a7f7ea297f99a862c23ce04def5265818bd2fb9aebf9aa435d5
+- 最终工具postflight SHA256：33e841deadb5266903e73008197853f0f5c7c6fed1879197288fa85650e22224
 
 离线复核命令为`python3 -B scripts/lib/retention_pair_acceptance.py <series.jsonl>
 --cargo-json <production-build.stdout> --executable <实际Cargo程序>`；退出0表示
