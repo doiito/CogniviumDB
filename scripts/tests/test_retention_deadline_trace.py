@@ -80,5 +80,50 @@ class RetentionDeadlineTraceTests(unittest.TestCase):
         self.assertEqual(trace.nanoseconds('1.000000001'),1_000_000_001)
         with self.assertRaises(ValueError):trace.nanoseconds('1.0000000001')
 
+    def test_unavailable_resume_and_confirmed_kill_preserve_identity_not_duration(self):
+        body = ('11 1.000000 fsync(3</test/root> <unfinished ...>\n'
+                '12 1.100000 fdatasync(4</test/other>) = 0 <0.010000>\n'
+                '11 1.400000 <... fsync resumed>) = ?\n'
+                '11 1.401000 +++ killed by SIGKILL +++')
+        calls, terminated = trace.parse_sync_trace(body, allow_terminated=True)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(terminated, [trace.TerminatedSync(
+            11, 1_000_000_000, 1_400_000_000, 1_401_000_000, 'fsync', '/test/root', 'SIGKILL')])
+        self.assertFalse(hasattr(terminated[0], 'duration_ns'))
+        self.assertFalse(hasattr(terminated[0], 'result'))
+        with self.assertRaises(ValueError): trace.parse_sync(body)
+
+    def test_direct_unavailable_and_unfinished_termination_remain_explicit(self):
+        complete = '12 1.000000 fsync(4</other>) = 0 <0.010000>\n'
+        for first, unavailable in [('11 1.100000 fsync(3</test/root>) = ?', 1_100_000_000),
+                                   ('11 1.100000 fsync(3</test/root> <unfinished ...>', None)]:
+            body = complete + first + '\n11 1.200000 +++ killed by SIGTERM +++'
+            calls, terminated = trace.parse_sync_trace(body, allow_terminated=True)
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(terminated[0].unavailable_ns, unavailable)
+            self.assertEqual(terminated[0].signal, 'SIGTERM')
+            with self.assertRaises(ValueError): trace.parse_sync(body)
+
+    def test_unconfirmed_wrong_exit_reused_tid_and_backwards_termination_reject(self):
+        prefix = ('12 1.000000 fsync(4</other>) = 0 <0.010000>\n'
+                  '11 1.100000 fsync(3</test/root>) = ?\n')
+        for suffix in ['', '11 1.200000 +++ exited with 0 +++',
+                       '11 1.200000 +++ killed by SIGSEGV +++',
+                       '12 1.200000 +++ killed by SIGKILL +++',
+                       '11 1.200000 fsync(3</test/root>) = 0 <0.010000>',
+                       '11 1.200000 <... fsync resumed>) = ?',
+                       '11 1.000000 +++ killed by SIGKILL +++']:
+            with self.subTest(suffix=suffix), self.assertRaises(ValueError):
+                trace.parse_sync_trace(prefix + suffix, allow_terminated=True)
+
+    def test_unknown_syntax_path_or_resume_mismatch_is_not_a_terminated_call(self):
+        complete = '12 1.000000 fsync(4</other>) = 0 <0.010000>\n'
+        for first in ['11 1.100000 fsync(3) = ?', '11 1.100000 fsync(3</root>) = ? <0.1>',
+                      '11 1.100000 fsync(3</root>, garbage) = ?',
+                      '11 1.100000 fsync(3</root>, garbage <unfinished ...>']:
+            with self.subTest(first=first), self.assertRaises(ValueError):
+                trace.parse_sync_trace(complete + first + '\n11 1.200000 +++ killed by SIGKILL +++',
+                                       allow_terminated=True)
+
 
 if __name__=='__main__':unittest.main()

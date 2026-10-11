@@ -12,6 +12,8 @@ CALL = re.compile(r"^(fsync|fdatasync)\((.*)$")
 RESUME = re.compile(r"^<\.\.\. (fsync|fdatasync) resumed>(.*)$")
 FINISH = re.compile(r"\)\s+=\s+(-?\d+)(?:\s+.*?)?\s+<([0-9]+\.[0-9]+)>$")
 FD = re.compile(r"^\d+<([^>]+)>")
+UNKNOWN = re.compile(r"^\d+<([^>]+)>\s*\)\s+=\s+\?$")
+KILLED = re.compile(r"^\+\+\+ killed by (SIGTERM|SIGKILL) \+\+\+$")
 MAX_BYTES = 64 * 1024 * 1024
 
 
@@ -29,6 +31,17 @@ class Sync:
         return self.start_ns + self.duration_ns
 
 
+@dataclass(frozen=True)
+class TerminatedSync:
+    tid: int
+    start_ns: int
+    unavailable_ns: int | None
+    termination_ns: int
+    operation: str
+    path: str
+    signal: str
+
+
 def nanoseconds(value):
     exact = Decimal(value) * 1_000_000_000
     if exact < 0 or exact != exact.to_integral_value():
@@ -37,18 +50,25 @@ def nanoseconds(value):
 
 
 def parse_sync(text):
+    return parse_sync_trace(text)[0]
+
+
+def parse_sync_trace(text, *, allow_terminated=False):
+    """Keep unavailable termination observations separate from completed calls."""
     pending = {}
+    unavailable = {}
     calls = []
+    terminated = []
     for line in text.splitlines():
         match = STAMP.fullmatch(line)
         if not match:
             raise ValueError("trace line lacks tid/absolute timestamp")
         tid, stamp, body = match.groups()
         tid = int(tid)
-        start = nanoseconds(stamp)
+        observed = start = nanoseconds(stamp)
         call, resume = CALL.fullmatch(body), RESUME.fullmatch(body)
         if call:
-            if tid in pending:
+            if tid in pending or tid in unavailable:
                 raise ValueError("second unfinished call for one tid")
             operation, tail = call.groups()
             if tail.endswith("<unfinished ...>"):
@@ -63,20 +83,40 @@ def parse_sync(text):
             tail = first + resume[2]
         else:
             if body.startswith(("+++ exited with ", "--- ", "+++ killed by ")):
-                if body.startswith("+++ ") and tid in pending:
-                    raise ValueError("process terminated with unfinished sync")
+                if body.startswith("+++ ") and (tid in pending or tid in unavailable):
+                    killed = KILLED.fullmatch(body)
+                    if not allow_terminated or killed is None:
+                        raise ValueError("process terminated with unfinished sync")
+                    if tid in unavailable:
+                        start, unknown_at, operation, path = unavailable.pop(tid)
+                    else:
+                        start, operation, first = pending.pop(tid)
+                        fd = re.fullmatch(r"\d+<([^>]+)>\s*", first)
+                        if fd is None:
+                            raise ValueError("terminated sync path absent")
+                        path, unknown_at = fd[1], None
+                    if observed < start or (unknown_at is not None and observed < unknown_at):
+                        raise ValueError("termination precedes sync observation")
+                    terminated.append(TerminatedSync(tid, start, unknown_at, observed,
+                                                     operation, path, killed[1]))
                 continue
             raise ValueError("unexpected syscall or trace syntax")
         finish = FINISH.search(tail)
         fd = FD.match(tail)
+        unknown = UNKNOWN.fullmatch(tail)
+        if allow_terminated and unknown is not None:
+            if observed < start:
+                raise ValueError("unavailable observation precedes sync")
+            unavailable[tid] = (start, observed, operation, unknown[1])
+            continue
         if finish is None or fd is None:
             raise ValueError("sync path/result/duration absent")
         calls.append(Sync(tid,start,nanoseconds(finish[2]),operation,fd[1],int(finish[1])))
-    if pending:
+    if pending or unavailable:
         raise ValueError("unmatched unfinished sync")
     if not calls:
         raise ValueError("no completed sync calls")
-    return calls
+    return calls, terminated
 
 
 def parse_stages(text):

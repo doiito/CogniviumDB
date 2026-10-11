@@ -98,6 +98,20 @@ class BatchSyncTraceTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             batch.parse_snapshot(batch.SNAPSHOT + " " * 32768 + "{}\n")
 
+    def test_terminated_calls_are_excluded_only_with_proven_disjoint_scope(self):
+        from retention_deadline_trace import TerminatedSync
+        identity, phases, _ = batch.parse_snapshot(self.body(self.snapshot()))
+        def call(root, begin, end):
+            return TerminatedSync(11, begin, None, end, "fsync", root, "SIGKILL")
+        for observation in [call("/test/root", 1_500_000_000, 1_600_000_000),
+                            call("/test/root/a", 1_400_000_000, 1_700_000_000)]:
+            with self.assertRaises(ValueError):
+                batch.reject_terminated_overlap(identity, phases, [observation])
+        for observation in [call("/test/root-other/a", 1_500_000_000, 1_600_000_000),
+                            call("/test/root", 1_400_000_000, 1_500_000_000),
+                            call("/test/root", 1_600_000_000, 1_700_000_000)]:
+            batch.reject_terminated_overlap(identity, phases, [observation])
+
 
 if __name__ == "__main__":
     unittest.main()

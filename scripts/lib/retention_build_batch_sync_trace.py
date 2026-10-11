@@ -3,7 +3,7 @@ import json
 import sys
 
 from retention_build_sync_trace import correlate, unique_fields, exact_ns, validate_events
-from retention_deadline_trace import bounded_text, parse_sync
+from retention_deadline_trace import bounded_text, parse_sync_trace
 
 SNAPSHOT = "RETENTION_BUILD_SYNC_SNAPSHOT "
 
@@ -39,16 +39,30 @@ def parse_snapshot(text):
     return identity, projected, outcomes
 
 
+def reject_terminated_overlap(identity, phases, terminated):
+    root = identity["root"]
+    begin, stop = (phase["unix_ns"] for phase in phases[5:7])
+    if any((call.path == root or call.path.startswith(root + "/")) and
+           call.start_ns < stop and call.termination_ns > begin for call in terminated):
+        raise ValueError("unavailable sync may overlap target phase")
+
+
 def main(argv):
     if len(argv) != 2:
         raise ValueError("expected HARNESS_STDERR STRACE")
     identity, phases, outcomes = parse_snapshot(bounded_text(argv[0]))
-    calls = parse_sync(bounded_text(argv[1]))
+    calls, terminated = parse_sync_trace(bounded_text(argv[1]), allow_terminated=True)
+    reject_terminated_overlap(identity, phases, terminated)
     result = correlate(identity, phases, calls)
     result.update({"stage_events": len(phases), "stage_outcomes": outcomes,
                    "completed_sync_calls": len(calls),
                    "traced_sync_sum_ns": sum(call.duration_ns for call in calls),
-                   "traced_sync_max_ns": max(call.duration_ns for call in calls)})
+                   "traced_sync_max_ns": max(call.duration_ns for call in calls),
+                   "terminated_sync_calls": len(terminated),
+                   "terminated_signals": {signal: sum(call.signal == signal for call in terminated)
+                                          for signal in ("SIGTERM", "SIGKILL")},
+                   "all_sync_calls_complete": not terminated,
+                   "traced_sync_statistics_scope": "completed calls only; terminated durations unavailable"})
     print(json.dumps(result, sort_keys=True, indent=2))
 
 
