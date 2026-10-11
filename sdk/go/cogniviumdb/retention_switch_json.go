@@ -11,6 +11,25 @@ func validateRetentionSwitchSnapshot(request RetentionSwitchRequest) error {
 	return nil
 }
 
+func parseRetentionSwitchLimits(value any) (RetentionSwitchLimits, error) {
+	limits, err := retentionObject(value, []string{"deadline_ms", "maximum_candidates", "maximum_logical_io_bytes",
+		"maximum_device_io_bytes", "maximum_metadata_operations", "maximum_tail_commits"}, nil, nil, nil)
+	if err != nil {
+		return RetentionSwitchLimits{}, retentionProtocol()
+	}
+	deadline, tail := limits["deadline_ms"].(uint64), limits["maximum_tail_commits"].(uint64)
+	if deadline > 604800000 || tail > 64 {
+		return RetentionSwitchLimits{}, retentionProtocol()
+	}
+	result := RetentionSwitchLimits{DeadlineMs: int(deadline), MaximumTailCommits: int(tail),
+		MaximumCandidates: limits["maximum_candidates"].(uint64), MaximumLogicalIOBytes: limits["maximum_logical_io_bytes"].(uint64),
+		MaximumDeviceIOBytes: limits["maximum_device_io_bytes"].(uint64), MaximumMetadataOperations: limits["maximum_metadata_operations"].(uint64)}
+	if result.inspection().validate() != nil || result.MaximumTailCommits < 1 {
+		return RetentionSwitchLimits{}, retentionProtocol()
+	}
+	return result, nil
+}
+
 // MarshalJSON preserves the entire explicit request for caller-controlled replay.
 func (request RetentionSwitchRequest) MarshalJSON() ([]byte, error) {
 	if err := validateRetentionSwitchSnapshot(request); err != nil {
@@ -37,19 +56,12 @@ func (request *RetentionSwitchRequest) UnmarshalJSON(body []byte) error {
 	if err != nil {
 		return invalid()
 	}
-	limits, err := retentionObject(root["limits"], []string{"deadline_ms", "maximum_candidates", "maximum_logical_io_bytes",
-		"maximum_device_io_bytes", "maximum_metadata_operations", "maximum_tail_commits"}, nil, nil, nil)
+	limits, err := parseRetentionSwitchLimits(root["limits"])
 	if err != nil {
 		return invalid()
 	}
-	deadline, tail := limits["deadline_ms"].(uint64), limits["maximum_tail_commits"].(uint64)
-	if deadline > 604800000 || tail > 64 {
-		return invalid()
-	}
 	snapshot := NewRetentionSwitchRequest(nullableRetention(root, "expected_active"))
-	snapshot.Limits = RetentionSwitchLimits{DeadlineMs: int(deadline), MaximumTailCommits: int(tail),
-		MaximumCandidates: limits["maximum_candidates"].(uint64), MaximumLogicalIOBytes: limits["maximum_logical_io_bytes"].(uint64),
-		MaximumDeviceIOBytes: limits["maximum_device_io_bytes"].(uint64), MaximumMetadataOperations: limits["maximum_metadata_operations"].(uint64)}
+	snapshot.Limits = limits
 	if err := validateRetentionSwitchSnapshot(snapshot); err != nil {
 		return invalid()
 	}

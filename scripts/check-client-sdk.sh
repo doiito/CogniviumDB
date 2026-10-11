@@ -35,6 +35,7 @@ java -cp "${java_classes}" io.cogniviumdb.RetentionWriteContractTest sdk/contrac
 java -cp "${java_classes}" io.cogniviumdb.RetentionSwitchContractTest sdk/contract/v1-retention-switch.json
 java -cp "${java_classes}" io.cogniviumdb.RetentionScrubContractTest sdk/contract/v1-retention-scrub.json
 java -cp "${java_classes}" io.cogniviumdb.RetentionReclamationContractTest sdk/contract/v1-retention-reclamation.json
+java -cp "${java_classes}" io.cogniviumdb.RetentionCatchUpContractTest sdk/contract/v1-retention-catch-up.json
 java -cp "${java_classes}" io.cogniviumdb.TransportReplayContractTest
 java -cp "${java_classes}" io.cogniviumdb.TransportSpiContractTest
 java -cp "${java_classes}" io.cogniviumdb.Http1CodecContractTest

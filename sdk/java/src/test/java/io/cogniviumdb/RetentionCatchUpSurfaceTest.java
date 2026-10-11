@@ -8,7 +8,7 @@ public final class RetentionCatchUpSurfaceTest {
     public static void main(String[] arguments) {
         String[] names = {"catchUpRetentionGeneration", "retentionCatchUpStatus", "advanceRetentionCatchUpSession",
             "activateRetentionCatchUpSession", "rollbackRetentionCatchUpSession", "refreshRetentionCatchUpSession", "cancelRetentionCatchUpSession"};
-        int[] expected = {2, 2, 2, 3, 3, 2, 2};
+        int[] expected = {2, 2, 2, 2, 2, 2, 2};
         for (int index = 0; index < names.length; index++) {
             int count = 0;
             for (Method method : CogniviumClient.class.getMethods()) {

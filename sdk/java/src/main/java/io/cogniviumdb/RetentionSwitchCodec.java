@@ -13,13 +13,7 @@ final class RetentionSwitchCodec {
         if (expected == null) {
             if (rollback) { throw RawJsonObject.invalid(); }
         } else if (RetentionCodec.generation(expected).equals(generation)) { throw RawJsonObject.invalid(); }
-        RetentionSwitchLimits limits = request.limits();
-        RetentionWriteCodec.deadline(limits.deadlineMillis(), 604800000);
-        RetentionWriteCodec.deadline(limits.maximumTailCommits(), 64);
-        StringBuilder wire = new StringBuilder("{\"expected_active\":").append(expected)
-                .append(",\"limits\":{\"deadline_ms\":").append(limits.deadlineMillis())
-                .append(",\"maximum_tail_commits\":").append(limits.maximumTailCommits());
-        RetentionLimitsCodec.appendResources(wire, limits.resources());
-        return wire.append("}}").toString().getBytes(StandardCharsets.UTF_8);
+        return ("{\"expected_active\":" + expected + ",\"limits\":" + RetentionLimitsCodec.switchLimits(request.limits())
+            + "}").getBytes(StandardCharsets.UTF_8);
     }
 }

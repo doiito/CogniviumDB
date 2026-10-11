@@ -18,8 +18,9 @@ switch limits/资源校验、Endpoint4096帽、write收据2048帽、规范key和
 prepare请求包含非零u64 generation和完整缺省RetentionSwitchLimits；续请求
 只含32位小写hex session。prepared activate/rollback明确CAS并强制key，
 activate允许显式null，rollback禁止null/零。Go构造器复制CAS、零值非法；
-Java构造器显式CAS，BigInteger精确到u64。提供默认options及明确options
-入口，不推断CAS/生成key，不自动重试、续期/补额、prepare或关闭时cancel。
+Java构造器显式CAS，BigInteger精确到u64。非切换提供默认options及明确
+options入口；切换仅显式key/options两个入口，不提供必然无key失败的重载。
+不推断CAS/生成key，不自动重试、续期/补额、prepare或关闭时cancel。
 Go标量请求在网络前复制（调用方不得与复制并发写），Java全不可变。
 session不在URL/普通诊断中；Go String/GoString及Java toString隐藏session。
 原prepare参数支持闭合、完整、精确JSON保存/恢复，失败不覆盖Go原接收值；

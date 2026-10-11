@@ -169,6 +169,57 @@ public final class CogniviumClient implements AutoCloseable {
         return RetentionCodec.health(JsonObjectParser.parseExact(response.getBody()));
     }
 
+    public RetentionCatchUpSessionResponse catchUpRetentionGeneration(RetentionCatchUpRequest request) throws ClientException, ApiException {
+        return catchUpRetentionGeneration(request,RequestOptions.defaults());
+    }
+    public RetentionCatchUpSessionResponse catchUpRetentionGeneration(RetentionCatchUpRequest request, RequestOptions options) throws ClientException, ApiException {
+        return RetentionCatchUpCodec.response(execute(Endpoint.retentionCatchUp(),RetentionCatchUpCodec.prepare(request),options).getBody(),null,request);
+    }
+    public RetentionCatchUpSessionResponse retentionCatchUpStatus(RetentionCatchUpSessionRequest request) throws ClientException, ApiException {
+        return retentionCatchUpStatus(request,RequestOptions.defaults());
+    }
+    public RetentionCatchUpSessionResponse retentionCatchUpStatus(RetentionCatchUpSessionRequest request, RequestOptions options) throws ClientException, ApiException {
+        byte[] body = execute(Endpoint.retentionCatchUpStatus(),RetentionCatchUpCodec.command(request),options).getBody();
+        return RetentionCatchUpCodec.response(body,request.session(),null);
+    }
+    public RetentionCatchUpSessionResponse advanceRetentionCatchUpSession(RetentionCatchUpSessionRequest request) throws ClientException, ApiException {
+        return advanceRetentionCatchUpSession(request,RequestOptions.defaults());
+    }
+    public RetentionCatchUpSessionResponse advanceRetentionCatchUpSession(RetentionCatchUpSessionRequest request, RequestOptions options) throws ClientException, ApiException {
+        byte[] body = execute(Endpoint.retentionCatchUpAdvance(),RetentionCatchUpCodec.command(request),options).getBody();
+        return RetentionCatchUpCodec.response(body,request.session(),null);
+    }
+    public RetentionCatchUpResponse refreshRetentionCatchUpSession(RetentionCatchUpSessionRequest request) throws ClientException, ApiException {
+        return refreshRetentionCatchUpSession(request,RequestOptions.defaults());
+    }
+    public RetentionCatchUpResponse refreshRetentionCatchUpSession(RetentionCatchUpSessionRequest request, RequestOptions options) throws ClientException, ApiException {
+        byte[] body = execute(Endpoint.retentionCatchUpRefresh(),RetentionCatchUpCodec.command(request),options).getBody();
+        return RetentionCatchUpCodec.refresh(body);
+    }
+    public RetentionCatchUpCancelled cancelRetentionCatchUpSession(RetentionCatchUpSessionRequest request) throws ClientException, ApiException {
+        return cancelRetentionCatchUpSession(request,RequestOptions.defaults());
+    }
+    public RetentionCatchUpCancelled cancelRetentionCatchUpSession(RetentionCatchUpSessionRequest request, RequestOptions options) throws ClientException, ApiException {
+        byte[] body = execute(Endpoint.retentionCatchUpCancel(),RetentionCatchUpCodec.command(request),options).getBody();
+        return RetentionCatchUpCodec.cancel(body);
+    }
+    public RetentionWriteResponse activateRetentionCatchUpSession(RetentionCatchUpSessionSwitchRequest request, String key) throws ClientException, ApiException {
+        return activateRetentionCatchUpSession(request,RequestOptions.idempotent(key));
+    }
+    public RetentionWriteResponse activateRetentionCatchUpSession(RetentionCatchUpSessionSwitchRequest request, RequestOptions options) throws ClientException, ApiException {
+        byte[] command = RetentionCatchUpCodec.switchCommand(request,false);
+        RetentionWriteCodec.options(options);
+        return RetentionCatchUpCodec.switched(execute(Endpoint.retentionCatchUpActivate(),command,options).getBody(),request);
+    }
+    public RetentionWriteResponse rollbackRetentionCatchUpSession(RetentionCatchUpSessionSwitchRequest request, String key) throws ClientException, ApiException {
+        return rollbackRetentionCatchUpSession(request,RequestOptions.idempotent(key));
+    }
+    public RetentionWriteResponse rollbackRetentionCatchUpSession(RetentionCatchUpSessionSwitchRequest request, RequestOptions options) throws ClientException, ApiException {
+        byte[] command = RetentionCatchUpCodec.switchCommand(request,true);
+        RetentionWriteCodec.options(options);
+        return RetentionCatchUpCodec.switched(execute(Endpoint.retentionCatchUpRollback(),command,options).getBody(),request);
+    }
+
     public RetentionScrubResponse scrubRetentionGeneration(BigInteger generation) throws ClientException, ApiException {
         return scrubRetentionGeneration(generation, null, RequestOptions.defaults());
     }

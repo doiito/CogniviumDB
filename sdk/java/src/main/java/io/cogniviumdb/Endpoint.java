@@ -53,6 +53,16 @@ public final class Endpoint {
     public static Endpoint retentionRegister() {
         return retentionWrite("/v1/retention/generations");
     }
+    public static Endpoint retentionCatchUp() { return retentionCatchUp("",false); }
+    public static Endpoint retentionCatchUpStatus() { return retentionCatchUp("/status",false); }
+    public static Endpoint retentionCatchUpAdvance() { return retentionCatchUp("/advance",false); }
+    public static Endpoint retentionCatchUpActivate() { return retentionCatchUp("/activate",true); }
+    public static Endpoint retentionCatchUpRollback() { return retentionCatchUp("/rollback",true); }
+    public static Endpoint retentionCatchUpRefresh() { return retentionCatchUp("/refresh",false); }
+    public static Endpoint retentionCatchUpCancel() { return retentionCatchUp("/cancel",false); }
+    private static Endpoint retentionCatchUp(String suffix, boolean keyed) {
+        return new Endpoint("POST","/v1/retention/catch-up"+suffix,keyed,false,BodyPolicy.REQUIRED,4096);
+    }
     public static Endpoint retentionReclamationPlan(RetentionReclamationPlanRequest request) throws ClientException {
         RetentionReclamationPlanCodec.validate(request);
         return new Endpoint("POST","/v1/retention/reclamation-plan",false,false,BodyPolicy.REQUIRED,request.maximumOutputBytes());
