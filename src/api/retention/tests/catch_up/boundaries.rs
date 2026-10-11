@@ -84,13 +84,8 @@ async fn original_tail_cap_is_not_replaced_by_a_continuation_default() {
         serde_json::json!({"generation":1,"limits":{"maximum_tail_commits":1}}),
     )
     .await;
-    for index in 0..2 {
-        db.ingest(
-            "tenant-b",
-            &format!("later-{index}"),
-            crate::engine::tests::input(),
-        )
-        .unwrap();
+    for generation in 2..=3 {
+        physical::register(&db, generation);
     }
     let head = db.metrics().unwrap().commit_seq;
     let response = app
