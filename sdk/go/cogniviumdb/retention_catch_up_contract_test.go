@@ -112,6 +112,10 @@ func TestRetentionCatchUpSevenGolden(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if receipt, ok := value.(*RetentionWriteResponse); ok {
+				value = map[string]any{"generation": receipt.Generation, "state": receipt.State, "commit_seq": receipt.CommitSeq,
+					"trace_id": receipt.TraceID, "idempotent_replay": receipt.IdempotentReplay}
+			}
 			if !reflect.DeepEqual(retentionValue(t, retentionBytes(t, value)), retentionValue(t, catchReply(t, action))) || calls != 1 {
 				t.Fatal("result or one attempt drift")
 			}
@@ -207,7 +211,7 @@ func TestRetentionCatchUpPersistenceAtomic(t *testing.T) {
 	if err := json.Unmarshal(body, &restored); err != nil || restored != original {
 		t.Fatal("restore", err)
 	}
-	for _, bad := range []string{"{}", "null", strings.Repeat(" ", 4097), strings.Replace(string(body), `"generation":`, `"extra":1,"generation":`, 1),
+	for _, bad := range []string{"{}", "null", `{"extra":"` + strings.Repeat("x", 4097) + `"}`, strings.Replace(string(body), `"generation":`, `"extra":1,"generation":`, 1),
 		strings.Replace(string(body), `"generation":`, `"generatio\u006e":1,"generation":`, 1),
 		strings.Replace(string(body), `"generation":18446744073709551615`, `"generation":1e0`, 1),
 		strings.Replace(string(body), `"maximum_candidates":18446744073709551615`, `"maximum_candidates":18446744073709551616`, 1),
@@ -217,6 +221,50 @@ func TestRetentionCatchUpPersistenceAtomic(t *testing.T) {
 		if restored != original {
 			t.Fatal("invalid restore mutated receiver")
 		}
+	}
+}
+
+func TestRetentionCatchUpDefaultDelegationAndExactCap(t *testing.T) {
+	for action := 0; action < 7; action++ {
+		calls := 0
+		client := retentionTestClient(t, roundTripFunc(func(*http.Request) (*http.Response, error) {
+			calls++
+			return retentionWriteHTTP(catchReply(t, action), 200), nil
+		}), 0)
+		prepare := NewRetentionCatchUpRequest(math.MaxUint64)
+		session := RetentionCatchUpSessionRequest{Session: catchToken}
+		var expected *uint64
+		if action == 4 {
+			value := uint64(1)
+			expected = &value
+		}
+		request := NewRetentionCatchUpSessionSwitchRequest(catchToken, expected)
+		var err error
+		switch action {
+		case 0:
+			_, err = client.CatchUpRetentionGeneration(context.Background(), &prepare)
+		case 1:
+			_, err = client.RetentionCatchUpStatus(context.Background(), &session)
+		case 2:
+			_, err = client.AdvanceRetentionCatchUpSession(context.Background(), &session)
+		case 3:
+			_, err = client.ActivateRetentionCatchUpSession(context.Background(), "key", &request)
+		case 4:
+			_, err = client.RollbackRetentionCatchUpSession(context.Background(), "key", &request)
+		case 5:
+			_, err = client.RefreshRetentionCatchUpSession(context.Background(), &session)
+		case 6:
+			_, err = client.CancelRetentionCatchUpSession(context.Background(), &session)
+		}
+		if err != nil || calls != 1 {
+			t.Fatal("default wrapper", action, err, calls)
+		}
+	}
+	body := string(catchReply(t, 6))
+	body += strings.Repeat(" ", 4096-len(body))
+	client := retentionTestClient(t, roundTripFunc(func(*http.Request) (*http.Response, error) { return retentionWriteHTTP([]byte(body), 200), nil }), 0)
+	if _, err := catchCall(client, context.Background(), 6, RequestOptions{}); err != nil {
+		t.Fatal("exact transport cap", err)
 	}
 }
 func TestRetentionCatchUpClosedProof(t *testing.T) {
