@@ -8,6 +8,13 @@
 
 ## Rust
 
+追平会话提供准备/status/advance、prepared激活/回滚、Active刷新与取消七
+typed helper及`*_with_options`，原有限期限/累计预算不补额、不隐式重试。
+易失session不是原生能力，耐久结果不确定时显式用普通原key/完整参数确认。
+用法见[指南](../docs/RETENTION_CATCH_UP_CLIENT.md)，实际SDK/stdio MCP/daemon
+及TERM证据见[专项验证](../docs/RETENTION_CATCH_UP_CLIENT_VERIFICATION.md)。
+其他四语言的追平helper尚待接线，不表示五SDK管理面已全部覆盖。
+
 显式完整性检查提供`Client::scrub_retention_generation`及`*_with_options`，
 接收`RetentionScrubRequest`，返回精确u64的`RetentionScrubResponse`；每次为
 fresh物理base检查，不接受key/approval、不缓存或自动重试。原网络期限和

@@ -4,6 +4,22 @@
 
 ## 当前状态摘要（2026-10-11）
 
+ADR-0471按9757fabc先设计、88a4519d两个旧surface失败反例，325b3df9实施
+Rust SDK和默认关闭MCP追平七入口；最终6da2e97d。181不同合同（18新/
+163相关）通过：Client68、MCP84、工具23及新旧六普通产品真实进程链。
+支持跨客户端suffix推进/消费、Active刷新/取消、TERM后旧session404与
+普通原key/完整初始limits/CAS确认原commit/trace；大整数/闭合schema/
+raw重复拒绝/预算/单次调用和错误脱敏已验证，见
+[最新验证](RETENTION_CATCH_UP_CLIENT_VERIFICATION.md)及
+[使用](RETENTION_CATCH_UP_CLIENT.md)。strict/default/原cross/static通过；
+SDK soft skip1/MCP ignored1/root仅编译872不计，closed inventory24本轮
+只实际执行6项。Python/TS/Go/Java追平、原两条期限失败及历史paged慢尾
+根因、稳定全24/全SDK/workspace/production L3和原全部N、双原生/HDD仍
+开放；未合主线/发布，execution_ready=false。未专门清盘/上云/修改main
+用户.gitignore，原完整生产目标不缩减。
+
+### 上一HTTP追平及诊断单元与历史边界
+
 ADR-0468按a06613e4先设计及真实七路404反例，ad2ce5fb实施，最终e8ca600e
 显式化等价授权签名。HTTP已真正持有跨请求候选，实现prepare/status/advance、
 prepared激活/回滚、Active刷新和等待实际所有权释放的取消；原期限/累计
@@ -22,7 +38,7 @@ backup/回收、当前普通daemon新旧四E2E及strict/default/原cross/static�
 用例一次实际诊断通过，publish-open约169.56毫秒，13次同步重叠140.553
 毫秒；未复现原11.82秒失败，不能据此关闭根因或删除同步，见
 [最新同步诊断](RETENTION_PUBLISH_SYNC_DIAGNOSTIC.md)。生产代码未改，复用
-未变HTTP/E2E专项；不放宽期限/默认并发/资源帽或反复挑绿。五SDK/MCP追平、
+未变HTTP/E2E专项；不放宽期限/默认并发/资源帽或反复挑绿。当轮五SDK/MCP追平、
 原paged慢尾根因、稳定全23/production/全SDK L3、全部N与双原生/HDD仍开放；
 未合主线/发布，execution_ready=false。未专门清盘/上云/改main用户.gitignore。
 

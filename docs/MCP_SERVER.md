@@ -45,6 +45,14 @@ export COGNIVIUM_API_TOKEN='replace-with-a-scoped-token'
 
 ## 工具与资源
 
+追平会话有七个默认关闭的`cognivium_retention_catch_up`系列工具，要求
+system/`retention.manage`，仅显式allowlist启用；默认五工具不变。
+参数统一放`request`，大整数使用精确十进制字符串，只有激活/回滚要求
+原`idempotency_key`。易失会话不续租、不补额、不自动重试；取消不能撤销
+已派发提交。工具名/用法/原key确认见[指南](RETENTION_CATCH_UP_CLIENT.md)，
+实际普通daemon/SDK/stdio MCP及TERM证据见
+[专项验证](RETENTION_CATCH_UP_CLIENT_VERIFICATION.md)。
+
 保留代际规划/回收/Failed废弃有三个默认关闭的管理工具，要求真正system
 `retention.manage`；闭合schema、精确十进制u64、opaque continuation及原键
 恢复示例见[生命周期客户端指南](RETENTION_RECLAMATION_CLIENT.md)。规划是

@@ -155,6 +155,16 @@ handle53537终态0。23不同通过（10新/13相关），ignored1/编译871不�
 生产差异为空，不重建未变普通产品或重复全部消费者；后续真正生产修改再
 按风险升级，不把诊断专项通过冒充完整L2、无扰动性能或物理HDD/双原生。
 
+ADR-0471接通Rust SDK/MCP追平七helper，inventory现24。先旧surface反例再
+局部收敛；稳定后两crate默认模块、all-feature严格检查、root cfg(test)
+消费者编译/default/原cross/static及六相关普通进程链一次通过，181不同
+合同（18新/163相关），见[记录](RETENTION_CATCH_UP_CLIENT_VERIFICATION.md)。
+测试引用/Clippy失败只修原target，六HTTP沙箱bind失败获准仅续该六项和
+未执行模块；无重跑已通过前置项。普通daemon完整Cargo流证实fresh且SHA
+不变，新MCP重建；没有重复无影响原生Retention/WAL全库、其他语言或完整
+workspace/production/全24。文档收尾仅做L0及受影响门禁工具核验；全24/
+全部SDK/production留稳定L3，原native失败/慢尾及全部N继续开放。
+
 现行verify.sh是完整产品验证入口，不适合作为每次小改动的默认命令；ci.yml
 仍对每次push和PR执行完整双原生quality。[已记录的一轮](INTEGRATION_0401_VERIFICATION.md)
 workspace执行62分49秒、production构建57分47秒，足以说明重型反馈成本。
