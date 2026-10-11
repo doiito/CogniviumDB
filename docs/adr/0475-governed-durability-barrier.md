@@ -81,4 +81,6 @@ a8455f14实施账户strict wrapper与共通屏障/SPI；一次治理模块123通
 反例实际通过，并补component严格及原cross/static；不重跑原整链。
 本轮去重124（14新/110相关），ignored不计；详见
 [接口、验证与未完成边界](../GOVERNED_DURABILITY_BARRIER.md)。
-Local发布/default仍未接线，不宣称期限修复、端到端提速或完整生产认证。
+该次A未接线；后续[ADR-0476](0476-workspace-durability-publication.md)已实现
+Local显式存储SPI，Retention/Engine可选策略及冻结费用仍待B2。默认保持，
+不宣称期限修复、端到端提速或完整生产认证。

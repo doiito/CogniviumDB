@@ -205,6 +205,15 @@ ADR-0475先共通同步组件L1，再一次治理模块123通过/4ignored及stri
 下一B发布接线按共通耐久/资源风险立即升级真实恢复/故障及消费者L2，C保留
 全部性能/双原生门禁，不以A组件通过关闭旧期限失败或宣布端到端优化。
 
+ADR-0476先存储SPI/发布接线L1，再一次API49/Local188通过、7ignored；
+Local harness112.06秒含原有长清理循环。随后发现历史瞬态IO映射丢
+retryable，先保留失败反例，再仅修映射、定向18及strict/default/原cross/
+static，不重复完整模块。去重238（13新/225相关），有源差异/归档程序/
+逐case复用审计，见[记录](WORKSPACE_DURABILITY_PUBLICATION.md)。B1显式
+Local入口已接线，B2真实Retention/Engine策略与冻结峰值仍待实施，届时
+及时升级新策略恢复/WAL/进程及消费者L2；C保留原性能/双原生/HDD门禁。
+不以旧默认进程用例代替新策略矩阵，不改期限/cap/default或重启挑绿。
+
 现行完整quality重型反馈成本见[已记录的一轮](INTEGRATION_0401_VERIFICATION.md)：
 workspace执行62分49秒、production构建57分47秒，足以说明重型反馈成本。
 这些是历史wall，不是当前预测；没有完整开发时间账本，不能断言实际测试

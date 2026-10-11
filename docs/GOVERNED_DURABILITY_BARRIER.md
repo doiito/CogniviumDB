@@ -5,6 +5,10 @@
 - 生产受测a8455f14；最终测试门闩4336ec17
 - 动机：[并发同步等待与开放期限失败](RETENTION_CONCURRENT_SYNC_DIAGNOSTIC.md)
 
+后续进展：ADR-0476已实现[Local显式存储发布接线](WORKSPACE_DURABILITY_PUBLICATION.md)，
+Retention/Engine冻结资源计划及可选策略仍待B2；原默认与性能裁决未改变。
+以下“A本轮未接线”是该次交付的历史边界，不表示后续Local SPI仍不存在。
+
 ## API与责任边界
 
 `cognivium_resource_governor::durability`提供DurabilityBarrier、
