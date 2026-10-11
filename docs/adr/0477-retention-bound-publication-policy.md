@@ -1,6 +1,6 @@
 # ADR-0477：Retention冻结资源与存储绑定的可选耐久策略
 
-- 日期：2026-10-11；状态：已按先行设计实施，L1通过，相关L2待验
+- 日期：2026-10-11；状态：已按先行设计实施，相关L1/L2通过；C仍开放
 - 基线a64cc0ae；落实0476的B2，C默认/性能裁决仍独立
 
 ## 计划、职责与接口
@@ -77,3 +77,8 @@ C仍需原30配对、物理HDD/RSS/原生双架构/互换、模型质量/长稳/
 incremental0、持久ext4 TMPDIR/8GiB保护保持。每源文件≤3000行、先设计
 再实现；验收冻结HEAD/源码/docs/runner至实际handle终态。不专门清盘/
 上云，不改用户main .gitignore，不合主线/发布，execution_ready=false。
+
+实际实现977235e6；去重124通过（14新/110相关），2ignored不计；新旧
+策略各20 WAL/33进程场景通过，strict/default/原cross/static通过。
+旧oracle/Clippy失败及复用边界见[验证](../RETENTION_PUBLICATION_POLICY_VERIFICATION.md)。
+本相关L2不是旧混合并发失败关闭或完整L3/N、性能/双原生/HDD认证。

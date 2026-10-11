@@ -4,14 +4,27 @@
 
 ## 当前状态摘要（2026-10-11）
 
+ADR-0477按379ba7b6先设计，977235e6实施B2：绑定具体store的不可替换
+发布对象、原limits/父账户的精确增强峰值、费用漂移拒绝、Engine可选
+策略及独立CLI/env。一次相关L2 122通过/2ignored，复用源码未变的两项
+新矩阵，共124不同通过（14新/110相关），见[记录](RETENTION_PUBLICATION_POLICY_VERIFICATION.md)。
+新旧策略各20 WAL/33独立进程场景通过，strict/default/原cross/static
+通过；旧oracle/Clippy失败保留，未重复全SDK/26E2E/workspace软件链。
+默认逐文件同步保持；C原30对/默认裁决、原三项期限失败/历史慢尾和全
+L3/N/双原生/物理HDD仍开放。交叉编译不替代原生，未宣称性能加速或
+完整生产认证，execution_ready=false；未专门清盘/上云/合主线/发布或
+改用户main .gitignore，原完整产品目标保持。
+
+### 上一存储接线交付（ADR-0476当时边界）
+
 ADR-0476先ee197cb6设计、39d58614实现B1显式存储耐久SPI及Local发布接线，
 有限原FD/原写账本/预付父费，全部joined同步在Manifest之前。一次API49/
 Local188通过、7ignored；历史瞬态IO映射丢retryable经反例确认后，
 3096f534/b3b5d7e8仅修映射、定向18及strict/default/原cross/static通过。
 本轮去重238（13新/225相关），见[记录](WORKSPACE_DURABILITY_PUBLICATION.md)；
 不把两个候选拼成最终完整模块。未知adapter明确拒绝，原默认逐文件同步
-保持。B2 Retention冻结峰值/Engine可选配置及新策略真实恢复/WAL/进程
-故障接线仍待实施，C性能/默认裁决待验。原三项期限失败/历史慢尾和全部
+保持。当时待实现的B2已由后续0477专项交付，C性能/默认裁决待验。
+原三项期限失败/历史慢尾和全部
 L3/N/双原生/物理HDD仍开放，execution_ready=false；不宣称端到端提速，
 未专门清盘/上云/合主线/发布或改用户main .gitignore，完整目标保持。
 
@@ -913,9 +926,10 @@ production全目标/全特性构建于11:17:31 UTC退出0；SDK、C ABI及SDK/da
 | 失败代际耐久废弃 ADR-0403 | 2bf68cc9/a00d4b61先行设计，4bd4ba0e实现；新合同/组件及41项回归通过；后续6d2fc4ae默认Retention3轮各42/1忽略通过，见[耐久I/O验证](RETENTION_DURABILITY_IO_VERIFICATION.md) | 随本批次合入，新组合L3待验；旧两轮默认32通过/1失败保留，不宣称根因修复；公开控制/lease/物理协调仍开放 |
 | 有界构建阶段诊断 ADR-0404 | 9dfd5d33先设计，b00ef04b/ecb01b5b实施；共通4/实际账本4、原期限/默认37、组件/41项回归及严格/交叉/工具通过；ed4a1c29默认3轮及production CPU30对终态0，平均增量66.9627775 ns/条 | 随本批次合入，新组合L3待验；首轮Clippy及冻结漂移拒绝保留；相对简单基线增加3120.4833%，不记产品性能或旧根因关闭 |
 | 全产品生产验收 | 未完成，完整profile仍为 `execution_ready=false` | 原生ARM64/双向互换、物理HDD、真实模型质量/RSS/尾延迟、故障与24h/7d/30d长稳、独立安全门禁等仍开放 |
-| 工作区耐久合批 ADR-0476 | Implemented（B1存储组件）：ee197cb6设计、39d58614实现规划/显式执行SPI/原FD有界集合/预付原父费/Manifest前joined屏障；3096f534反例确认历史retryable丢失、b3b5d7e8修复。原模块237/7、最终定向18及strict/default/原cross/static通过，去重238（13新/225相关），见[记录](WORKSPACE_DURABILITY_PUBLICATION.md) | B2 Retention冻结操作峰值/Engine显式配置、新策略恢复/WAL/进程消费者及C原30对/默认裁决尚未实现或验证；默认逐文件同步保持，不把存储SPI交付当端到端加速。原三项期限失败/历史慢尾及全部L3/N/双原生/HDD开放，execution_ready=false |
-| 共通有界耐久屏障 ADR-0475 | Implemented（组件L1/L2通过）：b4bd2b34/65bcf8ac设计、a8455f14实施strict原账户捕获/同步backend SPI/借用FD/最多八参与者/原父费/启动门闩/必须join；4336ec17仅测试防悬挂。124不同通过（14新/110相关）、4ignored，strict/default/原cross/static通过，见[验证](GOVERNED_DURABILITY_BARRIER.md) | A组件交付；后续0476已接Local显式SPI，B2 Retention/Engine冻结费用及策略、C默认/性能裁决仍待实施。原sync_all语义/原账户/期限保持，无新默认或io_uring宣称。旧三项期限失败/历史慢尾及L3/N/双原生/HDD仍开放，execution_ready=false |
-| Retention并发同步实例归因 ADR-0474 | Implemented（诊断交付，产品失败开放）：8e03e824/2fb65705先设计再实现原子owned快照；9cd47fcd/c5e47d58补显式终止状态机，旧严格接口不降级；227不同通过（14新/213相关），另1失败/5ignored，strict/default/原cross/static通过，见[验证](RETENTION_CONCURRENT_SYNC_DIAGNOSTIC.md) | 默认并发202/1/5，原两项未复现不关闭；新增catch-up进程Ready准备原30秒IO_OPERATION_DEADLINE，九文件sync累计29.405371秒。原工具1保留，仅离线恢复解析，不重跑产品；后续0475/0476已交付共通屏障及Local显式SPI，B2真实策略接线及C性能裁决待实施；相关产品L2及L3/N未完成，execution_ready=false |
+| Retention绑定发布策略 ADR-0477 | Implemented（B2相关L1/L2通过）：379ba7b6先设计、977235e6实现具体store借用绑定/独立冻结plan/精确构建加费用与final-open峰值/原limits与父费/漂移拒绝、Engine及CLI显式配置。124不同通过（14新/110相关）/2ignored，新旧各20 WAL与33独立进程，strict/default/原cross/static通过，见[记录](RETENTION_PUBLICATION_POLICY_VERIFICATION.md) | 未变新矩阵以原程序/源差异复用，不重复重型链；未知store/零费/原帽/缺scope拒绝，默认仍逐文件同步，无格式或SDK请求变化。C原30对/默认裁决、旧三项期限失败/慢尾及L3/N/双原生/HDD仍开放，execution_ready=false |
+| 工作区耐久合批 ADR-0476 | Implemented（B1存储组件）：ee197cb6设计、39d58614实现规划/显式执行SPI/原FD有界集合/预付原父费/Manifest前joined屏障；3096f534反例确认历史retryable丢失、b3b5d7e8修复。原模块237/7、最终定向18及strict/default/原cross/static通过，去重238（13新/225相关），见[记录](WORKSPACE_DURABILITY_PUBLICATION.md) | B2后续0477已专项交付，C原30对/默认裁决仍待验；默认逐文件同步保持，不把存储SPI交付当端到端加速。原三项期限失败/历史慢尾及全部L3/N/双原生/HDD开放，execution_ready=false |
+| 共通有界耐久屏障 ADR-0475 | Implemented（组件L1/L2通过）：b4bd2b34/65bcf8ac设计、a8455f14实施strict原账户捕获/同步backend SPI/借用FD/最多八参与者/原父费/启动门闩/必须join；4336ec17仅测试防悬挂。124不同通过（14新/110相关）、4ignored，strict/default/原cross/static通过，见[验证](GOVERNED_DURABILITY_BARRIER.md) | A组件交付；后续0476已接Local显式SPI，B2后续0477已专项交付；C默认/性能裁决待验。原sync_all语义/原账户/期限保持，无新默认或io_uring宣称。旧三项期限失败/历史慢尾及L3/N/双原生/HDD仍开放，execution_ready=false |
+| Retention并发同步实例归因 ADR-0474 | Implemented（诊断交付，产品失败开放）：8e03e824/2fb65705先设计再实现原子owned快照；9cd47fcd/c5e47d58补显式终止状态机，旧严格接口不降级；227不同通过（14新/213相关），另1失败/5ignored，strict/default/原cross/static通过，见[验证](RETENTION_CONCURRENT_SYNC_DIAGNOSTIC.md) | 默认并发202/1/5，原两项未复现不关闭；新增catch-up进程Ready准备原30秒IO_OPERATION_DEADLINE，九文件sync累计29.405371秒。原工具1保留，仅离线恢复解析，不重跑产品；后续0475～0477已交付屏障、Local SPI及B2真实策略接线；C性能裁决待验；相关产品L2及L3/N未完成，execution_ready=false |
 | Retention Go/Java追平 ADR-0473 | Implemented（本客户端L1/L2通过）：98801c37先设计/旧surface反例、ef921a4a实施、def99a89完整模块、becbaba4仅修实际健康观察身份；1045不同合同（203新/842相关），Go272/Java742含TLS4/tool25及六普通进程通过；strict/default/原cross/static通过，见[验证](RETENTION_GO_JAVA_CATCH_UP_VERIFICATION.md) | 精确u64/不可变值或标量快照/复制CAS、完整prepare持久化、有限会话/预算/七入口、跨语言suffix/消费/刷新/取消和TERM后原key确认/审计不重复已验证。Go skip1/无测试包/编译874不计，inventory26非全运行；本组五SDK/MCP接齐，原native失败/慢尾及全L3/N/双原生/HDD仍开放，execution_ready=false |
 | Retention Python/TypeScript追平 ADR-0472 | Implemented（本语言L1/L2通过）：ae53f177设计、1a59eb75旧surface反例、37f37428实施、a913b8ec真实消费者；431不同合同（51新/380相关），Python323/TS80/tool24及新旧四普通进程通过；严格/包/原cross/static通过，见[验证](RETENTION_LANGUAGE_CATCH_UP_VERIFICATION.md) | 精确int/bigint/frozen、七固定入口/原预算/闭合输入、跨客户端suffix/prepared消费/Active刷新/取消、TERM后原key完整参数确认/审计不重复已验证。两live skip/编译873不计，inventory25当轮非全运行；后续0473补Go/Java，原native失败/慢尾、全L3/N/双原生/HDD仍开放，execution_ready=false |
 | Retention Rust SDK/MCP追平 ADR-0471 | Implemented（本客户端L1/L2通过）：9757fabc设计、88a4519d旧surface反例、325b3df9实施、6da2e97d最终受测；181不同合同（18新/163相关），Client68/MCP84/tool23及六普通进程通过，见[验证](RETENTION_CATCH_UP_CLIENT_VERIFICATION.md) | 七typed/helper工具默认显式启用、精确整数/闭合schema/预算/单次调用、跨客户端/TERM及原key确认已验证；soft skip/ignored/编译872不计，inventory24当轮非全运行。后续0472补Python/TS；原失败/慢尾及全L3/N仍开放，execution_ready=false |

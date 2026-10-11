@@ -2,6 +2,10 @@
 
 CogniviumDB 是面向 Agent 的证据优先知识数据库。它把实体、原子事实、证据、来源、双时态和检索轨迹放在同一提交序列中，为应用提供可恢复、可审计、可复现的知识读写服务。
 
+Retention构建新增显式可选的有界耐久合批，冻结原存储与资源限额，最终
+文件全部同步完成后才发布Manifest。默认仍逐文件同步；配置、124项相关
+验证及尚未完成的性能/生产门禁见[说明](docs/RETENTION_PUBLICATION_POLICY_VERIFICATION.md)。
+
 Retention目录已增加Engine/HTTP有界分页、单代metadata和health读取，要求
 专属`retention.read`及system scope，续页绑定授权身份，输出保留父内存费用。
 用法见[公共读取](docs/RETENTION_PUBLIC_READ.md)，范围与真实daemon重启证据见

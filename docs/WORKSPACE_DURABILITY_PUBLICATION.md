@@ -5,6 +5,10 @@
 - 主实现39d58614；映射反例/设计3096f534，最终修复b3b5d7e8
 - 共通依赖：[原账户有界屏障](GOVERNED_DURABILITY_BARRIER.md)
 
+后续B2已由ADR-0477接入真实Retention冻结资源计划、Engine及CLI可选
+策略，并通过新策略恢复/WAL/进程和相关L2，见[使用与验证](RETENTION_PUBLICATION_POLICY_VERIFICATION.md)。
+本文B1历史验证范围保持，C默认/性能裁决尚未完成。
+
 ## 使用入口与资源合同
 
 ArtifactStore新增object-safe的workspace_sync_memory_bytes与
@@ -20,10 +24,10 @@ let published = original_io_scope.run(|| {
 })?;
 ```
 
-这是SPI调用模式，不代表Retention/Engine已接线。调用者须提供原构建父
-内存，把extra计入冻结峰值及原operation上限；不能新建独立池或改用
-store.load_memory代付。下一B2把这一责任接入真实计划/Engine可选策略，
-验证同父身份；目前没有新增SDK/服务配置或改变默认。
+这是底层SPI调用模式。调用者须提供原构建父内存，把extra计入冻结峰值
+及原operation上限，不能新建独立池或用store.load_memory代付。后续B2
+已通过绑定发布对象落实该责任及Engine/服务可选配置；SDK请求不变，
+默认仍未改变。最终打开峰值须与构建加费用取max，详见上方B2记录。
 
 Local规划复用实际发布plan校验：scratch+final+Manifest总条目≤4096，
 无scratch最多4095 final，原generation/file/workspace容量限制保持。
@@ -105,7 +109,6 @@ postflight核对Cargo JSON、源码/runner/程序/gzip、逐case结果及差异�
 docs/runner，确认handle终态才编辑。新增源文件≤3000行；不专门清盘/
 上云，不改用户main .gitignore，未合主线/发布。
 
-B2 Retention冻结资源计划/Engine可选配置、新策略真实恢复/WAL/进程
-消费者待实施；C原30对、默认裁决、原生双架构/互换、物理HDD、真实
+B2已由后续0477专项交付；C原30对、默认裁决、原生双架构/互换、物理HDD、真实
 模型/质量/RSS/尾延迟/长稳/安全/fuzz及L3/N仍开放。原三项期限失败/
 历史慢尾不关闭，不宣称端到端提速，execution_ready=false。

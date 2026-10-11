@@ -214,6 +214,16 @@ Local入口已接线，B2真实Retention/Engine策略与冻结峰值仍待实施
 及时升级新策略恢复/WAL/进程及消费者L2；C保留原性能/双原生/HDD门禁。
 不以旧默认进程用例代替新策略矩阵，不改期限/cap/default或重启挑绿。
 
+ADR-0477补B2：精确合同收敛后一次runtime16/paged构建26/Engine构建27/
+runtime消费者27/CLI26，共122通过/2ignored；另以源差异和实际归档程序
+复用L1已完整运行的两项新矩阵合同，去重124（14新/110相关），见
+[记录](RETENTION_PUBLICATION_POLICY_VERIFICATION.md)。新旧策略各20 WAL/
+33独立进程通过，内部场景不加数；strict/default/原cross/static通过。
+EOF/峰值oracle及无Drop测试写法失败仅重测受影响项并续未执行链，不重复
+无影响新矩阵、Local清理循环或全SDK/26E2E/workspace软件链。L2主链149秒，
+编译/guard及harness分记；文档收尾只L0，不重启软件验收。本相关模块通过
+不关闭旧混合并发三失败或替代L3/N、性能/双原生/HDD认证，默认不改变。
+
 现行完整quality重型反馈成本见[已记录的一轮](INTEGRATION_0401_VERIFICATION.md)：
 workspace执行62分49秒、production构建57分47秒，足以说明重型反馈成本。
 这些是历史wall，不是当前预测；没有完整开发时间账本，不能断言实际测试

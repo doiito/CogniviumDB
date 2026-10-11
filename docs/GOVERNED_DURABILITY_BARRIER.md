@@ -1,12 +1,13 @@
 # 共通有界耐久屏障与验证记录
 
-- 日期：2026-10-11；状态：共通组件已实现及L1/L2通过，生产发布接线待实施
+- 日期：2026-10-11；状态：共通组件L1/L2通过，B发布接线见后续记录
 - 先行设计b4bd2b34/65bcf8ac：[ADR-0475](adr/0475-governed-durability-barrier.md)
 - 生产受测a8455f14；最终测试门闩4336ec17
 - 动机：[并发同步等待与开放期限失败](RETENTION_CONCURRENT_SYNC_DIAGNOSTIC.md)
 
 后续进展：ADR-0476已实现[Local显式存储发布接线](WORKSPACE_DURABILITY_PUBLICATION.md)，
-Retention/Engine冻结资源计划及可选策略仍待B2；原默认与性能裁决未改变。
+ADR-0477再交付[Retention/Engine冻结资源与可选策略](RETENTION_PUBLICATION_POLICY_VERIFICATION.md)，
+原默认与性能裁决未改变。
 以下“A本轮未接线”是该次交付的历史边界，不表示后续Local SPI仍不存在。
 
 ## API与责任边界
