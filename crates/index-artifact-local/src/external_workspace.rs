@@ -6,13 +6,14 @@ use std::sync::Arc;
 
 use crate::emitter_io::{BoundedSeekable, BoundedWriter};
 use crate::file_source::GovernedArtifactSource;
+use crate::pending_final_sync::{PendingFinalSync, StoreFileSync};
 use crate::staging::OwnedStaging;
 use crate::{
     LocalArtifactStore, MANIFEST_FILE, MAX_ARTIFACT_FILES, MAX_MANIFEST_BYTES, error, io_error,
     json_error, validate_digest, validate_filename, validate_key,
 };
 use cognivium_common::stream_io::DigestingWriter;
-use cognivium_common::{Digest, Result};
+use cognivium_common::{Digest, Result, SharedMemoryBudget};
 use cognivium_index_api::memory::index_delta_memory_bytes;
 use cognivium_index_api::{
     ArtifactBuildWorkspace, ArtifactByteSource, ArtifactFile, ArtifactFileEmitter,
@@ -24,6 +25,7 @@ use cognivium_index_api::{
     ScratchArtifact, ScratchId,
 };
 use cognivium_resource_governor::IoContext;
+use cognivium_resource_governor::durability::FileSyncBackend;
 use cognivium_resource_governor::stream_io::GovernedWriter;
 use cognivium_types::CommitSeq;
 
@@ -49,6 +51,7 @@ struct LocalExternalWorkspace<'a> {
     final_bytes: u64,
     finals: BTreeMap<String, ArtifactFile>,
     usage: crate::external_usage::WorkspaceUsageCounters,
+    pending_sync: Option<PendingFinalSync>,
 }
 
 impl<'a> LocalExternalWorkspace<'a> {
@@ -73,6 +76,7 @@ impl<'a> LocalExternalWorkspace<'a> {
             final_bytes: 0,
             finals: BTreeMap::new(),
             usage: crate::external_usage::WorkspaceUsageCounters::default(),
+            pending_sync: None,
         }
     }
 
@@ -156,6 +160,17 @@ impl<'a> LocalExternalWorkspace<'a> {
         emitter: &mut dyn ArtifactFileEmitter,
         durable: bool,
     ) -> Result<ArtifactFile> {
+        self.emit_owned(path, maximum, emitter, durable)
+            .map(|(metadata, _file)| metadata)
+    }
+
+    fn emit_owned(
+        &self,
+        path: &Path,
+        maximum: u64,
+        emitter: &mut dyn ArtifactFileEmitter,
+        durable: bool,
+    ) -> Result<(ArtifactFile, File)> {
         let result = (|| {
             let file = OpenOptions::new()
                 .write(true)
@@ -175,10 +190,13 @@ impl<'a> LocalExternalWorkspace<'a> {
                     .maybe_fail(crate::PublishFailurePoint::FileSync)?;
                 crate::io::metadata(&self.store.device_io, self.context, || file.sync_all())?;
             }
-            Ok(ArtifactFile {
-                bytes,
-                digest: Digest::from_blake3_bytes(digest),
-            })
+            Ok((
+                ArtifactFile {
+                    bytes,
+                    digest: Digest::from_blake3_bytes(digest),
+                },
+                file,
+            ))
         })();
         if result.is_err() {
             let _ = crate::io::metadata(&self.store.device_io, self.context, || {
@@ -268,6 +286,7 @@ impl<'a> LocalExternalWorkspace<'a> {
     fn finish_workspace(
         self,
         output: &ArtifactWorkspaceBuildOutput,
+        backend: &dyn FileSyncBackend,
     ) -> Result<(BTreeMap<String, ArtifactFile>, u64, ExternalWorkspaceUsage)> {
         output.verification.validate(self.plan)?;
         if !self.scratch.is_empty()
@@ -285,6 +304,9 @@ impl<'a> LocalExternalWorkspace<'a> {
         usage.scratch_peak_bytes = self.scratch_peak_bytes;
         usage.scratch_peak_entries = self.scratch_peak_entries;
         let usage = usage.validate_workspace_plan(self.plan)?;
+        if let Some(pending) = self.pending_sync {
+            pending.finish(backend)?;
+        }
         Ok((self.finals, self.final_bytes, usage))
     }
 }
@@ -402,7 +424,15 @@ impl ArtifactBuildWorkspace for LocalExternalWorkspace<'_> {
                 "final emitter exceeds its frozen external build plan",
             ));
         }
-        let metadata = self.emit(&self.directory.join(name), maximum, emitter, true)?;
+        let (metadata, file) = self.emit_owned(
+            &self.directory.join(name),
+            maximum,
+            emitter,
+            self.pending_sync.is_none(),
+        )?;
+        if let Some(pending) = &mut self.pending_sync {
+            pending.push(file)?;
+        }
         self.final_bytes = self
             .final_bytes
             .checked_add(metadata.bytes)
@@ -680,26 +710,42 @@ impl LocalArtifactStore {
         seed: ArtifactManifestSeed,
         producer: Box<dyn ArtifactWorkspaceProducer>,
     ) -> Result<ArtifactWorkspacePublishedArtifacts> {
+        self.publish_workspace_core(seed, producer, None, &StoreFileSync(self))
+    }
+
+    pub(crate) fn publish_workspace_generation_synced(
+        &self,
+        seed: ArtifactManifestSeed,
+        producer: Box<dyn ArtifactWorkspaceProducer>,
+        memory: &SharedMemoryBudget,
+        participants: usize,
+    ) -> Result<ArtifactWorkspacePublishedArtifacts> {
+        self.publish_workspace_core(
+            seed,
+            producer,
+            Some((memory, participants)),
+            &StoreFileSync(self),
+        )
+    }
+
+    fn publish_workspace_core(
+        &self,
+        seed: ArtifactManifestSeed,
+        producer: Box<dyn ArtifactWorkspaceProducer>,
+        sync: Option<(&SharedMemoryBudget, usize)>,
+        backend: &dyn FileSyncBackend,
+    ) -> Result<ArtifactWorkspacePublishedArtifacts> {
         let context = self.io_context();
         validate_key(&seed.key)?;
         validate_digest(&seed.descriptor_digest)?;
         validate_digest(&seed.config_digest)?;
         producer.validate_seed(&seed)?;
-        let plan = producer.plan().validate()?;
-        let entry_limit = u64::from(plan.maximum_scratch_entries)
-            .checked_add(u64::from(plan.final_file_count))
-            .and_then(|entries| entries.checked_add(1))
-            .ok_or_else(|| error("ARTIFACT_LIMIT", "workspace entry count overflow"))?;
-        if plan.final_file_count as usize > MAX_ARTIFACT_FILES
-            || entry_limit > MAX_ARTIFACT_FILES as u64
-            || plan.maximum_final_bytes > self.max_generation_bytes
-            || plan.maximum_workspace_bytes > self.max_generation_bytes
-        {
-            return Err(error(
-                "ARTIFACT_LIMIT",
-                "workspace publication plan exceeds local store limits",
-            ));
-        }
+        let plan = validate_publication_plan(self, producer.plan())?;
+        let pending_sync = sync
+            .map(|(memory, participants)| {
+                PendingFinalSync::new(plan, participants, memory, &self.device_io, context)
+            })
+            .transpose()?;
         let final_path = self.generation_path(&seed.key)?;
         if final_path.exists() {
             return Err(error(
@@ -722,8 +768,10 @@ impl LocalArtifactStore {
         let staging = OwnedStaging::create(self, context)?;
         (|| {
             let mut workspace = LocalExternalWorkspace::new(self, &staging.path, context, plan);
+            workspace.pending_sync = pending_sync;
             let output = producer.produce(&mut workspace)?;
-            let (files, total_bytes, workspace_usage) = workspace.finish_workspace(&output)?;
+            let (files, total_bytes, workspace_usage) =
+                workspace.finish_workspace(&output, backend)?;
             let body = ArtifactManifestBody {
                 seed,
                 files,
@@ -760,3 +808,28 @@ impl LocalArtifactStore {
 #[cfg(test)]
 #[path = "external_workspace_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod sync_tests;
+
+pub(crate) fn validate_publication_plan(
+    store: &LocalArtifactStore,
+    plan: ArtifactWorkspacePlan,
+) -> Result<ArtifactWorkspacePlan> {
+    let plan = plan.validate()?;
+    let entry_limit = u64::from(plan.maximum_scratch_entries)
+        .checked_add(u64::from(plan.final_file_count))
+        .and_then(|entries| entries.checked_add(1))
+        .ok_or_else(|| error("ARTIFACT_LIMIT", "workspace entry count overflow"))?;
+    if plan.final_file_count as usize > MAX_ARTIFACT_FILES
+        || entry_limit > MAX_ARTIFACT_FILES as u64
+        || plan.maximum_final_bytes > store.max_generation_bytes
+        || plan.maximum_workspace_bytes > store.max_generation_bytes
+    {
+        return Err(error(
+            "ARTIFACT_LIMIT",
+            "workspace publication plan exceeds local store limits",
+        ));
+    }
+    Ok(plan)
+}

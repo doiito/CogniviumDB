@@ -40,6 +40,67 @@ mod tests {
     #[derive(Debug)]
     struct LegacyAdapter;
 
+    #[derive(Debug)]
+    struct UncalledProducer;
+
+    impl crate::ArtifactWorkspaceProducer for UncalledProducer {
+        fn plan(&self) -> crate::ArtifactWorkspacePlan {
+            unreachable!("unsupported adapter must not invoke producer")
+        }
+
+        fn produce(
+            self: Box<Self>,
+            _: &mut dyn crate::ArtifactBuildWorkspace,
+        ) -> Result<crate::ArtifactWorkspaceBuildOutput> {
+            unreachable!("unsupported adapter must not invoke producer")
+        }
+    }
+
+    #[test]
+    fn legacy_workspace_sync_refuses_without_fallback_producer_or_memory_charge() {
+        let adapter: &dyn ArtifactStore = &LegacyAdapter;
+        let plan = crate::ArtifactWorkspacePlan {
+            maximum_scratch_bytes: 0,
+            maximum_scratch_entries: 0,
+            maximum_workspace_bytes: 16,
+            maximum_final_bytes: 16,
+            final_file_count: 2,
+        };
+        assert_eq!(
+            adapter
+                .workspace_sync_memory_bytes(plan, 4)
+                .unwrap_err()
+                .code,
+            "ARTIFACT_WORKSPACE_SYNC_UNSUPPORTED"
+        );
+        let seed = ArtifactManifestSeed {
+            format: crate::FormatVersion { major: 1, minor: 3 },
+            key: ArtifactKey {
+                index_id: IndexId::parse("legacy").unwrap(),
+                generation: Generation(1),
+            },
+            provider: cognivium_types::ProviderId::parse("legacy").unwrap(),
+            descriptor_digest: Digest::blake3(b"descriptor"),
+            config_digest: Digest::blake3(b"config"),
+            watermark: crate::IndexWatermark {
+                base_seq: cognivium_types::CommitSeq(1),
+                delta_seq: cognivium_types::CommitSeq(1),
+                schema_generation: Generation(1),
+                policy_generation: Generation(1),
+            },
+        };
+        let memory = cognivium_common::SharedMemoryBudget::new(1);
+        assert_eq!(
+            adapter
+                .publish_workspace_with_sync(seed, Box::new(UncalledProducer), &memory, 4)
+                .unwrap_err()
+                .code,
+            "ARTIFACT_WORKSPACE_SYNC_UNSUPPORTED"
+        );
+        assert_eq!(memory.usage().used, 0);
+        assert_eq!(memory.usage().peak, 0);
+    }
+
     impl ArtifactStore for LegacyAdapter {
         fn publish(
             &self,

@@ -258,7 +258,7 @@ pub(crate) fn metadata<T>(
     metadata_operation(governor, context, operation).map_err(component_io_error)
 }
 
-fn component_io_error(value: StableError) -> StableError {
+pub(crate) fn component_io_error(value: StableError) -> StableError {
     if value.code == "IO_ERROR" {
         error("ARTIFACT_IO", value.message)
     } else {

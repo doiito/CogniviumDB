@@ -23,7 +23,9 @@ publish_workspace_with_sync(seed, producer, memory, participants)。未知store
 
 Local实现用ADR-0475算法的真实费用函数规划：final_count限定1～4096，
 participants限定1～8；pending每FD治理费用1024字节及固定4096字节，加
-barrier的真实线程/控制费用，全部checked。FD费用是保守治理值，不是
+barrier的真实线程/控制费用，全部checked。Local同时复用实际发布plan校验，
+其中scratch+final+Manifest总条目≤4096，所以无scratch时最多4095 final，
+不让规划接受执行必拒绝的形状。FD费用是保守治理值，不是
 完整内核RSS证明。所有费用在capacity/staging/emitter I/O之前一次预付，
 转换为原预留支持的prepaid子预算；不是替换原父账户或再次计费。同步时
 只在这个有限预付范围内预留barrier费。预分配Vec<File>，检查实际capacity

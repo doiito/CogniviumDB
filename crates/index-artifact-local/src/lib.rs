@@ -31,6 +31,7 @@ mod io;
 mod memory;
 #[cfg(test)]
 mod memory_budget_tests;
+mod pending_final_sync;
 #[cfg(test)]
 mod performance;
 mod protected_directory;
@@ -458,6 +459,28 @@ impl ArtifactStore for LocalArtifactStore {
     ) -> Result<cognivium_index_api::ArtifactWorkspacePublishedArtifacts> {
         self.require_writable()?;
         self.publish_workspace_generation(seed, producer)
+    }
+
+    fn workspace_sync_memory_bytes(
+        &self,
+        plan: cognivium_index_api::ArtifactWorkspacePlan,
+        participants: usize,
+    ) -> Result<usize> {
+        pending_final_sync::required_memory_bytes(
+            external_workspace::validate_publication_plan(self, plan)?,
+            participants,
+        )
+    }
+
+    fn publish_workspace_with_sync(
+        &self,
+        seed: ArtifactManifestSeed,
+        producer: Box<dyn cognivium_index_api::ArtifactWorkspaceProducer>,
+        memory: &cognivium_common::SharedMemoryBudget,
+        participants: usize,
+    ) -> Result<cognivium_index_api::ArtifactWorkspacePublishedArtifacts> {
+        self.require_writable()?;
+        self.publish_workspace_generation_synced(seed, producer, memory, participants)
     }
 
     fn open(&self, key: &ArtifactKey, expected_manifest: &Digest) -> Result<ArtifactSnapshot> {

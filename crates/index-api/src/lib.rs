@@ -812,6 +812,36 @@ pub trait ArtifactStore: Send + Sync + std::fmt::Debug {
         ))
     }
 
+    /// Plans the additional, simultaneously retained memory for explicitly
+    /// batched final-file durability. Callers must add it to their frozen
+    /// build peak and use the same parent account when executing publication.
+    fn workspace_sync_memory_bytes(
+        &self,
+        _plan: ArtifactWorkspacePlan,
+        _participants: usize,
+    ) -> Result<usize> {
+        Err(StableError::new(
+            "ARTIFACT_WORKSPACE_SYNC_UNSUPPORTED",
+            "artifact store does not support bounded workspace durability",
+        ))
+    }
+
+    /// Opt-in publication: every final file must complete durability before
+    /// Manifest/install. Uses the caller's original memory and write-I/O
+    /// account/absolute deadline; never silently falls back to another policy.
+    fn publish_workspace_with_sync(
+        &self,
+        _seed: ArtifactManifestSeed,
+        _producer: Box<dyn ArtifactWorkspaceProducer>,
+        _memory: &cognivium_common::SharedMemoryBudget,
+        _participants: usize,
+    ) -> Result<ArtifactWorkspacePublishedArtifacts> {
+        Err(StableError::new(
+            "ARTIFACT_WORKSPACE_SYNC_UNSUPPORTED",
+            "artifact store does not support bounded workspace durability",
+        ))
+    }
+
     fn open(&self, key: &ArtifactKey, expected_manifest: &Digest) -> Result<ArtifactSnapshot>;
 
     fn open_range(
