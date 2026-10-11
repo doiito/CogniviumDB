@@ -242,9 +242,19 @@ Rust差异证明；直接复用0478实际production artifact执行一次六臂st
 不重编译、不重跑180臂或任何SDK/E2E。沙箱ptrace失败证明产品未启动后，
 仅续获准自有进程树；实际handle终态后再写文档。诊断144.059秒受共享
 Virtual Disk高I/O压力和ptrace扰动，只支持路径归因，不覆盖数值门槛。
-后续Recomputable候选会改变共通scratch耐久合同，必须新ADR、红反例、
+当时确定Recomputable候选会改变共通scratch耐久合同，必须新ADR、红反例、
 external-sort完整故障/进程恢复及Retention直接消费者L2；稳定后才另做
 正式A/B，不能复用本次trace wall声称收益或降低原期限/帽。
+
+ADR-0480按上述边界先设计后实现。迭代期只运行新增计划/计数/能力/CLI和
+最终字节等价L1；功能收敛后串行运行一次External Sort 47、完整fault 4、
+Retention Paged 129，再运行Engine直接消费者5和CLI 3，不重复全SDK、
+26 E2E、完整workspace或0478的180个production进程。I/O型测试不得并行：
+一次并发和一次仍处于高压的隔离四表测试保留原30秒期限失败；没有修改
+deadline/记录/fan-in/帽，`/proc/pressure/io full avg10`由约72%降至约
+1.3%后同一二进制原样隔离1.02秒通过。稳定源码一次严格Clippy、原ARM64
+musl交叉、architecture/formal-docs。软件门禁通过只允许保留显式opt-in；
+默认裁决另启新ADR和一次正式30对，不以0479 trace或逻辑skip数替代N层。
 
 现行完整quality重型反馈成本见[已记录的一轮](INTEGRATION_0401_VERIFICATION.md)：
 workspace执行62分49秒、production构建57分47秒，足以说明重型反馈成本。

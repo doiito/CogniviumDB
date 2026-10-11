@@ -67,7 +67,9 @@ ptrace扰动的build wall 19.839533/21.262028秒。空/驻留均为零run同步�
 [归因记录](../RETENTION_EXTERNAL_SYNC_ATTRIBUTION.md)。
 
 现行共通合同及ADR-0115/0118要求每组输出同步后才删输入，不能直接删除。
-下一单元须设计plan-bound、默认保持Durable的可扩展scratch durability策略；
+后续ADR-0480已设计并实现plan-bound、默认保持Durable的可扩展scratch
+durability策略；
 只有明确可从固定authority全量重建、崩溃不续中间merge且最终authority另行
 完整同步/验证的调用方才可选择Recomputable。owner/root仍必须耐久以便
 先证后删；默认共享排序消费者、格式和故障矩阵不随Retention候选静默变化。
+该实现的软件L1/L2通过不替代新的正式A/B或目标硬件门禁。

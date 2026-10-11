@@ -65,5 +65,10 @@ fsync/fdatasync。没有附加其他进程、采集payload或环境。所有源�
 错误/unwind/Exit/TERM/KILL、延迟写错误、清理和重建证明，再做同输入真实
 A/B；未通过前Retention默认仍不变。
 
+上述软件候选现已由[ADR-0480](adr/0480-plan-bound-recomputable-sort-runs.md)
+和[专项验证](RETENTION_RECOMPUTABLE_RUNS_VERIFICATION.md)交付，但尚未执行
+新的正式30对或目标硬件认证；因此本归因记录的性能边界和默认不变结论
+继续有效。
+
 物理HDD、独占主机、原生x64/ARM64、规模/混合尾延迟、旧三期限失败及原
 全部L3/N保持开放。未专门清盘、上云、合主线或发布，execution_ready=false。

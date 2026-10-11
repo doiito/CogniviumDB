@@ -797,6 +797,22 @@ SHA-256 `5240bb0ec7555faec04bca07f13725b1e73e4005d653c8af757d42741bb731bc`，绑
 远程transport、数据库端到端或独占主机SLA。测试未读取CogniviumDB存储，因而也不是HDD结果；长稳、coverage-guided
 fuzz和原生ARM64仍单列为发布门禁。
 
+## Retention可重算中间run的软件边界
+
+日期：2026-10-11。ADR-0480实现提交`ac667381`增加计划绑定的显式
+Recomputable模式。组件证据证明实际run同步由`runs+1`降为仅owner的1次，
+skip数与runs精确相等，最终八文件字节不变；这只是执行与记账正确性，
+不是wall、吞吐、RSS或HDD性能结果。0479的高压strace累计时间不能从未来
+样本中直接相减，0478的Batched外排数值失败也不因本项关闭。
+
+共享Virtual Disk高压时，未修改的四表30秒测试曾在一次并发和一次隔离运行
+中超时；保持原deadline/shape/fan-in/帽后，`/proc/pressure/io full avg10`
+由约72%降至约1.3%，同一测试原样隔离为1.02秒。该差异只证明共享宿主
+压力足以污染单次wall，不构成筛样、性能加速或提高期限的理由。新的正式
+裁决必须先冻结普通production 30对Durable Immediate对Recomputable
+Immediate，保存逐样本RSS/process-I/O、source/artifact/receipt及skip身份，
+并在目标物理HDD和原生x86-64/ARM64复验；通过前默认保持Durable。
+
 ## 长稳Authority双槽加速消融
 
 日期：2026-10-01。原始报告：

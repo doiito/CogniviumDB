@@ -216,6 +216,8 @@ Memory。报告介质是持久ext4 Virtual Disk且重开physical read为0，因�
 
 ADR-0135～0151段落末尾的“原子worker未完成”是其阶段性结论；当前状态由ADR-0152/0153及[worker验证记录](docs/ARTIFACT_RETENTION_WORKER_VERIFICATION.md)取代：原子worker与Deletion Intent已经交付，尚未完成的是六个物理域proof、物理artifact backup回收及物理HDD/ARM64认证。
 
+[ADR-0480](docs/adr/0480-plan-bound-recomputable-sort-runs.md)为Retention固定authority构建增加显式、计划绑定的可重算中间run策略。默认仍为Durable且保持既有计划/外排摘要；只有声明固定authority全量重建能力的物理调用方才能启用Recomputable。该模式只跳过已完整flush并重开验证的私有run同步，owner/root以及最终八文件、Manifest、FullArtifact和Ready WAL耐久不变；精确sync/skip收据、故障后清理重建和最终字节等价已经通过软件L1/L2及ARM64交叉门禁。当前开关仍是受控opt-in，新的30对、物理HDD、原生双架构、规模/RSS/P99、断电和长稳未完成，不能据此切换默认或宣称发布就绪，详见[专项验证](docs/RETENTION_RECOMPUTABLE_RUNS_VERIFICATION.md)。
+
 [ADR-0086](docs/adr/0086-versioned-memory-retrieval-indexes.md)冻结并实现了Memory独立domain、历史authority、`memory-fulltext`/`memory-temporal`可替换索引和text/agent/kind/event-time联合检索。持久虚拟ext4的100k production A/B在默认2 GiB Provider子池中完成构建、发布和重开；选择性current查询P95相对authority scan加速43.95倍、复核0.1%行，构建内存峰值从旧模型的27.51 GB降为1.67 GB。原始不利原型和最终30对样本均保留在[验证记录](docs/MEMORY_RETRIEVAL_VERIFICATION.md)。该结果是warm resident路径，1m/低选择率/干扰、物理HDD和原生ARM64性能仍保持开放。
 
 [ADR-0103](docs/adr/0103-bounded-durable-memory-ttl-reaper.md)增加租户优先的有序到期目录与`memory.manage`维护操作。每个到期Working Memory都在锁内复核版本/expiry后通过独立strict WAL事务写入tombstone、audit和Outbox；目录由durable authority确定性重建，不是第二份磁盘权威。100k、10%到期、四种batch的30对算法门禁中，目录选择P95 wall/CPU最多为全扫描的1.080%/1.095%；[验证记录](docs/MEMORY_TTL_REAPER_VERIFICATION.md)明确该结果是Virtual Disk上的resident CPU证据，物理HDD逐项fsync吞吐、1m/多租户/干扰和原生ARM64仍未关闭。

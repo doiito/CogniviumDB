@@ -1,7 +1,8 @@
 # ADR-0480：计划绑定的可重建External Sort run
 
-- 日期：2026-10-11；状态：先行设计，待实施
-- 基线56a16baf；承接0479路径归因，不改0478原始正式结果
+- 日期：2026-10-11；状态：Implemented（软件L1/L2通过，非功能裁决开放）
+- 基线56a16baf；设计提交7c5af3e0；实现提交ac667381；承接0479路径归因，
+  不改0478原始正式结果
 
 ## 决策目标与语义
 
@@ -38,7 +39,7 @@ request digest或SDK/HTTP wire。和final-file Batched策略正交，先分别�
 候选A/B固定Immediate最终发布，防止同时改变两个因素。
 
 服务验证必须拒绝不满足重建条件的工厂接线：Paged build service新增显式
-`source_rebuild` capability枚举，目前只有`FixedAuthorityRestart`允许配合
+`source_recovery` capability枚举，目前只有`FixedAuthorityRestart`允许配合
 Recomputable；缺省/测试构造若为Recomputable而无该能力，在接触source或
 workspace前失败。该类型放在retention-paged物理层，不反向污染逻辑API。
 Engine组合仅在既有capture固定head、source digest/父预算与重启全重放合同
@@ -82,3 +83,27 @@ ARM64和混合尾延迟硬门禁满足。若只对强制两条小run有效或真
 全L3/N/模型/安全/fuzz/长稳仍开放。原Rust1.98.1/GCC14.2.0/ARM链、
 jobs2/incremental0/8GiB/持久TMPDIR保持；不专门清盘/上云/合主线/发布，
 execution_ready=false，完整目标不缩减。
+
+## 实施与当前裁决
+
+ac667381按上述边界交付。默认Durable的规范JSON省略新字段，原计划摘要及
+原external generation摘要字节保持；Recomputable显式进入计划摘要，并以
+独立domain把表身份、策略tag与实际skip数追加到run-chain摘要。四表构建在
+返回收据前复核`runs_created/runs_verified/file_sync_calls/skip`精确关系；
+未声明`FixedAuthorityRestart`的物理服务在source扫描和workspace I/O前拒绝。
+projection migration继续只接受Durable，不能因共享SortPolicy被旁路切换。
+
+External Sort 47项、完整fault矩阵4项、Retention Paged 129项、Engine直接
+消费者5项及CLI 3项通过；严格Clippy、原ARM64 musl交叉、architecture和
+formal-docs通过。新增矩阵覆盖Recomputable的12个Error、12个panic与12个
+独立进程exit切点，并证明`RunFileSynced`不伪触发。两条路径产生逐字节相同
+的最终`.tree/.data`，Durable同步计数为`runs+1`，Recomputable为1且skip
+等于runs。共享盘高压时原四表30秒用例曾连续两次期限失败；未改deadline，
+待`/proc/pressure/io full avg10`从约72%降到约1.3%后原样隔离重跑1.02秒
+通过，失败现场不用于性能结论。
+
+当前只完成软件正确性和跨架构可编译门禁，默认仍为false。新的普通
+production 30对、RSS/I/O见证、目标物理HDD、原生x86-64/ARM64、规模、
+混合尾延迟、设备断电、安全/fuzz/长稳及全L3/N仍开放；不得把本次组件
+通过或0479 trace量级解释成默认切换或生产发布认证。详见
+[专项验证](../RETENTION_RECOMPUTABLE_RUNS_VERIFICATION.md)。
