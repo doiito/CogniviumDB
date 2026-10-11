@@ -50,15 +50,20 @@ HTTP及Rust SDK/MCP已增加有界规划、显式回收与Failed废弃，见
 [161不同合同专项](docs/RETENTION_RECLAMATION_CLIENT_VERIFICATION.md)。Python同步/异步
 和TypeScript三个helper及完整请求持久化也已[专项交付](docs/RETENTION_LANGUAGE_RECLAMATION_VERIFICATION.md)，
 见[语言使用指南](docs/RETENTION_LANGUAGE_RECLAMATION.md)。常规process inventory
-现22；Go/Java三个新helper、完整持久化及跨客户端/TERM也已
+0466当轮22；Go/Java三个新helper、完整持久化及跨客户端/TERM也已
 [839不同合同专项交付](docs/RETENTION_GO_JAVA_RECLAMATION_VERIFICATION.md)，见
 [指南](docs/RETENTION_GO_JAVA_RECLAMATION.md)。0466相关五链通过，完整22项组合
 仍待稳定L3。嵌入式Rust现已增加持有真实实例/读lease/累计预算的公开catch-up，
 支持suffix推进、直接激活/回滚和不写WAL的Active刷新，见
 [原生指南](docs/RETENTION_NATIVE_CATCH_UP.md)及
 [339不同合同专项](docs/RETENTION_NATIVE_CATCH_UP_VERIFICATION.md)。新增40场WAL/
-66场真实进程及当前普通daemon三相关E2E通过；HTTP/五SDK/MCP追平入口、历史间歇根因、
-新完整production/L3及非功能认证仍开放。
+66场真实进程及当前普通daemon三相关E2E通过。HTTP现已增加真正跨请求的
+准备/status/advance、prepared激活/回滚、Active刷新与等待实际释放的取消，
+见[HTTP指南](docs/RETENTION_HTTP_CATCH_UP.md)。最新[验证](docs/RETENTION_HTTP_CATCH_UP_VERIFICATION.md)
+为380不同通过（25新/355相关），**另1项关联构建期限回归失败开放**，不能
+称完整L2通过；HTTP91、新40 WAL和当前普通daemon新旧四E2E通过。常规
+inventory现23，完整23组合、五SDK/MCP追平helper、历史间歇根因、最新
+production/L3及非功能认证仍开放。
 Active重开已有每DB非排队共享准入及error/unwind清理，见[专项验证](docs/RETENTION_OPERATION_ADMISSION_VERIFICATION.md)；
 原生build/Ready已复用同一准入；不将此基础等同完整网络生命周期或生产认证。
 完整生命周期写控制、双原生/物理HDD等生产认证仍未完成，不将局部交付称为

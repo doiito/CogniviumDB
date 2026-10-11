@@ -118,6 +118,20 @@ diff/静态，28个ignored/编译843/L1重复不算通过。L2约387秒（含归
 不因线性原生API通过就宣布网络合同完成。全22/全SDK/production稳定L3及
 原全部N、历史慢尾根因仍保持开放，期限/并发/资源帽/样本不变。
 
+ADR-0468交付HTTP真实跨请求候选及七入口。先真实七路404，再按失败精确
+收敛L1；稳定候选一次默认并发Retention193中192通过/1构建期限失败，
+**完整相关L2未通过**。保留首终态后只续未执行模块：HTTP91/DTO34/工具22/
+恢复/backup/回收通过。签名宏静态门禁失败后改显式函数，独立逐token等价
+证明其余source不变，只重编译当前程序/执行19局部及strict/default/cross/
+static，不重复原native矩阵或旧HTTP全模块。当前普通daemon新旧四E2E
+全部通过，inventory现23；去重380（25新/355相关）与1失败分开记账，见
+[记录](RETENTION_HTTP_CATCH_UP_VERIFICATION.md)。新40场WAL和相关旧native
+40/66/66均是内部场景不重复加数。原harness185.26秒/HTTP43.73秒、最终
+Engine编译45秒/普通产品34秒，审批等待单列；不据此推断总测试占比。
+下一步按0469测试侧阶段诊断，原caller5秒/request30秒、并发/帽/断言不变，
+隔离成功不能关闭组合失败，不反复同候选全193挑绿。五SDK/MCP追平、
+全23/全SDK/production稳定L3和原全部N/双原生/HDD不降级。
+
 现行verify.sh是完整产品验证入口，不适合作为每次小改动的默认命令；ci.yml
 仍对每次push和PR执行完整双原生quality。[已记录的一轮](INTEGRATION_0401_VERIFICATION.md)
 workspace执行62分49秒、production构建57分47秒，足以说明重型反馈成本。

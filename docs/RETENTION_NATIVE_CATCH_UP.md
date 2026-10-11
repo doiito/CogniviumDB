@@ -4,8 +4,9 @@
 读租约和累计预算的`RetentionCaughtUpGeneration`。支持Ready/Active/Retired，
 不会把原生命周期伪装成Active，也不会仅返回报告后丢弃实例。本原生单元
 L1/L2通过，见[验证](RETENTION_NATIVE_CATCH_UP_VERIFICATION.md)与
-[设计](adr/0467-owned-native-retention-catch-up.md)。HTTP跨请求、五SDK及MCP
-追平入口尚未交付；完整生产认证仍开放，未合主线或发布。
+[设计](adr/0467-owned-native-retention-catch-up.md)。HTTP跨请求所有权与取消
+现已接线，见[HTTP指南](RETENTION_HTTP_CATCH_UP.md)；其关联L2有构建期限
+失败开放，五SDK/MCP追平helper尚未接线。完整生产认证仍开放，未合主线或发布。
 
 ## 准备、观察与推进
 

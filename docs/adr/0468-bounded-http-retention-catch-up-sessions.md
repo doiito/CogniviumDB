@@ -1,6 +1,6 @@
 # ADR-0468：HTTP追平的有界会话所有权
 
-- 日期：2026-10-11；状态：设计，待实施/验证
+- 日期：2026-10-11；状态：已实施，HTTP/相关E2E通过，关联L2有构建期限失败开放
 - 基线65d673ed；承接0387/0467，不缩减全部功能与生产认证目标
 
 ## 计划与设计选择
@@ -111,3 +111,15 @@ Rust1.98.1/原GCC14.2.0及原ARM64链、jobs2/incremental0、持久ext4和8GiB
 终态和失败留存，L1先局部收敛，不每补丁重启重型L2。
 稳定完整管理批次再全23/全SDK/production L3；双原生/互换/物理HDD/真实模型/
 30对性能/长稳/安全全部N及原paged慢尾根因均开放，不降低原参数或样本。
+
+## 实际结果
+
+a06613e4设计/旧七路404反例，ad2ce5fb实施；0b5e5a51完整关联验证，
+最终e8ca600e将六个宏签名等价显式化以满足原授权架构门禁。380不同通过
+（25新/355相关），另1个原构建期限回归失败；完整相关L2未关闭。HTTP91、
+新40 WAL、当前普通daemon新旧四实际E2E与strict/default/原cross/static
+通过，closed inventory23不等于全23运行。取消确实等待原生候选退出；
+执行中取消不撤销已开始的耐久提交。完整日志、等价证据、失败与开放门禁
+见[验证](../RETENTION_HTTP_CATCH_UP_VERIFICATION.md)。后续按[0469](0469-retention-prepared-deadline-reachability-diagnostic.md)
+先诊断，不以隔离成功/放宽期限/反复全量挑绿关闭失败。五SDK/MCP仍未接线，
+未合主线/发布，execution_ready=false。
