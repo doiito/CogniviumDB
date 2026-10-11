@@ -36,8 +36,11 @@ lockfile和tracked新文件集合全部不变。独立持久证据根保存：
 - workspace与production Cargo JSON、由严格选择器取得的实际程序路径/SHA；
 - 链末HEAD/tree/工作树、产物和容量复核。
 
-使用本worktree独占的`target/build-retention-0389.6njPHW`，不与其他worktree
-共享构建输出；`TMPDIR`使用证据根下持久ext4绝对路径，不使用`/tmp`/tmpfs。
+主链使用本worktree独占的`target/build-retention-0389.6njPHW`，不与其他
+worktree共享构建输出；冻结的publication-fault和legacy-writer入口按既有合同
+分别使用同一worktree下`target/fault-injection`与`target/legacy-writer`，不为
+本轮改写成熟脚本。三者位于同一持久设备并受同一容量门禁；`TMPDIR`使用证据
+根下持久ext4绝对路径，不使用`/tmp`/tmpfs。
 固定`CARGO_INCREMENTAL=0`、`-j2`、`CC/CXX`到GCC 14.2.0、offline/locked，
 每个重阶段由原capacity guard保持至少8 GiB可用空间。启动前确认没有本项目
 其他重型I/O链；执行期间不并行运行性能或磁盘测试。
