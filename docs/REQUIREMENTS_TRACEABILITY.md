@@ -47,6 +47,12 @@ ADR-0488 A已复用0487冻结程序一次隔离通过：resident/external分别�
 关闭新候选的相关L2并授权设计全新L3，不改变0487失败或全部开放N门禁，
 `execution_ready=false`。
 
+下一步已按[ADR-0489](adr/0489-dual-retention-test-admission-software-l3.md)先行
+设计：冻结`4c5849af`/`44064926`为产品/测试候选，以全新的稳定压力launcher
+和runner从零执行29阶段软件链；root Retention容量2与Paged Retention容量1
+准入均保持原设计，不改deadline、资源帽或libtest默认线程。该L3尚未执行，
+不得继承0487前缀或0488相关L2成绩。
+
 此前[ADR-0483](adr/0483-l3-failure-separation-and-diagnosis.md)完成长路径
 test-only夹具修复及四项冻结程序隔离，[ADR-0484](adr/0484-retention-intensive-test-admission.md)
 实现容量2的有界FIFO测试准入并在默认并发Retention L2取得138通过/0失败/
