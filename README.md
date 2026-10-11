@@ -50,8 +50,10 @@ HTTP及Rust SDK/MCP已增加有界规划、显式回收与Failed废弃，见
 [161不同合同专项](docs/RETENTION_RECLAMATION_CLIENT_VERIFICATION.md)。Python同步/异步
 和TypeScript三个helper及完整请求持久化也已[专项交付](docs/RETENTION_LANGUAGE_RECLAMATION_VERIFICATION.md)，
 见[语言使用指南](docs/RETENTION_LANGUAGE_RECLAMATION.md)。常规process inventory
-现21，本轮相关四链通过，完整21项组合仍待稳定L3；Go/Java新helper、
-独立公开catch-up、历史间歇根因、
+现22；Go/Java三个新helper、完整持久化及跨客户端/TERM也已
+[839不同合同专项交付](docs/RETENTION_GO_JAVA_RECLAMATION_VERIFICATION.md)，见
+[指南](docs/RETENTION_GO_JAVA_RECLAMATION.md)。本轮相关五链通过，完整22项组合
+仍待稳定L3；独立公开catch-up、历史间歇根因、
 新完整production/L3及非功能认证仍开放。
 Active重开已有每DB非排队共享准入及error/unwind清理，见[专项验证](docs/RETENTION_OPERATION_ADMISSION_VERIFICATION.md)；
 原生build/Ready已复用同一准入；不将此基础等同完整网络生命周期或生产认证。

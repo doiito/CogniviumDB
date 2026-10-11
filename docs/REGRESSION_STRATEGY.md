@@ -93,6 +93,17 @@ root只编译新cfg(test)及相关strict/default/cross/static，不跑无影响R
 仅重新验证受影响制品/静态，源码行为证据保留。Go/Java接线触发相应模块及
 新入口E2E；全21/全SDK/production和原全部N仍留稳定批次，不降低原门槛。
 
+ADR-0466补齐Go/Java三helper及完整规范参数持久化，inventory现22。先设计/
+旧surface实际失败再收敛L1；一次受影响Go完整test/vet/race、Java全模块/
+release8/TLS/真实transport及21工具，839不同合同（102新/737相关）通过，见
+[记录](RETENTION_GO_JAVA_RECLAMATION_VERIFICATION.md)。沙箱listen失败保留，
+获准只从该失败步骤续跑；夹具修正只跑局部新合同。新终态和原native管理写/
+switch/scrub/core五实际链覆盖共通校验消费者。生产source diff为空/SHA复用
+普通daemon，root只重编译新cfg(test)/strict/default/原cross/static，不重复
+无影响Rust/MCP/Python/TS运行或完整workspace。源码/runner运行期间冻结，
+race/L1/父test不重复加数，Go live跳过不计；最终仅文档变更只验静态/diff。
+全22/全SDK/production和原全部N保留稳定批次，不降低参数或样本。
+
 现行verify.sh是完整产品验证入口，不适合作为每次小改动的默认命令；ci.yml
 仍对每次push和PR执行完整双原生quality。[已记录的一轮](INTEGRATION_0401_VERIFICATION.md)
 workspace执行62分49秒、production构建57分47秒，足以说明重型反馈成本。

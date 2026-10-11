@@ -57,6 +57,33 @@ whole database. It never repairs, installs, reclaims or clears fences. Cancellat
 does not prove server work stopped. u64 values are exact `uint64`; a small network timeout
 does not rewrite the body work deadline. Original API errors are retained.
 
+## Bounded planning and explicit terminal commands
+
+```go
+policy := cogniviumdb.DefaultRetentionReclamationPlanRequest(cogniviumdb.RetentionReclaimRetired)
+page, err := client.PlanRetentionReclamation(ctx, &policy)
+// Check err, choose explicit ascending generations and persist complete parameters/key.
+request := cogniviumdb.NewRetentionReclaimRequest(chosenGenerations, page.Revision)
+wire, err := json.Marshal(request)
+outcome, err := client.ReclaimRetentionGenerations(ctx, originalKey, &request)
+failed := cogniviumdb.NewRetentionDiscardFailedRequest(chosenFailed, observedRevision)
+outcome, err = client.DiscardFailedRetentionGenerations(ctx, failedKey, &failed)
+```
+
+All three have `WithOptions`. Planning requires an explicit nonnil policy and has no key;
+continuation is an opaque string pointer or nil. Terminal sets contain 1..256 nonzero,
+strictly ascending exact `uint64` values. No sorting, deduplication, CAS refresh or retry.
+Requests retain caller-owned mutable fields; methods snapshot bounded slices/scalars before
+transport. Do not mutate during snapshot preparation. Persist complete JSON via Marshal,
+and restore via Unmarshal; invalid complete requests leave the receiver unchanged.
+Also preserve operation, original key and identity reference separately before sending.
+
+Plan is advisory, not a lease. Fresh outcomes have physical progress; original-key replay
+has nil progress and the original commit/trace. Pending is not deletion completion.
+Unknown outcomes require an explicit caller decision using the identical original request
+and key, never a new key. See the [guide](../../docs/RETENTION_GO_JAVA_RECLAMATION.md)
+and [verification](../../docs/RETENTION_GO_JAVA_RECLAMATION_VERIFICATION.md).
+
 Run `go test ./...`, `go vet ./...` and `go test -race ./...` from this directory for local
 contracts. Actual daemon process tests require explicitly configured programs; skipped
 live tests are not service acceptance or production certification.

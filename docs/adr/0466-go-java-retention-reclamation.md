@@ -1,9 +1,12 @@
 # ADR-0466：Go/Java保留代际规划与终态客户端
 
-- 日期：2026-10-11；状态：设计，待实施验证
+- 日期：2026-10-11；状态：已实施，相关L1/L2通过；完整产品认证仍开放
 - 基线：c616e6df；完整原方案/生产门禁范围不缩减
 
 ## 计划、边界及直接消费者
+
+实施与结果见[验证记录](../RETENTION_GO_JAVA_RECLAMATION_VERIFICATION.md)，
+用法见[指南](../RETENTION_GO_JAVA_RECLAMATION.md)。下文保留先行设计和验收范围。
 
 接完最后两个语言的三helper：有界advisory plan、显式Retired回收及Failed
 废弃。先提交本设计和两个旧surface失败反例，再实现、局部L1收敛及一次

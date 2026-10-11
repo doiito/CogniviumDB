@@ -55,6 +55,32 @@ stopped server work. The complete proof covers immutable `base_artifact` only, n
 overlay or whole-database health. It does not repair, install, reclaim or clear fences.
 Partial, malformed, over-budget and oversized reports fail closed; original API errors remain.
 
+## Bounded planning and explicit terminal commands
+
+```java
+RetentionReclamationPlanResponse page = client.planRetentionReclamation(
+    new RetentionReclamationPlanRequest(RetentionTerminalKind.RECLAIM_RETIRED));
+RetentionReclaimRequest request = new RetentionReclaimRequest(chosenGenerations, page.revision());
+String wire = request.toJson(); // Persist complete parameters, operation, key and identity first.
+RetentionTerminalHttpResponse result = client.reclaimRetentionGenerations(request, originalKey);
+RetentionDiscardFailedRequest failed = new RetentionDiscardFailedRequest(chosenFailed, revision);
+result = client.discardFailedRetentionGenerations(failed, failedKey);
+```
+
+Plan requires an explicit policy and takes default/options overloads, without a key.
+Both terminal methods take key/options overloads. Exact `BigInteger` generation sets are
+bounded to 1..256 strictly ascending nonzero values and defensively copied. Models/lists
+are immutable; `withLimits`/`withMinimumRetiredCommits` return new requests.
+Use `RetentionReclaimRequest.fromJson(wire)` or `RetentionDiscardFailedRequest.fromJson(wire)`
+to restore complete normalized requests, without inferring CAS or accepting missing fields.
+
+Continuation is opaque String/null; planning is advisory, not a lease or health proof.
+Fresh results require physical progress, replay returns null progress and the original
+commit/trace. Pending is not deletion completion. No hidden retry, sorting, deduplication,
+CAS refresh or key generation. After unknown outcomes, callers explicitly decide whether
+to confirm the identical original request/key. See the [guide](../../docs/RETENTION_GO_JAVA_RECLAMATION.md)
+and [verification](../../docs/RETENTION_GO_JAVA_RECLAMATION_VERIFICATION.md).
+
 The repository SDK gate compiles with `--release 8 -Xlint:all -Werror` and executes
 contracts and real transport tests. Class major version 52 alone is not Java 8 native
 runtime acceptance. Full production, minimum-runtime and dual-native gates remain separate.

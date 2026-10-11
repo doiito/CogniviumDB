@@ -17,7 +17,13 @@ fresh物理base检查，不接受key/approval、不缓存或自动重试。原�
 与重启。Python sync/async和TypeScript也已接线，使用无key typed接口，见
 [指南](../docs/RETENTION_GENERATION_SCRUB.md#python与typescript)及
 [327合同验证](../docs/RETENTION_LANGUAGE_SCRUB_VERIFICATION.md)。Go/Java新scrub
-仍在接线，不表示全部生产认证完成。
+也已[专项交付](../docs/RETENTION_GO_JAVA_SCRUB_VERIFICATION.md)，不表示全部生产认证完成。
+
+有界reclamation plan、显式Retired回收和Failed废弃现覆盖五SDK/MCP。
+Go/Java精确整数、不可变/私有快照及完整参数持久化、跨客户端原key与TERM
+验证见[指南](../docs/RETENTION_GO_JAVA_RECLAMATION.md)和
+[839不同合同专项](../docs/RETENTION_GO_JAVA_RECLAMATION_VERIFICATION.md)。
+planning不代表租约，pending不代表删除完成；完整管理面/生产认证仍开放。
 
 workspace crate 名为 `cognivium-client`。`Client` 提供异步 helper 和低层 `execute`，`Transport` trait 可用于测试、代理或受控运行时集成；默认 transport 使用平台信任根、TLS 1.2+、连接池、有界流式响应读取和单次调用语义。
 

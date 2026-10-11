@@ -91,5 +91,7 @@ Rust1.98.1、GCC14.2.0/原ARM64交叉链，jobs2/incremental0，ext4持久TMPDIR
 共享Virtual Disk不是物理HDD性能证明。Python构建环境出现两次bdist_wheel
 entry-point警告，但可复现制品比较与实际离线安装均终态0，不隐藏警告。
 
-Go/Java新规划/回收/Failed废弃helper、独立公开catch-up、原paged慢尾根因、
-稳定完整21项L3/production和全部N仍开放；未合主线/未发布，execution_ready=false。
+本记录保留0465当轮21项清单及四链实测；后续0466已补齐Go/Java三个helper，
+见[后续验证](RETENTION_GO_JAVA_RECLAMATION_VERIFICATION.md)，inventory现22。
+独立公开catch-up、原paged慢尾根因、稳定完整22项L3/production和全部N仍
+开放；未合主线/未发布，execution_ready=false。
