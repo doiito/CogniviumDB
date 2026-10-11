@@ -813,6 +813,19 @@ skip数与runs精确相等，最终八文件字节不变；这只是执行与记
 Immediate，保存逐样本RSS/process-I/O、source/artifact/receipt及skip身份，
 并在目标物理HDD和原生x86-64/ARM64复验；通过前默认保持Durable。
 
+ADR-0481实现了上述严格裁决基础设施。持久ext4 smoke的6个独立debug actor
+全部通过；external单对Durable/Recomputable wall为1.891194898/0.592211199
+秒，实际物理收据证明四表created/verified=68、Durable/Recomputable run
+file sync为72/4、skip为0/68，受治理metadata operation为1555/1487，差值
+精确68。最终八文件、Manifest、查询、replay、FullArtifact与其余数据I/O
+账本相同，策略绑定publication digest按设计不同。
+
+该结果不是性能通过：它只有一对、是debug程序、主机非独占且设备为Virtual
+Disk，系列中的`/proc/pressure/io full avg60`从4.71%升至7.03%，超过冻结
+上限5%。离线工具明确输出`numeric_candidate_pass=false`和
+`default_eligible=false`。普通production干净程序三类各30对、目标物理HDD
+及原生双架构复验仍未执行，不能引用-68.69%单样本作为发布SLO或默认依据。
+
 ## 长稳Authority双槽加速消融
 
 日期：2026-10-01。原始报告：

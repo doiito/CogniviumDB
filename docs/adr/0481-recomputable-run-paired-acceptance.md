@@ -1,7 +1,8 @@
 # ADR-0481：可重算Retention run的真实配对验收
 
-- 日期：2026-10-11；状态：先行设计，待实施
-- 基线5c8abfb1；承接ADR-0480软件正确性，不复用0479 trace推算收益
+- 日期：2026-10-11；状态：软件实现及L1/L2已验证，formal/N待执行
+- 基线5c8abfb1；设计提交184e60f7；实现提交8b7879ec
+- 承接ADR-0480软件正确性，不复用0479 trace推算收益
 
 ## 目标与候选冻结
 
@@ -47,7 +48,8 @@ Paged normalizer只在四表build收据与冻结计划都已复核后聚合观�
 精确oracle：empty/resident两臂全部run/sync/skip均为0。external每臂四表、
 每表17个run：两臂均created=verified=68、removed=64、workspace/owner=4；
 Durable `scratch_file_sync_calls=72`且skip=0，Recomputable file sync=4且
-skip=68。两臂数据读写、run布局和live上界相同。Device I/O账本除metadata
+skip=68；显式directory sync=8、cleanup parent sync=4。两臂数据读写、run
+布局和live上界相同。Device I/O账本除metadata
 外逐字段相同；Durable的metadata operation必须恰比Recomputable多68，不能
 把其他I/O漂移藏成收益。若实际规划变化，工具失败而不是更新期望值追绿。
 

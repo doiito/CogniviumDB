@@ -256,6 +256,16 @@ deadline/记录/fan-in/帽，`/proc/pressure/io full avg10`由约72%降至约
 musl交叉、architecture/formal-docs。软件门禁通过只允许保留显式opt-in；
 默认裁决另启新ADR和一次正式30对，不以0479 trace或逻辑skip数替代N层。
 
+ADR-0481把默认裁决基础设施作为独立功能单元：先实现provider-neutral物理
+观察、Paged复核聚合和Engine非wire透传，再实现与0478隔离的actor/series及
+离线工具。L1收敛后只执行一次testkit35、runtime18、Paged129、Engine build
+31、HTTP3、Python8和六臂持久盘smoke；功能稳定后一次strict Clippy、原
+ARM64 cross/static。首次smoke因夹具复用了错误replay key失败并保留，只
+参数化夹具后在新目录续跑；没有覆盖现场或重跑已有效模块。第二次6/6通过，
+但系列PSI超过5%，故只算软件/正确性smoke，不启动180臂formal、不据单样本
+切默认。后续须等共享盘压力满足前置条件，再用干净production artifact执行
+一次完整formal；不得按结果增加轮次、删样本或更改原期限/shape/帽。
+
 现行完整quality重型反馈成本见[已记录的一轮](INTEGRATION_0401_VERIFICATION.md)：
 workspace执行62分49秒、production构建57分47秒，足以说明重型反馈成本。
 这些是历史wall，不是当前预测；没有完整开发时间账本，不能断言实际测试

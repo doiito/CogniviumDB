@@ -4,16 +4,24 @@
 
 ## 当前状态摘要（2026-10-11）
 
-ADR-0480按7c5af3e0先设计、ac667381实现plan-bound Recomputable run。
-默认Durable计划/外排摘要、13个sort切点与最终Artifact/Manifest/Ready耐久
-保持；非默认只跳过已flush且完整重开的中间run同步，精确skip收据和摘要
-绑定，且只允许固定authority全量重建调用方。External Sort 47、fault 4、
-Retention Paged 129、Engine直接消费者5和CLI 3项通过，严格Clippy、原ARM64
-musl交叉、architecture/formal-docs通过，见
-[验证记录](RETENTION_RECOMPUTABLE_RUNS_VERIFICATION.md)。共享盘高压导致原
-四表30秒用例两次失败，不改期限/帽，压力恢复后原样隔离1.02秒通过；该
-现场不算性能证据。默认仍false；新30对、物理HDD、双原生、规模/RSS/P99/
-干扰/断电及全L3/N开放，execution_ready=false，未上云/合主线/发布。
+ADR-0481按184e60f7先设计、8b7879ec实现provider-neutral物理观察、Paged
+checked聚合、Engine进程内透传、独立真实配对actor/series和严格离线裁决。
+testkit35、runtime18、Paged129、Engine build31、HTTP3、Python8通过，strict
+Clippy、原ARM64 musl交叉及静态门禁通过；持久盘6/6 smoke的制品/查询/replay/
+verify、68次run sync差分与全部物理恒等式成立，见
+[验证记录](RETENTION_RECOMPUTABLE_PAIRED_VERIFICATION.md)。单样本external约
+-68.69%，但系列I/O PSI超过5%、主机非独占Virtual Disk且不是production
+formal，裁决仍为numeric/default false。180 actor、物理HDD、双原生、规模/
+RSS/P99/干扰/断电及全L3/N开放，默认Durable，execution_ready=false，未
+上云/合主线/发布。
+
+### 上一软件策略交付（ADR-0480当时边界）
+
+ADR-0480按7c5af3e0先设计、ac667381实现plan-bound Recomputable run；默认
+摘要/耐久不变，非默认只供固定authority全量重建。External Sort47/fault4/
+Paged129/Engine5/CLI3及双架构静态门禁通过，见
+[软件验证](RETENTION_RECOMPUTABLE_RUNS_VERIFICATION.md)。当时没有真实A/B；
+该缺口现由上方0481交付严格基础设施和smoke，但正式30对及硬件认证仍开放。
 
 ### 上一路径归因交付（ADR-0479当时边界）
 
@@ -965,7 +973,8 @@ production全目标/全特性构建于11:17:31 UTC退出0；SDK、C ABI及SDK/da
 | 失败代际耐久废弃 ADR-0403 | 2bf68cc9/a00d4b61先行设计，4bd4ba0e实现；新合同/组件及41项回归通过；后续6d2fc4ae默认Retention3轮各42/1忽略通过，见[耐久I/O验证](RETENTION_DURABILITY_IO_VERIFICATION.md) | 随本批次合入，新组合L3待验；旧两轮默认32通过/1失败保留，不宣称根因修复；公开控制/lease/物理协调仍开放 |
 | 有界构建阶段诊断 ADR-0404 | 9dfd5d33先设计，b00ef04b/ecb01b5b实施；共通4/实际账本4、原期限/默认37、组件/41项回归及严格/交叉/工具通过；ed4a1c29默认3轮及production CPU30对终态0，平均增量66.9627775 ns/条 | 随本批次合入，新组合L3待验；首轮Clippy及冻结漂移拒绝保留；相对简单基线增加3120.4833%，不记产品性能或旧根因关闭 |
 | 全产品生产验收 | 未完成，完整profile仍为 `execution_ready=false` | 原生ARM64/双向互换、物理HDD、真实模型质量/RSS/尾延迟、故障与24h/7d/30d长稳、独立安全门禁等仍开放 |
-| Retention可重算中间run ADR-0480 | Implemented（软件L1/L2）：7c5af3e0先设计、ac667381实现；External Sort47/fault4/Retention Paged129/Engine5/CLI3通过，strict Clippy、原ARM64交叉及静态门禁通过，见[验证](RETENTION_RECOMPUTABLE_RUNS_VERIFICATION.md) | 默认Durable与旧摘要/故障语义不变；显式Recomputable只供固定authority全量重建，精确sync/skip及摘要绑定。高压原期限失败保留、低压原样复跑通过，不是性能认证；新30对、物理HDD/双原生/规模/RSS/P99/断电及L3/N开放，默认false，execution_ready=false |
+| Retention可重算run真实配对 ADR-0481 | Implemented（软件L1/L2与smoke）：184e60f7先设计、8b7879ec实现；testkit35/runtime18/Paged129/Engine31/HTTP3/Python8、strict Clippy、原ARM64交叉及静态门禁通过；持久盘6/6 actor通过，见[验证](RETENTION_RECOMPUTABLE_PAIRED_VERIFICATION.md) | provider-neutral物理收据不进入wire/format，四表68次run sync与metadata差分被实际证明。smoke PSI超5%且为debug/Virtual Disk，numeric/default false；正式180 actor、HDD/双原生/规模/RSS/P99/断电/L3/N开放，默认Durable，execution_ready=false |
+| Retention可重算中间run ADR-0480 | Implemented（软件L1/L2）：7c5af3e0先设计、ac667381实现；External Sort47/fault4/Retention Paged129/Engine5/CLI3通过，strict Clippy、原ARM64交叉及静态门禁通过，见[验证](RETENTION_RECOMPUTABLE_RUNS_VERIFICATION.md) | 默认Durable与旧摘要/故障语义不变；显式Recomputable只供固定authority全量重建，精确sync/skip及摘要绑定。0481已交付真实测量基础设施/smoke但未通过数值资格；正式30对、物理HDD/双原生/规模/RSS/P99/断电及L3/N开放，默认false，execution_ready=false |
 | Retention外排同步归因 ADR-0479 | Implemented（诊断）：37c3e0f3先设计、7b1f6956实现；新9/复用22工具合同、静态门禁及实际普通production六臂通过，Rust源码相对受测f71ed3ef为空，见[记录](RETENTION_EXTERNAL_SYNC_ATTRIBUTION.md) | 外排每臂4 workspace/68 run sync，累计12.629/14.451秒；只证明本次高压trace的路径和量级，不是性能认证。后续0480已交付显式Recomputable软件路径但未获默认资格；默认Durable/Immediate及全部硬件/L3/N门禁开放 |
 | Retention真实配对测量 ADR-0478 | Implemented（测量基础设施）：123853e5先设计、f71ed3ef实现；31不同合同通过（16新/15相关），strict/default/原cross/static通过，实际普通production三类各30对共180独立进程完整，见[记录](RETENTION_PUBLICATION_PAIRED_VERIFICATION.md)及[原始样本精简证据](evidence/retention-publication-paired-0478.json) | 整体数值未通过：外排区间跨零/P95回退2.96%；退出2保留，不挑绿，默认Immediate。后续0479定位逐run同步为主要线索，但未优化/改默认；物理HDD/独占/规模/双原生/其余C和原全部L3/N、旧三失败仍开放，execution_ready=false |
 | Retention绑定发布策略 ADR-0477 | Implemented（B2相关L1/L2通过）：379ba7b6先设计、977235e6实现具体store借用绑定/独立冻结plan/精确构建加费用与final-open峰值/原limits与父费/漂移拒绝、Engine及CLI显式配置。124不同通过（14新/110相关）/2ignored，新旧各20 WAL与33独立进程，strict/default/原cross/static通过，见[记录](RETENTION_PUBLICATION_POLICY_VERIFICATION.md) | 未变新矩阵以原程序/源差异复用，不重复重型链；未知store/零费/原帽/缺scope拒绝，默认仍逐文件同步，无格式或SDK请求变化。后续0478本机原30对完整但外排数值拒绝；C默认/目标硬件及旧三项期限失败/慢尾和L3/N/双原生/HDD仍开放，execution_ready=false |

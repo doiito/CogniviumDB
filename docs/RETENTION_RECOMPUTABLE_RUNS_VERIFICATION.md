@@ -72,9 +72,12 @@ target/TMPDIR，不把`/tmp` tmpfs结果当磁盘证据。
 
 ## 当前裁决与开放门禁
 
-本轮没有执行新的性能A/B，因此不能根据减少的逻辑sync数推导wall、P95、
-RSS或HDD收益，也不能把0479的strace累计耗时直接相减。生产默认继续是
-Durable；0478的Batched最终同步数值失败保持原结论。
+后续ADR-0481已经交付独立性能A/B基础设施及6个debug smoke actor；它实际
+证明68次metadata差分，但系列I/O PSI越过5%且不是production 30对，离线
+裁决仍为numeric/default false，见
+[配对记录](RETENTION_RECOMPUTABLE_PAIRED_VERIFICATION.md)。因此仍不能根据
+逻辑sync或单样本推导P95、RSS或HDD收益，也不能把0479的strace累计耗时直接
+相减。生产默认继续是Durable；0478的Batched最终同步数值失败保持原结论。
 
 默认资格需要另一个先行设计冻结普通production程序、Immediate最终发布、
 30对交替顺序、source/artifact/收据身份、RSS/process-I/O和skip见证，再比较
