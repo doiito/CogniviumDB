@@ -11,6 +11,7 @@ use crate::engine::retention_control::tests::{fail, fixture, memory, unrelated};
 mod process;
 
 mod build;
+mod catch_up;
 mod dispatch;
 mod reclamation;
 mod scrub;
