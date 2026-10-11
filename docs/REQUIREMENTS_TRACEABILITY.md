@@ -17,8 +17,12 @@ backup/回收、当前普通daemon新旧四E2E及strict/default/原cross/static�
 原prepared期限失败本轮未复现，另一个既有持久化构建在原10秒下的publish-open
 返回PAGED_RETENTION_BUILD_CLEANUP，约11.82秒时原期限已尽；两条失败分别
 保持开放，不能由未复现关闭根因，见[当前诊断](RETENTION_PREPARED_DEADLINE_DIAGNOSTIC.md)。
-strict/default/原cross/static通过，生产代码未改，复用未变HTTP/E2E专项；
-不放宽期限/默认并发/资源帽或反复挑绿。五SDK/MCP追平、
+0470进一步实现仅开关启用的八槽墙钟关联，复用严格同步解析器；23不同
+专项合同通过（10新/13相关）、strict/default/原cross/static通过。精确
+用例一次实际诊断通过，publish-open约169.56毫秒，13次同步重叠140.553
+毫秒；未复现原11.82秒失败，不能据此关闭根因或删除同步，见
+[最新同步诊断](RETENTION_PUBLISH_SYNC_DIAGNOSTIC.md)。生产代码未改，复用
+未变HTTP/E2E专项；不放宽期限/默认并发/资源帽或反复挑绿。五SDK/MCP追平、
 原paged慢尾根因、稳定全23/production/全SDK L3、全部N与双原生/HDD仍开放；
 未合主线/发布，execution_ready=false。未专门清盘/上云/改main用户.gitignore。
 
@@ -822,7 +826,8 @@ production全目标/全特性构建于11:17:31 UTC退出0；SDK、C ABI及SDK/da
 | 失败代际耐久废弃 ADR-0403 | 2bf68cc9/a00d4b61先行设计，4bd4ba0e实现；新合同/组件及41项回归通过；后续6d2fc4ae默认Retention3轮各42/1忽略通过，见[耐久I/O验证](RETENTION_DURABILITY_IO_VERIFICATION.md) | 随本批次合入，新组合L3待验；旧两轮默认32通过/1失败保留，不宣称根因修复；公开控制/lease/物理协调仍开放 |
 | 有界构建阶段诊断 ADR-0404 | 9dfd5d33先设计，b00ef04b/ecb01b5b实施；共通4/实际账本4、原期限/默认37、组件/41项回归及严格/交叉/工具通过；ed4a1c29默认3轮及production CPU30对终态0，平均增量66.9627775 ns/条 | 随本批次合入，新组合L3待验；首轮Clippy及冻结漂移拒绝保留；相对简单基线增加3120.4833%，不记产品性能或旧根因关闭 |
 | 全产品生产验收 | 未完成，完整profile仍为 `execution_ready=false` | 原生ARM64/双向互换、物理HDD、真实模型质量/RSS/尾延迟、故障与24h/7d/30d长稳、独立安全门禁等仍开放 |
-| Retention构建期限阶段诊断 ADR-0469 | Partial：先设计后实施cfg(test)有界错误tag/code/progress/真实边界及原期限观测；L1三个新合同与原隔离通过，一次原默认并发组合195通过/1失败/5ignored；strict/default/原cross/static通过，见[验证](RETENTION_PREPARED_DEADLINE_DIAGNOSTIC.md) | 原0468失败本轮未复现不关闭；另一个原10秒持久化构建publish-open出现PAGED_RETENTION_BUILD_CLEANUP/IO_OPERATION_DEADLINE，阶段11.823680301秒，真实等待原因待归因；不放宽期限/并发/资源帽/断言或修改生产错误映射；execution_ready=false |
+| Retention构建同步等待归因 ADR-0470 | Partial：ce3f3975先设计/a9049f05测试侧实施，固定八槽可关闭墙钟关联/精确身份，复用严格同步解析器；23不同通过（10新/13相关）、strict/default/原cross/static通过，见[验证](RETENTION_PUBLISH_SYNC_DIAGNOSTIC.md) | 原10秒精确用例实际一次通过，publish-open约169.56毫秒/13sync重叠140.553毫秒，原并发失败未复现不关闭；首次沙箱ptrace拒绝未执行产品，原终态保留。生产差异为空，非无扰动性能/物理HDD/原生ARM64认证；两条Engine失败及历史慢尾/L3/N仍开放，execution_ready=false |
+| Retention构建期限阶段诊断 ADR-0469 | Partial：先设计后实施cfg(test)有界错误tag/code/progress/真实边界及原期限观测；L1三个新合同与原隔离通过，一次原默认并发组合195通过/1失败/5ignored；strict/default/原cross/static通过，见[验证](RETENTION_PREPARED_DEADLINE_DIAGNOSTIC.md) | 原0468失败本轮未复现不关闭；另一个原10秒持久化构建publish-open出现PAGED_RETENTION_BUILD_CLEANUP/IO_OPERATION_DEADLINE，阶段11.823680301秒；0470隔离同步归因未重现旧慢尾，不关闭等待原因；不放宽期限/并发/资源帽/断言或修改生产错误映射；execution_ready=false |
 | Retention HTTP有界追平 ADR-0468 | Partial（功能已实现，关联验收未关闭）：a06613e4设计/真实七404，ad2ce5fb实施；0b5e5a51关联验证、e8ca600e最终等价显式签名。380不同通过（25新/355相关），另1构建期限回归失败；HTTP91/DTO34/tool22、新40 WAL、当前普通daemon新旧四E2E及strict/default/原cross/static通过，见[验证](RETENTION_HTTP_CATCH_UP_VERIFICATION.md) | 真实候选/lease/permit/预算跨请求拥有，七路授权/闭合输入、不可续期、取消实际释放、suffix/prepared消费/no-WAL刷新及原key/TERM验证；原失败日志保留，L2未全通过。inventory23非全23运行，ignored29/编译864/重复不计。五SDK/MCP追平、慢尾/L3/production/N/双原生/HDD仍开放；未合主线/发布，execution_ready=false |
 | Retention原生线性追平与消费 ADR-0467 | Implemented（原生相关L1/L2通过）：e2a30aae设计/旧surface反例，ca8291c9实施，b2dcdbb0最终受测；339不同合同（30新/309相关），新40 WAL/66独立进程、原cold66及当前普通daemon三相关E2E；strict/default/原cross/static通过，见[验证](RETENTION_NATIVE_CATCH_UP_VERIFICATION.md) | 真实Ready/Retired/Active候选/lease/父费/permit、不可复制或serde、同head零扫描/I/O、累计suffix、原switch提交者/原key重开确认、observed证书与无WAL Active刷新、只读/预算/损坏/漂移/锁外析构验证。ignored28/编译/重复不计；HTTP/五SDK/MCP追平、原慢尾、全22 L3/production/N/双原生/HDD仍开放；未合主线/发布，execution_ready=false |
 | Retention Go/Java规划及终态 ADR-0466 | Implemented（相关L1/L2通过）：d96be119设计/旧缺失反例，11876b3c实施，f0ff7e9a夹具修正，f700d709最终受测；839不同合同（102新/737相关），Go223/Java590/tool21及新旧5真实进程；vet/race/release8/TLS/strict/default/原cross/static通过，见[验证](RETENTION_GO_JAVA_RECLAMATION_VERIFICATION.md) | 模块化共通合同、精确u64、Go私有快照/atomic decode、Java不可变/防御复制、完整CAS/grace/limits持久化、跨客户端原key/TERM/旧token409、权限/审计/WAL已验证。失败保留、Go live跳过1不计；inventory22仅运行相关5。独立catch-up/慢尾/全22 L3/production/全SDK/N/双原生/HDD仍开放；未合主线/发布，execution_ready=false |

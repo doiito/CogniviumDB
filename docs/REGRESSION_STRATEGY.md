@@ -145,6 +145,16 @@ default/原cross/static，handle27654终态0；strict已在L1通过，不再重�
 publish-open阶段归因，不同候选也不能无理由重复全组合；根因未证实前不
 删同步、改映射或放宽deadline。历史两条Engine与paged慢尾分别保持开放。
 
+ADR-0470仅补测试侧固定八槽时间关联和独立同步工具。L1局部Rust8/tool14
+及root strict/default/原cross/static一次通过后，只执行原新失败精确用例
+一次；没有重复Retention组合或无关产品/SDK/E2E。首次ptrace拒绝尚未执行
+产品，保留handle47495终态1；审批后独立目录只续未执行的精确诊断，
+handle53537终态0。23不同通过（10新/13相关），ignored1/编译871不计，
+见[证据](RETENTION_PUBLISH_SYNC_DIAGNOSTIC.md)。原10秒和全部断言保留，
+隔离未复现不能关闭0469失败。编译43.048秒、harness3.21秒与审批等待分列。
+生产差异为空，不重建未变普通产品或重复全部消费者；后续真正生产修改再
+按风险升级，不把诊断专项通过冒充完整L2、无扰动性能或物理HDD/双原生。
+
 现行verify.sh是完整产品验证入口，不适合作为每次小改动的默认命令；ci.yml
 仍对每次push和PR执行完整双原生quality。[已记录的一轮](INTEGRATION_0401_VERIFICATION.md)
 workspace执行62分49秒、production构建57分47秒，足以说明重型反馈成本。

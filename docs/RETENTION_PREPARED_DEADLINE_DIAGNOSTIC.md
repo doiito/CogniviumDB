@@ -67,6 +67,12 @@ unclassified/failed/cancelled0。receipt不包含等待时延，不能由这些�
 真实I/O等待与其他间隙，再设计生产优化及确定性反例；不先修改错误映射、
 删除同步、补预算、串行化或增加隐式重试。新观测不复现也不能关闭这条失败。
 
+后续0470已补可关闭的固定阶段墙钟及同步关联，23不同专项通过；原10秒
+精确用例一次通过，publish-open约169.56毫秒，13sync重叠140.553毫秒。
+它没有重现本轮11.82秒并发失败，不关闭本记录的失败，见
+[最新同步诊断](RETENTION_PUBLISH_SYNC_DIAGNOSTIC.md)。生产代码未改，没有
+重新跑全Retention/SDK/E2E或删除同步/放宽期限。
+
 ## 证据、检查和成本
 
 证据在本worktree的target/verification/adr-0469-l1及adr-0469-l2，包含
