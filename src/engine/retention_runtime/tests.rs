@@ -574,7 +574,9 @@ fn persistent_artifact_is_scrubbed_caught_up_installed_and_reused_without_second
             deadline,
         )
         .unwrap();
-    let mut diagnostics = build_diagnostics::BuildDiagnostics::new(&build_memory).unwrap();
+    let mut diagnostics = build_diagnostics::BuildDiagnostics::new(&build_memory)
+        .unwrap()
+        .with_sync_root(root.path());
     let accounts = build_diagnostics::BuildAccounts {
         memory: &build_memory,
         deadline,

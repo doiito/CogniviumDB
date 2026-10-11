@@ -1,5 +1,5 @@
 //! Test-only marks of the original accounts, never a replacement budget.
-use std::{io::Write, mem::size_of, time::Duration};
+use std::{io::Write, mem::size_of, path::Path, time::Duration};
 
 use cognivium_common::{
     Deadline, MemoryReservation, MemoryUsage, Result, SharedMemoryBudget, SharedResourceBudget,
@@ -7,6 +7,7 @@ use cognivium_common::{
 use cognivium_resource_governor::{DeviceIoOperationReceipt, DeviceIoScopedOperation};
 use cognivium_testkit::phase::PhaseTimeline;
 
+mod batch_trace;
 mod sync_trace;
 pub(super) use sync_trace::write_identity as write_sync_identity;
 
@@ -49,16 +50,17 @@ struct BuildSnapshot {
 }
 
 #[derive(Debug)]
-pub(super) struct BuildDiagnostics {
+pub(super) struct BuildDiagnostics<'root> {
     timeline: PhaseTimeline<BuildSnapshot, 8>,
     capture_failed: bool,
     sync_trace: bool,
+    sync_root: Option<&'root Path>,
     _reservation: MemoryReservation,
 }
 
 const _: () = assert!(size_of::<BuildDiagnostics>() <= 4096);
 
-impl BuildDiagnostics {
+impl<'root> BuildDiagnostics<'root> {
     pub(super) fn new(memory: &SharedMemoryBudget) -> Result<Self> {
         Self::with_sync_trace(memory, sync_trace::enabled())
     }
@@ -69,8 +71,14 @@ impl BuildDiagnostics {
             timeline: PhaseTimeline::new(),
             capture_failed: false,
             sync_trace,
+            sync_root: None,
             _reservation: reservation,
         })
+    }
+
+    pub(super) fn with_sync_root(mut self, root: &'root Path) -> Self {
+        self.sync_root = self.sync_trace.then_some(root);
+        self
     }
 
     pub(super) fn record(
@@ -105,6 +113,9 @@ impl BuildDiagnostics {
     }
 
     fn write_to(&self, writer: &mut impl Write) -> std::io::Result<()> {
+        if let Some(root) = self.sync_root {
+            batch_trace::write_snapshot(writer, root, self)?;
+        }
         writeln!(
             writer,
             "RETENTION_BUILD_PHASES capture_failed={}",
@@ -140,7 +151,7 @@ impl BuildDiagnostics {
     }
 }
 
-impl Drop for BuildDiagnostics {
+impl Drop for BuildDiagnostics<'_> {
     fn drop(&mut self) {
         let _ = self.write_to(&mut std::io::stderr().lock());
     }

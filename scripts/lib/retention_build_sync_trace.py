@@ -38,7 +38,11 @@ def parse_events(text):
             phases.append(json.loads(line.removeprefix(PHASE), object_pairs_hook=unique_fields))
     if len(identities) != 1:
         raise ValueError("expected one isolated attempt identity")
-    identity = identities[0]
+    return validate_events(identities[0], phases)
+
+
+def validate_events(identity, phases):
+    """Shared closed phase contract; consumes fresh, locally owned event dictionaries."""
     if not isinstance(identity, dict) or set(identity) != {"pid", "root"}:
         raise ValueError("invalid attempt fields")
     root = identity["root"]
