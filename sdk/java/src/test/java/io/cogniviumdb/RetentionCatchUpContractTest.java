@@ -8,6 +8,8 @@ import java.nio.file.Paths;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import static io.cogniviumdb.TransportTestSupport.*;
+import static io.cogniviumdb.TransportSpiContractTest.client;
+import static io.cogniviumdb.TransportSpiContractTest.reply;
 import static io.cogniviumdb.RetentionTestJson.json;
 
 public final class RetentionCatchUpContractTest {
@@ -57,10 +59,10 @@ public final class RetentionCatchUpContractTest {
             check("catch-up-caps-and-original-error-"+action, () -> caps(current));
             for (boolean timeout : new boolean[] {false,true}) {
                 check("catch-up-unknown-one-exchange-"+action+"-"+timeout, () -> {
-                    final int[] calls = {0};
+                    final int[] observedCalls = {0};
                     HttpTransport stub = new TransportSpiContractTest.Stub() {
                         @Override public TransportResponse exchange(TransportRequest request) throws IOException {
-                            calls[0]++;
+                            observedCalls[0]++;
                             if (timeout) { throw new SocketTimeoutException("uncertain"); }
                             throw new IOException("uncertain");
                         }
@@ -68,7 +70,7 @@ public final class RetentionCatchUpContractTest {
                     try (CogniviumClient client = client(stub)) {
                         rejects(timeout ? ClientException.Kind.TIMEOUT : ClientException.Kind.TRANSPORT, () -> call(client,current,options(current)));
                     }
-                    equal(1,calls[0]);
+                    equal(1,observedCalls[0]);
                 });
             }
         }
