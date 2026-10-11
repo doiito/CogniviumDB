@@ -140,7 +140,7 @@ test("missing unknown bad state lossy numeric arithmetic and complete artifact c
   for (const [field,value] of [["generation",0n],["state","failed"],["full_artifact",false],
     ["checked_artifacts",0n],["device_write_bytes",1n],["base_seq",max-1n],["examined_commits",1n],
     ["applied_commits",1n],["applied_mutations",2n],["checked_bytes",true],["checked_pages","1.5"],
-    ["logical_io_bytes",max+1n]] as const) {
+    ["logical_io_bytes","18446744073709551616"]] as const) {
     bad.push({...original,observation:{...observation,[field]:value}});
   }
   bad.push({...original,unknown:1n},{...original,observation:{...observation,unknown:1n}},
@@ -174,7 +174,8 @@ test("raw duplicate escaped duplicate fractional overflow and byte boundaries fa
   const text = encodeExactJson(reply(1));
   for (const invalid of [text.slice(0,-1)+`,"session":"${token}"}`,text.slice(0,-1)+`,"sess\\u0069on":"${token}"}`,
     text.replace(`"generation":${max}`,"\"generation\":1e1"),text.replace('"checked_pages":1','"checked_pages":1.0'),
-    text.replace('"checked_pages":1','"checked_pages":18446744073709551616')]) {
+    text.replace('"checked_pages":1','"checked_pages":18446744073709551616'),
+    text.replace('"logical_io_bytes":128','"logical_io_bytes":18446744073709551616')]) {
     await assert.rejects(call(new Client(config(),{transport:new Recording([raw(invalid)])}),1),ProtocolError);
   }
   await call(new Client(config(),{transport:new Recording([raw(text+" ".repeat(4096-text.length))])}),1);
