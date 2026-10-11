@@ -59,6 +59,8 @@ export type {
   TypedValue,
 } from "./models.js";
 export type { QueryPage } from "./pagination.js";
+export type { RetentionCatchUpCancelled, RetentionCatchUpRequest, RetentionCatchUpResponse,
+  RetentionCatchUpSessionRequest, RetentionCatchUpSessionResponse, RetentionCatchUpSessionSwitchRequest } from "./retention-catch-up-models.js";
 export type { RetentionGenerationMetadata, RetentionGenerationsRequest, RetentionGenerationsResponse,
   RetentionHealthResponse, RetentionLifecycleState, RetentionReadRequest, RetentionRuntimePhase } from "./retention-models.js";
 export { parseEvidenceBundle } from "./retrieval.js";

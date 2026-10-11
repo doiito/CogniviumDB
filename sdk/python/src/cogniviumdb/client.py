@@ -60,6 +60,32 @@ from .retention import (
     parse_page,
     read_endpoint,
 )
+from .retention_catch_up import (
+    command as catch_command,
+)
+from .retention_catch_up import (
+    decode as catch_decode,
+)
+from .retention_catch_up import (
+    parse_cancel as catch_parse_cancel,
+)
+from .retention_catch_up import (
+    parse_refresh as catch_parse_refresh,
+)
+from .retention_catch_up import (
+    parse_session as catch_parse_session,
+)
+from .retention_catch_up import (
+    parse_switch as catch_parse_switch,
+)
+from .retention_catch_up_models import (
+    RetentionCatchUpCancelled,
+    RetentionCatchUpRequest,
+    RetentionCatchUpResponse,
+    RetentionCatchUpSessionRequest,
+    RetentionCatchUpSessionResponse,
+    RetentionCatchUpSessionSwitchRequest,
+)
 from .retention_contract import validate_timeout
 from .retention_models import (
     RetentionGenerationMetadata,
@@ -175,6 +201,117 @@ class Client:
         if not isinstance(result, ApiResponse):
             raise ProtocolError("retention endpoint returned bytes")
         return result.value
+
+    def catch_up_retention_generation(
+        self,
+        request: RetentionCatchUpRequest,
+        *,
+        timeout: float | None = None,
+    ) -> RetentionCatchUpSessionResponse:
+        self._ensure_open()
+        command = catch_command("prepare", request)
+        validate_timeout(timeout)
+        prepared = prepare_encoded_request(
+            self._config, command[0], command[1], RequestOptions(timeout=timeout)
+        )
+        response = self._transport.execute(prepared)
+        return catch_decode(
+            self._config, command[0], response, lambda body: catch_parse_session(body, request)
+        )
+
+    def retention_catch_up_status(
+        self,
+        request: RetentionCatchUpSessionRequest,
+        *,
+        timeout: float | None = None,
+    ) -> RetentionCatchUpSessionResponse:
+        self._ensure_open()
+        command = catch_command("status", request)
+        validate_timeout(timeout)
+        prepared = prepare_encoded_request(
+            self._config, command[0], command[1], RequestOptions(timeout=timeout)
+        )
+        response = self._transport.execute(prepared)
+        return catch_decode(
+            self._config, command[0], response, lambda body: catch_parse_session(body, request)
+        )
+
+    def advance_retention_catch_up_session(
+        self,
+        request: RetentionCatchUpSessionRequest,
+        *,
+        timeout: float | None = None,
+    ) -> RetentionCatchUpSessionResponse:
+        self._ensure_open()
+        command = catch_command("advance", request)
+        validate_timeout(timeout)
+        prepared = prepare_encoded_request(
+            self._config, command[0], command[1], RequestOptions(timeout=timeout)
+        )
+        response = self._transport.execute(prepared)
+        return catch_decode(
+            self._config, command[0], response, lambda body: catch_parse_session(body, request)
+        )
+
+    def activate_retention_catch_up_session(
+        self,
+        request: RetentionCatchUpSessionSwitchRequest,
+        *,
+        idempotency_key: str,
+        timeout: float | None = None,
+    ) -> RetentionWriteResponse:
+        self._ensure_open()
+        command = catch_command("activate", request)
+        prepared = prepare_write(self._config, command, idempotency_key, timeout)
+        response = self._transport.execute(prepared)
+        return catch_decode(
+            self._config, command[0], response, lambda body: catch_parse_switch(body, request)
+        )
+
+    def rollback_retention_catch_up_session(
+        self,
+        request: RetentionCatchUpSessionSwitchRequest,
+        *,
+        idempotency_key: str,
+        timeout: float | None = None,
+    ) -> RetentionWriteResponse:
+        self._ensure_open()
+        command = catch_command("rollback", request)
+        prepared = prepare_write(self._config, command, idempotency_key, timeout)
+        response = self._transport.execute(prepared)
+        return catch_decode(
+            self._config, command[0], response, lambda body: catch_parse_switch(body, request)
+        )
+
+    def refresh_retention_catch_up_session(
+        self,
+        request: RetentionCatchUpSessionRequest,
+        *,
+        timeout: float | None = None,
+    ) -> RetentionCatchUpResponse:
+        self._ensure_open()
+        command = catch_command("refresh", request)
+        validate_timeout(timeout)
+        prepared = prepare_encoded_request(
+            self._config, command[0], command[1], RequestOptions(timeout=timeout)
+        )
+        response = self._transport.execute(prepared)
+        return catch_decode(self._config, command[0], response, catch_parse_refresh)
+
+    def cancel_retention_catch_up_session(
+        self,
+        request: RetentionCatchUpSessionRequest,
+        *,
+        timeout: float | None = None,
+    ) -> RetentionCatchUpCancelled:
+        self._ensure_open()
+        command = catch_command("cancel", request)
+        validate_timeout(timeout)
+        prepared = prepare_encoded_request(
+            self._config, command[0], command[1], RequestOptions(timeout=timeout)
+        )
+        response = self._transport.execute(prepared)
+        return catch_decode(self._config, command[0], response, catch_parse_cancel)
 
     def scrub_retention_generation(
         self,

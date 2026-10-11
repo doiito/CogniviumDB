@@ -60,6 +60,14 @@ from .models import (
     TypedValue,
 )
 from .pagination import QueryPage, QueryPageExecution
+from .retention_catch_up_models import (
+    RetentionCatchUpCancelled,
+    RetentionCatchUpRequest,
+    RetentionCatchUpResponse,
+    RetentionCatchUpSessionRequest,
+    RetentionCatchUpSessionResponse,
+    RetentionCatchUpSessionSwitchRequest,
+)
 from .retention_models import (
     RetentionGenerationMetadata,
     RetentionGenerationsRequest,
@@ -166,6 +174,12 @@ __all__ = [
     "RetentionBuildIoProgress",
     "RetentionBuildProgress",
     "RetentionBuildRequest",
+    "RetentionCatchUpCancelled",
+    "RetentionCatchUpRequest",
+    "RetentionCatchUpResponse",
+    "RetentionCatchUpSessionRequest",
+    "RetentionCatchUpSessionResponse",
+    "RetentionCatchUpSessionSwitchRequest",
     "RetentionDiscardFailedRequest",
     "RetentionFailRequest",
     "RetentionGenerationMetadata",

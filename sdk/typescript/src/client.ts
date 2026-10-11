@@ -2,6 +2,10 @@ import { decodeResponse, prepareRequest, prepareEncodedRequest, type RequestOpti
 import { registerCommand, buildCommand, failCommand, parseReceipt, validateWriteKey } from "./retention-write.js";
 import type { RetentionRegisterRequest, RetentionBuildRequest, RetentionFailRequest, RetentionSwitchRequest, RetentionWriteResponse } from "./retention-write-models.js";
 import { switchCommand } from "./retention-switch.js";
+import { prepareCommand, observeCommand, refreshCommand, cancelCommand, catchSwitchCommand,
+  catchOptions, type CatchUpCommand } from "./retention-catch-up.js";
+import type { RetentionCatchUpCancelled, RetentionCatchUpRequest, RetentionCatchUpResponse,
+  RetentionCatchUpSessionRequest, RetentionCatchUpSessionResponse, RetentionCatchUpSessionSwitchRequest } from "./retention-catch-up-models.js";
 import { parseScrub, scrubCommand, scrubOptions } from "./retention-scrub.js";
 import type { RetentionScrubRequest, RetentionScrubResponse } from "./retention-scrub-models.js";
 import { planCommand, parsePlan } from "./retention-reclamation-plan.js";
@@ -117,6 +121,50 @@ export class Client {
     if (response.body.byteLength > request.maxResponseBytes) throw new ResponseTooLargeError(request.maxResponseBytes);
     const result = decodeResponse(endpoint, response, parseExactJson);
     if (!("value" in result)) throw new ProtocolError("retention endpoint returned bytes");
+    return result.value;
+  }
+
+  async catchUpRetentionGeneration(request: RetentionCatchUpRequest, options: CallOptions = {}): Promise<RetentionCatchUpSessionResponse> {
+    this.#ensureOpen();
+    return this.#catchUp(prepareCommand(request),catchOptions(options,false));
+  }
+
+  async retentionCatchUpStatus(request: RetentionCatchUpSessionRequest, options: CallOptions = {}): Promise<RetentionCatchUpSessionResponse> {
+    this.#ensureOpen();
+    return this.#catchUp(observeCommand("status",request),catchOptions(options,false));
+  }
+
+  async advanceRetentionCatchUpSession(request: RetentionCatchUpSessionRequest, options: CallOptions = {}): Promise<RetentionCatchUpSessionResponse> {
+    this.#ensureOpen();
+    return this.#catchUp(observeCommand("advance",request),catchOptions(options,false));
+  }
+
+  async activateRetentionCatchUpSession(request: RetentionCatchUpSessionSwitchRequest, options: MutationOptions): Promise<RetentionWriteResponse> {
+    this.#ensureOpen();
+    return this.#catchUp(catchSwitchCommand(request,false),catchOptions(options,true));
+  }
+
+  async rollbackRetentionCatchUpSession(request: RetentionCatchUpSessionSwitchRequest, options: MutationOptions): Promise<RetentionWriteResponse> {
+    this.#ensureOpen();
+    return this.#catchUp(catchSwitchCommand(request,true),catchOptions(options,true));
+  }
+
+  async refreshRetentionCatchUpSession(request: RetentionCatchUpSessionRequest, options: CallOptions = {}): Promise<RetentionCatchUpResponse> {
+    this.#ensureOpen();
+    return this.#catchUp(refreshCommand(request),catchOptions(options,false));
+  }
+
+  async cancelRetentionCatchUpSession(request: RetentionCatchUpSessionRequest, options: CallOptions = {}): Promise<RetentionCatchUpCancelled> {
+    this.#ensureOpen();
+    return this.#catchUp(cancelCommand(request),catchOptions(options,false));
+  }
+
+  async #catchUp<T>(command: CatchUpCommand<T>, options: RequestOptions): Promise<T> {
+    const prepared = prepareEncodedRequest(this.#config,command.endpoint,command.body,options);
+    const response = await this.#transport.execute(prepared);
+    if (response.body.byteLength > prepared.maxResponseBytes) throw new ResponseTooLargeError(prepared.maxResponseBytes);
+    const result = decodeResponse(command.endpoint,response,command.decode);
+    if (!("value" in result)) throw new ProtocolError("retention catch-up returned bytes");
     return result.value;
   }
 
