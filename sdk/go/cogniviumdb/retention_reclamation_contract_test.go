@@ -129,7 +129,7 @@ func TestRetentionReclamationPersistenceAtomic(t *testing.T) {
 		if err = json.Unmarshal([]byte(text), &object); err != nil {
 			t.Fatal(err)
 		}
-		bad := []string{"{}", "null", strings.Repeat(" ", 8193), `{"generations":[1],` + text[1:], `{"generatio\u006es":[1],` + text[1:], strings.Replace(text, `"generations":[1,18446744073709551615]`, `"generations":[2,1]`, 1), strings.Replace(text, `18446744073709551615`, `18446744073709551616`, 1), strings.Replace(text, `"expected_catalog_revision":18446744073709551615`, `"expected_catalog_revision":1.0`, 1), strings.Replace(text, `"deadline_ms":30000`, `"deadline_ms":604800001`, 1), strings.Replace(text, `"limits":`, `"extra":1,"limits":`, 1)}
+		bad := []string{"{}", "null", `{"extra":"` + strings.Repeat("x", 8193) + `"}`, `{"generations":[1],` + text[1:], `{"generatio\u006es":[1],` + text[1:], strings.Replace(text, `"generations":[1,18446744073709551615]`, `"generations":[2,1]`, 1), strings.Replace(text, `18446744073709551615`, `18446744073709551616`, 1), strings.Replace(text, `"expected_catalog_revision":18446744073709551615`, `"expected_catalog_revision":1.0`, 1), strings.Replace(text, `"deadline_ms":30000`, `"deadline_ms":604800001`, 1), strings.Replace(text, `"limits":`, `"extra":1,"limits":`, 1)}
 		for field := range object {
 			copy := make(map[string]json.RawMessage)
 			for k, v := range object {

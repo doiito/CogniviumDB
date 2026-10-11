@@ -61,7 +61,8 @@ public final class RetentionReclamationContractTest {
         try(CogniviumClient client=client(stub)) {
             for(RetentionReclamationPlanResponse response:new RetentionReclamationPlanResponse[]{client.planRetentionReclamation(plan()),client.planRetentionReclamation(plan(),RequestOptions.defaults().withTimeoutMillis(1000))}) {
                 equal(MAX,response.revision());equal(MAX,response.observedHead());equal(2,response.examined());equal(2,response.rows().size());
-                equal(MAX,response.rows().get(0).artifactBytes());equal(RetentionReclamationDisposition.ELIGIBLE,response.rows().get(0).disposition());equal(null,response.continuation());
+                equal(MAX,response.rows().get(0).artifactBytes());equal(RetentionReclamationDisposition.ELIGIBLE,response.rows().get(0).disposition());
+                if(response.continuation()!=null) { throw new AssertionError("unexpected continuation"); }
             }
             equal("POST",stub.observed.method());equal("/v1/retention/reclamation-plan",stub.observed.pathAndQuery());equal(32768,stub.observed.maxResponseBytes());
             equal(fixture.get("plan_request"),JsonObjectParser.parseExact(stub.observed.body()));
@@ -161,7 +162,8 @@ public final class RetentionReclamationContractTest {
         }
         check("reclamation-original-replay-null-progress", () -> {
             Map<String,Object> item=copy(fixture.get("reclaim_response"));map(item.get("receipt")).put("idempotent_replay",Boolean.TRUE);item.put("physical_progress",null);
-            equal(true,terminal(item).receipt().idempotentReplay());equal(null,terminal(item).physicalProgress());
+            equal(true,terminal(item).receipt().idempotentReplay());
+            if(terminal(item).physicalProgress()!=null) { throw new AssertionError("replay exposed fresh progress"); }
         });
         for(String bad:new String[]{"{\"receipt\":null,\"rece\\u0069pt\":null}","{\"trace\":\"\\uＦＦＦＦ\"}",repeat(" ",8193)}) {
             check("reclamation-malformed-"+bad.length(), () -> rejects(ClientException.Kind.PROTOCOL, () -> RetentionTerminalCodec.response(bytes(bad),RetentionTerminalKind.RECLAIM_RETIRED,SET)));
