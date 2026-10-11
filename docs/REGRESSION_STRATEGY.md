@@ -274,6 +274,13 @@ MCP E2E顺序及单一持久证据根。该链只在设计提交后的干净HEAD
 立即保留终态，不自动重跑同候选。0481 formal不重复，N层物理HDD、双原生、
 性能/RSS/P99、安全和长稳不由L3替代。
 
+实际98faa366一次L3在workspace阶段退出101：此前preflight/L0/strict/编译
+通过，已结束harness前缀3,314通过/5失败/121忽略；后续cross/production/
+客户端/E2E未执行。一个失败是测试夹具用长完整路径违反设备身份上限，另四项
+是Retention默认并发矩阵的pause超时或原`IO_OPERATION_DEADLINE`。ADR-0483
+先分离确定性夹具修复，再复用冻结程序对四项各隔离诊断一次；不重跑原L3、
+不将隔离绿灯冲销组合失败，也不放宽期限或改并发/样本。
+
 现行完整quality重型反馈成本见[已记录的一轮](INTEGRATION_0401_VERIFICATION.md)：
 workspace执行62分49秒、production构建57分47秒，足以说明重型反馈成本。
 这些是历史wall，不是当前预测；没有完整开发时间账本，不能断言实际测试

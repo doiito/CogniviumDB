@@ -1,6 +1,6 @@
 # ADR-0482：Retention耐久优化稳定批次完整软件L3
 
-- 日期：2026-10-11；状态：先行设计，尚未执行
+- 日期：2026-10-11；状态：一次L3在workspace阶段失败，未验收
 - 基线：`9f71852a`
 - 范围：ADR-0475～0481及此前已接通的26项Retention控制客户端
 - 性质：软件集成验收，不是默认策略切换或生产发布认证
@@ -90,3 +90,12 @@ L3失败后不修改活动证据目录或重启原链。先从原日志确认失
 完整最终发布故障、安全/coverage-guided fuzz、24h/7d/30d长稳，以及0481
 数值候选重新取得有效硬件证据。默认保持Immediate/Durable，
 `execution_ready=false`。
+
+## 实际终态
+
+冻结提交`98faa366`的一次runner于12:49:57 UTC启动，preflight、L0、全
+workspace严格Clippy和测试编译通过；workspace实际执行于13:25:23 UTC退出
+101，后续阶段未执行。失败前缀累计3,314通过/5失败/121忽略，主库为
+850/5/42。一个失败是长路径设备身份测试夹具，四个是Retention进程/故障矩阵
+的pause超时或`IO_OPERATION_DEADLINE`。没有重跑、放宽门槛或拼接旧成绩；
+完整证据见[验证记录](../INTEGRATION_0482_VERIFICATION.md)。

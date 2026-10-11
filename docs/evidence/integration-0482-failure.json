@@ -1,0 +1,91 @@
+{
+  "schema": 1,
+  "kind": "retention-durability-stable-batch-l3-failure",
+  "source_revision": "98faa366a2a6b6a14641139d9d39b4620096166e",
+  "source_tree": "74aabd177c90fa608e7c18f12b9a67e012410d9c",
+  "runner_sha256": "07a98293095b5c6b93456cf9f3b68ada656df876e7d4390b07eb46943e68f406",
+  "started_utc": "2026-10-11T12:49:57Z",
+  "terminal_utc": "2026-10-11T13:25:23Z",
+  "terminal_exit": 101,
+  "completed_stages": [
+    "preflight",
+    "fmt",
+    "architecture",
+    "formal-docs",
+    "gate-tools",
+    "strict-clippy",
+    "workspace-build"
+  ],
+  "failed_stage": {
+    "name": "workspace-tests",
+    "exit": 101,
+    "wall_seconds": 1496.423,
+    "minimum_available_bytes": 219957960704,
+    "completed_harness_results": {
+      "result_lines": 130,
+      "passed": 3314,
+      "failed": 5,
+      "ignored": 121
+    },
+    "root_library_result": {
+      "passed": 850,
+      "failed": 5,
+      "ignored": 42,
+      "wall_seconds": 546.41
+    },
+    "failures": [
+      {
+        "test": "device_io::tests::registry_capacity_is_exposed_without_an_implicit_global",
+        "classification": "test fixture used an overlong full temporary path as a bounded device identity"
+      },
+      {
+        "test": "engine::retention_control::build::tests::process::batched_ready_all_append_and_final_open_exit_term_kill_recover_exact_generation_and_key",
+        "classification": "pause marker wait returned TimedOut after 31 completed matrix observations"
+      },
+      {
+        "test": "engine::retention_control::catch_up::tests::faults::warm_activation_and_rollback_all_wal_error_unwind_boundaries_recover_original_key",
+        "classification": "fixture activation returned IO_OPERATION_DEADLINE after 29 completed WAL observations"
+      },
+      {
+        "test": "engine::retention_control::catch_up::tests::process::public_prepared_activate_and_rollback_all_append_and_candidate_exit_term_kill",
+        "classification": "fixture build returned IO_OPERATION_DEADLINE after 28 completed matrix observations"
+      },
+      {
+        "test": "engine::retention_control::switch::tests::process::native_activate_and_rollback_all_append_and_candidate_exit_term_kill_recover_exactly_once",
+        "classification": "fixture build returned IO_OPERATION_DEADLINE after 25 completed matrix observations"
+      }
+    ]
+  },
+  "not_executed": [
+    "arm64-cross",
+    "production-build",
+    "five-language-sdk",
+    "c-abi",
+    "mcp-contract",
+    "client-sdk-e2e",
+    "retention-control-26",
+    "publication-faults",
+    "legacy-writer",
+    "eight-daemon-e2e",
+    "mcp-e2e",
+    "final-verify"
+  ],
+  "frozen_test_binary": {
+    "path_basename": "cogniviumdb-ba23da3bdb8ac24c",
+    "sha256": "f3a5c4422aaa2f4be2d3cca8193688af9de4e421a06c129fb32b1ca158cd332e",
+    "bytes": 573556976
+  },
+  "raw_evidence_sha256": {
+    "workspace_stdout": "cc2d434f9aa721a859c8f924af54d59dcffbdb533c344697929b4277d4f080a2",
+    "workspace_stderr": "eb261b6e64cbe06c7fa91de19c8ea49b0b55a0db2e973fb620651280460378e1",
+    "stage_journal": "23e7040cf7ea803fcfed4c5fdbef0d98781e25fd184e4ea74dbd3a831d227994",
+    "source_manifest": "0e08c7485fcbb093d808d925630fd3a21a1d2b15654bedc3b240465ec1b531f4",
+    "environment": "83f8b49d36fe4bd5a03b0771336e59b1c309844c635ed0dde52516a243c9b761",
+    "workspace_build_cargo_json": "b62b88547d47b0c93e79ba33b49dd3d93fa2b4b873113e24cf51c50de1f7650e"
+  },
+  "decision": {
+    "software_l3_pass": false,
+    "execution_ready": false,
+    "same_candidate_rerun_allowed": false
+  }
+}

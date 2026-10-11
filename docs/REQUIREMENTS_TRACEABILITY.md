@@ -17,10 +17,13 @@ full avg60最高30.60%，主机为非独占Virtual Disk，严格裁决仍为
 numeric/default false。物理HDD、双原生、规模/RSS/P99/干扰/断电及全L3/N
 开放，默认Durable，execution_ready=false，未上云/合主线/发布。
 
-下一稳定批次已按[ADR-0482](adr/0482-retention-durability-stable-batch-l3.md)
-先行设计：冻结ADR-0475～0481组合后只执行一次完整workspace/production、固定
-ARM64交叉、五SDK/C ABI/MCP、Retention 26入口及多配置E2E软件L3。当前只是
-设计，尚未启动或通过；历史期限失败与全部N门禁不因计划存在而关闭。
+稳定批次已按[ADR-0482](adr/0482-retention-durability-stable-batch-l3.md)冻结
+`98faa366`并执行一次L3：preflight/L0/strict/完整测试编译通过，workspace阶段
+以3,314通过/5失败/121忽略、退出101停止，后续全部未执行，见
+[终态](INTEGRATION_0482_VERIFICATION.md)。一个失败是设备身份长路径夹具，四个
+为Retention pause/原期限失败；不自动重跑或继承旧成绩。下一步已由
+[ADR-0483](adr/0483-l3-failure-separation-and-diagnosis.md)先行设计分层修复与
+冻结程序隔离诊断；历史失败及全部N门禁保持开放。
 
 ### 上一软件策略交付（ADR-0480当时边界）
 
@@ -981,7 +984,8 @@ production全目标/全特性构建于11:17:31 UTC退出0；SDK、C ABI及SDK/da
 | 失败代际耐久废弃 ADR-0403 | 2bf68cc9/a00d4b61先行设计，4bd4ba0e实现；新合同/组件及41项回归通过；后续6d2fc4ae默认Retention3轮各42/1忽略通过，见[耐久I/O验证](RETENTION_DURABILITY_IO_VERIFICATION.md) | 随本批次合入，新组合L3待验；旧两轮默认32通过/1失败保留，不宣称根因修复；公开控制/lease/物理协调仍开放 |
 | 有界构建阶段诊断 ADR-0404 | 9dfd5d33先设计，b00ef04b/ecb01b5b实施；共通4/实际账本4、原期限/默认37、组件/41项回归及严格/交叉/工具通过；ed4a1c29默认3轮及production CPU30对终态0，平均增量66.9627775 ns/条 | 随本批次合入，新组合L3待验；首轮Clippy及冻结漂移拒绝保留；相对简单基线增加3120.4833%，不记产品性能或旧根因关闭 |
 | 全产品生产验收 | 未完成，完整profile仍为 `execution_ready=false` | 原生ARM64/双向互换、物理HDD、真实模型质量/RSS/尾延迟、故障与24h/7d/30d长稳、独立安全门禁等仍开放 |
-| Retention耐久优化稳定批次L3 ADR-0482 | Designed：冻结ADR-0475～0481的完整workspace/production/ARM64交叉/五SDK/C ABI/MCP/26项控制客户端及多配置E2E顺序，见[设计](adr/0482-retention-durability-stable-batch-l3.md) | 尚未执行；历史期限失败不由计划关闭，失败即保留终态且不重跑同候选。全部N独立开放，默认Durable，execution_ready=false |
+| Retention L3失败分层 ADR-0483 | Designed：设备身份夹具保持128字节生产边界并改用唯一短basename；四个Retention失败复用0482冻结程序、PSI前置后各隔离一次，见[设计](adr/0483-l3-failure-separation-and-diagnosis.md) | 尚未实施；隔离通过不关闭默认并发失败，不改期限/线程/矩阵/帽。新稳定候选前不得重启L3，execution_ready=false |
+| Retention耐久优化稳定批次L3 ADR-0482 | Failed：冻结98faa366的一次链在preflight/L0/strict/测试编译通过后，workspace实际前缀3,314通过/5失败/121忽略并退出101，见[终态](INTEGRATION_0482_VERIFICATION.md)及[摘要](evidence/integration-0482-failure.json) | 一个设备身份长路径夹具失败，四个Retention pause/原期限失败；后续cross/production/SDK/ABI/MCP/E2E未执行，不继承旧成绩、不重跑同候选。默认Durable，execution_ready=false |
 | Retention可重算run真实配对 ADR-0481 | Implemented（软件L1/L2与formal）：184e60f7先设计、8b7879ec实现；testkit35/runtime18/Paged129/Engine31/HTTP3/Python8、strict Clippy、原ARM64交叉及静态门禁通过；冻结f281ffea的production三类各30对、180 actor完整，见[验证](RETENTION_RECOMPUTABLE_PAIRED_VERIFICATION.md)及[证据](evidence/retention-recomputable-paired-0481.json) | 四表68次run sync与metadata差分被30次实际证明；external CI全负且P95改善64.80%，但两个无run控制组及PSI资格失败，numeric/default false。HDD/双原生/规模/RSS/P99/断电/L3/N开放，默认Durable，execution_ready=false |
 | Retention可重算中间run ADR-0480 | Implemented（软件L1/L2）：7c5af3e0先设计、ac667381实现；External Sort47/fault4/Retention Paged129/Engine5/CLI3通过，strict Clippy、原ARM64交叉及静态门禁通过，见[验证](RETENTION_RECOMPUTABLE_RUNS_VERIFICATION.md) | 默认Durable与旧摘要/故障语义不变；显式Recomputable只供固定authority全量重建，精确sync/skip及摘要绑定。0481已完成production 30对但因控制组/PSI未获数值资格；物理HDD/双原生/规模/RSS/P99/断电及L3/N开放，默认false，execution_ready=false |
 | Retention外排同步归因 ADR-0479 | Implemented（诊断）：37c3e0f3先设计、7b1f6956实现；新9/复用22工具合同、静态门禁及实际普通production六臂通过，Rust源码相对受测f71ed3ef为空，见[记录](RETENTION_EXTERNAL_SYNC_ATTRIBUTION.md) | 外排每臂4 workspace/68 run sync，累计12.629/14.451秒；只证明本次高压trace的路径和量级，不是性能认证。后续0480已交付显式Recomputable软件路径但未获默认资格；默认Durable/Immediate及全部硬件/L3/N门禁开放 |
