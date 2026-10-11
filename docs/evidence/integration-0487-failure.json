@@ -1,0 +1,96 @@
+{
+  "schema": 1,
+  "kind": "stable-pressure-admitted-software-l3-failure",
+  "product_revision": "17ee06f8821e5db0c32f4d6c5088bf0f7631079c",
+  "product_tree": "13c4b32c66521c884000f1af74169c446706f6b2",
+  "control_revision": "919effb9a091623f061d047dda5bbc926642455d",
+  "control_tree": "7230921c11a52c6c8ed6392b5238193b2a02c9a2",
+  "admission": {
+    "evidence_root_basename": "admission.MZTYVHWX",
+    "launcher_sha256": "c3f72a03509d984f7c1b02d22226700d50ba8f94fe496db9c97d11cb4e62b064",
+    "started_utc": "2026-10-11T22:38:28Z",
+    "admitted_utc": "2026-10-11T22:39:18Z",
+    "wait_seconds": 50,
+    "qualifying_samples": [
+      {"avg10_percent": 1.11, "avg60_percent": 4.28},
+      {"avg10_percent": 2.76, "avg60_percent": 4.18},
+      {"avg10_percent": 1.44, "avg60_percent": 3.68}
+    ],
+    "stage_journal_sha256": "9bc77170e35322e2276d6cf3916f88509f5ab5fb152b506a9c39c414a121d260",
+    "evidence_manifest_sha256": "d3dde3502f8379ca86013bdac5b1314f8c3fed870cd98598087a275e236ce757"
+  },
+  "runner": {
+    "evidence_root_basename": "software.mMo7Hktz",
+    "sha256": "6d032eced78c295dd6376454dfa235729b668838ab8dbc8a3976eecfa857d488",
+    "started_utc": "2026-10-11T22:39:20Z",
+    "terminal_utc": "2026-10-11T22:49:54Z",
+    "terminal_exit": 101,
+    "preflight_io_full_avg10_percent": 2.99,
+    "preflight_io_full_avg60_percent": 3.89
+  },
+  "completed_stages": [
+    "preflight",
+    "loopback-probe",
+    "fmt",
+    "architecture",
+    "formal-docs",
+    "gate-tools",
+    "strict-clippy",
+    "workspace-build"
+  ],
+  "failed_stage": {
+    "name": "workspace-tests",
+    "exit": 101,
+    "wall_seconds": 599.267,
+    "minimum_available_bytes": 210155806720,
+    "completed_harness_results": {
+      "result_lines": 100,
+      "passed": 1861,
+      "failed": 1,
+      "ignored": 45
+    },
+    "failed_harness": {
+      "package": "cognivium-retention-paged",
+      "passed": 128,
+      "failed": 1,
+      "ignored": 0,
+      "wall_seconds": 49.49
+    },
+    "failure": {
+      "test": "factory::build_tests::recovery::actual_build_scope_expiry_keeps_debt_recoverable_without_extending_the_old_deadline",
+      "assertion": "source.calls > 4",
+      "observed_source_calls": 4,
+      "product_error": "IO_OPERATION_DEADLINE",
+      "classification": "test injection point was not reached inside its one-second wall-clock window"
+    }
+  },
+  "not_executed": [
+    "arm64-cross",
+    "production-build",
+    "production-artifacts",
+    "all-sdk-abi-mcp",
+    "retention-publication-legacy",
+    "eight-daemon-e2e",
+    "mcp-e2e",
+    "final-verify"
+  ],
+  "frozen_test_binary": {
+    "path_basename": "cognivium_retention_paged-381f263b10139c00",
+    "sha256": "01b477fa6eb6df874f93260faf78b0d03003c864d7b08036da49bba12e1076c5",
+    "bytes": 67626192
+  },
+  "raw_evidence_sha256": {
+    "workspace_stdout": "222e10c0c016f947f79a9a9f111c60924fb4e4630c644f7571fd0d0976258c57",
+    "workspace_stderr": "95aee7f1b049987cea2eb713dbe92d012c287c6ce5bbf040a2397a7ad26c8b21",
+    "stage_journal": "018c8de9adecf0a2cc0e2ff7d50ec4540ac4d8d73aa8d162ef40d6223f561345",
+    "environment": "e3340bdb57311e402ab47093462c4194a0763edcda87792ae45600f09421ee25",
+    "source_manifest": "c1f64da49be776c830a87a5e65366e6fb4acfd5c8dad62a1fdd238395cddaa36",
+    "evidence_manifest": "4fc358609ac79fdf9934a1c9cbd16dec8edd5a3171d37efe1d59a37d3891826b"
+  },
+  "decision": {
+    "software_l3_pass": false,
+    "execution_ready": false,
+    "product_deadline_relaxed": false,
+    "same_evidence_resume_allowed": false
+  }
+}

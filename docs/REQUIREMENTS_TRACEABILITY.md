@@ -25,6 +25,15 @@
 [ADR-0487](adr/0487-stable-pressure-admission-for-software-l3.md)先由同一获准进程
 等待三个连续达标样本，再无间隙`exec`全新runner；5%阈值和完整范围均不放宽。
 
+ADR-0487 launcher实际等待50秒并连续三次达标，新runner的preflight、loopback、
+L0、strict及完整编译通过；workspace默认并发599.267秒后以1,861通过/1失败/
+45忽略的前缀终止。唯一失败是Paged Retention测试在1秒原期限内尚未抵达预定
+第5次scan，产品已正确返回`IO_OPERATION_DEADLINE`；后续全部未执行，见
+[终态](INTEGRATION_0487_VERIFICATION.md)。下一步按
+[ADR-0488](adr/0488-paged-retention-test-load-admission.md)先用冻结程序开启既有
+阶段trace隔离一次，再决定完整crate物理构建test-only FIFO准入；不增加产品或
+测试deadline，不续接0487。
+
 此前[ADR-0483](adr/0483-l3-failure-separation-and-diagnosis.md)完成长路径
 test-only夹具修复及四项冻结程序隔离，[ADR-0484](adr/0484-retention-intensive-test-admission.md)
 实现容量2的有界FIFO测试准入并在默认并发Retention L2取得138通过/0失败/
