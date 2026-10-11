@@ -41,8 +41,10 @@ runner、工具、环境、源码manifest和各阶段stdout/stderr均记录SHA-2
 5. production全workspace/all-target/all-feature构建并绑定daemon/MCP程序SHA；
 6. 五语言SDK、C ABI和MCP合同；
 7. 五SDK真实daemon E2E、Retention 26项客户端、publication fault及legacy writer；
-8. normal/zstd/lz4/portable/portable-zstd/portable-lz4/row-group-cache/strict-deletion
-   八配置daemon E2E与MCP E2E；
+8. normal/zstd/lz4/portable/portable-zstd/portable-lz4/filtered/filtered-portable
+   八配置daemon E2E与MCP E2E；其中压缩配置以1-byte row-group cache强制覆盖
+   受限缓存路径，filtered两配置同时覆盖4 KiB WAL segment、blocked-bloom-12
+   point filter及1-byte row-group cache；本轮不虚构独立strict-deletion配置；
 9. 最终`verify.sh`及源码/工具/程序身份复核。
 
 同一阶段失败即保存真实终态并停止，后续标未执行；不得自动重跑、续接旧0482
