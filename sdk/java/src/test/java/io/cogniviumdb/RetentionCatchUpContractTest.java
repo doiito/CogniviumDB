@@ -8,7 +8,6 @@ import java.nio.file.Paths;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import static io.cogniviumdb.TransportTestSupport.*;
-import static io.cogniviumdb.TransportSpiContractTest.client;
 import static io.cogniviumdb.TransportSpiContractTest.reply;
 import static io.cogniviumdb.RetentionTestJson.json;
 
@@ -17,6 +16,9 @@ public final class RetentionCatchUpContractTest {
     private static final String TOKEN = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     private static Map<String,Object> fixture;
     private RetentionCatchUpContractTest() {}
+    private static CogniviumClient client(HttpTransport transport) throws ClientException {
+        return new CogniviumClient(ClientConfig.builder("https://example.invalid","contract-token").build(),transport);
+    }
     @SuppressWarnings("unchecked") private static Map<String,Object> map(Object value) { return (Map<String,Object>)value; }
     private static Map<String,Object> session() throws ClientException {
         return JsonObjectParser.parseExact(bytes(json(fixture.get("session_response"))));
@@ -52,6 +54,20 @@ public final class RetentionCatchUpContractTest {
         if (arguments.length != 1) { throw new AssertionError("shared catch-up golden required"); }
         fixture = JsonObjectParser.parseExact(Files.readAllBytes(Paths.get(arguments[0])));
         RetentionCatchUpSurfaceTest.main(new String[0]);
+        check("catch-up-default-delegation-and-exact-cap", () -> {
+            Recording stub = new Recording();
+            try (CogniviumClient client = client(stub)) {
+                RetentionCatchUpSessionRequest session = new RetentionCatchUpSessionRequest(TOKEN);
+                stub.result=reply(200,replyBody(0),null); client.catchUpRetentionGeneration(new RetentionCatchUpRequest(MAX));
+                stub.result=reply(200,replyBody(1),null); client.retentionCatchUpStatus(session);
+                stub.result=reply(200,replyBody(2),null); client.advanceRetentionCatchUpSession(session);
+                stub.result=reply(200,replyBody(3),null); client.activateRetentionCatchUpSession(new RetentionCatchUpSessionSwitchRequest(TOKEN,null),"key");
+                stub.result=reply(200,replyBody(4),null); client.rollbackRetentionCatchUpSession(new RetentionCatchUpSessionSwitchRequest(TOKEN,BigInteger.ONE),"key");
+                stub.result=reply(200,replyBody(5),null); client.refreshRetentionCatchUpSession(session);
+                String cancel=replyBody(6);stub.result=reply(200,cancel+repeat(" ",4096-cancel.length()),null);client.cancelRetentionCatchUpSession(session);
+                equal(7,stub.calls.get());
+            }
+        });
         for (int action = 0; action < 7; action++) {
             final int current = action;
             check("catch-up-seven-golden-"+action, () -> golden(current));
@@ -112,8 +128,9 @@ public final class RetentionCatchUpContractTest {
             equal("/v1/retention/catch-up"+new String[] {"","/status","/advance","/activate","/rollback","/refresh","/cancel"}[action],stub.observed.pathAndQuery());
             String name = action == 0 ? "prepare_request" : action == 3 ? "activate_request" : action == 4 ? "rollback_request" : "session_request";
             equal(fixture.get(name),JsonObjectParser.parseExact(stub.observed.body()));
-            equal(action == 3 || action == 4 ? "stable-key" : null,stub.observed.headers().get("Idempotency-Key"));
-            equal(null,stub.observed.headers().get("X-Cognivium-Approval-Authorization"));
+            if (action == 3 || action == 4) { equal("stable-key",stub.observed.headers().get("Idempotency-Key")); }
+            else if (stub.observed.headers().containsKey("Idempotency-Key")) { throw new AssertionError("unexpected replay key"); }
+            if (stub.observed.headers().containsKey("X-Cognivium-Approval-Authorization")) { throw new AssertionError("unexpected approval"); }
             if (value instanceof RetentionCatchUpSessionResponse) { equal(TOKEN,((RetentionCatchUpSessionResponse)value).session()); }
             if (value instanceof RetentionWriteResponse) { equal(MAX,((RetentionWriteResponse)value).generation()); equal(MAX,((RetentionWriteResponse)value).commitSeq()); }
             if (value instanceof RetentionCatchUpResponse) { equal(RetentionLifecycleState.ACTIVE,((RetentionCatchUpResponse)value).state()); }

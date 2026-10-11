@@ -2,6 +2,7 @@
 use super::{Daemon, Duration, Path, PathBuf, fixture};
 use std::process::Command;
 
+mod catch_up;
 mod core;
 mod reclamation;
 mod scrub;

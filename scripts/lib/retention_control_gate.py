@@ -35,6 +35,7 @@ CASES = tuple(PREFIX + suffix for suffix in (
     "catch_up::actual_daemon_complete_sessions_prepared_switches_audit_cancel_and_term_receipt_recovery",
     "client_mcp::catch_up::actual_sdk_mcp_catch_up_suffix_consumers_cancel_audit_and_original_term_confirmation",
     "sdk_languages::catch_up::actual_python_sync_async_typescript_catch_up_consumers_cancel_and_original_term_confirmation",
+    "sdk_native_languages::catch_up::actual_go_java_catch_up_suffix_handoff_cancel_audit_and_original_term_confirmation",
 ))
 MAX_OUTPUT_BYTES = 2 * 1024 * 1024
 SUMMARY = re.compile(

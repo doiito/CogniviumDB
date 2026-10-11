@@ -46,16 +46,16 @@ class RetentionControlResultTests(unittest.TestCase):
                 f"test {name} ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; "
                 "0 measured; 747 filtered out; finished in 2.05s\n")
 
-    def test_closed_inventory_accepts_all_twenty_five_distinct_contracts(self):
-        self.assertEqual(len(gate.CASES), 25)
-        self.assertEqual(len(set(gate.CASES)), 25)
+    def test_closed_inventory_accepts_all_twenty_six_distinct_contracts(self):
+        self.assertEqual(len(gate.CASES), 26)
+        self.assertEqual(len(set(gate.CASES)), 26)
         gate.verify_inventory("\n".join(name + ": test" for name in reversed(gate.CASES)))
 
     def test_fresh_scrub_process_is_bound_to_the_same_actual_daemon(self):
         self.assertTrue(gate.CASES[14].endswith("scrub::actual_daemon_fresh_scrub_permissions_tamper_readonly_effects_and_term_restart"))
         script = (ROOT / "scripts/test-retention-control-clients.sh").read_text()
         self.assertEqual(script.count('export COGNIVIUM_RETENTION_SCRUB_DAEMON="$daemon"'), 1)
-        self.assertIn('test "$ordinal" = 25', script)
+        self.assertIn('test "$ordinal" = 26', script)
 
     def test_full_http_catch_up_session_uses_the_same_regular_daemon(self):
         self.assertTrue(gate.CASES[22].endswith("catch_up::actual_daemon_complete_sessions_prepared_switches_audit_cancel_and_term_receipt_recovery"))
@@ -188,6 +188,19 @@ class RetentionControlResultTests(unittest.TestCase):
 
 
 class RetentionProductBuildTests(unittest.TestCase):
+    def test_native_catch_up_binds_actual_go_java_and_regular_daemon(self):
+        script = (ROOT / "scripts/test-retention-control-clients.sh").read_text()
+        consumer = (ROOT / "src/api/retention/tests/process/sdk_native_languages/catch_up.rs").read_text()
+        self.assertEqual(gate.CASES[25], gate.PREFIX + "sdk_native_languages::catch_up::actual_go_java_catch_up_suffix_handoff_cancel_audit_and_original_term_confirmation")
+        for suffix in ("DAEMON", "GO", "JAVA", "JAVA_CLASSES"):
+            name = "COGNIVIUM_RETENTION_NATIVE_CATCH_UP_" + suffix
+            self.assertIn(name, script)
+            self.assertIn(name, consumer)
+        self.assertIn('catch-up; do', script)
+        self.assertIn('"$evidence/go-catch-up-live"', script)
+        self.assertIn('RetentionCatchUpLiveTest.class', consumer)
+        self.assertIn('name: "native-catch"', consumer)
+
     def artifacts(self, profile="dev"):
         return [{"reason":"compiler-artifact", "package_id":f"local#{name}@1",
                  "manifest_path":f"/source/{name}/Cargo.toml", "target":{"name":name,"kind":["bin"]},
