@@ -1,6 +1,6 @@
 # ADR-0488：Paged Retention测试负载准入
 
-- 日期：2026-10-12；状态：A隔离诊断通过，B已授权尚未实施
+- 日期：2026-10-12；状态：A隔离诊断与B实现/L2验收均通过
 - 输入：ADR-0487 workspace唯一失败及冻结程序`01b477fa...1076c5`
 - 原则：保持生产deadline与默认libtest并发，消除test-only注入点的负载竞态
 
@@ -61,3 +61,26 @@ resident/external恢复均完成，原operation收据没有续期。该结果证
 runner、stage journal、stdout/stderr及全部证据哈希见
 [诊断记录](../PAGED_RETENTION_TEST_ADMISSION_DIAGNOSIS.md)和
 [结构化证据](../evidence/paged-retention-test-admission-diagnosis-0488.json)。
+
+## B实施终态
+
+实现`4c5849af`在`retention-paged`测试构建内新增81行共通准入模块，以
+`cognivium-testkit::ConcurrencyGate`建立容量1、最多64个等待者、最长等待
+600秒的FIFO域。`Fixture`把permit放在物理资源字段之后，使store、scratch和
+临时目录先销毁、permit最后释放；独立external/resident/publication测试则在
+最外层生命周期取得一次。依赖仅为dev-dependency，生产依赖图、deadline、
+数据样本、资源帽及默认libtest并发均未改变。
+
+原精确测试以原1秒期限1通过/0失败；默认并发全库一次取得129单元测试和2个
+契约测试通过/0失败。日志含129次admit和129次release，ticket严格为0～128，
+覆盖35个唯一测试线程；65次竞争，peak active固定为1、peak waiting为31，
+无超时、queue full或release snapshot错误。测试开始时主机I/O PSI full
+avg10/avg60已为28.43%/17.12%，结束时为61.07%/60.68%，原截止时间测试仍
+通过，证明crate内并发物理构建干扰已经按设计隔离。
+
+testkit 41项、整仓all-target/all-feature strict Clippy、固定GCC 14.2.0的
+ARM64全工作区交叉检查、架构/3000行/Rust 1.98.1/API授权及正式文档门禁均
+通过。完整记录见[验证记录](../PAGED_RETENTION_TEST_LOAD_ADMISSION_VERIFICATION.md)
+和[结构化证据](../evidence/paged-retention-test-load-admission-0488.json)。该L2
+结果授权设计新完整L3，但不改写0487失败、不得拼接旧阶段，也不关闭任何物理
+HDD、原生双架构、性能、安全或长稳N门禁；`execution_ready=false`。

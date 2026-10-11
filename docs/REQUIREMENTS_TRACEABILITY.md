@@ -2,7 +2,7 @@
 
 状态：Living document。每个 `Complete` 必须同时有实现、自动化测试和运维边界；只有 SPI 或设计不得标记完成。
 
-## 当前状态摘要（2026-10-11）
+## 当前状态摘要（2026-10-12）
 
 最新软件组合批次按[ADR-0485](adr/0485-retention-test-admission-stable-batch-l3.md)
 冻结`17ee06f8`并执行一次：preflight/L0/strict/完整测试编译通过，workspace
@@ -38,7 +38,14 @@ ADR-0488 A已复用0487冻结程序一次隔离通过：resident/external分别�
 尚余989,806/958,890 us时抵达第5次scan，均等到原期限到期、返回
 `IO_OPERATION_DEADLINE`并完成恢复；1通过/0失败，见
 [诊断记录](PAGED_RETENTION_TEST_ADMISSION_DIAGNOSIS.md)。由此确认完整harness
-负载竞态并授权B的crate内test-only FIFO准入；尚未实施或关闭0487失败。
+负载竞态并授权B的crate内test-only FIFO准入。B现已由`4c5849af`实施：容量1、
+有界FIFO、RAII和129次fixture级准入均只存在于测试构建；原1秒精确项通过，
+默认并发Paged Retention取得129单元测试及2契约测试通过/0失败，ticket
+0～128、peak active1/waiting31，见
+[验证记录](PAGED_RETENTION_TEST_LOAD_ADMISSION_VERIFICATION.md)。testkit 41、
+整仓strict Clippy、规定GCC 14.2.0 ARM64全工作区交叉和静态门禁均通过；这只
+关闭新候选的相关L2并授权设计全新L3，不改变0487失败或全部开放N门禁，
+`execution_ready=false`。
 
 此前[ADR-0483](adr/0483-l3-failure-separation-and-diagnosis.md)完成长路径
 test-only夹具修复及四项冻结程序隔离，[ADR-0484](adr/0484-retention-intensive-test-admission.md)
