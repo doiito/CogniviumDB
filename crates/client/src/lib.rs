@@ -5,6 +5,7 @@ mod config;
 mod endpoint;
 mod error;
 mod operations;
+mod retention_catch_up;
 mod retention_contract;
 mod retention_endpoint;
 mod retention_read;
@@ -18,6 +19,11 @@ pub use client::{ApiResponse, Client, RequestOptions};
 pub use config::{ClientConfig, ClientConfigBuilder};
 pub use endpoint::{Endpoint, HttpMethod};
 pub use error::{ClientError, ServerError, TransportFailure};
+pub use retention_catch_up::{
+    RetentionCatchUpCancelled, RetentionCatchUpRequest, RetentionCatchUpResponse,
+    RetentionCatchUpSessionId, RetentionCatchUpSessionRequest, RetentionCatchUpSessionResponse,
+    RetentionCatchUpSessionSwitchRequest,
+};
 pub use retention_read::{
     RetentionCatalogContinuation, RetentionGenerationMetadata, RetentionGenerationsRequest,
     RetentionGenerationsResponse, RetentionHealthResponse, RetentionLifecycleState,

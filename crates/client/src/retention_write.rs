@@ -95,7 +95,7 @@ impl Client {
         .await
     }
 
-    async fn retention_write(
+    pub(crate) async fn retention_write(
         &self,
         endpoint: Endpoint,
         request: &impl Serialize,

@@ -129,6 +129,20 @@ impl CogniviumMcpServer {
 
         let operation = async {
             match request.name.as_ref() {
+                crate::capabilities::RETENTION_CATCH_UP_TOOL
+                | crate::capabilities::RETENTION_CATCH_UP_STATUS_TOOL
+                | crate::capabilities::RETENTION_CATCH_UP_ADVANCE_TOOL
+                | crate::capabilities::RETENTION_CATCH_UP_ACTIVATE_TOOL
+                | crate::capabilities::RETENTION_CATCH_UP_ROLLBACK_TOOL
+                | crate::capabilities::RETENTION_CATCH_UP_REFRESH_TOOL
+                | crate::capabilities::RETENTION_CATCH_UP_CANCEL_TOOL => {
+                    crate::retention_catch_up::dispatch(
+                        &self.adapter,
+                        request.name.as_ref(),
+                        arguments,
+                    )
+                    .await
+                }
                 RETENTION_ACTIVATE_TOOL | RETENTION_ROLLBACK_TOOL => {
                     crate::retention_switch::dispatch(
                         &self.adapter,

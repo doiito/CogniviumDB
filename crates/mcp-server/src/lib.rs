@@ -3,6 +3,7 @@
 mod admission;
 mod json_frame;
 mod lifetime;
+mod retention_catch_up;
 mod retention_contract;
 mod retention_read;
 mod retention_reclamation;
