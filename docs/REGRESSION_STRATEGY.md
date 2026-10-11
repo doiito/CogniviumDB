@@ -165,6 +165,15 @@ ADR-0471接通Rust SDK/MCP追平七helper，inventory现24。先旧surface反例
 workspace/production/全24。文档收尾仅做L0及受影响门禁工具核验；全24/
 全部SDK/production留稳定L3，原native失败/慢尾及全部N继续开放。
 
+ADR-0472接通Python sync/async与TypeScript七helper，inventory现25。L1实际
+旧surface反例后精确收敛，稳定候选一次两语言完整模块/strict/可复现包/
+离线安装及四普通daemon链通过，431不同合同（51新/380相关），见
+[记录](RETENTION_LANGUAGE_CATCH_UP_VERIFICATION.md)。TS坏数字夹具只修其
+target，复用Python已过40项并续未执行检查；root只重编译cfg(test)/相关
+strict/default/原cross/static。生产diff为空/SHA复用普通daemon及原Cargo
+产品流，不重复Rust/MCP/native全库、workspace/production/全25；文档后只
+验证受影响包/静态，行为证据保留。全25/全SDK/L3和原全部N仍开放。
+
 现行verify.sh是完整产品验证入口，不适合作为每次小改动的默认命令；ci.yml
 仍对每次push和PR执行完整双原生quality。[已记录的一轮](INTEGRATION_0401_VERIFICATION.md)
 workspace执行62分49秒、production构建57分47秒，足以说明重型反馈成本。

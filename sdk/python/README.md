@@ -47,6 +47,38 @@ inference or authority fallback. Existing server-side stage I/O and deadline lim
 
 ## Retention administrative reads
 
+### Bounded catch-up sessions
+
+Both synchronous and asynchronous clients expose `catch_up_retention_generation`,
+`retention_catch_up_status`, `advance_retention_catch_up_session`,
+`activate_retention_catch_up_session`, `rollback_retention_catch_up_session`,
+`refresh_retention_catch_up_session` and `cancel_retention_catch_up_session`.
+Use a dedicated system credential with `retention.manage`.
+
+```python
+from cogniviumdb import RetentionCatchUpRequest, RetentionCatchUpSessionRequest
+
+prepared = client.catch_up_retention_generation(RetentionCatchUpRequest(1))
+locator = RetentionCatchUpSessionRequest(prepared.session)
+advanced = client.advance_retention_catch_up_session(locator)
+released = client.cancel_retention_catch_up_session(locator)
+```
+
+Generation 1 must already be Ready/Active/Retired. Models are frozen and integers exact;
+session fields are hidden from model repr. The default server session has one original
+30-second absolute deadline and cumulative budget: no refill, renewal, retry or automatic
+cancel on client close. AsyncClient has the same methods, each awaited. Only the two
+durable switches require `idempotency_key` and an explicit `expected_active` in
+`RetentionCatchUpSessionSwitchRequest` (None is valid only for activate).
+Do not log session or treat it as a credential or durable lease. Unknown/consumed/expired/
+server-restarted locators return 404. Before dispatching a switch save its original
+generation, complete initial limits, CAS, key and scope semantics. If the result is unknown,
+explicitly confirm through the ordinary activate/rollback method using those original
+parameters; it can complete a not-yet-committed operation. Do not replace the key or retry
+the consumed session. Cancellation does not undo an already-dispatched commit.
+
+### Catalog and health
+
 Use a dedicated credential with `retention.read` and `system` scope. Both `Client` and
 `AsyncClient` provide typed `retention_generations`, `retention_generation` and
 `retention_health`. All u64 fields are exact Python integers; results are frozen models.

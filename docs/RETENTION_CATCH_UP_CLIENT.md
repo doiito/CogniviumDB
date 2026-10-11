@@ -1,8 +1,9 @@
 # Rust SDK与MCP追平会话
 
 七个入口共享[HTTP会话合同](RETENTION_HTTP_CATCH_UP.md)，要求真正system scope
-及`retention.manage`。Rust SDK/MCP已专项交付，Python/TypeScript/Go/Java的
-追平helper尚待接线；不是全部管理面或全产品生产认证完成。
+及`retention.manage`。Rust SDK/MCP已专项交付，Python/TypeScript也已
+[接线](RETENTION_LANGUAGE_CATCH_UP.md)，Go/Java追平helper尚待实现；不是
+全部管理面或全产品生产认证完成。
 
 ## Rust
 

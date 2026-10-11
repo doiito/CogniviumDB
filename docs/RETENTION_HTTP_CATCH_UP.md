@@ -4,7 +4,8 @@ HTTP现在可以跨请求真正持有Ready/Active/Retired候选，再推进、�
 这不是把观察报告当成可恢复实例。七个入口已实现，HTTP单元和普通daemon
 专项通过；关联L2有一个构建期限回归失败尚未关闭，不能视为完整验收或
 生产就绪，见[验证与失败](RETENTION_HTTP_CATCH_UP_VERIFICATION.md)。Rust SDK/
-MCP七helper现已[专项接线](RETENTION_CATCH_UP_CLIENT.md)，其他四语言尚待实现。
+MCP七helper现已[专项接线](RETENTION_CATCH_UP_CLIENT.md)，Python同步/异步与
+TypeScript也已[专项交付](RETENTION_LANGUAGE_CATCH_UP.md)，Go/Java尚待实现。
 原生调用见[指南](RETENTION_NATIVE_CATCH_UP.md)。
 
 ## 调用顺序

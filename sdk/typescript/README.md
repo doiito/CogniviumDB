@@ -47,6 +47,36 @@ stage I/O and deadline limits still apply.
 
 ## Retention administrative reads
 
+### Bounded catch-up sessions
+
+`catchUpRetentionGeneration`, `retentionCatchUpStatus`, `advanceRetentionCatchUpSession`,
+`activateRetentionCatchUpSession`, `rollbackRetentionCatchUpSession`,
+`refreshRetentionCatchUpSession` and `cancelRetentionCatchUpSession` require a dedicated
+system credential with `retention.manage`. For an already Ready/Active/Retired generation:
+
+```typescript
+const original = { generation: 1n, limits: { maximumTailCommits: 16 } };
+const prepared = await client.catchUpRetentionGeneration(original);
+const locator = { session: prepared.session };
+const advanced = await client.advanceRetentionCatchUpSession(locator);
+const released = await client.cancelRetentionCatchUpSession(locator);
+```
+
+Closed readonly requests are snapshotted before await; observations and envelopes are
+frozen, with exact bigint u64 fields. Resource budgets require bigint; deadlineMs and
+maximumTailCommits are bounded numbers. Do not pass unsafe Number values or log session.
+The server owns one original finite deadline (30 seconds by default) and cumulative
+budget: no renewal, refill, hidden retry or automatic cancellation on client close.
+Only durable switches require `{ idempotencyKey }` and explicit `expectedActive` in
+the request (null is valid only for activate). Save original generation, complete initial
+limits, CAS, key and scope semantics before dispatch. An uncertain result is explicitly
+confirmed through ordinary activate/rollback with those parameters; that call can complete
+a not-yet-committed operation, not merely read status. Do not replace the key or reuse a
+consumed session. Cancellation cannot undo an already-dispatched commit. Unknown/consumed/
+expired/server-restarted locators return 404; they are not credentials or durable leases.
+
+### Catalog and health
+
 Use a dedicated credential with `retention.read` and `system` scope. Typed
 `retentionGenerations`, `retentionGeneration` and `retentionHealth` decode integer JSON
 directly to exact `bigint` values; do not route these reads through generic JSON helpers.
