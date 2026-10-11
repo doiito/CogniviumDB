@@ -46,16 +46,16 @@ class RetentionControlResultTests(unittest.TestCase):
                 f"test {name} ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; "
                 "0 measured; 747 filtered out; finished in 2.05s\n")
 
-    def test_closed_inventory_accepts_all_twenty_one_distinct_contracts(self):
-        self.assertEqual(len(gate.CASES), 21)
-        self.assertEqual(len(set(gate.CASES)), 21)
+    def test_closed_inventory_accepts_all_twenty_two_distinct_contracts(self):
+        self.assertEqual(len(gate.CASES), 22)
+        self.assertEqual(len(set(gate.CASES)), 22)
         gate.verify_inventory("\n".join(name + ": test" for name in reversed(gate.CASES)))
 
     def test_fresh_scrub_process_is_bound_to_the_same_actual_daemon(self):
         self.assertTrue(gate.CASES[14].endswith("scrub::actual_daemon_fresh_scrub_permissions_tamper_readonly_effects_and_term_restart"))
         script = (ROOT / "scripts/test-retention-control-clients.sh").read_text()
         self.assertEqual(script.count('export COGNIVIUM_RETENTION_SCRUB_DAEMON="$daemon"'), 1)
-        self.assertIn('test "$ordinal" = 21', script)
+        self.assertIn('test "$ordinal" = 22', script)
 
     def test_fresh_scrub_sdk_mcp_process_uses_the_same_regular_product_binaries(self):
         self.assertTrue(gate.CASES[15].endswith("client_mcp::scrub::actual_sdk_mcp_fresh_scrub_permissions_limits_tamper_raw_duplicates_and_term_restart"))
@@ -83,7 +83,7 @@ class RetentionControlResultTests(unittest.TestCase):
             'COGNIVIUM_RETENTION_NATIVE_SCRUB_JAVA_CLASSES="$evidence/classes"',
         ]:
             self.assertEqual(script.count(binding), 1)
-        self.assertIn('for kind in read write switch scrub; do', script)
+        self.assertIn('for kind in read write switch scrub reclamation; do', script)
         self.assertIn('export CC=/usr/local/gcc-14.2.0/bin/gcc CXX=/usr/local/gcc-14.2.0/bin/g++', script)
 
     def test_terminal_lifecycle_uses_same_regular_daemon_without_replacing_old_cases(self):
@@ -104,6 +104,17 @@ class RetentionControlResultTests(unittest.TestCase):
             'COGNIVIUM_RETENTION_LANGUAGE_TERMINAL_SDK_ROOT="$evidence/sdk"',
             'COGNIVIUM_RETENTION_LANGUAGE_TERMINAL_PYTHON="$(command -v python3)"',
             'COGNIVIUM_RETENTION_LANGUAGE_TERMINAL_NODE="$(command -v node)"',
+        ]:
+            self.assertEqual(script.count(binding), 1)
+
+    def test_terminal_native_languages_bind_current_compiled_programs(self):
+        self.assertTrue(gate.CASES[21].endswith("sdk_native_languages::reclamation::actual_go_java_plan_reclaim_discard_audit_and_term_replay"))
+        script = (ROOT / "scripts/test-retention-control-clients.sh").read_text()
+        for binding in [
+            'COGNIVIUM_RETENTION_NATIVE_TERMINAL_DAEMON="$daemon"',
+            'COGNIVIUM_RETENTION_NATIVE_TERMINAL_GO="$evidence/go-reclamation-live"',
+            'COGNIVIUM_RETENTION_NATIVE_TERMINAL_JAVA="$(command -v java)"',
+            'COGNIVIUM_RETENTION_NATIVE_TERMINAL_JAVA_CLASSES="$evidence/classes"',
         ]:
             self.assertEqual(script.count(binding), 1)
 
