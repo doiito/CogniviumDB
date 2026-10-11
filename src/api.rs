@@ -52,6 +52,7 @@ const QUERY_FAILURE_DETAIL_KEY: &str = "query_receipt_v1";
 
 #[derive(Debug, Clone)]
 pub(crate) struct AppState {
+    retention_sessions: retention::catch_up::SessionManager,
     pub(crate) db: Arc<Database>,
     pub(crate) authorizer: SharedAuthorizer,
     readiness: Option<Arc<AtomicBool>>,
@@ -86,6 +87,7 @@ fn router_with_authorizer_and_readiness(
     readiness: Option<Arc<AtomicBool>>,
 ) -> Router {
     let state = AppState {
+        retention_sessions: Default::default(),
         db,
         authorizer,
         readiness,

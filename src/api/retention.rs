@@ -21,6 +21,7 @@ use super::{ApiError, AppState};
 use crate::Error;
 
 mod build;
+pub(super) mod catch_up;
 mod dispatch;
 mod failure;
 mod plan;
@@ -31,6 +32,13 @@ mod write;
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
+        .route("/v1/retention/catch-up", post(catch_up::prepare))
+        .route("/v1/retention/catch-up/status", post(catch_up::status))
+        .route("/v1/retention/catch-up/advance", post(catch_up::advance))
+        .route("/v1/retention/catch-up/refresh", post(catch_up::refresh))
+        .route("/v1/retention/catch-up/cancel", post(catch_up::cancel))
+        .route("/v1/retention/catch-up/activate", post(catch_up::activate))
+        .route("/v1/retention/catch-up/rollback", post(catch_up::rollback))
         .route(
             "/v1/retention/generations",
             get(generations).post(write::register_generation),

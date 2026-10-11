@@ -1,9 +1,8 @@
 use super::super::tests::{fixture::*, reopen, reopen_readonly};
 use super::*;
 use cognivium_common::ResourceBudget;
-use cognivium_index_api::{ArtifactKey, ArtifactStore};
 use cognivium_retention_control_api::{RetentionLifecycleState, RetentionSwitchRequest};
-use cognivium_types::{CommitSeq, Generation, IndexId, TenantId};
+use cognivium_types::{CommitSeq, Generation, TenantId};
 use std::time::Duration;
 
 mod admission;
@@ -43,27 +42,7 @@ fn claim(
     db: &Database,
     generation: u64,
 ) -> cognivium_common::Result<Box<dyn cognivium_index_api::ArtifactReclamationClaim + '_>> {
-    let record = db
-        .state
-        .read()
-        .unwrap()
-        .catalog
-        .retention_catalog
-        .get(Generation(generation))
-        .unwrap()
-        .unwrap();
-    db.artifact_store.claim_reclamation(
-        &ArtifactKey {
-            index_id: IndexId::parse("retention").unwrap(),
-            generation: Generation(generation),
-        },
-        &record.artifact.unwrap().manifest_digest,
-        &mut ResourceBudget::new(
-            1000,
-            16 * 1024 * 1024,
-            Deadline::after(Duration::from_secs(5)),
-        ),
-    )
+    claim_generation(db, generation)
 }
 
 fn due(provider: &dyn cognivium_retention_api::delta::RetentionMutableProvider) -> Vec<String> {

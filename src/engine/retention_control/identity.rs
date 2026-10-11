@@ -13,6 +13,10 @@ impl std::fmt::Debug for RetentionManageScope {
 }
 
 impl RetentionManageScope {
+    pub(crate) fn fingerprint(&self) -> [u8; 32] {
+        self.digest
+    }
+
     pub fn new(subject: &str, policy_generation: u64, context: [u8; 32]) -> Result<Self> {
         if subject.is_empty()
             || subject.len() > 128

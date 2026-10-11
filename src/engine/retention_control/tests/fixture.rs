@@ -133,3 +133,31 @@ pub(crate) fn pin_generation(
         )
         .unwrap()
 }
+
+pub(crate) fn claim_generation(
+    db: &Database,
+    generation: u64,
+) -> cognivium_common::Result<Box<dyn cognivium_index_api::ArtifactReclamationClaim + '_>> {
+    use cognivium_index_api::{ArtifactKey, ArtifactStore};
+    let record = db
+        .state
+        .read()
+        .unwrap()
+        .catalog
+        .retention_catalog
+        .get(Generation(generation))
+        .unwrap()
+        .unwrap();
+    db.artifact_store.claim_reclamation(
+        &ArtifactKey {
+            index_id: cognivium_types::IndexId::parse("retention").unwrap(),
+            generation: Generation(generation),
+        },
+        &record.artifact.unwrap().manifest_digest,
+        &mut ResourceBudget::new(
+            1000,
+            16 * 1024 * 1024,
+            Deadline::after(Duration::from_secs(5)),
+        ),
+    )
+}

@@ -11,6 +11,11 @@ use serde::{Deserialize, Serialize};
 mod build;
 mod build_progress;
 mod catch_up;
+mod session;
+pub use session::{
+    RetentionCatchUpCancelled, RetentionCatchUpSessionId, RetentionCatchUpSessionRequest,
+    RetentionCatchUpSessionResponse, RetentionCatchUpSessionSwitchRequest,
+};
 mod inspection;
 mod reclamation_plan;
 mod switch;
