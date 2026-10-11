@@ -25,11 +25,11 @@ BuildDiagnostics增加借用root的可选实例身份；仅实际持久化runtim
 RETENTION_BUILD_SYNC_SNAPSHOT JSON，包含pid/root/capture_failed和最多八个
 phase。每phase包含原四计时字段及failed/remaining_ns；纳秒均十进制字符串。
 编码遍历固定owned槽，不在Drop重读原账户或执行磁盘操作。root限4096 UTF-8
-这里的原子边界是同进程stderr锁，不承诺继承stderr的其他进程之间原子写；
-子进程交错破坏JSON时工具必须拒绝，不能修补日志或据此宣称归因成功。
 字节、绝对且无末尾斜杠；label限128 ASCII小写/连字符。先验证再写前缀，
 最坏JSON转义路径与八个phase整行≤32768字节。路径仅在私有取证，正式报告
 不含路径、错误message、凭据或任意payload。写失败只影响诊断，不改原结果。
+这里的原子边界是同进程stderr锁，不承诺继承stderr的其他进程之间原子写；
+子进程交错破坏JSON时工具必须拒绝，不能修补日志或据此宣称归因成功。
 
 离线batch关联器只接受恰好一个完整snapshot，忽略旧协议的其他实例phase；
 重复/未知字段、capture失败、类型/精度/时间漂移/顺序/边界问题全部拒绝。
