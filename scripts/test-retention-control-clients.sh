@@ -101,6 +101,7 @@ export COGNIVIUM_RETENTION_BUILD_DAEMON="$daemon" COGNIVIUM_RETENTION_SWITCH_DAE
 export COGNIVIUM_RETENTION_SCRUB_DAEMON="$daemon"
 export COGNIVIUM_RETENTION_TERMINAL_DAEMON="$daemon"
 export COGNIVIUM_RETENTION_CATCH_UP_DAEMON="$daemon"
+export COGNIVIUM_RETENTION_CATCH_UP_MCP="$mcp"
 export COGNIVIUM_RETENTION_TERMINAL_MCP="$mcp"
 export COGNIVIUM_RETENTION_SCRUB_MCP="$mcp"
 export COGNIVIUM_RETENTION_LANGUAGE_SCRUB_DAEMON="$daemon" COGNIVIUM_RETENTION_LANGUAGE_SCRUB_SDK_ROOT="$evidence/sdk"
@@ -131,7 +132,7 @@ while IFS= read -r name; do
     status=1
   fi
 done < "$evidence/cases.txt"
-test "$ordinal" = 23
+test "$ordinal" = 24
 sha256sum --check --quiet "$evidence/source-files.sha256" "$evidence/tools.sha256" "$evidence/artifacts.sha256" "$evidence/sdk-programs.sha256"
 test "$(git rev-parse HEAD)" = "$(< "$evidence/source.txt")"
 test -z "$(git status --porcelain)"

@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 
 use super::{Daemon, fixture};
 
+mod catch_up;
 mod reclamation;
 mod scrub;
 mod switch;

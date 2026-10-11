@@ -81,7 +81,7 @@ async fn all_seven_enabled_tools_execute_exact_once_and_return_lossless_decimal_
             assert_eq!(value["generation"], u64::MAX.to_string());
             assert_eq!(value["state"], "active");
         } else {
-            assert_eq!(value, json!({"released":true}));
+            assert_eq!(value, &json!({"released":true}));
         }
         let records = observed.requests.lock().unwrap();
         assert_eq!(records.len(), 1);
