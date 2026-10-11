@@ -133,3 +133,81 @@ fn readonly_replica_can_observe_and_advance_but_cannot_switch() {
     assert_eq!(db.metrics().unwrap().commit_seq, head);
     drop(db.retention_runtime.try_admit_operation().unwrap());
 }
+
+#[test]
+fn declared_artifact_and_response_parent_limits_reject_before_device_io() {
+    let (_root, db) = ready(1, true);
+    let bytes = db
+        .state
+        .read()
+        .unwrap()
+        .catalog
+        .retention_catalog
+        .get(Generation(1))
+        .unwrap()
+        .unwrap()
+        .artifact
+        .unwrap()
+        .total_bytes;
+    assert!(bytes > 1);
+    let io = super::super::super::inspection::observe_io(
+        &db,
+        Default::default(),
+        Deadline::after(Duration::from_secs(5)),
+        true,
+    )
+    .unwrap();
+    run_engine(&io, || {
+        for limits in [
+            RetentionSwitchLimits { maximum_logical_io_bytes: bytes - 1, ..Default::default() },
+            RetentionSwitchLimits { maximum_device_io_bytes: bytes - 1, ..Default::default() },
+        ] {
+            assert!(db.catch_up_retention_generation(
+                "system", &RetentionCatchUpRequest { generation: 1, limits },
+                &manage(), Deadline::unbounded(),
+            ).is_err());
+        }
+        let memory = db.retention_read_memory.reserve(db.retention_read_memory.usage().limit).unwrap();
+        assert!(matches!(
+            db.catch_up_retention_generation("system", &request(1), &manage(), Deadline::unbounded()),
+            Err(Error::Backpressure { code, .. }) if code == "RETENTION_READ_MEMORY"
+        ));
+        drop(memory);
+        Ok(())
+    }).unwrap();
+    let receipt = io.seal().unwrap();
+    assert_eq!(receipt.admitted_data_bytes, 0);
+    assert_eq!(receipt.metadata_operations, 0);
+    assert_eq!(db.retention_read_memory.usage().used, 0);
+    drop(db.retention_runtime.try_admit_operation().unwrap());
+}
+
+#[test]
+fn exhausted_provider_parent_and_metadata_budget_release_all_ownership() {
+    let (_root, db) = ready(1, true);
+    let parent = db.resource_governor.retained_memory();
+    let baseline = parent.usage().used;
+    let held = parent.reserve(parent.usage().limit - baseline).unwrap();
+    assert!(
+        db.catch_up_retention_generation("system", &request(1), &manage(), Deadline::unbounded(),)
+            .is_err()
+    );
+    drop(held);
+    assert_eq!(parent.usage().used, baseline);
+    let request = RetentionCatchUpRequest {
+        generation: 1,
+        limits: RetentionSwitchLimits {
+            maximum_metadata_operations: 1,
+            ..Default::default()
+        },
+    };
+    assert!(
+        db.catch_up_retention_generation("system", &request, &manage(), Deadline::unbounded(),)
+            .is_err()
+    );
+    assert_eq!(parent.usage().used, baseline);
+    assert_eq!(db.retention_read_memory.usage().used, 0);
+    drop(db.retention_runtime.try_admit_operation().unwrap());
+    drop(claim(&db, 1).unwrap());
+    drop(prepare(&db, 1));
+}

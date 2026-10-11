@@ -176,8 +176,20 @@ fn refresh_tail_role_readonly_and_fence_do_not_override_runtime() {
     let (root, db) = ready(1, true);
     assert!(prepare(&db, 1).refresh_active().is_err());
     activate(&db, 1, None);
-    let mut caught = prepare(&db, 1);
-    caught.limits.maximum_tail_commits = 1;
+    let caught = db
+        .catch_up_retention_generation(
+            "system",
+            &RetentionCatchUpRequest {
+                generation: 1,
+                limits: RetentionSwitchLimits {
+                    maximum_tail_commits: 1,
+                    ..Default::default()
+                },
+            },
+            &manage(),
+            Deadline::unbounded(),
+        )
+        .unwrap();
     commit(&db, 1);
     commit(&db, 2);
     let old = db
@@ -235,4 +247,73 @@ fn refreshed_old_instance_destruction_belongs_outside_commit_and_runtime_locks()
     assert!(db.retention_runtime.read_status().is_ok());
     drop(retired);
     assert!(weak.upgrade().is_none());
+}
+
+#[test]
+fn active_refresh_catches_actual_suffix_but_does_not_add_a_control_commit() {
+    let (root, db) = ready(1, true);
+    activate(&db, 1, None);
+    let caught = prepare(&db, 1);
+    let initial = caught.response().unwrap();
+    commit(&db, 1);
+    let head = db.metrics().unwrap().commit_seq;
+    let files = namespace_bytes(root.path());
+    let receipt = caught.refresh_active().unwrap();
+    assert_eq!(receipt.view().observed_head, head);
+    assert_eq!(receipt.view().applied_commits, initial.applied_commits + 1);
+    assert_eq!(
+        receipt.view().examined_commits,
+        initial.examined_commits + 1
+    );
+    assert_eq!(db.metrics().unwrap().commit_seq, head);
+    assert_eq!(namespace_bytes(root.path()), files);
+    assert_eq!(
+        due(db
+            .retention_runtime
+            .active_provider_at(CommitSeq(head))
+            .unwrap()
+            .as_ref()),
+        ["inspection-artifact"],
+    );
+    db.verify().unwrap();
+}
+
+#[test]
+fn refresh_certificate_rejects_foreign_identity_or_replenished_parent_ledger() {
+    for foreign_identity in [false, true] {
+        let (_root, db) = ready(1, true);
+        activate(&db, 1, None);
+        let mut caught = prepare(&db, 1);
+        let old = db
+            .retention_runtime
+            .active_provider_at(CommitSeq(caught.session.head.0))
+            .unwrap();
+        if foreign_identity {
+            caught.candidate.catalog_record.provider_config.push(0);
+        } else {
+            caught.session.work = ResourceBudget::new(
+                caught.session.work.remaining_candidates() + 1,
+                caught.session.work.remaining_io_bytes(),
+                caught.session.work.deadline(),
+            );
+        }
+        assert!(
+            caught
+                .candidate
+                .certify_refresh(
+                    &db.storage,
+                    db.retention_runtime.factory_registry().memory(),
+                    &caught.session.work,
+                )
+                .is_err()
+        );
+        drop(caught.session);
+        let current = db
+            .retention_runtime
+            .active_provider_at(CommitSeq(db.metrics().unwrap().commit_seq))
+            .unwrap();
+        assert!(std::sync::Arc::ptr_eq(&old, &current));
+        assert_eq!(db.retention_read_memory.usage().used, 0);
+        drop(db.retention_runtime.try_admit_operation().unwrap());
+    }
 }
