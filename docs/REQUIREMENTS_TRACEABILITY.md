@@ -4,6 +4,20 @@
 
 ## 当前状态摘要（2026-10-11）
 
+ADR-0474先8e03e824设计、2fb65705实现实例绑定原子快照，仅改测试观测。
+局部11Rust与20工具、strict/default/原cross/static通过后一次原默认并发
+Retention：202通过/1失败/5ignored。新失败为catch-up进程矩阵Ready准备
+原30秒IO_OPERATION_DEADLINE；九次文件同步观测累计29.405371秒，原两项
+未复现不关闭。原解析器拒绝故障子进程无返回值同步后，9cd47fcd先补设计、
+c5e47d58实现显式终止记录，25工具/同一原迹线离线重放通过；产品未重跑。
+本轮去重227通过（14新/213相关），另1失败，完整相关L2仍未通过；root
+编译877/ignored/内部矩阵场景不加数。见[最新并发诊断与优化边界](RETENTION_CONCURRENT_SYNC_DIAGNOSTIC.md)。
+原失败、新30秒失败、全L3/N/双原生/物理HDD仍开放，execution_ready=false。
+下一步先设计有界共通同步屏障/合批优化，再按耐久和原累计预算验证实施，
+不删同步/放宽期限/默认并发/挑绿。未专门清盘/上云/合主线/发布或改用户main。
+
+### 上一Go/Java追平单元与历史边界
+
 ADR-0473先98801c37设计/旧surface反例，ef921a4a实施Go/Java七helper，
 def99a89完整模块受测、becbaba4仅修实际health观察身份。1045不同合同
 （203新/842相关）：Go272叶、Java742含四真实TLS、工具25及六普通daemon
@@ -873,6 +887,7 @@ production全目标/全特性构建于11:17:31 UTC退出0；SDK、C ABI及SDK/da
 | 失败代际耐久废弃 ADR-0403 | 2bf68cc9/a00d4b61先行设计，4bd4ba0e实现；新合同/组件及41项回归通过；后续6d2fc4ae默认Retention3轮各42/1忽略通过，见[耐久I/O验证](RETENTION_DURABILITY_IO_VERIFICATION.md) | 随本批次合入，新组合L3待验；旧两轮默认32通过/1失败保留，不宣称根因修复；公开控制/lease/物理协调仍开放 |
 | 有界构建阶段诊断 ADR-0404 | 9dfd5d33先设计，b00ef04b/ecb01b5b实施；共通4/实际账本4、原期限/默认37、组件/41项回归及严格/交叉/工具通过；ed4a1c29默认3轮及production CPU30对终态0，平均增量66.9627775 ns/条 | 随本批次合入，新组合L3待验；首轮Clippy及冻结漂移拒绝保留；相对简单基线增加3120.4833%，不记产品性能或旧根因关闭 |
 | 全产品生产验收 | 未完成，完整profile仍为 `execution_ready=false` | 原生ARM64/双向互换、物理HDD、真实模型质量/RSS/尾延迟、故障与24h/7d/30d长稳、独立安全门禁等仍开放 |
+| Retention并发同步实例归因 ADR-0474 | Implemented（诊断交付，产品失败开放）：8e03e824/2fb65705先设计再实现原子owned快照；9cd47fcd/c5e47d58补显式终止状态机，旧严格接口不降级；227不同通过（14新/213相关），另1失败/5ignored，strict/default/原cross/static通过，见[验证](RETENTION_CONCURRENT_SYNC_DIAGNOSTIC.md) | 默认并发202/1/5，原两项未复现不关闭；新增catch-up进程Ready准备原30秒IO_OPERATION_DEADLINE，九文件sync累计29.405371秒。原工具1保留，仅离线恢复解析，不重跑产品；下一步先设计有界共通同步屏障/合批性能优化并保留耐久/共享账户/双架构门禁；相关L2及L3/N仍未完成，execution_ready=false |
 | Retention Go/Java追平 ADR-0473 | Implemented（本客户端L1/L2通过）：98801c37先设计/旧surface反例、ef921a4a实施、def99a89完整模块、becbaba4仅修实际健康观察身份；1045不同合同（203新/842相关），Go272/Java742含TLS4/tool25及六普通进程通过；strict/default/原cross/static通过，见[验证](RETENTION_GO_JAVA_CATCH_UP_VERIFICATION.md) | 精确u64/不可变值或标量快照/复制CAS、完整prepare持久化、有限会话/预算/七入口、跨语言suffix/消费/刷新/取消和TERM后原key确认/审计不重复已验证。Go skip1/无测试包/编译874不计，inventory26非全运行；本组五SDK/MCP接齐，原native失败/慢尾及全L3/N/双原生/HDD仍开放，execution_ready=false |
 | Retention Python/TypeScript追平 ADR-0472 | Implemented（本语言L1/L2通过）：ae53f177设计、1a59eb75旧surface反例、37f37428实施、a913b8ec真实消费者；431不同合同（51新/380相关），Python323/TS80/tool24及新旧四普通进程通过；严格/包/原cross/static通过，见[验证](RETENTION_LANGUAGE_CATCH_UP_VERIFICATION.md) | 精确int/bigint/frozen、七固定入口/原预算/闭合输入、跨客户端suffix/prepared消费/Active刷新/取消、TERM后原key完整参数确认/审计不重复已验证。两live skip/编译873不计，inventory25当轮非全运行；后续0473补Go/Java，原native失败/慢尾、全L3/N/双原生/HDD仍开放，execution_ready=false |
 | Retention Rust SDK/MCP追平 ADR-0471 | Implemented（本客户端L1/L2通过）：9757fabc设计、88a4519d旧surface反例、325b3df9实施、6da2e97d最终受测；181不同合同（18新/163相关），Client68/MCP84/tool23及六普通进程通过，见[验证](RETENTION_CATCH_UP_CLIENT_VERIFICATION.md) | 七typed/helper工具默认显式启用、精确整数/闭合schema/预算/单次调用、跨客户端/TERM及原key确认已验证；soft skip/ignored/编译872不计，inventory24当轮非全运行。后续0472补Python/TS；原失败/慢尾及全L3/N仍开放，execution_ready=false |

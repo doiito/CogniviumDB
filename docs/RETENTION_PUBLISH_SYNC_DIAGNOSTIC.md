@@ -5,6 +5,10 @@
 - 受测a9049f0590aa0347784c9308eca0de724a2a13d4
 - 前轮实际失败：[0469记录](RETENTION_PREPARED_DEADLINE_DIAGNOSTIC.md)
 
+后续：0474已补实例绑定原子快照及实际默认并发诊断，见
+[最新证据](RETENTION_CONCURRENT_SYNC_DIAGNOSTIC.md)。本文以下为0470当轮
+隔离记录；五SDK/MCP七helper已由0471～0473接齐，原失败并未关闭。
+
 ## 实现与验证范围
 
 只扩展cfg(test)BuildDiagnostics的原八槽owned snapshot和精确测试身份，

@@ -184,6 +184,15 @@ Java live class、续失败新链和未执行五链。不重编译未变Engine/G
 或重复两SDK模块/全26/其他语言/原生Retention。文档后只验L0/证据记账，
 全26/全SDK/workspace/production L3和原全部N、原失败根因仍开放。
 
+ADR-0474在客户端接线收敛后回到原生期限失败：先实例绑定观测L1，再执行
+一次原默认并发Retention诊断202通过/1失败/5ignored；227不同通过（14新/
+213相关）另1失败，不宣称相关L2全通过，见[记录](RETENTION_CONCURRENT_SYNC_DIAGNOSTIC.md)。
+新30秒Ready准备失败有九文件sync29.405371秒的原迹线；原两项未复现仍开放。
+工具遇故障子进程“= ?”拒绝时仅补设计/反例和显式终止接口，重验25工具并
+离线重放同一trace，不重新编译未变Engine或重跑产品/全SDK/26进程链。
+Rust局部11包含于批次、工具20包含于25，不重复加数。下一生产同步优化先
+设计且按共通耐久/共享资源风险升级相关L2/N，不调整期限/并发或删同步。
+
 现行verify.sh是完整产品验证入口，不适合作为每次小改动的默认命令；ci.yml
 仍对每次push和PR执行完整双原生quality。[已记录的一轮](INTEGRATION_0401_VERIFICATION.md)
 workspace执行62分49秒、production构建57分47秒，足以说明重型反馈成本。
