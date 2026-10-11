@@ -2,6 +2,56 @@ use super::*;
 use std::sync::mpsc;
 use std::time::Duration;
 
+#[derive(Debug)]
+struct IoKind(std::io::ErrorKind);
+
+impl FileSyncBackend for IoKind {
+    fn sync_all(&self, _: &File) -> std::io::Result<()> {
+        Err(std::io::Error::new(self.0, "original kernel category"))
+    }
+}
+
+#[test]
+fn transient_io_category_survives_local_mapping_in_barrier_and_existing_metadata_entry() {
+    for (kind, retryable) in [
+        (std::io::ErrorKind::TimedOut, true),
+        (std::io::ErrorKind::WouldBlock, true),
+        (std::io::ErrorKind::WriteZero, true),
+        (std::io::ErrorKind::PermissionDenied, false),
+    ] {
+        let fixture = Fixture::new();
+        let operation = fixture.operation(100, Deadline::unbounded());
+        let observations = Arc::new(Observations::default());
+        let baseline = fixture.memory.usage().used;
+        let error = operation
+            .run(|| {
+                fixture.store.publish_workspace_core(
+                    seed(),
+                    producer(Mode::Success, &observations),
+                    Some((&fixture.memory, 2)),
+                    &IoKind(kind),
+                )
+            })
+            .unwrap_err();
+        assert_eq!(error.code, "ARTIFACT_IO");
+        assert_eq!(error.message, "original kernel category");
+        assert_eq!(error.retryable, retryable);
+        let legacy = operation
+            .run(|| {
+                crate::io::metadata::<()>(
+                    &fixture.store.device_io,
+                    IoContext::maintenance(),
+                    || Err(std::io::Error::new(kind, "original kernel category")),
+                )
+            })
+            .unwrap_err();
+        assert_eq!(legacy, error);
+        assert_eq!(fixture.memory.usage().used, baseline);
+        fixture.clean();
+        assert!(operation.seal().unwrap().failed_operations >= 2);
+    }
+}
+
 #[test]
 fn exhausted_original_metadata_cap_leaves_no_manifest_and_reopen_cleans_private_files() {
     let fixture = Fixture::new();

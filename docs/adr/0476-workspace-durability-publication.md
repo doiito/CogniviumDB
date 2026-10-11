@@ -74,3 +74,18 @@ L1：规划非法配置/数量/overflow边界；未知store明确拒绝；无原
 沿用Rust1.98.1/GCC14.2.0/原ARM链、jobs2/incremental0、持久ext4 TMPDIR
 和8GiB容量保护；记录源码/程序/命令及原失败终态，验收handle运行时冻结。
 文件≤3000行；不专门清盘/上云，不变用户main .gitignore，不合主线/发布。
+
+## 39d58614批次后的错误映射补充设计
+
+原完整B1模块批次237通过/7ignored，strict/default/原cross/static通过后，
+复核发现历史component_io_error用新StableError重建IO_ERROR，丢失原
+retryable=true。新屏障复用此映射，所以须修复，不能把“保留原错误”扩张
+为未覆盖的瞬态分类也正确。先新增端到端私有backend反例，真实原账本/
+发布核心返回TimedOut/WouldBlock/WriteZero及永久PermissionDenied，并
+对照旧metadata入口；不产生耐久成功或Manifest。确认旧实现失败后，
+只原位改code为ARTIFACT_IO，保留message/retryable；其他稳定码保持。
+
+影响仅原IO_ERROR的retryable真值，不改错误码/期限/同步/布局/计费或
+默认策略。补验新反例、原11新同步合同及共享故障/恢复/源错误消费者，
+strict/default/原cross/static；源码未改且错误分支无关的原模块证据
+可复用，不拼成一次最终源码完整模块，也不重复原长耗时清理循环。
