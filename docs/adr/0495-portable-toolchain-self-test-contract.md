@@ -1,6 +1,6 @@
 # ADR-0495：可移植工具链根的自测合同
 
-- 日期：2026-10-12；状态：设计冻结，待实现
+- 日期：2026-10-12；状态：已实现/L2通过，远程新L3待执行
 - 承接：ADR-0494远程软件L3的`gate-tools`失败
 - 范围：测试基础设施；不改变数据库格式、API、执行路径或性能参数
 
@@ -55,3 +55,16 @@ memory full低于0.54%，不属于压力越线；不得通过远端系统软链�
 本修复只使自测与已经设计的工具链SPI一致，不证明远程L3通过，也不改变
 `execution_ready=false`。原生ARM64、物理HDD、规模/RSS/P99、故障/断电、安全
 审计及24h/7d/30d长稳仍是独立N门禁。
+
+## 实现终态
+
+实现提交`e412948d58f42a4d082c12f83d6798396c3ce285`（tree
+`3b3f5ad29484d0acee3fa68305b92c82b3fb43f5`）以14增/4删完成合同：专项测试
+启动时冻结调用者根，真实用例按effective root验证；未设置时仍解析原默认路径，
+显式根不再被自测清除。新增精确源码断言锁住生产函数的默认表达式。
+
+未设置override及显式`/usr/local/gcc-14.2.0`两次专项均通过；完整gate-tools的
+64个Python用例、shell/native合同以及fmt、architecture、formal-docs全部退出0。
+未增加skip、主机判断或远端路径，既有全部负例保持。详细结果见
+[验证记录](../PORTABLE_TOOLCHAIN_SELF_TEST_VERIFICATION.md)和
+[结构化摘要](../evidence/portable-toolchain-self-test-0495.json)。

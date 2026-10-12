@@ -1,0 +1,47 @@
+{
+  "schema": "cogniviumdb.module-verification.v1",
+  "adr": "0495",
+  "recorded_date": "2026-10-12",
+  "status": "implemented_l2_passed_remote_l3_pending",
+  "execution_ready": false,
+  "design_revision": "c9f738f696b468eb4491d937249f5a40fa54ba89",
+  "implementation_revision": "e412948d58f42a4d082c12f83d6798396c3ce285",
+  "implementation_tree": "3b3f5ad29484d0acee3fa68305b92c82b3fb43f5",
+  "diff": {
+    "files": 1,
+    "insertions": 14,
+    "deletions": 4,
+    "product_runtime_changed": false
+  },
+  "tests": {
+    "default_real_root": "passed",
+    "explicit_real_root": "passed",
+    "gate_tools_python_cases": 64,
+    "gate_tools_shell_and_native_contracts": "passed",
+    "fmt": "passed",
+    "architecture": "passed",
+    "formal_docs": "passed"
+  },
+  "preserved_remote_failures": [
+    {
+      "root_ordinal": 1,
+      "stage": "setup source snapshot checkout",
+      "exit": 1,
+      "tests_started": false,
+      "cause": "bundle branch required explicit checkout"
+    },
+    {
+      "root_ordinal": 2,
+      "stage": "gate-tools portable GCC self-test",
+      "exit": 2,
+      "tests_started": true,
+      "pressure_observed": false,
+      "cause": "self-test incorrectly cleared the caller's portable toolchain root"
+    }
+  ],
+  "pending": [
+    "new remote from-source complete software L3",
+    "native ARM64 execution and bidirectional interchange",
+    "physical-HDD and remaining nonfunctional certification"
+  ]
+}
