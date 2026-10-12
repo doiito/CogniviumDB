@@ -48,4 +48,4 @@ gzip -n -9 "${workspace}/cogniviumdb-0.1.0.tar"
 mv "${workspace}/raw/cogniviumdb-0.1.0-py3-none-any.whl" "${wheel}"
 mv "${workspace}/cogniviumdb-0.1.0.tar.gz" "${sdist}"
 
-python3 sdk/python/tests/validate_distribution.py "${wheel}" "${sdist}"
+python3 sdk/python/tests/test_distribution_validation_support.py "${wheel}" "${sdist}"

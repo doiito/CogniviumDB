@@ -1,3 +1,5 @@
+"""Build-time validators shared by the distribution gate and its contract tests."""
+
 from __future__ import annotations
 
 import stat
@@ -8,6 +10,12 @@ from pathlib import Path, PurePosixPath
 
 MAX_MEMBERS = 128
 MAX_UNPACKED_BYTES = 2 * 1024 * 1024
+DIST_INFO = "cogniviumdb-0.1.0.dist-info"
+WHEEL_LICENSE_MEMBERS = {
+    f"{DIST_INFO}/LICENSE",
+    f"{DIST_INFO}/licenses/LICENSE",
+}
+SOURCE_LICENSE = Path(__file__).resolve().parents[1] / "LICENSE"
 
 
 def _safe_name(name: str, prefix: str) -> bool:
@@ -32,8 +40,7 @@ def validate_wheel(path: Path) -> None:
             raise SystemExit("wheel unpacked bytes exceed the hard limit")
         for member in members:
             if not (
-                _safe_name(member.filename, "cogniviumdb")
-                or _safe_name(member.filename, "cogniviumdb-0.1.0.dist-info")
+                _safe_name(member.filename, "cogniviumdb") or _safe_name(member.filename, DIST_INFO)
             ):
                 raise SystemExit(f"wheel contains an unexpected member: {member.filename}")
             mode = member.external_attr >> 16
@@ -43,12 +50,20 @@ def validate_wheel(path: Path) -> None:
         required = {
             "cogniviumdb/__init__.py",
             "cogniviumdb/py.typed",
-            "cogniviumdb-0.1.0.dist-info/LICENSE",
-            "cogniviumdb-0.1.0.dist-info/METADATA",
-            "cogniviumdb-0.1.0.dist-info/RECORD",
+            f"{DIST_INFO}/METADATA",
+            f"{DIST_INFO}/RECORD",
         }
         if not required <= names:
             raise SystemExit(f"wheel is missing required members: {sorted(required - names)}")
+        license_members = names & WHEEL_LICENSE_MEMBERS
+        if len(license_members) != 1:
+            raise SystemExit(
+                "wheel must contain exactly one supported license member: "
+                f"{sorted(license_members)}"
+            )
+        license_member = next(iter(license_members))
+        if archive.read(license_member) != SOURCE_LICENSE.read_bytes():
+            raise SystemExit(f"wheel license content does not match source: {license_member}")
 
 
 def validate_sdist(path: Path) -> None:
