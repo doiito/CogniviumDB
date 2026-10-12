@@ -1,6 +1,6 @@
 # ADR-0496：可移植native GCC宿主ABI绑定
 
-- 日期：2026-10-12；状态：设计冻结，待runner实现
+- 日期：2026-10-12；状态：runner已实现/诊断通过，新远程L3待执行
 - 承接：ADR-0495候选远程严格Clippy失败
 - 范围：远程验证环境；不改变产品源码、格式、API、编译feature或优化级别
 
@@ -51,3 +51,16 @@ SHA、setup、稳定准入和完整顺序链开始。语言工具链、依赖及
 只有新根同一runner全链退出0才可记录`software_l3_pass=true`。宿主ABI绑定只解决
 远程native构建输入，不把该虚拟逻辑卷记为物理HDD，也不替代原生ARM64执行、
 双向互换、性能/RSS/P99、安全、断电或长稳门禁；`execution_ready=false`。
+
+## 实现与诊断终态
+
+runner已加入固定ABI描述、关键文件SHA、preflight最小ELF及native环境绑定；ARM64
+阶段用`env -u CPATH -u LIBRARY_PATH`隔离宿主输入。shell语法及静态检查通过。
+失败根中的完整preflight探针以GCC 14.2编译、链接、加载并运行成功；七个关键
+header/CRT/libc/loader均取得SHA。进一步在独立target执行locked/offline
+`cognivium-page-codec`构建，原失败的`zstd-sys`及上层`zstd-safe`、`zstd`全部
+成功，18.06秒退出0。
+
+上述仅是失败点诊断，不续跑第三个失败根，不计L3通过。详细结果见
+[验证记录](../PORTABLE_NATIVE_HOST_ABI_VERIFICATION.md)和
+[结构化摘要](../evidence/portable-native-host-abi-0496.json)。

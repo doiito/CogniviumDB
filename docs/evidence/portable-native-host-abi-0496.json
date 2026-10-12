@@ -1,0 +1,39 @@
+{
+  "schema": "cogniviumdb.module-verification.v1",
+  "adr": "0496",
+  "recorded_date": "2026-10-12",
+  "status": "runner_diagnostic_passed_remote_l3_pending",
+  "execution_ready": false,
+  "design_revision": "4b241d47ddd45b5b5416f3cd552f4bdf51db92da",
+  "product_revision": "e412948d58f42a4d082c12f83d6798396c3ce285",
+  "product_tree": "3b3f5ad29484d0acee3fa68305b92c82b3fb43f5",
+  "host_abi": {
+    "architecture": "x86_64",
+    "glibc": "2.36",
+    "compiler": "GCC 14.2.0",
+    "critical_files_hashed": 7,
+    "native_probe": "passed",
+    "arm64_host_paths_removed": true
+  },
+  "failure_diagnosis": {
+    "remote_root_ordinal": 3,
+    "stage": "strict-clippy",
+    "exit": 101,
+    "wall_seconds": 24,
+    "pressure_observed": false,
+    "cause": "portable GCC lacked the Debian multiarch host ABI include and CRT search paths"
+  },
+  "targeted_validation": {
+    "command_scope": "locked offline cognivium-page-codec",
+    "zstd_sys": "passed",
+    "zstd_safe": "passed",
+    "zstd": "passed",
+    "wall_seconds": 18.06,
+    "counts_as_l3": false
+  },
+  "pending": [
+    "new remote from-source complete software L3",
+    "native ARM64 execution and bidirectional interchange",
+    "physical-HDD and remaining nonfunctional certification"
+  ]
+}
