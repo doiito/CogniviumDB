@@ -4,6 +4,8 @@ set -euo pipefail
 source ./scripts/lib/gates.sh
 
 readonly repo_root="$(pwd -P)"
+readonly inherited_native_gcc_root="${COGNIVIUM_NATIVE_GCC_ROOT:-}"
+readonly effective_native_gcc_root="${inherited_native_gcc_root:-/usr/local/gcc-14.2.0}"
 mkdir -p "$repo_root/target/gate-tools"
 fixture="$(mktemp -d "$repo_root/target/gate-tools/native-gcc-root.XXXXXXXX")"
 case "$fixture" in
@@ -50,11 +52,19 @@ assert_rejected() {
 }
 
 (
-  unset COGNIVIUM_NATIVE_GCC_ROOT CC CXX
+  unset CC CXX
+  if [[ -n "$inherited_native_gcc_root" ]]; then
+    export COGNIVIUM_NATIVE_GCC_ROOT="$inherited_native_gcc_root"
+  else
+    unset COGNIVIUM_NATIVE_GCC_ROOT
+  fi
   configure_native_gcc_14_2
-  test "$CC" = /usr/local/gcc-14.2.0/bin/gcc
-  test "$CXX" = /usr/local/gcc-14.2.0/bin/g++
+  test "$CC" = "$effective_native_gcc_root/bin/gcc"
+  test "$CXX" = "$effective_native_gcc_root/bin/g++"
 )
+
+test "$(rg -F -c 'native_gcc_root="${COGNIVIUM_NATIVE_GCC_ROOT:-/usr/local/gcc-14.2.0}"' \
+  scripts/lib/gates.sh)" = 1
 
 valid_root="$fixture/valid root"
 make_fake_root "$valid_root" 14.2.0 x86_64-linux-gnu x86_64-linux-gnu
@@ -88,4 +98,4 @@ assert_rejected relative/native-gcc
 test "$(rg -c '^configure_native_gcc_14_2$' scripts/check-client-sdk.sh)" = 1
 test "$(rg -c '^configure_native_gcc_14_2$' scripts/test-retention-control-clients.sh)" = 1
 
-echo 'NATIVE GCC ROOT TEST PASS: default and relocatable GCC 14.2.0 roots fail closed'
+echo 'NATIVE GCC ROOT TEST PASS: effective, default and relocatable GCC 14.2.0 roots fail closed'
