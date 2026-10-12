@@ -2,7 +2,7 @@
   "schema": "cogniviumdb.module-verification.v1",
   "adr": "0496",
   "recorded_date": "2026-10-12",
-  "status": "runner_diagnostic_passed_remote_l3_pending",
+  "status": "remote_native_build_chain_passed_l3_failed_later",
   "execution_ready": false,
   "design_revision": "4b241d47ddd45b5b5416f3cd552f4bdf51db92da",
   "product_revision": "e412948d58f42a4d082c12f83d6798396c3ce285",
@@ -30,6 +30,15 @@
     "zstd": "passed",
     "wall_seconds": 18.06,
     "counts_as_l3": false
+  },
+  "remote_l3_attempt_4": {
+    "preflight": "passed",
+    "gate_tools": "passed",
+    "strict_clippy": { "exit": 0, "wall_seconds": 219 },
+    "workspace_build": { "exit": 0, "wall_seconds": 607 },
+    "workspace_tests": { "exit": 101, "passed": 176, "failed": 1, "wall_seconds": 173 },
+    "failure_domain": "ADR-0497 filesystem identity test contract",
+    "software_l3_pass": false
   },
   "pending": [
     "new remote from-source complete software L3",

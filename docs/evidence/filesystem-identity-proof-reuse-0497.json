@@ -1,0 +1,53 @@
+{
+  "schema": "cogniviumdb.module-verification.v1",
+  "adr": "0497",
+  "recorded_date": "2026-10-12",
+  "status": "implemented_l2_passed_remote_l3_pending",
+  "execution_ready": false,
+  "software_l3_pass": false,
+  "design_revision": "041d50e04c0d5c260421263016c9d7ae7b5db48f",
+  "implementation_revision": "60b87ae4231da0ba1411b3b946806f70f8dc4e16",
+  "implementation_tree": "3855e24553158f0bfad59848d896bc11390250cf",
+  "preserved_remote_failure": {
+    "root_ordinal": 4,
+    "stage": "workspace-tests",
+    "exit": 101,
+    "wall_seconds": 173,
+    "passed": 176,
+    "failed": 1,
+    "ignored": 0,
+    "cause": "same-quantum same-length in-place write retained identical ext4 metadata identity",
+    "frozen_exact_reproduction": "failed_as_expected",
+    "strace_sha256": "1e89bf5d39419320777b7ff0b498ef6a90fdcbf70976afdb81df862f952eea6b"
+  },
+  "contract": {
+    "file_identity_role": "attempt-local constant-space proof-reuse guard",
+    "detects": [
+      "device or inode replacement",
+      "length change",
+      "mtime or ctime visible change"
+    ],
+    "does_not_claim": [
+      "same-length in-place changes retaining all observed metadata",
+      "silent media corruption",
+      "hostile same-privilege writers bypassing the store lock",
+      "zero-read arbitrary-change detection from a stored Merkle root"
+    ]
+  },
+  "validation": {
+    "local_targeted": { "passed": 2, "failed": 0 },
+    "local_component": { "passed": 178, "failed": 0, "ignored": 0, "wall_seconds": 305.27 },
+    "local_strict_clippy": "passed",
+    "fmt": "passed",
+    "architecture": "passed",
+    "formal_docs": "passed",
+    "remote_targeted": { "passed": 2, "failed": 0, "filtered": 176 },
+    "remote_log_sha256": "45231fb7ad02a026a6274c485b311626675cd56516384d0c742f0bf4e0b4bd10",
+    "remote_binary_sha256": "1415d48e96208751a9e4b179887916a66e1fef331463d8fe37784e0d395f7cb4"
+  },
+  "pending": [
+    "new remote from-source complete software L3",
+    "native ARM64 execution and bidirectional interchange",
+    "physical-HDD and remaining nonfunctional certification"
+  ]
+}

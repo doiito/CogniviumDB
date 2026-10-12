@@ -3,7 +3,7 @@
 - 日期：2026-10-12
 - 设计提交：`4b241d47ddd45b5b5416f3cd552f4bdf51db92da`
 - 产品/测试实现：`e412948d58f42a4d082c12f83d6798396c3ce285`
-- 状态：runner诊断通过；第四个全新远程完整软件L3待执行
+- 状态：远程native严格构建链通过；完整L3在后续workspace测试失败
 
 ## 保存的失败
 
@@ -32,6 +32,13 @@ runner固定glibc 2.36、x86-64 multiarch include及两个library根，验证hea
 | 原失败点 | locked/offline `cognivium-page-codec`及zstd链从零构建18.06秒通过 |
 | runner静态门禁 | Bash语法及shell静态检查通过，438行，低于3,000行 |
 
-本诊断不等于严格Clippy或完整L3通过。第四个全新根必须复核制品SHA、从setup和
-稳定准入开始执行同一完整顺序链；完成前`software_l3_pass=false`、
-`execution_ready=false`。
+## 第四个全新根结果
+
+第四个根复核全部制品SHA并从setup、稳定准入开始执行。preflight中的固定ABI最小
+ELF、gate-tools、219秒严格Clippy及607秒workspace全量构建均退出0，说明本设计已
+解决原zstd/native C依赖构建失败。workspace测试在173秒以176通过/1失败退出101；
+唯一失败属于ADR-0497分析的文件系统时间戳合同，非compiler/ABI失败，后续阶段按
+fail-fast未执行。
+
+因此本模块状态升级为“真实组合native构建链通过”，但完整软件L3仍失败，
+`software_l3_pass=false`、`execution_ready=false`。不得把已通过前缀与后续候选拼接。

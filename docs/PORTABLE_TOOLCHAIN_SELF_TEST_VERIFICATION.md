@@ -4,7 +4,7 @@
 - 设计提交：`c9f738f696b468eb4491d937249f5a40fa54ba89`
 - 实现提交：`e412948d58f42a4d082c12f83d6798396c3ce285`
 - 实现tree：`3b3f5ad29484d0acee3fa68305b92c82b3fb43f5`
-- 状态：L1/L2通过；新远程完整软件L3待执行
+- 状态：L1/L2及远程gate-tools阶段通过；完整软件L3待执行
 
 ## 触发失败
 
@@ -32,9 +32,10 @@ full低于0.54%，不是压力越线。两个失败根均fail-fast并封存，�
 | fmt/architecture/formal-docs | 全部通过 |
 | 变更边界 | 仅测试脚本14增/4删；Rust产品、格式、API、deadline及矩阵不变 |
 
-## 待执行边界
+## 远程复验与待执行边界
 
-新源码revision/tree必须生成新的源码bundle、artifact manifest和runner绑定，并在
-第三个全新远程根从setup开始执行完整顺序链。只读语言工具链和依赖层可按原SHA
-复用。完成前`software_l3_pass=false`、`execution_ready=false`；原生ARM64、
-物理HDD及全部非功能认证不因本修复关闭。
+第三及第四个全新远程根的gate-tools均退出0，证明显式可移植根自测修复已进入真实
+runner；第三根随后在宿主ABI失败，第四根通过strict/build后在ADR-0497测试失败。
+阶段通过不能拼接为完整L3。新revision/tree必须在第五个全新根从setup执行完整顺序
+链。完成前`software_l3_pass=false`、`execution_ready=false`；原生ARM64、物理HDD
+及全部非功能认证不因本修复关闭。

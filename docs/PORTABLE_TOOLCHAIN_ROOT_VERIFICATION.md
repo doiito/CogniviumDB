@@ -3,7 +3,7 @@
 - 日期：2026-10-12
 - 实现提交：`dee136ce118bdd8a8154a520ce8e4ae29ee1145d`
 - 实现tree：`49354bfbb90681ca322c0366292b509829184e86`
-- 状态：工具链根L2通过；远程完整软件L3尚未执行
+- 状态：工具链根L2及远程真实构建阶段通过；完整软件L3仍未通过
 
 ## 实现与边界
 
@@ -33,9 +33,13 @@ ARM64脚本原有`COGNIVIUM_NATIVE_GCC_ROOT`/`COGNIVIUM_RUST_BUILDER_ROOT`合同
 未执行。该终态不是产品或工具链反例，也没有被删除；同一提交、同一命令和
 jobs=2只增加真实socket权限后完整退出0。
 
-## 未关闭项
+## 远程执行状态
 
-Retention 26项、production、daemon/MCP及多配置E2E将在冻结远程L3中统一执行，
-不因本功能单元再在本机重复重型组合。远程普通账户工具包/离线依赖尚未制作和
-执行；原生ARM64、双向互换、物理HDD、性能/RSS/P99、安全、断电和长稳继续开放，
-`execution_ready=false`。
+普通账户分层工具包、离线依赖、确定性源码/legacy snapshot和稳定压力runner均已
+制作并在四个全新远程ext4根实际执行。根1在bundle checkout、根2在旧自测、根3在
+宿主ABI分别fail-fast；对应问题由ADR-0495/0496修复。第四根从源码通过preflight、
+219秒严格Clippy和607秒workspace全量构建，随后在ADR-0497文件身份测试合同退出。
+所有失败根均封存且不续跑或拼接。
+
+第五根完整L3仍待执行。远程虚拟磁盘不替代原生ARM64、双向互换、物理HDD、
+性能/RSS/P99、安全、断电和长稳，`execution_ready=false`。

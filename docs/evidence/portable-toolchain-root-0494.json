@@ -2,7 +2,7 @@
   "schema": "cogniviumdb.module-verification.v1",
   "adr": "0494",
   "recorded_date": "2026-10-12",
-  "status": "implemented_l2_passed_remote_l3_pending",
+  "status": "implemented_l2_remote_build_stages_passed_l3_pending",
   "execution_ready": false,
   "implementation_revision": "dee136ce118bdd8a8154a520ce8e4ae29ee1145d",
   "implementation_tree": "49354bfbb90681ca322c0366292b509829184e86",
@@ -54,8 +54,15 @@
     "reason": "loopback listener creation denied by execution sandbox",
     "product_failure": false
   },
+  "remote_execution": {
+    "fresh_roots_started": 4,
+    "latest_preflight": "passed",
+    "latest_strict_clippy": "passed",
+    "latest_workspace_build": "passed",
+    "latest_workspace_tests": "failed_in_ADR_0497_contract",
+    "software_l3_pass": false
+  },
   "pending": [
-    "remote hermetic environment bundle",
     "remote from-source complete software L3",
     "native ARM64 execution and bidirectional interchange",
     "physical-HDD and remaining nonfunctional certification"

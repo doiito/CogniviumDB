@@ -1,6 +1,6 @@
 # ADR-0497：文件系统身份与内容证明复用边界
 
-- 日期：2026-10-12；状态：设计冻结，待实现与远程L3复验
+- 日期：2026-10-12；状态：已实现且L1/L2通过，第五个远程L3待执行
 - 承接：ADR-0237、ADR-0496第四个远程L3候选
 - 范围：generation repair同一尝试的内容证明复用；不改变持久格式、Manifest、API或索引格式
 
@@ -52,3 +52,12 @@ btime、block数、mode或inode generation也不能保证原地内容写一定�
 - 新源码revision/tree的远程L3完整顺序链退出0后才能记录`software_l3_pass=true`；
 - 本决策不把远程虚拟磁盘记为独占物理HDD，不替代原生ARM64、性能/P99/RSS、断电或长稳门禁；
 - 本决策不新增“防恶意同权限进程篡改”声明，也不把Merkle sidecar误述为无需读取payload的变化探测器。
+
+## 实现终态
+
+`60b87ae4`已把旧调度相关测试拆为同长度inode替换和显式metadata-visible同长度写两个
+确定性合同，并在`FileIdentity`源码及ADR-0237固定能力边界。本地精确2项、组件178项、
+严格Clippy及静态门禁通过；相同tree在远程持久ext4精确2项通过。第四个失败根和冻结
+程序复现保留，不以新成绩改写。完整记录见
+[文件系统身份验证](../FILESYSTEM_IDENTITY_PROOF_REUSE_VERIFICATION.md)及
+[结构化摘要](../evidence/filesystem-identity-proof-reuse-0497.json)。

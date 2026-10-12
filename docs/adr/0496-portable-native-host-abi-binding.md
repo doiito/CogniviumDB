@@ -1,6 +1,6 @@
 # ADR-0496：可移植native GCC宿主ABI绑定
 
-- 日期：2026-10-12；状态：runner已实现/诊断通过，新远程L3待执行
+- 日期：2026-10-12；状态：runner已实现且远程native构建链通过，完整L3在后续测试失败
 - 承接：ADR-0495候选远程严格Clippy失败
 - 范围：远程验证环境；不改变产品源码、格式、API、编译feature或优化级别
 
@@ -64,3 +64,8 @@ header/CRT/libc/loader均取得SHA。进一步在独立target执行locked/offlin
 上述仅是失败点诊断，不续跑第三个失败根，不计L3通过。详细结果见
 [验证记录](../PORTABLE_NATIVE_HOST_ABI_VERIFICATION.md)和
 [结构化摘要](../evidence/portable-native-host-abi-0496.json)。
+
+第四个全新根随后用该runner完成preflight、gate-tools、219秒严格Clippy及607秒
+workspace全量构建，证明native宿主ABI绑定已贯通真实组合；workspace测试在另一个
+文件系统身份测试合同上以176通过/1失败退出，见ADR-0497。完整L3仍未通过，不能把
+ABI阶段成功拼接为终态。
