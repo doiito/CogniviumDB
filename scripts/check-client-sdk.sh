@@ -21,10 +21,7 @@ popd >/dev/null
 
 java_classes=target/client-sdk/java
 rm -rf "${java_classes}"
-mkdir -p "${java_classes}"
-find sdk/java/src/main/java sdk/java/src/test/java -name '*.java' -print0 \
-  | sort -z \
-  | xargs -0 javac --release 8 -Xlint:all -Werror -d "${java_classes}"
+./scripts/compile-java-sdk.sh "${java_classes}"
 rg --files "${java_classes}" -g '*.class' | sed "s|${java_classes}/||;s|/|.|g;s|[.]class$||" \
   | sort | xargs javap -verbose -classpath "${java_classes}" > "${java_classes}/class-versions.txt"
 test "$(rg -c 'major version: 52' "${java_classes}/class-versions.txt")" \

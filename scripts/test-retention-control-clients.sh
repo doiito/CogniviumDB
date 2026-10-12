@@ -83,7 +83,7 @@ for kind in read write switch scrub reclamation catch-up; do
   stage "go-$kind-build" bash -euo pipefail -c 'cd sdk/go; go build -o "$1/go-$2-live" "./cmd/$3"' _ "$evidence" "$kind" "$package"
   sha256sum "$evidence/go-$kind-live" >> "$evidence/artifacts.sha256"
 done
-stage java-build bash -euo pipefail -c 'find sdk/java/src/main/java sdk/java/src/test/java -name "*.java" -print0 | sort -z | xargs -0 javac --release 8 -Xlint:all -Werror -d "$1/classes"' _ "$evidence"
+stage java-build ./scripts/compile-java-sdk.sh "$evidence/classes"
 git archive HEAD sdk/python sdk/typescript/package.json | tar -xf - -C "$evidence"
 stage typescript-build sdk/typescript/node_modules/.bin/tsc --project sdk/typescript/tsconfig.test.json --outDir "$evidence/sdk/typescript/dist-tests"
 find "$evidence/classes" "$evidence/sdk" -type f -print0 | sort -z | xargs -0 sha256sum > "$evidence/sdk-programs.sha256"

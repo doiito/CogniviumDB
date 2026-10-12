@@ -69,6 +69,7 @@ python3 ./scripts/tests/test_capacity_guard.py
 python3 ./scripts/tests/test_sparse_pair_launch.py
 python3 ./scripts/tests/test_sparse_pair_acceptance.py
 ./scripts/tests/test_native_gcc_root.sh
+./scripts/tests/test_java_source_encoding.sh
 python3 ./scripts/check-page-codec-dependency.py --self-test
 ./scripts/test-native-architecture.sh
 if ./scripts/run-generation-scrub-native-interchange.sh unknown >/dev/null 2>&1; then
