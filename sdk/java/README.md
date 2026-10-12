@@ -98,3 +98,8 @@ and [verification](../../docs/RETENTION_GO_JAVA_RECLAMATION_VERIFICATION.md).
 The repository SDK gate compiles with `--release 8 -Xlint:all -Werror` and executes
 contracts and real transport tests. Class major version 52 alone is not Java 8 native
 runtime acceptance. Full production, minimum-runtime and dual-native gates remain separate.
+
+The default HTTP/1.1 pool reuses only fully framed 2xx responses. Any 3xx/4xx/5xx response
+is returned with its original status and body, then its connection is retired because the
+server may have rejected the request before consuming its body. The SDK never probes and
+replays a failed write on another connection; recovery remains an explicit caller decision.

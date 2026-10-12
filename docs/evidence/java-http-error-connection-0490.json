@@ -1,0 +1,100 @@
+{
+  "schema": 1,
+  "kind": "java-http-error-connection-disposition",
+  "design_revision": "8b1ce5f7d7f62fbcee01fc3b51e7c39f0b8df701",
+  "implementation_revision": "b29e35fb5416b1f9739c6c4a9ec900b1dbec02ac",
+  "implementation_tree": "1143fbaf0d7071762803ac2ddaef1662e5f08683",
+  "implementation": {
+    "files_changed": 3,
+    "lines_added": 39,
+    "lines_removed": 3,
+    "only_success_status_reusable": true,
+    "automatic_retry_added": false,
+    "server_authorization_order_changed": false,
+    "public_api_changed": false,
+    "format_changed": false
+  },
+  "java_l2": {
+    "evidence_root_basename": "java-l2-02",
+    "started_utc": "2026-10-12T03:04:13Z",
+    "admitted_utc": "2026-10-12T03:09:47Z",
+    "terminal_utc": "2026-10-12T03:09:59Z",
+    "terminal_exit": 0,
+    "samples": 34,
+    "required_consecutive_samples": 12,
+    "peak_io_full_avg10_percent": 69.67,
+    "peak_io_full_avg60_percent": 37.37,
+    "admitted_io_full_avg10_percent": 0.03,
+    "admitted_io_full_avg60_percent": 1.17,
+    "available_bytes": 162152271872,
+    "named_pass_lines": 740,
+    "class_files": 137,
+    "class_major": 52,
+    "strict_java_8_compile": true,
+    "tls_contract_pass": true,
+    "runner_sha256": "6db2981716f78d729db51e1bc60252bc2497951aaed1426e750428dbaa8ca3d9",
+    "stdout_sha256": "bcfd44445a3c017879877bccde0961e7cf1073fed7290bafe1f42253f77e4ebd",
+    "stderr_sha256": "03cafb01c34a9cdea9505a0d25b9bd9aba0df591e037470bbe424837a9e34361",
+    "source_manifest_sha256": "1c2e128fe47a7decd946c2855e14e2cb2718d21ce4278263352fe40a0fbbfde0",
+    "evidence_manifest_sha256": "a94784ca145fa6e00e730574dab363caa3cafa5459c0864ddd05fb5db8c2d72a"
+  },
+  "preserved_non_execution": {
+    "evidence_root_basename": "java-l2-01",
+    "terminal_exit": 1,
+    "classification": "preflight refusal before compilation or test execution",
+    "counted_as_test_result": false
+  },
+  "targeted_live": {
+    "evidence_root_basename": "targeted-live-01",
+    "started_utc": "2026-10-12T03:15:03Z",
+    "admitted_utc": "2026-10-12T03:17:13Z",
+    "terminal_utc": "2026-10-12T03:17:19Z",
+    "terminal_exit": 0,
+    "samples": 14,
+    "required_consecutive_samples": 12,
+    "admitted_io_full_avg10_percent": 0.00,
+    "admitted_io_full_avg60_percent": 0.89,
+    "available_bytes": 155489677312,
+    "reused_rust_test_binary_sha256": "48a18c2995c0f9ef7dc50c4f8db5251fa33b7fb61b444cb89d501c6459552d57",
+    "reused_daemon_sha256": "3589fd4f9d281d2c7ef9295509dcb551c9b6a4aa45229230399be29cf74b645f",
+    "cases": [
+      {
+        "original_ordinal": 13,
+        "passed": 1,
+        "failed": 0,
+        "harness_seconds": 1.84,
+        "minimum_available_bytes": 155489341440,
+        "go_phases": ["before", "after"],
+        "java_phases": ["before", "after"]
+      },
+      {
+        "original_ordinal": 22,
+        "passed": 1,
+        "failed": 0,
+        "harness_seconds": 2.63,
+        "minimum_available_bytes": 155489034240,
+        "go_phases": ["before", "cross", "after"],
+        "java_phases": ["before", "cross", "after"]
+      }
+    ],
+    "runner_sha256": "897becaf53b63bcc8431fd81ae77eb53f2c3cb074c63d076d4757e9ccdcde8b0",
+    "case_13_stdout_sha256": "8a10e3aa89e69e86bbe5165e7346aaf11cb374eec678230833586d37840ddb43",
+    "case_13_stderr_sha256": "e21d4134e4fc1d3ea0f73ce420ed184c601a631ddf8ddc74ebd6e712053d38bd",
+    "case_22_stdout_sha256": "be57aa30fe833ba8c0cc8bbae073be3c73159b4015594810fd36626b35aa903e",
+    "case_22_stderr_sha256": "a7a02b309e54203110c53b2a335014933db4513a6a00efcaaeb8919d45d4c25a",
+    "evidence_manifest_sha256": "d7e6932f7bba5dbeef6306ffcb893e3f2dd5d2fbb2bc2a5c5a1c7507f883b75a"
+  },
+  "gates": {
+    "architecture_exit": 0,
+    "formal_documentation_exit": 0,
+    "rust_toolchain": "1.98.1",
+    "related_file_max_lines": 328
+  },
+  "decision": {
+    "java_http_error_connection_l2_pass": true,
+    "adr_0489_reclassified": false,
+    "new_software_l3_required": true,
+    "software_l3_pass": false,
+    "execution_ready": false
+  }
+}

@@ -1,6 +1,6 @@
 # ADR-0490：Java HTTP错误响应连接处置
 
-- 日期：2026-10-12；状态：已设计，尚未实现
+- 日期：2026-10-12；状态：已实现，相关L2通过
 - 输入：ADR-0489 Retention控制case 13/22的同构`Broken pipe`
 - 范围：Java 8默认HTTP/1.1传输；不修改服务端鉴权顺序或产品数据语义
 
@@ -63,3 +63,28 @@ close token；Java把socket放回idle池，紧接着的第二个请求在写入�
 开启自动重试或把0489原失败改写为通过。相关L2通过后另行设计全新完整软件L3；
 物理HDD、原生x86-64/ARM64、性能、安全、断电和长稳N门禁仍保持开放，
 `execution_ready=false`。
+
+## 实施终态
+
+实现`b29e35fb`只修改Java codec及两个合同文件，共39行增、3行删。codec完成
+framing后仅允许2xx进入原有HTTP/1.1/header/buffer复用判定；非2xx仍把完整
+status/header/body交给上层形成原`ApiException`，随后关闭连接。连接池、deadline、
+请求次数、服务端、Rust/Go及公开API均未修改。
+
+有效Java L2在同一进程等待34个样本，遇到训练I/O峰值avg10/avg60
+69.67%/37.37%时保持等待，最终连续12个样本合格后以0.03%/1.17%准入。
+137个class全部为major 52；完整Java合同产生740条具名PASS，真实socket证明
+403连接不复用且后续管理写只发送一次，原断线/stale禁止重放合同及TLS四路径
+全部通过。先前一次仅到preflight即退出的`java-l2-01`保留且不计执行成绩。
+
+精确进程回归再次在同一进程等待12个样本后准入；复用0489已哈希的Rust测试
+程序、production daemon和Go程序，只替换当前Java class。原case 13取得
+Go/Java before/after通过，原case 22取得Go/Java before/cross/after通过，分别
+1通过/0失败，原deadline、凭据、请求序列、TERM和审计断言未改变。架构、
+Rust 1.98.1及正式文档门禁通过。详见
+[验证记录](../JAVA_HTTP_ERROR_CONNECTION_VERIFICATION.md)和
+[结构化证据](../evidence/java-http-error-connection-0490.json)。
+
+因此`java_http_error_connection_l2_pass=true`，0489两个具体失败已在当前实现
+上关闭，但0489本身仍为失败且不得续接；新完整L3及所有N门禁仍开放，
+`software_l3_pass=false`、`execution_ready=false`。
