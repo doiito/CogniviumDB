@@ -1,0 +1,90 @@
+{
+  "schema": "cogniviumdb.integration-verification.v1",
+  "adr": "0493",
+  "recorded_at_utc": "2026-10-12T05:43:10Z",
+  "status": "diagnostic_passed_failure_not_reproduced_remotely",
+  "execution_ready": false,
+  "design_revision": "77dd7544e582e9c76b259914f590f65b23b83621",
+  "design_tree": "421544c0797e5eea7c451516fdc722bccd42a659",
+  "product_revision": "375284bc71d93ff4a2f7f4dc61f7ed14d288fe7e",
+  "product_tree": "4ee7182660df7436b361377b5d52879e933e56df",
+  "test_binary_sha256": "3d185ac78d2af5e00d5b8198dae94611d1f2d315c0afb9b26a8d792441faf3c9",
+  "executed_runner_sha256": "2eabe0cffc91bfdc973b33102c43bf479ffeac1557c3bd117ff9a258c3711bb2",
+  "environment": {
+    "architecture": "x86_64",
+    "logical_cpu_count": 48,
+    "filesystem": "ext4",
+    "rotational_storage": true,
+    "tmpfs_used": false,
+    "remote_rust_toolchain_present": false,
+    "glibc_version": "2.36",
+    "minimum_available_bytes_during_run": 1605617938432
+  },
+  "preflight": {
+    "elf_dependencies_resolved": true,
+    "listed_tests": 28
+  },
+  "cases": [
+    {
+      "name": "a1-default",
+      "test_threads": "default",
+      "passed": 28,
+      "failed": 0,
+      "wall_seconds": 1,
+      "contaminated": false,
+      "stdout_sha256": "edffdf3766fb1e65607448e63c5e065c0338550a8172483334ebf757a70796ec"
+    },
+    {
+      "name": "b-serial",
+      "test_threads": 1,
+      "passed": 28,
+      "failed": 0,
+      "wall_seconds": 2,
+      "contaminated": false,
+      "stdout_sha256": "4ad66f27e7d95e4a7a67b36c3890c0a455e1c34c473b736aec571242c3f3c57c"
+    },
+    {
+      "name": "a2-default",
+      "test_threads": "default",
+      "passed": 28,
+      "failed": 0,
+      "wall_seconds": 1,
+      "contaminated": false,
+      "stdout_sha256": "70175e03ae2ba9adab6852aef5ac1d552fd1d83a9f6a7b6582ff6d6f1cea5ce7"
+    }
+  ],
+  "pressure": {
+    "admission_samples": 45,
+    "admission_resets": 1,
+    "admission_max_io_full_avg10_percent": 0.02,
+    "admission_max_io_full_avg60_percent": 0.02,
+    "admission_max_cpu_some_avg10_percent": 15.20,
+    "admission_max_cpu_some_avg60_percent": 5.48,
+    "admission_max_memory_full_percent": 0.0,
+    "runtime_samples": 7,
+    "runtime_invalid_samples": 0,
+    "runtime_max_cpu_some_avg10_percent": 3.52,
+    "runtime_max_cpu_some_avg60_percent": 3.09,
+    "runtime_max_io_full_percent": 0.0,
+    "runtime_max_memory_full_percent": 0.0
+  },
+  "private_raw_evidence": {
+    "manifest_members": 22,
+    "manifest_sha256": "259f63803ce7766df304785ebe0f5e6c97ef03e6b3462d5fbf845e08fa3350b6",
+    "stage_log_sha256": "f8a2727e9e31d90e912f2176a9393d45e8cfde1a1bd7615318e3a22b0c41a123",
+    "all_member_hashes_verified_after_retrieval": true,
+    "files_with_account_path_prefix": 5,
+    "files_with_server_address": 0,
+    "files_with_authentication_material": 0,
+    "published": false,
+    "reason": "preserve immutable raw evidence without publishing the remote account path"
+  },
+  "conclusion": "The frozen binary did not reproduce the ADR-0491 failures on the admitted remote host; environmental involvement is plausible but not uniquely proven.",
+  "limitations": [
+    "not a complete L3 run",
+    "not a remote native build",
+    "not native ARM64 validation",
+    "not physical-HDD performance certification",
+    "does not overwrite the ADR-0491 failure"
+  ]
+}
