@@ -1,6 +1,6 @@
 # ADR-0491：Java连接修复稳定批次软件L3
 
-- 日期：2026-10-12；状态：已设计，尚未执行
+- 日期：2026-10-12；状态：已执行，workspace测试失败
 - 产品候选：`375284bc71d93ff4a2f7f4dc61f7ed14d288fe7e`
 - 产品tree：`4ee7182660df7436b361377b5d52879e933e56df`
 - 承接：ADR-0489失败终态及ADR-0490实现/相关L2
@@ -65,3 +65,26 @@ PSI/容量、减少样本、改变线程或挑选绿色结果。执行中外部�
 也只关闭该产品候选的软件组合门禁，不把本地ARM64交叉编译当原生ARM64，不把
 WSL2 Virtual Disk当物理HDD。双原生、目标HDD、规模/RSS/P99、故障/断电、
 独立安全审计和24h/7d/30d长稳仍为独立N门禁，`execution_ready=false`。
+
+## 执行终态
+
+launcher从04:02:36 UTC开始取得连续12个合格样本，I/O full、CPU some和
+memory full的avg10/avg60最终均为0，于04:04:27 UTC放行。runner随后通过
+preflight、loopback、格式、架构、正式文档、gate-tools、严格Clippy和完整
+测试编译；workspace默认并发测试运行814.268秒后退出101。
+
+已结束的106个harness前缀合计1,997通过、10失败、47忽略。全部10项失败集中
+于`cognivium-soak-process`的28项单元测试：18通过、10失败，耗时16.28秒；
+应读取/解码收据或完成显式退出的用例被5秒绝对期限统一分类为
+`WorkerTimeout`，四个有界监督用例还越过了1秒测试断言。完全相同名称且SHA-256
+为`3d185ac7...f3c9`的冻结测试二进制，在0489同样的默认libtest并发中曾以
+28/28通过、耗时1.62秒。这能证明0491失败不是Java连接修复的确定性反例，但
+不能在缺少运行期PSI时间序列时证明外部负载是唯一根因。
+
+本次L3保持失败，ARM64及其后所有production、SDK/ABI/MCP、Retention和E2E
+阶段均未执行；不得续跑、拼接或直接重跑碰绿。原始证据见
+[验证记录](../INTEGRATION_0491_VERIFICATION.md)和
+[结构化摘要](../evidence/integration-0491-failure.json)。后续只按
+[ADR-0492](0492-soak-process-deadline-diagnosis.md)先诊断冻结二进制，不放宽
+产品deadline、不减少测试矩阵，`software_l3_pass=false`、
+`execution_ready=false`。

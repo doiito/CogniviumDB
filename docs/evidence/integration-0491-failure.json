@@ -1,0 +1,108 @@
+{
+  "schema": 1,
+  "kind": "java-connection-stable-batch-software-l3-failure",
+  "product_revision": "375284bc71d93ff4a2f7f4dc61f7ed14d288fe7e",
+  "product_tree": "4ee7182660df7436b361377b5d52879e933e56df",
+  "control_revision": "257f88be05675bd7c9d1b9e91b5e32542689e310",
+  "control_tree": "9c4bd643031abf1d4200cfab3fee15cd6be482f6",
+  "admission": {
+    "evidence_root_basename": "admission.java-connection-01",
+    "launcher_sha256": "0647f1639198260f4586258ee0da26a15e835e66bdaac664e7fe25d6a3d18c31",
+    "started_utc": "2026-10-12T04:02:36Z",
+    "admitted_utc": "2026-10-12T04:04:27Z",
+    "wait_seconds": 111,
+    "sample_count": 12,
+    "required_consecutive_samples": 12,
+    "admitted_available_bytes": 150981906432,
+    "last_sample": {
+      "io_full_avg10_percent": 0.0,
+      "io_full_avg60_percent": 0.0,
+      "cpu_some_avg10_percent": 0.0,
+      "cpu_some_avg60_percent": 0.0,
+      "memory_full_avg10_percent": 0.0,
+      "memory_full_avg60_percent": 0.0
+    },
+    "stage_journal_sha256": "75a6f9acec4c0b9693eb61e3568639ff90c8204fe6c58cd08f05a45717f72412",
+    "evidence_manifest_sha256": "e8176d1c36df582665b4fcb991eb9916c89ac3bd6f4bd6b628ae021a4979f5b3"
+  },
+  "runner": {
+    "evidence_root_basename": "software.java-connection-01",
+    "sha256": "e800c7c070586d3bd81919c7d80d6e0925cca98931eb6f7c791a3e5c9a46677b",
+    "started_utc": "2026-10-12T04:04:28Z",
+    "terminal_utc": "2026-10-12T04:18:36Z",
+    "terminal_exit": 101
+  },
+  "completed_stages": [
+    "preflight",
+    "loopback-probe",
+    "fmt",
+    "architecture",
+    "formal-docs",
+    "gate-tools",
+    "strict-clippy",
+    "workspace-build"
+  ],
+  "failed_stage": {
+    "name": "workspace-tests",
+    "exit": 101,
+    "wall_seconds": 814.268,
+    "minimum_available_bytes": 150904471552,
+    "completed_harness_results": {
+      "result_lines": 106,
+      "passed": 1997,
+      "failed": 10,
+      "ignored": 47
+    },
+    "failed_harness": {
+      "package": "cognivium-soak-process",
+      "passed": 18,
+      "failed": 10,
+      "ignored": 0,
+      "wall_seconds": 16.28,
+      "test_binary_basename": "cognivium_soak_process-7bf4794b4fbd5706",
+      "test_binary_sha256": "3d185ac78d2af5e00d5b8198dae94611d1f2d315c0afb9b26a8d792441faf3c9"
+    },
+    "classification": "absolute worker deadlines masked ten process semantic or bounded-liveness expectations; runtime pressure attribution is incomplete"
+  },
+  "historical_control": {
+    "integration": "0489",
+    "same_test_binary_name": true,
+    "threads_overridden": false,
+    "passed": 28,
+    "failed": 0,
+    "ignored": 0,
+    "wall_seconds": 1.62
+  },
+  "post_failure_observation": {
+    "io_full_avg10_percent": 72.63,
+    "io_full_avg60_percent": 53.88,
+    "causality_proven": false,
+    "reason": "no continuous PSI time series was captured during workspace-tests"
+  },
+  "not_executed": [
+    "arm64-cross",
+    "production-build",
+    "production-artifacts",
+    "all-sdk-abi-mcp",
+    "retention-publication-legacy",
+    "eight-daemon-e2e",
+    "mcp-e2e",
+    "final-verify"
+  ],
+  "raw_evidence_sha256": {
+    "runner_stage_journal": "b086ff6e058a76f2b8338bad88c9bf59d8e2114d88a8d77e3008591a2da9560c",
+    "runner_environment": "2256649b4911669b281a71ca039923237f2c37e43dc44dec428fde0d425ebb3f",
+    "runner_source_manifest": "b7b9759356753e6174b80f7af111677c7cb521739f1ae21607eaa207a5611151",
+    "runner_evidence_manifest": "eb15c06d2bbc8aac093d4bdcba1e0b171e5fdc9750e6f4cf57a0fd0896170a5a",
+    "workspace_stdout": "a14ba224cb004e443a998ef3dfc434bac52c7d47cce71adf06aeb2eaf0a64e31",
+    "workspace_stderr": "2835244ef269b25e0bed4d7f1916aeba591ec1722955984e89dd4130ae60a8bf"
+  },
+  "decision": {
+    "software_l3_pass": false,
+    "execution_ready": false,
+    "java_fix_rejected": false,
+    "product_deadline_relaxed": false,
+    "same_evidence_resume_allowed": false,
+    "diagnosis_required": true
+  }
+}
