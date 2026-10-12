@@ -26,10 +26,10 @@ for artifact in cogniviumdb-0.1.0-py3-none-any.whl cogniviumdb-0.1.0.tar.gz; do
 done
 sha256sum "${first}"/*
 
-python3 -m venv --system-site-packages "${smoke}/venv"
-"${smoke}/venv/bin/python" -m pip install --no-deps --no-index \
+python3 -m pip install --no-deps --no-index --target "${smoke}/site" \
   "${first}/cogniviumdb-0.1.0-py3-none-any.whl"
-"${smoke}/venv/bin/python" -c \
-  'import cogniviumdb; assert cogniviumdb.PROTOCOL_VERSION == "1"'
+python3 -I -c \
+  'import pathlib, sys; root = pathlib.Path(sys.argv[1]).resolve(); sys.path.insert(0, str(root)); import cogniviumdb; origin = pathlib.Path(cogniviumdb.__file__).resolve(); assert origin.is_relative_to(root), (origin, root); assert cogniviumdb.PROTOCOL_VERSION == "1"' \
+  "${smoke}/site"
 
 echo 'PYTHON SDK PASS: lint, strict typing, tests, reproducible artifacts and offline smoke'
