@@ -1,0 +1,63 @@
+{
+  "schema": "cogniviumdb.module-verification.v1",
+  "adr": "0494",
+  "recorded_date": "2026-10-12",
+  "status": "implemented_l2_passed_remote_l3_pending",
+  "execution_ready": false,
+  "implementation_revision": "dee136ce118bdd8a8154a520ce8e4ae29ee1145d",
+  "implementation_tree": "49354bfbb90681ca322c0366292b509829184e86",
+  "diff": {
+    "files": 6,
+    "insertions": 140,
+    "deletions": 3
+  },
+  "contract": {
+    "environment_variable": "COGNIVIUM_NATIVE_GCC_ROOT",
+    "default_root_unchanged": true,
+    "required_version": "14.2.0",
+    "required_target_prefix": "x86_64-",
+    "gcc_and_gxx_required": true,
+    "relative_root_rejected_before_cargo": true
+  },
+  "tests": {
+    "native_gcc_root_contract": "passed",
+    "gate_tools_python_cases": 64,
+    "gate_tools_shell_contracts": "passed",
+    "fmt": "passed",
+    "architecture": "passed",
+    "formal_docs": "passed",
+    "client_sdk": {
+      "status": "passed_after_required_loopback_permission",
+      "rust_passed": 69,
+      "go_standard": "passed",
+      "go_race": "passed",
+      "java_contract_and_tls": "passed",
+      "python_passed": 323,
+      "python_skipped": 1,
+      "typescript_passed": 80,
+      "typescript_skipped": 1,
+      "reproducible_offline_packages": "passed"
+    },
+    "arm64_cross": {
+      "status": "passed",
+      "compiler": "aarch64-linux-musl GCC 14.2.0",
+      "scope": "workspace all-targets all-features",
+      "wall_seconds": 298,
+      "native_execution": false
+    }
+  },
+  "preserved_failure": {
+    "stage": "initial client SDK Rust HTTP contract",
+    "exit": 101,
+    "passed_before_failure": 7,
+    "failed": 6,
+    "reason": "loopback listener creation denied by execution sandbox",
+    "product_failure": false
+  },
+  "pending": [
+    "remote hermetic environment bundle",
+    "remote from-source complete software L3",
+    "native ARM64 execution and bidirectional interchange",
+    "physical-HDD and remaining nonfunctional certification"
+  ]
+}
