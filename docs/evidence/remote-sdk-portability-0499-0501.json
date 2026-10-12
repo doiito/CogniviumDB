@@ -1,0 +1,58 @@
+{
+  "schema": "cogniviumdb.module-verification.v1",
+  "adrs": ["0499", "0500", "0501"],
+  "recorded_date": "2026-10-13",
+  "status": "implemented_remote_targeted_passed_l3_pending",
+  "execution_ready": false,
+  "software_l3_pass": false,
+  "revisions": {
+    "0499": {
+      "design": "17056b82058786c7fe8acb92d734d2928746525c",
+      "implementation": "18dceb041bae2830e277c88c6278dfadad1e7bba",
+      "implementation_tree": "772da5c808faab2cec9fc476104b7a0ff279b582"
+    },
+    "0500": {
+      "design": "400a662937c232b8b696548aa99364a0dc4aa094",
+      "implementation": "a47e660c96bc0118d9af589af9309afc9d0b4b73",
+      "implementation_tree": "40f5742cfc1e539c404c8c2a811f14980c0462ee"
+    },
+    "0501": {
+      "design": "f2383830f372a44139b35956fadc2c0e70efd89d",
+      "implementation": "0a3276ed3e63a9206b52e59da084f2ed73a6b93c",
+      "implementation_tree": "10ed28cd23686ea89f3bc59e2bd0ead8bc90423c"
+    }
+  },
+  "preserved_runs": {
+    "remote_root_6": {
+      "status": "infrastructure_interrupted",
+      "stage": "production-build",
+      "cause": "foreground SSH disconnect triggered HUP trap",
+      "product_failure": false
+    },
+    "remote_root_7": {
+      "status": "failed",
+      "stage": "client-sdk",
+      "exit": 123,
+      "cause": "Java source encoding depended on C locale default",
+      "stages_log_sha256": "317c1317b916837dfd241fd712cc09e26087fe111911d19ff8b22afec9f07364"
+    }
+  },
+  "remote_targeted": {
+    "filesystem": "persistent ext4",
+    "locale": "C",
+    "java_encoding_log_sha256": "46612c53c8c70321cac4b054a80570f5f5a27930de790e869f67bdaa8cb0f04c",
+    "gate_tools_stdout_sha256": "7e8d0c3b71857751f1b1f8908a9f48cc8d78394f6e91a1a91853ae1f60a8e795",
+    "gate_tools_stderr_sha256": "a53664b759576bbf6f0b94d0da246e1f509710180ecc3818671527eeab68a23e",
+    "python_wheel_contract": { "passed": 5, "failed": 0 },
+    "python_wheel_contract_stdout_sha256": "4d2df7a96ce4a667da3ccf295f2d16c728a65ed0e861a3baa919f7bb469b02b5",
+    "client_sdk_exit": 0,
+    "client_sdk_wall_seconds": 71,
+    "client_sdk_stdout_sha256": "5e2e2520260a3afd6b25eacd01b00c238168c9281c4f1ba53bd7095874c87837",
+    "client_sdk_stderr_sha256": "7e9450cc9125ee3e66f3fa3cf4d5a7d2f4b6070a4cf97170181f93aaed5b0f0e"
+  },
+  "pending": [
+    "new remote from-source complete software L3",
+    "native ARM64 execution and bidirectional interchange",
+    "physical-HDD and remaining nonfunctional certification"
+  ]
+}

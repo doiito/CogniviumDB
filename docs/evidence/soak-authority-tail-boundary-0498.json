@@ -2,7 +2,7 @@
   "schema": "cogniviumdb.module-verification.v1",
   "adr": "0498",
   "recorded_date": "2026-10-12",
-  "status": "implemented_remote_component_passed_l3_pending",
+  "status": "implemented_remote_component_passed_l3_advanced_past_original_failure",
   "execution_ready": false,
   "software_l3_pass": false,
   "design_revision": "12e6450dcf78b1c3e24638e898e8439a24c78fda",
@@ -39,8 +39,12 @@
     "remote_component_log_sha256": "53a6868ba19ad12f3bff5e40bc5c6d63421eb7fbff74ea9a0583379c4084c0d1",
     "remote_clippy_log_sha256": "f2066ca264b9a8598ecd436c70919e1efe1acea4098ad2a13b5d82d67bc049ec"
   },
+  "subsequent_l3": {
+    "remote_root_6": "infrastructure interrupted during production build by SSH HUP",
+    "remote_root_7": "workspace tests, ARM64 cross and production build passed; unrelated Java source encoding failure at client SDK"
+  },
   "pending": [
-    "new remote from-source complete software L3",
+    "eighth new remote from-source complete software L3",
     "native ARM64 execution and bidirectional interchange",
     "physical-HDD and remaining nonfunctional certification"
   ]

@@ -1,6 +1,6 @@
 # ADR-0500：Python wheel许可证布局兼容合同
 
-- 日期：2026-10-13；状态：设计冻结，待实现与复验
+- 日期：2026-10-13；状态：已实现，本地及远程持久盘定向L2通过，第八个远程L3待执行
 - 承接：ADR-0499、远程Java源码编码定向复验
 - 范围：Python SDK wheel内容验证与打包门禁；不改变SDK API、wire、运行时依赖或发布版本
 
@@ -44,3 +44,11 @@ METADATA、RECORD和许可证内容均已生成，故失败来自验证器把一
 
 完整L3通过前`software_l3_pass=false`、`execution_ready=false`。本决策不关闭原生
 ARM64、物理HDD、双向互换、性能/P99/RSS、安全、断电或24h/7d/30d长稳门禁。
+
+## 实现终态
+
+`a47e660c`实现双布局精确选择、源许可证逐字节绑定和5项正反合同；验证support随sdist
+交付，避免源码包携带无法导入的测试。setuptools 82.0.1规范化布局及本地legacy布局
+均通过，远程双构建逐字节可复现。完整结果见
+[验证报告](../REMOTE_SDK_PORTABILITY_VERIFICATION.md)及
+[结构化摘要](../evidence/remote-sdk-portability-0499-0501.json)。

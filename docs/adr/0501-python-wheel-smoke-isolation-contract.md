@@ -1,6 +1,6 @@
 # ADR-0501：Python wheel烟测隔离合同
 
-- 日期：2026-10-13；状态：设计冻结，待实现与复验
+- 日期：2026-10-13；状态：已实现，本地及远程持久盘定向L2通过，第八个远程L3待执行
 - 承接：ADR-0500、远程完整client SDK第二次定向复验
 - 范围：Python SDK wheel离线安装烟测；不改变SDK、打包内容、运行时依赖或发布版本
 
@@ -36,3 +36,10 @@ Rust、Go、Java/TLS、Python lint/typing、328项Python测试、两次wheel/sdi
 
 完整L3通过前`software_l3_pass=false`、`execution_ready=false`。本决策不关闭原生
 ARM64、物理HDD、双向互换、性能/P99/RSS、安全、断电或24h/7d/30d长稳门禁。
+
+## 实现终态
+
+`0a3276ed`以离线`pip --target`和`python -I`替代隐式`venv/ensurepip`依赖，并验证
+实际导入文件位于本次空安装根。无`python3-venv`的远程Python 3.11.2环境中，完整
+client SDK 71秒退出0。完整结果见[验证报告](../REMOTE_SDK_PORTABILITY_VERIFICATION.md)
+及[结构化摘要](../evidence/remote-sdk-portability-0499-0501.json)。

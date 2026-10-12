@@ -1,6 +1,6 @@
 # ADR-0499：Java SDK源码编码门禁合同
 
-- 日期：2026-10-13；状态：设计冻结，待实现与复验
+- 日期：2026-10-13；状态：已实现，本地及远程持久盘定向L2通过，第八个远程L3待执行
 - 承接：ADR-0498、第六个远程基础设施中断及第七个远程软件L3失败
 - 范围：Java SDK严格编译入口与门禁自测；不改变SDK API、HTTP wire、服务端、重试、deadline或classfile目标
 
@@ -53,3 +53,12 @@
 
 完整L3通过前`software_l3_pass=false`、`execution_ready=false`。本决策不关闭原生
 ARM64、物理HDD、双向互换、性能/P99/RSS、安全、断电或24h/7d/30d长稳门禁。
+
+## 实现终态
+
+`18dceb04`交付唯一Java编译helper、两个消费者接线和真实C-locale gate-tools回归。
+远程OpenJDK 17.0.16、`LC_ALL=C`、持久ext4中，编码合同、完整gate-tools及后续完整
+client SDK均通过；原94个不可映射字符不再出现，137个class保持Java 8 major 52。
+完整结果见[验证报告](../REMOTE_SDK_PORTABILITY_VERIFICATION.md)及
+[结构化摘要](../evidence/remote-sdk-portability-0499-0501.json)。第七个L3失败事实保留，
+第八个全新根通过前仍不声明软件L3通过。
