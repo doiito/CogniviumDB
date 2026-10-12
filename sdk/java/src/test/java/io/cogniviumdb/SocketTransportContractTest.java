@@ -12,6 +12,7 @@ public final class SocketTransportContractTest {
     private SocketTransportContractTest() {}
     public static void main(String[] arguments) throws Exception {
         check("socket-connection-reused-ten-exchanges", SocketTransportContractTest::reuse);
+        check("socket-error-response-is-not-reused-or-replayed", SocketTransportContractTest::errorCloses);
         check("socket-reused-body-disconnect-is-not-replayed", SocketTransportContractTest::reusedDisconnect);
         check("socket-stale-idle-is-not-reconnected-and-replayed", SocketTransportContractTest::stale);
         check("socket-declared-cap-rejected-without-body", () -> {
@@ -61,6 +62,30 @@ public final class SocketTransportContractTest {
         }); CogniviumClient client = new CogniviumClient(config(server.origin()))) {
             for (int iteration = 0; iteration < 10; iteration++) { equal("{}",client.query("{}").getBodyUtf8()); }
             equal(10,calls.get()); equal(1,server.connections.get());
+        }
+    }
+    private static void errorCloses() throws Exception {
+        AtomicInteger successfulWrites = new AtomicInteger();
+        try (Server server = new Server((socket, connection) -> {
+            byte[] request = consumeRequest(socket);
+            if (connection == 1) {
+                byte[] body = bytes(error());
+                socket.getOutputStream().write(bytes("HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\n"
+                        + "X-Cognivium-Protocol-Version: 1\r\nContent-Length: " + body.length + "\r\n\r\n"));
+                socket.getOutputStream().write(body);
+            } else {
+                equal("{\"mutation\":2}",new String(request,java.nio.charset.StandardCharsets.UTF_8));
+                successfulWrites.incrementAndGet();
+                socket.getOutputStream().write(bytes(response("Content-Length: 2\r\n","{}")));
+            }
+        }); CogniviumClient client = new CogniviumClient(config(server.origin()))) {
+            try { client.query("{}"); throw new AssertionError("missing authorization error"); }
+            catch (ApiException failure) {
+                equal(403,failure.getStatus());
+                equal(error(),new String(failure.getRawBody(),java.nio.charset.StandardCharsets.UTF_8));
+            }
+            equal("{}",client.ingest("original-key","{\"mutation\":2}").getBodyUtf8());
+            equal(2,server.connections.get()); equal(1,successfulWrites.get());
         }
     }
     private static void reusedDisconnect() throws Exception {

@@ -99,7 +99,10 @@ final class Http1Codec {
             throw protocol();
         }
         if (encoding != null && !"identity".equalsIgnoreCase(encoding)) { throw protocol(); }
-        boolean reusable = http11 && !containsToken(headers.get("connection"), "close");
+        // A non-success response may have been produced before the server consumed the
+        // request body.  Never pool that connection and never replay the request.
+        boolean reusable = status >= 200 && status < 300 && http11
+                && !containsToken(headers.get("connection"), "close");
         byte[] body;
         if (status == 204 || status == 304) {
             if (transfer != null || (status == 204 && length != null)) { throw protocol(); }

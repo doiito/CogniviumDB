@@ -21,8 +21,16 @@ public final class Http1CodecContractTest {
         check("framing-informational-then-final", () -> equal("{}", text(parse("HTTP/1.1 100 Continue\r\n\r\n"
                 + response("Content-Length: 2\r\n", "{}"), 64))));
         check("framing-204-and-304-metadata-length", () -> {
-            equal(204, parse("HTTP/1.1 204 No Content\r\n\r\n",64).response.status());
-            equal(0, parse("HTTP/1.1 304 Not Modified\r\nContent-Length: 10000\r\n\r\n",64).response.body().length);
+            Http1Codec.Result noContent = parse("HTTP/1.1 204 No Content\r\n\r\n",64);
+            equal(204, noContent.response.status()); equal(true, noContent.reusable);
+            Http1Codec.Result notModified = parse("HTTP/1.1 304 Not Modified\r\nContent-Length: 10000\r\n\r\n",64);
+            equal(0, notModified.response.body().length); equal(false, notModified.reusable);
+        });
+        check("framing-only-success-status-is-reusable", () -> {
+            equal(true, parse(response("Content-Length: 2\r\n", "{}"),64).reusable);
+            for (int status : new int[] {300,401,403,409,503}) {
+                equal(false, parse("HTTP/1.1 " + status + " Error\r\nContent-Length: 2\r\n\r\n{}",64).reusable);
+            }
         });
         check("framing-extra-buffer-is-not-reused", () -> equal(false, parse(response("Content-Length: 2\r\n", "{}poison"),64).reusable));
         check("framing-http10-is-not-reused", () -> equal(false, parse(response("Content-Length: 2\r\n", "{}").replace("HTTP/1.1","HTTP/1.0"),64).reusable));
