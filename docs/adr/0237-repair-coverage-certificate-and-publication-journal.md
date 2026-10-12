@@ -47,7 +47,8 @@ generation_store/
 - 完成证明的单调deadline域和证书版本。
 
 文件身份至少包含长度、设备、inode、mtime和ctime的秒/纳秒字段；非Unix平台使用等价稳定元数据。
-身份只用于检测同一尝试中的替换或写入，不作为跨架构wire内容，也不声称检测不改变元数据的静默位翻转。
+身份只用于检测同一尝试中的替换和metadata可见写入，不作为跨架构wire内容，也不声称检测保留全部可观察
+元数据的原地写或静默位翻转；这一精确边界由ADR-0497补充冻结。
 payload健康来自本次full proof或范围覆盖证明，长期静默损坏由progressive scrub负责。
 
 证书使用常量空间滚动摘要，不按文件另建无预算`Vec`。事件显式绑定成员种类、Manifest ordinal、路径、
@@ -228,7 +229,8 @@ ADR-0265将后继计划升级为v7并补入audit旧值/读回、独立写入及�
 第一实现切片已增加独立`repair_coverage.rs`和`repair_semantic.rs`。每个文件在内容proof与ledger checkpoint
 成功后把payload/sidecar的规范路径、Manifest ordinal和OS文件身份加入常量空间滚动证书；resume在重新读取
 全部已完成prefix时重建证书。完整证书必须逐字段等于source文件/range/member总数和ledger coverage，seal前
-可以只重新枚举身份；同长度写入也会因mtime/ctime身份变化被拒绝。证书不落盘，重启后不会相信历史健康。
+可以只重新枚举身份；同长度inode替换或mtime/ctime可见写入会被拒绝。证书不落盘，重启后不会相信历史
+健康。文件系统同一时间量子内保留全部可观察元数据的原地写不属于该O(1) guard的保证，见ADR-0497。
 
 语义端口现有版本化profile、五类非零上限、object-safe verifier、强绑定execution/source/receiver/database
 format/authority和实际I/O的receipt，以及profile/receipt跨架构固定摘要。workspace只有在完整coverage和当前
