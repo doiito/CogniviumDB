@@ -2,7 +2,7 @@
 set -euo pipefail
 source ./scripts/lib/gates.sh
 require_gate_tools cargo find go gofmt javac java javap mkdir rg rm sed sort xargs wc
-export CC=/usr/local/gcc-14.2.0/bin/gcc CXX=/usr/local/gcc-14.2.0/bin/g++
+configure_native_gcc_14_2
 
 cargo test --locked --offline -p cognivium-client --tests
 cargo clippy --locked --offline -p cognivium-client --all-targets -- -D warnings

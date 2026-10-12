@@ -102,7 +102,7 @@ class RetentionControlResultTests(unittest.TestCase):
         ]:
             self.assertEqual(script.count(binding), 1)
         self.assertIn('for kind in read write switch scrub reclamation catch-up; do', script)
-        self.assertIn('export CC=/usr/local/gcc-14.2.0/bin/gcc CXX=/usr/local/gcc-14.2.0/bin/g++', script)
+        self.assertEqual(script.count('configure_native_gcc_14_2'), 1)
 
     def test_terminal_lifecycle_uses_same_regular_daemon_without_replacing_old_cases(self):
         self.assertTrue(gate.CASES[18].endswith("reclamation::actual_daemon_plan_reclaim_discard_permissions_audit_and_original_term_replays"))

@@ -30,7 +30,7 @@ fi
 printf 'filesystem=%s\nbinary_profile=%s\nengine_profile=dev\n' "$filesystem" "$profile" > "$evidence/environment.txt"
 export TMPDIR="$evidence/tmp" CARGO_BUILD_JOBS=2 CARGO_INCREMENTAL=0
 export GOTOOLCHAIN=local GOFLAGS=-p=2
-export CC=/usr/local/gcc-14.2.0/bin/gcc CXX=/usr/local/gcc-14.2.0/bin/g++
+configure_native_gcc_14_2
 export GOCACHE="$repo_root/target/client-sdk/go-cache"
 export PYTHONDONTWRITEBYTECODE=1 PYTHONPYCACHEPREFIX="$evidence/python-cache"
 export COGNIVIUM_TEST_EVIDENCE_DIR="$evidence/daemon-evidence"
