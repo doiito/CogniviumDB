@@ -1,0 +1,114 @@
+{
+  "schema": 1,
+  "kind": "dual-retention-admitted-software-l3-failure",
+  "product_revision": "4c5849af1bdc7de68b5839be0001acf1609c00ed",
+  "product_tree": "44064926216d864af7bfd13638e918694e0fd74d",
+  "control_revision": "06aaa707c2982cd0128d7c6cc399fc812105c708",
+  "control_tree": "c26fbd4020afe9b915ef9211b9a011d747a2a1bc",
+  "admission": {
+    "evidence_root_basename": "admission.dual-retention-01",
+    "launcher_sha256": "99770df6aea58a009c6df04d9ea4aee1f96f7b90271d4d7239139c7e59bf2092",
+    "started_utc": "2026-10-11T23:32:31Z",
+    "admitted_utc": "2026-10-11T23:39:02Z",
+    "wait_seconds": 391,
+    "sample_count": 40,
+    "qualifying_samples": [
+      {"avg10_percent": 0.00, "avg60_percent": 4.62},
+      {"avg10_percent": 0.00, "avg60_percent": 3.91},
+      {"avg10_percent": 0.00, "avg60_percent": 3.31}
+    ],
+    "stage_journal_sha256": "64369280216cc9a5bdfd8dddba7746befd7a140eab9625b059577e5d14f324d6",
+    "evidence_manifest_sha256": "0826de7f875ae6986dd0dcf079f3a673caea2c2946026dd3db630ce65fd2bc2d"
+  },
+  "runner": {
+    "evidence_root_basename": "software.dual-retention-01",
+    "sha256": "1108c89f772bb02984b1f7058f8fc3020396431cd8344ba5e5361a91c8b28fa4",
+    "started_utc": "2026-10-11T23:39:02Z",
+    "terminal_utc": "2026-10-12T02:10:14Z",
+    "terminal_exit": 1,
+    "preflight_io_full_avg10_percent": 0.00,
+    "preflight_io_full_avg60_percent": 3.31
+  },
+  "completed_stages": [
+    "preflight",
+    "loopback-probe",
+    "fmt",
+    "architecture",
+    "formal-docs",
+    "gate-tools",
+    "strict-clippy",
+    "workspace-build",
+    "workspace-tests",
+    "arm64-cross",
+    "production-build",
+    "production-artifacts",
+    "client-sdk",
+    "client-abi",
+    "mcp-contract",
+    "client-sdk-e2e"
+  ],
+  "workspace_tests": {
+    "result_lines": 186,
+    "passed": 3526,
+    "failed": 0,
+    "ignored": 135,
+    "started_utc": "2026-10-11T23:42:46Z",
+    "terminal_utc": "2026-10-12T00:37:21Z",
+    "threads_overridden": false
+  },
+  "failed_stage": {
+    "name": "retention-control",
+    "exit": 1,
+    "started_utc": "2026-10-12T02:03:11Z",
+    "terminal_utc": "2026-10-12T02:10:14Z",
+    "minimum_available_bytes": 166279995392,
+    "inner_evidence_root_basename": "retention-control.OOMmkzBD",
+    "cases_total": 26,
+    "cases_passed": 24,
+    "cases_failed": 2,
+    "failures": [
+      {
+        "case": 13,
+        "test": "api::retention::tests::process::sdk_native_languages::switch::actual_go_java_switch_cas_persistence_audit_and_term_replay",
+        "language_phase": "java-before",
+        "source_line": "RetentionSwitchLiveTest.java:48",
+        "operation": "rollbackRetentionGeneration",
+        "error": "java.net.SocketException: Broken pipe"
+      },
+      {
+        "case": 22,
+        "test": "api::retention::tests::process::sdk_native_languages::reclamation::actual_go_java_plan_reclaim_discard_audit_and_term_replay",
+        "language_phase": "java-before",
+        "source_line": "RetentionReclamationLiveTest.java:53",
+        "operation": "reclaimRetentionGenerations",
+        "error": "java.net.SocketException: Broken pipe"
+      }
+    ],
+    "classification": "java HTTP/1.1 transport reused an authorization-rejection connection whose request body was intentionally not consumed by the server"
+  },
+  "not_executed": [
+    "publication-faults",
+    "legacy-writer",
+    "eight-daemon-e2e",
+    "mcp-e2e",
+    "final-verify"
+  ],
+  "raw_evidence_sha256": {
+    "runner_stage_journal": "2801a637284e41f88d5b2ba1a4582617599efb039b8f517d51fca2c21205b41a",
+    "runner_environment": "57e01ec32cd00c770d3de945ad9da4dead0ac937800126630a579cc641c4ba1b",
+    "runner_source_manifest": "668d369934461fe7ac3d41eb598ba5ca6e6c62d4a5eb98793595baeef4225663",
+    "runner_evidence_manifest": "62a431ab7bf4bd1a8593b75962b901f6a38448405bcb531f7c37a5150dbeab33",
+    "workspace_stdout": "dca7dbc16210ad5974423e177b3104ae7c7acfab0441a5d62c2a254fd666062b",
+    "workspace_stderr": "1ab99d9b717977310076d516279504bdb3494b996ef132018dcec793529cf034",
+    "retention_stdout": "02ae831865f4f22906de29570e4b762aee4b47045d8d0dcbcaf63a0826d829a9",
+    "retention_stderr": "a4616dfeddff3d6226e28ba4ff50492d3a45f71cbc8d0213ebe12eddd6820c84",
+    "retention_stage_journal": "712df99b85fcca734019328c83995d9647f5135bfa176cb779b49cd26f406642"
+  },
+  "decision": {
+    "software_l3_pass": false,
+    "execution_ready": false,
+    "authorization_before_body_preserved": true,
+    "automatic_mutation_retry_allowed": false,
+    "same_evidence_resume_allowed": false
+  }
+}
