@@ -1,6 +1,6 @@
 # ADR-0497：文件系统身份与内容证明复用边界
 
-- 日期：2026-10-12；状态：已实现且L1/L2通过，第五个远程L3待执行
+- 日期：2026-10-12；状态：已实现且L1/L2通过；第五个远程L3在后续Soak测试失败
 - 承接：ADR-0237、ADR-0496第四个远程L3候选
 - 范围：generation repair同一尝试的内容证明复用；不改变持久格式、Manifest、API或索引格式
 
@@ -61,3 +61,7 @@ btime、block数、mode或inode generation也不能保证原地内容写一定�
 程序复现保留，不以新成绩改写。完整记录见
 [文件系统身份验证](../FILESYSTEM_IDENTITY_PROOF_REUSE_VERIFICATION.md)及
 [结构化摘要](../evidence/filesystem-identity-proof-reuse-0497.json)。
+
+第五个全新远程根中的相关repair测试已通过；完整workspace随后因独立的Soak authority
+尾部快路缺陷退出101，见[ADR-0498](0498-soak-authority-tail-boundary-validation.md)。
+因此本ADR的相关回归已进入实际整仓执行，但不能把失败批次记作完整L3通过。

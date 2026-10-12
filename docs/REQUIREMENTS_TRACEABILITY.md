@@ -4,18 +4,19 @@
 
 ## 当前状态摘要（2026-10-12）
 
-最新远程软件L3已执行到第四个全新根：ADR-0496可移植宿主ABI绑定使preflight、
-gate-tools、严格Clippy（219秒）和workspace全量构建（607秒）全部通过。workspace
-测试173秒后以176通过/1失败退出101，唯一失败为repair文件身份测试假设同一ext4
-时间量子内的等长原地写一定改变mtime/ctime；冻结程序和`strace`均确定复现，后续
-阶段未执行，不能拼接为L3通过。
+最新远程软件L3已执行到第五个全新根：候选`b39787a2`完成162秒稳定准入、preflight、
+loopback、fmt、architecture、formal-docs、gate-tools、217秒严格Clippy和622秒
+workspace全量构建；workspace测试前再次等待122秒稳定，随后测试189秒，在Soak组件
+以75通过/2失败/2忽略退出101。后续阶段未执行，不能拼接为L3通过。两项失败都是
+authority unchanged-state快路漏检“final已发布、同inode pending尚未删除”的合法
+崩溃尾部；冻结程序在独立持久ext4根和系统调用跟踪中确定复现。
 
-ADR-0497已按`041d50e0`先设计、`60b87ae4`实现并冻结精确能力边界：内容真实性来自
-BLAKE3/Merkle覆盖证明，O(1) `FileIdentity`只保证inode替换、长度及metadata可见
-变化，独占root lock和私有workspace是proof reuse前提。没有加入sleep或第二次全量
-Hash，也没有把Merkle误述为零读取变化探测器。本地精确2项、组件178项、严格Clippy
-和静态门禁通过；相同tree远程精确2项通过。第五个全新远程根完整L3待执行，
-`software_l3_pass=false`、`execution_ready=false`。
+ADR-0498已按`12e6450d`先设计、`c5b6c0fb`实现：目录stamp只作变化提示，复用状态前
+以最多六次`symlink_metadata`精确覆盖后继及刚提交event/diagnostic pending边界；
+任何成员存在回退既有有界inventory/reconcile，只有`NotFound`为空，不加sleep、不读
+payload、不全量扫描。远程新增合同1项、两项原失败合同、Soak组件78项全部通过，2项
+非功能测试显式忽略；组件全target/feature严格Clippy通过。第六个全新远程根完整L3
+待执行，`software_l3_pass=false`、`execution_ready=false`。
 
 最新软件组合批次按[ADR-0485](adr/0485-retention-test-admission-stable-batch-l3.md)
 冻结`17ee06f8`并执行一次：preflight/L0/strict/完整测试编译通过，workspace
@@ -1053,10 +1054,11 @@ production全目标/全特性构建于11:17:31 UTC退出0；SDK、C ABI及SDK/da
 | 失败代际耐久废弃 ADR-0403 | 2bf68cc9/a00d4b61先行设计，4bd4ba0e实现；新合同/组件及41项回归通过；后续6d2fc4ae默认Retention3轮各42/1忽略通过，见[耐久I/O验证](RETENTION_DURABILITY_IO_VERIFICATION.md) | 随本批次合入，新组合L3待验；旧两轮默认32通过/1失败保留，不宣称根因修复；公开控制/lease/物理协调仍开放 |
 | 有界构建阶段诊断 ADR-0404 | 9dfd5d33先设计，b00ef04b/ecb01b5b实施；共通4/实际账本4、原期限/默认37、组件/41项回归及严格/交叉/工具通过；ed4a1c29默认3轮及production CPU30对终态0，平均增量66.9627775 ns/条 | 随本批次合入，新组合L3待验；首轮Clippy及冻结漂移拒绝保留；相对简单基线增加3120.4833%，不记产品性能或旧根因关闭 |
 | 全产品生产验收 | 未完成，完整profile仍为 `execution_ready=false` | 原生ARM64/双向互换、物理HDD、真实模型质量/RSS/尾延迟、故障与24h/7d/30d长稳、独立安全门禁等仍开放 |
-| 可移植固定工具链与远程L3 ADR-0494 | Implemented L2/remote exercised：dee136ce交付共通GCC根SPI；固定普通账户工具包已在四个全新远程ext4根实际执行，第四根从源码通过preflight、strict Clippy和workspace全量构建，见[验证](PORTABLE_TOOLCHAIN_ROOT_VERIFICATION.md)及[摘要](evidence/portable-toolchain-root-0494.json) | 根1 bundle checkout、根2旧自测、根3宿主ABI、根4文件身份测试分别fail-fast封存，不续跑/拼接。第五根完整L3待执行；远程虚拟盘不替代原生ARM64、双向互换、物理HDD及全部N认证，execution_ready=false |
-| 可移植工具链自测合同 ADR-0495 | Implemented L2/remote passed stage：c9f738f6先设计，e412948d修正effective-root自测；默认/显式真实根专项和64个gate-tools Python用例通过，第三及第四远程根的gate-tools均退出0，见[验证](PORTABLE_TOOLCHAIN_SELF_TEST_VERIFICATION.md)及[摘要](evidence/portable-toolchain-self-test-0495.json) | 根1/2原失败保留；阶段通过不等于完整L3。第五根必须从setup重新执行，不改产品行为或门禁强度，execution_ready=false |
-| 可移植native宿主ABI ADR-0496 | Implemented/remote build chain passed：固定glibc 2.36 multiarch ABI、7项SHA及最小ELF；第四根preflight、219秒strict Clippy和607秒workspace build均退出0，证明zstd/native链已贯通，见[验证](PORTABLE_NATIVE_HOST_ABI_VERIFICATION.md)及[摘要](evidence/portable-native-host-abi-0496.json) | 第三根ABI失败封存；第四根在后续ADR-0497测试退出101，故完整L3仍失败。ARM64阶段继续清除宿主路径；第五根待执行，execution_ready=false |
-| 文件系统身份与proof reuse ADR-0497 | Implemented L2：041d50e0先设计，60b87ae4将不可靠测试拆为同长度inode替换与metadata-visible原地写；本地2定向、组件178、strict/static及相同tree远程2定向通过，见[验证](FILESYSTEM_IDENTITY_PROOF_REUSE_VERIFICATION.md)及[摘要](evidence/filesystem-identity-proof-reuse-0497.json) | O(1)身份不声称检测保留全部元数据的原地写；内容仍由BLAKE3/Merkle覆盖证明，proof reuse依赖独占owner。第五根完整L3、强制不可变后端、原生ARM64/HDD/N门禁开放，execution_ready=false |
+| 可移植固定工具链与远程L3 ADR-0494 | Implemented L2/remote exercised：dee136ce交付共通GCC根SPI；固定普通账户工具包已在五个全新远程ext4根实际执行，第五根从源码通过preflight、strict Clippy和workspace全量构建，见[验证](PORTABLE_TOOLCHAIN_ROOT_VERIFICATION.md)及[摘要](evidence/portable-toolchain-root-0494.json) | 根1 bundle checkout、根2旧自测、根3宿主ABI、根4文件身份、根5Soak尾部测试分别fail-fast封存，不续跑/拼接。第六根完整L3待执行；远程虚拟盘不替代原生ARM64、双向互换、物理HDD及全部N认证，execution_ready=false |
+| 可移植工具链自测合同 ADR-0495 | Implemented L2/remote passed stage：c9f738f6先设计，e412948d修正effective-root自测；默认/显式真实根专项和64个gate-tools Python用例通过，第三至第五远程根的gate-tools均退出0，见[验证](PORTABLE_TOOLCHAIN_SELF_TEST_VERIFICATION.md)及[摘要](evidence/portable-toolchain-self-test-0495.json) | 根1/2原失败保留；阶段通过不等于完整L3。第六根必须从setup重新执行，不改产品行为或门禁强度，execution_ready=false |
+| 可移植native宿主ABI ADR-0496 | Implemented/remote build chain passed：固定glibc 2.36 multiarch ABI、7项SHA及最小ELF；第五根preflight、217秒strict Clippy和622秒workspace build均退出0，证明zstd/native链继续贯通，见[验证](PORTABLE_NATIVE_HOST_ABI_VERIFICATION.md)及[摘要](evidence/portable-native-host-abi-0496.json) | 第三根ABI失败封存；第四、第五根分别在后续测试退出101，故完整L3仍失败。ARM64阶段继续清除宿主路径；第六根待执行，execution_ready=false |
+| 文件系统身份与proof reuse ADR-0497 | Implemented L2/remote workspace passed relevant test：041d50e0先设计，60b87ae4冻结O(1) proof-reuse边界；本地2定向、组件178、strict/static、远程2定向及第五根相关workspace测试通过，见[验证](FILESYSTEM_IDENTITY_PROOF_REUSE_VERIFICATION.md)及[摘要](evidence/filesystem-identity-proof-reuse-0497.json) | O(1)身份不声称检测保留全部元数据的原地写；内容仍由BLAKE3/Merkle覆盖证明。第五根因无关Soak尾部缺陷失败；第六根及原生ARM64/HDD/N门禁开放，execution_ready=false |
+| Soak authority精确尾部边界 ADR-0498 | Implemented remote component L2：12e6450d先设计，c5b6c0fb以最多六次精确探测覆盖后继与刚提交pending；远程新合同1、原失败2及Soak组件78通过/0失败，strict Clippy通过，见[验证](SOAK_AUTHORITY_TAIL_BOUNDARY_VERIFICATION.md)及[摘要](evidence/soak-authority-tail-boundary-0498.json) | DirectoryStamp不是唯一未变化证明；任何成员存在回退inventory/reconcile。第五根失败封存；第六根完整L3、原生ARM64/HDD和全部N门禁开放，execution_ready=false |
 | 远程冻结Soak诊断 ADR-0493 | Diagnostic passed：同一SHA `3d185ac7...f3c9`冻结ELF经远端依赖/28项清单预检后，默认/单线程/默认A-B-A分别28/28、wall 1/2/1秒且运行期零污染；45个准入样本中一次CPU突发正确清零，见[验证](INTEGRATION_0493_VERIFICATION.md)及[脱敏摘要](evidence/integration-0493-success.json) | 低负载远端未复现0491，不支持默认并发必然失败；环境参与更可信但非唯一证明，产品/测试代码不改。5个原始文件含账户home前缀，私有原件不改写/不发布且公开摘要哈希绑定；地址/认证材料零出现。不是本机L3、原生构建、ARM64或物理HDD认证；execution_ready=false |
 | Soak进程deadline诊断 ADR-0492 | 本机准入未通过且零测试执行：保持0491失败及375284bc产品候选不变；同一SHA `3d185ac7...f3c9`的冻结测试二进制原计划按默认/单线程诊断/默认A-B-A各一次并逐秒记录运行期PSI，见[设计与终态](adr/0492-soak-process-deadline-diagnosis.md) | 连续75个以上联合样本期间I/O full反复越过5%，在任何A1命令创建前有界停止；不是测试失败或通过，不改代码/deadline/断言/矩阵、不循环碰绿。经授权转ADR-0493远程诊断；execution_ready=false |
 | Java连接修复稳定批次L3 ADR-0491 | Failed：冻结375284bc/tree 4ee71826；联合PSI连续12样本、preflight/loopback/静态/严格Clippy/完整测试编译通过。workspace前缀1,997/10/47，唯一失败harness `cognivium-soak-process`为18/10/0且10项被deadline遮蔽，见[终态](INTEGRATION_0491_VERIFICATION.md)及[摘要](evidence/integration-0491-failure.json) | 同一冻结测试二进制在0489默认并发28/28、1.62秒通过；本次16.28秒且失败后I/O PSI高，但缺运行期序列，根因未闭合。ARM64及后续production/SDK/Retention/E2E未执行，不续接或拼接；按ADR-0492先诊断，execution_ready=false |

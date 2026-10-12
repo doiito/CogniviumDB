@@ -1,6 +1,6 @@
 # ADR-0498：Soak authority尾部边界精确验证
 
-- 日期：2026-10-12；状态：设计冻结，待实现与复验
+- 日期：2026-10-12；状态：已实现且远程组件L2通过，第六个远程L3待执行
 - 承接：ADR-0497、第五个远程软件L3失败
 - 范围：Soak authority unchanged-state快路；不改变wire、计划格式、CLI或生产deadline
 
@@ -59,3 +59,17 @@ payload，也不按历史事件数量增长。
 
 完整L3通过前`software_l3_pass=false`、`execution_ready=false`。本决策不关闭原生ARM64、
 物理HDD、性能/P99/RSS、安全、断电或长稳门禁。
+
+## 实现终态
+
+`c5b6c0fb`在`authority_replay.rs`实现最多六次的精确边界探测：原四个后继边界之外，
+增加上一已提交event的pending和最后已提交diagnostic的pending。任意类型成员存在均
+禁用快路，只有`NotFound`视为空；错误失败关闭，清理仍完全交由既有inventory/reconcile。
+
+相同源码文件SHA-256在本地与远程均为
+`81f4da208d0f1c31e410a82d62ae6cef4af07e3446bdba9f63de1b07f906d4a5`。远程持久
+ext4上新增合同、两项原失败合同通过，Soak组件78通过/0失败/2显式非功能忽略，组件
+全target/feature严格Clippy通过。完整记录见
+[验证报告](../SOAK_AUTHORITY_TAIL_BOUNDARY_VERIFICATION.md)及
+[结构化摘要](../evidence/soak-authority-tail-boundary-0498.json)。第五个L3失败事实不被
+这些定向成绩改写；第六个全新根通过前仍不声明软件L3通过。

@@ -32,13 +32,17 @@ runner固定glibc 2.36、x86-64 multiarch include及两个library根，验证hea
 | 原失败点 | locked/offline `cognivium-page-codec`及zstd链从零构建18.06秒通过 |
 | runner静态门禁 | Bash语法及shell静态检查通过，438行，低于3,000行 |
 
-## 第四个全新根结果
+## 第四、第五个全新根结果
 
 第四个根复核全部制品SHA并从setup、稳定准入开始执行。preflight中的固定ABI最小
 ELF、gate-tools、219秒严格Clippy及607秒workspace全量构建均退出0，说明本设计已
 解决原zstd/native C依赖构建失败。workspace测试在173秒以176通过/1失败退出101；
 唯一失败属于ADR-0497分析的文件系统时间戳合同，非compiler/ABI失败，后续阶段按
 fail-fast未执行。
+
+第五个根再次通过固定ABI preflight、gate-tools、217秒严格Clippy和622秒workspace
+全量构建；workspace测试189秒后因ADR-0498 Soak authority尾部合同的两项失败停止。
+两轮均证明native C依赖链已贯通，但均不是完整L3通过。
 
 因此本模块状态升级为“真实组合native构建链通过”，但完整软件L3仍失败，
 `software_l3_pass=false`、`execution_ready=false`。不得把已通过前缀与后续候选拼接。

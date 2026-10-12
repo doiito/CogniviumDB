@@ -1,0 +1,47 @@
+{
+  "schema": "cogniviumdb.module-verification.v1",
+  "adr": "0498",
+  "recorded_date": "2026-10-12",
+  "status": "implemented_remote_component_passed_l3_pending",
+  "execution_ready": false,
+  "software_l3_pass": false,
+  "design_revision": "12e6450dcf78b1c3e24638e898e8439a24c78fda",
+  "implementation_revision": "c5b6c0fbf747e8b4be53b239ee337924d1cec88e",
+  "implementation_tree": "fec563db97378310b3876b5f4e875758bbd2be76",
+  "preserved_remote_failure": {
+    "root_ordinal": 5,
+    "stage": "workspace-tests",
+    "exit": 101,
+    "wall_seconds": 189,
+    "crate_passed": 75,
+    "crate_failed": 2,
+    "crate_ignored": 2,
+    "cause": "unchanged-state fast path omitted just-committed pending tail boundaries",
+    "persistent_ext4_exact_reproduction": "failed_as_expected",
+    "thread_strace_sha256": "5cec48a06551c8ca5be2a4d5b0e02aa198beb537b4bf0d40048237063b1f0e95",
+    "parent_strace_sha256": "f169283b9d62d76f3a6c5c9faf65b1b736ff9fb042358c0b2374c23074622904"
+  },
+  "contract": {
+    "directory_stamp_role": "namespace change hint, not sole unchanged-state proof",
+    "maximum_exact_boundary_probes": 6,
+    "member_exists_action": "fall back to bounded inventory and reconciliation",
+    "not_found_action": "boundary absent",
+    "io_error_action": "fail closed",
+    "payload_reads_on_clean_fast_path": 0
+  },
+  "validation": {
+    "remote_new_contract": { "passed": 1, "failed": 0 },
+    "remote_original_failures": { "passed": 2, "failed": 0 },
+    "remote_component": { "passed": 78, "failed": 0, "ignored_nonfunctional": 2 },
+    "remote_component_strict_clippy": "passed",
+    "fmt": "passed",
+    "source_sha256": "81f4da208d0f1c31e410a82d62ae6cef4af07e3446bdba9f63de1b07f906d4a5",
+    "remote_component_log_sha256": "53a6868ba19ad12f3bff5e40bc5c6d63421eb7fbff74ea9a0583379c4084c0d1",
+    "remote_clippy_log_sha256": "f2066ca264b9a8598ecd436c70919e1efe1acea4098ad2a13b5d82d67bc049ec"
+  },
+  "pending": [
+    "new remote from-source complete software L3",
+    "native ARM64 execution and bidirectional interchange",
+    "physical-HDD and remaining nonfunctional certification"
+  ]
+}

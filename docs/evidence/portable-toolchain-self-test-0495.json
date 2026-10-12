@@ -2,7 +2,7 @@
   "schema": "cogniviumdb.module-verification.v1",
   "adr": "0495",
   "recorded_date": "2026-10-12",
-  "status": "implemented_l2_remote_gate_stage_passed_l3_pending",
+  "status": "implemented_l2_remote_gate_stage_passed_l3_failed_later",
   "execution_ready": false,
   "design_revision": "c9f738f696b468eb4491d937249f5a40fa54ba89",
   "implementation_revision": "e412948d58f42a4d082c12f83d6798396c3ce285",
@@ -42,6 +42,7 @@
   "remote_revalidation": {
     "root_ordinal_3_gate_tools": "passed",
     "root_ordinal_4_gate_tools": "passed",
+    "root_ordinal_5_gate_tools": "passed",
     "software_l3_pass": false
   },
   "pending": [

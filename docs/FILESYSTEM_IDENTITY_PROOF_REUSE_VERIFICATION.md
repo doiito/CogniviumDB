@@ -4,7 +4,7 @@
 - 设计提交：`041d50e04c0d5c260421263016c9d7ae7b5db48f`
 - 实现提交：`60b87ae4231da0ba1411b3b946806f70f8dc4e16`
 - 实现tree：`3855e24553158f0bfad59848d896bc11390250cf`
-- 状态：合同修正与L1/L2通过；第五个全新远程完整软件L3待执行
+- 状态：合同修正与L1/L2通过；第五个远程L3相关测试通过、后续Soak测试失败
 
 ## 第四个远程L3终态
 
@@ -51,9 +51,11 @@ Merkle树没有被误用为零读取变化探测器。没有可信脏页通知�
 SHA-256为`1415d48e96208751a9e4b179887916a66e1fef331463d8fe37784e0d395f7cb4`。
 该远程定向成绩验证修复，不等于完整L3。
 
-## 待执行边界
+## 后续L3边界
 
-新源码revision/tree必须生成新的确定性snapshot、artifact manifest及runner绑定，
-在第五个全新远程根从制品校验和稳定准入开始执行完整顺序链。通过前
+第五个全新远程根的完整workspace运行没有复现本ADR失败，但在独立Soak authority
+尾部测试以2项失败停止，见[ADR-0498验证](SOAK_AUTHORITY_TAIL_BOUNDARY_VERIFICATION.md)。
+第六个候选必须以新revision/tree生成确定性snapshot、artifact manifest及runner绑定，
+从制品校验和稳定准入开始执行完整顺序链。通过前
 `software_l3_pass=false`、`execution_ready=false`。远程虚拟磁盘不替代物理HDD，
 交叉编译不替代原生ARM64；双向互换、性能/P99/RSS、安全、断电和长稳门禁保持开放。
