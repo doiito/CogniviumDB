@@ -13,12 +13,14 @@ MCP E2E；最终校验仍以退出1正确终止整根。原因是production阶�
 `db45605bf2d7d8edcb62f2216b70d367fe42b7269682f854c062fc4f6351cdc8`。
 
 ADR-0503按`b7aa3eac`先设计、`eddfb335`实现原子封存、闭合清单、显式路径+摘要
-resolver和固定运行时阶段消费收据。正反自测、完整gate-tools/静态门禁、持久目录
-production all-features构建、同一封存daemon真实E2E及同一封存MCP合同均通过；结束后
-清单和两个制品摘要无漂移，见[验证](SEALED_PRODUCTION_ARTIFACT_VERIFICATION.md)及
-[结构化摘要](evidence/sealed-production-artifact-0503.json)。这些结果只关闭专项L2；
-下一步必须从包含实现与记录的新冻结tree建立第十个全新根，从setup执行并闭合全部
-消费收据。当前`software_l3_pass=false`、`execution_ready=false`。
+resolver和固定运行时阶段消费收据。第十个全新远程根通过setup、152秒稳定准入、
+preflight/loopback/fmt/architecture/formal-docs，随后gate-tools在37秒退出1：runner的
+`umask 077`把按`0555`创建的成员收紧为`0500`，立即校验正确拒绝；后续阶段未执行，
+第十根保持失败。ADR-0504按`dbc2fe63`先设计、`27acbeb5`改为fd级精确模式落实；
+默认和`umask 077`封存合同各11/11、`022/077/777`矩阵、完整gate-tools及真实制品
+封存均通过，见[验证](SEALED_ARTIFACT_UMASK_VERIFICATION.md)及
+[结构化摘要](evidence/sealed-artifact-umask-0504.json)。下一步必须建立第十一个全新根，
+当前`software_l3_pass=false`、`execution_ready=false`。
 
 最新软件组合批次按[ADR-0485](adr/0485-retention-test-admission-stable-batch-l3.md)
 冻结`17ee06f8`并执行一次：preflight/L0/strict/完整测试编译通过，workspace
@@ -1065,7 +1067,8 @@ production全目标/全特性构建于11:17:31 UTC退出0；SDK、C ABI及SDK/da
 | Python wheel许可证布局 ADR-0500 | Implemented remote full-stage passed：400a6629先设计，a47e660c实现legacy/规范化布局唯一选择、源许可证内容绑定及5项正反合同；本地/远程setuptools 82双构建可复现，第八、九根完整client SDK通过，见[验证](REMOTE_SDK_PORTABILITY_VERIFICATION.md) | 不按工具版本分支、不放宽成员安全边界；弃用提示保留。第九根稍后在最终校验失败，发布矩阵/N门禁开放，execution_ready=false |
 | Python wheel隔离烟测 ADR-0501 | Implemented remote full-stage passed：f2383830先设计，0a3276ed以离线`pip --target`、`python -I`和导入来源证明移除隐式venv依赖；无`python3-venv`远程环境定向及第八、九根完整client SDK均退出0，见[验证](REMOTE_SDK_PORTABILITY_VERIFICATION.md) | 不改变SDK依赖或放宽打包门禁；第九根稍后在最终校验失败，双原生/HDD和全部N仍开放，execution_ready=false |
 | 固定源码tree身份合同 ADR-0502 | Implemented remote full-stage passed：955d5b3d先设计，263a6e10实现共通只读tree/clean/gitlink验证、legacy接线及持久fixture；本地自测/gate-tools/static与远程定向通过，第九根legacy writer 123秒退出0，见[验证](PINNED_SOURCE_TREE_IDENTITY_VERIFICATION.md)及[摘要](evidence/pinned-source-tree-identity-0502.json) | 第八根commit-envelope误拒绝及定向harness 126原终态保留；第九根稍后在最终制品身份校验失败，不拼接为L3。双原生/HDD/N仍开放，execution_ready=false |
-| 封存生产制品与精确消费合同 ADR-0503 | Implemented local targeted passed：b7aa3eac先设计，eddfb335实现原子封存、闭合清单、显式路径+摘要resolver、运行时接线及固定收据闭合；正反自测/gate-tools/static、持久目录production构建、同一封存daemon真实E2E和MCP合同通过，见[验证](SEALED_PRODUCTION_ARTIFACT_VERIFICATION.md)及[摘要](evidence/sealed-production-artifact-0503.json) | 第九根最终摘要漂移失败保持原终态；本地专项不拼接为L3。第十根须从setup重跑并取得完整收据闭合；双原生/HDD及全部N仍开放，execution_ready=false |
+| 封存生产制品与精确消费合同 ADR-0503 | Implemented local targeted passed：b7aa3eac先设计，eddfb335实现原子封存、闭合清单、显式路径+摘要resolver、运行时接线及固定收据闭合；正反自测、production构建、同一封存daemon真实E2E和MCP合同通过，见[验证](SEALED_PRODUCTION_ARTIFACT_VERIFICATION.md)及[摘要](evidence/sealed-production-artifact-0503.json) | 第九根最终摘要漂移失败及第十根umask模式失败均保持原终态；0504关闭后者专项，完整收据尚未远程闭合。第十一根须从setup重跑；双原生/HDD及全部N仍开放，execution_ready=false |
+| 封存制品umask独立性 ADR-0504 | Implemented local targeted passed：dbc2fe63先设计，27acbeb5以staging显式0700及fd级成员/manifest模式落实修复；默认与umask 077合同各11/11、022/077/777矩阵、完整gate-tools及真实production封存通过，见[验证](SEALED_ARTIFACT_UMASK_VERIFICATION.md)及[摘要](evidence/sealed-artifact-umask-0504.json) | 第十根gate-tools 37秒失败终态保留，不原地续跑或拼接。本地专项不等于L3；第十一根待执行，双原生/HDD及全部N仍开放，execution_ready=false |
 | 远程冻结Soak诊断 ADR-0493 | Diagnostic passed：同一SHA `3d185ac7...f3c9`冻结ELF经远端依赖/28项清单预检后，默认/单线程/默认A-B-A分别28/28、wall 1/2/1秒且运行期零污染；45个准入样本中一次CPU突发正确清零，见[验证](INTEGRATION_0493_VERIFICATION.md)及[脱敏摘要](evidence/integration-0493-success.json) | 低负载远端未复现0491，不支持默认并发必然失败；环境参与更可信但非唯一证明，产品/测试代码不改。5个原始文件含账户home前缀，私有原件不改写/不发布且公开摘要哈希绑定；地址/认证材料零出现。不是本机L3、原生构建、ARM64或物理HDD认证；execution_ready=false |
 | Soak进程deadline诊断 ADR-0492 | 本机准入未通过且零测试执行：保持0491失败及375284bc产品候选不变；同一SHA `3d185ac7...f3c9`的冻结测试二进制原计划按默认/单线程诊断/默认A-B-A各一次并逐秒记录运行期PSI，见[设计与终态](adr/0492-soak-process-deadline-diagnosis.md) | 连续75个以上联合样本期间I/O full反复越过5%，在任何A1命令创建前有界停止；不是测试失败或通过，不改代码/deadline/断言/矩阵、不循环碰绿。经授权转ADR-0493远程诊断；execution_ready=false |
 | Java连接修复稳定批次L3 ADR-0491 | Failed：冻结375284bc/tree 4ee71826；联合PSI连续12样本、preflight/loopback/静态/严格Clippy/完整测试编译通过。workspace前缀1,997/10/47，唯一失败harness `cognivium-soak-process`为18/10/0且10项被deadline遮蔽，见[终态](INTEGRATION_0491_VERIFICATION.md)及[摘要](evidence/integration-0491-failure.json) | 同一冻结测试二进制在0489默认并发28/28、1.62秒通过；本次16.28秒且失败后I/O PSI高，但缺运行期序列，根因未闭合。ARM64及后续production/SDK/Retention/E2E未执行，不续接或拼接；按ADR-0492先诊断，execution_ready=false |

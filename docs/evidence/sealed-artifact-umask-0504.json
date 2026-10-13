@@ -1,0 +1,71 @@
+{
+  "schema": "cognivium.verification.sealed-artifact-umask.v1",
+  "date": "2026-10-13",
+  "design": {
+    "revision": "dbc2fe63d62f751c861584969a1bf0a5f86cbcab",
+    "tree": "71d24e30b881996b5405f167db6b54b933b98dc8"
+  },
+  "implementation": {
+    "revision": "27acbeb520f2620aff2a2e811faf39042e864d7e",
+    "tree": "8ce13df3dc7af087e87649bc18193fbd1fd640a9"
+  },
+  "tenth_remote_l3": {
+    "passed": false,
+    "source_alias_revision": "495e0ee33e39d74889ed19d41e91d8ac65c2b49c",
+    "candidate_revision": "f80ade3a8d71c60609c8c41afcba9764624b0ea9",
+    "source_tree": "768a8c704bb7d4f431e6615e639149c0c0e6cb23",
+    "product_revision": "eddfb335466a4748bc5425ba3b27d67662921ac2",
+    "product_tree": "f94838491309c46108ab09a63baeaec060dba383",
+    "admission_elapsed_seconds": 152,
+    "passed_stages": [
+      "setup",
+      "stable-admission",
+      "preflight",
+      "loopback-probe",
+      "fmt",
+      "architecture",
+      "formal-docs"
+    ],
+    "terminal_stage": "gate-tools",
+    "terminal_stage_wall_seconds": 37,
+    "exit": 1,
+    "stages_log_sha256": "0a858da159c5dbbe3410325b2e512e059f3330330023b8fe11da6fb430be82ae",
+    "gate_tools_stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "gate_tools_stderr_sha256": "0da5273460fd7439dd6085125813dc0b009666cbe4a9898e640b28de310120e2",
+    "classification": "deterministic umask portability defect",
+    "later_stages_executed": false
+  },
+  "local_reproduction": {
+    "umask": "077",
+    "tests": 10,
+    "errors": 7,
+    "failure": "created member mode 0500 did not match manifest mode 0555"
+  },
+  "local_fixed": {
+    "sealed_contract_default": {"passed": 11, "failed": 0},
+    "sealed_contract_umask_077": {"passed": 11, "failed": 0},
+    "mode_matrix": ["022", "077", "777"],
+    "expected_modes": {
+      "root": "0555",
+      "manifest": "0444",
+      "fixture_artifacts": "0555"
+    },
+    "gate_tools_umask_077_exit": 0,
+    "sealed_product_flow_umask_077_exit": 0,
+    "product_resolver_umask_077_exit": 0,
+    "retention_control_static": {"passed": 26, "failed": 0},
+    "real_production_seal_umask_077_exit": 0,
+    "real_manifest_sha256": "a7c70acfaed91290eab13941d3fc8c97ebc33d6f252161ad99dfd1109ce1f5ba",
+    "real_artifacts": {
+      "cogniviumd": "0f91a17a91c21ba11390d1ade8faeaad80b38eb3b985b8ca4ae227f87238430c",
+      "cognivium-mcp": "6f7724e15acbf29fc59573f88c455851e1a704c98f3b72329f8622ee76cff032"
+    }
+  },
+  "software_l3_pass": false,
+  "execution_ready": false,
+  "pending": [
+    "fresh eleventh remote from-source complete software L3",
+    "native ARM64 execution and bidirectional interchange",
+    "physical-HDD and remaining nonfunctional certification"
+  ]
+}

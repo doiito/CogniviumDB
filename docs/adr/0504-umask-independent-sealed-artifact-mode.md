@@ -1,6 +1,6 @@
 # ADR-0504：封存制品模式不受进程umask影响
 
-- 日期：2026-10-13；状态：Accepted / design only
+- 日期：2026-10-13；状态：Implemented / local targeted passed / remote L3 pending
 - 承接：ADR-0503、第十个全新远程软件L3的`gate-tools`失败
 - 范围：封存文件模式的确定性创建与回归；不改变数据库格式、API、索引或产品行为
 
@@ -53,3 +53,18 @@ setup、150秒稳定准入、preflight、loopback、fmt、architecture和formal-
 实现前`software_l3_pass=false`、`execution_ready=false`。即使后续软件L3通过，
 原生ARM64执行、双向格式互换、物理HDD、规模/质量/RSS/P99、安全、断电和长稳等N门禁
 仍保持开放。
+
+## 实现与当前证据
+
+- 设计提交为`dbc2fe63`（tree `71d24e30b881996b5405f167db6b54b933b98dc8`）；
+  实现提交为`27acbeb5`（tree `8ce13df3dc7af087e87649bc18193fbd1fd640a9`）。
+- staging创建后显式`chmod(0700)`；制品和manifest均在已打开fd上显式`fchmod`，随后
+  写入并`fsync`。验证器新增根目录`0555`及manifest `0444`的闭合检查。
+- 封存合同现为11项，默认和外层`umask 077`分别11/11通过；专门子进程合同覆盖
+  `022/077/777`。完整gate-tools在`umask 077`下退出0。
+- 同一批真实production daemon/MCP在`umask 077`下重新封存、验证退出0；目录和两个
+  成员均为`0555`，manifest为`0444`，两个内容摘要与ADR-0503记录完全一致。
+
+详细证据见[验证记录](../SEALED_ARTIFACT_UMASK_VERIFICATION.md)及
+[结构化摘要](../evidence/sealed-artifact-umask-0504.json)。这些结果关闭第十根暴露的
+专项L2，但不改变其失败终态；第十一个全新远程根仍须从setup重跑完整软件链。
