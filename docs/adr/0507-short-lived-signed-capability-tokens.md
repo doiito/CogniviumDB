@@ -1,0 +1,186 @@
+# ADR-0507：短期签名 capability token 与可轮换信任快照
+
+- 日期：2026-10-14；状态：Accepted / implementation pending
+- 承接：原方案23.2、32.3，ADR-0085、ADR-0506
+- 范围：标准紧凑JWS验证、本地受信JWK快照、短期claims、能力与上下文约束、热更新、
+  有界验证资源和客户端长度合同
+
+## 问题与分层
+
+ADR-0506已经让静态摘要key可从私有文件单调轮换，但静态key本身没有签名、issuer、
+audience、签发时间或强制短生命周期，不能满足用户和Agent使用短期token以及capability
+token绑定tenant、workspace、purpose、资源和时限的要求。
+
+现有`AuthorizationProvider`、`RequestSecurityContext`和`AuthorizedPrincipal`边界可以
+复用；handler、Engine、planner和wire模型不应知道token格式。新实现必须分为三层：
+
+1. 独立safe Rust验证内核，只处理有界JWS/JWK、签名、issuer/audience/time和claims；
+2. API provider把已验证claims映射为既有principal、action和上下文约束；
+3. daemon控制面读取并轮换完整信任快照，请求路径不读文件、不联网、不等待刷新。
+
+传输TLS/mTLS属于连接级身份、证书链、listener和撤销生命周期；远程OIDC discovery/JWKS
+还需要HTTPS、缓存、刷新退避、持久代次和SSRF边界。两者不得塞入本单元的请求provider，
+后续分别设计并复用本单元验证内核和ADR-0506快照交换。最终目标范围不因此缩减。
+
+## 标准输入与信任配置
+
+### 1. Token格式
+
+只接受三个非空段的紧凑JWS。编码必须是无padding的base64url；总credential上限16 KiB，
+protected header、payload和signature解码上限分别为4 KiB、12 KiB和1 KiB。禁止未签名
+token、detached payload、压缩、`b64=false`、未知`crit`、`jku`、`x5u`和从token指定的
+任何网络或文件key来源。
+
+protected header必须含唯一的`alg`、`kid`和`typ=at+jwt`。`kid`为1～128字节token-safe
+ASCII。生产注册表首批只启用：
+
+- `EdDSA`：Ed25519，公钥32字节、签名64字节；
+- `ES256`：P-256/SHA-256，JWK坐标各32字节，JWS固定宽度签名64字节；
+- `RS256`：RSA PKCS#1 v1.5/SHA-256，模数2048～8192位，指数和编码严格校验。
+
+算法由`SignatureAlgorithmRegistry`按显式allowlist注册；header算法、JWK类型/曲线和本地
+issuer allowlist必须三方一致，拒绝算法混淆。新增算法只扩展验证器注册，不修改claims、
+provider或handler；production构造器不会加载动态代码或接受配置自定义算法实现。
+
+### 2. Trust snapshot
+
+本地文件是严格JSON envelope `cognivium.authorization-trust.v1`，包含非零
+`policy_generation`和1～32个issuer。每个issuer冻结：
+
+- 精确issuer、一个或多个audience；
+- 允许算法、最大token生命周期、最大时钟偏差；
+- 可授予action的本地capability ceiling；
+- workspace/purpose是否为该issuer的必填上下文；
+- 可选`minimum_issued_at`紧急撤销水位；
+- 一个标准JWK Set。
+
+全快照最多256个key、1 MiB原始JSON。issuer、audience和`(issuer,kid)`必须唯一。JWK只
+允许验签用途；`use`若存在必须为`sig`，`key_ops`若存在必须含`verify`且不能含签名或
+解密能力。任何私钥成员、未知曲线、弱RSA、证书/URL间接key、重复JSON成员或非规范
+base64url均拒绝整个候选。配置错误不部分接受issuer或key。
+
+文件使用ADR-0506相同的绝对UTF-8、非符号链接普通文件、精确`0400/0600`、no-follow
+和路径/fd/读取前后身份合同。虽然JWK是公钥，issuer策略和信任根仍是安全配置；daemon
+永远不接收token签名私钥。
+
+## Claims与授权语义
+
+### 1. 必需claims
+
+payload必须有唯一且类型精确的`iss`、`sub`、`aud`、`iat`、`exp`、`jti`和
+`cognivium`对象；`nbf`可选。时间是非负整数秒，禁止浮点、字符串和溢出。`aud`可以是
+单字符串或非空唯一数组，且至少一个值命中本地issuer audience。
+
+`cognivium`包含：
+
+- 单一`tenant`；
+- 非空唯一`capabilities`和`resources`；
+- 可选非空唯一`workspaces`、`purposes`。
+
+标识符沿用现有有界校验；集合有固定项数与总字节上限。capability必须是已知`Action`，
+resource必须是已知action domain。token capability先与issuer ceiling求交；请求action
+还必须同时存在于token capability，且其domain存在于resources。求交后为空或token试图
+越过ceiling均失败关闭，不静默降权掩盖错误签发。
+
+若workspaces/purposes非空，请求必须携带对应header且命中；issuer策略要求某上下文时，
+claims和请求两侧都必须存在。tenant只来自签名claims，不接受header、query或body覆盖。
+
+### 2. 时间与撤销
+
+`iat < exp`且`exp-iat`不得超过issuer最大生命周期；production最大允许值为1小时，推荐
+默认15分钟。`iat`不能超出允许时钟偏差的未来；`nbf`若存在必须不早于`iat`且早于`exp`。
+每次请求（包括缓存命中）都重新检查`nbf/exp`，边界采用半开区间。`iat`早于issuer
+`minimum_issued_at`的token视为已撤销。
+
+信任快照generation是principal的`policy_generation`。key删除、issuer ceiling收紧或
+撤销水位推进必须以更高generation整体发布；双人审批因此不能组合两个信任代次。JWK重叠
+允许平滑换钥，但旧key是否保留是显式配置决定，不按`kid`猜测宽限。
+
+### 3. 安全上下文摘要
+
+签名token使用独立domain tag，摘要包含provider generation、trust snapshot摘要、issuer、
+tenant、subject、有效capability、完整约束集合、`iat/nbf/exp`和本次请求的action/domain/
+purpose/workspace；不包含原token、signature、JWK、`jti`原文或其可逆表示。不同安全语义
+不能共享plan/审批上下文；日志和Debug不得输出token、claims全文、token/JWK摘要或subject
+之外的敏感字段。
+
+## 有界性能与抗滥用
+
+签名验证是CPU放大点，不能让任意无效token形成无界并发。provider包含：
+
+- 固定分片、固定槽位的成功验证缓存；只保存token BLAKE3索引和有界已验证claims，不保存
+  原token，默认4096项；每次命中仍检查时间和请求约束；provider交换自然丢弃旧缓存；
+- 原子并发验签permit，默认64、范围1～1024；无排队，耗尽立即返回可重试provider
+  unavailable并进入低基数指标；
+- 只缓存完整签名和claims验证成功的结果，失败不缓存；每个分片的查找/替换有固定上界，
+  锁中毒失败关闭；
+- `AuthorizationMetrics`增加签名验证、缓存命中和验签过载计数，reload聚合不回退。
+
+缓存不得改变拒绝原因、有效期、generation、context digest或双审批结果。性能基准按
+EdDSA/ES256/RS256分别测valid hit、valid miss、invalid signature和过载，报告吞吐、线程
+CPU、P50/P95/P99及缓存内存；SIMD由经过审计的密码学backend选择，不自写密码学SIMD。
+
+## 模块与配置
+
+```text
+crates/auth-token/
+  src/lib.rs                 public verifier facade and bounded types
+  src/json.rs                duplicate-safe bounded JSON
+  src/jws.rs                 compact framing and protected header
+  src/jwk.rs                 strict trust snapshot and key material
+  src/claims.rs              issuer/audience/time/capability validation
+  src/algorithm.rs           extensible compiled algorithm registry
+
+src/api/signed_tokens.rs     AuthorizationProvider adapter, cache, permits, metrics
+src/bin/cogniviumd/
+  authorization_source.rs   provider-neutral file source and reload state machine
+  signed_token_options.rs   CLI/trust snapshot preparation
+```
+
+现有`authorization_reload.rs`拆为provider-neutral来源与静态key codec，禁止复制第二套轮询
+状态机。所有文件保持小于3,000行，目标是每个新模块远低于1,000行。
+
+`serve`新增`--signed-token-trust-file`/
+`COGNIVIUM_SIGNED_TOKEN_TRUST_FILE`，与`--api-keys`和`--api-keys-file`三者严格唯一。
+新增通用`--authorization-reload-interval-ms`；旧API key轮询选项作为兼容别名，二者同时出现
+拒绝。初始trust在开库/监听前完整验证；后续同内容只恢复，更高generation才发布，错误候选
+使新请求失败关闭，语义与ADR-0506一致。
+
+HTTP主凭证和审批凭证统一允许8～16,384个token-safe ASCII字节。静态API key本身仍保持
+512字节上限；长度放宽只让签名token能到达provider。Rust、Python、TypeScript、Go、Java
+和MCP客户端的主/审批token校验、敏感header标记与Debug脱敏必须一致。
+
+## 实施顺序
+
+1. 建立独立crate、严格JSON/JWS/JWK/claims和三算法注册表，先完成golden/负例/fuzz种子；
+2. 实现provider、固定缓存、验签permit、metrics和与双审批/上下文摘要的组合测试；
+3. 将daemon轮询重构为provider-neutral source，接入trust文件及严格CLI唯一性；
+4. 对齐HTTP与五语言SDK/MCP的16 KiB主/审批凭证合同；
+5. 完成真实production daemon签发/过期/换钥/撤销/坏文件恢复/重启/脱敏E2E；
+6. 执行L2、strict Clippy、默认构建、规定GCC ARM64交叉、密码算法基准和一次稳定L3。
+
+每一步先保持上一层合同可独立测试，再接下一层；不得用完整集成测试替代解析器和密码负例。
+
+## 验收门禁
+
+1. 对每种算法覆盖有效签名、bit flip、错alg/kty/curve/kid、弱RSA、非规范编码和算法混淆；
+2. 覆盖重复JSON成员、深度/数量/大小上限、所有claims类型错误、audience、时间边界、ceiling、
+   tenant/resource/workspace/purpose和`minimum_issued_at`；
+3. 缓存hit/miss结果逐项与无缓存oracle一致，过期不从缓存复活；并发permit、锁错误和随机
+   无效token保持有界，metrics不泄露高基数值；
+4. generation单调、坏trust失败关闭、同内容恢复、key overlap/delete、在途旧snapshot和
+   双人审批跨代拒绝；静态API key兼容路径不变；
+5. 所有受保护handler继续pre-body授权；401/403/503、ready/live和no-store合同不变；
+6. 五语言SDK和MCP接受16 KiB主/审批token、拒绝超限/控制字符，任何异常和Debug不泄密；
+7. production E2E必须消费摘要绑定制品，在持久非tmpfs目录验证签发、过期、轮换、撤销、
+   故障恢复、重启和日志扫描；
+8. x86-64与ARM64交叉必须通过；原生双架构、远程OIDC、TLS/mTLS及全安全组合未完成前不得
+   宣称全产品生产就绪。
+
+## 后续边界
+
+下一安全单元在本内核上实现远程OIDC：issuer只来自管理员allowlist，HTTPS无重定向、严格
+discovery issuer/JWKS URI、响应与deadline上限、合并刷新、unknown-kid不触发同步网络、
+持久缓存和单调代次。再下一单元实现TLS 1.3/mTLS workload identity、证书链/SAN/SPIFFE
+映射、吊销/轮换和listener drain。对象/关系级ABAC与planner rewrite、KMS/envelope
+encryption、外部不可变审计及break-glass仍分别设计，不能由签名token冒充完成。
