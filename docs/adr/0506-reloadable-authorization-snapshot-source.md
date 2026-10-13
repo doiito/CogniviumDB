@@ -1,6 +1,6 @@
 # ADR-0506：可热切换授权快照与私有凭证文件来源
 
-- 日期：2026-10-14；状态：Accepted / implementation pending
+- 日期：2026-10-14；状态：Implemented / L2 and production daemon E2E passed
 - 承接：原方案23.2、23.4和32.3，ADR-0085、ADR-0341、ADR-0350
 - 范围：daemon静态API凭证的安全文件装载、单调热更新、撤销传播和故障关闭；不把本项
   冒充mTLS/OIDC、签名短期token、数据静态加密或KMS轮换

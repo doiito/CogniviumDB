@@ -1,0 +1,62 @@
+{
+  "schema": "cognivium.verification.authorization-reload.v1",
+  "date": "2026-10-14",
+  "design": {
+    "revision": "bc1949cf64de07fb267d7493a27ed25f6b7dbe63",
+    "tree": "cf16e91096e70b54d9fd87d969809964a91bf77f"
+  },
+  "implementation": {
+    "revision": "eaa76972faf11835f0aa51c829addab828954aba",
+    "tree": "07f9851df51fdecc84e858f7f2dca1ed651a5b3b"
+  },
+  "software_l2": {
+    "reloadable_authorizer": {"passed": 2, "failed": 0},
+    "api_reload_contract": {"passed": 2, "failed": 0},
+    "daemon_authorization_filter": {"passed": 6, "failed": 0},
+    "managed_replica_bearer_regression": {"passed": 1, "failed": 0},
+    "daemon_binary_full": {"passed": 33, "failed": 0, "ignored": 0},
+    "root_library_full": {"passed": 859, "failed": 0, "ignored": 42},
+    "strict_clippy": true,
+    "architecture_gate": true,
+    "formal_docs_gate": true,
+    "arm64_workspace_cross": {
+      "passed": true,
+      "gcc": "14.2.0",
+      "wall_seconds": 178
+    }
+  },
+  "production_daemon": {
+    "native_arch": "x86_64",
+    "filesystem": "ext4",
+    "persistent_device": "/dev/sda2",
+    "build_exit": 0,
+    "build_wall_seconds": 620,
+    "artifact": {
+      "bytes": 26316024,
+      "sha256": "dd39f49a8f24b414e3fbd1c724be0000073d108fea56205559f9967b1e3e8c72"
+    },
+    "build_log_sha256": "8f91c6900a0ff33f8790e80df48f06f604bbc054d2e0f5425f0ebe94fc7eb478",
+    "authorization_reload_e2e": {
+      "exit": 0,
+      "log_sha256": "3e2875e679488fd7f5f418291ea1f4b9c01be49089d4730267c642d40d611749",
+      "persistent_test_root": true,
+      "tmpfs_used": false,
+      "monotonic_rotation": true,
+      "old_key_revoked": true,
+      "fail_closed": true,
+      "same_process_recovery": true,
+      "restart_recovery": true,
+      "redaction_scan": true
+    }
+  },
+  "software_l2_pass": true,
+  "current_candidate_software_l3_pass": false,
+  "latest_complete_software_l3_remains_revision": "74dfb378a94c4437c8b3fabc5c4d2107c708fe99",
+  "execution_ready": false,
+  "pending": [
+    "fresh complete software L3 for the current candidate",
+    "production soak orchestration for credential rotation",
+    "native ARM64 execution and bidirectional interchange",
+    "remaining security and nonfunctional certification"
+  ]
+}
