@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 source ./scripts/lib/gates.sh
-source ./scripts/lib/cargo-artifacts.sh
+source ./scripts/lib/product-artifacts.sh
 require_gate_tools cargo curl go java kill mkdir mktemp node python3 rm sed seq sleep
 
-server_binary="$(cognivium_cargo_artifact production cogniviumdb cogniviumd binary)"
+server_binary="$(cognivium_product_executable \
+  COGNIVIUMD_BIN COGNIVIUMD_BIN_SHA256 production cogniviumdb cogniviumd)"
 java_classes=target/client-sdk/java
 if [[ ! -x "${server_binary}" ]]; then
   echo "client SDK E2E prerequisite missing: ${server_binary}" >&2

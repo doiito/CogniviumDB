@@ -2,6 +2,7 @@
 # Stable-batch integration gate, not a per-edit/component test command.
 set -euo pipefail
 source ./scripts/lib/gates.sh
+source ./scripts/lib/product-artifacts.sh
 require_gate_tools bash cargo date find findmnt git go gzip java javac mkdir mktemp node python3 sha256sum sort tar tee xargs
 umask 077
 profile=production
@@ -65,10 +66,23 @@ stage() {
 stage engine-build cargo test --locked --offline -p cogniviumdb --lib --all-features --no-run --profile dev --message-format=json-render-diagnostics -j 2
 engine="$(python3 scripts/lib/cargo_artifact.py cogniviumdb lib-test < "$evidence/engine-build.stdout")"
 stage product-features ./scripts/check-publication-feature.sh
-stage binaries-build cargo build --locked --offline -p cogniviumdb -p cognivium-mcp --bin cogniviumd --bin cognivium-mcp --profile "$profile" --message-format=json-render-diagnostics -j 2
-stage product-build-verify python3 scripts/lib/retention_control_gate.py product-build "$evidence/binaries-build.stdout" "$profile"
-daemon="$(python3 scripts/lib/cargo_artifact.py cogniviumd binary < "$evidence/binaries-build.stdout")"
-mcp="$(python3 scripts/lib/cargo_artifact.py cognivium-mcp binary < "$evidence/binaries-build.stdout")"
+product_pair_mode="$(cognivium_product_pair_mode)"
+if [[ "${product_pair_mode}" = sealed ]]; then
+  stage sealed-binaries-verify bash -euo pipefail -c '
+    source ./scripts/lib/product-artifacts.sh
+    cognivium_product_executable COGNIVIUMD_BIN COGNIVIUMD_BIN_SHA256 production cogniviumdb cogniviumd >/dev/null
+    cognivium_product_executable COGNIVIUM_MCP_BIN COGNIVIUM_MCP_BIN_SHA256 production cognivium-mcp cognivium-mcp >/dev/null
+  '
+  daemon="$(cognivium_product_executable \
+    COGNIVIUMD_BIN COGNIVIUMD_BIN_SHA256 production cogniviumdb cogniviumd)"
+  mcp="$(cognivium_product_executable \
+    COGNIVIUM_MCP_BIN COGNIVIUM_MCP_BIN_SHA256 production cognivium-mcp cognivium-mcp)"
+else
+  stage binaries-build cargo build --locked --offline -p cogniviumdb -p cognivium-mcp --bin cogniviumd --bin cognivium-mcp --profile "$profile" --message-format=json-render-diagnostics -j 2
+  stage product-build-verify python3 scripts/lib/retention_control_gate.py product-build "$evidence/binaries-build.stdout" "$profile"
+  daemon="$(python3 scripts/lib/cargo_artifact.py cogniviumd binary < "$evidence/binaries-build.stdout")"
+  mcp="$(python3 scripts/lib/cargo_artifact.py cognivium-mcp binary < "$evidence/binaries-build.stdout")"
+fi
 for program in "$engine" "$daemon" "$mcp"; do
   test -x "$program"
 done

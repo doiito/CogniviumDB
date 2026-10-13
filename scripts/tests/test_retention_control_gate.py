@@ -33,10 +33,29 @@ class RetentionControlSurfaceTests(unittest.TestCase):
 
     def test_service_build_does_not_enable_test_injection_or_fuzz_features(self):
         script = (ROOT / "scripts/test-retention-control-clients.sh").read_text()
-        lines = [line for line in script.splitlines() if line.startswith("stage binaries-build ")]
+        lines = [line.strip() for line in script.splitlines()
+                 if line.strip().startswith("stage binaries-build ")]
         self.assertEqual(len(lines), 1)
         self.assertNotIn("--all-features", lines[0])
         self.assertNotIn("--features", lines[0])
+
+    def test_sealed_products_are_complete_pair_and_skip_default_binary_build(self):
+        script = (ROOT / "scripts/test-retention-control-clients.sh").read_text()
+        variables = (
+            "COGNIVIUMD_BIN",
+            "COGNIVIUMD_BIN_SHA256",
+            "COGNIVIUM_MCP_BIN",
+            "COGNIVIUM_MCP_BIN_SHA256",
+        )
+        for variable in variables:
+            self.assertIn(variable, script)
+        self.assertIn('product_pair_mode="$(cognivium_product_pair_mode)"', script)
+        self.assertIn('if [[ "${product_pair_mode}" = sealed ]]; then', script)
+        self.assertIn("stage sealed-binaries-verify", script)
+        self.assertLess(
+            script.index('if [[ "${product_pair_mode}" = sealed ]]; then'),
+            script.index("stage binaries-build cargo build"),
+        )
 
 
 class RetentionControlResultTests(unittest.TestCase):

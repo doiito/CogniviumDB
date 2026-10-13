@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
-source ./scripts/lib/cargo-artifacts.sh
-server_binary="$(cognivium_cargo_artifact production cogniviumdb cogniviumd binary)"
+source ./scripts/lib/product-artifacts.sh
+server_binary="$(cognivium_product_executable \
+  COGNIVIUMD_BIN COGNIVIUMD_BIN_SHA256 production cogniviumdb cogniviumd)"
 
 test_parent="${TMPDIR:-/tmp}"
 test_root="$(mktemp -d "${test_parent%/}/cognivium-e2e.XXXXXX")"

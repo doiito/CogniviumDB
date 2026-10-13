@@ -7,8 +7,9 @@ if [[ "$#" -ne 1 || ! -d "$1" ]]; then
 fi
 
 backup_dir="$1"
-source ./scripts/lib/cargo-artifacts.sh
-server_binary="$(cognivium_cargo_artifact production cogniviumdb cogniviumd binary)"
+source ./scripts/lib/product-artifacts.sh
+server_binary="$(cognivium_product_executable \
+  COGNIVIUMD_BIN COGNIVIUMD_BIN_SHA256 production cogniviumdb cogniviumd)"
 test_parent="${TMPDIR:-/tmp}"
 test_root="$(mktemp -d "${test_parent%/}/cognivium-portable.XXXXXX")"
 server_pid=""

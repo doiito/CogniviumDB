@@ -1,0 +1,163 @@
+#!/usr/bin/env python3
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[2]
+MODULE_PATH = ROOT / "scripts" / "lib" / "sealed_artifacts.py"
+SPEC = importlib.util.spec_from_file_location("sealed_artifacts", MODULE_PATH)
+assert SPEC is not None and SPEC.loader is not None
+SEALED = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(SEALED)
+TREE = "1" * 40
+
+
+def force_remove(path: Path) -> None:
+    if not path.exists() and not path.is_symlink():
+        return
+    if path.is_dir() and not path.is_symlink():
+        for member in path.rglob("*"):
+            if member.is_dir() and not member.is_symlink():
+                os.chmod(member, 0o755)
+            elif not member.is_symlink():
+                os.chmod(member, 0o644)
+        os.chmod(path, 0o755)
+        shutil.rmtree(path)
+    else:
+        path.unlink()
+
+
+class SealedArtifactContractTest(unittest.TestCase):
+    def setUp(self) -> None:
+        fixture_parent = ROOT / "target" / "gate-tools" / "sealed-artifacts"
+        fixture_parent.mkdir(parents=True, exist_ok=True)
+        self.root = Path(tempfile.mkdtemp(prefix="case.", dir=fixture_parent)).resolve()
+        self.source = self.root / "source"
+        self.source.mkdir()
+        self.daemon = self.source / "daemon"
+        self.mcp = self.source / "mcp"
+        self.daemon.write_bytes(b"daemon-v1\n")
+        self.mcp.write_bytes(b"mcp-v1\n")
+        self.daemon.chmod(0o755)
+        self.mcp.chmod(0o755)
+        self.bundle = self.root / "bundle"
+
+    def tearDown(self) -> None:
+        force_remove(self.root)
+
+    def seal(self) -> dict:
+        return SEALED.seal(
+            str(self.bundle),
+            TREE,
+            [f"cogniviumd={self.daemon}", f"cognivium-mcp={self.mcp}"],
+        )
+
+    def test_seal_is_independent_from_mutable_sources(self) -> None:
+        result = self.seal()
+        self.assertEqual(["cognivium-mcp", "cogniviumd"], [item["name"] for item in result["artifacts"]])
+        original = SEALED.verify(str(self.bundle), TREE)
+        self.daemon.write_bytes(b"daemon-v2\n")
+        self.mcp.unlink()
+        self.assertEqual(original, SEALED.verify(str(self.bundle), TREE))
+
+    def test_tampered_member_is_rejected(self) -> None:
+        self.seal()
+        member = self.bundle / "cogniviumd"
+        member.chmod(0o755)
+        member.write_bytes(b"tampered\n")
+        with self.assertRaises(SEALED.ContractError):
+            SEALED.verify(str(self.bundle), TREE)
+
+    def test_extra_member_is_rejected(self) -> None:
+        self.seal()
+        self.bundle.chmod(0o755)
+        (self.bundle / "extra").write_bytes(b"extra")
+        with self.assertRaises(SEALED.ContractError):
+            SEALED.verify(str(self.bundle), TREE)
+
+    def test_manifest_unknown_field_is_rejected(self) -> None:
+        self.seal()
+        manifest_path = self.bundle / SEALED.MANIFEST
+        manifest_path.chmod(0o644)
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest["unexpected"] = True
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+        with self.assertRaises(SEALED.ContractError):
+            SEALED.verify(str(self.bundle), TREE)
+
+    def test_source_symlink_is_rejected_without_partial_output(self) -> None:
+        linked = self.source / "linked"
+        linked.symlink_to(self.daemon)
+        with self.assertRaises(SEALED.ContractError):
+            SEALED.seal(str(self.bundle), TREE, [f"linked={linked}"])
+        self.assertFalse(self.bundle.exists())
+        self.assertEqual([], list(self.root.glob(".bundle.staging.*")))
+
+    def test_aliasing_inputs_are_rejected(self) -> None:
+        alias = self.source / "alias"
+        os.link(self.daemon, alias)
+        with self.assertRaises(SEALED.ContractError):
+            SEALED.seal(
+                str(self.bundle), TREE, [f"first={self.daemon}", f"second={alias}"]
+            )
+        self.assertFalse(self.bundle.exists())
+
+    def test_existing_output_and_wrong_tree_are_rejected(self) -> None:
+        self.seal()
+        with self.assertRaises(SEALED.ContractError):
+            self.seal()
+        with self.assertRaises(SEALED.ContractError):
+            SEALED.verify(str(self.bundle), "2" * 40)
+
+    def test_invalid_name_and_tree_are_rejected(self) -> None:
+        with self.assertRaises(SEALED.ContractError):
+            SEALED.seal(str(self.bundle), "invalid", [f"daemon={self.daemon}"])
+        with self.assertRaises(SEALED.ContractError):
+            SEALED.seal(str(self.bundle), TREE, [f"../daemon={self.daemon}"])
+
+    def test_consumption_receipts_bind_exact_sealed_members(self) -> None:
+        bundle = self.seal()
+        records = {record["name"]: record for record in bundle["artifacts"]}
+        receipt = self.root / "stage.stderr"
+        receipt.write_text(
+            "ordinary diagnostic\n"
+            f"SEALED ARTIFACT CONSUMED: name=cogniviumd "
+            f"sha256={records['cogniviumd']['sha256']} path={self.bundle / 'cogniviumd'}\n"
+            f"SEALED ARTIFACT CONSUMED: name=cognivium-mcp "
+            f"sha256={records['cognivium-mcp']['sha256']} path={self.bundle / 'cognivium-mcp'}\n",
+            encoding="utf-8",
+        )
+        result = SEALED.verify_consumption(
+            str(self.bundle),
+            TREE,
+            [f"mcp-e2e:cogniviumd={receipt}", f"mcp-e2e:cognivium-mcp={receipt}"],
+        )
+        self.assertEqual(2, len(result["receipts"]))
+        with self.assertRaises(SEALED.ContractError):
+            SEALED.verify_consumption(
+                str(self.bundle), TREE, [f"mcp-e2e:cogniviumd={receipt}"]
+            )
+
+    def test_wrong_consumption_digest_is_rejected(self) -> None:
+        self.seal()
+        receipt = self.root / "wrong.stderr"
+        receipt.write_text(
+            f"SEALED ARTIFACT CONSUMED: name=cogniviumd sha256={'0' * 64} "
+            f"path={self.bundle / 'cogniviumd'}\n",
+            encoding="utf-8",
+        )
+        with self.assertRaises(SEALED.ContractError):
+            SEALED.verify_consumption(
+                str(self.bundle), TREE, [f"daemon-e2e:cogniviumd={receipt}"]
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()
