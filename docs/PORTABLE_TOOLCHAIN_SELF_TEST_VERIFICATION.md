@@ -36,6 +36,7 @@ full低于0.54%，不是压力越线。两个失败根均fail-fast并封存，�
 
 第三至第五个全新远程根的gate-tools均退出0，证明显式可移植根自测修复已进入真实
 runner；第三根随后在宿主ABI失败，第四、第五根通过strict/build后分别在ADR-0497
-和ADR-0498测试失败。阶段通过不能拼接为完整L3。新revision/tree必须在第六个全新根从setup执行完整顺序
-链。完成前`software_l3_pass=false`、`execution_ready=false`；原生ARM64、物理HDD
+和ADR-0498测试失败。第七、八根及ADR-0502定向根的完整gate-tools也均退出0；第八根
+稍后在legacy源码身份门禁失败。阶段通过不能拼接为完整L3。新revision/tree必须在
+第九个全新根从setup执行完整顺序链。完成前`software_l3_pass=false`、`execution_ready=false`；原生ARM64、物理HDD
 及全部非功能认证不因本修复关闭。

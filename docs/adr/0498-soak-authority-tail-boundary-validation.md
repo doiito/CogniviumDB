@@ -1,6 +1,6 @@
 # ADR-0498：Soak authority尾部边界精确验证
 
-- 日期：2026-10-12；状态：已实现且远程组件L2通过；第七个L3已越过本缺陷，第八个待执行
+- 日期：2026-10-12；状态：已实现且远程组件L2通过；第七、八个L3已越过本缺陷，第九个待执行
 - 承接：ADR-0497、第五个远程软件L3失败
 - 范围：Soak authority unchanged-state快路；不改变wire、计划格式、CLI或生产deadline
 
@@ -74,4 +74,6 @@ ext4上新增合同、两项原失败合同通过，Soak组件78通过/0失败/2
 编码合同在client SDK fail-fast。完整记录见
 [验证报告](../SOAK_AUTHORITY_TAIL_BOUNDARY_VERIFICATION.md)及
 [结构化摘要](../evidence/soak-authority-tail-boundary-0498.json)。第五个L3失败事实不被
-这些定向成绩改写；第八个全新根通过前仍不声明软件L3通过。
+这些定向成绩改写。第八根再次通过workspace并继续越过SDK、Retention及publication
+fault阶段，随后在无关的legacy源码身份门禁失败；第九个全新根通过前仍不声明软件
+L3通过。

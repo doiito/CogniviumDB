@@ -2,7 +2,7 @@
 
 - 日期：2026-10-13
 - 范围：ADR-0499、ADR-0500、ADR-0501
-- 状态：本地及远程持久盘定向L2通过；第八个全新远程完整软件L3待执行
+- 状态：本地/远程定向及第八根完整SDK阶段通过；第八根稍后失败，第九根待执行
 - 执行就绪：`false`
 
 ## 完整L3事实边界
@@ -19,6 +19,12 @@ build（610秒）、第二次稳定准入（111秒）、workspace tests（753秒
 第七根失败只来自JDK在`LC_ALL=C`下把未显式编码的UTF-8源码按ASCII读取，产生94个
 `unmappable character`。该轮不是L3通过，不能与本报告的定向成绩拼接；其stages日志
 SHA-256为`317c1317b916837dfd241fd712cc09e26087fe111911d19ff8b22afec9f07364`。
+
+第八个全新根从setup重新执行，完整通过workspace、ARM64交叉和production阶段；
+`client-sdk`在199秒退出0，后续C ABI、MCP合同、五SDK daemon E2E、Retention控制及
+publication fault矩阵也通过。该根随后在无关的legacy snapshot commit身份误拒绝中
+退出1，见[ADR-0502验证](PINNED_SOURCE_TREE_IDENTITY_VERIFICATION.md)。因此三项SDK
+修复已在完整runner阶段实际通过，但第八根仍不是完整L3通过。
 
 ## 三项修复
 
@@ -63,8 +69,9 @@ socket及TLS真实合同。setuptools许可证弃用提示和npm包清单写入s
 
 ## 未关闭边界
 
-定向L2证明三项缺陷已在发现它们的远程环境关闭，但不构成完整软件L3。必须从当前
-实现tree制作确定性snapshot，在第八个全新根从setup、哈希校验和稳定准入起完整执行；
-不得续跑第七根或复用其通过前缀。通过前`software_l3_pass=false`、
+定向L2和第八根实际阶段证明三项缺陷已在发现它们的远程环境关闭，但第八根稍后失败，
+仍不构成完整软件L3。必须从ADR-0502实现及本记录制作确定性snapshot，在第九个全新根
+从setup、哈希校验和稳定准入起完整执行；不得续跑第八根或复用其通过前缀。通过前
+`software_l3_pass=false`、
 `execution_ready=false`。远程虚拟盘不替代独占物理HDD，交叉编译不替代原生ARM64；
 双向互换、性能/P99/RSS、安全、断电及24h/7d/30d长稳门禁继续开放。

@@ -1,6 +1,6 @@
 # ADR-0500：Python wheel许可证布局兼容合同
 
-- 日期：2026-10-13；状态：已实现，本地及远程持久盘定向L2通过，第八个远程L3待执行
+- 日期：2026-10-13；状态：已实现，定向及第八根完整SDK阶段通过，第九个远程L3待执行
 - 承接：ADR-0499、远程Java源码编码定向复验
 - 范围：Python SDK wheel内容验证与打包门禁；不改变SDK API、wire、运行时依赖或发布版本
 
@@ -52,3 +52,6 @@ ARM64、物理HDD、双向互换、性能/P99/RSS、安全、断电或24h/7d/30d
 均通过，远程双构建逐字节可复现。完整结果见
 [验证报告](../REMOTE_SDK_PORTABILITY_VERIFICATION.md)及
 [结构化摘要](../evidence/remote-sdk-portability-0499-0501.json)。
+
+第八根完整client SDK阶段在199秒退出0，随后在无关的legacy源码身份门禁失败；第九根
+通过前不声明完整软件L3通过。

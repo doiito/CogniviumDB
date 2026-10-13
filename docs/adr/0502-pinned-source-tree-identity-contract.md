@@ -1,6 +1,6 @@
 # ADR-0502：固定源码tree身份合同
 
-- 日期：2026-10-13；状态：设计冻结，待实现与复验
+- 日期：2026-10-13；状态：已实现，本地及远程持久盘定向验证通过，第九个远程L3待执行
 - 承接：ADR-0501、第八个全新远程软件L3失败
 - 范围：历史writer与其他冻结源码输入的身份验证；不改变WAL格式、兼容语义或数据库产品代码
 
@@ -54,3 +54,15 @@ ignored build输入污染。它不把commit作者、时间、签名或历史图�
 
 完整第九轮L3通过前`software_l3_pass=false`、`execution_ready=false`。本决策不关闭
 原生ARM64、物理HDD、双向互换、性能/P99/RSS、安全、断电或长稳门禁。
+
+## 实现与验证终态
+
+`955d5b3d`先冻结本决策，`263a6e10`实现共通只读tree/clean/gitlink验证器、legacy
+writer接线和持久fixture正反自测。本地身份自测、完整gate-tools、architecture及
+formal-docs均通过。远程持久ext4定向根中，snapshot alias真实验证、身份自测和完整
+gate-tools均退出0；使用production等价`bash`调用的真实legacy writer在377秒退出0，
+兼容测试1通过/0失败，结束后固定旧源码状态仍为零字节。
+
+定向验证详见[验证记录](../PINNED_SOURCE_TREE_IDENTITY_VERIFICATION.md)及
+[结构化摘要](../evidence/pinned-source-tree-identity-0502.json)。第八根失败终态保持；
+第九根必须从包含实现与记录的冻结源码重新制作并从setup执行完整顺序链。

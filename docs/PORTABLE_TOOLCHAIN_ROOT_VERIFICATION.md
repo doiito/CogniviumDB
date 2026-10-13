@@ -42,5 +42,7 @@ jobs=2只增加真实socket权限后完整退出0。
 第五根再次从源码通过preflight、217秒严格Clippy和622秒workspace全量构建，随后
 在ADR-0498 Soak authority尾部测试退出。所有失败根均封存且不续跑或拼接。
 
-第六根完整L3仍待执行。远程虚拟磁盘不替代原生ARM64、双向互换、物理HDD、
+第六根因SSH/HUP基础设施中断；第七根通过production后在Java SDK失败；第八根通过
+production、全部SDK/ABI/MCP、Retention和publication fault后，在legacy源码身份
+门禁失败。各根均保持原终态。第九根完整L3待执行。远程虚拟磁盘不替代原生ARM64、双向互换、物理HDD、
 性能/RSS/P99、安全、断电和长稳，`execution_ready=false`。

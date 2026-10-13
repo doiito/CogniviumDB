@@ -4,27 +4,27 @@
 
 ## 当前状态摘要（2026-10-13）
 
-远程完整软件L3已推进至第七个全新根。第六根通过workspace测试及ARM64交叉后，在
-production构建期间因前台SSH断开触发HUP trap，只记基础设施中断。第七根使用
-`PPID=1`独立session，完成193秒稳定准入，并通过preflight/loopback/静态门禁、
-严格Clippy 215秒、workspace build 610秒、workspace tests 753秒、ARM64交叉224秒、
-production build 8,022秒及制品校验；第三次稳定准入112秒后，client SDK在119秒
-因Java源码编码随`LC_ALL=C`退化为ASCII而退出123。后续阶段fail-fast未执行，不能
-把第七根前缀与定向复验拼接为L3通过。
+远程完整软件L3已推进至第八个全新根。冻结source revision `22408470`、产品revision
+`0a3276ed`的独立runner完成182秒稳定准入，并通过preflight/loopback/全部静态门禁、
+严格Clippy 218秒、workspace build 611秒、workspace tests 752秒、ARM64交叉221秒、
+production build 8,006秒及制品校验。随后client SDK 199秒、C ABI 602秒、MCP合同
+242秒、五SDK daemon E2E 483秒、Retention控制714秒和publication fault矩阵1,002秒
+也全部通过，实际覆盖ADR-0498～0501及此前组合。
 
-ADR-0499按`17056b82`先设计、`18dceb04`实现唯一Java严格编译helper，显式固定UTF-8、
-Java 8及全警告即错误；远程C-locale编码合同和完整gate-tools通过。继续执行完整SDK时，
-远程setuptools 82.0.1暴露wheel许可证已采用规范化`dist-info/licenses/LICENSE`布局；
-ADR-0500按`400a6629`设计、`a47e660c`实现旧/新布局精确选择、许可证内容绑定和5项
-正反合同。随后服务器未安装发行版`python3-venv`；ADR-0501按`f2383830`设计、
-`0a3276ed`用离线`pip --target`及`python -I`来源证明替换隐式venv依赖。
+`legacy-writer`在1秒退出1，原因是旧源码snapshot具有不同commit envelope、却与固定
+来源revision拥有完全相同的tree；runner按tree接受，legacy脚本按commit ID误拒绝。
+后续八配置daemon、MCP E2E及final verify按fail-fast未执行。第八根终态仍为失败，
+不能把其通过前缀与任何定向复验拼接为L3通过；stages日志SHA-256为
+`83d8ce9d228f969a068241f7ac127e92430d1f0fccc1c1fe63b1a3bec608f5b9`。
 
-三项实现均在本地通过受影响门禁，并在发现问题的远程持久ext4、`LC_ALL=C`环境中取得
-完整client SDK退出0（71秒），覆盖Rust、Go、Java 8/TLS、Python、TypeScript及可复现
-打包；详见[验证](REMOTE_SDK_PORTABILITY_VERIFICATION.md)及
-[结构化摘要](evidence/remote-sdk-portability-0499-0501.json)。ADR-0498修复也已由第七根
-workspace阶段实际越过，但旧失败事实保留。下一步只能从当前实现制作第八个全新根
-重新执行完整链；当前`software_l3_pass=false`、`execution_ready=false`。
+ADR-0502按`955d5b3d`先设计、`263a6e10`实现共通只读固定源码tree身份合同。原commit
+与相同tree alias通过，错误tree及tracked/staged/untracked/ignored/gitlink污染失败
+关闭。新增自测、完整gate-tools及静态门禁本地通过；远程持久ext4定向根的实际alias、
+自测和gate-tools均退出0，production等价legacy writer在377秒退出0（1通过/0失败），
+结束后旧源码仍零污染。详见[验证](PINNED_SOURCE_TREE_IDENTITY_VERIFICATION.md)及
+[结构化摘要](evidence/pinned-source-tree-identity-0502.json)。下一步只能从包含该实现与
+记录的冻结源码制作第九个全新根，从setup重跑完整链；当前
+`software_l3_pass=false`、`execution_ready=false`。
 
 最新软件组合批次按[ADR-0485](adr/0485-retention-test-admission-stable-batch-l3.md)
 冻结`17ee06f8`并执行一次：preflight/L0/strict/完整测试编译通过，workspace
@@ -1062,14 +1062,15 @@ production全目标/全特性构建于11:17:31 UTC退出0；SDK、C ABI及SDK/da
 | 失败代际耐久废弃 ADR-0403 | 2bf68cc9/a00d4b61先行设计，4bd4ba0e实现；新合同/组件及41项回归通过；后续6d2fc4ae默认Retention3轮各42/1忽略通过，见[耐久I/O验证](RETENTION_DURABILITY_IO_VERIFICATION.md) | 随本批次合入，新组合L3待验；旧两轮默认32通过/1失败保留，不宣称根因修复；公开控制/lease/物理协调仍开放 |
 | 有界构建阶段诊断 ADR-0404 | 9dfd5d33先设计，b00ef04b/ecb01b5b实施；共通4/实际账本4、原期限/默认37、组件/41项回归及严格/交叉/工具通过；ed4a1c29默认3轮及production CPU30对终态0，平均增量66.9627775 ns/条 | 随本批次合入，新组合L3待验；首轮Clippy及冻结漂移拒绝保留；相对简单基线增加3120.4833%，不记产品性能或旧根因关闭 |
 | 全产品生产验收 | 未完成，完整profile仍为 `execution_ready=false` | 原生ARM64/双向互换、物理HDD、真实模型质量/RSS/尾延迟、故障与24h/7d/30d长稳、独立安全门禁等仍开放 |
-| 可移植固定工具链与远程L3 ADR-0494 | Implemented L2/remote exercised：dee136ce交付共通GCC根SPI；第七个全新远程ext4根从源码通过preflight、strict Clippy、workspace build/tests、ARM64交叉及production build，见[验证](PORTABLE_TOOLCHAIN_ROOT_VERIFICATION.md)及[摘要](evidence/portable-toolchain-root-0494.json) | 根1～5各自fail-fast封存；根6因SSH/HUP基础设施中断，根7在后续client SDK失败。不得续跑/拼接，第八根待执行；远程虚拟盘不替代原生ARM64、双向互换、物理HDD及全部N认证，execution_ready=false |
-| 可移植工具链自测合同 ADR-0495 | Implemented L2/remote passed stage：c9f738f6先设计，e412948d修正effective-root自测；默认/显式真实根专项和gate-tools通过，第七根及ADR-0499修复后的远程完整gate-tools均退出0，见[验证](PORTABLE_TOOLCHAIN_SELF_TEST_VERIFICATION.md)及[摘要](evidence/portable-toolchain-self-test-0495.json) | 根1/2原失败保留；阶段通过不等于完整L3。第八根必须从setup重新执行，不改产品行为或门禁强度，execution_ready=false |
-| 可移植native宿主ABI ADR-0496 | Implemented/remote build chain passed：固定glibc 2.36 multiarch ABI、7项SHA及最小ELF；第七根strict Clippy 215秒、workspace build 610秒及production build 8,022秒均退出0，证明zstd/native链继续贯通，见[验证](PORTABLE_NATIVE_HOST_ABI_VERIFICATION.md)及[摘要](evidence/portable-native-host-abi-0496.json) | 第三根ABI失败封存，后续各根失败/中断不被改写；ARM64阶段继续清除宿主路径。第八根待执行，execution_ready=false |
-| 文件系统身份与proof reuse ADR-0497 | Implemented L2/remote workspace passed relevant test：041d50e0先设计，60b87ae4冻结O(1) proof-reuse边界；本地2定向、组件178、strict/static、远程定向及第七根workspace测试通过，见[验证](FILESYSTEM_IDENTITY_PROOF_REUSE_VERIFICATION.md)及[摘要](evidence/filesystem-identity-proof-reuse-0497.json) | O(1)身份不声称检测保留全部元数据的原地写；内容仍由BLAKE3/Merkle覆盖证明。旧失败保留；第八根及原生ARM64/HDD/N门禁开放，execution_ready=false |
-| Soak authority精确尾部边界 ADR-0498 | Implemented remote component L2：12e6450d先设计，c5b6c0fb以最多六次精确探测覆盖后继与刚提交pending；远程新合同1、原失败2及Soak组件78通过/0失败，且第七根workspace阶段越过原失败点，见[验证](SOAK_AUTHORITY_TAIL_BOUNDARY_VERIFICATION.md)及[摘要](evidence/soak-authority-tail-boundary-0498.json) | DirectoryStamp不是唯一未变化证明；任何成员存在回退inventory/reconcile。第五根失败封存；第八根完整L3、原生ARM64/HDD和全部N门禁开放，execution_ready=false |
-| Java源码编码门禁 ADR-0499 | Implemented remote targeted L2：17056b82先设计，18dceb04交付唯一严格编译helper；`LC_ALL=C`远程编码合同、gate-tools和完整client SDK均通过，137个class保持major52，见[验证](REMOTE_SDK_PORTABILITY_VERIFICATION.md)及[摘要](evidence/remote-sdk-portability-0499-0501.json) | 第七根94个不可映射字符失败保留；定向通过不能续接为L3。第八根须从零执行；最低Java运行、双原生/HDD/N仍开放，execution_ready=false |
-| Python wheel许可证布局 ADR-0500 | Implemented remote targeted L2：400a6629先设计，a47e660c实现legacy/规范化布局唯一选择、源许可证内容绑定及5项正反合同；本地与远程setuptools 82双构建可复现、离线安装通过，见[验证](REMOTE_SDK_PORTABILITY_VERIFICATION.md) | 不按工具版本分支、不放宽成员安全边界；弃用提示保留。第八根完整L3及发布矩阵/N门禁开放，execution_ready=false |
-| Python wheel隔离烟测 ADR-0501 | Implemented remote targeted L2：f2383830先设计，0a3276ed以离线`pip --target`、`python -I`和导入来源证明移除隐式venv依赖；无`python3-venv`远程环境完整client SDK 71秒退出0，见[验证](REMOTE_SDK_PORTABILITY_VERIFICATION.md) | 不改变SDK依赖或放宽打包门禁；第八根完整L3、双原生/HDD和全部N仍开放，execution_ready=false |
+| 可移植固定工具链与远程L3 ADR-0494 | Implemented L2/remote exercised：dee136ce交付共通GCC根SPI；第八个全新远程ext4根从源码通过preflight、strict Clippy、workspace build/tests、ARM64交叉及production build，见[验证](PORTABLE_TOOLCHAIN_ROOT_VERIFICATION.md)及[摘要](evidence/portable-toolchain-root-0494.json) | 根1～5各自fail-fast封存；根6因SSH/HUP基础设施中断，根7在client SDK失败，根8在更后的legacy writer失败。不得续跑/拼接，第九根待执行；远程虚拟盘不替代原生ARM64、双向互换、物理HDD及全部N认证，execution_ready=false |
+| 可移植工具链自测合同 ADR-0495 | Implemented L2/remote passed stage：c9f738f6先设计，e412948d修正effective-root自测；默认/显式真实根专项和gate-tools通过，第七、八根及ADR-0502定向远程完整gate-tools均退出0，见[验证](PORTABLE_TOOLCHAIN_SELF_TEST_VERIFICATION.md)及[摘要](evidence/portable-toolchain-self-test-0495.json) | 根1/2原失败保留；阶段通过不等于完整L3。第九根必须从setup重新执行，不改产品行为或门禁强度，execution_ready=false |
+| 可移植native宿主ABI ADR-0496 | Implemented/remote build chain passed：固定glibc 2.36 multiarch ABI、7项SHA及最小ELF；第八根strict Clippy 218秒、workspace build 611秒及production build 8,006秒均退出0，证明zstd/native链继续贯通，见[验证](PORTABLE_NATIVE_HOST_ABI_VERIFICATION.md)及[摘要](evidence/portable-native-host-abi-0496.json) | 第三根ABI失败封存，后续各根失败/中断不被改写；ARM64阶段继续清除宿主路径。第九根待执行，execution_ready=false |
+| 文件系统身份与proof reuse ADR-0497 | Implemented L2/remote workspace passed relevant test：041d50e0先设计，60b87ae4冻结O(1) proof-reuse边界；本地2定向、组件178、strict/static、远程定向及第七、八根workspace测试通过，见[验证](FILESYSTEM_IDENTITY_PROOF_REUSE_VERIFICATION.md)及[摘要](evidence/filesystem-identity-proof-reuse-0497.json) | O(1)身份不声称检测保留全部元数据的原地写；内容仍由BLAKE3/Merkle覆盖证明。旧失败保留；第九根及原生ARM64/HDD/N门禁开放，execution_ready=false |
+| Soak authority精确尾部边界 ADR-0498 | Implemented remote workspace passed：12e6450d先设计，c5b6c0fb以最多六次精确探测覆盖后继与刚提交pending；远程新合同1、原失败2及Soak组件78通过/0失败，第七、八根workspace阶段均越过原失败点，见[验证](SOAK_AUTHORITY_TAIL_BOUNDARY_VERIFICATION.md)及[摘要](evidence/soak-authority-tail-boundary-0498.json) | DirectoryStamp不是唯一未变化证明；任何成员存在回退inventory/reconcile。第五根失败封存；第八根稍后在legacy writer失败，第九根及原生ARM64/HDD/N门禁开放，execution_ready=false |
+| Java源码编码门禁 ADR-0499 | Implemented remote full-stage passed：17056b82先设计，18dceb04交付唯一严格编译helper；`LC_ALL=C`远程编码合同、gate-tools和完整client SDK定向通过，第八根client SDK 199秒退出0，见[验证](REMOTE_SDK_PORTABILITY_VERIFICATION.md)及[摘要](evidence/remote-sdk-portability-0499-0501.json) | 第七根94个不可映射字符失败保留；第八根稍后在legacy writer失败，不能续接为L3。最低Java运行、双原生/HDD/N仍开放，execution_ready=false |
+| Python wheel许可证布局 ADR-0500 | Implemented remote full-stage passed：400a6629先设计，a47e660c实现legacy/规范化布局唯一选择、源许可证内容绑定及5项正反合同；本地/远程setuptools 82双构建可复现，第八根完整client SDK通过，见[验证](REMOTE_SDK_PORTABILITY_VERIFICATION.md) | 不按工具版本分支、不放宽成员安全边界；弃用提示保留。第八根稍后在legacy writer失败，第九根及发布矩阵/N门禁开放，execution_ready=false |
+| Python wheel隔离烟测 ADR-0501 | Implemented remote full-stage passed：f2383830先设计，0a3276ed以离线`pip --target`、`python -I`和导入来源证明移除隐式venv依赖；无`python3-venv`远程环境定向及第八根完整client SDK均退出0，见[验证](REMOTE_SDK_PORTABILITY_VERIFICATION.md) | 不改变SDK依赖或放宽打包门禁；第八根稍后在legacy writer失败，第九根、双原生/HDD和全部N仍开放，execution_ready=false |
+| 固定源码tree身份合同 ADR-0502 | Implemented remote targeted passed：955d5b3d先设计，263a6e10实现共通只读tree/clean/gitlink验证、legacy接线及持久fixture；本地自测/gate-tools/static与远程alias、自测、gate-tools均通过，production等价legacy writer 377秒退出0（1/0/0），见[验证](PINNED_SOURCE_TREE_IDENTITY_VERIFICATION.md)及[摘要](evidence/pinned-source-tree-identity-0502.json) | 第八根commit-envelope误拒绝的失败终态及直接执行0644脚本的定向harness 126均保留；定向通过不拼为L3。第九根须从setup重跑；双原生/HDD/N仍开放，execution_ready=false |
 | 远程冻结Soak诊断 ADR-0493 | Diagnostic passed：同一SHA `3d185ac7...f3c9`冻结ELF经远端依赖/28项清单预检后，默认/单线程/默认A-B-A分别28/28、wall 1/2/1秒且运行期零污染；45个准入样本中一次CPU突发正确清零，见[验证](INTEGRATION_0493_VERIFICATION.md)及[脱敏摘要](evidence/integration-0493-success.json) | 低负载远端未复现0491，不支持默认并发必然失败；环境参与更可信但非唯一证明，产品/测试代码不改。5个原始文件含账户home前缀，私有原件不改写/不发布且公开摘要哈希绑定；地址/认证材料零出现。不是本机L3、原生构建、ARM64或物理HDD认证；execution_ready=false |
 | Soak进程deadline诊断 ADR-0492 | 本机准入未通过且零测试执行：保持0491失败及375284bc产品候选不变；同一SHA `3d185ac7...f3c9`的冻结测试二进制原计划按默认/单线程诊断/默认A-B-A各一次并逐秒记录运行期PSI，见[设计与终态](adr/0492-soak-process-deadline-diagnosis.md) | 连续75个以上联合样本期间I/O full反复越过5%，在任何A1命令创建前有界停止；不是测试失败或通过，不改代码/deadline/断言/矩阵、不循环碰绿。经授权转ADR-0493远程诊断；execution_ready=false |
 | Java连接修复稳定批次L3 ADR-0491 | Failed：冻结375284bc/tree 4ee71826；联合PSI连续12样本、preflight/loopback/静态/严格Clippy/完整测试编译通过。workspace前缀1,997/10/47，唯一失败harness `cognivium-soak-process`为18/10/0且10项被deadline遮蔽，见[终态](INTEGRATION_0491_VERIFICATION.md)及[摘要](evidence/integration-0491-failure.json) | 同一冻结测试二进制在0489默认并发28/28、1.62秒通过；本次16.28秒且失败后I/O PSI高，但缺运行期序列，根因未闭合。ARM64及后续production/SDK/Retention/E2E未执行，不续接或拼接；按ADR-0492先诊断，execution_ready=false |

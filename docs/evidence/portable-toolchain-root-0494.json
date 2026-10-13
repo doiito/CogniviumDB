@@ -55,15 +55,18 @@
     "product_failure": false
   },
   "remote_execution": {
-    "fresh_roots_started": 5,
+    "fresh_roots_started": 8,
     "latest_preflight": "passed",
     "latest_strict_clippy": "passed",
     "latest_workspace_build": "passed",
-    "latest_workspace_tests": "failed_in_ADR_0498_soak_tail_contract",
+    "latest_workspace_tests": "passed",
+    "latest_arm64_cross": "passed",
+    "latest_production_build": "passed",
+    "latest_later_failure": "ADR-0502 legacy source commit-versus-tree identity contract",
     "software_l3_pass": false
   },
   "pending": [
-    "remote from-source complete software L3",
+    "ninth remote from-source complete software L3",
     "native ARM64 execution and bidirectional interchange",
     "physical-HDD and remaining nonfunctional certification"
   ]

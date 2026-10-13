@@ -46,3 +46,7 @@ fail-fast未执行。
 
 因此本模块状态升级为“真实组合native构建链通过”，但完整软件L3仍失败，
 `software_l3_pass=false`、`execution_ready=false`。不得把已通过前缀与后续候选拼接。
+
+后续第七根与第八根也都通过该链；第八根严格Clippy、workspace build/tests、ARM64交叉
+及production build分别为218、611、752、221和8,006秒并退出0，随后在无关的legacy
+源码身份门禁失败。第九根完整执行前，本模块阶段成绩仍不能提升为完整L3。

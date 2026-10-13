@@ -4,7 +4,7 @@
 - 设计提交：`12e6450dcf78b1c3e24638e898e8439a24c78fda`
 - 实现提交：`c5b6c0fbf747e8b4be53b239ee337924d1cec88e`
 - 实现tree：`fec563db97378310b3876b5f4e875758bbd2be76`
-- 状态：远程持久盘定向与组件L2通过；第七个L3已越过本缺陷，第八个待执行
+- 状态：远程持久盘定向与组件L2通过；第七、八个L3均越过本缺陷，第九个待执行
 
 ## 第五个远程L3终态
 
@@ -55,6 +55,9 @@ sequence pending。相关线程跟踪SHA-256为
 定向与组件成绩不等于完整软件L3。第六个根在production构建期间因前台SSH断开触发
 HUP trap，只记基础设施中断；第七个独立session根通过workspace测试、ARM64交叉和
 production构建，证明本修复已越过原L3失败点，但随后在无关的Java源码编码门禁
-fail-fast。必须在第八个全新远程根从制品校验、稳定准入开始执行完整顺序链。通过前
+fail-fast。第八个全新根再次通过workspace测试，并继续通过ARM64、production、SDK、
+ABI、MCP、SDK E2E、Retention与publication fault阶段，随后在无关的legacy源码身份
+门禁失败。必须在第九个全新远程根从setup、制品校验和稳定准入开始执行完整顺序链。
+通过前
 `software_l3_pass=false`、`execution_ready=false`。远程虚拟盘不替代独占物理HDD，
 交叉编译不替代原生ARM64；双向互换、性能/P99/RSS、安全、断电和长稳门禁保持开放。

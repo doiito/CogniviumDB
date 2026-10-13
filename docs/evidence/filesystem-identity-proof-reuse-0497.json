@@ -44,10 +44,11 @@
     "remote_targeted": { "passed": 2, "failed": 0, "filtered": 176 },
     "remote_log_sha256": "45231fb7ad02a026a6274c485b311626675cd56516384d0c742f0bf4e0b4bd10",
     "remote_binary_sha256": "1415d48e96208751a9e4b179887916a66e1fef331463d8fe37784e0d395f7cb4",
-    "fifth_remote_workspace_relevant_tests": "passed_before_unrelated_soak_authority_failures"
+    "fifth_remote_workspace_relevant_tests": "passed_before_unrelated_soak_authority_failures",
+    "eighth_remote_workspace_tests": "passed_before_unrelated_legacy_source_identity_failure"
   },
   "pending": [
-    "new remote from-source complete software L3",
+    "ninth remote from-source complete software L3",
     "native ARM64 execution and bidirectional interchange",
     "physical-HDD and remaining nonfunctional certification"
   ]

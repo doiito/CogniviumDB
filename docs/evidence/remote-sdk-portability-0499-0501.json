@@ -2,7 +2,7 @@
   "schema": "cogniviumdb.module-verification.v1",
   "adrs": ["0499", "0500", "0501"],
   "recorded_date": "2026-10-13",
-  "status": "implemented_remote_targeted_passed_l3_pending",
+  "status": "implemented_remote_full_stage_passed_l3_failed_later",
   "execution_ready": false,
   "software_l3_pass": false,
   "revisions": {
@@ -35,6 +35,14 @@
       "exit": 123,
       "cause": "Java source encoding depended on C locale default",
       "stages_log_sha256": "317c1317b916837dfd241fd712cc09e26087fe111911d19ff8b22afec9f07364"
+    },
+    "remote_root_8": {
+      "status": "failed_later",
+      "client_sdk_stage_exit": 0,
+      "client_sdk_stage_wall_seconds": 199,
+      "later_failed_stage": "legacy-writer",
+      "later_failed_stage_exit": 1,
+      "stages_log_sha256": "83d8ce9d228f969a068241f7ac127e92430d1f0fccc1c1fe63b1a3bec608f5b9"
     }
   },
   "remote_targeted": {
@@ -51,7 +59,7 @@
     "client_sdk_stderr_sha256": "7e9450cc9125ee3e66f3fa3cf4d5a7d2f4b6070a4cf97170181f93aaed5b0f0e"
   },
   "pending": [
-    "new remote from-source complete software L3",
+    "ninth remote from-source complete software L3",
     "native ARM64 execution and bidirectional interchange",
     "physical-HDD and remaining nonfunctional certification"
   ]

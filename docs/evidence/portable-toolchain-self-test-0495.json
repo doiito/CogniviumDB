@@ -43,10 +43,13 @@
     "root_ordinal_3_gate_tools": "passed",
     "root_ordinal_4_gate_tools": "passed",
     "root_ordinal_5_gate_tools": "passed",
+    "root_ordinal_7_gate_tools": "passed",
+    "root_ordinal_8_gate_tools": "passed",
+    "adr_0502_targeted_gate_tools": "passed",
     "software_l3_pass": false
   },
   "pending": [
-    "new remote from-source complete software L3",
+    "ninth remote from-source complete software L3",
     "native ARM64 execution and bidirectional interchange",
     "physical-HDD and remaining nonfunctional certification"
   ]

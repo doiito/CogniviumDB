@@ -49,8 +49,19 @@
     "failure_domain": "ADR-0498 soak authority tail boundary contract",
     "software_l3_pass": false
   },
+  "remote_l3_attempt_8": {
+    "preflight": "passed",
+    "gate_tools": "passed",
+    "strict_clippy": { "exit": 0, "wall_seconds": 218 },
+    "workspace_build": { "exit": 0, "wall_seconds": 611 },
+    "workspace_tests": { "exit": 0, "wall_seconds": 752 },
+    "arm64_cross": { "exit": 0, "wall_seconds": 221 },
+    "production_build": { "exit": 0, "wall_seconds": 8006 },
+    "later_failure_domain": "ADR-0502 legacy source commit-versus-tree identity contract",
+    "software_l3_pass": false
+  },
   "pending": [
-    "new remote from-source complete software L3",
+    "ninth remote from-source complete software L3",
     "native ARM64 execution and bidirectional interchange",
     "physical-HDD and remaining nonfunctional certification"
   ]

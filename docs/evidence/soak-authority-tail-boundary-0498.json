@@ -41,10 +41,11 @@
   },
   "subsequent_l3": {
     "remote_root_6": "infrastructure interrupted during production build by SSH HUP",
-    "remote_root_7": "workspace tests, ARM64 cross and production build passed; unrelated Java source encoding failure at client SDK"
+    "remote_root_7": "workspace tests, ARM64 cross and production build passed; unrelated Java source encoding failure at client SDK",
+    "remote_root_8": "workspace and all stages through publication faults passed; unrelated legacy source identity failure later"
   },
   "pending": [
-    "eighth new remote from-source complete software L3",
+    "ninth new remote from-source complete software L3",
     "native ARM64 execution and bidirectional interchange",
     "physical-HDD and remaining nonfunctional certification"
   ]
