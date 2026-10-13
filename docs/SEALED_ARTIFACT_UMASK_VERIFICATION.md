@@ -3,7 +3,7 @@
 - 日期：2026-10-13
 - 设计：`dbc2fe63` / tree `71d24e30b881996b5405f167db6b54b933b98dc8`
 - 实现：`27acbeb5` / tree `8ce13df3dc7af087e87649bc18193fbd1fd640a9`
-- 状态：精确远程失败已在本地复现并修复；第十一个全新远程软件L3待执行
+- 状态：目标创建umask缺口已修复；后续来源模式传播缺口由ADR-0505承接
 
 ## 第十根终态
 
@@ -58,3 +58,11 @@ runner的`umask 077`把成员创建为`0500`，清单按来源可执行位记录
 全新远程根并从setup运行完整链。原生ARM64执行、双向格式互换、物理HDD、规模/质量、
 RSS/P99、干扰、断电、安全和长稳仍独立开放；`software_l3_pass=false`、
 `execution_ready=false`。
+
+## 后续审计
+
+第十一个全新远程根在旧门禁下完整退出0；结束后的独立inode审计发现其来源和封存
+成员均为`0500`，而验证器只检查清单与inode相等。本记录的本地真实制品来源为`0755`，
+故“真实成员为`0555`”不能外推为来源模式独立。该历史结果不删除也不改写；后续以
+[ADR-0505](adr/0505-canonical-sealed-executable-mode.md)和
+[规范模式验证](SEALED_CANONICAL_MODE_VERIFICATION.md)为准。

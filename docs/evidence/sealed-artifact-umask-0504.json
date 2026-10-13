@@ -61,10 +61,16 @@
       "cognivium-mcp": "6f7724e15acbf29fc59573f88c455851e1a704c98f3b72329f8622ee76cff032"
     }
   },
+  "subsequent_audit": {
+    "eleventh_remote_old_contract_exit": 0,
+    "actual_modes": {"root": "0555", "artifacts": "0500", "manifest": "0444"},
+    "finding": "source creation mode still propagated to sealed members",
+    "superseded_by": "ADR-0505"
+  },
   "software_l3_pass": false,
   "execution_ready": false,
   "pending": [
-    "fresh eleventh remote from-source complete software L3",
+    "fresh twelfth complete software L3 after ADR-0505",
     "native ARM64 execution and bidirectional interchange",
     "physical-HDD and remaining nonfunctional certification"
   ]

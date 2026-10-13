@@ -2,24 +2,22 @@
 
 状态：Living document。每个 `Complete` 必须同时有实现、自动化测试和运维边界；只有 SPI 或设计不得标记完成。
 
-## 当前状态摘要（2026-10-13）
+## 当前状态摘要（2026-10-14）
 
-远程完整软件L3已推进至第九个全新持久ext4根。它通过preflight、loopback、静态门禁、
-严格Clippy、workspace build/tests、ARM64交叉、production、五SDK、C ABI、MCP合同、
-五SDK E2E、Retention控制、publication fault矩阵、legacy writer、八种daemon配置和
-MCP E2E；最终校验仍以退出1正确终止整根。原因是production阶段误把Cargo target的
-可变输出路径当作封存发布对象，后续合法package/feature构建重新链接同名路径，两个
-摘要均发生变化。第九根保持失败，不刷新摘要、不续跑或拼接；stages日志SHA-256为
-`db45605bf2d7d8edcb62f2216b70d367fe42b7269682f854c062fc4f6351cdc8`。
+第十一个全新远程软件L3已从setup完整运行并于2026-10-13 16:14:03 UTC退出0：稳定
+准入、preflight、loopback、静态门禁、严格Clippy、workspace build/tests、ARM64交叉、
+production、SDK/C ABI/MCP合同、SDK E2E、Retention控制、publication faults、legacy
+writer、八种daemon E2E、MCP E2E和旧final verify全部通过；`stages.log` SHA-256为
+`dfaaedd84662500a5b49d52fde3e4a0e4b1eac1acae4b955c9f9503465834dcf`，14份消费收据
+闭合。该根保留为旧合同下真实完整通过记录。
 
-ADR-0503按`b7aa3eac`先设计、`eddfb335`实现原子封存、闭合清单、显式路径+摘要
-resolver和固定运行时阶段消费收据。第十个全新远程根通过setup、152秒稳定准入、
-preflight/loopback/fmt/architecture/formal-docs，随后gate-tools在37秒退出1：runner的
-`umask 077`把按`0555`创建的成员收紧为`0500`，立即校验正确拒绝；后续阶段未执行，
-第十根保持失败。ADR-0504按`dbc2fe63`先设计、`27acbeb5`改为fd级精确模式落实；
-默认和`umask 077`封存合同各11/11、`022/077/777`矩阵、完整gate-tools及真实制品
-封存均通过，见[验证](SEALED_ARTIFACT_UMASK_VERIFICATION.md)及
-[结构化摘要](evidence/sealed-artifact-umask-0504.json)。下一步必须建立第十一个全新根，
+但后置inode审计发现根/成员/manifest为`0555/0500/0444`：ADR-0504虽消除目标创建
+umask影响，仍把远程Cargo来源`0500`传播到发布成员；旧验证器允许任意八进制模式并
+只检查清单与inode相等。ADR-0505已按`d4efe229`先设计、`761bef9c`澄清非特权读取
+语义、`2beb554d`实现唯一`0555`常量和双重严格验证。默认与外层`umask 077`各13项、
+4种来源模式×3种封存umask、两轮`0500`产品流和两轮完整gate-tools均通过，见
+[验证](SEALED_CANONICAL_MODE_VERIFICATION.md)及
+[结构化摘要](evidence/sealed-canonical-mode-0505.json)。第十二个全新远程L3尚未执行，
 当前`software_l3_pass=false`、`execution_ready=false`。
 
 最新软件组合批次按[ADR-0485](adr/0485-retention-test-admission-stable-batch-l3.md)
@@ -1067,8 +1065,9 @@ production全目标/全特性构建于11:17:31 UTC退出0；SDK、C ABI及SDK/da
 | Python wheel许可证布局 ADR-0500 | Implemented remote full-stage passed：400a6629先设计，a47e660c实现legacy/规范化布局唯一选择、源许可证内容绑定及5项正反合同；本地/远程setuptools 82双构建可复现，第八、九根完整client SDK通过，见[验证](REMOTE_SDK_PORTABILITY_VERIFICATION.md) | 不按工具版本分支、不放宽成员安全边界；弃用提示保留。第九根稍后在最终校验失败，发布矩阵/N门禁开放，execution_ready=false |
 | Python wheel隔离烟测 ADR-0501 | Implemented remote full-stage passed：f2383830先设计，0a3276ed以离线`pip --target`、`python -I`和导入来源证明移除隐式venv依赖；无`python3-venv`远程环境定向及第八、九根完整client SDK均退出0，见[验证](REMOTE_SDK_PORTABILITY_VERIFICATION.md) | 不改变SDK依赖或放宽打包门禁；第九根稍后在最终校验失败，双原生/HDD和全部N仍开放，execution_ready=false |
 | 固定源码tree身份合同 ADR-0502 | Implemented remote full-stage passed：955d5b3d先设计，263a6e10实现共通只读tree/clean/gitlink验证、legacy接线及持久fixture；本地自测/gate-tools/static与远程定向通过，第九根legacy writer 123秒退出0，见[验证](PINNED_SOURCE_TREE_IDENTITY_VERIFICATION.md)及[摘要](evidence/pinned-source-tree-identity-0502.json) | 第八根commit-envelope误拒绝及定向harness 126原终态保留；第九根稍后在最终制品身份校验失败，不拼接为L3。双原生/HDD/N仍开放，execution_ready=false |
-| 封存生产制品与精确消费合同 ADR-0503 | Implemented local targeted passed：b7aa3eac先设计，eddfb335实现原子封存、闭合清单、显式路径+摘要resolver、运行时接线及固定收据闭合；正反自测、production构建、同一封存daemon真实E2E和MCP合同通过，见[验证](SEALED_PRODUCTION_ARTIFACT_VERIFICATION.md)及[摘要](evidence/sealed-production-artifact-0503.json) | 第九根最终摘要漂移失败及第十根umask模式失败均保持原终态；0504关闭后者专项，完整收据尚未远程闭合。第十一根须从setup重跑；双原生/HDD及全部N仍开放，execution_ready=false |
-| 封存制品umask独立性 ADR-0504 | Implemented local targeted passed：dbc2fe63先设计，27acbeb5以staging显式0700及fd级成员/manifest模式落实修复；默认与umask 077合同各11/11、022/077/777矩阵、完整gate-tools及真实production封存通过，见[验证](SEALED_ARTIFACT_UMASK_VERIFICATION.md)及[摘要](evidence/sealed-artifact-umask-0504.json) | 第十根gate-tools 37秒失败终态保留，不原地续跑或拼接。本地专项不等于L3；第十一根待执行，双原生/HDD及全部N仍开放，execution_ready=false |
+| 封存生产制品与精确消费合同 ADR-0503 | Implemented remote exercised：b7aa3eac先设计，eddfb335实现原子封存、闭合清单、显式路径+摘要resolver、运行时接线及固定收据闭合；第十一根14份消费收据闭合且旧final verify通过，见[验证](SEALED_PRODUCTION_ARTIFACT_VERIFICATION.md)及[摘要](evidence/sealed-production-artifact-0503.json) | 第九根摘要漂移、第十根umask失败均保留；第十一根后置审计暴露来源模式传播，须由0505新候选重跑第十二根。双原生/HDD及全部N仍开放，execution_ready=false |
+| 封存制品umask独立性 ADR-0504 | Implemented / superseded gap：dbc2fe63先设计，27acbeb5以staging显式0700及fd级模式落实；第十一根旧合同完整退出0，但远程`0500`来源仍传播为`0500`成员，证明本地`0755`来源覆盖不足，见[验证](SEALED_ARTIFACT_UMASK_VERIFICATION.md) | 第十根失败终态保留；来源模式独立由ADR-0505修复。第十一根不能作为固定`0555`证据，双原生/HDD及全部N仍开放，execution_ready=false |
+| 封存可执行制品规范模式 ADR-0505 | Implemented local targeted passed：d4efe229先设计、761bef9c澄清、2beb554d实现固定`0555`写入/清单/验证；默认和umask 077各13项、4×3模式矩阵、`0500`产品流与完整gate-tools通过，见[验证](SEALED_CANONICAL_MODE_VERIFICATION.md)及[摘要](evidence/sealed-canonical-mode-0505.json) | 第十一根旧合同通过但实际成员`0500`；新候选第十二根待从setup完整执行并精确检查最终模式。双原生/HDD及全部N仍开放，software_l3_pass=false、execution_ready=false |
 | 远程冻结Soak诊断 ADR-0493 | Diagnostic passed：同一SHA `3d185ac7...f3c9`冻结ELF经远端依赖/28项清单预检后，默认/单线程/默认A-B-A分别28/28、wall 1/2/1秒且运行期零污染；45个准入样本中一次CPU突发正确清零，见[验证](INTEGRATION_0493_VERIFICATION.md)及[脱敏摘要](evidence/integration-0493-success.json) | 低负载远端未复现0491，不支持默认并发必然失败；环境参与更可信但非唯一证明，产品/测试代码不改。5个原始文件含账户home前缀，私有原件不改写/不发布且公开摘要哈希绑定；地址/认证材料零出现。不是本机L3、原生构建、ARM64或物理HDD认证；execution_ready=false |
 | Soak进程deadline诊断 ADR-0492 | 本机准入未通过且零测试执行：保持0491失败及375284bc产品候选不变；同一SHA `3d185ac7...f3c9`的冻结测试二进制原计划按默认/单线程诊断/默认A-B-A各一次并逐秒记录运行期PSI，见[设计与终态](adr/0492-soak-process-deadline-diagnosis.md) | 连续75个以上联合样本期间I/O full反复越过5%，在任何A1命令创建前有界停止；不是测试失败或通过，不改代码/deadline/断言/矩阵、不循环碰绿。经授权转ADR-0493远程诊断；execution_ready=false |
 | Java连接修复稳定批次L3 ADR-0491 | Failed：冻结375284bc/tree 4ee71826；联合PSI连续12样本、preflight/loopback/静态/严格Clippy/完整测试编译通过。workspace前缀1,997/10/47，唯一失败harness `cognivium-soak-process`为18/10/0且10项被deadline遮蔽，见[终态](INTEGRATION_0491_VERIFICATION.md)及[摘要](evidence/integration-0491-failure.json) | 同一冻结测试二进制在0489默认并发28/28、1.62秒通过；本次16.28秒且失败后I/O PSI高，但缺运行期序列，根因未闭合。ARM64及后续production/SDK/Retention/E2E未执行，不续接或拼接；按ADR-0492先诊断，execution_ready=false |

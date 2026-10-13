@@ -1,0 +1,51 @@
+{
+  "schema": "cognivium.verification.sealed-canonical-mode.v1",
+  "date": "2026-10-14",
+  "design": {
+    "revision": "d4efe2298894afd9b4c57c31f533264edb430829",
+    "tree": "59befeed2161f7d5af1bf48cd031d5091cee8b7b",
+    "clarification_revision": "761bef9c377c442d04e3b984fd3a121b9a5f19b1",
+    "clarification_tree": "e045cf40965bfdd2b7f9d9ab103dcb729ba082d3"
+  },
+  "implementation": {
+    "revision": "2beb554da218d0d05268d452a09fb3d7c24f32bb",
+    "tree": "7bf3281c7c9cba75f9b55bfbce2ae9c322faba74"
+  },
+  "eleventh_remote_l3": {
+    "old_contract_exit": 0,
+    "terminal_utc": "2026-10-13T16:14:03Z",
+    "candidate_revision": "a2506eb9a783c5ec518c9e18f62ad48839347a2c",
+    "candidate_tree": "5b8b268051a5da9287558d4733c400675ab3b0c6",
+    "product_revision": "27acbeb520f2620aff2a2e811faf39042e864d7e",
+    "product_tree": "8ce13df3dc7af087e87649bc18193fbd1fd640a9",
+    "stages_log_sha256": "dfaaedd84662500a5b49d52fde3e4a0e4b1eac1acae4b955c9f9503465834dcf",
+    "final_manifest_sha256": "9ba375ce22439934c3bfea50278a58044c4e0c6a8b4d815f9745721fc03d80db",
+    "final_consumption_sha256": "0dc69f871e1d26a24b72844b1c3d4fbcb1a399337fdeb5c831c467d957d14e0a",
+    "final_summary_sha256": "e36475d37f4a0c727c558ca5485c7f2504151c99cf2f2a71ceadd9d46542980c",
+    "consumption_receipts": 14,
+    "actual_modes": {"root": "0555", "artifacts": "0500", "manifest": "0444"},
+    "classification": "old verifier false acceptance of source-derived artifact mode"
+  },
+  "local_fixed": {
+    "sealed_contract_default": {"passed": 13, "failed": 0},
+    "sealed_contract_umask_077": {"passed": 13, "failed": 0},
+    "source_modes": ["0755", "0700", "0555", "0500"],
+    "sealing_umasks": ["022", "077", "777"],
+    "matrix_combinations": 12,
+    "each_matrix_flow": ["seal", "verify", "verify-consumption"],
+    "non_executable_source_rejected": true,
+    "self_consistent_0500_tamper_rejected": true,
+    "sealed_product_flow_default_exit": 0,
+    "sealed_product_flow_umask_077_exit": 0,
+    "gate_tools_default_exit": 0,
+    "gate_tools_umask_077_exit": 0,
+    "expected_modes": {"root": "0555", "artifacts": "0555", "manifest": "0444"}
+  },
+  "software_l3_pass": false,
+  "execution_ready": false,
+  "pending": [
+    "fresh twelfth complete software L3 with exact final artifact mode assertion",
+    "native ARM64 execution and bidirectional interchange",
+    "physical-HDD and remaining nonfunctional certification"
+  ]
+}

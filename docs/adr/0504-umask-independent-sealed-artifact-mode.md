@@ -1,6 +1,6 @@
 # ADR-0504：封存制品模式不受进程umask影响
 
-- 日期：2026-10-13；状态：Implemented / local targeted passed / remote L3 pending
+- 日期：2026-10-13；状态：Implemented / local targeted passed / source-mode gap superseded by ADR-0505
 - 承接：ADR-0503、第十个全新远程软件L3的`gate-tools`失败
 - 范围：封存文件模式的确定性创建与回归；不改变数据库格式、API、索引或产品行为
 
@@ -68,3 +68,11 @@ setup、150秒稳定准入、preflight、loopback、fmt、architecture和formal-
 详细证据见[验证记录](../SEALED_ARTIFACT_UMASK_VERIFICATION.md)及
 [结构化摘要](../evidence/sealed-artifact-umask-0504.json)。这些结果关闭第十根暴露的
 专项L2，但不改变其失败终态；第十一个全新远程根仍须从setup重跑完整软件链。
+
+## 后续审计勘误
+
+第十一个全新远程根随后完整退出0，但后置inode审计发现其Cargo来源和封存成员均为
+`0500`。本ADR的实现消除了“目标创建再次应用umask”，却仍以来源模式推导目标模式；
+本地真实制品来源恰为`0755`，所以当时`0555`结果不能证明来源模式独立。旧结果和摘要
+保持其历史语境，不再作为规范化发布模式的充分证据。缺口、修复和第十二根要求见
+[ADR-0505](0505-canonical-sealed-executable-mode.md)。

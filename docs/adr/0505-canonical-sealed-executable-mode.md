@@ -1,6 +1,6 @@
 # ADR-0505：封存可执行制品使用规范化固定模式
 
-- 日期：2026-10-14；状态：Accepted / implementation pending
+- 日期：2026-10-14；状态：Implemented / local targeted passed / remote L3 pending
 - 承接：ADR-0503、ADR-0504、第十一个全新远程软件L3的后置制品审计
 - 范围：封存可执行成员的权限规范化、严格验证和逃逸回归；不改变数据库格式、API、
   索引、运行时业务语义或制品内容
@@ -77,3 +77,19 @@ rootless容器、不同运行UID、镜像复制和只读分发场景中产生环
 实现前该项状态为`Accepted / implementation pending`；`software_l3_pass=false`、
 `execution_ready=false`。实现及第十二根软件L3也不替代x86-64/ARM64双原生、物理HDD、
 规模、质量、RSS、P99、安全、断电恢复和长稳等仍开放的非功能门禁。
+
+## 实现与当前证据
+
+- 设计提交为`d4efe229`，可移植读取语义澄清为`761bef9c`；实现提交为`2beb554d`
+  （tree `7bf3281c7c9cba75f9b55bfbce2ae9c322faba74`）。
+- 单一常量现驱动复制、manifest和验证；来源模式不再传播，manifest和inode均只能是
+  `0555`。来源打开错误归一为合同失败。
+- 默认和外层`umask 077`下各13项合同通过；`0755/0700/0555/0500`来源与
+  `022/077/777`封存umask的12组合全部走通seal、verify和verify-consumption；
+  无执行位来源与自洽`0500`篡改均被拒绝。
+- `0500`来源产品流、完整gate-tools均在默认和外层`umask 077`下退出0；architecture、
+  formal-docs、Python编译和diff check通过。
+
+详细证据见[验证记录](../SEALED_CANONICAL_MODE_VERIFICATION.md)及
+[结构化摘要](../evidence/sealed-canonical-mode-0505.json)。第十二个全新远程软件L3
+尚未执行，因此`software_l3_pass=false`、`execution_ready=false`。
