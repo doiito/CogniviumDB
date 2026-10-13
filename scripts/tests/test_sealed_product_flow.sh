@@ -19,7 +19,7 @@ sealed="${fixture}/sealed"
 tree=2222222222222222222222222222222222222222
 printf '#!/usr/bin/env bash\nexit 0\n' >"${daemon}"
 printf '#!/usr/bin/env bash\nexit 0\n' >"${mcp}"
-chmod 755 "${daemon}" "${mcp}"
+chmod 500 "${daemon}" "${mcp}"
 python3 - "${cargo_json}" "${daemon}" "${mcp}" <<'PY'
 import json
 import pathlib
@@ -48,11 +48,16 @@ PY
 ./scripts/seal-production-artifacts.sh "${cargo_json}" "${sealed}" "${tree}" >/dev/null
 python3 scripts/lib/sealed_artifacts.py verify \
   --root "${sealed}" --expected-source-tree "${tree}" >/dev/null
+test "$(stat -c '%a' "${sealed}")" = 555
+test "$(stat -c '%a' "${sealed}/cogniviumd")" = 555
+test "$(stat -c '%a' "${sealed}/cognivium-mcp")" = 555
+test "$(stat -c '%a' "${sealed}/manifest.json")" = 444
 sealed_daemon="$(python3 scripts/lib/sealed_artifacts.py resolve \
   --root "${sealed}" --expected-source-tree "${tree}" --name cogniviumd --field path)"
 sealed_daemon_digest="$(python3 scripts/lib/sealed_artifacts.py resolve \
   --root "${sealed}" --expected-source-tree "${tree}" --name cogniviumd --field sha256)"
 
+chmod 700 "${daemon}"
 printf '#!/usr/bin/env bash\nexit 99\n' >"${daemon}"
 COGNIVIUMD_BIN="${sealed_daemon}"
 COGNIVIUMD_BIN_SHA256="${sealed_daemon_digest}"

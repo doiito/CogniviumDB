@@ -70,51 +70,99 @@ class SealedArtifactContractTest(unittest.TestCase):
         self.mcp.unlink()
         self.assertEqual(original, SEALED.verify(str(self.bundle), TREE))
 
-    def test_modes_are_independent_from_process_umask(self) -> None:
-        for mask in ("022", "077", "777"):
-            with self.subTest(mask=mask):
-                bundle = self.root / f"bundle-{mask}"
-                command = [
-                    sys.executable,
-                    str(MODULE_PATH),
-                    "seal",
-                    "--output",
-                    str(bundle),
-                    "--source-tree",
-                    TREE,
-                    "--artifact",
-                    f"cogniviumd={self.daemon}",
-                    "--artifact",
-                    f"cognivium-mcp={self.mcp}",
-                ]
-                completed = subprocess.run(
-                    [
-                        "bash",
-                        "-euo",
-                        "pipefail",
-                        "-c",
-                        'umask "$1"; shift; exec "$@"',
-                        "_",
-                        mask,
-                        *command,
-                    ],
-                    check=False,
-                    capture_output=True,
-                    text=True,
-                )
-                self.assertEqual(0, completed.returncode, completed.stderr)
-                self.assertEqual(0o555, stat.S_IMODE(bundle.stat().st_mode))
-                self.assertEqual(
-                    0o444, stat.S_IMODE((bundle / SEALED.MANIFEST).stat().st_mode)
-                )
-                self.assertEqual(
-                    {0o555},
-                    {
-                        stat.S_IMODE((bundle / name).stat().st_mode)
-                        for name in ("cogniviumd", "cognivium-mcp")
-                    },
-                )
-                SEALED.verify(str(bundle), TREE)
+    def test_modes_are_independent_from_source_mode_and_process_umask(self) -> None:
+        for source_mode in (0o755, 0o700, 0o555, 0o500):
+            self.daemon.chmod(source_mode)
+            self.mcp.chmod(source_mode)
+            for mask in ("022", "077", "777"):
+                with self.subTest(source_mode=oct(source_mode), mask=mask):
+                    bundle = self.root / f"bundle-{source_mode:o}-{mask}"
+                    receipt = self.root / f"receipt-{source_mode:o}-{mask}.stderr"
+                    command = [
+                        sys.executable,
+                        str(MODULE_PATH),
+                        "seal",
+                        "--output",
+                        str(bundle),
+                        "--source-tree",
+                        TREE,
+                        "--artifact",
+                        f"cogniviumd={self.daemon}",
+                        "--artifact",
+                        f"cognivium-mcp={self.mcp}",
+                    ]
+                    completed = subprocess.run(
+                        [
+                            "bash",
+                            "-euo",
+                            "pipefail",
+                            "-c",
+                            'umask "$1"; shift; exec "$@"',
+                            "_",
+                            mask,
+                            *command,
+                        ],
+                        check=False,
+                        capture_output=True,
+                        text=True,
+                    )
+                    self.assertEqual(0, completed.returncode, completed.stderr)
+                    self.assertEqual(0o555, stat.S_IMODE(bundle.stat().st_mode))
+                    self.assertEqual(
+                        0o444, stat.S_IMODE((bundle / SEALED.MANIFEST).stat().st_mode)
+                    )
+                    self.assertEqual(
+                        {SEALED.SEALED_EXECUTABLE_MODE},
+                        {
+                            stat.S_IMODE((bundle / name).stat().st_mode)
+                            for name in ("cogniviumd", "cognivium-mcp")
+                        },
+                    )
+                    verified = SEALED.verify(str(bundle), TREE)
+                    records = {
+                        record["name"]: record for record in verified["artifacts"]
+                    }
+                    receipt.write_text(
+                        "".join(
+                            f"SEALED ARTIFACT CONSUMED: name={name} "
+                            f"sha256={records[name]['sha256']} path={bundle / name}\n"
+                            for name in ("cogniviumd", "cognivium-mcp")
+                        ),
+                        encoding="utf-8",
+                    )
+                    consumed = SEALED.verify_consumption(
+                        str(bundle),
+                        TREE,
+                        [
+                            f"mode-matrix:cogniviumd={receipt}",
+                            f"mode-matrix:cognivium-mcp={receipt}",
+                        ],
+                    )
+                    self.assertEqual(2, len(consumed["receipts"]))
+
+    def test_non_executable_source_is_rejected_without_partial_output(self) -> None:
+        self.daemon.chmod(0o600)
+        with self.assertRaises(SEALED.ContractError):
+            SEALED.seal(str(self.bundle), TREE, [f"cogniviumd={self.daemon}"])
+        self.assertFalse(self.bundle.exists())
+        self.assertEqual([], list(self.root.glob(".bundle.staging.*")))
+
+    def test_self_consistent_noncanonical_member_mode_is_rejected(self) -> None:
+        self.seal()
+        manifest_path = self.bundle / SEALED.MANIFEST
+        member = self.bundle / "cogniviumd"
+        member.chmod(0o500)
+        manifest_path.chmod(0o644)
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        for record in manifest["artifacts"]:
+            if record["name"] == "cogniviumd":
+                record["mode"] = "0500"
+        manifest_path.write_text(
+            json.dumps(manifest, sort_keys=True, indent=2) + "\n", encoding="utf-8"
+        )
+        manifest_path.chmod(0o444)
+        with self.assertRaisesRegex(SEALED.ContractError, "mode must be 0555"):
+            SEALED.verify(str(self.bundle), TREE)
 
     def test_tampered_member_is_rejected(self) -> None:
         self.seal()

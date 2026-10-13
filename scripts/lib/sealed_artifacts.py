@@ -23,6 +23,7 @@ DIGEST_PATTERN = re.compile(r"[0-9a-f]{64}")
 TREE_PATTERN = re.compile(r"[0-9a-f]{40}")
 COPY_BUFFER_BYTES = 1024 * 1024
 MAX_RECEIPT_BYTES = 16 * 1024 * 1024
+SEALED_EXECUTABLE_MODE = 0o555
 RECEIPT_PATTERN = re.compile(
     r"SEALED ARTIFACT CONSUMED: name=([a-z][a-z0-9_-]{0,63}) "
     r"sha256=([0-9a-f]{64}) path=(/[^\r\n\t]+)"
@@ -72,19 +73,21 @@ def _copy_one(source: Path, destination: Path) -> dict[str, Any]:
     before = _regular_file(source, executable=True)
     digest = hashlib.sha256()
     total = 0
-    source_fd = os.open(source, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    try:
+        source_fd = os.open(source, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    except OSError as error:
+        raise ContractError(f"cannot open artifact for reading: {source}: {error}") from error
     destination_fd = -1
     try:
         opened = os.fstat(source_fd)
         if _snapshot(opened) != _snapshot(before):
             raise ContractError(f"artifact changed while opening: {source}")
-        output_mode = stat.S_IMODE(opened.st_mode) & 0o555
         destination_fd = os.open(
             destination,
             os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
-            output_mode,
+            SEALED_EXECUTABLE_MODE,
         )
-        os.fchmod(destination_fd, output_mode)
+        os.fchmod(destination_fd, SEALED_EXECUTABLE_MODE)
         while True:
             block = os.read(source_fd, COPY_BUFFER_BYTES)
             if not block:
@@ -104,7 +107,7 @@ def _copy_one(source: Path, destination: Path) -> dict[str, Any]:
         return {
             "path": destination.name,
             "size": total,
-            "mode": format(output_mode, "04o"),
+            "mode": format(SEALED_EXECUTABLE_MODE, "04o"),
             "sha256": digest.hexdigest(),
         }
     finally:
@@ -258,17 +261,19 @@ def verify(root: str, expected_source_tree: str | None = None) -> dict[str, Any]
             raise ContractError("sealed artifact path must equal its canonical logical name")
         if not isinstance(raw["size"], int) or raw["size"] < 0:
             raise ContractError("sealed artifact size is invalid")
-        if not isinstance(raw["mode"], str) or re.fullmatch(r"0[0-7]{3}", raw["mode"]) is None:
-            raise ContractError("sealed artifact mode is invalid")
+        if raw["mode"] != format(SEALED_EXECUTABLE_MODE, "04o"):
+            raise ContractError("sealed artifact mode must be 0555")
         if not isinstance(raw["sha256"], str) or DIGEST_PATTERN.fullmatch(raw["sha256"]) is None:
             raise ContractError("sealed artifact digest is invalid")
         names.add(name)
         expected_members.add(relative)
         artifact_path = root_path / relative
         metadata = _regular_file(artifact_path, executable=True)
-        actual_mode = format(stat.S_IMODE(metadata.st_mode), "04o")
+        actual_mode = stat.S_IMODE(metadata.st_mode)
+        if actual_mode != SEALED_EXECUTABLE_MODE:
+            raise ContractError(f"sealed artifact mode must be 0555: {name}")
         size, digest = _hash_file(artifact_path)
-        if size != raw["size"] or actual_mode != raw["mode"] or digest != raw["sha256"]:
+        if size != raw["size"] or digest != raw["sha256"]:
             raise ContractError(f"sealed artifact does not match manifest: {name}")
         normalized.append(dict(raw))
 
