@@ -1,6 +1,6 @@
 # ADR-0503：封存生产制品与精确消费合同
 
-- 日期：2026-10-13；状态：Accepted / design only
+- 日期：2026-10-13；状态：Implemented / local targeted passed / remote L3 pending
 - 承接：ADR-0502、第九个全新远程软件L3的最终校验失败
 - 范围：生产二进制封存、显式消费和L3证据编排；不改变数据库格式、API或产品行为
 
@@ -83,3 +83,29 @@ feature闭包产生bit-identical二进制，也不允许用封存副本绕过编
 实现前`software_l3_pass=false`、`execution_ready=false`。即使第十根软件L3通过，
 原生ARM64执行、双向格式互换、物理HDD、规模/质量/RSS/P99、安全、断电和长稳等N门禁
 仍保持开放。
+
+## 实现与当前证据
+
+- 设计提交为`b7aa3eac`（tree `e476e7754e4de801089f16eb71f633a54eab83ae`）；
+  实现提交为`eddfb335`（tree `f94838491309c46108ab09a63baeaec060dba383`）。
+- `scripts/lib/sealed_artifacts.py`实现原子封存、闭合清单、逐成员身份验证、字段解析
+  及消费收据闭合；`scripts/lib/product-artifacts.sh`实现默认Cargo选择和显式路径+摘要
+  两种互斥模式。生产构建封存和L3最终闭合分别由独立薄脚本承接。
+- 共通resolver已接入MCP合同、五SDK E2E、daemon E2E、MCP E2E、可移植备份和
+  Retention控制门禁。显式模式在启动进程前验证规范路径、普通可执行文件和摘要，
+  不调用Cargo，并在stderr写出精确消费收据。
+- 本地持久仓库目标目录的production all-features真实构建退出0；其daemon/MCP被封存
+  为26,344,392/8,797,768字节，SHA-256分别为
+  `0f91a17a91c21ba11390d1ade8faeaad80b38eb3b985b8ca4ae227f87238430c`和
+  `6f7724e15acbf29fc59573f88c455851e1a704c98f3b72329f8622ee76cff032`。
+  同一封存daemon的真实loopback E2E和同一封存MCP的完整合同均退出0，结束后重新
+  验证清单及摘要无漂移。
+- 正反自测10项、resolver自测、封存产品流、26项Retention静态合同、完整gate-tools、
+  architecture、formal-docs及差异检查均通过。受限sandbox中的首次loopback运行因
+  `TcpListener`权限拒绝未启动产品，随后在获准的同机loopback边界使用同一摘要制品
+  通过；该环境拒绝不计产品失败或通过。
+
+详细命令和边界见[验证记录](../SEALED_PRODUCTION_ARTIFACT_VERIFICATION.md)及
+[结构化摘要](../evidence/sealed-production-artifact-0503.json)。本地专项只关闭实现
+L2，不把第九根拼成L3。第十个全新远程根必须从setup开始并取得完整消费收据闭合后，
+方可改变`software_l3_pass`。

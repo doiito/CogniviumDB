@@ -1,0 +1,66 @@
+{
+  "schema": "cognivium.verification.sealed-production-artifact.v1",
+  "date": "2026-10-13",
+  "design": {
+    "revision": "b7aa3eaceb5e0c03da7aafbaacf1dc7e9f4dc361",
+    "tree": "e476e7754e4de801089f16eb71f633a54eab83ae"
+  },
+  "implementation": {
+    "revision": "eddfb335466a4748bc5425ba3b27d67662921ac2",
+    "tree": "f94838491309c46108ab09a63baeaec060dba383"
+  },
+  "ninth_remote_l3": {
+    "passed": false,
+    "terminal_stage": "final-verify",
+    "exit": 1,
+    "business_stages_before_final_verify_passed": true,
+    "stages_log_sha256": "db45605bf2d7d8edcb62f2216b70d367fe42b7269682f854c062fc4f6351cdc8",
+    "final_verify_stdout_sha256": "e59f34a07fbca392f0641613c339f7e14e82be8046d99f56fcba02f97f297128",
+    "final_verify_stderr_sha256": "c62eda18ff7bbc5ac377334a6c38b6704c6d5a78cdb33be80f3adb9916308350",
+    "failure": "mutable Cargo target paths changed after later legitimate package and feature builds"
+  },
+  "local_targeted": {
+    "filesystem": "persistent repository target directory",
+    "rust": "1.98.1",
+    "gcc_root": "/usr/local/gcc-14.2.0",
+    "sealed_source_tree": "f94838491309c46108ab09a63baeaec060dba383",
+    "production_build_exit": 0,
+    "production_cargo_json_sha256": "c537019503f6147413fd6c878a9e188243c2605d3666926011af101546cfb5aa",
+    "manifest_sha256": "a7c70acfaed91290eab13941d3fc8c97ebc33d6f252161ad99dfd1109ce1f5ba",
+    "artifacts": {
+      "cogniviumd": {
+        "size": 26344392,
+        "sha256": "0f91a17a91c21ba11390d1ade8faeaad80b38eb3b985b8ca4ae227f87238430c",
+        "real_e2e_exit": 0
+      },
+      "cognivium-mcp": {
+        "size": 8797768,
+        "sha256": "6f7724e15acbf29fc59573f88c455851e1a704c98f3b72329f8622ee76cff032",
+        "contract_exit": 0
+      }
+    },
+    "tests": {
+      "sealed_artifact_contract": {"passed": 10, "failed": 0},
+      "product_resolver": "passed",
+      "sealed_product_flow": "passed",
+      "retention_control_static_contract": {"passed": 26, "failed": 0},
+      "gate_tools_exit": 0,
+      "architecture_exit": 0,
+      "formal_docs_exit": 0,
+      "diff_check_exit": 0,
+      "post_consumer_bundle_verify_exit": 0
+    },
+    "sandbox_loopback_attempt": {
+      "product_ready": false,
+      "classification": "environment capability refusal",
+      "excluded_from_product_result": true
+    }
+  },
+  "software_l3_pass": false,
+  "execution_ready": false,
+  "pending": [
+    "fresh tenth remote from-source complete software L3 with closed consumption receipts",
+    "native ARM64 execution and bidirectional interchange",
+    "physical-HDD and remaining nonfunctional certification"
+  ]
+}
