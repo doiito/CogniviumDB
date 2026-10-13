@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use cogniviumdb::api::{self, ApiKeys, HotRouter};
+use cogniviumdb::api::{self, HotRouter, SharedAuthorizer};
 use cogniviumdb::{Error, ManagedReplicaService};
 use tracing::{info, warn};
 
@@ -16,7 +16,7 @@ pub(super) struct ManagedReplicaTaskConfig {
 pub(super) fn spawn(
     service: Arc<ManagedReplicaService>,
     hot_router: HotRouter,
-    keys: ApiKeys,
+    authorizer: SharedAuthorizer,
     readiness: Arc<AtomicBool>,
     config: ManagedReplicaTaskConfig,
 ) -> tokio::task::JoinHandle<()> {
@@ -42,7 +42,7 @@ pub(super) fn spawn(
                 run_refresh(
                     &service,
                     &hot_router,
-                    &keys,
+                    &authorizer,
                     &readiness,
                     &scrub_integrity_failed,
                     &config,
@@ -74,7 +74,7 @@ pub(super) fn spawn(
 async fn run_refresh(
     service: &Arc<ManagedReplicaService>,
     hot_router: &HotRouter,
-    keys: &ApiKeys,
+    authorizer: &SharedAuthorizer,
     readiness: &Arc<AtomicBool>,
     scrub_integrity_failed: &Arc<AtomicBool>,
     config: &ManagedReplicaTaskConfig,
@@ -97,9 +97,9 @@ async fn run_refresh(
                         return;
                     }
                 };
-                if let Err(error) = hot_router.swap(api::router_with_readiness(
+                if let Err(error) = hot_router.swap(api::router_with_authorizer_and_readiness(
                     lease.database().clone(),
-                    keys.clone(),
+                    authorizer.clone(),
                     config.max_body_bytes,
                     readiness.clone(),
                 )) {

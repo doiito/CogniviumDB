@@ -14,6 +14,7 @@ cargo build --locked --workspace --profile production --offline
 bash ./scripts/test-wal-legacy-writer.sh "${COGNIVIUM_LEGACY_SOURCE:-.legacy-writer}"
 ./scripts/test-client-sdk-e2e.sh
 ./scripts/test-retention-control-clients.sh
+./scripts/test-authorization-reload-e2e.sh
 ./scripts/test-e2e.sh
 COGNIVIUM_PAYLOAD_COMPRESSION=adaptive-zstd-level1 COGNIVIUM_ROW_GROUP_CACHE_BYTES=1 ./scripts/test-e2e.sh
 COGNIVIUM_PAYLOAD_COMPRESSION=adaptive-lz4-fast COGNIVIUM_RECOVERY_PACK_COMPRESSION=adaptive-lz4-fast COGNIVIUM_ROW_GROUP_CACHE_BYTES=1 ./scripts/test-e2e.sh

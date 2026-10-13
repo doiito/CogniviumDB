@@ -36,7 +36,7 @@ impl ApiKeys {
         self.provider.legacy_owner_entries
     }
 
-    pub(crate) fn authorizer(&self) -> SharedAuthorizer {
+    pub fn authorizer(&self) -> SharedAuthorizer {
         self.provider.clone()
     }
 
@@ -266,7 +266,11 @@ impl StaticKeyProvider {
             forbidden: self.metrics.forbidden.load(Ordering::Relaxed),
             expired: self.metrics.expired.load(Ordering::Relaxed),
             constraint_denied: self.metrics.constraint_denied.load(Ordering::Relaxed),
+            unavailable: 0,
             configuration_generation: self.policy_generation,
+            configuration_reload_successes: 0,
+            configuration_reload_failures: 0,
+            configuration_available: true,
         }
     }
 }
@@ -329,6 +333,7 @@ impl AuthorizationProvider for StaticKeyProvider {
                 increment(&self.metrics.authenticated);
                 increment(&self.metrics.authorized);
             }
+            AuthorizationObservation::Denied(DenialReason::ProviderUnavailable) => {}
             AuthorizationObservation::Denied(reason) if reason.is_unauthorized() => {
                 increment(&self.metrics.unauthorized);
             }

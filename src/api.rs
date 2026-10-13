@@ -26,6 +26,7 @@ mod error_response;
 pub use error_response::ApiError;
 use error_response::ErrorEnvelope;
 mod hot_router;
+mod reloadable_authorizer;
 mod replication;
 mod retention;
 mod static_keys;
@@ -43,6 +44,7 @@ use authorization::{
     SemanticWrite,
 };
 pub use hot_router::HotRouter;
+pub use reloadable_authorizer::ReloadableAuthorizer;
 pub use static_keys::ApiKeys;
 
 pub const PROTOCOL_VERSION: &str = "1";
@@ -68,7 +70,7 @@ pub fn router_with_authorizer(
     authorizer: SharedAuthorizer,
     max_body_bytes: usize,
 ) -> Router {
-    router_with_authorizer_and_readiness(db, authorizer, max_body_bytes, None)
+    router_with_optional_readiness(db, authorizer, max_body_bytes, None)
 }
 
 pub fn router_with_readiness(
@@ -77,10 +79,19 @@ pub fn router_with_readiness(
     max_body_bytes: usize,
     readiness: Arc<AtomicBool>,
 ) -> Router {
-    router_with_authorizer_and_readiness(db, keys.authorizer(), max_body_bytes, Some(readiness))
+    router_with_authorizer_and_readiness(db, keys.authorizer(), max_body_bytes, readiness)
 }
 
-fn router_with_authorizer_and_readiness(
+pub fn router_with_authorizer_and_readiness(
+    db: Arc<Database>,
+    authorizer: SharedAuthorizer,
+    max_body_bytes: usize,
+    readiness: Arc<AtomicBool>,
+) -> Router {
+    router_with_optional_readiness(db, authorizer, max_body_bytes, Some(readiness))
+}
+
+fn router_with_optional_readiness(
     db: Arc<Database>,
     authorizer: SharedAuthorizer,
     max_body_bytes: usize,
@@ -281,14 +292,18 @@ async fn ready(State(state): State<AppState>) -> Response {
         .as_ref()
         .is_none_or(|ready| ready.load(Ordering::Acquire));
     match metrics {
-        Ok(metrics) if state.db.is_ready() && generation_ready => (
-            StatusCode::OK,
-            Json(Health {
-                status: "ready",
-                commit_seq: Some(metrics.commit_seq),
-            }),
-        )
-            .into_response(),
+        Ok(metrics)
+            if state.db.is_ready() && generation_ready && state.authorizer.is_available() =>
+        {
+            (
+                StatusCode::OK,
+                Json(Health {
+                    status: "ready",
+                    commit_seq: Some(metrics.commit_seq),
+                }),
+            )
+                .into_response()
+        }
         _ => (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(Health {
@@ -1331,6 +1346,7 @@ mod tests {
     use axum::http::Request;
     use tower::ServiceExt;
 
+    mod authorization_reload_tests;
     mod index_idempotency_tests;
     mod retrieval_budget_tests;
     mod ttl_authorization_tests;

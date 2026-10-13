@@ -12,11 +12,15 @@ health只是固定元数据观察，不会做恢复/追平/scrub，也不是磁�
 部署前阅读[离线运行时配置](LEARNED_SPARSE_RUNTIME_CONFIGURATION.md)，必须替换示例占位摘要并保持计划身份一致；
 配置入口与真实模型/完整生产验收分开记录。
 
-生产使用专用系统用户和仅该用户可读写的数据目录。服务收到 SIGTERM 后停止接收请求；每笔已确认事务此前已独立同步，无需依赖优雅退出保证耐久性。API key 通过进程环境或编排平台 secret 注入，不写入仓库。
+生产使用专用系统用户和仅该用户可读写的数据目录。服务收到 SIGTERM 后停止接收请求；每笔已确认事务此前已独立同步，无需依赖优雅退出保证耐久性。API key 不写入仓库；生产优先由编排平台把完整配置发布到私有文件，环境/命令行字符串只保留兼容用途。
 
-`COGNIVIUM_API_KEYS` 的 legacy `key=tenant` 记录为升级兼容 owner，启动日志会报告 `legacy_owner_entries`；最小权限部署使用 `key=tenant|subject=...|roles=...` 扩展记录。角色集合、`allow`、`deny`、`purposes`、`workspaces`、`resources` 用 `+` 分隔，记录仍用逗号分隔；保留分隔符不能出现在扩展值中。所有记录必须使用相同非零 `policy_generation`。未知/重复字段、重复凭证、空能力、无效时间窗和已过期配置都会在开库前拒绝。token 仅以 BLAKE3 摘要保留；配置原文、Authorization header 和摘要不进入日志。
+`--api-keys-file`/`COGNIVIUM_API_KEYS_FILE` 与 `--api-keys`/`COGNIVIUM_API_KEYS` 严格二选一。文件路径必须是绝对UTF-8路径，目标必须是非符号链接普通文件，权限精确为`0400`或`0600`，原始文件最大8 MiB；读取使用no-follow打开并在前后复核device/inode/size/mtime/ctime。初始文件在开库和监听前完整验证，失败直接停止启动。字符串入口不会热更新，并可能暴露给宿主进程参数/环境诊断，因此不作为首选生产来源。
 
-声明 purpose/workspace 约束的请求必须分别携带 `X-Cognivium-Purpose`/`X-Cognivium-Workspace`。业务端点在 body 提取前检查细粒度 action；401 带 `WWW-Authenticate: Bearer`，401/403 均带 `Cache-Control: no-store`。`/metrics` 需要 `metrics.read`，其 `authorization` 子对象提供 attempts/authenticated/authorized/unauthorized/forbidden/expired/constraint-denied 和配置 generation 的无高基数计数。`/health/live` 与 `/health/ready` 是仅有的匿名端点。当前静态 provider 不代替 TLS/mTLS、短期签名 token、行级 ABAC、KMS 或外部不可变审计；这些边界仍按 [ADR-0085](adr/0085-extensible-request-authorization-boundary.md) 保持开放。
+legacy `key=tenant` 记录为升级兼容 owner，启动日志会报告 `legacy_owner_entries`；最小权限部署使用 `key=tenant|subject=...|roles=...` 扩展记录。角色集合、`allow`、`deny`、`purposes`、`workspaces`、`resources` 用 `+` 分隔，记录仍用逗号分隔；保留分隔符不能出现在扩展值中。所有记录必须使用相同非零 `policy_generation`。未知/重复字段、重复凭证、空能力、无效时间窗和已过期配置都会在开库前拒绝。token 仅以 BLAKE3 摘要保留；配置原文、Authorization header、摘要和完整私有文件路径不进入日志。
+
+文件来源默认每1000毫秒轮询，可用`--api-keys-reload-interval-ms` / `COGNIVIUM_API_KEYS_RELOAD_INTERVAL_MS`在250～300000毫秒内调整。发布者必须在同目录创建`0600`临时文件，完整写入并同步，原子rename到固定路径，再同步父目录；不要原地截断写。新配置的非零`policy_generation`必须严格大于活动代次。内容未变可恢复可用状态而不伪造代次；新内容同代、回退代、缺失、链接、权限错误、超限、非法UTF-8/控制字符、读取竞态或解析失败都会故障关闭，不会继续向新请求供应最后良好key。修复为最后良好字节或更高代完整配置后自动恢复。
+
+声明 purpose/workspace 约束的请求必须分别携带 `X-Cognivium-Purpose`/`X-Cognivium-Workspace`。业务端点在 body 提取前检查细粒度 action；401 带 `WWW-Authenticate: Bearer`，401/403 和授权provider不可用的503均带 `Cache-Control: no-store`。`/metrics` 需要 `metrics.read`，其 `authorization` 子对象除 attempts/authenticated/authorized/unauthorized/forbidden/expired/constraintDenied 外，还提供 unavailable、configurationGeneration、configurationReloadSuccesses、configurationReloadFailures和configurationAvailable。provider不可用时业务请求返回可重试503 `AUTHORIZATION_PROVIDER_UNAVAILABLE`，`/health/ready`返回503，`/health/live`保持200。当前provider不代替TLS/mTLS、OIDC/短期签名token、对象/关系级ABAC、静态加密/KMS或外部不可变审计；这些边界仍按[ADR-0085](adr/0085-extensible-request-authorization-boundary.md)和[ADR-0506](adr/0506-reloadable-authorization-snapshot-source.md)保持开放。
 
 `POST /v1/memories/search` 在读取 body 前要求 `memory.read`。current durable head 上可组合 `memory-fulltext` 与 `memory-temporal` 的 text/agent/kind/event-time 候选；历史 snapshot 必须从 Memory system interval 权威扫描。无论访问路径如何，tenant、删除、TTL 与全部 predicate 都重新复核。`max_candidates` 同时约束 Provider 候选总量和 authority scan，`deadline_ms` 覆盖完整请求；超限或超时不返回部分结果。任一 stale watermark、domain/capability 不匹配、Provider 错误或可能截断都会丢弃整个索引计划并从 authority 起点重做，trace 的 `fallback_reason` 用于诊断，不能作为业务分支条件。
 
@@ -214,7 +218,7 @@ cogniviumd serve \
   --data-dir /srv/cognivium/replica \
   --access-mode read-only-replica \
   --managed-replica \
-  --api-keys '<secret>=<tenant>'
+  --api-keys-file /run/secrets/cognivium-api-keys
 ```
 
 未指定 `--managed-replica` 时，`--data-dir` 仍按普通数据库目录解释。受管模式默认每1秒读取一次小型 `REPLICA-CURRENT`；可用 `--replica-refresh-interval-ms` / `COGNIVIUM_REPLICA_REFRESH_INTERVAL_MS` 在100～300000 ms内调整。只有指针变化才扫描有界 generation 名称、完整验证从活动代到当前代的父链，并在 blocking pool 打开和 verify 最终数据库。刷新失败会令 `/health/ready` 返回503，但既有 Router 及已开始查询仍持有原 generation；`/health/live` 只报告进程存活。

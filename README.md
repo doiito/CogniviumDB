@@ -350,13 +350,18 @@ cargo run --release --bin cogniviumd -- verify-backup --directory ./backups/snap
 - 服务仅监听显式地址；生产部署应在受管 TLS/mTLS 入口后运行并使用外部密钥管理。
 - 日志不记录 token、原文或向量。
 
-`key=tenant` 是无停机升级兼容格式，会授予该租户 owner 能力并在启动日志计数；生产最小权限配置应使用扩展记录，例如：
+`key=tenant` 是无停机升级兼容格式，会授予该租户 owner 能力并在启动日志计数；生产最小权限配置应使用扩展记录。生产部署优先让编排系统把完整配置写入绝对路径、非符号链接且权限精确为 `0400` 或 `0600` 的私有文件，再使用：
 
 ```bash
-COGNIVIUM_API_KEYS='reader-key=tenant-a|subject=agent-reader|roles=reader|purposes=rag|workspaces=prod|resources=knowledge+query+retrieval|policy_generation=7'
+cogniviumd serve \
+  --data-dir /srv/cognivium/data \
+  --api-keys-file /run/secrets/cognivium-api-keys \
+  --api-keys-reload-interval-ms 1000
 ```
 
-集合以 `+` 分隔，记录以 `,` 分隔。可用角色为 `reader`、`writer`、`schema_admin`、`index_admin`、`auditor`、`operator`、`owner`；`allow` 与角色能力取交集，`deny` 始终优先。声明 `purposes` 或 `workspaces` 后，请求必须分别携带 `X-Cognivium-Purpose` 或 `X-Cognivium-Workspace`。索引管理还会由 Engine 复核保留的 `system` 管理身份。完整格式、拒绝顺序和未完成安全边界见 [ADR-0085](docs/adr/0085-extensible-request-authorization-boundary.md)。
+`--api-keys-file` 与兼容入口 `--api-keys`/`COGNIVIUM_API_KEYS` 严格二选一。文件内容仍使用 `key=tenant|subject=...|roles=...|policy_generation=N`：集合以 `+` 分隔，记录以 `,` 分隔。可用角色为 `reader`、`writer`、`schema_admin`、`index_admin`、`auditor`、`operator`、`owner`；`allow` 与角色能力取交集，`deny` 始终优先。声明 `purposes` 或 `workspaces` 后，请求必须分别携带 `X-Cognivium-Purpose` 或 `X-Cognivium-Workspace`。索引管理还会由 Engine 复核保留的 `system` 管理身份。
+
+轮换必须完整写入同目录私有临时文件、同步文件、原子 rename 到固定路径并同步父目录，且新内容的非零 `policy_generation` 必须严格递增。daemon 默认每秒检查一次，可配置为 250～300000 毫秒；请求热路径不读取文件。缺失、权限错误、半写、解析失败或代次不递增会立即令新业务请求返回可重试 503 `AUTHORIZATION_PROVIDER_UNAVAILABLE`，并让 readiness 返回 503；live 仍只表示进程存活。修复为最后良好内容或更高代完整快照后自动恢复。完整格式、拒绝顺序和未完成安全边界见 [ADR-0085](docs/adr/0085-extensible-request-authorization-boundary.md)；轮换合同见 [ADR-0506](docs/adr/0506-reloadable-authorization-snapshot-source.md)。
 
 ## 工程质量
 

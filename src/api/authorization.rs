@@ -230,6 +230,7 @@ impl fmt::Debug for AuthorizedPrincipal {
 pub enum DenialReason {
     MissingCredential,
     InvalidCredential,
+    ProviderUnavailable,
     Expired,
     NotYetValid,
     CapabilityDenied,
@@ -245,6 +246,7 @@ impl DenialReason {
         match self {
             Self::MissingCredential => "missing_credential",
             Self::InvalidCredential => "invalid_credential",
+            Self::ProviderUnavailable => "provider_unavailable",
             Self::Expired => "expired",
             Self::NotYetValid => "not_yet_valid",
             Self::CapabilityDenied => "capability_denied",
@@ -264,10 +266,15 @@ impl AuthorizationDenial {
     }
 
     fn into_api_error(self) -> ApiError {
-        if self.reason.is_unauthorized() {
-            ApiError::new(Error::Unauthorized)
-        } else {
-            ApiError::new(Error::Forbidden)
+        match self.reason {
+            DenialReason::MissingCredential | DenialReason::InvalidCredential => {
+                ApiError::new(Error::Unauthorized)
+            }
+            DenialReason::ProviderUnavailable => ApiError::new(Error::Backpressure {
+                code: "AUTHORIZATION_PROVIDER_UNAVAILABLE".to_owned(),
+                message: "authorization provider is unavailable".to_owned(),
+            }),
+            _ => ApiError::new(Error::Forbidden),
         }
     }
 }
@@ -282,7 +289,11 @@ pub struct AuthorizationMetrics {
     pub forbidden: u64,
     pub expired: u64,
     pub constraint_denied: u64,
+    pub unavailable: u64,
     pub configuration_generation: u64,
+    pub configuration_reload_successes: u64,
+    pub configuration_reload_failures: u64,
+    pub configuration_available: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -302,9 +313,14 @@ pub trait AuthorizationProvider: fmt::Debug + Send + Sync + 'static {
 
     fn policy_generation(&self) -> u64;
 
+    fn is_available(&self) -> bool {
+        true
+    }
+
     fn metrics(&self) -> AuthorizationMetrics {
         AuthorizationMetrics {
             configuration_generation: self.policy_generation(),
+            configuration_available: self.is_available(),
             ..AuthorizationMetrics::default()
         }
     }

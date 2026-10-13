@@ -5,7 +5,7 @@ use std::sync::atomic::AtomicBool;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use cognivium_storage_columnar::PointFilterPolicy;
-use cogniviumdb::api::{self, ApiKeys, HotRouter};
+use cogniviumdb::api::{self, HotRouter};
 use cogniviumdb::{
     Database, DatabaseAccessMode, DatabaseConfig, ManagedReplicaService,
     OrderedIdentityProviderKey, PackCompression, PayloadCompression,
@@ -15,6 +15,8 @@ use tracing_subscriber::EnvFilter;
 
 #[path = "cogniviumd/artifact_purge_options.rs"]
 mod artifact_purge_options;
+#[path = "cogniviumd/authorization_reload.rs"]
+mod authorization_reload;
 #[path = "shared/generation_options.rs"]
 mod generation_options;
 #[path = "shared/learned_sparse_options.rs"]
@@ -27,6 +29,8 @@ mod retention_build_options;
 mod retention_catalog_options;
 #[path = "cogniviumd/scrub_options.rs"]
 mod scrub_options;
+#[path = "shared/secret_file.rs"]
+mod secret_file;
 #[cfg(test)]
 #[path = "cogniviumd/sparse_options_tests.rs"]
 mod sparse_options_tests;
@@ -154,6 +158,45 @@ mod cli_tests {
             ])
             .is_err()
         );
+    }
+
+    #[test]
+    fn serve_requires_exactly_one_authorization_source_and_bounds_polling() {
+        assert!(
+            Cli::try_parse_from([
+                "cogniviumd",
+                "serve",
+                "--api-keys-file",
+                "/run/secrets/cognivium-api-keys",
+            ])
+            .is_ok()
+        );
+        assert!(Cli::try_parse_from(["cogniviumd", "serve"]).is_err());
+        assert!(
+            Cli::try_parse_from([
+                "cogniviumd",
+                "serve",
+                "--api-keys",
+                "key=tenant",
+                "--api-keys-file",
+                "/run/secrets/cognivium-api-keys",
+            ])
+            .is_err()
+        );
+        for interval in ["249", "300001"] {
+            assert!(
+                Cli::try_parse_from([
+                    "cogniviumd",
+                    "serve",
+                    "--api-keys-file",
+                    "/run/secrets/cognivium-api-keys",
+                    "--api-keys-reload-interval-ms",
+                    interval,
+                ])
+                .is_err(),
+                "{interval}"
+            );
+        }
     }
 
     #[test]
@@ -1203,8 +1246,28 @@ enum Command {
         data_dir: PathBuf,
         #[arg(long, env = "COGNIVIUM_LISTEN", default_value = "127.0.0.1:8080")]
         listen: SocketAddr,
-        #[arg(long, env = "COGNIVIUM_API_KEYS", hide_env_values = true)]
-        api_keys: String,
+        #[arg(
+            long,
+            env = "COGNIVIUM_API_KEYS",
+            hide_env_values = true,
+            required_unless_present = "api_keys_file",
+            conflicts_with = "api_keys_file"
+        )]
+        api_keys: Option<String>,
+        #[arg(
+            long,
+            env = "COGNIVIUM_API_KEYS_FILE",
+            required_unless_present = "api_keys",
+            conflicts_with = "api_keys"
+        )]
+        api_keys_file: Option<PathBuf>,
+        #[arg(
+            long,
+            env = "COGNIVIUM_API_KEYS_RELOAD_INTERVAL_MS",
+            default_value_t = 1_000,
+            value_parser = clap::value_parser!(u64).range(250..=300_000)
+        )]
+        api_keys_reload_interval_ms: u64,
         #[arg(long, env = "COGNIVIUM_MAX_BODY_BYTES", default_value_t = 2 * 1024 * 1024)]
         max_body_bytes: usize,
         #[arg(
@@ -1313,6 +1376,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             data_dir,
             listen,
             api_keys,
+            api_keys_file,
+            api_keys_reload_interval_ms,
             max_body_bytes,
             index_maintenance_interval_ms,
             replica_refresh_interval_ms,
@@ -1322,10 +1387,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             managed_replica,
             storage,
         } => {
-            let parsed_api_keys = ApiKeys::parse(&api_keys)?;
-            let legacy_owner_entries = parsed_api_keys.legacy_owner_entries();
-            let authorization_policy_generation = parsed_api_keys.policy_generation();
-            drop(api_keys);
+            let mut authorization = authorization_reload::PreparedAuthorization::prepare(
+                api_keys,
+                api_keys_file,
+                std::time::Duration::from_millis(api_keys_reload_interval_ms),
+            )?;
+            let legacy_owner_entries = authorization.legacy_owner_entries();
+            let authorization_policy_generation = authorization.policy_generation();
+            let authorization_reload_enabled = authorization.reload_enabled();
+            let authorizer = authorization.authorizer();
             if legacy_owner_entries > 0 {
                 warn!(
                     legacy_owner_entries,
@@ -1379,9 +1449,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 })
             });
             let replica_readiness = Arc::new(AtomicBool::new(true));
-            let hot_router = HotRouter::new(api::router_with_readiness(
+            let hot_router = HotRouter::new(api::router_with_authorizer_and_readiness(
                 database.clone(),
-                parsed_api_keys.clone(),
+                authorizer.clone(),
                 max_body_bytes,
                 replica_readiness.clone(),
             ));
@@ -1389,7 +1459,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 managed_replica::spawn(
                     service,
                     hot_router.clone(),
-                    parsed_api_keys.clone(),
+                    authorizer.clone(),
                     replica_readiness.clone(),
                     managed_replica::ManagedReplicaTaskConfig {
                         refresh_interval: std::time::Duration::from_millis(
@@ -1402,6 +1472,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     },
                 )
             });
+            let authorization_reload = authorization.spawn_reload();
             info!(
                 address = %listen,
                 architecture = std::env::consts::ARCH,
@@ -1457,6 +1528,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 device_io_max_request_bytes = storage.device_io_max_request_bytes,
                 device_io_queued_operations = storage.device_io_queued_operations,
                 authorization_policy_generation,
+                authorization_reload_enabled,
+                api_keys_reload_interval_ms,
                 legacy_owner_entries,
                 "CogniviumDB is ready"
             );
@@ -1471,6 +1544,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             if let Some(replica_refresh) = replica_refresh {
                 replica_refresh.abort();
+            }
+            if let Some(authorization_reload) = authorization_reload {
+                authorization_reload.abort();
             }
             result?;
         }

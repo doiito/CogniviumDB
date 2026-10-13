@@ -57,6 +57,10 @@ pub(super) struct ErrorEnvelope {
 }
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
+        let authorization_unavailable = matches!(
+            &self.error,
+            Error::Backpressure { code, .. } if code == "AUTHORIZATION_PROVIDER_UNAVAILABLE"
+        );
         let (status, code) = classification(&self.error);
         let retryable = matches!(&self.error, Error::Backpressure { .. });
         let message = self.error.to_string();
@@ -74,7 +78,9 @@ impl IntoResponse for ApiError {
             }),
         )
             .into_response();
-        if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
+        if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN)
+            || authorization_unavailable
+        {
             response
                 .headers_mut()
                 .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
