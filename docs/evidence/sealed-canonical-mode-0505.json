@@ -41,10 +41,40 @@
     "gate_tools_umask_077_exit": 0,
     "expected_modes": {"root": "0555", "artifacts": "0555", "manifest": "0444"}
   },
-  "software_l3_pass": false,
+  "twelfth_remote_l3": {
+    "exit": 0,
+    "started_utc": "2026-10-13T16:30:44Z",
+    "terminal_utc": "2026-10-13T20:12:20Z",
+    "candidate_revision": "74dfb378a94c4437c8b3fabc5c4d2107c708fe99",
+    "candidate_tree": "b94ed60d9eeacecd152c74be1d99e31e096c8fb2",
+    "product_revision": "2beb554da218d0d05268d452a09fb3d7c24f32bb",
+    "product_tree": "7bf3281c7c9cba75f9b55bfbce2ae9c322faba74",
+    "production_build_wall_seconds": 8215,
+    "stages_log_sha256": "51769f2417c652fa099a52551a6aa03d6ed22cdb85bf3ab7fd09b3f184a9f211",
+    "final_manifest_sha256": "b74ac41349372569a54cdee5863c2fe6960382c5716963bf9c08a9bacdb2e112",
+    "final_consumption_sha256": "4bde77add19d1cf2b3e3d0e10dc024f26713a65d948c29cbe6d391b0379919f2",
+    "final_summary_sha256": "cb157a013796fc0d9d5f9c4e9fc533e51b4578ff012c2381e6b042850c59d059",
+    "evidence_inventory_sha256": "67c16bc462d5b5f29fa62c8976b3b0b2fc1f3affe03d1e8787a5b5f133d55379",
+    "consumption_receipts": 14,
+    "actual_modes": {"root": "0555", "artifacts": "0555", "manifest": "0444"},
+    "artifacts": {
+      "cogniviumd": {
+        "bytes": 26355336,
+        "sha256": "c3e2d24813c936ba68d9319aa3606ac7b94b3ac65c4216dc88b7e4bfd2ac06f4"
+      },
+      "cognivium_mcp": {
+        "bytes": 8826216,
+        "sha256": "e9c84ade87e96f513231873c3499f0656e9bf24ab391f19b9b7dede2988fccf8"
+      },
+      "manifest": {
+        "bytes": 542,
+        "sha256": "f37127d8d80823b098956a75abe756ecb6d480b8e6dbc722c4f3dcf308d38116"
+      }
+    }
+  },
+  "software_l3_pass": true,
   "execution_ready": false,
   "pending": [
-    "fresh twelfth complete software L3 with exact final artifact mode assertion",
     "native ARM64 execution and bidirectional interchange",
     "physical-HDD and remaining nonfunctional certification"
   ]

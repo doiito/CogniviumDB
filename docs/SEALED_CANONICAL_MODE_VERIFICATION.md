@@ -3,7 +3,7 @@
 - 日期：2026-10-14
 - 设计：`d4efe229`、澄清`761bef9c`
 - 实现：`2beb554d` / tree `7bf3281c7c9cba75f9b55bfbce2ae9c322faba74`
-- 状态：本地专项和工具门禁通过；第十二个全新远程软件L3待执行
+- 状态：本地专项与第十二个全新远程软件L3通过
 
 ## 第十一根结果与逃逸缺口
 
@@ -64,10 +64,41 @@ manifest分别为`0555/0555/0555/0444`，再执行resolver、来源篡改隔离�
 | `scripts/tests/test_sealed_artifacts.py` | `dd37e13f75ab69ed41757361a1480de54e9a7e4df2818ed9dc2e49caa5e64181` |
 | `scripts/tests/test_sealed_product_flow.sh` | `26924ccef7d1da3c09f010d0637f5387f04f04a0706347583205d4f458852c84` |
 
+## 第十二根完整软件L3
+
+第十二个全新远程ext4根`/home/tukj/cogniviumdb-l3-74dfb378-01`绑定候选
+`74dfb378a94c4437c8b3fabc5c4d2107c708fe99` / tree
+`b94ed60d9eeacecd152c74be1d99e31e096c8fb2`，其中产品实现绑定
+`2beb554da218d0d05268d452a09fb3d7c24f32bb` / tree
+`7bf3281c7c9cba75f9b55bfbce2ae9c322faba74`。runner从2026-10-13
+16:30:44 UTC开始，于20:12:20 UTC以退出0终止；没有续跑或拼接前根。
+
+完整链通过稳定准入、preflight、loopback、格式/架构/正式文档/gate-tools、严格
+Clippy、workspace build/tests、规定ARM64交叉、production build、五SDK、C ABI、
+MCP合同、SDK E2E、Retention控制、publication faults、legacy writer、八种daemon
+E2E、MCP E2E和final verify。production build实际用时8,215秒，完整阶段日志
+SHA-256为`51769f2417c652fa099a52551a6aa03d6ed22cdb85bf3ab7fd09b3f184a9f211`。
+
+final verify后的独立审计结果为：
+
+| 成员 | 模式 | 字节 | SHA-256 |
+| --- | --- | ---: | --- |
+| 封存根 | `0555` | - | - |
+| `cogniviumd` | `0555` | 26,355,336 | `c3e2d24813c936ba68d9319aa3606ac7b94b3ac65c4216dc88b7e4bfd2ac06f4` |
+| `cognivium-mcp` | `0555` | 8,826,216 | `e9c84ade87e96f513231873c3499f0656e9bf24ab391f19b9b7dede2988fccf8` |
+| `manifest.json` | `0444` | 542 | `f37127d8d80823b098956a75abe756ecb6d480b8e6dbc722c4f3dcf308d38116` |
+
+最终清单、消费闭合报告、摘要表及证据目录绑定表SHA-256分别为
+`b74ac41349372569a54cdee5863c2fe6960382c5716963bf9c08a9bacdb2e112`、
+`4bde77add19d1cf2b3e3d0e10dc024f26713a65d948c29cbe6d391b0379919f2`、
+`cb157a013796fc0d9d5f9c4e9fc533e51b4578ff012c2381e6b042850c59d059`和
+`67c16bc462d5b5f29fa62c8976b3b0b2fc1f3affe03d1e8787a5b5f133d55379`。
+14份消费收据全部绑定上述封存绝对路径和二进制摘要。因此第十一根暴露的来源模式
+传播缺口已由新实现和一条从setup开始的完整L3同时关闭，`software_l3_pass=true`。
+
 ## 开放门禁
 
-第十一根保持原始退出0和证据，不原地修改或拼接；它暴露的规范模式缺口由本轮本地
-专项关闭。下一步必须从包含实现和记录的新冻结tree建立第十二个全新远程根，完整重跑
-软件L3，并在final verify直接断言真实production成员为`0555`。在此之前
-`software_l3_pass=false`、`execution_ready=false`。原生ARM64执行、双向格式互换、
-物理HDD、规模/质量、RSS/P99、安全、断电恢复和长稳等非功能门禁继续开放。
+第十一根保持原始退出0和错误模式证据，不原地修改或拼接；第十二根是独立完整执行。
+软件L3通过只关闭规范封存模式与当前软件组合门禁，不代表原生ARM64执行。双向格式
+互换、物理HDD、规模/质量、RSS/P99、安全、断电恢复和长稳等非功能门禁继续开放，
+所以全产品`execution_ready=false`。
