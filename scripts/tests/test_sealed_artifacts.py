@@ -5,6 +5,9 @@ import importlib.util
 import json
 import os
 import shutil
+import stat
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -66,6 +69,52 @@ class SealedArtifactContractTest(unittest.TestCase):
         self.daemon.write_bytes(b"daemon-v2\n")
         self.mcp.unlink()
         self.assertEqual(original, SEALED.verify(str(self.bundle), TREE))
+
+    def test_modes_are_independent_from_process_umask(self) -> None:
+        for mask in ("022", "077", "777"):
+            with self.subTest(mask=mask):
+                bundle = self.root / f"bundle-{mask}"
+                command = [
+                    sys.executable,
+                    str(MODULE_PATH),
+                    "seal",
+                    "--output",
+                    str(bundle),
+                    "--source-tree",
+                    TREE,
+                    "--artifact",
+                    f"cogniviumd={self.daemon}",
+                    "--artifact",
+                    f"cognivium-mcp={self.mcp}",
+                ]
+                completed = subprocess.run(
+                    [
+                        "bash",
+                        "-euo",
+                        "pipefail",
+                        "-c",
+                        'umask "$1"; shift; exec "$@"',
+                        "_",
+                        mask,
+                        *command,
+                    ],
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(0, completed.returncode, completed.stderr)
+                self.assertEqual(0o555, stat.S_IMODE(bundle.stat().st_mode))
+                self.assertEqual(
+                    0o444, stat.S_IMODE((bundle / SEALED.MANIFEST).stat().st_mode)
+                )
+                self.assertEqual(
+                    {0o555},
+                    {
+                        stat.S_IMODE((bundle / name).stat().st_mode)
+                        for name in ("cogniviumd", "cognivium-mcp")
+                    },
+                )
+                SEALED.verify(str(bundle), TREE)
 
     def test_tampered_member_is_rejected(self) -> None:
         self.seal()

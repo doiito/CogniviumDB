@@ -84,6 +84,7 @@ def _copy_one(source: Path, destination: Path) -> dict[str, Any]:
             os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
             output_mode,
         )
+        os.fchmod(destination_fd, output_mode)
         while True:
             block = os.read(source_fd, COPY_BUFFER_BYTES)
             if not block:
@@ -125,6 +126,7 @@ def _write_manifest(directory: Path, manifest: dict[str, Any]) -> None:
     path = directory / MANIFEST
     descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o444)
     try:
+        os.fchmod(descriptor, 0o444)
         view = memoryview(payload)
         while view:
             written = os.write(descriptor, view)
@@ -169,6 +171,7 @@ def seal(output: str, source_tree: str, artifact_values: list[str]) -> dict[str,
         identities.add(identity)
 
     staging = Path(tempfile.mkdtemp(prefix=f".{output_path.name}.staging.", dir=parent))
+    os.chmod(staging, 0o700)
     published = False
     try:
         records = []
@@ -193,7 +196,9 @@ def seal(output: str, source_tree: str, artifact_values: list[str]) -> dict[str,
 
 def _load_manifest(root: Path) -> dict[str, Any]:
     manifest_path = root / MANIFEST
-    _regular_file(manifest_path, executable=False)
+    metadata = _regular_file(manifest_path, executable=False)
+    if stat.S_IMODE(metadata.st_mode) != 0o444:
+        raise ContractError("sealed manifest mode must be 0444")
     try:
         raw = manifest_path.read_bytes()
         manifest = json.loads(raw.decode("utf-8"))
@@ -232,6 +237,8 @@ def verify(root: str, expected_source_tree: str | None = None) -> dict[str, Any]
         raise ContractError(f"cannot stat sealed root: {error}") from error
     if stat.S_ISLNK(root_metadata.st_mode) or not stat.S_ISDIR(root_metadata.st_mode):
         raise ContractError("sealed root must be a non-link directory")
+    if stat.S_IMODE(root_metadata.st_mode) != 0o555:
+        raise ContractError("sealed root mode must be 0555")
     manifest = _load_manifest(root_path)
     if expected_source_tree is not None and manifest["source_tree"] != expected_source_tree:
         raise ContractError("sealed manifest source tree does not match the expected tree")
