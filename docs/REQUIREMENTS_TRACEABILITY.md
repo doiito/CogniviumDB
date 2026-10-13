@@ -4,21 +4,22 @@
 
 ## 当前状态摘要（2026-10-14）
 
-第十一个全新远程软件L3已从setup完整运行并于2026-10-13 16:14:03 UTC退出0：稳定
-准入、preflight、loopback、静态门禁、严格Clippy、workspace build/tests、ARM64交叉、
-production、SDK/C ABI/MCP合同、SDK E2E、Retention控制、publication faults、legacy
-writer、八种daemon E2E、MCP E2E和旧final verify全部通过；`stages.log` SHA-256为
-`dfaaedd84662500a5b49d52fde3e4a0e4b1eac1acae4b955c9f9503465834dcf`，14份消费收据
-闭合。该根保留为旧合同下真实完整通过记录。
-
-但后置inode审计发现根/成员/manifest为`0555/0500/0444`：ADR-0504虽消除目标创建
-umask影响，仍把远程Cargo来源`0500`传播到发布成员；旧验证器允许任意八进制模式并
-只检查清单与inode相等。ADR-0505已按`d4efe229`先设计、`761bef9c`澄清非特权读取
-语义、`2beb554d`实现唯一`0555`常量和双重严格验证。默认与外层`umask 077`各13项、
-4种来源模式×3种封存umask、两轮`0500`产品流和两轮完整gate-tools均通过，见
+当前最新完整软件基线是第十二个全新远程L3：候选`74dfb378`/tree `b94ed60d`绑定
+产品实现`2beb554d`/tree `7bf3281c`，从setup开始于2026-10-13 16:30:44 UTC运行，
+2026-10-13 20:12:20 UTC退出0。稳定准入、preflight、loopback、静态门禁、严格
+Clippy、workspace build/tests、规定ARM64交叉、production、SDK/C ABI/MCP合同、SDK
+E2E、Retention控制、publication faults、legacy writer、八种daemon E2E、MCP E2E和
+final verify全部通过；根/daemon/MCP/manifest独立审计为`0555/0555/0555/0444`，14份
+消费收据闭合，`stages.log` SHA-256为
+`51769f2417c652fa099a52551a6aa03d6ed22cdb85bf3ab7fd09b3f184a9f211`。完整证据见
 [验证](SEALED_CANONICAL_MODE_VERIFICATION.md)及
-[结构化摘要](evidence/sealed-canonical-mode-0505.json)。第十二个全新远程L3尚未执行，
-当前`software_l3_pass=false`、`execution_ready=false`。
+[结构化摘要](evidence/sealed-canonical-mode-0505.json)。因此该候选
+`software_l3_pass=true`；原生ARM64执行、物理HDD及其余N门禁尚未关闭，故全产品
+`execution_ready=false`。
+
+第十一个全新远程软件L3虽在旧验证合同下退出0，但后置inode审计发现成员模式为
+`0500`；该根只保留为规范模式逃逸的历史反例，不能覆盖第十二根证据。下述0485～0504
+段落记录的是形成第十二根之前的失败隔离、准入和修复演进，不再表示当前“下一步”。
 
 最新软件组合批次按[ADR-0485](adr/0485-retention-test-admission-stable-batch-l3.md)
 冻结`17ee06f8`并执行一次：preflight/L0/strict/完整测试编译通过，workspace
