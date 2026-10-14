@@ -26,11 +26,20 @@ pub(crate) struct PrivateFileIdentity {
     changed_nanoseconds: i64,
 }
 
-#[derive(Debug)]
 pub(crate) struct PrivateTextSnapshot {
     pub(crate) text: String,
     #[allow(dead_code)] // configuration consumers use identity; token-only binaries do not
     pub(crate) identity: PrivateFileIdentity,
+}
+
+impl std::fmt::Debug for PrivateTextSnapshot {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("PrivateTextSnapshot")
+            .field("text", &"redacted")
+            .field("identity", &self.identity)
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -77,6 +86,46 @@ pub(crate) fn read_private_configuration(
 ) -> Result<PrivateTextSnapshot, Box<dyn std::error::Error>> {
     let snapshot = read_snapshot(path, label, maximum_bytes, ModePolicy::Configuration)?;
     validate_configuration_text(&snapshot.text, label)?;
+    Ok(snapshot)
+}
+
+/// Reads JSON text under the same private-file identity contract. The caller's
+/// strict JSON codec is responsible for the syntax and schema; only JSON's
+/// permitted whitespace controls are accepted by this text boundary.
+#[allow(dead_code)] // shared by binaries that do not load JSON configuration
+pub(crate) fn read_private_json_configuration(
+    path: &Path,
+    label: &str,
+    maximum_bytes: u64,
+) -> Result<PrivateTextSnapshot, Box<dyn std::error::Error>> {
+    read_private_json_configuration_with_open_hook(path, label, maximum_bytes, || {})
+}
+
+#[allow(dead_code)] // JSON configuration is only used by cogniviumd
+pub(crate) fn read_private_json_configuration_with_open_hook<F>(
+    path: &Path,
+    label: &str,
+    maximum_bytes: u64,
+    after_open: F,
+) -> Result<PrivateTextSnapshot, Box<dyn std::error::Error>>
+where
+    F: FnOnce(),
+{
+    let snapshot = read_snapshot_with_open_hook(
+        path,
+        label,
+        maximum_bytes,
+        ModePolicy::Configuration,
+        after_open,
+    )?;
+    if snapshot.text.is_empty()
+        || snapshot
+            .text
+            .chars()
+            .any(|character| character.is_control() && !matches!(character, '\t' | '\r' | '\n'))
+    {
+        return Err(format!("{label} contains invalid JSON text").into());
+    }
     Ok(snapshot)
 }
 

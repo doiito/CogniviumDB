@@ -15,8 +15,10 @@ use tracing_subscriber::EnvFilter;
 
 #[path = "cogniviumd/artifact_purge_options.rs"]
 mod artifact_purge_options;
-#[path = "cogniviumd/authorization_reload.rs"]
-mod authorization_reload;
+#[path = "cogniviumd/authorization_codec.rs"]
+mod authorization_codec;
+#[path = "cogniviumd/authorization_source.rs"]
+mod authorization_source;
 #[path = "shared/generation_options.rs"]
 mod generation_options;
 #[path = "shared/learned_sparse_options.rs"]
@@ -197,6 +199,76 @@ mod cli_tests {
                 "{interval}"
             );
         }
+    }
+
+    #[test]
+    fn signed_trust_source_and_reload_alias_are_explicit_and_mutually_exclusive() {
+        let sources = [
+            ["--api-keys", "test-key=tenant"],
+            ["--api-keys-file", "/run/secrets/api-keys"],
+            ["--signed-token-trust-file", "/run/secrets/trust.json"],
+        ];
+        for mask in 0_u8..8 {
+            let mut args = vec!["cogniviumd", "serve"];
+            for (index, source) in sources.iter().enumerate() {
+                if mask & (1 << index) != 0 {
+                    args.extend(source);
+                }
+            }
+            assert_eq!(
+                Cli::try_parse_from(args).is_ok(),
+                mask.count_ones() == 1,
+                "source mask {mask}"
+            );
+        }
+        for interval_flag in [
+            "--api-keys-reload-interval-ms",
+            "--authorization-reload-interval-ms",
+        ] {
+            for interval in ["249", "250", "300000", "300001"] {
+                let result = Cli::try_parse_from([
+                    "cogniviumd",
+                    "serve",
+                    "--signed-token-trust-file",
+                    "/run/secrets/trust.json",
+                    interval_flag,
+                    interval,
+                ]);
+                assert_eq!(result.is_ok(), matches!(interval, "250" | "300000"));
+            }
+        }
+        assert!(
+            Cli::try_parse_from([
+                "cogniviumd",
+                "serve",
+                "--signed-token-trust-file",
+                "/run/secrets/trust.json",
+                "--api-keys-reload-interval-ms",
+                "250",
+                "--authorization-reload-interval-ms",
+                "250"
+            ])
+            .is_err()
+        );
+        let Command::Serve {
+            authorization_reload_interval_ms,
+            api_keys_reload_interval_ms,
+            ..
+        } = Cli::try_parse_from([
+            "cogniviumd",
+            "serve",
+            "--signed-token-trust-file",
+            "/run/secrets/trust.json",
+            "--authorization-reload-interval-ms",
+            "257",
+        ])
+        .unwrap()
+        .command
+        else {
+            unreachable!()
+        };
+        assert_eq!(authorization_reload_interval_ms, Some(257));
+        assert_eq!(api_keys_reload_interval_ms, None);
     }
 
     #[test]
@@ -1250,24 +1322,32 @@ enum Command {
             long,
             env = "COGNIVIUM_API_KEYS",
             hide_env_values = true,
-            required_unless_present = "api_keys_file",
-            conflicts_with = "api_keys_file"
+            required_unless_present_any = ["api_keys_file", "signed_token_trust_file"],
+            conflicts_with_all = ["api_keys_file", "signed_token_trust_file"]
         )]
         api_keys: Option<String>,
         #[arg(
             long,
             env = "COGNIVIUM_API_KEYS_FILE",
-            required_unless_present = "api_keys",
-            conflicts_with = "api_keys"
+            required_unless_present_any = ["api_keys", "signed_token_trust_file"],
+            conflicts_with_all = ["api_keys", "signed_token_trust_file"]
         )]
         api_keys_file: Option<PathBuf>,
+        #[arg(long, env = "COGNIVIUM_SIGNED_TOKEN_TRUST_FILE",
+            required_unless_present_any = ["api_keys", "api_keys_file"],
+            conflicts_with_all = ["api_keys", "api_keys_file"])]
+        signed_token_trust_file: Option<PathBuf>,
         #[arg(
             long,
             env = "COGNIVIUM_API_KEYS_RELOAD_INTERVAL_MS",
-            default_value_t = 1_000,
+            conflicts_with = "authorization_reload_interval_ms",
             value_parser = clap::value_parser!(u64).range(250..=300_000)
         )]
-        api_keys_reload_interval_ms: u64,
+        api_keys_reload_interval_ms: Option<u64>,
+        #[arg(long, env = "COGNIVIUM_AUTHORIZATION_RELOAD_INTERVAL_MS",
+            conflicts_with = "api_keys_reload_interval_ms",
+            value_parser = clap::value_parser!(u64).range(250..=300_000))]
+        authorization_reload_interval_ms: Option<u64>,
         #[arg(long, env = "COGNIVIUM_MAX_BODY_BYTES", default_value_t = 2 * 1024 * 1024)]
         max_body_bytes: usize,
         #[arg(
@@ -1377,7 +1457,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             listen,
             api_keys,
             api_keys_file,
+            signed_token_trust_file,
             api_keys_reload_interval_ms,
+            authorization_reload_interval_ms,
             max_body_bytes,
             index_maintenance_interval_ms,
             replica_refresh_interval_ms,
@@ -1387,10 +1469,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             managed_replica,
             storage,
         } => {
-            let mut authorization = authorization_reload::PreparedAuthorization::prepare(
+            let authorization_reload_interval_ms = authorization_reload_interval_ms
+                .or(api_keys_reload_interval_ms)
+                .unwrap_or(1_000);
+            let mut authorization = authorization_source::PreparedAuthorization::prepare(
                 api_keys,
                 api_keys_file,
-                std::time::Duration::from_millis(api_keys_reload_interval_ms),
+                signed_token_trust_file,
+                std::time::Duration::from_millis(authorization_reload_interval_ms),
             )?;
             let legacy_owner_entries = authorization.legacy_owner_entries();
             let authorization_policy_generation = authorization.policy_generation();
@@ -1529,7 +1615,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 device_io_queued_operations = storage.device_io_queued_operations,
                 authorization_policy_generation,
                 authorization_reload_enabled,
-                api_keys_reload_interval_ms,
+                authorization_reload_interval_ms,
                 legacy_owner_entries,
                 "CogniviumDB is ready"
             );

@@ -1,6 +1,6 @@
 # ADR-0507：短期签名 capability token 与可轮换信任快照
 
-- 日期：2026-10-14；状态：Accepted / 验证内核与provider已实现，组合L2和daemon/客户端接线待完成
+- 日期：2026-10-14；状态：Accepted / 内核、provider和daemon来源已实现；客户端、production E2E与组合L2待完成
 - 承接：原方案23.2、32.3，ADR-0085、ADR-0506
 - 范围：标准紧凑JWS验证、本地受信JWK快照、短期claims、能力与上下文约束、热更新、
   有界验证资源和客户端长度合同
@@ -213,11 +213,21 @@ BLAKE3索引及`Arc`已验证结果，命中在锁中只克隆引用；签名成
 原失败隔离成功不覆盖组合失败，见[验证记录](../AUTHORIZATION_SIGNED_TOKEN_VERIFICATION.md)。
 规定GCC ARM64全workspace/all-targets/all-features交叉检查通过，仅证明可编译。
 
-daemon reload、HTTP/客户端长度合同、签名token双审批组合、production E2E、算法性能和
-双原生运行仍按下列门禁保持开放。后续daemon源采用provider-neutral codec选择读取语义：
+daemon来源已经按先行细节设计实现：两个codec共享唯一轮询状态机与私有文件读取，新增三方
+CLI互斥、通用轮询参数及旧参数互斥兼容入口；签名codec跨代复用同一个指标sink。完整daemon
+39项通过，包含真实Ed25519来源轮询的overlap/delete、非单调/破损/缺失失败关闭、原字节/
+更高代恢复、撤销水位和任务取消；普通/全特性strict通过。首次路径接线错误与原默认测试
+特性条件缺失已保留并局部修正，未重跑原172项API组合，见
+[来源验证](../AUTHORIZATION_SIGNED_TOKEN_SOURCE_VERIFICATION.md)。
+
+HTTP/客户端长度合同、签名token双审批组合、production E2E、算法性能和双原生运行仍按
+下列门禁保持开放。daemon源采用provider-neutral codec选择读取语义：
 静态key继续单行无控制字符合同；trust JSON允许JSON规定的空白，由严格解析器检查完整文本。
 两种codec共享私有文件的no-follow/权限/读取前后身份验证与唯一轮询状态机，不能通过放宽
 所有secret文件的文本校验来接入多行JSON。
+
+客户端盘点发现TypeScript缺少审批凭证选项/端点接线，MCP当前仅配置主凭证；下一步需先
+明确审批来源与调用边界后补齐，不能仅调整已有四个SDK的长度就声明五语言/MCP完成。
 
 ## 验收门禁
 

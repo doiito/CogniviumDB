@@ -1,17 +1,25 @@
 use super::*;
 use crate::engine::{retention_catalog_tests, test_config};
 use crate::model::IntegrationOperation;
+#[cfg(feature = "fault-injection")]
 use cognivium_testkit::concurrency_gate::{ConcurrencyGate, ConcurrencyPermit};
-use std::{sync::OnceLock, time::Duration};
+#[cfg(feature = "fault-injection")]
+use std::sync::OnceLock;
+use std::time::Duration;
 
 pub(crate) mod fixture;
 mod write;
 
+#[cfg(feature = "fault-injection")]
 const INTENSIVE_IO_CAPACITY: usize = 2;
+#[cfg(feature = "fault-injection")]
 const INTENSIVE_IO_MAXIMUM_WAITERS: usize = 32;
+#[cfg(feature = "fault-injection")]
 const INTENSIVE_IO_MAXIMUM_WAIT: Duration = Duration::from_secs(600);
+#[cfg(feature = "fault-injection")]
 static INTENSIVE_IO_GATE: OnceLock<ConcurrencyGate> = OnceLock::new();
 
+#[cfg(feature = "fault-injection")]
 pub(crate) fn intensive_io_permit(test_name: &'static str) -> ConcurrencyPermit<'static> {
     let gate = INTENSIVE_IO_GATE.get_or_init(|| {
         ConcurrencyGate::new(INTENSIVE_IO_CAPACITY, INTENSIVE_IO_MAXIMUM_WAITERS)
