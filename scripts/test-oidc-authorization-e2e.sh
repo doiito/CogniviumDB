@@ -18,4 +18,4 @@ test_binary="$(cognivium_cargo_artifact \
 COGNIVIUMD_BIN="${daemon_binary}" "${test_binary}" \
   --test-threads=1 --nocapture
 
-echo 'OIDC AUTHORIZATION E2E PASS: TLS 1.3, conditional cache, rotation, stale close, recovery and restart'
+echo 'OIDC AUTHORIZATION E2E PASS: TLS rejection matrix, conditional cache, rotation, stale close, recovery and restart'

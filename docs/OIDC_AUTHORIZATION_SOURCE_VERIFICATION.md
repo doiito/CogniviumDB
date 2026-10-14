@@ -27,7 +27,8 @@ cache、调度和固定指标拆成独立模块。daemon 的第四授权源通�
 - `cogniviumd`：42/42通过；包含第四来源CLI全互斥组合、私有source轮询、指标包装和既有来源回归；
 - 受影响授权API：8通过、1个需外部daemon的既有测试ignored；
 - `cognivium-testkit`：43/43通过；随机测试issuer不暴露私钥；
-- OIDC integration：debug组合1/1通过，35.28秒；production daemon组合1/1通过，37.42秒；
+- OIDC integration：最终production组合2/2通过，34.43秒；第一项覆盖daemon完整生命周期，第二项
+  通过相同TLS服务和production fetch/coordinator覆盖传输、绑定与公钥拒绝矩阵；
 - daemon、OIDC crate和integration test的`-D warnings`严格Clippy通过；架构、正式文档与diff门禁通过；
 - `/base-devp/rust-builder-linux-musl-14.2.0`的GCC 14.2.0执行ARM64全workspace、all-targets、
   all-features交叉检查通过，58.89秒。该结果只证明交叉可编译，不冒充原生ARM64执行。
@@ -61,6 +62,11 @@ cargo clippy --test oidc_authorization_e2e --all-features -- -D warnings
 8. 再次TERM退出后让IdP离线，daemon从新鲜耐久cache重启并继续授权；
 9. token、私有配置路径和完整issuer均未出现在三段daemon日志。
 
+同一production门禁的第二项逐一拒绝：HTTP redirect、错误Discovery issuer、错误`jwks_uri`、
+65,537字节Discovery body、8,193字节单header、非identity Content-Encoding、`no-store`、携带私钥
+参数的JWK、证书主机名不匹配，以及只支持TLS 1.2的服务。错误文本再次断言不包含host、redirect目标
+或私钥marker。
+
 测试开发过程中保留了三个被门禁发现并修正的问题：无cache首取后按服务端30秒缓存期调度而非立即
 304，故304合同改由cache重启验证；仅等待新token成功无法区分overlap与删旧代，故增加精确generation
 等待；直接执行测试二进制的受限沙箱不能绑定loopback，production门禁以显式本机测试权限重跑。
@@ -68,7 +74,6 @@ cargo clippy --test oidc_authorization_e2e --all-features -- -D warnings
 
 ## 尚未关闭
 
-尚需完成畸形真实TLS服务矩阵（redirect、错误issuer/URI、超限body/header、私钥JWK、TLS版本/证书
-错误）、32 issuer资源上限、持续失败CPU/RSS/FD与延迟消融、长时间fuzz/Miri/ASan、原生ARM64运行及
+尚需完成32 issuer资源上限、持续失败CPU/RSS/FD与延迟消融、长时间fuzz/Miri/ASan、原生ARM64运行及
 双原生TLS/cache/换钥E2E。也未替代入站TLS/mTLS、KMS/HSM、外部不可变审计、WORM、break-glass、
 完整L3与全产品长稳；`execution_ready=false`。

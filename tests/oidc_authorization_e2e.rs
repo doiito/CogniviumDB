@@ -10,8 +10,10 @@ use std::time::{Duration, Instant};
 
 use cognivium_auth_token::SignatureAlgorithmRegistry;
 use cognivium_credentials::BearerCredential;
-use cognivium_oidc_jwks::{FetchKind, FetchRequest, OidcConfig, OidcFetch, ProductionOidcFetch};
-use cognivium_testkit::signed_token::TestIssuer;
+use cognivium_oidc_jwks::{
+    FetchKind, FetchRequest, OidcConfig, OidcFetch, ProductionOidcFetch, RefreshCoordinator,
+};
+use cognivium_testkit::signed_token::{TestIssuer, unix_seconds};
 use rcgen::{CertifiedKey, generate_simple_self_signed};
 use rustix::process::{Pid, Signal, kill_process};
 use serde_json::{Value, json};
@@ -24,6 +26,19 @@ use tokio_rustls::rustls::pki_types::PrivatePkcs8KeyDer;
 
 const AUDIENCE: &str = "cogniviumdb-oidc-e2e";
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum ResponseMode {
+    #[default]
+    Normal,
+    Redirect,
+    WrongIssuer,
+    WrongJwksUri,
+    OversizedBody,
+    OversizedHeader,
+    Encoded,
+    NoStore,
+}
+
 #[derive(Debug, Default)]
 struct IdpState {
     issuer: String,
@@ -32,6 +47,7 @@ struct IdpState {
     discovery_requests: u64,
     jwks_requests: u64,
     unavailable: bool,
+    mode: ResponseMode,
 }
 
 struct TlsIdp {
@@ -43,15 +59,21 @@ struct TlsIdp {
 
 impl TlsIdp {
     async fn start() -> Self {
+        Self::start_with(&tokio_rustls::rustls::version::TLS13, "localhost").await
+    }
+
+    async fn start_with(
+        protocol: &'static tokio_rustls::rustls::SupportedProtocolVersion,
+        certificate_name: &str,
+    ) -> Self {
         let CertifiedKey { cert, key_pair } =
-            generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
+            generate_simple_self_signed(vec![certificate_name.to_owned()]).unwrap();
         let ca_pem = cert.pem();
         let private_key = PrivatePkcs8KeyDer::from(key_pair.serialize_der());
-        let mut tls =
-            ServerConfig::builder_with_protocol_versions(&[&tokio_rustls::rustls::version::TLS13])
-                .with_no_client_auth()
-                .with_single_cert(vec![cert.der().clone()], private_key.into())
-                .unwrap();
+        let mut tls = ServerConfig::builder_with_protocol_versions(&[protocol])
+            .with_no_client_auth()
+            .with_single_cert(vec![cert.der().clone()], private_key.into())
+            .unwrap();
         tls.alpn_protocols = vec![b"http/1.1".to_vec()];
         let acceptor = TlsAcceptor::from(Arc::new(tls));
         let listener = TokioTcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -119,6 +141,10 @@ impl TlsIdp {
         self.state.lock().unwrap().unavailable = unavailable;
     }
 
+    fn set_mode(&self, mode: ResponseMode) {
+        self.state.lock().unwrap().mode = mode;
+    }
+
     fn request_count(&self) -> u64 {
         let state = self.state.lock().unwrap();
         state.discovery_requests.saturating_add(state.jwks_requests)
@@ -142,13 +168,30 @@ fn response(request: &[u8], state: &Arc<Mutex<IdpState>>) -> Vec<u8> {
     });
     let mut state = state.lock().unwrap();
     if state.unavailable {
-        return http_response("503 Service Unavailable", "application/json", None, b"");
+        return http_response("503 Service Unavailable", "application/json", None, "", b"");
     }
-    let (body, content_type, etag) = if path == "/tenant/.well-known/openid-configuration" {
+    if state.mode == ResponseMode::Redirect {
+        return http_response(
+            "302 Found",
+            "application/json",
+            None,
+            "Location: https://redirect.invalid/\r\n",
+            b"",
+        );
+    }
+    let (mut body, content_type, etag) = if path == "/tenant/.well-known/openid-configuration" {
         state.discovery_requests = state.discovery_requests.saturating_add(1);
         let body = serde_json::to_vec(&json!({
-            "issuer": state.issuer,
-            "jwks_uri": format!("https://localhost:{}/keys", issuer_port(&state.issuer))
+            "issuer": if state.mode == ResponseMode::WrongIssuer {
+                "https://wrong-issuer.invalid/tenant".to_owned()
+            } else {
+                state.issuer.clone()
+            },
+            "jwks_uri": if state.mode == ResponseMode::WrongJwksUri {
+                format!("https://localhost:{}/other-keys", issuer_port(&state.issuer))
+            } else {
+                format!("https://localhost:{}/keys", issuer_port(&state.issuer))
+            }
         }))
         .unwrap();
         (body, "application/json", "\"discovery-v1\"".to_owned())
@@ -160,12 +203,27 @@ fn response(request: &[u8], state: &Arc<Mutex<IdpState>>) -> Vec<u8> {
             format!("\"jwks-v{}\"", state.jwks_version),
         )
     } else {
-        return http_response("404 Not Found", "application/json", None, b"");
+        return http_response("404 Not Found", "application/json", None, "", b"");
+    };
+    if state.mode == ResponseMode::OversizedBody {
+        body = vec![b' '; 65_537];
+    }
+    let extra_headers = match state.mode {
+        ResponseMode::OversizedHeader => format!("X-Oversized: {}\r\n", "a".repeat(8_193)),
+        ResponseMode::Encoded => "Content-Encoding: gzip\r\n".to_owned(),
+        ResponseMode::NoStore => "Cache-Control: no-store\r\n".to_owned(),
+        _ => String::new(),
     };
     if if_none_match.as_deref() == Some(etag.as_str()) {
-        http_response("304 Not Modified", content_type, Some(&etag), b"")
+        http_response(
+            "304 Not Modified",
+            content_type,
+            Some(&etag),
+            &extra_headers,
+            b"",
+        )
     } else {
-        http_response("200 OK", content_type, Some(&etag), &body)
+        http_response("200 OK", content_type, Some(&etag), &extra_headers, &body)
     }
 }
 
@@ -177,10 +235,16 @@ fn issuer_port(issuer: &str) -> u16 {
         .unwrap()
 }
 
-fn http_response(status: &str, content_type: &str, etag: Option<&str>, body: &[u8]) -> Vec<u8> {
+fn http_response(
+    status: &str,
+    content_type: &str,
+    etag: Option<&str>,
+    extra_headers: &str,
+    body: &[u8],
+) -> Vec<u8> {
     let etag = etag.map_or_else(String::new, |value| format!("ETag: {value}\r\n"));
     format!(
-        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: max-age=30\r\n{etag}Connection: close\r\n\r\n",
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: max-age=30\r\n{etag}{extra_headers}Connection: close\r\n\r\n",
         body.len()
     )
     .bytes()
@@ -424,6 +488,67 @@ fn key_values(issuers: &[&TestIssuer]) -> Vec<Value> {
 
 fn token(issuer: &TestIssuer, subject: &str) -> BearerCredential {
     issuer.token(subject, "tenant-oidc", &["metrics.read"], &["metrics"])
+}
+
+async fn production_refresh(idp: &TlsIdp, root: &Path) -> Result<(), String> {
+    let algorithms = Arc::new(SignatureAlgorithmRegistry::production().unwrap());
+    let config = OidcConfig::from_json(&configuration(idp, root, 1), &algorithms).unwrap();
+    let fetcher: Arc<dyn OidcFetch> = Arc::new(
+        ProductionOidcFetch::new(
+            config.refresh(),
+            config.network().address_scope(),
+            Some(idp.ca_pem.as_bytes()),
+        )
+        .unwrap(),
+    );
+    RefreshCoordinator::new(fetcher, algorithms)
+        .refresh(&config, None, unix_seconds())
+        .await
+        .map(|_| ())
+        .map_err(|error| format!("{error:?} {error}"))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn production_tls_rejects_transport_binding_and_key_adversaries() {
+    let root = persistent_temp();
+    let idp = TlsIdp::start().await;
+    let issuer = TestIssuer::random_for(1, idp.issuer(), AUDIENCE, "matrix-key");
+    idp.set_jwks(key_values(&[&issuer]));
+    assert!(production_refresh(&idp, root.path()).await.is_ok());
+
+    for mode in [
+        ResponseMode::Redirect,
+        ResponseMode::WrongIssuer,
+        ResponseMode::WrongJwksUri,
+        ResponseMode::OversizedBody,
+        ResponseMode::OversizedHeader,
+        ResponseMode::Encoded,
+        ResponseMode::NoStore,
+    ] {
+        idp.set_mode(mode);
+        let error = production_refresh(&idp, root.path()).await.unwrap_err();
+        assert!(!error.contains("localhost"));
+        assert!(!error.contains("wrong-issuer.invalid"));
+        assert!(!error.contains("redirect.invalid"));
+    }
+
+    idp.set_mode(ResponseMode::Normal);
+    let mut private_key = issuer.jwks()["keys"][0].clone();
+    private_key["d"] = json!("private-key-marker");
+    idp.set_jwks(vec![private_key]);
+    let error = production_refresh(&idp, root.path()).await.unwrap_err();
+    assert!(!error.contains("private-key-marker"));
+
+    let wrong_name =
+        TlsIdp::start_with(&tokio_rustls::rustls::version::TLS13, "wrong-name.invalid").await;
+    let issuer = TestIssuer::random_for(1, wrong_name.issuer(), AUDIENCE, "wrong-name-key");
+    wrong_name.set_jwks(key_values(&[&issuer]));
+    assert!(production_refresh(&wrong_name, root.path()).await.is_err());
+
+    let tls12 = TlsIdp::start_with(&tokio_rustls::rustls::version::TLS12, "localhost").await;
+    let issuer = TestIssuer::random_for(1, tls12.issuer(), AUDIENCE, "tls12-key");
+    tls12.set_jwks(key_values(&[&issuer]));
+    assert!(production_refresh(&tls12, root.path()).await.is_err());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
