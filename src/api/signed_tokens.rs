@@ -119,9 +119,7 @@ impl SignedTokenProvider {
         credential: &[u8],
         now_seconds: u64,
     ) -> Result<Arc<CacheValue>, AuthorizationDenial> {
-        if !(8..=16_384).contains(&credential.len())
-            || !super::authorization::valid_credential_bytes(credential)
-        {
+        if cognivium_credentials::validate_bearer(credential).is_err() {
             return Err(AuthorizationDenial::new(DenialReason::InvalidCredential));
         }
         let digest = *blake3::hash(credential).as_bytes();

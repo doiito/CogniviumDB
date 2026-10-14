@@ -94,6 +94,83 @@ async fn deletion_governance_transports_both_credentials_as_sensitive_headers() 
     assert!(!debug.contains("confidential"));
 }
 
+#[tokio::test]
+async fn exact_maximum_primary_and_approval_bearers_reach_transport() {
+    let primary = "p".repeat(cognivium_credentials::MAX_BEARER_BYTES);
+    let approval = "a".repeat(cognivium_credentials::MAX_BEARER_BYTES);
+    let config = ClientConfig::builder("https://db.example", &primary)
+        .build()
+        .unwrap();
+    let transport = Arc::new(RecordingTransport::default());
+    let client = Client::with_transport(config, transport.clone());
+    let _: serde_json::Value = client
+        .release_deletion_hold(
+            "deletion:maximum",
+            &approval,
+            &serde_json::json!({
+                "source": "legal.case.v1",
+                "reason": "bounded",
+                "expected_revision": 2,
+                "expected_revision_commit_seq": 3
+            }),
+        )
+        .await
+        .unwrap();
+
+    let requests = transport.requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    let request = &requests[0];
+    let primary_header = request
+        .headers
+        .iter()
+        .find(|header| header.name() == "authorization")
+        .unwrap();
+    let approval_header = request
+        .headers
+        .iter()
+        .find(|header| header.name() == "x-cognivium-approval-authorization")
+        .unwrap();
+    assert_eq!(
+        primary_header.value().len(),
+        "Bearer ".len() + primary.len()
+    );
+    assert_eq!(
+        approval_header.value().len(),
+        "Bearer ".len() + approval.len()
+    );
+    assert!(primary_header.is_sensitive() && approval_header.is_sensitive());
+    let debug = format!("{request:?}");
+    assert!(!debug.contains(&primary));
+    assert!(!debug.contains(&approval));
+}
+
+#[tokio::test]
+async fn invalid_approval_bearers_are_rejected_before_transport() {
+    let config = ClientConfig::builder("https://db.example", "primary-secret")
+        .build()
+        .unwrap();
+    let transport = Arc::new(RecordingTransport::default());
+    let client = Client::with_transport(config, transport.clone());
+
+    for approval in [
+        "a".repeat(cognivium_credentials::MAX_BEARER_BYTES + 1),
+        "approval=padding".to_owned(),
+        "approval:colon".to_owned(),
+        "approval\u{5bc6}\u{94a5}".to_owned(),
+    ] {
+        let result = client
+            .release_deletion_hold::<_, serde_json::Value>(
+                "deletion:invalid",
+                &approval,
+                &serde_json::json!({}),
+            )
+            .await;
+        let error = result.unwrap_err();
+        assert!(!format!("{error:?} {error}").contains(&approval));
+    }
+    assert!(transport.requests.lock().unwrap().is_empty());
+}
+
 #[test]
 fn deletion_governance_options_redact_the_approval_credential() {
     let options = cognivium_client::RequestOptions {

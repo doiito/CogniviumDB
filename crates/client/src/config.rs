@@ -1,6 +1,7 @@
 use std::fmt;
 use std::time::Duration;
 
+use cognivium_credentials::BearerCredential;
 use reqwest::Url;
 
 use crate::ClientError;
@@ -15,7 +16,7 @@ const MAX_TIMEOUT: Duration = Duration::from_secs(300);
 #[derive(Clone)]
 pub struct ClientConfig {
     pub(crate) base_url: Url,
-    pub(crate) bearer_token: String,
+    pub(crate) bearer_token: BearerCredential,
     pub(crate) connect_timeout: Duration,
     pub(crate) request_timeout: Duration,
     pub(crate) max_request_bytes: usize,
@@ -68,7 +69,7 @@ impl ClientConfig {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ClientConfigBuilder {
     base_url: String,
     bearer_token: String,
@@ -78,6 +79,22 @@ pub struct ClientConfigBuilder {
     max_response_bytes: usize,
     user_agent: String,
     allow_insecure_loopback: bool,
+}
+
+impl fmt::Debug for ClientConfigBuilder {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ClientConfigBuilder")
+            .field("base_url", &self.base_url)
+            .field("bearer_token", &"[REDACTED]")
+            .field("connect_timeout", &self.connect_timeout)
+            .field("request_timeout", &self.request_timeout)
+            .field("max_request_bytes", &self.max_request_bytes)
+            .field("max_response_bytes", &self.max_response_bytes)
+            .field("user_agent", &self.user_agent)
+            .field("allow_insecure_loopback", &self.allow_insecure_loopback)
+            .finish()
+    }
 }
 
 impl ClientConfigBuilder {
@@ -150,20 +167,9 @@ impl ClientConfigBuilder {
                 "max_response_bytes must be within 1..={MAX_MESSAGE_BYTES}"
             )));
         }
-        if self.bearer_token.len() < 8 || self.bearer_token.len() > 16 * 1024 {
-            return Err(ClientError::configuration(
-                "bearer token length must be within 8..=16384 bytes",
-            ));
-        }
-        if self
-            .bearer_token
-            .bytes()
-            .any(|byte| byte.is_ascii_control())
-        {
-            return Err(ClientError::configuration(
-                "bearer token must not contain control bytes",
-            ));
-        }
+        let bearer_token = BearerCredential::from_owned(self.bearer_token).map_err(|_| {
+            ClientError::configuration("bearer token must contain 8..=16384 token-safe ASCII bytes")
+        })?;
         if self.user_agent.is_empty()
             || self.user_agent.len() > 256
             || !self.user_agent.is_ascii()
@@ -176,7 +182,7 @@ impl ClientConfigBuilder {
         base_url.set_path("");
         Ok(ClientConfig {
             base_url,
-            bearer_token: self.bearer_token,
+            bearer_token,
             connect_timeout: self.connect_timeout,
             request_timeout: self.request_timeout,
             max_request_bytes: self.max_request_bytes,
@@ -205,6 +211,8 @@ mod tests {
 
     #[test]
     fn secure_defaults_and_explicit_loopback_are_enforced() {
+        let builder = ClientConfig::builder("https://db.example", "builder-secret-token");
+        assert!(!format!("{builder:?}").contains("builder-secret-token"));
         let secure = ClientConfig::builder("https://db.example", "secret-token")
             .build()
             .unwrap();
@@ -246,6 +254,30 @@ mod tests {
                 .build()
                 .is_err()
         );
+        for token in [
+            "a".repeat(cognivium_credentials::MIN_BEARER_BYTES - 1),
+            "a".repeat(cognivium_credentials::MAX_BEARER_BYTES + 1),
+            "token=padding".to_owned(),
+            "token:colon".to_owned(),
+            "token\u{5bc6}\u{94a5}".to_owned(),
+        ] {
+            let error = ClientConfig::builder("https://example.com", &token)
+                .build()
+                .unwrap_err();
+            assert!(!format!("{error:?} {error}").contains(&token));
+        }
+        ClientConfig::builder(
+            "https://example.com",
+            "a".repeat(cognivium_credentials::MIN_BEARER_BYTES),
+        )
+        .build()
+        .unwrap();
+        ClientConfig::builder(
+            "https://example.com",
+            "a".repeat(cognivium_credentials::MAX_BEARER_BYTES),
+        )
+        .build()
+        .unwrap();
         assert!(
             ClientConfig::builder("https://example.com", "secret-token")
                 .max_response_bytes(MAX_MESSAGE_BYTES + 1)

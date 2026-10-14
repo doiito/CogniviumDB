@@ -12,7 +12,6 @@ use crate::error::Error;
 pub const PURPOSE_HEADER: &str = "x-cognivium-purpose";
 pub const WORKSPACE_HEADER: &str = "x-cognivium-workspace";
 pub const APPROVAL_AUTHORIZATION_HEADER: &str = "x-cognivium-approval-authorization";
-const MAX_BEARER_BYTES: usize = 512;
 const MAX_CONTEXT_VALUE_BYTES: usize = 128;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -350,18 +349,9 @@ fn bearer<'a>(headers: &'a HeaderMap, name: &'static str) -> Result<&'a [u8], Au
         .map_err(|_| AuthorizationDenial::new(DenialReason::InvalidCredential))?;
     let token = value
         .strip_prefix("Bearer ")
-        .filter(|token| {
-            (8..=MAX_BEARER_BYTES).contains(&token.len())
-                && valid_credential_bytes(token.as_bytes())
-        })
+        .filter(|token| cognivium_credentials::validate_bearer(token.as_bytes()).is_ok())
         .ok_or_else(|| AuthorizationDenial::new(DenialReason::InvalidCredential))?;
     Ok(token.as_bytes())
-}
-
-pub(crate) fn valid_credential_bytes(value: &[u8]) -> bool {
-    value.iter().all(|byte| {
-        byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'+' | b'/')
-    })
 }
 
 fn single_context_header(
@@ -621,5 +611,72 @@ pub(super) fn governance_approval(
             algorithm: "blake3".into(),
             value: hasher.finalize().to_hex().to_string(),
         },
+    }
+}
+
+#[cfg(test)]
+mod bearer_contract_tests {
+    use axum::http::{HeaderMap, HeaderValue};
+
+    use super::{APPROVAL_AUTHORIZATION_HEADER, DenialReason, bearer};
+
+    fn header(token: &str) -> HeaderValue {
+        HeaderValue::from_str(&format!("Bearer {token}")).unwrap()
+    }
+
+    #[test]
+    fn primary_and_approval_bearers_share_exact_boundary() {
+        for name in ["authorization", APPROVAL_AUTHORIZATION_HEADER] {
+            let mut headers = HeaderMap::new();
+            let minimum = "a".repeat(cognivium_credentials::MIN_BEARER_BYTES);
+            headers.insert(name, header(&minimum));
+            assert_eq!(bearer(&headers, name).unwrap(), minimum.as_bytes());
+
+            let maximum = "b".repeat(cognivium_credentials::MAX_BEARER_BYTES);
+            headers.insert(name, header(&maximum));
+            assert_eq!(bearer(&headers, name).unwrap(), maximum.as_bytes());
+        }
+    }
+
+    #[test]
+    fn bearer_framing_duplicates_and_invalid_lexemes_fail_closed() {
+        for token in [
+            "a".repeat(cognivium_credentials::MIN_BEARER_BYTES - 1),
+            "a".repeat(cognivium_credentials::MAX_BEARER_BYTES + 1),
+            "token=padding".to_owned(),
+            "token:colon".to_owned(),
+            "token\u{5bc6}\u{94a5}".to_owned(),
+        ] {
+            let mut headers = HeaderMap::new();
+            headers.insert("authorization", header(&token));
+            assert_eq!(
+                bearer(&headers, "authorization").unwrap_err().reason,
+                DenialReason::InvalidCredential
+            );
+        }
+
+        let mut wrong_scheme = HeaderMap::new();
+        wrong_scheme.insert(
+            "authorization",
+            HeaderValue::from_static("bearer secret-token"),
+        );
+        assert_eq!(
+            bearer(&wrong_scheme, "authorization").unwrap_err().reason,
+            DenialReason::InvalidCredential
+        );
+
+        let mut duplicate = HeaderMap::new();
+        duplicate.append(
+            "authorization",
+            HeaderValue::from_static("Bearer token-one"),
+        );
+        duplicate.append(
+            "authorization",
+            HeaderValue::from_static("Bearer token-two"),
+        );
+        assert_eq!(
+            bearer(&duplicate, "authorization").unwrap_err().reason,
+            DenialReason::InvalidCredential
+        );
     }
 }

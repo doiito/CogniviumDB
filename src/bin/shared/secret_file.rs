@@ -5,7 +5,7 @@ use std::{
 };
 
 #[allow(dead_code)] // token-only consumers include this shared module without configuration use
-const MAX_TOKEN_BYTES: u64 = 16 * 1024;
+const MAX_TOKEN_BYTES: u64 = cognivium_credentials::MAX_BEARER_BYTES as u64;
 #[allow(dead_code)] // token-only consumers include this shared module without configuration use
 const MAX_TOKEN_FILE_BYTES: u64 = MAX_TOKEN_BYTES + 2;
 
@@ -58,9 +58,7 @@ pub(crate) fn read_private_token(
 ) -> Result<String, Box<dyn std::error::Error>> {
     let snapshot = read_snapshot(path, label, MAX_TOKEN_FILE_BYTES, ModePolicy::Private)?;
     let token = snapshot.text;
-    if !(8..=MAX_TOKEN_BYTES as usize).contains(&token.len())
-        || token.bytes().any(|byte| byte.is_ascii_control())
-    {
+    if cognivium_credentials::validate_bearer(token.as_bytes()).is_err() {
         return Err(format!("{label} has an invalid token").into());
     }
     Ok(token)

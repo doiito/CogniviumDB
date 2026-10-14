@@ -354,6 +354,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "blake3",
+ "cognivium-credentials",
  "ring",
  "serde",
  "serde_json",
@@ -376,6 +377,7 @@ name = "cognivium-client"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "cognivium-credentials",
  "cognivium-retention-control-api",
  "reqwest",
  "serde",
@@ -395,6 +397,13 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror",
+]
+
+[[package]]
+name = "cognivium-credentials"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]
@@ -1255,6 +1264,7 @@ dependencies = [
  "cognivium-backup-local",
  "cognivium-client",
  "cognivium-common",
+ "cognivium-credentials",
  "cognivium-deletion-api",
  "cognivium-external-sort",
  "cognivium-file-lock",

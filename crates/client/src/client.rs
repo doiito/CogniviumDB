@@ -132,7 +132,7 @@ impl Client {
         let mut headers = vec![
             TransportHeader::sensitive(
                 "authorization",
-                format!("Bearer {}", self.config.bearer_token),
+                format!("Bearer {}", self.config.bearer_token.expose()),
             ),
             TransportHeader::public("accept", "application/json"),
             TransportHeader::public(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION),
@@ -214,7 +214,7 @@ impl Client {
                 headers: vec![
                     TransportHeader::sensitive(
                         "authorization",
-                        format!("Bearer {}", self.config.bearer_token),
+                        format!("Bearer {}", self.config.bearer_token.expose()),
                     ),
                     TransportHeader::public("accept", "application/ld+json, application/n-quads"),
                     TransportHeader::public(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION),
@@ -314,13 +314,9 @@ fn validate_options(
         ));
     }
     match &options.approval_bearer_token {
-        Some(token)
-            if token.len() < 8
-                || token.len() > 512
-                || token.bytes().any(|byte| byte.is_ascii_control()) =>
-        {
+        Some(token) if cognivium_credentials::validate_bearer(token.as_bytes()).is_err() => {
             return Err(ClientError::request(
-                "approval bearer token length must be within 8..=512 bytes without controls",
+                "approval bearer token must contain 8..=16384 token-safe ASCII bytes",
             ));
         }
         None if endpoint.requires_approval() => {

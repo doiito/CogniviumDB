@@ -5,7 +5,6 @@ use serde_json::{Map, Value};
 use crate::error::{TokenError, malformed};
 use crate::json::parse_strict_json;
 
-const MAXIMUM_TOKEN_BYTES: usize = 16 * 1_024;
 const MAXIMUM_HEADER_BYTES: usize = 4 * 1_024;
 const MAXIMUM_PAYLOAD_BYTES: usize = 12 * 1_024;
 const MAXIMUM_SIGNATURE_BYTES: usize = 1_024;
@@ -19,7 +18,7 @@ pub(crate) struct ParsedJws<'a> {
 }
 
 pub(crate) fn parse_compact(token: &str) -> Result<ParsedJws<'_>, TokenError> {
-    if token.is_empty() || token.len() > MAXIMUM_TOKEN_BYTES || !token.is_ascii() {
+    if cognivium_credentials::validate_bearer(token.as_bytes()).is_err() {
         return Err(malformed("compact JWS violates its byte boundary"));
     }
     let mut segments = token.split('.');

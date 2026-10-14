@@ -6,12 +6,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use super::authorization::{
     Action, AuthorizationDenial, AuthorizationMetrics, AuthorizationObservation,
     AuthorizationProvider, AuthorizedPrincipal, DenialReason, RequestSecurityContext,
-    SharedAuthorizer, current_time_millis, valid_credential_bytes,
+    SharedAuthorizer, current_time_millis,
 };
 use crate::error::Error;
 
 const MAX_ENTRIES: usize = 4_096;
-const MAX_KEY_BYTES: usize = 512;
 const MAX_ID_BYTES: usize = 128;
 const LEGACY_OWNER_CAPABILITIES: u64 = (1_u64 << 24) - 1;
 const ALL_CAPABILITIES: u64 = (1_u64 << 29) - 1;
@@ -93,9 +92,7 @@ impl ApiKeys {
         context: &RequestSecurityContext,
     ) -> Result<AuthorizedPrincipal, Error> {
         self.provider.observe(AuthorizationObservation::Attempt);
-        if !(8..=MAX_KEY_BYTES).contains(&credential.len())
-            || !valid_credential_bytes(credential.as_bytes())
-        {
+        if cognivium_credentials::validate_static_key(credential.as_bytes()).is_err() {
             self.provider.observe(AuthorizationObservation::Denied(
                 DenialReason::InvalidCredential,
             ));
@@ -565,7 +562,7 @@ fn parse_u64(name: &str, value: &str) -> Result<u64, Error> {
 }
 
 fn validate_key(key: &str) -> Result<(), Error> {
-    if !(8..=MAX_KEY_BYTES).contains(&key.len()) || !valid_credential_bytes(key.as_bytes()) {
+    if cognivium_credentials::validate_static_key(key.as_bytes()).is_err() {
         return Err(invalid(
             "API keys require 8 to 512 token-safe ASCII characters",
         ));
