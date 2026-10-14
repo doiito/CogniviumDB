@@ -1,6 +1,6 @@
 # ADR-0516：客户端 mTLS 与 MCP 传输安全契约
 
-- 日期：2026-10-14；状态：Designed
+- 日期：2026-10-14；状态：Implemented（软件范围）
 - 承接：ADR-0508、ADR-0511、ADR-0515
 - 范围：Rust、Python sync/async、TypeScript、Go、Java 客户端和 MCP 到 daemon 的
   TLS 1.3/mTLS 配置、材料装载、默认传输与跨语言验收
@@ -176,5 +176,8 @@ TLS 1.3；若目标 Java 8 运行时不支持 TLS 1.3，构造时明确失败，
 - 脱敏：异常、Debug/JSON、MCP stderr 和制品扫描均无私钥、Bearer、材料绝对路径；
 - 架构：x86-64 和 ARM64 编译硬门禁；原生双架构握手/性能证据不由交叉编译替代。
 
-只有全部六条 SDK 通道、MCP 与跨语言 production E2E 完成后，本 ADR 才能从 `Designed`
-转为 `Implemented`；此前 ADR-0515 保持 `Partial`，全产品 `execution_ready=false`。
+上述软件验收条件已由实现提交`cb45c510`关闭：全部六条 SDK 通道与 MCP 在同一个
+mandatory-mTLS production daemon上退出0，完整客户端/MCP门禁及规定ARM64交叉通过，证据见
+[客户端mTLS验证记录](../CLIENT_MTLS_VERIFICATION.md)。这关闭ADR-0515的客户端接入缺口，
+不关闭入站TLS的连接规模/性能、双原生、轮换长稳或完整L3；全产品仍为
+`execution_ready=false`。

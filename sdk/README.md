@@ -6,6 +6,32 @@
 
 五种客户端均提供`query_page`/`QueryPage` helper，固定调用`POST /v1/query/pages`且不发送幂等键。首请求正文包含`query`、可选`page_rows`与可选`execution`；`materialized`是兼容缺省值，`streaming`只适用于无关系、聚合、显式排序及EXPLAIN的单一Claim或Resource查询，`auto`可在执行源读取前安全选择。续页只原样返回不透明`continuation`，不得再次指定执行策略；SDK不解析、记录或跨进程保存capability。`complete`而非空`rows`是终止依据；未完成的流式页可返回`total_rows: null`。409/`QUERY_PAGE_EXPIRED`表示TTL、回收、tenant或服务进程已经变化，调用方必须重新开始完整查询。
 
+## TLS 1.3与mTLS
+
+所有默认HTTPS transport仅启用TLS 1.3。私有部署使用相同四字段；路径必须为绝对路径，Unix
+文件权限必须精确为`0400`或`0600`：
+
+| 概念 | Rust | Go | Java | Python | TypeScript |
+| --- | --- | --- | --- | --- | --- |
+| 服务端CA | `server_ca_file` | `ServerCAFile` | `serverCAFile` | `server_ca_file` | `serverCaFile` |
+| 客户端证书 | `client_certificate_file` | `ClientCertificateFile` | `clientCertificateFile` | `client_certificate_file` | `clientCertificateFile` |
+| 客户端私钥 | `client_private_key_file` | `ClientPrivateKeyFile` | `clientPrivateKeyFile` | `client_private_key_file` | `clientPrivateKeyFile` |
+| 服务名 | `server_name` | `ServerName` | `serverName` | `server_name` | `serverName` |
+
+Rust通过`ClientConfig::builder(...).server_ca_file(...).client_certificate_file(...)
+.client_private_key_file(...).server_name("db.example.org").build()`配置；Go填写`Config`同名字段；
+Java使用`ClientConfig.builder(...).serverCAFile(...).clientCertificateFile(...)
+.clientPrivateKeyFile(...).serverName("db.example.org").build()`。Python和TypeScript也可使用
+`COGNIVIUM_SERVER_CA_FILE`、`COGNIVIUM_CLIENT_CERTIFICATE_FILE`、
+`COGNIVIUM_CLIENT_PRIVATE_KEY_FILE`和`COGNIVIUM_SERVER_NAME`后调用各自的环境构造器。
+
+服务端CA可单独配置；client certificate/key必须同时出现。只要配置任一TLS字段，就必须给出
+与`base_url`规范主机完全相同的server name。显式CA只信任该bundle，不与平台根合并；SDK不提供
+跳过验证、任意SNI覆盖或证书身份header。TLS材料与自定义transport互斥。轮换时原子替换材料并
+重建client；请求热路径不会重复读取文件。完整合同与验证见
+[ADR-0516](../docs/adr/0516-client-mtls-and-mcp-transport.md)及
+[验证记录](../docs/CLIENT_MTLS_VERIFICATION.md)。
+
 ## Rust
 
 追平会话提供准备/status/advance、prepared激活/回滚、Active刷新与取消七
@@ -35,7 +61,7 @@ Go/Java精确整数、不可变/私有快照及完整参数持久化、跨客户
 [839不同合同专项](../docs/RETENTION_GO_JAVA_RECLAMATION_VERIFICATION.md)。
 planning不代表租约，pending不代表删除完成；完整管理面/生产认证仍开放。
 
-workspace crate 名为 `cognivium-client`。`Client` 提供异步 helper 和低层 `execute`，`Transport` trait 可用于测试、代理或受控运行时集成；默认 transport 使用平台信任根、TLS 1.2+、连接池、有界流式响应读取和单次调用语义。
+workspace crate 名为 `cognivium-client`。`Client` 提供异步 helper 和低层 `execute`，`Transport` trait 可用于测试、代理或受控运行时集成；默认 transport 使用TLS 1.3、连接池、有界流式响应读取和单次调用语义，未显式配置CA时使用平台信任根。
 
 Retention新增`retention_generations`、`retention_generation`、`retention_health`
 严格typed helper及`*_with_options`；固定续页由`encode_retention_continuation`
@@ -61,7 +87,7 @@ README，实际sync/async/Node到daemon和重启证据见
 
 ## Go
 
-module 位于 `sdk/go`，最低语言版本为 Go 1.22。每次调用必须传入非空 `context.Context`；调用方取消和 deadline 会传播到网络请求。默认 `net/http` transport 启用 TLS 1.2+、连接池和无重定向策略。进程结束前可调用 `CloseIdleConnections` 回收空闲连接。
+module 位于 `sdk/go`，最低语言版本为 Go 1.22。每次调用必须传入非空 `context.Context`；调用方取消和 deadline 会传播到网络请求。默认 `net/http` transport 仅启用 TLS 1.3、连接池、无代理和无重定向策略。进程结束前可调用 `CloseIdleConnections` 回收空闲连接。
 
 Retention提供`RetentionGenerations/RetentionGeneration/RetentionHealth`及对应
 `WithOptions`。所有u64为uint64，nullable字段为指针；请求nil使用默认值，
@@ -80,7 +106,7 @@ options保持字节/数字精度；带body发送清除GetBody，防止底层重�
 
 源码位于 `sdk/java`，只使用 Java 标准库。门禁以当前 JDK 的 `javac --release 8` 严格编译并验证所有classfile major version 52，不能替代Java8原生运行时验收。`CogniviumClient` 实现 `AutoCloseable`；close拒绝新请求并取消默认传输的活动连接。
 
-默认传输直连origin，标准Socket/JSSE TLS1.2+和系统信任根/HTTPS主机名校验，
+默认传输直连origin，标准Socket/JSSE仅启用TLS 1.3并执行系统信任根/HTTPS主机名校验，
 HTTP/1.1单次交换、不自动认证/重定向/重发（包含缓存连接失效），保留原401/
 407错误正文；最多8个idle连接、60秒idle TTL，活动调用并发没有缩减。响应
 按原body帽、声明长度/实际读取双限额，另有32KiB header/trailer、8KiB行和
@@ -110,11 +136,11 @@ key字符串或RequestOptions只能选一个入口。build null使用默认，�
 
 ## Python 3.10+
 
-包位于 `sdk/python`，提供 `Client` 与 `AsyncClient`、独立连接池和可注入 transport。配置默认不继承环境代理，token 及请求正文不会进入字符串表示；核心 helper 覆盖 ingest/query/受限分页、GraphRAG、Memory、Outbox 和 semantic export。Memory反馈与巩固对应`record_memory_feedback`、`record_reviewed_memory_feedback`、`search_memory_feedback`、`get_memory_feedback`、`consolidate_memory`和`get_memory_consolidation`；三个mutation helper都要求显式`idempotency_key`。同步/异步客户端均提供`get_deletion_record`，并与治理helper一起通过独立签名双主体production E2E。wheel/sdist 采用固定时间、成员 allowlist 和离线安装 smoke 做可复现制品门禁。完整领域 typed response 仍按 ADR-0280 继续实施。
+包位于 `sdk/python`，提供 `Client` 与 `AsyncClient`、独立连接池和可注入 transport。配置默认不继承环境代理，默认HTTPS context仅启用TLS 1.3，sync/async共用同一mTLS验证模块；token、材料路径及请求正文不会进入字符串表示。核心 helper 覆盖 ingest/query/受限分页、GraphRAG、Memory、Outbox 和 semantic export。Memory反馈与巩固对应`record_memory_feedback`、`record_reviewed_memory_feedback`、`search_memory_feedback`、`get_memory_feedback`、`consolidate_memory`和`get_memory_consolidation`；三个mutation helper都要求显式`idempotency_key`。同步/异步客户端均提供`get_deletion_record`，并与治理helper一起通过独立签名双主体production E2E。wheel/sdist 采用固定时间、成员 allowlist 和离线安装 smoke 做可复现制品门禁。完整领域 typed response 仍按 ADR-0280 继续实施。
 
 ## TypeScript / Node.js 20+
 
-包位于`sdk/typescript`，发布ESM JavaScript和声明文件，运行时零第三方依赖。默认transport使用Node原生fetch、manual redirect、组合AbortSignal/deadline和受限ReadableStream读取；核心helper与Python相同，Memory反馈/巩固使用对应的camelCase helper，mutation通过`MutationOptions.idempotencyKey`强制稳定幂等键；分页暴露有页数/行数/总deadline/cursor防环的AsyncIterable。`getDeletionRecord`与双审批治理helper已通过独立签名双主体production E2E。npm tarball通过双构建逐字节对拍、成员allowlist、零生产依赖audit、禁止安装生命周期脚本及离线安装/import smoke。
+包位于`sdk/typescript`，发布ESM JavaScript和声明文件，运行时零第三方依赖。HTTPS默认transport使用Node内置`https` Agent，固定TLS 1.3、无代理/重定向/自动解压并支持mTLS；显式HTTP loopback与注入测试仍使用Fetch transport。两者都保留deadline、取消和受限流式读取。核心helper与Python相同，Memory反馈/巩固使用对应的camelCase helper，mutation通过`MutationOptions.idempotencyKey`强制稳定幂等键；分页暴露有页数/行数/总deadline/cursor防环的AsyncIterable。`getDeletionRecord`与双审批治理helper已通过独立签名双主体production E2E。npm tarball通过双构建逐字节对拍、成员allowlist、零生产依赖audit、禁止安装生命周期脚本及离线安装/import smoke。
 
 ## 验证
 
@@ -124,6 +150,7 @@ key字符串或RequestOptions只能选一个入口。build null使用默认，�
 ./scripts/check-client-sdk.sh
 cargo build --locked --workspace --profile production --offline
 ./scripts/test-client-sdk-e2e.sh
+./scripts/test-client-mtls-e2e.sh
 ./scripts/check-client-abi.sh
 ```
 

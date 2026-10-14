@@ -194,8 +194,10 @@ learned-sparse External run reader现使用纳入merge峰值计划的配置化�
 重启后继续验证全局提交序号、最小权限、audit和统一秘密扫描；完整客户端、MCP回归及规定
 GCC 14.2.0 ARM64 workspace交叉均通过，见[五语言验证](docs/SIGNED_SDK_GOVERNANCE_VERIFICATION.md)。
 远程OIDC的scoped production E2E与32 issuer最大配置门禁已经通过；入站TLS 1.3/mTLS服务端
-基础、工作负载身份交集与热轮换已有真实daemon E2E，客户端SDK/MCP接入、抗滥用/性能、双原生
-运行、24小时轮换、物理HDD、完整L3及全产品生产就绪仍保持开放。
+基础、工作负载身份交集与热轮换已有真实daemon E2E。Rust、Go、Java 8、Python sync/async、
+TypeScript和MCP也已用同一四字段安全合同接入，并在同一个mandatory-mTLS production daemon
+完成真实读写组合；见[客户端mTLS验证](docs/CLIENT_MTLS_VERIFICATION.md)。连接规模抗滥用/性能、
+双原生运行、24小时轮换、物理HDD、完整L3及全产品生产就绪仍保持开放。
 
 [ADR-0338](docs/adr/0338-mcp-coverage-guided-fuzzing.md)又把MCP生产line-length状态机和迭代JSON validator直接接入
 钉住工具链的ASan coverage-guided fuzz。绑定干净提交的本地x86-64有限campaign共2,000,000次、
@@ -421,6 +423,12 @@ curl --fail --cacert /run/secrets/cognivium-server-ca.pem \
   -H 'authorization: Bearer <short-lived-token>' \
   https://db.example.org:8443/metrics
 ```
+
+五语言SDK统一使用`server CA file + client certificate file + client private key file + server name`
+四个概念字段；MCP对应`--server-ca-file`、`--client-certificate-file`、
+`--client-private-key-file`和`--server-name`。显式CA替换平台根，server name必须与URL规范主机
+完全相同。各语言字段、环境变量和构造示例见[SDK指南](sdk/README.md#tls-13与mtls)，MCP部署见
+[MCP使用指南](docs/MCP_SERVER.md#tls-13与mtls)。
 
 客户端叶证书必须由当前CA验证、具备客户端用途且恰好含一个允许trust domain下的规范SPIFFE
 URI SAN；CN、DNS SAN、socket地址和HTTP身份header均不参与工作负载授权。证书绑定只收窄

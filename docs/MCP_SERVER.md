@@ -43,6 +43,31 @@ export COGNIVIUM_API_TOKEN='replace-with-a-scoped-token'
 不要把真实 token 写入版本控制。客户端必须支持 MCP `2026-07-28` 的
 `server/discover` 和逐请求 `_meta` 协商。
 
+## TLS 1.3与mTLS
+
+私有CA和客户端工作负载证书可直接配置在默认上游transport，不需要包装脚本或自定义代理：
+
+```bash
+export COGNIVIUM_API_TOKEN='replace-with-a-scoped-token'
+cognivium-mcp \
+  --base-url https://db.example.org:8443 \
+  --server-ca-file /run/secrets/cognivium-server-ca.pem \
+  --client-certificate-file /run/secrets/agent.pem \
+  --client-private-key-file /run/secrets/agent.key \
+  --server-name db.example.org \
+  --check-config
+```
+
+去掉`--check-config`即启动stdio服务。对应环境变量为
+`COGNIVIUM_MCP_SERVER_CA_FILE`、`COGNIVIUM_MCP_CLIENT_CERTIFICATE_FILE`、
+`COGNIVIUM_MCP_CLIENT_PRIVATE_KEY_FILE`和`COGNIVIUM_MCP_SERVER_NAME`。路径必须绝对且为
+`0400/0600`非符号链接普通文件。CA可单独配置；证书/私钥必须成对；只要出现任一字段，
+server name就必须与base URL规范主机完全相同。显式CA替换平台根，默认transport固定TLS 1.3，
+不开代理、重定向或自动重试。`--check-config`会在联网前读取、解析并验证材料配对，输出不会包含
+路径或内容。证书轮换后应受控重启MCP进程。完整合同和真实production组合见
+[ADR-0516](adr/0516-client-mtls-and-mcp-transport.md)及
+[验证记录](CLIENT_MTLS_VERIFICATION.md)。
+
 ## 工具与资源
 
 追平会话有七个默认关闭的`cognivium_retention_catch_up`系列工具，要求

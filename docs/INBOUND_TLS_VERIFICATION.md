@@ -3,7 +3,8 @@
 - 日期：2026-10-14
 - 设计提交：`7ea99673`
 - 服务端基础提交：`db656e6e`
-- 状态：服务端基础与本机真实daemon L2通过；客户端、非功能、双原生与长稳门禁开放，
+- 状态：服务端基础与本机真实daemon L2通过；客户端/MCP接入已由ADR-0516关闭，非功能、
+  双原生与长稳门禁开放，
   `execution_ready=false`
 
 ## 已实现边界
@@ -58,7 +59,8 @@ daemon未配置TLS时只允许loopback；非loopback在打开数据库和绑定�
 ## 未关闭门禁
 
 当前不能称为完整ADR-0515或全产品生产认证。Rust、Python sync/async、TypeScript、Go、Java和
-MCP尚未接入一致的CA/client-cert/key/server-name配置；HTTP/2旧连接、真实CRL撤销与CA/证书材料
+MCP的一致CA/client-cert/key/server-name接入及同daemon production E2E已经由
+[ADR-0516验证](CLIENT_MTLS_VERIFICATION.md)关闭；HTTP/2旧连接、真实CRL撤销与CA/证书材料
 联合轮换仍需独立E2E。10,000慢握手/错误证书/静默连接的任务、RSS、FD、permit和队列恢复门禁，
 配置/PEM/DER/SAN fuzz，production握手/复用开销及二进制体积也尚未执行。
 
