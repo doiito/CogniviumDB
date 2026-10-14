@@ -1,6 +1,6 @@
 # ADR-0514：OIDC 真实墙钟 Daemon 故障长稳认证
 
-- 日期：2026-10-14；状态：Designed / implementation open
+- 日期：2026-10-14；状态：Implemented / scoped smoke passed / dual-native certification open
 - 承接：ADR-0341、ADR-0506、ADR-0512、ADR-0513
 - 范围：真实 production daemon、真实 TLS OIDC 上游、持续故障闭锁、恢复、重启、换钥和资源漂移
 - 不改变：授权协议、OIDC 配置/缓存格式、生产刷新算法、默认参数、SDK/MCP 合同或发布格式
@@ -21,13 +21,14 @@ Linux 进程观测能力；若后续确需增加底层库，必须单独记录�
 
 ## 模块边界
 
-入口 `tests/oidc_failure_soak.rs` 只声明 ignored test 与模块，不复制现有 779 行 OIDC E2E。实现拆到
+入口 `tests/oidc_failure_soak.rs` 只声明 ignored test 与模块。原 OIDC E2E 已改为复用
+`tests/oidc_test_support/` 的 TLS IdP、daemon 和 probe，场景文件由 779 行降至 295 行；长稳实现拆到
 `tests/oidc_failure_soak/`：
 
 - `plan.rs`：解析、规范化并冻结 smoke/certification 计划、时长、间隔、阶段与硬上限；
-- `idp.rs`：仅测试使用的 TLS 1.3 IdP、条件请求计数、可用性和公钥集合；
-- `daemon.rs`：production daemon 启停、TERM 有界退出、日志上限及早退检测；
-- `probe.rs`：短期 token、授权请求、liveness/readiness、延迟与响应分类；
+- `tests/oidc_test_support/idp.rs`：仅测试使用的 TLS 1.3 IdP、条件请求计数、可用性和公钥集合；
+- `tests/oidc_test_support/daemon.rs`：production daemon 启停、TERM 有界退出、日志上限及早退检测；
+- `tests/oidc_test_support/probe.rs`：短期 token、授权请求、liveness/readiness、延迟与响应分类；
 - `state_machine.rs`：墙钟阶段编排、严格转移和跨阶段不变量；
 - `resources.rs`：只读 `/proc/<pid>` RSS/HWM、FD、线程、CPU、I/O和进程启动身份；
 - `evidence.rs`：不可变计划、摘要链 segment、只读聚合和最终报告；
@@ -56,7 +57,9 @@ dirty tree、短时长、交叉编译制品和临时文件系统。smoke 报告�
 
 ## 真实墙钟状态机
 
-刷新仍使用生产最小 30 秒周期、32 秒 stale 窗口和 100 ms～1 秒失败退避，不在测试中缩短产品边界。每轮按
+刷新仍使用生产最小 30 秒周期、45 秒 stale 窗口和 100 ms～1 秒失败退避，不在测试中缩短产品边界。45 秒
+为成功刷新保留 15 秒真实调度/网络余量；初版 32 秒仅比刷新周期多 2 秒，在共享主机首次 smoke 中令一次仍在
+执行的健康重验证恰逢 stale 边界而瞬时闭锁，不能作为无故障稳定期的可靠判据。每轮按
 以下阶段执行，token 在 harness 内按当前墙钟持续重新签发，私钥只驻留内存：
 
 1. `bootstrap`：正常 IdP 完成首次 discovery/JWKS，授权与 readiness 为 200、liveness 为 200；
@@ -71,7 +74,24 @@ dirty tree、短时长、交叉编译制品和临时文件系统。smoke 报告�
    unknown `kid` 不触发额外 fetch。换钥阶段失败不得跳到下一轮。
 
 首轮必须覆盖全部阶段；后续轮重复故障闭锁与恢复，至少每四轮覆盖一次完整换钥，每小时至少一次 stale 状态下
-daemon 重启。认证结束只能位于成功恢复后的稳定边界，不能把未完成轮次截掉后判定通过。
+daemon 重启。每轮条件重验证必须观察 discovery/JWKS 304 计数相对本轮基线同时增加，不能复用历史非零值。
+除首轮强制重启外，进程保留至少一小时的连续观测窗口，防止高频重启掩盖单进程资源漂移。认证结束只能位于
+成功恢复后的稳定边界，不能把未完成轮次截掉后判定通过。
+
+### 陈旧 cache 启动语义
+
+首次真实 smoke 证明现有 daemon 在“cache 完整但已陈旧、IdP 不可用”时尝试同步刷新并直接退出，无法满足上面的
+`restart_stale`。产品修复必须保持窄边界：
+
+- 只有双槽 cache 已通过 seal/链、policy epoch/digest、Discovery/JWKS、算法和 semantic digest 全量验证，且
+  系统墙钟没有回拨时，才可用其中公钥构造一个**不可用** authorizer；
+- controller 必须在监听器发布前标记 unavailable；陈旧 key 从未获得请求租约，启动后授权/readiness 为 503、
+  liveness 为 200，并立即在既有后台循环重试远端；
+- 成功完整 refresh 后才原子恢复同一 snapshot 或激活新 generation，不得因启动或读取陈旧 cache 改写
+  `validated_at`、cache sequence、semantic digest 或 freshness；
+- cache 缺失、损坏、未知成员、策略不匹配/回退、材料不合法或墙钟回拨仍拒绝启动，不能退到匿名/静态授权；
+- OIDC cache crate 只返回显式的 stale/unavailable 类型，不能把“忽略 freshness 的普通 restore”暴露为易误用
+  API；daemon 的 unavailable 标记、metrics 初值和后台重试必须有确定性单元测试与真实进程 E2E。
 
 ## 时间、请求与安全不变量
 
@@ -103,7 +123,8 @@ process segment。解析使用 checked arithmetic，PID 重用或字段缺失失
 - FD 峰值不超过基线 32，稳定末值不超过基线 4；线程峰值不超过基线 8，稳定末值不超过基线 2；
 - daemon CPU 总量除有效单调时长不超过单核 10%，计数回退只允许发生于已记录的进程重启；
 - `/proc/io` 计数单调，故障闭锁期间 cache 目录不得写；最终数据、cache、日志和证据字节不得超过计划上限；
-- 每轮资源基线、峰值、末值与线性斜率均进入报告。仅满足绝对上限但存在连续正漂移时仍失败。
+- 每轮资源基线、峰值、末值与线性斜率均进入报告。连续进程段至少 30 分钟时，排除前 5 分钟暖机后执行最小
+  二乘趋势判定，正向斜率不得超过 8 MiB/小时；样本不足必须显式记录 `insufficient_duration`，不能伪装为通过。
 
 smoke 使用相同资源采集和硬上限，但样本不足时把趋势判定标记为 `insufficient_duration`，不能据此关闭长稳漂移。
 
@@ -119,7 +140,9 @@ logs/daemon-000000.log
 report/FINAL.json
 ```
 
-计划通过 create-new、file sync 和 directory sync 发布。sample 以最多 60 个一批写入有界 segment；每段绑定
+计划通过 create-new、file sync 和 directory sync 发布。结束聚合前必须重新有界读取 `PLAN.json`、拒绝未知字段
+并复核其字节摘要和全部冻结字段；certification 测试进程还会独立复核当前 Git revision/tree/clean 状态、Rust
+1.98.1、GCC 14.2.0 及编译器原生目标，不能只信任 runner 环境。sample 以最多 60 个一批写入有界 segment；每段绑定
 format、run id、序号、前段 BLAKE3、计划摘要、阶段转移、请求直方图、指标、资源首末峰值、cache 摘要和 payload
 摘要。staging 完整回读后以 no-replace 方式安装并同步目录。聚合器按序有界读取，拒绝 gap、fork、重复、尾随、
 unknown format、摘要不符、非规范字段和目录未知成员；最终报告只能写到不存在的新路径。
@@ -140,6 +163,23 @@ harness。这个选择避免为了可恢复测试而创建新的长期私钥秘�
 
 小改动只运行所属模块和原 OIDC E2E；完成状态机/证据/runner 一个完整范围后再运行 strict Clippy、架构、正式
 文档和固定 GCC ARM64 workspace 交叉门禁。24 小时认证不在每次代码修改后重复，必须绑定冻结 clean commit。
+
+## 当前实现与验证状态
+
+实现已经交付独立 production runner、冻结计划、十阶段状态机、真实 TLS IdP、真实 daemon 重启、`/proc`
+资源观测及线性漂移判定、cache 树摘要、不可变摘要链 segment、失败 checkpoint、秘密扫描和只读最终聚合。
+首轮强制 stale restart/换钥，后续最多每小时重启、每四轮换钥，使功能覆盖与长进程观测兼得。runner 对一次
+Cargo JSON 制品流同时选择 daemon 与集成测试，避免两次 production feature 图构建引起的无效重编译。
+
+首个 120 秒 x86-64 持久盘 smoke 完成 1 个全周期、3 个 segment、131 个 sample，十阶段均有样本；授权、
+readiness、liveness 的 P99 分别为 1.6674、1.0868、0.3616 毫秒，两个 daemon 进程段的 FD/线程均无异常增长。
+该 run 在开发中的 dirty tree 上执行，因此报告固定为 `certified=false`，只证明 harness、生产行为修复和短时资源
+门禁，不关闭 24 小时或 ARM64 缺口。摘要和边界见[验证记录](../OIDC_WALL_CLOCK_SOAK_VERIFICATION.md)。
+
+这一 smoke 先后识别了三个问题：32 秒 stale 窗口缺少真实调度余量；陈旧且完整的 cache 在上游不可用时令
+daemon 启动退出；0700 私有根下的数据库普通子文件被误判为必须逐文件 0600。前者通过冻结 45 秒窗口修正测试
+设计；第二项按“已验证 cache 仅构造 unavailable authorizer”修复生产语义；第三项仍要求根目录私有且拒绝所有
+符号链接/特殊文件，同时按 Unix 目录遍历隔离语义接受根内普通文件。每一项均有确定性测试覆盖。
 
 ## 完成判据
 

@@ -212,6 +212,44 @@ fn policy_epoch_clock_and_staleness_rules_fail_closed() {
 }
 
 #[test]
+fn classified_restore_keeps_stale_material_in_an_unavailable_only_type() {
+    let root = persistent_temp();
+    let cache_path = root.path().join("cache");
+    let config = configuration(&cache_path, 17, "resource.read");
+    let algorithms = registry();
+    let prepared =
+        prepare_cache_record(&config, None, vec![material("first")], 10_000, &algorithms).unwrap();
+
+    assert!(matches!(
+        prepared
+            .record()
+            .restore_classified(&config, 13_599, &algorithms)
+            .unwrap(),
+        CacheTrustState::Fresh(_)
+    ));
+    let stale = match prepared
+        .record()
+        .restore_classified(&config, 13_600, &algorithms)
+        .unwrap()
+    {
+        CacheTrustState::Stale(value) => value,
+        CacheTrustState::Fresh(_) => panic!("stale boundary was classified as fresh"),
+    };
+    assert_eq!(
+        stale
+            .into_snapshot_for_unavailable_authorizer()
+            .policy_generation(),
+        17
+    );
+    assert!(
+        prepared
+            .record()
+            .restore_classified(&config, 9_999, &algorithms)
+            .is_err()
+    );
+}
+
+#[test]
 fn lock_permissions_unknown_entries_and_stale_staging_are_enforced() {
     let root = persistent_temp();
     let cache_path = root.path().join("cache");

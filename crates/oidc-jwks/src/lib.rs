@@ -41,6 +41,6 @@ pub const MAXIMUM_JWKS_BYTES: usize = 1_048_576;
 #[cfg(test)]
 mod tests;
 pub use cache::{
-    CachePublishPoint, CacheRecord, CacheStore, CachedIssuer, PreparedCacheRecord,
-    prepare_cache_record,
+    CachePublishPoint, CacheRecord, CacheStore, CacheTrustState, CachedIssuer, PreparedCacheRecord,
+    StaleCacheTrust, prepare_cache_record,
 };

@@ -7,7 +7,7 @@ use std::path::{Component, Path, PathBuf};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use cognivium_auth_token::SignatureAlgorithmRegistry;
+use cognivium_auth_token::{SignatureAlgorithmRegistry, TrustSnapshot};
 use cognivium_file_lock::{FileLockMode, OwnedFileLock};
 use serde_json::{Map, Value, json};
 
@@ -125,6 +125,47 @@ pub struct CacheRecord {
     seal: [u8; 32],
 }
 
+/// Result of validating cached trust material against the current policy and clock.
+pub enum CacheTrustState {
+    Fresh(ComposedTrust),
+    Stale(StaleCacheTrust),
+}
+
+impl fmt::Debug for CacheTrustState {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Fresh(trust) => formatter
+                .debug_tuple("Fresh")
+                .field(&trust.snapshot().policy_generation())
+                .finish(),
+            Self::Stale(trust) => formatter.debug_tuple("Stale").field(trust).finish(),
+        }
+    }
+}
+
+/// Fully validated but expired trust that may only seed an unavailable provider.
+pub struct StaleCacheTrust {
+    snapshot: TrustSnapshot,
+}
+
+impl StaleCacheTrust {
+    /// Consumes the cache material for a provider that must be marked unavailable
+    /// before it is published to any request-serving component.
+    #[must_use]
+    pub fn into_snapshot_for_unavailable_authorizer(self) -> TrustSnapshot {
+        self.snapshot
+    }
+}
+
+impl fmt::Debug for StaleCacheTrust {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("StaleCacheTrust")
+            .field("policy_generation", &self.snapshot.policy_generation())
+            .finish_non_exhaustive()
+    }
+}
+
 impl fmt::Debug for CacheRecord {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
@@ -178,18 +219,45 @@ impl CacheRecord {
         now_unix_seconds: u64,
         algorithms: &SignatureAlgorithmRegistry,
     ) -> Result<ComposedTrust, OidcError> {
+        match self.restore_classified(config, now_unix_seconds, algorithms)? {
+            CacheTrustState::Fresh(trust) => Ok(trust),
+            CacheTrustState::Stale(_) => Err(cache("OIDC cache is stale")),
+        }
+    }
+
+    /// Validates policy binding and all cached Discovery/JWKS material before
+    /// classifying freshness. Stale material remains wrapped so callers cannot
+    /// accidentally treat it as an ordinary available restore.
+    pub fn restore_classified(
+        &self,
+        config: &OidcConfig,
+        now_unix_seconds: u64,
+        algorithms: &SignatureAlgorithmRegistry,
+    ) -> Result<CacheTrustState, OidcError> {
+        if now_unix_seconds < self.validated_at_unix_seconds {
+            return Err(cache("OIDC cache clock moved backwards"));
+        }
+        let stale = now_unix_seconds - self.validated_at_unix_seconds
+            >= config.refresh().stale_if_error().as_secs();
+        let trust = self.restore_material(config, algorithms)?;
+        if stale {
+            Ok(CacheTrustState::Stale(StaleCacheTrust {
+                snapshot: trust.into_snapshot(),
+            }))
+        } else {
+            Ok(CacheTrustState::Fresh(trust))
+        }
+    }
+
+    fn restore_material(
+        &self,
+        config: &OidcConfig,
+        algorithms: &SignatureAlgorithmRegistry,
+    ) -> Result<ComposedTrust, OidcError> {
         if self.policy_epoch != config.policy_epoch()
             || &self.policy_digest != config.semantic_digest()
         {
             return Err(cache("OIDC cache does not match the configured policy"));
-        }
-        if now_unix_seconds < self.validated_at_unix_seconds
-            || now_unix_seconds - self.validated_at_unix_seconds
-                >= config.refresh().stale_if_error().as_secs()
-        {
-            return Err(cache(
-                "OIDC cache is stale or the wall clock moved backwards",
-            ));
         }
         let trust = validate_material(
             config,

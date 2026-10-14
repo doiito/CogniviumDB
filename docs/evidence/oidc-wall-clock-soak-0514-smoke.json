@@ -1,0 +1,81 @@
+{
+  "format": "cognivium.oidc-wall-clock-soak-summary.v1",
+  "scope": "development_smoke",
+  "passed": true,
+  "certified": false,
+  "source_revision": "29c41e3a2edbb346dea242b2aeaef6346926909c",
+  "source_tree": "e3df09075ad60ba1682c8e8de83f2f8eb12de147",
+  "source_dirty": true,
+  "architecture": "x86_64",
+  "filesystem": "ext2/ext3",
+  "elapsed_millis": 120024,
+  "completed_cycles": 1,
+  "segments": 3,
+  "samples": 131,
+  "phase_samples": {
+    "bootstrap": 1,
+    "conditional": 31,
+    "outage_fresh": 45,
+    "outage_stale": 2,
+    "failed_closed_hold": 4,
+    "restart_stale": 1,
+    "recovery": 1,
+    "key_overlap": 1,
+    "key_retired": 1,
+    "stable": 44
+  },
+  "latency_ns": {
+    "authorization_p99": 1667400,
+    "authorization_maximum": 2061300,
+    "readiness_p99": 1086800,
+    "readiness_maximum": 6982800,
+    "liveness_p99": 361600,
+    "liveness_maximum": 361601
+  },
+  "idp_requests": {
+    "discovery": 6,
+    "jwks": 6,
+    "unavailable": 21
+  },
+  "process_segments": [
+    {
+      "samples": 84,
+      "elapsed_millis": 77499,
+      "baseline_rss_bytes": 22228992,
+      "peak_rss_bytes": 23592960,
+      "final_rss_bytes": 23592960,
+      "baseline_file_descriptors": 13,
+      "peak_file_descriptors": 14,
+      "final_file_descriptors": 14,
+      "baseline_threads": 34,
+      "peak_threads": 34,
+      "final_threads": 34,
+      "cpu_ticks": 17,
+      "read_bytes": 0,
+      "write_bytes": 20480
+    },
+    {
+      "samples": 49,
+      "elapsed_millis": 42071,
+      "baseline_rss_bytes": 21217280,
+      "peak_rss_bytes": 23314432,
+      "final_rss_bytes": 23314432,
+      "baseline_file_descriptors": 14,
+      "peak_file_descriptors": 14,
+      "final_file_descriptors": 14,
+      "baseline_threads": 34,
+      "peak_threads": 34,
+      "final_threads": 34,
+      "cpu_ticks": 8,
+      "read_bytes": 0,
+      "write_bytes": 24576
+    }
+  ],
+  "raw_report_sha256": "32cacf0fcc7789b30dd99a983d4b17aa49a22f8d83b548a2cb1ac0e0d9b8d709",
+  "limitations": [
+    "dirty source tree",
+    "120-second smoke only",
+    "not an x86-64 24-hour certification",
+    "not an ARM64 native certification"
+  ]
+}

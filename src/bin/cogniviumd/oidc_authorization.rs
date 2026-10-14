@@ -6,8 +6,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use cognivium_auth_token::{SignatureAlgorithmRegistry, TrustSnapshot};
 use cognivium_oidc_jwks::{
-    CacheRecord, CacheStore, FreshnessWindow, InstrumentedOidcFetch, MAXIMUM_CA_BYTES,
-    MAXIMUM_CONFIG_BYTES, OidcConfig, OidcErrorKind, OidcFetch, OidcMetricSink,
+    CacheRecord, CacheStore, CacheTrustState, FreshnessWindow, InstrumentedOidcFetch,
+    MAXIMUM_CA_BYTES, MAXIMUM_CONFIG_BYTES, OidcConfig, OidcErrorKind, OidcFetch, OidcMetricSink,
     ProductionOidcFetch, RefreshBackoff, RefreshCoordinator,
 };
 use cogniviumdb::api::{
@@ -51,10 +51,11 @@ impl PreparedOidcAuthorization {
         let mut store = CacheStore::open_or_create(source.config.network().cache_directory())?;
         let now = unix_seconds()?;
         let current = store.current().cloned();
-        let cached = restore_fresh_cache(current.as_ref(), &source.config, now, &algorithms)?;
+        let cached = restore_cache(current.as_ref(), &source.config, now, &algorithms)?;
         let signed_metrics = Arc::new(SignedTokenMetricSink::default());
-        let (trust, initial_delay, startup_from_cache) = match cached {
-            Some(trust) => (trust, Duration::ZERO, true),
+        let (trust, initial_delay, startup_from_cache, startup_available) = match cached {
+            Some(RestoredCache::Fresh(trust)) => (trust, Duration::ZERO, true, true),
+            Some(RestoredCache::Stale(trust)) => (trust, Duration::ZERO, true, false),
             None => {
                 validate_transition(current.as_ref(), &source.config, store.root())?;
                 metrics.refresh_started();
@@ -80,7 +81,7 @@ impl PreparedOidcAuthorization {
                     record.validated_at_unix_seconds(),
                     changed,
                 );
-                (trust.into_snapshot(), initial_delay, false)
+                (trust.into_snapshot(), initial_delay, false, true)
             }
         };
         let initial_validated_at = store
@@ -90,19 +91,26 @@ impl PreparedOidcAuthorization {
         if startup_from_cache {
             metrics.initialize(policy_generation_of(&trust), initial_validated_at);
         }
-        let freshness = FreshnessWindow::open(
-            initial_validated_at,
-            now,
-            source.config.refresh().stale_if_error(),
-        )?;
+        let freshness = startup_available
+            .then(|| {
+                FreshnessWindow::open(
+                    initial_validated_at,
+                    now,
+                    source.config.refresh().stale_if_error(),
+                )
+            })
+            .transpose()?;
         let provider = signed_authorizer(trust, signed_metrics.clone())?;
         let policy_generation = provider.policy_generation();
         let controller = Arc::new(ReloadableAuthorizer::new(provider)?);
+        if !startup_available && !controller.mark_unavailable() {
+            return Err(boxed("OIDC stale cache could not be marked unavailable"));
+        }
         let authorizer: SharedAuthorizer = Arc::new(OidcMetricsAuthorizer {
             controller: controller.clone(),
             metrics: metrics.clone(),
         });
-        metrics.set_available(true);
+        metrics.set_available(startup_available);
         Ok(Self {
             authorizer,
             policy_generation,
@@ -229,7 +237,7 @@ struct ReloadPlan {
     metrics: Arc<OidcMetricSink>,
     source: SourceState,
     store: Arc<Mutex<CacheStore>>,
-    freshness: FreshnessWindow,
+    freshness: Option<FreshnessWindow>,
     freshness_started: Instant,
     configuration_poll_interval: Duration,
     initial_delay: Duration,
@@ -403,12 +411,14 @@ impl ReloadPlan {
                 "OIDC authorization availability recovered"
             );
         }
-        self.freshness = FreshnessWindow::open(
-            record.validated_at_unix_seconds(),
-            validated_at,
-            self.source.config.refresh().stale_if_error(),
-        )
-        .map_err(|_| RuntimeFailure::Fatal("freshness_window"))?;
+        self.freshness = Some(
+            FreshnessWindow::open(
+                record.validated_at_unix_seconds(),
+                validated_at,
+                self.source.config.refresh().stale_if_error(),
+            )
+            .map_err(|_| RuntimeFailure::Fatal("freshness_window"))?,
+        );
         self.freshness_started = Instant::now();
         self.metrics.cache_published();
         self.metrics.refresh_succeeded(
@@ -440,6 +450,7 @@ impl ReloadPlan {
     fn remaining_freshness(&self) -> Option<Duration> {
         let now = unix_seconds().ok()?;
         self.freshness
+            .as_ref()?
             .remaining(now, self.freshness_started.elapsed())
     }
 
@@ -584,12 +595,17 @@ fn load_source(
     })
 }
 
-fn restore_fresh_cache(
+enum RestoredCache {
+    Fresh(TrustSnapshot),
+    Stale(TrustSnapshot),
+}
+
+fn restore_cache(
     current: Option<&CacheRecord>,
     config: &OidcConfig,
     now: u64,
     algorithms: &SignatureAlgorithmRegistry,
-) -> Result<Option<TrustSnapshot>, Box<dyn Error>> {
+) -> Result<Option<RestoredCache>, Box<dyn Error>> {
     let Some(record) = current else {
         return Ok(None);
     };
@@ -602,13 +618,12 @@ fn restore_fresh_cache(
         validate_policy_epoch(record, config)?;
         return Ok(None);
     }
-    let age = now - record.validated_at_unix_seconds();
-    if age >= config.refresh().stale_if_error().as_secs() {
-        return Ok(None);
+    match record.restore_classified(config, now, algorithms)? {
+        CacheTrustState::Fresh(trust) => Ok(Some(RestoredCache::Fresh(trust.into_snapshot()))),
+        CacheTrustState::Stale(trust) => Ok(Some(RestoredCache::Stale(
+            trust.into_snapshot_for_unavailable_authorizer(),
+        ))),
     }
-    Ok(Some(
-        record.restore(config, now, algorithms)?.into_snapshot(),
-    ))
 }
 
 fn validate_transition(

@@ -1,6 +1,7 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 
+use cognivium_oidc_jwks::{CachedIssuer, prepare_cache_record};
 use cogniviumdb::api::ApiKeys;
 use serde_json::json;
 
@@ -49,6 +50,26 @@ fn configuration(cache: &Path, capability: &str) -> Vec<u8> {
             "purpose_required":false
         }]
     }))
+    .unwrap()
+}
+
+fn cached_issuer() -> CachedIssuer {
+    CachedIssuer::new(
+        "https://identity.example/tenant",
+        serde_json::to_vec(&json!({
+            "issuer":"https://identity.example/tenant",
+            "jwks_uri":"https://identity.example/keys"
+        }))
+        .unwrap(),
+        serde_json::to_vec(&json!({"keys":[{
+            "kty":"OKP", "crv":"Ed25519", "alg":"EdDSA", "kid":"stale-key",
+            "use":"sig", "key_ops":["verify"],
+            "x":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        }]}))
+        .unwrap(),
+        Some("\"discovery-stale\"".to_owned()),
+        Some("\"jwks-stale\"".to_owned()),
+    )
     .unwrap()
 }
 
@@ -129,4 +150,41 @@ fn oidc_metrics_wrapper_preserves_authorization_and_exports_fixed_metrics() {
     assert_eq!(snapshot.oidc_refresh_failures, 1);
     assert_eq!(snapshot.oidc_validated_at_unix_seconds, 1_000);
     assert_eq!(snapshot.oidc_consecutive_failures, 1);
+}
+
+#[test]
+fn stale_cache_can_only_seed_a_controller_marked_unavailable() {
+    let root = persistent_temp();
+    let cache = root.path().join("cache");
+    let algorithms = Arc::new(SignatureAlgorithmRegistry::production().unwrap());
+    let config = OidcConfig::from_json(
+        &configuration(&cache, "knowledge.read"),
+        algorithms.as_ref(),
+    )
+    .unwrap();
+    let prepared = prepare_cache_record(
+        &config,
+        None,
+        vec![cached_issuer()],
+        10_000,
+        algorithms.as_ref(),
+    )
+    .unwrap();
+    let restored = restore_cache(
+        Some(prepared.record()),
+        &config,
+        13_600,
+        algorithms.as_ref(),
+    )
+    .unwrap()
+    .unwrap();
+    let RestoredCache::Stale(snapshot) = restored else {
+        panic!("stale cache was restored as available");
+    };
+    let provider = signed_authorizer(snapshot, Arc::new(SignedTokenMetricSink::default())).unwrap();
+    let controller = ReloadableAuthorizer::new(provider).unwrap();
+    assert!(controller.is_available());
+    assert!(controller.mark_unavailable());
+    assert!(!controller.is_available());
+    assert!(!controller.mark_unavailable());
 }
