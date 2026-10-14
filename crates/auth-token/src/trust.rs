@@ -210,7 +210,7 @@ impl IssuerPolicy {
         let allowed_algorithms = parse_string_set(value, "algorithms", 8, 32)?;
         if allowed_algorithms
             .iter()
-            .any(|algorithm| !algorithms.contains(algorithm))
+            .any(|algorithm| !algorithms.supports(algorithm))
         {
             return Err(configuration("issuer enables an unregistered algorithm"));
         }

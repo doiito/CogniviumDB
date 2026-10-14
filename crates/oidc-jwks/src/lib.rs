@@ -1,0 +1,25 @@
+#![forbid(unsafe_code)]
+
+//! Bounded, provider-neutral OIDC Discovery and JWKS trust composition.
+//!
+//! Network transport and persistence are separate layers. This crate's first
+//! layer validates local policy, binds Discovery metadata, and composes key
+//! material through the existing signed-token verifier.
+
+mod compose;
+mod config;
+mod discovery;
+mod endpoint;
+mod error;
+
+pub use compose::{ComposedTrust, compose_trust};
+pub use config::{AddressScope, IssuerConfig, NetworkConfig, OidcConfig, RefreshConfig};
+pub use discovery::{DiscoveredJwks, validate_discovery};
+pub use error::{OidcError, OidcErrorKind};
+
+pub const MAXIMUM_CONFIG_BYTES: usize = 1_048_576;
+pub const MAXIMUM_DISCOVERY_BYTES: usize = 65_536;
+pub const MAXIMUM_JWKS_BYTES: usize = 1_048_576;
+
+#[cfg(test)]
+mod tests;

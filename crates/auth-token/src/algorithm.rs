@@ -74,7 +74,10 @@ impl SignatureAlgorithmRegistry {
             .parse_jwk(value)
     }
 
-    pub(crate) fn contains(&self, algorithm: &str) -> bool {
+    /// Reports whether an algorithm is explicitly registered. Callers use
+    /// this to reject trust policy before accepting any remote key material.
+    #[must_use]
+    pub fn supports(&self, algorithm: &str) -> bool {
         self.algorithms.contains_key(algorithm)
     }
 }

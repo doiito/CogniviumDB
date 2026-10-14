@@ -355,8 +355,8 @@ dependencies = [
  "base64 0.22.1",
  "blake3",
  "cognivium-credentials",
+ "cognivium-strict-json",
  "ring",
- "serde",
  "serde_json",
 ]
 
@@ -814,6 +814,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "cognivium-oidc-jwks"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "cognivium-auth-token",
+ "cognivium-strict-json",
+ "serde_json",
+ "url",
+]
+
+[[package]]
 name = "cognivium-ordered-statistics"
 version = "0.1.0"
 dependencies = [
@@ -1119,6 +1130,14 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "cognivium-strict-json"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
