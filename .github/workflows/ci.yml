@@ -88,6 +88,8 @@ jobs:
         run: ./scripts/test-publication-faults.sh
       - name: Verify fail-closed API key rotation and restart
         run: ./scripts/test-authorization-reload-e2e.sh
+      - name: Verify bounded OIDC TLS trust rotation and stale recovery
+        run: ./scripts/test-oidc-authorization-e2e.sh
       - name: Check out pinned previous writer for downgrade rejection
         uses: actions/checkout@v4
         with:

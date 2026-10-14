@@ -378,6 +378,58 @@ cogniviumd serve \
 
 轮换必须完整写入同目录私有临时文件、同步文件、原子 rename 到固定路径并同步父目录，且新内容的非零 `policy_generation` 必须严格递增。daemon 默认每秒检查一次，可配置为 250～300000 毫秒；请求热路径不读取文件。缺失、权限错误、半写、解析失败或代次不递增会立即令新业务请求返回可重试 503 `AUTHORIZATION_PROVIDER_UNAVAILABLE`，并让 readiness 返回 503；live 仍只表示进程存活。修复为最后良好内容或更高代完整快照后自动恢复。完整格式、拒绝顺序和未完成安全边界见 [ADR-0085](docs/adr/0085-extensible-request-authorization-boundary.md)；轮换合同见 [ADR-0506](docs/adr/0506-reloadable-authorization-snapshot-source.md)。
 
+需要由受管 OIDC issuer 远程轮换验证公钥时，使用第四个互斥入口：
+
+```bash
+cogniviumd serve \
+  --data-dir /srv/cognivium/data \
+  --oidc-authorization-file /run/secrets/cognivium-oidc.json \
+  --authorization-reload-interval-ms 1000
+```
+
+配置文件必须是绝对路径、非符号链接且权限精确为`0400`或`0600`。最小完整示例为：
+
+```json
+{
+  "format": "cognivium.authorization-oidc.v1",
+  "policy_epoch": 1,
+  "refresh": {
+    "minimum_seconds": 30,
+    "maximum_seconds": 300,
+    "stale_if_error_seconds": 3600,
+    "connect_timeout_millis": 1000,
+    "request_timeout_millis": 5000,
+    "failure_backoff_initial_millis": 500,
+    "failure_backoff_maximum_seconds": 60,
+    "failure_jitter_percent": 20,
+    "maximum_parallel_fetches": 4
+  },
+  "network": {
+    "address_scope": "public",
+    "cache_directory": "/var/lib/cognivium/oidc-cache"
+  },
+  "issuers": [{
+    "issuer": "https://identity.example/tenant",
+    "audiences": ["cogniviumdb"],
+    "algorithms": ["EdDSA"],
+    "maximum_lifetime_seconds": 300,
+    "clock_skew_seconds": 5,
+    "capability_ceiling": ["knowledge.read"],
+    "workspace_required": false,
+    "purpose_required": false
+  }]
+}
+```
+
+私网 issuer 必须显式使用`"address_scope":"private"`；私有 CA 通过同一`network`对象的
+`additional_root_ca_file`指向另一份绝对、私有、最大1 MiB的 PEM bundle。Discovery issuer 必须
+逐字节等于配置值；可选`jwks_uri`可进一步固定精确地址。`policy_epoch`只在本地授权策略变化时严格
+递增，纯远端换钥由耐久缓存自动分配单调 generation。未知`kid`不会触发网络，请求路径只读取不可变
+provider 快照。该入口只取得验证公钥，不实现登录或签发，也不会把任意 OIDC access token 自动变成
+Cognivium capability token；token 仍须满足现有 claims、audience、生命周期和 capability ceiling
+合同。完整设计与已验证边界见[ADR-0512](docs/adr/0512-bounded-remote-oidc-jwks-source.md)及
+[验证记录](docs/OIDC_AUTHORIZATION_SOURCE_VERIFICATION.md)。
+
 ## 工程质量
 
 [ADR-0057](docs/adr/0057-bounded-recovery-proof-and-streamed-replay.md) 将恢复对照拆成有界分页指纹、checkpoint 顺扫与两遍历史重放；[ADR-0058](docs/adr/0058-checkpoint-recovery-pack-and-wal-retention.md)进一步用顺序不可变 recovery pack 固定 `1..D`，WAL v3 只保留 `D+1..H`，并接入三方交叉证明、备份、旧/新根故障恢复和未引用文件回收。[恢复包验证记录](docs/RECOVERY_PACK_VERIFICATION.md)保留全部故障与性能证据；Engine State 等剩余 owner、真实 HDD、远端保留目标和双原生 CI 仍为未完成门禁，不代表全产品生产认证。

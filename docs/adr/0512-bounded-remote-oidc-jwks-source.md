@@ -188,10 +188,12 @@ MCP、C ABI、生产制品、物理 HDD、长稳和安全门禁只在本功能�
 私有配置与额外 CA 读取、TLS 1.3 production adapter、DNS 地址检查和固定、有界 200/304 获取、全
 issuer 原子候选、双槽代次账本、双时钟陈旧窗口、指数退避/确定性抖动、缓存先发布再切 provider、
 本地配置/CA 热更新、固定字段指标并入既有`/metrics`，请求授权路径不持有 fetcher。相关 crate 24 项、
-daemon 42 项、受影响授权 API 8 项通过，严格 Clippy 通过。
+daemon 42 项、受影响授权 API 8 项、testkit 43 项通过，真实TLS 1.3 production daemon E2E完成
+首启、304、换钥/撤旧、未知kid零网络、陈旧失败关闭/恢复、cache重启和秘密扫描；严格Clippy及规定
+GCC 14.2.0 ARM64全workspace交叉通过。详见[验证记录](../OIDC_AUTHORIZATION_SOURCE_VERIFICATION.md)。
 
-尚未关闭本 ADR 的 production TLS 进程 E2E、异常服务矩阵、性能/长稳/fuzz/Miri/ASan、ARM64 交叉与
-双原生架构证据；在这些硬门禁完成前不得把本项标记为 production complete。
+尚未关闭本 ADR 的异常真实TLS服务矩阵、性能/长稳/fuzz/Miri/ASan、原生ARM64运行与双原生架构
+证据；在这些硬门禁完成前不得把本项标记为 production complete。
 
 ## 非目标与开放项
 

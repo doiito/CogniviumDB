@@ -226,7 +226,7 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"
 rustix = { version = "1.1.4", features = ["fs", "process", "system"] }
 thiserror = "2.0.20"
-tokio = { version = "1.53.1", features = ["macros", "rt-multi-thread", "net", "signal", "sync", "time"] }
+tokio = { version = "1.53.1", features = ["io-util", "macros", "rt-multi-thread", "net", "signal", "sync", "time"] }
 tower = { version = "0.5.3", features = ["make", "util"] }
 tower-http = { version = "0.7.0", features = ["catch-panic", "request-id", "trace"] }
 tracing = "0.1.44"
@@ -302,8 +302,10 @@ cognivium-testkit = { path = "crates/testkit", optional = true }
 [dev-dependencies]
 base64 = "0.22.1"
 ring = "0.17.14"
+rcgen = "0.13.2"
 tempfile = "3.27.0"
 reqwest = { version = "0.13.4", default-features = false, features = ["json", "rustls"] }
+tokio-rustls = "0.26.5"
 cognivium-client = { path = "crates/client" }
 cognivium-testkit = { path = "crates/testkit" }
 fastembed = { version = "=7.1.0", default-features = false, features = ["ort-load-dynamic"] }

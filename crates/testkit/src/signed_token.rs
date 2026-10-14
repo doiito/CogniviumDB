@@ -15,6 +15,9 @@ const KEY_ID: &str = "signed-e2e-ed25519";
 pub struct TestIssuer {
     key: Ed25519KeyPair,
     generation: u64,
+    issuer: String,
+    audience: String,
+    key_id: String,
 }
 
 impl std::fmt::Debug for TestIssuer {
@@ -31,12 +34,29 @@ impl TestIssuer {
     /// Creates a new issuer from the operating-system random source.
     #[must_use]
     pub fn random(generation: u64) -> Self {
+        Self::random_for(generation, ISSUER, AUDIENCE, KEY_ID)
+    }
+
+    /// Creates an ephemeral issuer for a caller-owned HTTPS test endpoint.
+    #[must_use]
+    pub fn random_for(
+        generation: u64,
+        issuer: impl Into<String>,
+        audience: impl Into<String>,
+        key_id: impl Into<String>,
+    ) -> Self {
         assert_ne!(generation, 0, "test trust generation must be nonzero");
         let mut seed = [0_u8; 32];
         getrandom::fill(&mut seed).expect("operating-system random source");
         let key = Ed25519KeyPair::from_seed_unchecked(&seed).expect("Ed25519 seed");
         seed.fill(0);
-        Self { key, generation }
+        Self {
+            key,
+            generation,
+            issuer: issuer.into(),
+            audience: audience.into(),
+            key_id: key_id.into(),
+        }
     }
 
     #[must_use]
@@ -51,8 +71,8 @@ impl TestIssuer {
             "format": "cognivium.authorization-trust.v1",
             "policy_generation": self.generation,
             "issuers": [{
-                "issuer": ISSUER,
-                "audiences": [AUDIENCE],
+                "issuer": self.issuer,
+                "audiences": [self.audience],
                 "algorithms": ["EdDSA"],
                 "maximum_lifetime_seconds": 300,
                 "clock_skew_seconds": 5,
@@ -67,7 +87,7 @@ impl TestIssuer {
                 "purpose_required": false,
                 "jwks": {"keys": [{
                     "alg": "EdDSA",
-                    "kid": KEY_ID,
+                    "kid": self.key_id,
                     "kty": "OKP",
                     "crv": "Ed25519",
                     "x": URL_SAFE_NO_PAD.encode(self.key.public_key().as_ref()),
@@ -76,6 +96,12 @@ impl TestIssuer {
                 }]}
             }]
         })
+    }
+
+    /// Returns only the public JWKS served by an OIDC test endpoint.
+    #[must_use]
+    pub fn jwks(&self) -> Value {
+        self.trust()["issuers"][0]["jwks"].clone()
     }
 
     /// Signs a short-lived capability token using the current wall clock.
@@ -128,16 +154,16 @@ impl TestIssuer {
         expires_at: u64,
     ) -> BearerCredential {
         let header = URL_SAFE_NO_PAD.encode(
-            serde_json::to_vec(&json!({"alg":"EdDSA", "kid":KEY_ID, "typ":"at+jwt"}))
+            serde_json::to_vec(&json!({"alg":"EdDSA", "kid":self.key_id, "typ":"at+jwt"}))
                 .expect("serialize signed header"),
         );
         let mut token_id = [0_u8; 16];
         getrandom::fill(&mut token_id).expect("operating-system random source");
         let payload = URL_SAFE_NO_PAD.encode(
             serde_json::to_vec(&json!({
-                "iss": ISSUER,
+                "iss": self.issuer,
                 "sub": subject,
-                "aud": AUDIENCE,
+                "aud": self.audience,
                 "iat": issued_at,
                 "nbf": issued_at,
                 "exp": expires_at,
