@@ -5,6 +5,8 @@ use axum::extract::FromRequestParts;
 use axum::http::{HeaderMap, request::Parts};
 use serde::Serialize;
 
+use cognivium_transport_tls::{TransportPolicyDenial, TransportSession};
+
 use super::{ApiError, AppState};
 use crate::engine::{MemoryFeedbackPrincipal, now_millis};
 use crate::error::Error;
@@ -211,6 +213,31 @@ impl AuthorizedPrincipal {
     pub fn permits(&self, action: Action) -> bool {
         self.effective_capabilities & action.bit() != 0
     }
+
+    fn bind_transport(mut self, session: &TransportSession) -> Self {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(b"cognivium.authorization.transport.v1\0");
+        hasher.update(&self.context_digest);
+        hasher.update(&session.generation().to_le_bytes());
+        hasher.update(&[u8::from(session.is_mutual_tls())]);
+        if let Some(identity) = session.identity() {
+            hash_transport_field(&mut hasher, identity.as_str().as_bytes());
+        } else {
+            hash_transport_field(&mut hasher, &[]);
+        }
+        if let Some(fingerprint) = session.leaf_fingerprint() {
+            hash_transport_field(&mut hasher, fingerprint);
+        } else {
+            hash_transport_field(&mut hasher, &[]);
+        }
+        self.context_digest = *hasher.finalize().as_bytes();
+        self
+    }
+}
+
+fn hash_transport_field(hasher: &mut blake3::Hasher, value: &[u8]) {
+    hasher.update(&(value.len() as u64).to_le_bytes());
+    hasher.update(value);
 }
 
 impl fmt::Debug for AuthorizedPrincipal {
@@ -440,7 +467,7 @@ async fn extract_authorized_header(
                     {
                         Err(AuthorizationDenial::new(DenialReason::ConstraintDenied))
                     } else {
-                        Ok(principal)
+                        bind_transport(parts, state, action, principal)
                     }
                 }),
             Err(context_denial) => {
@@ -479,6 +506,36 @@ async fn extract_authorized_header(
             Err(denial.into_api_error())
         }
     }
+}
+
+fn bind_transport(
+    parts: &Parts,
+    state: &AppState,
+    action: Action,
+    principal: AuthorizedPrincipal,
+) -> Result<AuthorizedPrincipal, AuthorizationDenial> {
+    let Some(transport) = &state.transport else {
+        return Ok(principal);
+    };
+    let session = parts.extensions.get::<TransportSession>();
+    transport
+        .authorize(
+            session,
+            principal.tenant(),
+            principal.subject(),
+            action.as_str(),
+        )
+        .map_err(|denial| {
+            AuthorizationDenial::new(match denial {
+                TransportPolicyDenial::Unavailable | TransportPolicyDenial::StaleSession => {
+                    DenialReason::ProviderUnavailable
+                }
+                _ => DenialReason::ConstraintDenied,
+            })
+        })?;
+    let session =
+        session.ok_or_else(|| AuthorizationDenial::new(DenialReason::ConstraintDenied))?;
+    Ok(principal.bind_transport(session))
 }
 
 macro_rules! action_extractor {
@@ -627,7 +684,13 @@ async fn extract_authorized_pair(
         match RequestSecurityContext::from_headers(action, &parts.headers) {
             Ok(context) => state
                 .authorizer
-                .authorize_pair(initiator, approver, &context, now_ms),
+                .authorize_pair(initiator, approver, &context, now_ms)
+                .and_then(|(initiator, approver)| {
+                    Ok((
+                        bind_transport(parts, state, action, initiator)?,
+                        bind_transport(parts, state, action, approver)?,
+                    ))
+                }),
             Err(context_denial) => {
                 let neutral_context = RequestSecurityContext {
                     action,

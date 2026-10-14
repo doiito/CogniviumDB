@@ -40,6 +40,12 @@ mod secret_file;
 #[cfg(test)]
 #[path = "cogniviumd/sparse_options_tests.rs"]
 mod sparse_options_tests;
+#[path = "cogniviumd/tls_options.rs"]
+mod tls_options;
+#[path = "cogniviumd/tls_server.rs"]
+mod tls_server;
+#[path = "cogniviumd/tls_source.rs"]
+mod tls_source;
 
 use generation_options::GenerationOptions;
 use scrub_options::ScrubOptions;
@@ -197,6 +203,20 @@ mod cli_tests {
                     "--api-keys-file",
                     "/run/secrets/cognivium-api-keys",
                     "--api-keys-reload-interval-ms",
+                    interval,
+                ])
+                .is_err(),
+                "{interval}"
+            );
+        }
+        for interval in ["249", "300001"] {
+            assert!(
+                Cli::try_parse_from([
+                    "cogniviumd",
+                    "serve",
+                    "--api-keys",
+                    "key=tenant",
+                    "--tls-reload-interval-ms",
                     interval,
                 ])
                 .is_err(),
@@ -1323,6 +1343,8 @@ enum Command {
         data_dir: PathBuf,
         #[arg(long, env = "COGNIVIUM_LISTEN", default_value = "127.0.0.1:8080")]
         listen: SocketAddr,
+        #[command(flatten)]
+        tls: tls_options::TlsOptions,
         #[arg(
             long,
             env = "COGNIVIUM_API_KEYS",
@@ -1464,6 +1486,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Command::Serve {
             data_dir,
             listen,
+            tls,
             api_keys,
             api_keys_file,
             signed_token_trust_file,
@@ -1479,6 +1502,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             managed_replica,
             storage,
         } => {
+            let prepared_tls = tls.prepare(listen)?;
+            let transport_controller = prepared_tls
+                .as_ref()
+                .map(tls_source::PreparedTls::controller);
+            let tls_mode = prepared_tls.as_ref().map(tls_source::PreparedTls::mode);
             let authorization_reload_interval_ms = authorization_reload_interval_ms
                 .or(api_keys_reload_interval_ms)
                 .unwrap_or(1_000);
@@ -1548,12 +1576,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 })
             });
             let replica_readiness = Arc::new(AtomicBool::new(true));
-            let hot_router = HotRouter::new(api::router_with_authorizer_and_readiness(
-                database.clone(),
-                authorizer.clone(),
-                max_body_bytes,
-                replica_readiness.clone(),
-            ));
+            let router = match transport_controller.as_ref() {
+                Some(transport) => api::router_with_authorizer_readiness_and_transport(
+                    database.clone(),
+                    authorizer.clone(),
+                    max_body_bytes,
+                    replica_readiness.clone(),
+                    transport.clone(),
+                ),
+                None => api::router_with_authorizer_and_readiness(
+                    database.clone(),
+                    authorizer.clone(),
+                    max_body_bytes,
+                    replica_readiness.clone(),
+                ),
+            };
+            let hot_router = HotRouter::new(router);
             let replica_refresh = replica_service.map(|service| {
                 managed_replica::spawn(
                     service,
@@ -1572,6 +1610,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 )
             });
             let authorization_reload = authorization.spawn_reload();
+            let tls_reload = prepared_tls
+                .as_ref()
+                .map(tls_source::PreparedTls::spawn_reload);
             info!(
                 address = %listen,
                 architecture = std::env::consts::ARCH,
@@ -1636,14 +1677,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     metrics.discovery_attempts.saturating_add(metrics.jwks_attempts)
                 }),
                 legacy_owner_entries,
+                tls_enabled = transport_controller.is_some(),
+                tls_mode = ?tls_mode,
                 "CogniviumDB is ready"
             );
             // The active Router (and writable maintenance task when present)
             // own the serving reference. Do not pin generation zero forever.
             drop(database);
-            let result = axum::serve(listener, tower::make::Shared::new(hot_router))
-                .with_graceful_shutdown(shutdown_signal())
-                .await;
+            let result = match transport_controller {
+                Some(controller) => {
+                    tls_server::serve(listener, hot_router, controller, shutdown_signal()).await
+                }
+                None => {
+                    axum::serve(listener, tower::make::Shared::new(hot_router))
+                        .with_graceful_shutdown(shutdown_signal())
+                        .await
+                }
+            };
             if let Some(maintenance) = maintenance {
                 maintenance.abort();
             }
@@ -1652,6 +1702,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             if let Some(authorization_reload) = authorization_reload {
                 authorization_reload.abort();
+            }
+            if let Some(tls_reload) = tls_reload {
+                tls_reload.abort();
             }
             result?;
         }

@@ -47,6 +47,7 @@ gate_reject_matches 'architecture violation: a foundation crate depends on a con
   crates/auth-token/Cargo.toml \
   crates/credentials/Cargo.toml \
   crates/private-file/Cargo.toml \
+  crates/transport-tls/Cargo.toml \
   crates/common/Cargo.toml \
   crates/page-codec/Cargo.toml \
   crates/membership/Cargo.toml \
@@ -62,6 +63,7 @@ gate_reject_matches 'architecture violation: unsafe block in a safe foundation c
   crates/common \
   crates/credentials \
   crates/private-file \
+  crates/transport-tls \
   crates/auth-token \
   crates/integer-codec \
   crates/page-codec \
@@ -112,6 +114,10 @@ gate_reject_matches 'architecture violation: credential core depends on a networ
 gate_reject_matches 'architecture violation: private-file core depends on a network or application layer' \
   -n '^(cogniviumdb|cognivium-client|cognivium-mcp|reqwest|tokio|axum|actix-web)[[:space:]]*=' \
   crates/private-file/Cargo.toml
+
+gate_reject_matches 'architecture violation: transport TLS core depends on an application or HTTP client layer' \
+  -n '^(cogniviumdb|cognivium-client|cognivium-mcp|reqwest|axum|actix-web)[[:space:]]*=' \
+  crates/transport-tls/Cargo.toml
 
 gate_reject_matches 'architecture violation: sparse document reuse must remain producer-neutral' \
   -n 'cognivium-learned-sparse-fastembed|cognivium-learned-sparse-model|cognivium-storage-|^ort[[:space:]]*=|^fastembed[[:space:]]*=' \

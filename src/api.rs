@@ -17,6 +17,8 @@ use tower_http::catch_panic::CatchPanicLayer;
 use tower_http::trace::TraceLayer;
 use uuid::Uuid;
 
+use cognivium_transport_tls::{ReloadableTls, TransportMetricSnapshot};
+
 use crate::engine::{Database, now_millis};
 use crate::error::Error;
 use crate::model::*;
@@ -59,6 +61,7 @@ pub(crate) struct AppState {
     retention_sessions: retention::catch_up::SessionManager,
     pub(crate) db: Arc<Database>,
     pub(crate) authorizer: SharedAuthorizer,
+    pub(crate) transport: Option<Arc<ReloadableTls>>,
     readiness: Option<Arc<AtomicBool>>,
     pub(crate) max_body_bytes: usize,
 }
@@ -72,7 +75,7 @@ pub fn router_with_authorizer(
     authorizer: SharedAuthorizer,
     max_body_bytes: usize,
 ) -> Router {
-    router_with_optional_readiness(db, authorizer, max_body_bytes, None)
+    router_with_optional_security(db, authorizer, max_body_bytes, None, None)
 }
 
 pub fn router_with_readiness(
@@ -90,19 +93,37 @@ pub fn router_with_authorizer_and_readiness(
     max_body_bytes: usize,
     readiness: Arc<AtomicBool>,
 ) -> Router {
-    router_with_optional_readiness(db, authorizer, max_body_bytes, Some(readiness))
+    router_with_optional_security(db, authorizer, max_body_bytes, Some(readiness), None)
 }
 
-fn router_with_optional_readiness(
+pub fn router_with_authorizer_readiness_and_transport(
+    db: Arc<Database>,
+    authorizer: SharedAuthorizer,
+    max_body_bytes: usize,
+    readiness: Arc<AtomicBool>,
+    transport: Arc<ReloadableTls>,
+) -> Router {
+    router_with_optional_security(
+        db,
+        authorizer,
+        max_body_bytes,
+        Some(readiness),
+        Some(transport),
+    )
+}
+
+fn router_with_optional_security(
     db: Arc<Database>,
     authorizer: SharedAuthorizer,
     max_body_bytes: usize,
     readiness: Option<Arc<AtomicBool>>,
+    transport: Option<Arc<ReloadableTls>>,
 ) -> Router {
     let state = AppState {
         retention_sessions: Default::default(),
         db,
         authorizer,
+        transport,
         readiness,
         max_body_bytes,
     };
@@ -295,7 +316,13 @@ async fn ready(State(state): State<AppState>) -> Response {
         .is_none_or(|ready| ready.load(Ordering::Acquire));
     match metrics {
         Ok(metrics)
-            if state.db.is_ready() && generation_ready && state.authorizer.is_available() =>
+            if state.db.is_ready()
+                && generation_ready
+                && state.authorizer.is_available()
+                && state
+                    .transport
+                    .as_ref()
+                    .is_none_or(|transport| transport.is_available()) =>
         {
             (
                 StatusCode::OK,
@@ -325,6 +352,7 @@ async fn metrics(
     Ok(Json(MetricsResponse {
         database: state.db.metrics()?,
         authorization: state.authorizer.metrics(),
+        transport: state.transport.as_ref().map(|value| value.metrics()),
     }))
 }
 
@@ -1329,6 +1357,8 @@ struct MetricsResponse {
     #[serde(flatten)]
     database: crate::engine::MetricsSnapshot,
     authorization: AuthorizationMetrics,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    transport: Option<TransportMetricSnapshot>,
 }
 
 #[derive(Debug, Serialize)]
@@ -1351,6 +1381,7 @@ mod tests {
     mod authorization_reload_tests;
     mod index_idempotency_tests;
     mod retrieval_budget_tests;
+    mod transport_tests;
     mod ttl_authorization_tests;
 
     const EXPLAIN_QUERY: &str =
