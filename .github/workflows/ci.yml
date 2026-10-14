@@ -90,6 +90,8 @@ jobs:
         run: ./scripts/test-authorization-reload-e2e.sh
       - name: Verify bounded OIDC TLS trust rotation and stale recovery
         run: ./scripts/test-oidc-authorization-e2e.sh
+      - name: Verify OIDC maximum-scale resource and unknown-kid bounds
+        run: ./scripts/test-oidc-nonfunctional.sh
       - name: Check out pinned previous writer for downgrade rejection
         uses: actions/checkout@v4
         with:

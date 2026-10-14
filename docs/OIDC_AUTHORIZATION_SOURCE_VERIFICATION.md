@@ -3,7 +3,7 @@
 - 日期：2026-10-14
 - 设计：[ADR-0512](adr/0512-bounded-remote-oidc-jwks-source.md)
 - 实现提交基线：`d7c00aa9`及其后本验证批次
-- 状态：scoped production E2E 与 ARM64 交叉门禁通过；完整产品 production certification 未完成
+- 状态：scoped production E2E、最大配置非功能门禁与 ARM64 交叉门禁通过；完整产品 production certification 未完成
 
 ## 已验证实现
 
@@ -29,19 +29,30 @@ cache、调度和固定指标拆成独立模块。daemon 的第四授权源通�
 - `cognivium-testkit`：43/43通过；随机测试issuer不暴露私钥；
 - OIDC integration：最终production组合2/2通过，34.43秒；第一项覆盖daemon完整生命周期，第二项
   通过相同TLS服务和production fetch/coordinator覆盖传输、绑定与公钥拒绝矩阵；
-- daemon、OIDC crate和integration test的`-D warnings`严格Clippy通过；架构、正式文档与diff门禁通过；
+- OIDC最大配置非功能门禁：production profile 1/1通过，1.73秒；32个issuer、8并发、20轮共
+  1,280次Discovery/JWKS fetch，首轮64次200、后续1,216次304，cache sequence精确到20且
+  generation保持1；刷新P50/P95/P99为70.086/101.195/103.552毫秒，峰值RSS增量299,008字节，
+  FD为7→7；10,000次未知`kid`共31.640毫秒且fetch增量为0；
+- daemon、OIDC crate和两类integration test的`-D warnings`严格Clippy通过；架构、正式文档与diff门禁通过；
 - `/base-devp/rust-builder-linux-musl-14.2.0`的GCC 14.2.0执行ARM64全workspace、all-targets、
-  all-features交叉检查通过，58.89秒。该结果只证明交叉可编译，不冒充原生ARM64执行。
+  all-features最新交叉检查通过，45.47秒。该结果只证明交叉可编译，不冒充原生ARM64执行。
 
 production E2E经制品解析器取得`target/production/cogniviumd`，本次SHA-256为
 `ebd286a7a0481d7bed2ba144cc1dd93b1eaed3fb21103f886301a615ee1d00e6`。临时CA与Ed25519签名密钥
 均在进程内随机生成，不写入仓库；功能文件、cache、数据库与日志位于项目持久盘
 `target/oidc-production-e2e`，未使用`/tmp` tmpfs充当存储证据。
 
+最大配置门禁经同一制品解析器取得production-profile integration test，SHA-256为
+`362b0ea8ba3b7a8c356b6b2b78342b169e2d347277cfbc66c8c9705c055b0335`。双槽发布目录位于项目持久盘
+`target/oidc-nonfunctional`；测试硬拒绝相对路径和任何`/tmp`路径。刷新P99硬上限为2秒、RSS增量
+上限96 MiB、unknown-kid总耗时上限5秒，FD结束值不得超过基线2个；所有实测均通过且并发峰值
+精确为配置上限8。该门禁验证状态机、耐久发布和请求路径资源边界，不冒充公网TLS延迟SLA。
+
 核心命令：
 
 ```bash
 ./scripts/test-oidc-authorization-e2e.sh
+./scripts/test-oidc-nonfunctional.sh
 ./scripts/check-arm64-cross.sh
 cargo test --bin cogniviumd -- --test-threads=1
 cargo test -p cognivium-oidc-jwks -- --test-threads=1
@@ -74,6 +85,7 @@ cargo clippy --test oidc_authorization_e2e --all-features -- -D warnings
 
 ## 尚未关闭
 
-尚需完成32 issuer资源上限、持续失败CPU/RSS/FD与延迟消融、长时间fuzz/Miri/ASan、原生ARM64运行及
-双原生TLS/cache/换钥E2E。也未替代入站TLS/mTLS、KMS/HSM、外部不可变审计、WORM、break-glass、
-完整L3与全产品长稳；`execution_ready=false`。
+32 issuer最大配置、成功轮次资源上限和unknown-kid放大门禁已经关闭。尚需完成持续失败长稳的
+CPU/RSS/FD与退避延迟消融、静态trust对照、长时间fuzz/Miri/ASan、原生ARM64运行及双原生
+TLS/cache/换钥E2E。也未替代入站TLS/mTLS、KMS/HSM、外部不可变审计、WORM、break-glass、完整L3
+与全产品长稳；`execution_ready=false`。

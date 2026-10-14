@@ -1,6 +1,6 @@
 # ADR-0512：有界远程 OIDC Discovery 与 JWKS 授权来源
 
-- 日期：2026-10-14；状态：Partially implemented / daemon scoped gates passed
+- 日期：2026-10-14；状态：Partially implemented / daemon scoped and maximum-scale gates passed
 - 承接：ADR-0506、ADR-0507、ADR-0510、ADR-0511
 - 范围：管理员显式准入的 OIDC issuer、Discovery/JWKS 获取、耐久缓存、后台刷新和授权快照发布
 - 不改变：token 签发、登录/授权流程、数据库格式、业务 HTTP 协议、SDK API 或请求路径验签语义
@@ -194,7 +194,10 @@ daemon 42 项、受影响授权 API 8 项、testkit 43 项通过，真实TLS 1.3
 证书主机名和TLS 1.2-only；严格Clippy及规定GCC 14.2.0 ARM64全workspace交叉通过。详见
 [验证记录](../OIDC_AUTHORIZATION_SOURCE_VERIFICATION.md)。
 
-尚未关闭本 ADR 的32 issuer资源/性能、持续失败长稳、fuzz/Miri/ASan、原生ARM64运行与双原生
+production profile最大配置门禁又以32 issuer、8并发、20轮和1,280次fetch验证首轮200、后续304、
+cache sequence连续且generation不漂移；刷新P99为103.552毫秒，RSS峰值增量299,008字节、FD 7→7，
+10,000次未知`kid`共31.640毫秒且网络增量为零。测试制品和双槽cache均位于项目持久盘，脚本拒绝
+`/tmp`。尚未关闭本 ADR 的持续失败长稳与静态trust对照、fuzz/Miri/ASan、原生ARM64运行与双原生
 架构证据；在这些硬门禁完成前不得把本项标记为 production complete。
 
 ## 非目标与开放项

@@ -193,7 +193,8 @@ learned-sparse External run reader现使用纳入merge峰值计划的配置化�
 在同一真实production daemon及六条DeletionRecord上完成建立/重放/解除/重放，并在中点TERM
 重启后继续验证全局提交序号、最小权限、audit和统一秘密扫描；完整客户端、MCP回归及规定
 GCC 14.2.0 ARM64 workspace交叉均通过，见[五语言验证](docs/SIGNED_SDK_GOVERNANCE_VERIFICATION.md)。
-TLS/mTLS、远程OIDC、原生ARM64运行、物理HDD、完整L3及全产品生产就绪仍保持开放。
+远程OIDC的scoped production E2E与32 issuer最大配置门禁已经通过；持续失败长稳、双原生运行、
+TLS/mTLS、物理HDD、完整L3及全产品生产就绪仍保持开放。
 
 [ADR-0338](docs/adr/0338-mcp-coverage-guided-fuzzing.md)又把MCP生产line-length状态机和迭代JSON validator直接接入
 钉住工具链的ASan coverage-guided fuzz。绑定干净提交的本地x86-64有限campaign共2,000,000次、
