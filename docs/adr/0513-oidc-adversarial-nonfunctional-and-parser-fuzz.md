@@ -145,3 +145,11 @@ run，因此LSan、双原生和长期门禁仍开放，本ADR保持Partial。
 远程LSan预检实际发现`nightly-2026-09-03`对应commit `2e2b193f8`，并非既有证据绑定的
 `a69a63265`；固定日期已纠正为`nightly-2026-09-04`且继续精确核对完整commit和LLVM，没有通过放宽
 身份检查掩盖配置错误。
+
+本机ptrace限制无法执行的LSan已转到低负载原生x86-64云主机：clean提交`4ca0c5ec`通过GCC 14.2.0
+隔离容器运行相同三个target各100,000次，总计300,000次、`leak_detection=true`、零sanitizer错误和
+零artifact。coverage edges为1,258/2,422/2,196，features为3,581/5,211/4,798，进程树峰值RSS为
+617,756/863,032/944,920 KiB，均低于2 GiB限制。报告确认ext4、native x86-64、clean tree且无dirty
+override；[原始证据](../performance-reports/2026-10-14-authorization-parser-fuzz-x86-64-lsan.json)
+SHA-256为`7b199f3cfd1997ee0cfa96b86827317a6beeff3cf355c1122afca001b30a360e`。该结果关闭x86-64有限
+LSan，不替代ARM64 LSan、每target 10,000,000次定时run或长期campaign。

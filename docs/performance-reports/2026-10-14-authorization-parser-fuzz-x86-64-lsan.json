@@ -1,0 +1,118 @@
+{
+  "environment": {
+    "architecture": "x86_64",
+    "cargo_fuzz": "cargo-fuzz 0.13.2",
+    "filesystem": "ext4",
+    "fuzz_toolchain": "nightly-2026-09-04",
+    "platform": "Linux-6.1.0-42-amd64-x86_64-with-glibc2.36",
+    "run_root": "/work/target/remote-authorization-fuzz-lsan-4ca0c5ec-r3",
+    "rustc_verbose": [
+      "rustc 1.100.0-nightly (a69a63265 2026-09-03)",
+      "binary: rustc",
+      "commit-hash: a69a63265cfd9e006d43137f98301b8d274ad4c9",
+      "commit-date: 2026-09-03",
+      "host: x86_64-unknown-linux-gnu",
+      "release: 1.100.0-nightly",
+      "LLVM version: 23.1.1"
+    ]
+  },
+  "failure_artifact_count": 0,
+  "fuzz_lock_sha256": "8d3fc30a793bc8c2933571de0082200d8908548322adcd70ae3f0259ff830487",
+  "parameters": {
+    "leak_detection": true,
+    "maximum_input_bytes": 1048576,
+    "rss_limit_mb": 2048,
+    "runs_per_target": 100000,
+    "sanitizer": "address",
+    "timeout_seconds": 5
+  },
+  "schema_version": 1,
+  "scope": "finite single-native campaign; not long-duration or dual-native certification by itself",
+  "source": {
+    "caller_gitignore_present": false,
+    "changes_except_caller_gitignore": [],
+    "clean_except_caller_gitignore": true,
+    "commit": "4ca0c5ece9f08c3e6784370757988ca322598753",
+    "dirty_override": false
+  },
+  "status": "passed",
+  "targets": [
+    {
+      "committed_seed_corpus": {
+        "bytes": 117,
+        "files": 3,
+        "sha256": "2575d7b51c8e2fda714ed06cc8cab66e344562b62f88e3a0c6213106a0ae52dc"
+      },
+      "coverage_edges": 1258,
+      "coverage_features": 3581,
+      "elapsed_seconds": 124.10583531111479,
+      "executions": 100000,
+      "failure_artifacts": [],
+      "final_corpus": {
+        "bytes": 24645,
+        "files": 775,
+        "sha256": "b575b8781d318f47b850fe8db3b1e3d74dfa128037acb7be0cf0d0baba286ba3"
+      },
+      "libfuzzer_reported_corpus_bytes": "24Kb",
+      "libfuzzer_reported_corpus_files": 777,
+      "log_sha256": "4a75d727494cf2cc4944bf8ad27d3c918eb94f265df97bbd19a198328e6d727f",
+      "name": "auth-token-parsing",
+      "peak_process_tree_resident_kib": 617756,
+      "rss_poll_interval_ms": 10,
+      "seed": 20261014,
+      "time_report_sha256": "6a6f691652dbed6fc81357e6741912e029b563e74d68a4fa8a9047ec953ba797"
+    },
+    {
+      "committed_seed_corpus": {
+        "bytes": 940,
+        "files": 4,
+        "sha256": "f7f166bbb06124dad5651c8c020200b4fb37f7d63a0f5c21f64c3af491e0e3a2"
+      },
+      "coverage_edges": 2422,
+      "coverage_features": 5211,
+      "elapsed_seconds": 5.127840980887413,
+      "executions": 100000,
+      "failure_artifacts": [],
+      "final_corpus": {
+        "bytes": 134035,
+        "files": 725,
+        "sha256": "526a9959896c61362d5bee2376cdad585c35bd2095c0fd7724de13585b3d8e1d"
+      },
+      "libfuzzer_reported_corpus_bytes": "130Kb",
+      "libfuzzer_reported_corpus_files": 729,
+      "log_sha256": "fb967b85ca13a1ee42278f8ac2402d24bdb4148d2de9835b46780b86df1ac232",
+      "name": "oidc-config-discovery",
+      "peak_process_tree_resident_kib": 863032,
+      "rss_poll_interval_ms": 10,
+      "seed": 20261015,
+      "time_report_sha256": "38052488ec740a3fc3e3bc0ce8765249d3ecd6fe8cdbe520a790750e645cecfd"
+    },
+    {
+      "committed_seed_corpus": {
+        "bytes": 1634,
+        "files": 7,
+        "sha256": "e41733a03d77ef873c714e8f39f6d02b095acd1f3ba135ff08e6a073573ec2e2"
+      },
+      "coverage_edges": 2196,
+      "coverage_features": 4798,
+      "elapsed_seconds": 5.9188931584358215,
+      "executions": 100000,
+      "failure_artifacts": [],
+      "final_corpus": {
+        "bytes": 87206,
+        "files": 650,
+        "sha256": "91b1dc86d8928ac5a96c318d73384c2d63c088c23dcb129698c679fb262b10d7"
+      },
+      "libfuzzer_reported_corpus_bytes": "85Kb",
+      "libfuzzer_reported_corpus_files": 652,
+      "log_sha256": "e9bb6ba8031769e0c08747cfb5d4cd30dfbd7f648cc613eb08e3d3c84488ae49",
+      "name": "oidc-jwks-cache",
+      "peak_process_tree_resident_kib": 944920,
+      "rss_poll_interval_ms": 10,
+      "seed": 20261016,
+      "time_report_sha256": "6f3a306054d9f8bae33c8f07845db116d758d55b0a7e010e4f06cf6b4ff88a97"
+    }
+  ],
+  "test_name": "authorization_parser_coverage_guided_fuzz",
+  "total_executions": 300000
+}

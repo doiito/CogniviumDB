@@ -3,7 +3,7 @@
 - 日期：2026-10-14
 - 设计：[ADR-0512](adr/0512-bounded-remote-oidc-jwks-source.md)
 - 实现提交基线：`d7c00aa9`及其后本验证批次
-- 状态：scoped production E2E、确定性非功能、clean有限ASan、Miri与ARM64交叉门禁通过；完整产品 production certification 未完成
+- 状态：scoped production E2E、确定性非功能、clean有限ASan/x86-64 LSan、Miri与ARM64交叉门禁通过；完整产品 production certification 未完成
 
 ## 已验证实现
 
@@ -50,6 +50,12 @@ cache、调度和固定指标拆成独立模块。daemon 的第四授权源通�
   freshness/backoff 2/2通过，[原始证据](evidence/oidc-miri-ee9e049a.json)SHA-256为
   `53e9e6f88768a6bc13559ec54f2adc41f20814bc05fac0910004d1176f857ca7`；执行root位于项目持久盘并
   隔离XDG、ccache和target。双原生每周ASan+LSan/Miri workflow已接线但尚无实际成功run；
+- x86-64有限LSan：本机ptrace限制下转到低负载原生x86-64云主机，在GCC 14.2.0隔离容器和ext4
+  持久目录运行clean提交`4ca0c5ec`；三个target各100,000次、总300,000次，`leak_detection=true`、
+  coverage edges为1,258/2,422/2,196、features为3,581/5,211/4,798、进程树峰值RSS为
+  617,756/863,032/944,920 KiB，零sanitizer错误和零failure artifact；
+  [原始报告](performance-reports/2026-10-14-authorization-parser-fuzz-x86-64-lsan.json)SHA-256为
+  `7b199f3cfd1997ee0cfa96b86827317a6beeff3cf355c1122afca001b30a360e`；
 - daemon、OIDC crate和三类integration test的`-D warnings`严格Clippy通过；架构、正式文档与diff门禁通过；
 - `/base-devp/rust-builder-linux-musl-14.2.0`的GCC 14.2.0执行ARM64全workspace、all-targets、
   all-features最新交叉检查通过。该结果只证明交叉可编译，不冒充原生ARM64执行。
@@ -112,7 +118,7 @@ cargo clippy --test oidc_authorization_e2e --all-features -- -D warnings
 ## 尚未关闭
 
 32 issuer最大配置、成功轮次资源上限、10,000轮确定性失败资源/cache不变性、虚拟退避、静态trust
-对照、unknown-kid放大门禁、本机Miri适用范围和clean有限ASan campaign已经关闭。双原生workflow
-接线已完成，但默认LSan、实际x86-64/ARM64定时run和真实wall-clock持续失败daemon长稳尚未关闭；
+对照、unknown-kid放大门禁、本机Miri适用范围、clean有限ASan和x86-64有限LSan campaign已经关闭。
+双原生workflow接线已完成，但ARM64 LSan、实际x86-64/ARM64定时长期run和真实wall-clock持续失败daemon长稳尚未关闭；
 也尚需双原生TLS/cache/换钥E2E。以上不替代入站TLS/mTLS、KMS/HSM、外部
 不可变审计、WORM、break-glass、完整L3与全产品长稳；`execution_ready=false`。
