@@ -55,6 +55,9 @@ TokenProvider/OIDC刷新另按原远程OIDC单元设计，不把一次固定toke
 
 ## C：MCP服务端私有审批broker
 
+本节的模块、文件格式、规范摘要、失败语义和验证门禁由
+[ADR-0509](0509-mcp-private-approval-broker.md)进一步冻结；实现不得另行缩小该合同。
+
 当前只实现stdio。依据[MCP授权边界](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization)
 与[安全实践](https://modelcontextprotocol.io/specification/2026-07-28/basic/security_best_practices)，
 凭证在server运行环境/私有来源中提供；不在tool arguments、`_meta`、form elicitation或
