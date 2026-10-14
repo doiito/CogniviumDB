@@ -15,7 +15,8 @@ ARM64 各自不少于 24 小时的 clean-commit 原生运行仍为硬门禁，�
 - 共通测试模块统一 TLS 1.3 IdP、production daemon 生命周期、探针、token/配置和私有文件发布；原 E2E 只保留
   场景编排与业务断言。
 - 长稳状态机覆盖 bootstrap、304、fresh outage、stale close、failed-closed hold、stale restart、recovery、
-  key overlap、key retirement 和 stable；unknown `kid` 不得引起远端 fetch。
+  key overlap、key retirement 和 stable；每轮同时等待新的 304、refresh success 与 cache publication，防止在
+  慢盘 fsync 尚未完成时注入故障；unknown `kid` 不得引起远端 fetch。
 - 证据控制面使用冻结 `PLAN.json`、有界摘要链 segment、create-new/no-replace、文件与目录同步、只读重聚合、
   最终报告延迟发布和失败 checkpoint；最终聚合会重读并复核冻结计划，未知字段失败关闭；cache 文件名、长度和
   BLAKE3 在故障窗口逐字节绑定。

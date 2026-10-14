@@ -151,6 +151,14 @@ async fn production_tls_oidc_rotation_staleness_recovery_and_restart() {
                 .as_u64()
                 .unwrap_or(0)
                 >= 1
+            && body["authorization"]["oidcRefreshSuccesses"]
+                .as_u64()
+                .unwrap_or(0)
+                >= 1
+            && body["authorization"]["oidcCachePublications"]
+                .as_u64()
+                .unwrap_or(0)
+                >= 1
         {
             break;
         }

@@ -242,6 +242,8 @@ impl<'a> Observer<'a> {
             .await?;
         let baseline_discovery = metric(&baseline, "oidcDiscoveryNotModified")?;
         let baseline_jwks = metric(&baseline, "oidcJwksNotModified")?;
+        let baseline_refresh = metric(&baseline, "oidcRefreshSuccesses")?;
+        let baseline_publication = metric(&baseline, "oidcCachePublications")?;
         loop {
             tokio::time::sleep(Duration::from_millis(
                 self.evidence.plan().sample_interval_millis,
@@ -257,6 +259,8 @@ impl<'a> Observer<'a> {
                 .await?;
             if metric(&body, "oidcDiscoveryNotModified")? > baseline_discovery
                 && metric(&body, "oidcJwksNotModified")? > baseline_jwks
+                && metric(&body, "oidcRefreshSuccesses")? > baseline_refresh
+                && metric(&body, "oidcCachePublications")? > baseline_publication
             {
                 return Ok(());
             }
