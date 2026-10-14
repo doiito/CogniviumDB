@@ -8,10 +8,17 @@ description = "Bounded remote OIDC Discovery and JWKS source for CogniviumDB"
 
 [dependencies]
 cognivium-auth-token = { path = "../auth-token" }
+cognivium-file-lock = { path = "../file-lock" }
+cognivium-private-file = { path = "../private-file" }
 cognivium-strict-json = { path = "../strict-json" }
+base64 = "0.22.1"
 blake3 = "1.8.5"
+rustix = { version = "1.1.4", features = ["fs"] }
 serde_json = "1.0.151"
 url = "2.5.8"
+
+[dev-dependencies]
+tempfile = "3.27.0"
 
 [lints]
 workspace = true

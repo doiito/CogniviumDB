@@ -817,10 +817,15 @@ dependencies = [
 name = "cognivium-oidc-jwks"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "blake3",
  "cognivium-auth-token",
+ "cognivium-file-lock",
+ "cognivium-private-file",
  "cognivium-strict-json",
+ "rustix",
  "serde_json",
+ "tempfile",
  "url",
 ]
 

@@ -7,6 +7,7 @@ pub enum OidcErrorKind {
     Discovery,
     Jwks,
     Composition,
+    Cache,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -58,4 +59,8 @@ pub(crate) const fn jwks(message: &'static str) -> OidcError {
 
 pub(crate) const fn composition(message: &'static str) -> OidcError {
     OidcError::new(OidcErrorKind::Composition, message)
+}
+
+pub(crate) const fn cache(message: &'static str) -> OidcError {
+    OidcError::new(OidcErrorKind::Cache, message)
 }

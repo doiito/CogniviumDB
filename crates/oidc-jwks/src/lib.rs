@@ -6,6 +6,7 @@
 //! layer validates local policy, binds Discovery metadata, and composes key
 //! material through the existing signed-token verifier.
 
+mod cache;
 mod compose;
 mod config;
 mod discovery;
@@ -23,3 +24,7 @@ pub const MAXIMUM_JWKS_BYTES: usize = 1_048_576;
 
 #[cfg(test)]
 mod tests;
+pub use cache::{
+    CachePublishPoint, CacheRecord, CacheStore, CachedIssuer, PreparedCacheRecord,
+    prepare_cache_record,
+};
