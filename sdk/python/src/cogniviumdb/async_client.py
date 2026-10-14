@@ -26,6 +26,7 @@ from .endpoint import (
     Endpoint,
     delete_memory,
     establish_deletion_hold,
+    get_deletion_record,
     get_memory_consolidation,
     get_memory_feedback,
     list_memories,
@@ -760,6 +761,18 @@ class AsyncClient:
             establish_deletion_hold(deletion_id),
             request,
             RequestOptions(approval_bearer_token=approval_bearer_token, timeout=timeout),
+        )
+
+    async def get_deletion_record(
+        self,
+        deletion_id: str,
+        *,
+        timeout: float | None = None,
+    ) -> Any:
+        return await self._json(
+            get_deletion_record(deletion_id),
+            None,
+            RequestOptions(timeout=timeout),
         )
 
     async def release_deletion_hold(

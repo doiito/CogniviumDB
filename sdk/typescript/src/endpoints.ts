@@ -174,6 +174,17 @@ export function semanticExport(documentId: string, options: SemanticExportQuery 
   );
 }
 
+export function getDeletionRecord(deletionId: string): Endpoint {
+  const id = component(deletionId, 4096, "deletion ID");
+  return endpoint(
+    "get_deletion_record",
+    "GET",
+    `/v1/resources/deletions/${id}`,
+    "forbidden",
+    false,
+  );
+}
+
 export function establishDeletionHold(deletionId: string): Endpoint {
   const id = component(deletionId, 4096, "deletion ID");
   return endpoint(

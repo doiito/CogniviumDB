@@ -24,6 +24,7 @@ from cogniviumdb.endpoint import (
     UPSERT_SEMANTIC_DOCUMENT,
     delete_memory,
     establish_deletion_hold,
+    get_deletion_record,
     get_memory_consolidation,
     get_memory_feedback,
     list_memories,
@@ -97,6 +98,8 @@ def test_endpoint_manifest_and_golden_paths_are_exact() -> None:
         get_memory_feedback("feedback/a?b").path_and_query == "/v1/memory-feedback/feedback%2Fa%3Fb"
     )
     hold = golden["deletion_hold_paths"]
+    deletion = golden["deletion_record_path"]
+    assert get_deletion_record(deletion["id"]).path_and_query == deletion["path_and_query"]
     establish = establish_deletion_hold(hold["id"])
     release = release_deletion_hold(hold["id"])
     assert establish.path_and_query == hold["establish"]

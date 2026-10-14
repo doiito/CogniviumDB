@@ -3,6 +3,10 @@ set -euo pipefail
 source ./scripts/lib/gates.sh
 source ./scripts/lib/product-artifacts.sh
 require_gate_tools cargo curl go java kill mkdir mktemp node python3 rm sed seq sleep
+configure_native_gcc_14_2
+repo_root="$(pwd -P)"
+mkdir -p target/client-sdk/go-cache
+export GOCACHE="${repo_root}/target/client-sdk/go-cache"
 
 server_binary="$(cognivium_product_executable \
   COGNIVIUMD_BIN COGNIVIUMD_BIN_SHA256 production cogniviumdb cogniviumd)"
@@ -43,8 +47,10 @@ COGNIVIUM_API_KEYS="${token}=tenant-client-e2e|subject=client-sdk-e2e|roles=owne
   "${server_binary}" serve --data-dir "${test_root}/data" --listen "127.0.0.1:${port}" \
   >"${server_log}" 2>&1 &
 server_pid=$!
-for _ in $(seq 1 100); do
+ready=false
+for _ in $(seq 1 1200); do
   if curl --fail --silent "${base_url}/health/ready" >/dev/null; then
+    ready=true
     break
   fi
   if ! kill -0 "${server_pid}" 2>/dev/null; then
@@ -53,7 +59,10 @@ for _ in $(seq 1 100); do
   fi
   sleep 0.05
 done
-curl --fail --silent "${base_url}/health/ready" >/dev/null
+if [[ "${ready}" != true ]]; then
+  echo 'client SDK E2E server readiness deadline exceeded' >&2
+  exit 1
+fi
 
 COGNIVIUM_CLIENT_E2E_BASE_URL="${base_url}" COGNIVIUM_CLIENT_E2E_TOKEN="${token}" \
   cargo test --locked --offline -p cognivium-client --test live_service -- --exact live_service_contract
@@ -78,4 +87,7 @@ kill -TERM "${server_pid}"
 wait "${server_pid}"
 server_pid=""
 "${server_binary}" verify --data-dir "${test_root}/data" >/dev/null
-echo 'CLIENT SDK E2E PASS: five SDKs share one durable service; Python and TypeScript complete feedback/consolidation workflows'
+COGNIVIUM_SIGNED_SDK_E2E_DAEMON_BIN="${server_binary}" \
+  cargo test --locked --offline --test signed_sdk_governance_e2e \
+  -- --ignored --exact five_sdk_candidates_execute_signed_dual_approval_against_production_daemon
+echo 'CLIENT SDK E2E PASS: five SDKs share one durable service and execute signed dual-approval governance; Python sync/async both verified'

@@ -168,6 +168,17 @@ test("governance credentials share bounds, remain private and fail before transp
   assert.equal(rejected.requests.length, 0);
 });
 
+test("deletion record helper is a plain authenticated read", async () => {
+  const transport = new FakeTransport([jsonResponse({ revision: 7, hold: null })]);
+  const client = new Client(config(), { transport });
+  assert.deepEqual(await client.getDeletionRecord("deletion:1:a"), { revision: 7, hold: null });
+  const sent = transport.requests[0];
+  assert.ok(sent);
+  assert.equal(sent.method, "GET");
+  assert.match(sent.url, /\/v1\/resources\/deletions\/deletion:1:a$/u);
+  assert.equal(sent.headers()["x-cognivium-approval-authorization"], undefined);
+});
+
 test("memory TTL reaper requires and sends an idempotency key", async () => {
   const transport = new FakeTransport([jsonResponse({"batch_id":"batch-1","request_digest":"request-digest","candidate_digest":"candidate-digest","cutoff":100,"scanned":2,"reaped":1,"concurrent_skips":1,"commit_seq":10,"last_commit_seq":10,"next_after":{"expires_at":100,"memory_id":"memory-1"},"deadline_exhausted":false,"idempotent_replay":false})]);
   const client = new Client(config(), { transport });

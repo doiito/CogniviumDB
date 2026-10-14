@@ -32,6 +32,7 @@ import {
   UPSERT_SEMANTIC_DOCUMENT,
   deleteMemory,
   establishDeletionHold,
+  getDeletionRecord,
   getMemoryConsolidation,
   getMemoryFeedback,
   listMemories,
@@ -397,6 +398,10 @@ export class Client {
       request,
       approvedRequestOptions(options.approvalBearerToken, call(options)),
     );
+  }
+
+  getDeletionRecord(deletionId: string, options: CallOptions = {}): Promise<JsonValue> {
+    return this.#json(getDeletionRecord(deletionId), undefined, call(options));
   }
 
   releaseDeletionHold(

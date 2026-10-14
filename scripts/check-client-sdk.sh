@@ -3,6 +3,9 @@ set -euo pipefail
 source ./scripts/lib/gates.sh
 require_gate_tools cargo find go gofmt javac java javap mkdir rg rm sed sort xargs wc
 configure_native_gcc_14_2
+repo_root="$(pwd -P)"
+mkdir -p target/client-sdk/go-cache
+export GOCACHE="${repo_root}/target/client-sdk/go-cache"
 
 cargo test --locked --offline -p cognivium-client --tests
 cargo clippy --locked --offline -p cognivium-client --all-targets -- -D warnings

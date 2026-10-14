@@ -21,6 +21,7 @@ import {
   UPSERT_SEMANTIC_DOCUMENT,
   deleteMemory,
   establishDeletionHold,
+  getDeletionRecord,
   getMemoryConsolidation,
   getMemoryFeedback,
   listMemories,
@@ -138,6 +139,10 @@ test("governance endpoints match the golden paths", async () => {
     deletion_hold_paths: { readonly id: string; readonly establish: string; readonly release: string };
   };
   const hold = golden.deletion_hold_paths;
+  const deletion = (golden as unknown as {
+    deletion_record_path: { readonly id: string; readonly path_and_query: string };
+  }).deletion_record_path;
+  assert.equal(getDeletionRecord(deletion.id).pathAndQuery, deletion.path_and_query);
   const establish = establishDeletionHold(hold.id);
   const release = releaseDeletionHold(hold.id);
   assert.equal(establish.pathAndQuery, hold.establish);

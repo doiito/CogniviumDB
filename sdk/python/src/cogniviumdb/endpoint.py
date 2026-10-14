@@ -144,6 +144,16 @@ def semantic_export(
     return Endpoint("semantic_export", "GET", path, "forbidden", False, "bytes")
 
 
+def get_deletion_record(deletion_id: str) -> Endpoint:
+    return Endpoint(
+        "get_deletion_record",
+        "GET",
+        f"/v1/resources/deletions/{_path_segment(deletion_id)}",
+        "forbidden",
+        False,
+    )
+
+
 def establish_deletion_hold(deletion_id: str) -> Endpoint:
     return Endpoint(
         "establish_deletion_hold",

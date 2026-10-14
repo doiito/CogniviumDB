@@ -196,6 +196,16 @@ def test_async_governance_helper_uses_the_same_private_header() -> None:
     asyncio.run(scenario())
 
 
+def test_deletion_record_helper_is_a_plain_authenticated_read() -> None:
+    transport = FakeSyncTransport([_json_response({"revision": 7, "hold": None})])
+    client = Client(_config(), transport=transport)
+    assert client.get_deletion_record("deletion:1:a") == {"revision": 7, "hold": None}
+    sent = transport.requests[0]
+    assert sent.method == "GET"
+    assert sent.url.endswith("/v1/resources/deletions/deletion:1:a")
+    assert "x-cognivium-approval-authorization" not in sent.headers
+
+
 def test_memory_ttl_reaper_sends_a_required_idempotency_key() -> None:
     transport = FakeSyncTransport(
         [
