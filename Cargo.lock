@@ -787,6 +787,7 @@ dependencies = [
 name = "cognivium-mcp"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "blake3",
  "clap",
  "cognivium-client",
@@ -794,6 +795,8 @@ dependencies = [
  "cognivium-private-file",
  "cognivium-testkit",
  "getrandom 0.4.3",
+ "reqwest",
+ "ring",
  "rmcp",
  "serde",
  "serde_json",
