@@ -52,7 +52,7 @@ P50/P95为376.52/447.61 ms，中位10,662.4 responses/s；122,880个响应中1,3
 `5240bb0ec7555faec04bca07f13725b1e73e4005d653c8af757d42741bb731bc`。
 
 `./scripts/test-mcp-server-fuzz.sh`在干净实现提交`6081a1a`上使用`cargo-fuzz 0.13.2`、
-Rust `1.100.0-nightly`/LLVM 23.1.1和ASan，在持久ext4路径为两个target各执行1,000,000次。
+Rust `nightly-2026-09-04`（`1.100.0-nightly`）/LLVM 23.1.1和ASan，在持久ext4路径为两个target各执行1,000,000次。
 framing达到97 edges/462 features，JSON validation达到985 edges/4,198 features；总计2,000,000次、
 零failure artifact。包含编译和campaign子进程的10 ms轮询进程树峰值分别为496,864/617,088 KiB，
 不解释为纯runtime RSS。当前WSL2沙箱不允许LSan所需ptrace，因此报告显式记录`leak_detection=false`；

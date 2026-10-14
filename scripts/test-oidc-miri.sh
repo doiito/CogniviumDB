@@ -5,7 +5,7 @@ source ./scripts/lib/gates.sh
 require_gate_tools basename cargo dirname findmnt git mkdir python3 realpath rustc sha256sum stat tr
 configure_native_gcc_14_2
 
-toolchain="${COGNIVIUM_OIDC_MIRI_TOOLCHAIN:-nightly-2026-09-03}"
+toolchain="${COGNIVIUM_OIDC_MIRI_TOOLCHAIN:-nightly-2026-09-04}"
 root="${COGNIVIUM_OIDC_MIRI_ROOT:-${PWD}/target/oidc-miri}"
 report="${COGNIVIUM_OIDC_MIRI_REPORT:-${root}/report.json}"
 for evidence_path in "${root}" "${report}"; do

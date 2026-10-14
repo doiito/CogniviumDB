@@ -169,7 +169,8 @@ MCP真实进程资源门禁设置尚不存在、非tmpfs的`COGNIVIUM_MCP_PROCES
 
 MCP coverage-guided fuzz使用独立`fuzz/` workspace和钉住的`cargo-fuzz 0.13.2`/`libfuzzer-sys 0.4.13`。
 先将`COGNIVIUM_MCP_FUZZ_ROOT`与`COGNIVIUM_MCP_FUZZ_REPORT`设为同一持久非tmpfs设备上尚不存在的路径，
-再执行`./scripts/test-mcp-server-fuzz.sh`。runner精确核对Rust `1.100.0-nightly` commit/LLVM 23.1.1，
+再执行`./scripts/test-mcp-server-fuzz.sh`。runner精确核对`nightly-2026-09-04`对应的Rust
+`1.100.0-nightly` commit/LLVM 23.1.1，
 对`mcp-framing`和`mcp-json-validation`分别执行默认1,000,000次ASan instrumented run，并要求
 coverage counter、精确execution数、进程树RSS、corpus摘要和零failure artifact。LSan默认开启；只有无法
 ptrace的受限本地容器可显式设`COGNIVIUM_MCP_FUZZ_DETECT_LEAKS=0`，且该报告不得代替默认LSan开启的
@@ -179,7 +180,7 @@ Authorization解析器fuzz复用同一进程监督与证据格式。将`COGNIVIU
 `COGNIVIUM_AUTH_FUZZ_REPORT`设为同一持久非tmpfs设备上的新路径后执行
 `./scripts/test-authorization-fuzz.sh`；默认对token、OIDC config/Discovery及JWKS/cache三个生产
 harness各执行1,000,000次、最大输入1 MiB。`./scripts/test-oidc-miri.sh`另在持久root运行严格
-provenance/alignment的纯解析与freshness/backoff测试。两个入口都固定nightly身份并要求与native host
+provenance/alignment的纯解析与freshness/backoff测试。两个入口都固定`nightly-2026-09-04`身份并要求与native host
 匹配的GCC 14.2.0；本机显式关闭LSan只能记smoke，不能替代每周x86-64/ARM64原生ASan+LSan/Miri。
 详见[ADR-0513](adr/0513-oidc-adversarial-nonfunctional-and-parser-fuzz.md)。
 

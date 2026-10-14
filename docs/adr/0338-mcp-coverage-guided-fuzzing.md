@@ -23,7 +23,7 @@ MCP现有1,024组固定framing oracle、256组畸形/合法stdio交错和真实�
    `request_object`必须与对象类型精确一致。
 5. 新增独立`fuzz/` workspace，钉住`libfuzzer-sys 0.4.13`和两个target；初始语料只包含可审计边界样本。生成语料、
    artifact和target binary写入显式持久run root，不污染提交语料或使用`/tmp`/tmpfs。
-6. 执行脚本钉住`cargo-fuzz 0.13.2`、Rust `1.100.0-nightly` commit和LLVM 23.1.1，固定seed、`max_len=4096`、单case timeout与runs，
+6. 执行脚本钉住`cargo-fuzz 0.13.2`、Rust `nightly-2026-09-04`对应的`1.100.0-nightly` commit和LLVM 23.1.1，固定seed、`max_len=4096`、单case timeout与runs，
    两个target任一crash/timeout/OOM、非零退出或artifact都失败。nightly仅用于fuzz instrumentation，不改变产品Rust
    1.98.1编译合同。AddressSanitizer默认包含leak detection；只有明确不允许ptrace的受限容器本地campaign可显式
    关闭LSan，报告必须保存该限制，双原生定时job不得关闭。

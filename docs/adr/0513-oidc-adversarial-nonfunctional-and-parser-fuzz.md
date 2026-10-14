@@ -137,6 +137,11 @@ freshness/backoff测试，均通过；[报告](../evidence/oidc-miri-ee9e049a.js
 `53e9e6f88768a6bc13559ec54f2adc41f20814bc05fac0910004d1176f857ca7`。脚本把XDG、ccache、target
 隔离到执行root，不再误写只读`/root/.ccache`，并只输出小型JSON证据而不上传整个Miri sysroot。
 
-每周x86-64/ARM64原生workflow已接线：两侧均核验native host、钉住Rust/nightly、cargo-fuzz和
+每周x86-64/ARM64原生workflow已接线：两侧均核验native host、钉住Rust
+`nightly-2026-09-04`、cargo-fuzz和
 GCC 14.2.0，执行Miri及每target 10,000,000次ASan+LSan并上传成功/失败证据。workflow尚无实际成功
 run，因此LSan、双原生和长期门禁仍开放，本ADR保持Partial。
+
+远程LSan预检实际发现`nightly-2026-09-03`对应commit `2e2b193f8`，并非既有证据绑定的
+`a69a63265`；固定日期已纠正为`nightly-2026-09-04`且继续精确核对完整commit和LLVM，没有通过放宽
+身份检查掩盖配置错误。
