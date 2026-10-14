@@ -38,12 +38,16 @@ pub(super) trait AuthorizationCodec: fmt::Debug + Send + Sync + 'static {
         path: &Path,
     ) -> Result<PrivateTextSnapshot, Box<dyn std::error::Error>> {
         match self.text_policy() {
-            ConfigurationText::SingleRecord => {
-                read_private_configuration(path, self.label(), self.maximum_bytes())
-            }
-            ConfigurationText::Json => {
-                read_private_json_configuration(path, self.label(), self.maximum_bytes())
-            }
+            ConfigurationText::SingleRecord => Ok(read_private_configuration(
+                path,
+                self.label(),
+                self.maximum_bytes(),
+            )?),
+            ConfigurationText::Json => Ok(read_private_json_configuration(
+                path,
+                self.label(),
+                self.maximum_bytes(),
+            )?),
         }
     }
 }

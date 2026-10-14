@@ -3,6 +3,7 @@ members = [
     ".",
     "crates/common",
     "crates/credentials",
+    "crates/private-file",
     "crates/auth-token",
     "crates/file-lock",
     "crates/integrity-tree",
@@ -231,6 +232,7 @@ tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json"] }
 uuid = { version = "1.26.0", features = ["v4", "v7", "serde"] }
 cognivium-common = { path = "crates/common" }
 cognivium-credentials = { path = "crates/credentials" }
+cognivium-private-file = { path = "crates/private-file" }
 cognivium-auth-token = { path = "crates/auth-token" }
 cognivium-file-lock = { path = "crates/file-lock" }
 cognivium-integrity-tree = { path = "crates/integrity-tree" }

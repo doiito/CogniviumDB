@@ -835,6 +835,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "cognivium-private-file"
+version = "0.1.0"
+dependencies = [
+ "cognivium-credentials",
+ "rustix",
+ "tempfile",
+]
+
+[[package]]
 name = "cognivium-query"
 version = "0.1.0"
 dependencies = [
@@ -1290,6 +1299,7 @@ dependencies = [
  "cognivium-learned-sparse-model",
  "cognivium-ordered-statistics",
  "cognivium-page-codec",
+ "cognivium-private-file",
  "cognivium-query",
  "cognivium-ranking",
  "cognivium-recovery-pack-local",

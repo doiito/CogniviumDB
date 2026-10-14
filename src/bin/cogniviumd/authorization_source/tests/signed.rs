@@ -238,7 +238,11 @@ fn unchanged_metadata_skips_reads_and_same_bytes_skip_decode() {
             path: &std::path::Path,
         ) -> Result<PrivateTextSnapshot, Box<dyn std::error::Error>> {
             self.reads.fetch_add(1, Ordering::Relaxed);
-            read_private_configuration(path, self.label(), self.maximum_bytes())
+            Ok(read_private_configuration(
+                path,
+                self.label(),
+                self.maximum_bytes(),
+            )?)
         }
     }
     let root = tempfile::tempdir().unwrap();
