@@ -1,12 +1,16 @@
 # MCP Server 验证记录
 
-- 日期：2026-09-30
+- 日期：2026-10-14
 - 状态：Partial
-- 设计：[ADR-0281](adr/0281-agent-mcp-server.md)、[ADR-0335](adr/0335-live-agent-memory-workflow-e2e.md)、[ADR-0336](adr/0336-mcp-stdio-admission-and-adversarial-framing.md)、[ADR-0337](adr/0337-mcp-real-process-rss-and-throughput-gate.md)、[ADR-0338](adr/0338-mcp-coverage-guided-fuzzing.md)
+- 设计：[ADR-0281](adr/0281-agent-mcp-server.md)、[ADR-0335](adr/0335-live-agent-memory-workflow-e2e.md)、[ADR-0336](adr/0336-mcp-stdio-admission-and-adversarial-framing.md)、[ADR-0337](adr/0337-mcp-real-process-rss-and-throughput-gate.md)、[ADR-0338](adr/0338-mcp-coverage-guided-fuzzing.md)、[ADR-0509](adr/0509-mcp-private-approval-broker.md)
 - 协议：MCP `2026-07-28`
 - 本地环境：Linux x86-64；Rust 1.98.1；仓库 `target/` 持久路径
 
 ## 已实现边界
+
+2026-10-14新增的私有审批broker、grant快照和删除保留治理工具已完成独立专项，见
+[MCP私有审批验证](MCP_PRIVATE_APPROVAL_VERIFICATION.md)。下文保留原基础MCP、进程性能与
+fuzz历史证据；新增功能不改写这些历史样本，也不以交叉编译替代原生ARM64运行。
 
 `cognivium-mcp`是独立workspace binary，只依赖`cognivium-client`，不依赖根数据库、Engine、storage或index实现。模块拆为config、capability catalog、HTTP adapter、硬准入、连接生命周期、MCP server、audit和iterative JSON validation；架构脚本同时执行依赖方向、safe Rust和单文件3,000行门禁。
 

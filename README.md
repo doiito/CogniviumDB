@@ -180,6 +180,13 @@ learned-sparse External run reader现使用纳入merge峰值计划的配置化�
 
 [ADR-0281](docs/adr/0281-agent-mcp-server.md)已交付独立Rust `cognivium-mcp` stdio纵向切片，固定MCP `2026-07-28`并经稳定HTTP client访问数据库，不打开数据目录或依赖Engine/index/storage。默认暴露query、GraphRAG、Memory search、Memory feedback search和带媒体类型/长度/proof头校验的semantic export；ingest、Memory upsert、普通/reviewed feedback写入及显式巩固必须显式加入allowlist，所有mutation都要求调用方稳定幂等键；capability、tool schema和动态readiness通过有界resource提供。所有调用受单帧/请求/结果、JSON复杂度、最大并发、deadline和显式取消限制，协议stdout与脱敏审计stderr分离。[ADR-0336](docs/adr/0336-mcp-stdio-admission-and-adversarial-framing.md)进一步把最大并发收紧为tool/动态health共用的非阻塞硬准入，饱和tool立即返回可重试`SERVER_BUSY`而不保留无界等待future；正常EOF作为输入半关闭允许默认2秒的有界响应排空，读取错误、超限或reader drop立即取消上游；deadline/cancel/断连归还、1,024组字节/read分片oracle、256组畸形/合法stdio拆帧和2,048请求突发门禁均已通过。[ADR-0337](docs/adr/0337-mcp-real-process-rss-and-throughput-gate.md)又用60个独立production进程完成本机曲线：饱和场景122,880个响应全部为成功或`SERVER_BUSY`、每样本上游peak精确为8，RSS增量最大12.64 MiB。`--list-capabilities`无需secret，`--check-config`在联网前验证origin、secret与预算。mock互操作、query/semantic export/resource以及显式Memory feedback/consolidation真实production daemon E2E均已通过；后者完成两类authority、幂等重放、数据库verify和同目录重启读回。部署与客户端配置见[MCP Server使用指南](docs/MCP_SERVER.md)，证据和开放门禁见[MCP Server验证记录](docs/MCP_SERVER_VERIFICATION.md)。长时间coverage-guided fuzz/长稳、远程transport、独占主机SLA、制品签名/SBOM和当前提交原生ARM64仍开放。
 
+[ADR-0509](docs/adr/0509-mcp-private-approval-broker.md)新增默认关闭的删除保留建立/解除工具及可替换
+`ApprovalProvider` SPI。模型只持有绑定工具、删除ID、规范请求摘要与一小时时间窗的随机引用；
+独立审批Bearer由0600/0400 grant在启动时一次加载，普通查询不读取文件或解析审批，错配/过期
+在上游前失败。production MCP进程双Bearer、私有文件反例、strict与规定ARM64交叉已通过，
+见[使用说明](docs/MCP_SERVER.md#私有双审批治理)和[验证](docs/MCP_PRIVATE_APPROVAL_VERIFICATION.md)；
+真实production daemon的签名双审批组合仍开放，不据此宣称全产品生产就绪。
+
 [ADR-0338](docs/adr/0338-mcp-coverage-guided-fuzzing.md)又把MCP生产line-length状态机和迭代JSON validator直接接入
 钉住工具链的ASan coverage-guided fuzz。绑定干净提交的本地x86-64有限campaign共2,000,000次、
 零failure artifact；独立workflow已配置默认LSan开启的x86-64/ARM64原生每周campaign。远程job尚未形成实际

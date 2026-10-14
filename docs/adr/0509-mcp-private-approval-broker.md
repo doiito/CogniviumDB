@@ -1,6 +1,6 @@
 # ADR-0509：MCP私有审批Broker、Grant快照与共通私有文件边界
 
-- 日期：2026-10-14；状态：Accepted，待按本设计实施。
+- 日期：2026-10-14；状态：Implemented；production MCP进程验证通过，ADR-0508 D开放。
 - 承接：ADR-0508 C、删除保留双主体审批、MCP stdio易用性与安全边界。
 - 影响：新增共通私有文件基础crate；扩展`cognivium-mcp`配置、审批SPI、两个治理工具和
   管理员引用/摘要接口；不修改数据库格式、HTTP双审批语义或普通查询工具合同。
@@ -226,3 +226,11 @@ reference、grant路径和私有请求内容。非法broker路径必须在daemon
 - 不加入远程审批服务、OAuth登录、HTTP MCP授权、grant热更新或自动网络重试；
 - 不放宽数据库对不同subject、同tenant/代次和双审批capability的权威校验；
 - 不以本地stdio broker完成冒充完整生产安全或全产品生产就绪。
+
+## 实施结果
+
+`9acbe7f1`按本设计交付审批SPI、grant快照、规范摘要、CSPRNG引用、两个治理工具和配置状态机；
+`ac446f8d`把实际进程合同绑定到production MCP制品。共通私有文件提取由`f34dd66a`交付。
+模块、反例、production进程、strict、架构、正式文档及规定GCC 14.2.0 ARM64交叉均通过，
+精确结果见[验证记录](../MCP_PRIVATE_APPROVAL_VERIFICATION.md)。真实daemon签名双审批组合仍按
+ADR-0508 D推进，本ADR的通过不改变全产品`execution_ready=false`。

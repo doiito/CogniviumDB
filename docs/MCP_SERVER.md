@@ -117,6 +117,58 @@ expected_active的request。仅首次activate允许null；其他CAS及大资源u
 [scrub指南](RETENTION_GENERATION_SCRUB.md#rust-sdk与mcp)，实际新旧五进程
 与137不同合同证据见[专项验证](RETENTION_SCRUB_CLIENT_VERIFICATION.md)。
 
+## 私有双审批治理
+
+删除保留的建立与解除分别使用默认关闭的`cognivium_deletion_hold_establish`和
+`cognivium_deletion_hold_release`。模型只提交删除ID、原请求object和opaque审批引用；
+主Bearer继续来自`COGNIVIUM_API_TOKEN`，独立审批Bearer只能由管理员0600/0400私有grant
+文件提供，不能出现在tool参数、MCP `_meta`、URL、日志或响应中。
+
+管理员先用同一个production binary生成引用和请求摘要：
+
+```bash
+reference="$(cognivium-mcp --generate-approval-reference)"
+request='{"source":"legal.case.v1","reason":"case-42","expected_revision":1,"expected_revision_commit_seq":8}'
+digest="$(printf '%s\n' "${request}" | cognivium-mcp --digest-approval-request)"
+```
+
+然后在绝对路径写入以下严格JSON并设为0600。示例中的时间必须替换为Unix秒，且有效期
+最多3,600秒；`approval_bearer_token`必须是与主身份不同、但满足数据库同tenant与同policy
+generation约束的审批者凭证：
+
+```json
+{
+  "schema": "cognivium.mcp-approval-grants.v1",
+  "grants": [
+    {
+      "reference": "cogap_<64 lowercase hex>",
+      "tool": "cognivium_deletion_hold_establish",
+      "deletion_id": "deletion:<20 digits>:<64 lowercase hex>",
+      "request_digest": "blake3:<64 lowercase hex>",
+      "not_before_unix_seconds": 1790000000,
+      "expires_at_unix_seconds": 1790000300,
+      "approval_bearer_token": "replace-with-separately-authorized-token"
+    }
+  ]
+}
+```
+
+启动时显式绑定工具与文件：
+
+```bash
+cognivium-mcp \
+  --base-url https://database.example.com \
+  --tools cognivium_deletion_hold_establish \
+  --approval-grants-file /etc/cognivium/mcp-approval-grants.json
+```
+
+每个启用的治理工具必须至少有一条grant，文件也不能包含未启用工具的grant。文件最大
+1 MiB/1,024项，启动时读取一次，运行中不热更新；替换后需受控重启。unknown引用、操作/
+删除ID/请求摘要不匹配、未生效或过期返回`APPROVAL_DENIED`且不访问数据库；审批并发已满
+返回可重试`APPROVAL_BUSY`。相同引用只允许在有效期内重试完全相同的请求，最终幂等与冲突
+仍由数据库revision CAS裁决。设计和验证见[ADR-0509](adr/0509-mcp-private-approval-broker.md)
+与[专项记录](MCP_PRIVATE_APPROVAL_VERIFICATION.md)。
+
 ## 资源限制与运维
 
 下列环境变量或同名命令行参数可调，启动时会失败关闭地验证范围：
@@ -129,6 +181,8 @@ expected_active的request。仅首次activate允许null；其他CAS及大资源u
   1～5,000 ms；到期后取消仍未完成的上游调用；
 - `COGNIVIUM_MCP_MAX_CONCURRENT_REQUESTS`：上游绑定请求的硬准入上限，默认32；运行槽已满时不建立等待队列，tool
   立即返回可重试`SERVER_BUSY`，动态health返回协议错误。客户端只应按有界退避重试，不应无界并发重放。
+- `COGNIVIUM_MCP_APPROVAL_GRANTS_FILE`：私有审批grant绝对路径；仅治理工具启用时允许；
+- `COGNIVIUM_MCP_MAX_CONCURRENT_APPROVAL_RESOLVES`：独立审批解析硬准入，默认8、范围1～64。
 
 stdout 专用于协议帧，结构化审计写入 stderr。正常EOF仅表示请求输入半关闭，服务端会在上述窗口内排空已提交响应；
 读取错误、帧超限或reader被丢弃会立即取消在途上游future并释放准入槽。编排器应设置
