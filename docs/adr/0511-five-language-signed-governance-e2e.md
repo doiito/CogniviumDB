@@ -55,14 +55,17 @@
 revision/commit，避免并发或顺序错误被共享记录掩盖。
 
 每个通道拥有唯一initiator/approver subject和两枚最小
-`deletion.govern/deletion` token。不同通道不复用审批token。Java仍以`--release 8`编译；
-Python同步和异步必须分别执行，不能用一个实现的成功替代另一个。
+`deletion.govern/deletion` token。最终读取不能给治理initiator附带无关权限，因此每通道另有一枚
+独立`resource.manage/resource`读取验证token；它不参与建立/解除。不同通道不复用审批或读取
+token。Java仍以`--release 8`编译；Python同步和异步必须分别执行，不能用一个实现的成功替代
+另一个。
 
 ## 私有场景输入
 
 外部语言runner只通过控制器创建的独立0600 JSON场景文件接收本通道信息。文件包含固定格式、
-base URL、deletion ID、初始revision/commit、source、私有reason及两枚Bearer。路径只通过专用
-环境变量传递，不进入命令行；每个runner只获得自己的文件，不能看到其他通道凭据。
+base URL、deletion ID、初始revision/commit、source、私有reason、双审批Bearer及独立读取
+Bearer。路径只通过专用环境变量传递，不进入命令行；每个runner只获得自己的文件，不能看到
+其他通道凭据。
 
 场景有固定最大字节数、未知字段拒绝和类型/范围检查。runner不得打印场景、token、reason或
 路径；成功仅以进程退出0表达。控制器捕获并限制stdout/stderr，失败时也先做秘密扫描，再输出
@@ -90,7 +93,8 @@ deadline、2 MiB stdout/stderr上限和显式工作目录。缺工具、缺已�
 4. 以建立返回的version/commit调用公开解除helper；
 5. 验证返回version/commit各再加一且非重放；
 6. 完全相同解除调用重试，验证原收据和`idempotent_replay=true`；
-7. 用公开读取helper确认最终record的revision/commit一致且`hold=null`。
+7. 新建只持有本通道读取token的SDK client，用公开读取helper确认最终record的revision/commit
+   一致且`hold=null`；禁止让治理initiator越权读取。
 
 控制器在runner前后以resource manager重新读取记录，逐字段验证只有预期的两次提交；并验证
 audit包含该通道`initiator+approver`而不含私有reason。第三个通道后TERM daemon，以相同data和
@@ -103,7 +107,7 @@ trust重启，再继续后三个通道；重启前已完成的记录必须逐字
 
 测试结束前统一扫描：
 
-- 六对主/审批token和四枚bootstrap token；
+- 六组主/审批/读取token和四枚bootstrap token；
 - 六个私有reason及场景文件绝对路径；
 - daemon stdout/stderr、全部runner stdout/stderr、audit和最终record。
 
