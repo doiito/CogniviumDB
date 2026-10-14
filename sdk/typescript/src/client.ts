@@ -43,7 +43,7 @@ import {
   type OutboxQuery,
   type SemanticExportQuery,
 } from "./endpoints.js";
-import { InvalidRequestError, ProtocolError, RequestTimeoutError, ResponseTooLargeError } from "./errors.js";
+import { ConfigurationError, InvalidRequestError, ProtocolError, RequestTimeoutError, ResponseTooLargeError } from "./errors.js";
 import { parseExactJson } from "./exact-json.js";
 import { generationId, generationsEndpoint, parseHealth, parseMetadata, parsePage, readEndpoint } from "./retention.js";
 import type { RetentionGenerationMetadata, RetentionGenerationsRequest, RetentionGenerationsResponse, RetentionHealthResponse, RetentionReadRequest } from "./retention-models.js";
@@ -61,6 +61,8 @@ import type { ManagedWriteResponse, MemoryRecord, MemorySearchResponse, MemoryTt
 import { parseQueryPage, validateIteratorLimits } from "./pagination.js";
 import { parseEvidenceBundle } from "./retrieval.js";
 import { FetchTransport, type Transport } from "./transport.js";
+import { NodeHttpsTransport } from "./node-transport.js";
+import { hasTlsMaterial } from "./tls.js";
 
 export interface CallOptions {
   readonly timeoutMs?: number;
@@ -84,11 +86,16 @@ export class Client {
   #closed = false;
 
   constructor(config: ClientConfig, options: { readonly transport?: Transport } = {}) {
+    if (options.transport !== undefined && hasTlsMaterial(config)) {
+      throw new ConfigurationError("built-in TLS material cannot be combined with a custom transport");
+    }
     this.#config = config;
-    this.#transport = options.transport ?? new FetchTransport();
+    this.#transport = options.transport
+      ?? (config.baseUrl.startsWith("https://") ? new NodeHttpsTransport(config) : new FetchTransport());
   }
 
   close(): void {
+    this.#transport.close?.();
     this.#closed = true;
   }
 

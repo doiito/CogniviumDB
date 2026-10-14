@@ -196,7 +196,7 @@ fn server_with_result_limit(
         max_concurrent_requests,
         approval_broker: ApprovalBroker::deny(),
     };
-    let client = Client::with_transport(client_config, transport);
+    let client = Client::with_transport(client_config, transport).unwrap();
     CogniviumMcpServer::new(CogniviumAdapter::new(client), &config)
 }
 
@@ -510,7 +510,8 @@ async fn graph_rag_adapter_preserves_explicit_shared_work_budget() {
         .allow_insecure_loopback(true)
         .build()
         .unwrap();
-    let adapter = CogniviumAdapter::new(Client::with_transport(config, Arc::new(EchoTransport)));
+    let adapter =
+        CogniviumAdapter::new(Client::with_transport(config, Arc::new(EchoTransport)).unwrap());
     let request = json!({"query": "indexed", "max_candidates": 100, "max_index_work": 4096});
     let result = adapter.graph_rag(&request).await.unwrap();
     assert_eq!(result["request"], request);

@@ -7,7 +7,8 @@ from typing import Protocol
 import httpx
 
 from .config import ClientConfig
-from .errors import RequestTimeoutError, ResponseTooLargeError, TransportError
+from .errors import ConfigurationError, RequestTimeoutError, ResponseTooLargeError, TransportError
+from .tls import default_context
 
 
 @dataclass(frozen=True, repr=False)
@@ -62,11 +63,15 @@ class HttpxSyncTransport:
         *,
         network_transport: httpx.BaseTransport | None = None,
     ) -> None:
+        if network_transport is not None and config.tls_configured:
+            raise ConfigurationError(
+                "built-in TLS material cannot be combined with a custom network transport"
+            )
         timeout = httpx.Timeout(config.request_timeout, connect=config.connect_timeout)
         self._client = httpx.Client(
             timeout=timeout,
             follow_redirects=False,
-            verify=True,
+            verify=config._tls_context or default_context(),
             trust_env=config.trust_env,
             limits=httpx.Limits(max_connections=100, max_keepalive_connections=16),
             transport=network_transport,
@@ -103,11 +108,15 @@ class HttpxAsyncTransport:
         *,
         network_transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
+        if network_transport is not None and config.tls_configured:
+            raise ConfigurationError(
+                "built-in TLS material cannot be combined with a custom network transport"
+            )
         timeout = httpx.Timeout(config.request_timeout, connect=config.connect_timeout)
         self._client = httpx.AsyncClient(
             timeout=timeout,
             follow_redirects=False,
-            verify=True,
+            verify=config._tls_context or default_context(),
             trust_env=config.trust_env,
             limits=httpx.Limits(max_connections=100, max_keepalive_connections=16),
             transport=network_transport,

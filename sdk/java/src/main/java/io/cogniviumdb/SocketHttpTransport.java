@@ -19,15 +19,17 @@ import java.util.Collections;
 final class SocketHttpTransport implements HttpTransport {
     private static final long IDLE_TTL_NANOS = 60000000000L;
     private final URI origin;
-    private final Tls12SocketFactory tlsFactory;
+    private final SSLSocketFactory tlsFactory;
+    private final String serverName;
     private final ArrayDeque<Connection> idle = new ArrayDeque<Connection>();
     private final Set<Socket> active = new HashSet<Socket>();
     private final Set<TransportDeadline> guards = new HashSet<TransportDeadline>();
     private boolean closed;
 
-    SocketHttpTransport(URI origin) {
-        this.origin = origin;
-        tlsFactory = new Tls12SocketFactory((SSLSocketFactory) SSLSocketFactory.getDefault());
+    SocketHttpTransport(ClientConfig config) {
+        this.origin = config.baseUri();
+        tlsFactory = config.tls().factory();
+        serverName = config.tls().serverName();
     }
 
     @Override public TransportResponse exchange(TransportRequest request) throws IOException, ClientException {
@@ -78,8 +80,9 @@ final class SocketHttpTransport implements HttpTransport {
                 guard.attach(tls);
                 SSLParameters parameters = tls.getSSLParameters();
                 parameters.setEndpointIdentificationAlgorithm("HTTPS");
-                if (host().indexOf(':') < 0 && !host().matches("[0-9.]+")) {
-                    parameters.setServerNames(Collections.<SNIServerName>singletonList(new SNIHostName(host())));
+                String tlsName = serverName == null ? host() : serverName;
+                if (tlsName.indexOf(':') < 0 && !tlsName.matches("[0-9.]+")) {
+                    parameters.setServerNames(Collections.<SNIServerName>singletonList(new SNIHostName(tlsName)));
                 }
                 tls.setSSLParameters(parameters);
                 tls.startHandshake();

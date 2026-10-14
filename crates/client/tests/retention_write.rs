@@ -37,7 +37,7 @@ async fn uncertain_transport_outcome_never_retries_or_changes_original_key_and_d
             .request_timeout(Duration::from_secs(5))
             .build()
             .unwrap();
-        let sdk = Client::with_transport(config, observed.clone());
+        let sdk = Client::with_transport(config, observed.clone()).unwrap();
         assert!(matches!(
             write(&sdk, operation).await,
             Err(ClientError::Transport {
@@ -297,7 +297,7 @@ async fn response_and_request_hard_caps_are_enforced_for_injected_transports() {
         .max_request_bytes(1)
         .build()
         .unwrap();
-    let sdk = Client::with_transport(config, recorded.clone());
+    let sdk = Client::with_transport(config, recorded.clone()).unwrap();
     assert!(matches!(
         write(&sdk, 1).await,
         Err(ClientError::RequestTooLarge { limit: 1 })

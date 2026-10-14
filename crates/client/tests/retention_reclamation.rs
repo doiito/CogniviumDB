@@ -560,7 +560,8 @@ async fn unknown_commit_and_native_conflict_errors_are_single_attempt_and_redact
             .build()
             .unwrap(),
         transport.clone(),
-    );
+    )
+    .unwrap();
     assert!(matches!(
         sdk.discard_failed_retention_generations("original", &discard())
             .await,

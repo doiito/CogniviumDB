@@ -34,7 +34,7 @@ from .endpoint import (
     release_deletion_hold,
     semantic_export,
 )
-from .errors import InvalidRequestError, ProtocolError, RequestTimeoutError
+from .errors import ConfigurationError, InvalidRequestError, ProtocolError, RequestTimeoutError
 from .memory import (
     parse_managed_write_response,
     parse_memory_consolidation_record,
@@ -130,6 +130,10 @@ from .transport import HttpxSyncTransport, SyncTransport
 
 class Client:
     def __init__(self, config: ClientConfig, *, transport: SyncTransport | None = None) -> None:
+        if transport is not None and config.tls_configured:
+            raise ConfigurationError(
+                "built-in TLS material cannot be combined with a custom transport"
+            )
         self._config = config
         self._transport = transport if transport is not None else HttpxSyncTransport(config)
         self._closed = False

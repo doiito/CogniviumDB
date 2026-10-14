@@ -323,7 +323,7 @@ async fn capped_requests_responses_and_smaller_client_cap_are_enforced_without_r
         .max_request_bytes(1)
         .build()
         .unwrap();
-    let sdk = Client::with_transport(config, recorded.clone());
+    let sdk = Client::with_transport(config, recorded.clone()).unwrap();
     assert!(matches!(
         invoke(&sdk, 0, request(0), options(0)).await,
         Err(ClientError::RequestTooLarge { limit: 1 })
@@ -353,7 +353,7 @@ async fn timeout_conflict_busy_deadline_and_permanent_errors_are_single_attempt_
     let config = cognivium_client::ClientConfig::builder("https://db.example", "secret-token")
         .build()
         .unwrap();
-    let sdk = Client::with_transport(config, timed.clone());
+    let sdk = Client::with_transport(config, timed.clone()).unwrap();
     assert!(matches!(
         invoke(&sdk, 3, request(3), options(3)).await,
         Err(ClientError::Transport { .. })

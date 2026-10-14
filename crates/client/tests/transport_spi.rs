@@ -32,7 +32,7 @@ async fn injected_transport_observes_one_bounded_redacted_request() {
         .build()
         .unwrap();
     let transport = Arc::new(RecordingTransport::default());
-    let client = Client::with_transport(config, transport.clone());
+    let client = Client::with_transport(config, transport.clone()).unwrap();
     let response: serde_json::Value = client
         .query(&serde_json::json!({"cypher": "RETURN 1"}))
         .await
@@ -64,7 +64,7 @@ async fn deletion_governance_transports_both_credentials_as_sensitive_headers() 
         .build()
         .unwrap();
     let transport = Arc::new(RecordingTransport::default());
-    let client = Client::with_transport(config, transport.clone());
+    let client = Client::with_transport(config, transport.clone()).unwrap();
     let _: serde_json::Value = client
         .establish_deletion_hold(
             "deletion:1:abc",
@@ -102,7 +102,7 @@ async fn exact_maximum_primary_and_approval_bearers_reach_transport() {
         .build()
         .unwrap();
     let transport = Arc::new(RecordingTransport::default());
-    let client = Client::with_transport(config, transport.clone());
+    let client = Client::with_transport(config, transport.clone()).unwrap();
     let _: serde_json::Value = client
         .release_deletion_hold(
             "deletion:maximum",
@@ -150,7 +150,7 @@ async fn invalid_approval_bearers_are_rejected_before_transport() {
         .build()
         .unwrap();
     let transport = Arc::new(RecordingTransport::default());
-    let client = Client::with_transport(config, transport.clone());
+    let client = Client::with_transport(config, transport.clone()).unwrap();
 
     for approval in [
         "a".repeat(cognivium_credentials::MAX_BEARER_BYTES + 1),

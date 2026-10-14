@@ -6,11 +6,10 @@ public final class ClientE2eTest {
     private ClientE2eTest() {}
 
     public static void main(String[] arguments) throws Exception {
-        if (arguments.length != 2) {
-            throw new AssertionError("base URL and bearer token are required");
+        if (!(arguments.length == 2 || arguments.length == 6)) {
+            throw new AssertionError("base URL, bearer token and optional TLS files/name are required");
         }
-        try (CogniviumClient client = new CogniviumClient(ClientConfig.builder(arguments[0], arguments[1])
-                .allowInsecureLoopback(true).build())) {
+        try (CogniviumClient client = new CogniviumClient(builder(arguments, arguments[1]).build())) {
             String resource = "{\"id\":\"sdk-java-resource\",\"payload\":{\"kind\":\"resource\","
                     + "\"iri\":\"urn:sdk:java\",\"scope\":\"client-e2e\"},"
                     + "\"attributes\":{\"language\":\"java\"}}";
@@ -39,8 +38,7 @@ public final class ClientE2eTest {
             object(client.ackOutbox("sdk-java-outbox-1", ack));
         }
 
-        try (CogniviumClient unauthorized = new CogniviumClient(ClientConfig.builder(
-                arguments[0], "wrong-token").allowInsecureLoopback(true).build())) {
+        try (CogniviumClient unauthorized = new CogniviumClient(builder(arguments, "wrong-token").build())) {
             try {
                 unauthorized.query("{\"cypher\":\"RETURN 1\"}");
                 throw new AssertionError("unauthorized query succeeded");
@@ -48,6 +46,16 @@ public final class ClientE2eTest {
                 equal("UNAUTHORIZED", failure.getCode(), "authorization error");
             }
         }
+    }
+
+    private static ClientConfig.Builder builder(String[] arguments, String token) {
+        ClientConfig.Builder builder = ClientConfig.builder(arguments[0], token)
+                .allowInsecureLoopback(arguments[0].startsWith("http://"));
+        if (arguments.length == 6) {
+            builder.serverCAFile(arguments[2]).clientCertificateFile(arguments[3])
+                    .clientPrivateKeyFile(arguments[4]).serverName(arguments[5]);
+        }
+        return builder;
     }
 
     private static Map<String, Object> object(Response response) throws ClientException {

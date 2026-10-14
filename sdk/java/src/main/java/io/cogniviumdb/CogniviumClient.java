@@ -23,13 +23,21 @@ public final class CogniviumClient implements AutoCloseable {
     private final AtomicBoolean closed = new AtomicBoolean();
 
     public CogniviumClient(ClientConfig config) throws ClientException {
-        this(config, defaultTransport(config));
+        if (config == null) {
+            throw new ClientException(ClientException.Kind.CONFIGURATION, "config is required");
+        }
+        this.config = config;
+        this.transport = defaultTransport(config);
     }
 
     /** Transfers exclusive ownership of the transport to this client. */
     public CogniviumClient(ClientConfig config, HttpTransport transport) throws ClientException {
         if (config == null || transport == null) {
             throw new ClientException(ClientException.Kind.CONFIGURATION, "config and transport are required");
+        }
+        if (config.tls().configured()) {
+            throw new ClientException(ClientException.Kind.CONFIGURATION,
+                    "built-in TLS material cannot be combined with a custom transport");
         }
         this.config = config;
         this.transport = transport;
@@ -40,7 +48,7 @@ public final class CogniviumClient implements AutoCloseable {
             throw new ClientException(ClientException.Kind.CONFIGURATION, "config is required");
         }
         try {
-            return new SocketHttpTransport(config.baseUri());
+            return new SocketHttpTransport(config);
         } catch (RuntimeException error) {
             throw new ClientException(ClientException.Kind.CONFIGURATION, "TLS initialization failed", error);
         }

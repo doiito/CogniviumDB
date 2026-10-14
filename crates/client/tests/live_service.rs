@@ -10,14 +10,7 @@ async fn live_service_contract() {
         return;
     };
     let token = std::env::var("COGNIVIUM_CLIENT_E2E_TOKEN").unwrap();
-    let client = Client::new(
-        ClientConfig::builder(&base_url, token)
-            .allow_insecure_loopback(true)
-            .request_timeout(Duration::from_secs(10))
-            .build()
-            .unwrap(),
-    )
-    .unwrap();
+    let client = Client::new(client_config(&base_url, token)).unwrap();
     let resource = json!({
         "id": "sdk-rust-resource",
         "payload": {"kind": "resource", "iri": "urn:sdk:rust", "scope": "client-e2e"},
@@ -76,18 +69,32 @@ async fn live_service_contract() {
         .await
         .unwrap();
 
-    let unauthorized = Client::new(
-        ClientConfig::builder(base_url, "wrong-token")
-            .allow_insecure_loopback(true)
-            .build()
-            .unwrap(),
-    )
-    .unwrap()
-    .query::<_, Value>(&json!({"cypher": "RETURN 1"}))
-    .await
-    .unwrap_err();
+    let unauthorized = Client::new(client_config(&base_url, "wrong-token"))
+        .unwrap()
+        .query::<_, Value>(&json!({"cypher": "RETURN 1"}))
+        .await
+        .unwrap_err();
     let ClientError::Server(error) = unauthorized else {
         panic!("expected server authorization error, got {unauthorized:?}");
     };
     assert_eq!(error.code, "UNAUTHORIZED");
+}
+
+fn client_config(base_url: &str, token: impl Into<String>) -> ClientConfig {
+    let mut builder = ClientConfig::builder(base_url, token)
+        .allow_insecure_loopback(base_url.starts_with("http://"))
+        .request_timeout(Duration::from_secs(10));
+    if let Ok(path) = std::env::var("COGNIVIUM_CLIENT_E2E_SERVER_CA_FILE") {
+        builder = builder.server_ca_file(path);
+    }
+    if let Ok(path) = std::env::var("COGNIVIUM_CLIENT_E2E_CLIENT_CERTIFICATE_FILE") {
+        builder = builder.client_certificate_file(path);
+    }
+    if let Ok(path) = std::env::var("COGNIVIUM_CLIENT_E2E_CLIENT_PRIVATE_KEY_FILE") {
+        builder = builder.client_private_key_file(path);
+    }
+    if let Ok(name) = std::env::var("COGNIVIUM_CLIENT_E2E_SERVER_NAME") {
+        builder = builder.server_name(name);
+    }
+    builder.build().unwrap()
 }

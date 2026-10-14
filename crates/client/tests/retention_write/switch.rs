@@ -254,7 +254,8 @@ async fn uncertain_outcome_is_one_attempt_with_original_key_request_and_timeout(
                 .build()
                 .unwrap(),
             observed.clone(),
-        );
+        )
+        .unwrap();
         assert!(matches!(
             switch(&sdk, rollback, u64::MAX, "original-key", &body()).await,
             Err(ClientError::Transport { .. })
@@ -339,7 +340,8 @@ async fn caps_and_original_server_error_are_preserved_without_retry_or_fake_prog
                 .build()
                 .unwrap(),
             observed.clone(),
-        );
+        )
+        .unwrap();
         assert!(matches!(
             switch(&sdk, rollback, u64::MAX, "key", &body()).await,
             Err(ClientError::RequestTooLarge { limit: 1 })

@@ -133,13 +133,23 @@ pub(crate) struct ReqwestTransport {
 
 impl ReqwestTransport {
     pub(crate) fn new(config: &ClientConfig) -> Result<Self, ClientError> {
-        let client = reqwest::Client::builder()
+        let builder = reqwest::Client::builder()
             .connect_timeout(config.connect_timeout)
             .timeout(config.request_timeout)
             .redirect(reqwest::redirect::Policy::none())
             .https_only(config.base_url.scheme() == "https")
+            .min_tls_version(reqwest::tls::Version::TLS_1_3)
+            .max_tls_version(reqwest::tls::Version::TLS_1_3)
+            .no_proxy()
+            .no_gzip()
+            .no_brotli()
+            .no_zstd()
+            .no_deflate();
+        let client = config
+            .tls
+            .apply(builder)
             .build()
-            .map_err(map_transport_error)?;
+            .map_err(|_| ClientError::configuration("TLS client could not be constructed"))?;
         Ok(Self { client })
     }
 }

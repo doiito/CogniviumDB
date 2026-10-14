@@ -79,8 +79,16 @@ impl Client {
         Ok(Self { config, transport })
     }
 
-    pub fn with_transport(config: ClientConfig, transport: Arc<dyn Transport>) -> Self {
-        Self { config, transport }
+    pub fn with_transport(
+        config: ClientConfig,
+        transport: Arc<dyn Transport>,
+    ) -> Result<Self, ClientError> {
+        if config.tls.is_configured() {
+            return Err(ClientError::configuration(
+                "built-in TLS material cannot be combined with a custom transport",
+            ));
+        }
+        Ok(Self { config, transport })
     }
 
     pub async fn execute<T: Serialize + ?Sized>(

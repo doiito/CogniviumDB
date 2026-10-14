@@ -47,6 +47,22 @@ pub struct Cli {
     )]
     pub allow_insecure_loopback: bool,
 
+    /// Absolute path to the private server CA bundle. This replaces platform roots.
+    #[arg(long, env = "COGNIVIUM_MCP_SERVER_CA_FILE")]
+    pub server_ca_file: Option<PathBuf>,
+
+    /// Absolute path to the private client certificate chain.
+    #[arg(long, env = "COGNIVIUM_MCP_CLIENT_CERTIFICATE_FILE")]
+    pub client_certificate_file: Option<PathBuf>,
+
+    /// Absolute path to the private PKCS#8 client key.
+    #[arg(long, env = "COGNIVIUM_MCP_CLIENT_PRIVATE_KEY_FILE")]
+    pub client_private_key_file: Option<PathBuf>,
+
+    /// Canonical TLS name, which must exactly match the base URL host.
+    #[arg(long, env = "COGNIVIUM_MCP_SERVER_NAME")]
+    pub server_name: Option<String>,
+
     /// Exact tool allowlist. Mutating and database-administrative tools are opt-in.
     #[arg(long, env = "COGNIVIUM_MCP_TOOLS", value_delimiter = ',')]
     pub tools: Vec<String>,
@@ -232,13 +248,25 @@ impl McpConfig {
         let request_timeout = Duration::from_millis(cli.request_timeout_ms);
         let eof_drain_timeout = Duration::from_millis(cli.eof_drain_timeout_ms);
         let base_url = cli.base_url.as_ref().ok_or(ConfigError::MissingBaseUrl)?;
-        let client = ClientConfig::builder(base_url, token)
+        let mut client_builder = ClientConfig::builder(base_url, token)
             .allow_insecure_loopback(cli.allow_insecure_loopback)
             .request_timeout(request_timeout)
             .max_request_bytes(cli.max_request_bytes)
             .max_response_bytes(cli.max_result_bytes)
-            .user_agent(format!("cognivium-mcp/{}", env!("CARGO_PKG_VERSION")))
-            .build()?;
+            .user_agent(format!("cognivium-mcp/{}", env!("CARGO_PKG_VERSION")));
+        if let Some(path) = &cli.server_ca_file {
+            client_builder = client_builder.server_ca_file(path);
+        }
+        if let Some(path) = &cli.client_certificate_file {
+            client_builder = client_builder.client_certificate_file(path);
+        }
+        if let Some(path) = &cli.client_private_key_file {
+            client_builder = client_builder.client_private_key_file(path);
+        }
+        if let Some(name) = &cli.server_name {
+            client_builder = client_builder.server_name(name);
+        }
+        let client = client_builder.build()?;
         Ok(Self {
             client,
             enabled_tools,

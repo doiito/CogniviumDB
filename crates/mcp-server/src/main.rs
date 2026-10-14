@@ -40,6 +40,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     }
     let config = McpConfig::from_cli(&cli)?;
     if cli.check_config {
+        let _client = Client::new(config.client.clone())?;
         println!("configuration valid");
         return Ok(());
     }

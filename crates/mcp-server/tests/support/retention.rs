@@ -94,7 +94,7 @@ pub(crate) fn server_with_approval(
     };
     (
         CogniviumMcpServer::new(
-            CogniviumAdapter::new(Client::with_transport(client, observed.clone())),
+            CogniviumAdapter::new(Client::with_transport(client, observed.clone()).unwrap()),
             &config,
         ),
         observed,

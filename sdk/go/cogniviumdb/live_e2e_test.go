@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -16,7 +17,11 @@ func TestLiveServiceContract(t *testing.T) {
 	client, err := NewClient(Config{
 		BaseURL:               baseURL,
 		BearerToken:           token,
-		AllowInsecureLoopback: true,
+		AllowInsecureLoopback: strings.HasPrefix(baseURL, "http://"),
+		ServerCAFile:          os.Getenv("COGNIVIUM_CLIENT_E2E_SERVER_CA_FILE"),
+		ClientCertificateFile: os.Getenv("COGNIVIUM_CLIENT_E2E_CLIENT_CERTIFICATE_FILE"),
+		ClientPrivateKeyFile:  os.Getenv("COGNIVIUM_CLIENT_E2E_CLIENT_PRIVATE_KEY_FILE"),
+		ServerName:            os.Getenv("COGNIVIUM_CLIENT_E2E_SERVER_NAME"),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -92,7 +97,11 @@ func TestLiveServiceContract(t *testing.T) {
 	unauthorized, err := NewClient(Config{
 		BaseURL:               baseURL,
 		BearerToken:           "wrong-token",
-		AllowInsecureLoopback: true,
+		AllowInsecureLoopback: strings.HasPrefix(baseURL, "http://"),
+		ServerCAFile:          os.Getenv("COGNIVIUM_CLIENT_E2E_SERVER_CA_FILE"),
+		ClientCertificateFile: os.Getenv("COGNIVIUM_CLIENT_E2E_CLIENT_CERTIFICATE_FILE"),
+		ClientPrivateKeyFile:  os.Getenv("COGNIVIUM_CLIENT_E2E_CLIENT_PRIVATE_KEY_FILE"),
+		ServerName:            os.Getenv("COGNIVIUM_CLIENT_E2E_SERVER_NAME"),
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -50,7 +50,10 @@ fn raw_client(body: Vec<u8>, status: u16, limit: usize) -> (Client, Arc<Recordin
         .request_timeout(Duration::from_secs(5))
         .build()
         .unwrap();
-    (Client::with_transport(config, transport.clone()), transport)
+    (
+        Client::with_transport(config, transport.clone()).unwrap(),
+        transport,
+    )
 }
 
 #[test]

@@ -13,6 +13,7 @@ mod retention_reclamation;
 mod retention_scrub;
 mod retention_write;
 mod semantic_export;
+mod tls;
 mod transport;
 
 pub use client::{ApiResponse, Client, RequestOptions};

@@ -3,16 +3,29 @@ package io.cogniviumdb;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.Socket;
-import java.util.ArrayList;
-import java.util.List;
 import javax.net.ssl.SSLSocket;
 import javax.net.ssl.SSLSocketFactory;
 
-final class Tls12SocketFactory extends SSLSocketFactory {
+final class Tls13SocketFactory extends SSLSocketFactory {
     private final SSLSocketFactory delegate;
 
-    Tls12SocketFactory(SSLSocketFactory delegate) {
+    Tls13SocketFactory(SSLSocketFactory delegate) throws ClientException {
         this.delegate = delegate;
+        Socket probe = null;
+        try {
+            probe = delegate.createSocket();
+            if (!(probe instanceof SSLSocket) || !supportsTls13((SSLSocket) probe)) {
+                throw new ClientException(ClientException.Kind.CONFIGURATION,
+                        "runtime does not support TLS 1.3");
+            }
+        } catch (IOException error) {
+            throw new ClientException(ClientException.Kind.CONFIGURATION,
+                    "TLS runtime could not be inspected", error);
+        } finally {
+            if (probe != null) {
+                try { probe.close(); } catch (IOException ignored) { /* best effort */ }
+            }
+        }
     }
 
     @Override
@@ -56,17 +69,18 @@ final class Tls12SocketFactory extends SSLSocketFactory {
             throw new IOException("TLS factory returned a non-TLS socket");
         }
         SSLSocket tls = (SSLSocket) socket;
-        List<String> enabled = new ArrayList<String>();
-        for (String protocol : tls.getSupportedProtocols()) {
-            if ("TLSv1.2".equals(protocol) || "TLSv1.3".equals(protocol)) {
-                enabled.add(protocol);
-            }
-        }
-        if (enabled.isEmpty()) {
+        if (!supportsTls13(tls)) {
             tls.close();
-            throw new IOException("runtime does not support TLS 1.2 or newer");
+            throw new IOException("runtime does not support TLS 1.3");
         }
-        tls.setEnabledProtocols(enabled.toArray(new String[enabled.size()]));
+        tls.setEnabledProtocols(new String[] {"TLSv1.3"});
         return tls;
+    }
+
+    private static boolean supportsTls13(SSLSocket socket) {
+        for (String protocol : socket.getSupportedProtocols()) {
+            if ("TLSv1.3".equals(protocol)) { return true; }
+        }
+        return false;
     }
 }

@@ -1,10 +1,12 @@
 use std::fmt;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use cognivium_credentials::BearerCredential;
 use reqwest::Url;
 
 use crate::ClientError;
+use crate::tls::{TlsClientMaterial, TlsClientPaths, load_tls_material};
 
 const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -22,6 +24,7 @@ pub struct ClientConfig {
     pub(crate) max_request_bytes: usize,
     pub(crate) max_response_bytes: usize,
     pub(crate) user_agent: String,
+    pub(crate) tls: TlsClientMaterial,
 }
 
 impl fmt::Debug for ClientConfig {
@@ -35,6 +38,7 @@ impl fmt::Debug for ClientConfig {
             .field("max_request_bytes", &self.max_request_bytes)
             .field("max_response_bytes", &self.max_response_bytes)
             .field("user_agent", &self.user_agent)
+            .field("tls", &self.tls)
             .finish()
     }
 }
@@ -53,6 +57,7 @@ impl ClientConfig {
             max_response_bytes: DEFAULT_MAX_RESPONSE_BYTES,
             user_agent: format!("cognivium-rust/{}", env!("CARGO_PKG_VERSION")),
             allow_insecure_loopback: false,
+            tls: TlsClientPaths::default(),
         }
     }
 
@@ -79,6 +84,7 @@ pub struct ClientConfigBuilder {
     max_response_bytes: usize,
     user_agent: String,
     allow_insecure_loopback: bool,
+    tls: TlsClientPaths,
 }
 
 impl fmt::Debug for ClientConfigBuilder {
@@ -93,6 +99,7 @@ impl fmt::Debug for ClientConfigBuilder {
             .field("max_response_bytes", &self.max_response_bytes)
             .field("user_agent", &self.user_agent)
             .field("allow_insecure_loopback", &self.allow_insecure_loopback)
+            .field("tls", &self.tls)
             .finish()
     }
 }
@@ -125,6 +132,26 @@ impl ClientConfigBuilder {
 
     pub const fn allow_insecure_loopback(mut self, allow: bool) -> Self {
         self.allow_insecure_loopback = allow;
+        self
+    }
+
+    pub fn server_ca_file(mut self, path: impl Into<PathBuf>) -> Self {
+        self.tls.server_ca_file = Some(path.into());
+        self
+    }
+
+    pub fn client_certificate_file(mut self, path: impl Into<PathBuf>) -> Self {
+        self.tls.client_certificate_file = Some(path.into());
+        self
+    }
+
+    pub fn client_private_key_file(mut self, path: impl Into<PathBuf>) -> Self {
+        self.tls.client_private_key_file = Some(path.into());
+        self
+    }
+
+    pub fn server_name(mut self, name: impl Into<String>) -> Self {
+        self.tls.server_name = Some(name.into());
         self
     }
 
@@ -180,6 +207,7 @@ impl ClientConfigBuilder {
             ));
         }
         base_url.set_path("");
+        let tls = load_tls_material(base_url.scheme(), base_url.host_str(), &self.tls)?;
         Ok(ClientConfig {
             base_url,
             bearer_token,
@@ -188,6 +216,7 @@ impl ClientConfigBuilder {
             max_request_bytes: self.max_request_bytes,
             max_response_bytes: self.max_response_bytes,
             user_agent: self.user_agent,
+            tls,
         })
     }
 }

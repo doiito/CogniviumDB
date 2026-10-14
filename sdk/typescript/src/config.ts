@@ -2,6 +2,7 @@ import { isIP } from "node:net";
 
 import { ConfigurationError } from "./errors.js";
 import { isBearerCredential } from "./credentials.js";
+import { configureTlsMaterial } from "./tls.js";
 
 const MAX_MESSAGE_BYTES = 256 * 1024 * 1024;
 const MAX_TIMEOUT_MS = 300_000;
@@ -14,6 +15,10 @@ export interface ClientConfigOptions {
   readonly maxResponseBytes?: number;
   readonly userAgent?: string;
   readonly allowInsecureLoopback?: boolean;
+  readonly serverCaFile?: string;
+  readonly clientCertificateFile?: string;
+  readonly clientPrivateKeyFile?: string;
+  readonly serverName?: string;
 }
 
 export interface EnvironmentConfigOptions
@@ -21,6 +26,10 @@ export interface EnvironmentConfigOptions
   readonly baseUrlVariable?: string;
   readonly tokenVariable?: string;
   readonly environment?: Readonly<Record<string, string | undefined>>;
+  readonly serverCaFileVariable?: string;
+  readonly clientCertificateFileVariable?: string;
+  readonly clientPrivateKeyFileVariable?: string;
+  readonly serverNameVariable?: string;
 }
 
 export class ClientConfig {
@@ -29,6 +38,7 @@ export class ClientConfig {
   readonly maxRequestBytes: number;
   readonly maxResponseBytes: number;
   readonly userAgent: string;
+  readonly tlsConfigured: boolean;
   #bearerToken: string;
 
   constructor(options: ClientConfigOptions) {
@@ -51,6 +61,7 @@ export class ClientConfig {
       1,
       256,
     );
+    this.tlsConfigured = configureTlsMaterial(this, this.baseUrl, options);
   }
 
   static fromEnvironment(options: EnvironmentConfigOptions = {}): ClientConfig {
@@ -61,7 +72,21 @@ export class ClientConfig {
     const bearerToken = environment[tokenName];
     if (baseUrl === undefined) throw new ConfigurationError(`missing environment variable ${baseName}`);
     if (bearerToken === undefined) throw new ConfigurationError(`missing environment variable ${tokenName}`);
-    return new ClientConfig({ ...options, baseUrl, bearerToken });
+    const serverCaFile = options.serverCaFile ?? environment[options.serverCaFileVariable ?? "COGNIVIUM_SERVER_CA_FILE"];
+    const clientCertificateFile = options.clientCertificateFile
+      ?? environment[options.clientCertificateFileVariable ?? "COGNIVIUM_CLIENT_CERTIFICATE_FILE"];
+    const clientPrivateKeyFile = options.clientPrivateKeyFile
+      ?? environment[options.clientPrivateKeyFileVariable ?? "COGNIVIUM_CLIENT_PRIVATE_KEY_FILE"];
+    const serverName = options.serverName ?? environment[options.serverNameVariable ?? "COGNIVIUM_SERVER_NAME"];
+    return new ClientConfig({
+      ...options,
+      baseUrl,
+      bearerToken,
+      ...(serverCaFile === undefined ? {} : { serverCaFile }),
+      ...(clientCertificateFile === undefined ? {} : { clientCertificateFile }),
+      ...(clientPrivateKeyFile === undefined ? {} : { clientPrivateKeyFile }),
+      ...(serverName === undefined ? {} : { serverName }),
+    });
   }
 
   authorizationHeader(): string {
@@ -76,6 +101,7 @@ export class ClientConfig {
       maxRequestBytes: this.maxRequestBytes,
       maxResponseBytes: this.maxResponseBytes,
       userAgent: this.userAgent,
+      tlsConfigured: this.tlsConfigured,
     });
   }
 

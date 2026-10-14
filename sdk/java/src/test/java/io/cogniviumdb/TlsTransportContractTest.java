@@ -33,7 +33,7 @@ public final class TlsTransportContractTest {
                 try (SSLSocket socket = (SSLSocket)listener.accept()) {
                     socket.setSoTimeout(2000); socket.startHandshake();
                     String protocol = socket.getSession().getProtocol();
-                    if (!"TLSv1.2".equals(protocol) && !"TLSv1.3".equals(protocol)) { throw new AssertionError("weak TLS " + protocol); }
+                    if (!"TLSv1.3".equals(protocol)) { throw new AssertionError("unexpected TLS " + protocol); }
                     byte[] body = consumeRequest(socket);
                     if (body != null) {
                         requests.incrementAndGet(); equal("{}",new String(body,java.nio.charset.StandardCharsets.UTF_8));

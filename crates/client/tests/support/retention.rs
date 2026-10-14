@@ -40,7 +40,10 @@ pub(crate) fn client(body: Vec<u8>, status: u16, limit: usize) -> (Client, Arc<R
         .max_response_bytes(limit)
         .build()
         .unwrap();
-    (Client::with_transport(config, recorded.clone()), recorded)
+    (
+        Client::with_transport(config, recorded.clone()).unwrap(),
+        recorded,
+    )
 }
 
 #[derive(Debug, Default)]

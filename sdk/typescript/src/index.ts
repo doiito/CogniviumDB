@@ -65,6 +65,7 @@ export type { RetentionGenerationMetadata, RetentionGenerationsRequest, Retentio
   RetentionHealthResponse, RetentionLifecycleState, RetentionReadRequest, RetentionRuntimePhase } from "./retention-models.js";
 export { parseEvidenceBundle } from "./retrieval.js";
 export { FetchTransport, TransportRequest, TransportResponse } from "./transport.js";
+export { NodeHttpsTransport } from "./node-transport.js";
 export type { FetchImplementation, Transport } from "./transport.js";
 
 export type {

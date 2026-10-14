@@ -3,12 +3,14 @@ from __future__ import annotations
 import ipaddress
 import math
 import os
+import ssl
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from urllib.parse import SplitResult, urlsplit, urlunsplit
 
 from .credentials import is_bearer_credential
 from .errors import ConfigurationError
+from .tls import TlsFiles, build_configured_context
 
 DEFAULT_CONNECT_TIMEOUT = 5.0
 DEFAULT_REQUEST_TIMEOUT = 30.0
@@ -29,6 +31,11 @@ class ClientConfig:
     user_agent: str = "cognivium-python/0.1.0"
     allow_insecure_loopback: bool = False
     trust_env: bool = False
+    server_ca_file: str | None = None
+    client_certificate_file: str | None = None
+    client_private_key_file: str | None = None
+    server_name: str | None = None
+    _tls_context: ssl.SSLContext | None = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         normalized = _validate_origin(self.base_url, self.allow_insecure_loopback)
@@ -42,6 +49,20 @@ class ClientConfig:
             )
         _validate_header("user agent", self.user_agent, 1, 256)
         object.__setattr__(self, "base_url", normalized)
+        tls_context = build_configured_context(
+            normalized,
+            TlsFiles(
+                server_ca_file=self.server_ca_file,
+                client_certificate_file=self.client_certificate_file,
+                client_private_key_file=self.client_private_key_file,
+                server_name=self.server_name,
+            ),
+        )
+        object.__setattr__(self, "_tls_context", tls_context)
+
+    @property
+    def tls_configured(self) -> bool:
+        return self._tls_context is not None
 
     def __repr__(self) -> str:
         return (
@@ -53,7 +74,11 @@ class ClientConfig:
             f"max_response_bytes={self.max_response_bytes!r}, "
             f"user_agent={self.user_agent!r}, "
             f"allow_insecure_loopback={self.allow_insecure_loopback!r}, "
-            f"trust_env={self.trust_env!r})"
+            f"trust_env={self.trust_env!r}, "
+            f"server_ca_file={_configured(self.server_ca_file)}, "
+            f"client_certificate_file={_configured(self.client_certificate_file)}, "
+            f"client_private_key_file={_configured(self.client_private_key_file)}, "
+            f"server_name={_configured(self.server_name)})"
         )
 
     @classmethod
@@ -70,6 +95,10 @@ class ClientConfig:
         user_agent: str = "cognivium-python/0.1.0",
         allow_insecure_loopback: bool = False,
         trust_env: bool = False,
+        server_ca_variable: str = "COGNIVIUM_SERVER_CA_FILE",
+        client_certificate_variable: str = "COGNIVIUM_CLIENT_CERTIFICATE_FILE",
+        client_private_key_variable: str = "COGNIVIUM_CLIENT_PRIVATE_KEY_FILE",
+        server_name_variable: str = "COGNIVIUM_SERVER_NAME",
     ) -> ClientConfig:
         source = os.environ if environ is None else environ
         try:
@@ -87,7 +116,15 @@ class ClientConfig:
             user_agent=user_agent,
             allow_insecure_loopback=allow_insecure_loopback,
             trust_env=trust_env,
+            server_ca_file=source.get(server_ca_variable),
+            client_certificate_file=source.get(client_certificate_variable),
+            client_private_key_file=source.get(client_private_key_variable),
+            server_name=source.get(server_name_variable),
         )
+
+
+def _configured(value: object | None) -> str:
+    return "'[CONFIGURED]'" if value is not None else "None"
 
 
 def _validate_origin(value: str, allow_insecure_loopback: bool) -> str:

@@ -11,6 +11,7 @@ from cogniviumdb import AsyncClient, Client, ClientConfig
 
 BASE_URL = os.getenv("COGNIVIUM_CLIENT_E2E_BASE_URL")
 TOKEN = os.getenv("COGNIVIUM_CLIENT_E2E_TOKEN")
+EXPECTED_SUBJECT = os.getenv("COGNIVIUM_CLIENT_E2E_SUBJECT", "client-sdk-e2e")
 
 
 @pytest.mark.skipif(not BASE_URL or not TOKEN, reason="requires a live CogniviumDB service")
@@ -21,6 +22,10 @@ def test_live_service_sync_and_async_contract() -> None:
         BASE_URL,
         TOKEN,
         allow_insecure_loopback=BASE_URL.startswith("http://"),
+        server_ca_file=os.getenv("COGNIVIUM_CLIENT_E2E_SERVER_CA_FILE"),
+        client_certificate_file=os.getenv("COGNIVIUM_CLIENT_E2E_CLIENT_CERTIFICATE_FILE"),
+        client_private_key_file=os.getenv("COGNIVIUM_CLIENT_E2E_CLIENT_PRIVATE_KEY_FILE"),
+        server_name=os.getenv("COGNIVIUM_CLIENT_E2E_SERVER_NAME"),
     )
     observation = {
         "subject": "entity:python-sdk",
@@ -98,7 +103,7 @@ def test_live_service_sync_and_async_contract() -> None:
             idempotency_key="python-sdk-e2e-feedback-ordinary",
         )
         ordinary_record = client.get_memory_feedback(ordinary.id)
-        assert ordinary_record.actor_subject == "client-sdk-e2e"
+        assert ordinary_record.actor_subject == EXPECTED_SUBJECT
         assert ordinary_record.authority == "authenticated"
         reviewed_request = {
             "target": {
@@ -115,7 +120,7 @@ def test_live_service_sync_and_async_contract() -> None:
             idempotency_key="python-sdk-e2e-feedback-reviewed",
         )
         reviewed_record = client.get_memory_feedback(reviewed.id)
-        assert reviewed_record.actor_subject == "client-sdk-e2e"
+        assert reviewed_record.actor_subject == EXPECTED_SUBJECT
         assert reviewed_record.authority == "reviewed"
         ordinary_search = client.search_memory_feedback(
             {"target": ordinary_request["target"], "limit": 10, "deadline_ms": 1000}

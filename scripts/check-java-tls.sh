@@ -31,12 +31,19 @@ for identity in good badhostname untrusted; do
     -storepass local-test-only -file "${tls_evidence}/${identity}.cer" \
     > "${tls_evidence}/${identity}-export.stdout" 2> "${tls_evidence}/${identity}-export.stderr"
 done
+keytool -exportcert -rfc -alias server -keystore "${tls_evidence}/good.p12" \
+  -storepass local-test-only -file "${tls_evidence}/good.pem" \
+  > "${tls_evidence}/good-pem-export.stdout" 2> "${tls_evidence}/good-pem-export.stderr"
+chmod 0600 "${tls_evidence}/good.pem"
+java -cp "${java_classes}" io.cogniviumdb.ClientTlsConfigContractTest \
+  "${tls_evidence}/good.pem" > "${tls_evidence}/client-tls-config.stdout" \
+  2> "${tls_evidence}/client-tls-config.stderr"
 for identity in good badhostname; do
   keytool -importcert -alias "${identity}" -file "${tls_evidence}/${identity}.cer" \
     -keystore "${tls_evidence}/trust.p12" -storetype PKCS12 -storepass local-test-only -noprompt \
     > "${tls_evidence}/${identity}-trust.stdout" 2> "${tls_evidence}/${identity}-trust.stderr"
 done
-sha256sum "${tls_evidence}/good.p12" "${tls_evidence}/badhostname.p12" \
+sha256sum "${tls_evidence}/good.p12" "${tls_evidence}/good.pem" "${tls_evidence}/badhostname.p12" \
   "${tls_evidence}/untrusted.p12" "${tls_evidence}/trust.p12" > "${tls_evidence}/artifacts.sha256"
 for mode in trusted wrong-hostname untrusted; do
   java_options=()

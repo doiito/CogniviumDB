@@ -417,12 +417,17 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "cognivium-credentials",
+ "cognivium-private-file",
  "cognivium-retention-control-api",
+ "rcgen",
  "reqwest",
+ "rustls-pki-types",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror",
  "tokio",
+ "zeroize",
 ]
 
 [[package]]

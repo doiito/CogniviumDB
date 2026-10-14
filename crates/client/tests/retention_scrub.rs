@@ -248,7 +248,7 @@ async fn success_error_and_smaller_client_caps_are_independently_enforced() {
         .max_request_bytes(1)
         .build()
         .unwrap();
-    let sdk = Client::with_transport(config, observed.clone());
+    let sdk = Client::with_transport(config, observed.clone()).unwrap();
     assert!(matches!(
         sdk.scrub_retention_generation(u64::MAX, &Default::default())
             .await,
@@ -281,7 +281,7 @@ async fn timeout_and_retryable_native_errors_never_retry_cache_or_expose_raw_dia
     let config = ClientConfig::builder("https://db.example", "secret-token")
         .build()
         .unwrap();
-    let sdk = Client::with_transport(config, observed.clone());
+    let sdk = Client::with_transport(config, observed.clone()).unwrap();
     assert!(matches!(
         sdk.scrub_retention_generation(u64::MAX, &Default::default())
             .await,
