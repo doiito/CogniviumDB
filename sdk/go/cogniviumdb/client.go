@@ -328,8 +328,8 @@ func validateOptions(endpoint Endpoint, options RequestOptions, configuredTimeou
 		return invalidRequest("idempotency key is not accepted by this endpoint")
 	}
 	approval := options.ApprovalBearerToken
-	if approval != "" && (len(approval) < 8 || len(approval) > 512 || containsControl(approval)) {
-		return invalidRequest("approval bearer token must contain 8..=512 bytes without controls")
+	if approval != "" && !validBearerCredential(approval) {
+		return invalidRequest("approval bearer token must contain 8..=16384 bytes from the portable credential alphabet")
 	}
 	if endpoint.requiresApproval && approval == "" {
 		return invalidRequest("this endpoint requires an approval bearer token")

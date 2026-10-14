@@ -21,7 +21,7 @@ const LIMITS = [
 export function endpoint(operation: string, generation?: bigint): Endpoint {
   const path = "/v1/retention/generations" + (generation === undefined ? "" : `/${generation}/${operation}`);
   return Object.freeze({ name:`retention_${operation}`, method:"POST", pathAndQuery:path,
-    body:"required", requiresIdempotency:true, response:"json", maxResponseBytes:4096 });
+    body:"required", requiresIdempotency:true, requiresApproval:false, response:"json", maxResponseBytes:4096 });
 }
 function rawObject(raw: unknown): string {
   if (typeof raw !== "string" || raw.length === 0 || raw.length > 65536) return invalid();

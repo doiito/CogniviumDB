@@ -23,10 +23,12 @@ from cogniviumdb.endpoint import (
     UPSERT_MEMORY,
     UPSERT_SEMANTIC_DOCUMENT,
     delete_memory,
+    establish_deletion_hold,
     get_memory_consolidation,
     get_memory_feedback,
     list_memories,
     outbox,
+    release_deletion_hold,
     semantic_export,
 )
 
@@ -94,6 +96,22 @@ def test_endpoint_manifest_and_golden_paths_are_exact() -> None:
     assert (
         get_memory_feedback("feedback/a?b").path_and_query == "/v1/memory-feedback/feedback%2Fa%3Fb"
     )
+    hold = golden["deletion_hold_paths"]
+    establish = establish_deletion_hold(hold["id"])
+    release = release_deletion_hold(hold["id"])
+    assert establish.path_and_query == hold["establish"]
+    assert release.path_and_query == hold["release"]
+    assert establish.requires_approval and release.requires_approval
+
+
+def test_shared_bearer_credential_oracle() -> None:
+    from cogniviumdb.credentials import is_bearer_credential
+
+    contract = _contract("v1-credentials.json")
+    assert contract["schema_version"] == 1
+    for case in contract["cases"]:
+        value = case["value"] * case.get("repeat", 1)
+        assert is_bearer_credential(value) is case["valid"], case["name"]
 
 
 def test_config_is_secure_explicit_and_redacted() -> None:

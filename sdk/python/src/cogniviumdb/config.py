@@ -7,6 +7,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from urllib.parse import SplitResult, urlsplit, urlunsplit
 
+from .credentials import is_bearer_credential
 from .errors import ConfigurationError
 
 DEFAULT_CONNECT_TIMEOUT = 5.0
@@ -35,7 +36,10 @@ class ClientConfig:
         _validate_timeout("request_timeout", self.request_timeout)
         _validate_limit("max_request_bytes", self.max_request_bytes)
         _validate_limit("max_response_bytes", self.max_response_bytes)
-        _validate_header("bearer token", self.bearer_token, 8, 16 * 1024)
+        if not is_bearer_credential(self.bearer_token):
+            raise ConfigurationError(
+                "bearer token must be 8..=16384 bytes from the portable credential alphabet"
+            )
         _validate_header("user agent", self.user_agent, 1, 256)
         object.__setattr__(self, "base_url", normalized)
 

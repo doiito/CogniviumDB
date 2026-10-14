@@ -73,7 +73,7 @@ function endpoint(name: string, path: string, entries: ReadonlyArray<readonly [s
   const query = entries.map(([key, value]) => `${key}=${encodeURIComponent(value)}`).join("&");
   if (encoder.encode(query).byteLength > 4096) throw new InvalidRequestError("retention query byte limit");
   return Object.freeze({ name, method: "GET", pathAndQuery: `${path}?${query}`, body: "forbidden",
-    requiresIdempotency: false, response: "json", maxResponseBytes: cap });
+    requiresIdempotency: false, requiresApproval: false, response: "json", maxResponseBytes: cap });
 }
 function requestFields(request: object, fields: readonly string[]): void {
   if (typeof request !== "object" || request === null || Array.isArray(request) ||

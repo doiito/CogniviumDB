@@ -9,6 +9,8 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Paths;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -20,8 +22,10 @@ public final class ClientContractTest {
             throw new AssertionError("golden contract path is required");
         }
         goldenPaths(arguments[0]);
+        credentialOracle(Paths.get(arguments[0]).resolveSibling("v1-credentials.json").toString());
         configurationAndRedaction();
         approvalOptionsRedaction();
+        governanceCredentialBoundary();
         httpContract();
         timeoutIsNotRetried();
     }
@@ -31,6 +35,57 @@ public final class ClientContractTest {
         if (!rendered.contains("[REDACTED]") || rendered.contains("approval-secret-token")) {
             throw new AssertionError("approval token leaked from RequestOptions.toString");
         }
+    }
+
+    private static void credentialOracle(String path) throws Exception {
+        String source = new String(Files.readAllBytes(Paths.get(path)), StandardCharsets.UTF_8);
+        Map<String, Object> root = JsonObjectParser.parse(source);
+        equal("1", root.get("schema_version"), "credential schema version");
+        @SuppressWarnings("unchecked")
+        List<Object> cases = (List<Object>) root.get("cases");
+        for (Object raw : cases) {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> item = (Map<String, Object>) raw;
+            int repeat = item.containsKey("repeat")
+                    ? Integer.parseInt((String) item.get("repeat")) : 1;
+            String value = repeat((String) item.get("value"), repeat);
+            equal(item.get("valid"), Boolean.valueOf(BearerCredentials.valid(value)),
+                    "credential case " + item.get("name"));
+        }
+    }
+
+    private static void governanceCredentialBoundary() throws Exception {
+        final String maximum = repeat('a', BearerCredentials.MAXIMUM_BYTES);
+        final AtomicInteger calls = new AtomicInteger();
+        HttpTransport transport = new HttpTransport() {
+            @Override public TransportResponse exchange(TransportRequest request) throws ClientException {
+                calls.incrementAndGet();
+                equal("Bearer " + maximum, request.headers().get("Authorization"),
+                        "maximum primary credential");
+                equal("Bearer " + maximum,
+                        request.headers().get("X-Cognivium-Approval-Authorization"),
+                        "maximum approval credential");
+                Map<String, String> headers = new LinkedHashMap<String, String>();
+                headers.put(CogniviumClient.PROTOCOL_VERSION_HEADER, CogniviumClient.PROTOCOL_VERSION);
+                headers.put("Content-Type", "application/json");
+                return new TransportResponse(200, headers, "{}".getBytes(StandardCharsets.UTF_8));
+            }
+
+            @Override public void close() {}
+        };
+        CogniviumClient client = new CogniviumClient(
+                ClientConfig.builder("https://db.example", maximum).build(), transport);
+        client.releaseDeletionHold("deletion:1:a", maximum, "{\"reason\":\"complete\"}");
+        equal(Integer.valueOf(1), Integer.valueOf(calls.get()), "governance transport calls");
+        expectClientKind(ClientException.Kind.INVALID_REQUEST, new CheckedAction() {
+            @Override public void run() throws Exception {
+                client.establishDeletionHold(
+                        "deletion:1:a", "approval=token", "{\"reason\":\"legal\"}");
+            }
+        });
+        equal(Integer.valueOf(1), Integer.valueOf(calls.get()),
+                "invalid governance transport calls");
+        client.close();
     }
 
     private static void goldenPaths(String path) throws Exception {
@@ -142,7 +197,11 @@ public final class ClientContractTest {
             }
         });
         ClientConfig config = ClientConfig.builder("https://db.example", "secret-token").build();
-        ClientConfig.builder("https://db.example", "密钥值").build();
+        expectClientKind(ClientException.Kind.CONFIGURATION, new CheckedAction() {
+            @Override public void run() throws Exception {
+                ClientConfig.builder("https://db.example", "token密钥123").build();
+            }
+        });
         CogniviumClient client = new CogniviumClient(config);
         if (config.toString().contains("secret-token") || client.toString().contains("secret-token")) {
             throw new AssertionError("token leaked from toString");
@@ -297,6 +356,14 @@ public final class ClientContractTest {
 
     private static String repeat(char value, int count) {
         StringBuilder output = new StringBuilder(count);
+        for (int index = 0; index < count; index++) {
+            output.append(value);
+        }
+        return output.toString();
+    }
+
+    private static String repeat(String value, int count) {
+        StringBuilder output = new StringBuilder(value.length() * count);
         for (int index = 0; index < count; index++) {
             output.append(value);
         }

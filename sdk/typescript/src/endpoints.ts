@@ -9,6 +9,7 @@ export interface Endpoint {
   readonly pathAndQuery: string;
   readonly body: BodyPolicy;
   readonly requiresIdempotency: boolean;
+  readonly requiresApproval: boolean;
   readonly response: ResponseKind;
   readonly maxResponseBytes?: number;
 }
@@ -20,8 +21,17 @@ function endpoint(
   body: BodyPolicy,
   requiresIdempotency: boolean,
   response: ResponseKind = "json",
+  requiresApproval = false,
 ): Endpoint {
-  return Object.freeze({ name, method, pathAndQuery, body, requiresIdempotency, response });
+  return Object.freeze({
+    name,
+    method,
+    pathAndQuery,
+    body,
+    requiresIdempotency,
+    requiresApproval,
+    response,
+  });
 }
 
 export const INGEST = endpoint("ingest", "POST", "/v1/knowledge/external-observations", "required", true);
@@ -161,6 +171,32 @@ export function semanticExport(documentId: string, options: SemanticExportQuery 
     "forbidden",
     false,
     "bytes",
+  );
+}
+
+export function establishDeletionHold(deletionId: string): Endpoint {
+  const id = component(deletionId, 4096, "deletion ID");
+  return endpoint(
+    "establish_deletion_hold",
+    "POST",
+    `/v1/resources/deletions/${id}/hold/establish`,
+    "required",
+    false,
+    "json",
+    true,
+  );
+}
+
+export function releaseDeletionHold(deletionId: string): Endpoint {
+  const id = component(deletionId, 4096, "deletion ID");
+  return endpoint(
+    "release_deletion_hold",
+    "POST",
+    `/v1/resources/deletions/${id}/hold/release`,
+    "required",
+    false,
+    "json",
+    true,
   );
 }
 

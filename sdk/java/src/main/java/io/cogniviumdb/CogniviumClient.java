@@ -463,8 +463,8 @@ public final class CogniviumClient implements AutoCloseable {
             throw invalid("idempotency key must be 1..=512 bytes without controls");
         }
         String approval = options.approvalBearerToken();
-        if (approval != null && (approval.length() < 8 || approval.length() > 512 || containsControl(approval))) {
-            throw invalid("approval bearer token must contain 8..=512 bytes without controls");
+        if (approval != null && !BearerCredentials.valid(approval)) {
+            throw invalid("approval bearer token must contain 8..=16384 bytes from the portable credential alphabet");
         }
         if (endpoint.requiresApproval() && approval == null) {
             throw invalid("this endpoint requires an approval bearer token");

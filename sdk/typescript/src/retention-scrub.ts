@@ -26,7 +26,7 @@ export function scrubCommand(generation: bigint | string | number, request: Rete
   const limits = Object.freeze(resourceLimits(snapshot(fields.limits === undefined ? {} : fields.limits,
     ["deadlineMs", ...RESOURCE_LIMITS.map(([name]) => name)])));
   const endpoint: Endpoint = Object.freeze({ name:"retention_scrub", method:"POST",
-    pathAndQuery:`/v1/retention/generations/${id}/scrub`, body:"required", requiresIdempotency:false,
+    pathAndQuery:`/v1/retention/generations/${id}/scrub`, body:"required", requiresIdempotency:false, requiresApproval:false,
     response:"json", maxResponseBytes:4096 });
   return { endpoint, body:new TextEncoder().encode(encodeExactJson({limits})), generation:id, limits };
 }

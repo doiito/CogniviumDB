@@ -19,11 +19,12 @@ public final class TransportResponse {
         for (Map.Entry<String, String> field : headers.entrySet()) {
             String name = field.getKey();
             String value = field.getValue();
-            if (name == null || value == null || name.length() > Http1Codec.MAX_HEADERS
-                    || value.length() > Http1Codec.MAX_HEADERS
+            if (name == null || value == null || name.length() > Http1Codec.MAX_RESPONSE_HEADERS
+                    || value.length() > Http1Codec.MAX_RESPONSE_HEADERS
                     || !Http1Codec.token(name) || !Http1Codec.headerValue(value)) { throw Http1Codec.protocol(); }
             bytes += name.length() + value.getBytes(java.nio.charset.StandardCharsets.UTF_8).length + 4L;
-            if (bytes > Http1Codec.MAX_HEADERS || copy.put(name.toLowerCase(Locale.ROOT), value) != null) {
+            if (bytes > Http1Codec.MAX_RESPONSE_HEADERS
+                    || copy.put(name.toLowerCase(Locale.ROOT), value) != null) {
                 throw Http1Codec.protocol();
             }
         }

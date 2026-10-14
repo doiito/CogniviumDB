@@ -1,5 +1,6 @@
 import type { ClientConfig } from "./config.js";
 import type { Endpoint } from "./endpoints.js";
+import { isBearerCredential } from "./credentials.js";
 import {
   InvalidRequestError,
   ProtocolError,
@@ -16,6 +17,26 @@ export interface RequestOptions {
   readonly idempotencyKey?: string;
   readonly timeoutMs?: number;
   readonly signal?: AbortSignal;
+}
+
+const APPROVAL_BEARER_TOKEN: unique symbol = Symbol("approvalBearerToken");
+
+interface ApprovalRequestOptions extends RequestOptions {
+  readonly [APPROVAL_BEARER_TOKEN]?: string;
+}
+
+export function approvedRequestOptions(
+  approvalBearerToken: string,
+  options: RequestOptions = {},
+): RequestOptions {
+  const approved: ApprovalRequestOptions = { ...options };
+  Object.defineProperty(approved, APPROVAL_BEARER_TOKEN, {
+    value: approvalBearerToken,
+    enumerable: false,
+    writable: false,
+    configurable: false,
+  });
+  return Object.freeze(approved);
 }
 
 export function prepareRequest(
@@ -53,6 +74,18 @@ function validateOptions(config: ClientConfig, endpoint: Endpoint, hasBody: bool
   if (options.idempotencyKey !== undefined) {
     validateAscii("idempotency key", options.idempotencyKey, 1, 512);
   }
+  const approval = approvalBearerToken(options);
+  if (endpoint.requiresApproval && approval === undefined) {
+    throw new InvalidRequestError("this endpoint requires an approval bearer token");
+  }
+  if (!endpoint.requiresApproval && approval !== undefined) {
+    throw new InvalidRequestError("approval bearer token is not accepted by this endpoint");
+  }
+  if (approval !== undefined && !isBearerCredential(approval)) {
+    throw new InvalidRequestError(
+      "approval bearer token must be within 8..=16384 bytes and use the portable alphabet",
+    );
+  }
   const timeoutMs = options.timeoutMs ?? config.requestTimeoutMs;
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0 || timeoutMs > config.requestTimeoutMs) {
     throw new InvalidRequestError(
@@ -75,6 +108,10 @@ function preparedRequest(config: ClientConfig, endpoint: Endpoint, encoded: Uint
   };
   if (encoded !== null) headers["content-type"] = "application/json";
   if (options.idempotencyKey !== undefined) headers["idempotency-key"] = options.idempotencyKey;
+  const approval = approvalBearerToken(options);
+  if (approval !== undefined) {
+    headers["x-cognivium-approval-authorization"] = `Bearer ${approval}`;
+  }
   return new TransportRequest({
     method: endpoint.method,
     url: config.baseUrl + endpoint.pathAndQuery,
@@ -84,6 +121,10 @@ function preparedRequest(config: ClientConfig, endpoint: Endpoint, encoded: Uint
     maxResponseBytes: responseLimit(config, endpoint),
     ...(options.signal === undefined ? {} : { signal: options.signal }),
   });
+}
+
+function approvalBearerToken(options: RequestOptions): string | undefined {
+  return (options as ApprovalRequestOptions)[APPROVAL_BEARER_TOKEN];
 }
 
 export function responseLimit(config: ClientConfig, endpoint: Endpoint): number {

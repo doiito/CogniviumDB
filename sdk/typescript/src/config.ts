@@ -1,6 +1,7 @@
 import { isIP } from "node:net";
 
 import { ConfigurationError } from "./errors.js";
+import { isBearerCredential } from "./credentials.js";
 
 const MAX_MESSAGE_BYTES = 256 * 1024 * 1024;
 const MAX_TIMEOUT_MS = 300_000;
@@ -32,7 +33,12 @@ export class ClientConfig {
 
   constructor(options: ClientConfigOptions) {
     this.baseUrl = validateOrigin(options.baseUrl, options.allowInsecureLoopback ?? false);
-    this.#bearerToken = validateHeader("bearer token", options.bearerToken, 8, 16 * 1024);
+    if (!isBearerCredential(options.bearerToken)) {
+      throw new ConfigurationError(
+        "bearer token must be within 8..=16384 bytes and use the portable alphabet",
+      );
+    }
+    this.#bearerToken = options.bearerToken;
     this.requestTimeoutMs = validateTimeout("requestTimeoutMs", options.requestTimeoutMs ?? 30_000);
     this.maxRequestBytes = validateLimit("maxRequestBytes", options.maxRequestBytes ?? 16 * 1024 * 1024);
     this.maxResponseBytes = validateLimit(

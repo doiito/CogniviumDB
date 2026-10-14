@@ -85,8 +85,8 @@ func (config Config) validate() (validatedConfig, error) {
 	if maxRequestBytes <= 0 || maxRequestBytes > maxMessageBytes || maxResponseBytes <= 0 || maxResponseBytes > maxMessageBytes {
 		return validatedConfig{}, fmt.Errorf("message limits must be within 1..=%d bytes", maxMessageBytes)
 	}
-	if len(config.BearerToken) < 8 || len(config.BearerToken) > 16*1024 || containsControl(config.BearerToken) {
-		return validatedConfig{}, errors.New("bearer token must be 8..=16384 bytes without control characters")
+	if !validBearerCredential(config.BearerToken) {
+		return validatedConfig{}, errors.New("bearer token must be 8..=16384 bytes from the portable credential alphabet")
 	}
 	if len(userAgent) == 0 || len(userAgent) > 256 || containsControl(userAgent) || !isASCII(userAgent) {
 		return validatedConfig{}, errors.New("user agent must be 1..=256 printable ASCII bytes")

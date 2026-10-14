@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .config import ClientConfig
+from .credentials import is_bearer_credential
 from .endpoint import Endpoint
 from .errors import (
     InvalidRequestError,
@@ -156,8 +157,10 @@ def _validate_options(
         raise InvalidRequestError("this endpoint requires an approval bearer token")
     if not endpoint.requires_approval and approval is not None:
         raise InvalidRequestError("approval bearer token is not accepted by this endpoint")
-    if approval is not None:
-        _validate_ascii_header("approval bearer token", approval, 8, 512)
+    if approval is not None and not is_bearer_credential(approval):
+        raise InvalidRequestError(
+            "approval bearer token must be within 8..=16384 bytes and use the portable alphabet"
+        )
     timeout = options.timeout
     if timeout is not None and (
         not math.isfinite(timeout) or timeout <= 0 or timeout > config.request_timeout

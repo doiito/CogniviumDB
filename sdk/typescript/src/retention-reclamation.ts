@@ -27,7 +27,7 @@ export function limits(value: unknown): InspectionWireLimits {
 }
 export function reclamationEndpoint(path: string, cap: number, keyed: boolean): Endpoint {
   return Object.freeze({name:`retention_${path}`,method:"POST",pathAndQuery:`/v1/retention/${path}`,
-    body:"required",requiresIdempotency:keyed,response:"json",maxResponseBytes:cap});
+    body:"required",requiresIdempotency:keyed,requiresApproval:false,response:"json",maxResponseBytes:cap});
 }
 function generationSet(value: unknown): readonly bigint[] {
   if (!Array.isArray(value) || Object.getPrototypeOf(value) !== Array.prototype) return invalid();

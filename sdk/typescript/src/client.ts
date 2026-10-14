@@ -1,4 +1,4 @@
-import { decodeResponse, prepareRequest, prepareEncodedRequest, type RequestOptions } from "./core.js";
+import { approvedRequestOptions, decodeResponse, prepareRequest, prepareEncodedRequest, type RequestOptions } from "./core.js";
 import { registerCommand, buildCommand, failCommand, parseReceipt, validateWriteKey } from "./retention-write.js";
 import type { RetentionRegisterRequest, RetentionBuildRequest, RetentionFailRequest, RetentionSwitchRequest, RetentionWriteResponse } from "./retention-write-models.js";
 import { switchCommand } from "./retention-switch.js";
@@ -31,10 +31,12 @@ import {
   UPSERT_MEMORY,
   UPSERT_SEMANTIC_DOCUMENT,
   deleteMemory,
+  establishDeletionHold,
   getMemoryConsolidation,
   getMemoryFeedback,
   listMemories,
   outbox,
+  releaseDeletionHold,
   semanticExport,
   type Endpoint,
   type OutboxQuery,
@@ -66,6 +68,10 @@ export interface CallOptions {
 
 export interface MutationOptions extends CallOptions {
   readonly idempotencyKey: string;
+}
+
+export interface GovernanceOptions extends CallOptions {
+  readonly approvalBearerToken: string;
 }
 
 export interface OutboxOptions extends OutboxQuery, CallOptions {}
@@ -379,6 +385,30 @@ export class Client {
 
   ackOutbox(request: JsonObject, options: MutationOptions): Promise<JsonValue> {
     return this.#json(ACK_OUTBOX, request, mutation(options));
+  }
+
+  establishDeletionHold(
+    deletionId: string,
+    request: JsonObject,
+    options: GovernanceOptions,
+  ): Promise<JsonValue> {
+    return this.#json(
+      establishDeletionHold(deletionId),
+      request,
+      approvedRequestOptions(options.approvalBearerToken, call(options)),
+    );
+  }
+
+  releaseDeletionHold(
+    deletionId: string,
+    request: JsonObject,
+    options: GovernanceOptions,
+  ): Promise<JsonValue> {
+    return this.#json(
+      releaseDeletionHold(deletionId),
+      request,
+      approvedRequestOptions(options.approvalBearerToken, call(options)),
+    );
   }
 
   async semanticExport(documentId: string, options: ExportOptions = {}): Promise<SemanticExport> {

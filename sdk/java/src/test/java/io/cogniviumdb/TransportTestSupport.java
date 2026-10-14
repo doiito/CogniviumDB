@@ -55,7 +55,7 @@ final class TransportTestSupport {
         int headerBytes = line.length();
         while (!(line = line(input)).isEmpty()) {
             headerBytes += line.length();
-            if (headerBytes > 32768) { throw new AssertionError("oversized request head"); }
+            if (headerBytes > 64 * 1024) { throw new AssertionError("oversized request head"); }
             if (line.startsWith("Content-Length: ")) { length = Integer.parseInt(line.substring(16)); }
         }
         if (length < 0 || length > 16777216) { throw new AssertionError("fixture body limit"); }

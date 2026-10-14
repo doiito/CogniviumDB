@@ -137,9 +137,8 @@ public final class ClientConfig {
                     || maxResponseBytes <= 0 || maxResponseBytes > MAX_MESSAGE_BYTES) {
                 throw configuration("message limits must be within 1..=268435456 bytes");
             }
-            int tokenBytes = bearerToken == null ? 0 : utf8Length(bearerToken);
-            if (tokenBytes < 8 || tokenBytes > 16 * 1024 || containsControl(bearerToken)) {
-                throw configuration("bearer token must be 8..=16384 bytes without controls");
+            if (!BearerCredentials.valid(bearerToken)) {
+                throw configuration("bearer token must be 8..=16384 bytes from the portable credential alphabet");
             }
             if (userAgent == null || userAgent.isEmpty() || userAgent.length() > 256
                     || containsControl(userAgent) || !isAscii(userAgent)) {
@@ -150,10 +149,6 @@ public final class ClientConfig {
 
         private static boolean isLoopbackLiteral(String host) {
             return "localhost".equalsIgnoreCase(host) || "127.0.0.1".equals(host) || "[::1]".equals(host) || "::1".equals(host);
-        }
-
-        private static int utf8Length(String value) {
-            return value.getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
         }
 
         private static boolean containsControl(String value) {

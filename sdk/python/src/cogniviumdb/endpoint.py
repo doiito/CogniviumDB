@@ -144,6 +144,28 @@ def semantic_export(
     return Endpoint("semantic_export", "GET", path, "forbidden", False, "bytes")
 
 
+def establish_deletion_hold(deletion_id: str) -> Endpoint:
+    return Endpoint(
+        "establish_deletion_hold",
+        "POST",
+        f"/v1/resources/deletions/{_path_segment(deletion_id)}/hold/establish",
+        "required",
+        False,
+        requires_approval=True,
+    )
+
+
+def release_deletion_hold(deletion_id: str) -> Endpoint:
+    return Endpoint(
+        "release_deletion_hold",
+        "POST",
+        f"/v1/resources/deletions/{_path_segment(deletion_id)}/hold/release",
+        "required",
+        False,
+        requires_approval=True,
+    )
+
+
 def _path_segment(value: str) -> str:
     return _component(value, MAX_PATH_SEGMENT_BYTES, "path segment")
 

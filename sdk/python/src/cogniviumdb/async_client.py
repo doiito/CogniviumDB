@@ -25,10 +25,12 @@ from .endpoint import (
     UPSERT_SEMANTIC_DOCUMENT,
     Endpoint,
     delete_memory,
+    establish_deletion_hold,
     get_memory_consolidation,
     get_memory_feedback,
     list_memories,
     outbox,
+    release_deletion_hold,
     semantic_export,
 )
 from .errors import InvalidRequestError, ProtocolError, RequestTimeoutError
@@ -744,6 +746,34 @@ class AsyncClient:
             ACK_OUTBOX,
             request,
             RequestOptions(idempotency_key=idempotency_key, timeout=timeout),
+        )
+
+    async def establish_deletion_hold(
+        self,
+        deletion_id: str,
+        approval_bearer_token: str,
+        request: Mapping[str, Any],
+        *,
+        timeout: float | None = None,
+    ) -> Any:
+        return await self._json(
+            establish_deletion_hold(deletion_id),
+            request,
+            RequestOptions(approval_bearer_token=approval_bearer_token, timeout=timeout),
+        )
+
+    async def release_deletion_hold(
+        self,
+        deletion_id: str,
+        approval_bearer_token: str,
+        request: Mapping[str, Any],
+        *,
+        timeout: float | None = None,
+    ) -> Any:
+        return await self._json(
+            release_deletion_hold(deletion_id),
+            request,
+            RequestOptions(approval_bearer_token=approval_bearer_token, timeout=timeout),
         )
 
     async def semantic_export(

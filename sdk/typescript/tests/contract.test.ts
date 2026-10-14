@@ -20,13 +20,16 @@ import {
   UPSERT_MEMORY,
   UPSERT_SEMANTIC_DOCUMENT,
   deleteMemory,
+  establishDeletionHold,
   getMemoryConsolidation,
   getMemoryFeedback,
   listMemories,
   outbox,
+  releaseDeletionHold,
   semanticExport,
   type Endpoint,
 } from "../src/endpoints.js";
+import { isBearerCredential } from "../src/credentials.js";
 
 interface ManifestRecord {
   readonly name: string;
@@ -110,6 +113,37 @@ test("configuration is secure, explicit and redacted", () => {
     allowInsecureLoopback: true,
   });
   assert.equal(loaded.baseUrl, "http://localhost:8080");
+});
+
+test("shared bearer credential oracle is exact", async () => {
+  const path = resolve(process.cwd(), "../contract/v1-credentials.json");
+  const contract = JSON.parse(await readFile(path, "utf8")) as {
+    schema_version: number;
+    cases: Array<{
+      readonly name: string;
+      readonly value: string;
+      readonly repeat?: number;
+      readonly valid: boolean;
+    }>;
+  };
+  assert.equal(contract.schema_version, 1);
+  for (const item of contract.cases) {
+    assert.equal(isBearerCredential(item.value.repeat(item.repeat ?? 1)), item.valid, item.name);
+  }
+});
+
+test("governance endpoints match the golden paths", async () => {
+  const path = resolve(process.cwd(), "../contract/v1-golden.json");
+  const golden = JSON.parse(await readFile(path, "utf8")) as {
+    deletion_hold_paths: { readonly id: string; readonly establish: string; readonly release: string };
+  };
+  const hold = golden.deletion_hold_paths;
+  const establish = establishDeletionHold(hold.id);
+  const release = releaseDeletionHold(hold.id);
+  assert.equal(establish.pathAndQuery, hold.establish);
+  assert.equal(release.pathAndQuery, hold.release);
+  assert.equal(establish.requiresApproval, true);
+  assert.equal(release.requiresApproval, true);
 });
 
 test("path, query and endpoint limits fail before transport", () => {

@@ -7,7 +7,7 @@ export { encodeRetentionReclaimRequest, decodeRetentionReclaimRequest, encodeRet
 export type { RetentionInspectionLimits, RetentionScrubRequest, RetentionScrubResponse } from "./retention-scrub-models.js";
 export type { RetentionRegisterRequest, RetentionBuildRequest, RetentionFailRequest, RetentionSwitchRequest, RetentionSwitchLimits, RetentionWriteResponse,
   RetentionBuildProgress, RetentionBuildIoProgress } from "./retention-write-models.js";
-export type { CallOptions, ExportOptions, MutationOptions, OutboxOptions } from "./client.js";
+export type { CallOptions, ExportOptions, GovernanceOptions, MutationOptions, OutboxOptions } from "./client.js";
 export { ClientConfig } from "./config.js";
 export type { ClientConfigOptions, EnvironmentConfigOptions } from "./config.js";
 export { PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER } from "./core.js";

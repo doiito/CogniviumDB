@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -81,6 +82,37 @@ func loadGolden(t *testing.T) goldenContract {
 		t.Fatal(err)
 	}
 	return golden
+}
+
+func TestSharedBearerCredentialOracle(t *testing.T) {
+	data, err := os.ReadFile("../../contract/v1-credentials.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var contract struct {
+		SchemaVersion int `json:"schema_version"`
+		Cases         []struct {
+			Name   string `json:"name"`
+			Value  string `json:"value"`
+			Repeat int    `json:"repeat"`
+			Valid  bool   `json:"valid"`
+		} `json:"cases"`
+	}
+	if err := json.Unmarshal(data, &contract); err != nil {
+		t.Fatal(err)
+	}
+	if contract.SchemaVersion != 1 {
+		t.Fatalf("credential schema version %d", contract.SchemaVersion)
+	}
+	for _, testCase := range contract.Cases {
+		repeat := testCase.Repeat
+		if repeat == 0 {
+			repeat = 1
+		}
+		if actual := validBearerCredential(strings.Repeat(testCase.Value, repeat)); actual != testCase.Valid {
+			t.Errorf("credential case %q: got %t, want %t", testCase.Name, actual, testCase.Valid)
+		}
+	}
 }
 
 func TestGoldenPathsAndConfiguration(t *testing.T) {
@@ -242,30 +274,39 @@ func TestRequestContractErrorAndBounds(t *testing.T) {
 }
 
 func TestDeletionApprovalHeaderAndOptionBoundary(t *testing.T) {
-	var approvalSeen atomic.Bool
-	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		if request.Header.Get("Authorization") != "Bearer primary-token" || request.Header.Get("X-Cognivium-Approval-Authorization") != "Bearer approval-token" {
+	maximum := strings.Repeat("a", maximumBearerBytes)
+	var calls atomic.Int32
+	transport := roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		calls.Add(1)
+		if request.Header.Get("Authorization") != "Bearer "+maximum || request.Header.Get("X-Cognivium-Approval-Authorization") != "Bearer "+maximum {
 			t.Error("deletion governance credentials mismatch")
 		}
-		approvalSeen.Store(true)
-		writer.Header().Set(ProtocolVersionHeader, ProtocolVersion)
-		writer.Header().Set("Content-Type", "application/json")
-		_, _ = writer.Write([]byte(`{}`))
-	}))
-	defer server.Close()
-	client, err := NewClient(Config{BaseURL: server.URL, BearerToken: "primary-token", AllowInsecureLoopback: true})
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header: http.Header{
+				ProtocolVersionHeader: []string{ProtocolVersion},
+				"Content-Type":        []string{"application/json"},
+			},
+			Body: io.NopCloser(strings.NewReader(`{}`)),
+		}, nil
+	})
+	client, err := NewClient(Config{BaseURL: "https://db.example", BearerToken: maximum, Transport: transport})
 	if err != nil {
 		t.Fatal(err)
 	}
 	endpoint, _ := EstablishDeletionHoldEndpoint("deletion:1:abc")
-	_, err = client.Do(context.Background(), endpoint, map[string]any{"reason": "secret"}, RequestOptions{ApprovalBearerToken: "approval-token"})
-	if err != nil || !approvalSeen.Load() {
+	_, err = client.Do(context.Background(), endpoint, map[string]any{"reason": "secret"}, RequestOptions{ApprovalBearerToken: maximum})
+	if err != nil || calls.Load() != 1 {
 		t.Fatalf("approval request failed: %v", err)
 	}
 	_, err = client.Do(context.Background(), QueryEndpoint(), map[string]string{"cypher": "RETURN 1"}, RequestOptions{ApprovalBearerToken: "approval-token"})
 	var clientError *ClientError
 	if !errors.As(err, &clientError) || clientError.Kind != FailureInvalidRequest {
 		t.Fatalf("approval token accepted by ordinary endpoint: %#v", err)
+	}
+	_, err = client.Do(context.Background(), endpoint, map[string]any{"reason": "secret"}, RequestOptions{ApprovalBearerToken: "approval=token"})
+	if !errors.As(err, &clientError) || clientError.Kind != FailureInvalidRequest || calls.Load() != 1 {
+		t.Fatalf("invalid approval token reached transport: %#v", err)
 	}
 }
 

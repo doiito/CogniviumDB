@@ -154,6 +154,48 @@ def test_sync_client_headers_bounds_close_and_redaction() -> None:
         Client(_config(), transport=FakeSyncTransport([])).query({"value": float("nan")})
 
 
+def test_governance_credentials_share_bounds_and_fail_before_transport() -> None:
+    maximum = "a" * (16 * 1024)
+    transport = FakeSyncTransport([_json_response({"held": True})])
+    client = Client(
+        ClientConfig(
+            "http://127.0.0.1:8080",
+            maximum,
+            allow_insecure_loopback=True,
+        ),
+        transport=transport,
+    )
+    assert client.establish_deletion_hold("deletion:1:a", maximum, {"reason": "legal"}) == {
+        "held": True
+    }
+    sent = transport.requests[0]
+    assert sent.headers["authorization"] == f"Bearer {maximum}"
+    assert sent.headers["x-cognivium-approval-authorization"] == f"Bearer {maximum}"
+    assert maximum not in repr(sent)
+
+    rejected = FakeSyncTransport([])
+    invalid = Client(_config(), transport=rejected)
+    with pytest.raises(InvalidRequestError, match="portable alphabet"):
+        invalid.release_deletion_hold("deletion:1:a", "approval=token", {"reason": "done"})
+    assert rejected.requests == []
+
+
+def test_async_governance_helper_uses_the_same_private_header() -> None:
+    async def scenario() -> None:
+        transport = FakeAsyncTransport([_json_response({"held": False})])
+        client = AsyncClient(_config(), transport=transport)
+        value = await client.release_deletion_hold(
+            "deletion:1:a", "approval-token", {"reason": "done"}
+        )
+        assert value == {"held": False}
+        assert (
+            transport.requests[0].headers["x-cognivium-approval-authorization"]
+            == "Bearer approval-token"
+        )
+
+    asyncio.run(scenario())
+
+
 def test_memory_ttl_reaper_sends_a_required_idempotency_key() -> None:
     transport = FakeSyncTransport(
         [

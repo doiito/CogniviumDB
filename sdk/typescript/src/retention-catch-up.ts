@@ -36,7 +36,7 @@ function sessionId(value: unknown, response = false): string {
 function command<T>(action: string, wire: object, decode: (body: Uint8Array) => T): CatchUpCommand<T> {
   return {endpoint:Object.freeze({name:`retention_catch_up_${action}`, method:"POST",
     pathAndQuery:"/v1/retention/catch-up"+(action === "prepare" ? "" : `/${action}`),
-    body:"required", requiresIdempotency:action === "activate" || action === "rollback",
+    body:"required", requiresIdempotency:action === "activate" || action === "rollback", requiresApproval:false,
     response:"json", maxResponseBytes:4096}),body:new TextEncoder().encode(encodeExactJson(wire)),decode};
 }
 function parsed(body: Uint8Array): unknown {

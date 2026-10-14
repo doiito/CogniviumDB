@@ -13,6 +13,8 @@ import {
   TransportResponse,
   type Transport,
 } from "../src/index.js";
+import { approvedRequestOptions } from "../src/core.js";
+import { QUERY, releaseDeletionHold } from "../src/endpoints.js";
 
 const encoder = new TextEncoder();
 
@@ -123,6 +125,47 @@ test("client enforces headers, canonical JSON, redaction and lifecycle", async (
     new Client(config(), { transport: new FakeTransport([]) }).query({ value: Number.NaN }),
     InvalidRequestError,
   );
+});
+
+test("governance credentials share bounds, remain private and fail before transport", async () => {
+  const maximum = "a".repeat(16 * 1024);
+  const transport = new FakeTransport([jsonResponse({ held: false })]);
+  const client = new Client(new ClientConfig({
+    baseUrl: "http://127.0.0.1:8080",
+    bearerToken: maximum,
+    allowInsecureLoopback: true,
+  }), { transport });
+  assert.deepEqual(
+    await client.releaseDeletionHold(
+      "deletion:1:a",
+      { reason: "complete" },
+      { approvalBearerToken: maximum },
+    ),
+    { held: false },
+  );
+  const sent = transport.requests[0];
+  assert.ok(sent);
+  assert.equal(sent.headers().authorization, `Bearer ${maximum}`);
+  assert.equal(sent.headers()["x-cognivium-approval-authorization"], `Bearer ${maximum}`);
+  assert.equal(JSON.stringify(sent).includes(maximum), false);
+
+  const options = approvedRequestOptions("approval-token");
+  assert.doesNotMatch(JSON.stringify(options), /approval-token/u);
+  const rejected = new FakeTransport([]);
+  const invalid = new Client(config(), { transport: rejected });
+  await assert.rejects(
+    invalid.execute(
+      releaseDeletionHold("deletion:1:a"),
+      { reason: "complete" },
+      approvedRequestOptions("approval=token"),
+    ),
+    InvalidRequestError,
+  );
+  await assert.rejects(
+    invalid.execute(QUERY, { cypher: "RETURN 1" }, options),
+    InvalidRequestError,
+  );
+  assert.equal(rejected.requests.length, 0);
 });
 
 test("memory TTL reaper requires and sends an idempotency key", async () => {

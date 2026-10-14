@@ -16,7 +16,8 @@ import java.util.Map;
 
 /** Database HTTP/1.1 subset. Bounded framing is independent of business JSON parsing. */
 final class Http1Codec {
-    static final int MAX_HEADERS = 32768;
+    static final int MAX_REQUEST_HEADERS = 64 * 1024;
+    static final int MAX_RESPONSE_HEADERS = 32 * 1024;
     static final int MAX_FIELDS = 128;
     private static final int MAX_LINE = 8192;
     private final BufferedInputStream input;
@@ -55,13 +56,13 @@ final class Http1Codec {
         byte[] body = request.bodyBytes();
         if (body != null) { encoded.append("Content-Length: ").append(body.length).append("\r\n"); }
         encoded.append("\r\n");
-        if (encoded.length() > MAX_HEADERS) { throw invalid(); }
+        if (encoded.length() > MAX_REQUEST_HEADERS) { throw invalid(); }
         final ByteBuffer bytes;
         try {
             bytes = StandardCharsets.UTF_8.newEncoder().onMalformedInput(CodingErrorAction.REPORT)
                     .onUnmappableCharacter(CodingErrorAction.REPORT).encode(CharBuffer.wrap(encoded));
         } catch (CharacterCodingException malformed) { throw invalid(); }
-        if (bytes.remaining() > MAX_HEADERS) { throw invalid(); }
+        if (bytes.remaining() > MAX_REQUEST_HEADERS) { throw invalid(); }
         byte[] head = new byte[bytes.remaining()];
         bytes.get(head);
         return head;
@@ -202,10 +203,10 @@ final class Http1Codec {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream(128);
         while (true) {
             int current = readByte();
-            if (header && ++headerBytes > MAX_HEADERS) { throw protocol(); }
+            if (header && ++headerBytes > MAX_RESPONSE_HEADERS) { throw protocol(); }
             if (current == '\r') {
                 if (readByte() != '\n') { throw protocol(); }
-                if (header && ++headerBytes > MAX_HEADERS) { throw protocol(); }
+                if (header && ++headerBytes > MAX_RESPONSE_HEADERS) { throw protocol(); }
                 return new String(bytes.toByteArray(), StandardCharsets.ISO_8859_1);
             }
             if ((current < 32 && current != '\t') || current == 127 || bytes.size() == MAX_LINE) { throw protocol(); }

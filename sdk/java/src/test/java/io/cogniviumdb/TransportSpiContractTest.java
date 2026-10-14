@@ -73,9 +73,8 @@ public final class TransportSpiContractTest {
         equal(0, stub.calls.get()); client.close(); client.close();
         rejects(ClientException.Kind.INVALID_REQUEST, () -> client.query("{}")); equal(1, stub.closes.get());
         Stub malformed = new Stub();
-        try (CogniviumClient invalid = new CogniviumClient(ClientConfig.builder("https://example.invalid", "bad-token-\ud800").build(), malformed)) {
-            rejects(ClientException.Kind.INVALID_REQUEST, () -> invalid.query("{}"));
-        }
+        rejects(ClientException.Kind.CONFIGURATION,
+                () -> ClientConfig.builder("https://example.invalid", "bad-token-\ud800").build());
         equal(0, malformed.calls.get());
     }
     private static void snapshot() throws Exception {
