@@ -172,10 +172,11 @@ harness。这个选择避免为了可恢复测试而创建新的长期私钥秘�
 首轮强制 stale restart/换钥，后续最多每小时重启、每四轮换钥，使功能覆盖与长进程观测兼得。runner 对一次
 Cargo JSON 制品流同时选择 daemon 与集成测试，避免两次 production feature 图构建引起的无效重编译。
 
-首个 120 秒 x86-64 持久盘 smoke 完成 1 个全周期、3 个 segment、131 个 sample，十阶段均有样本；授权、
-readiness、liveness 的 P99 分别为 1.6674、1.0868、0.3616 毫秒，两个 daemon 进程段的 FD/线程均无异常增长。
-该 run 在开发中的 dirty tree 上执行，因此报告固定为 `certified=false`，只证明 harness、生产行为修复和短时资源
-门禁，不关闭 24 小时或 ARM64 缺口。摘要和边界见[验证记录](../OIDC_WALL_CLOCK_SOAK_VERIFICATION.md)。
+最终 120 秒 x86-64 持久盘 clean-commit smoke 完成 1 个全周期、3 个 segment、129 个 sample，十阶段均有样本；
+授权、readiness、liveness 的 P99 分别为 1.0793、0.4042、0.2919 毫秒，两个 daemon 进程段的 FD/线程均无
+异常增长。报告绑定 clean `e3b0f164`，但 smoke 不可升级，因此固定为 `certified=false`；它只证明 harness、
+生产行为修复和短时资源门禁，不关闭 24 小时或 ARM64 缺口。摘要和边界见
+[验证记录](../OIDC_WALL_CLOCK_SOAK_VERIFICATION.md)。
 
 开发 smoke 先后识别了四个问题：32 秒 stale 窗口缺少真实调度余量；陈旧且完整的 cache 在上游不可用时令
 daemon 启动退出；0700 私有根下的数据库普通子文件被误判为必须逐文件 0600；只等待 304 fetch 指标会早于慢盘
