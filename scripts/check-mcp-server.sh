@@ -9,6 +9,8 @@ cargo test --locked --offline -p cognivium-mcp --all-targets
 cargo clippy --locked --offline -p cognivium-mcp --all-targets -- -D warnings
 binary="$(cognivium_product_executable \
   COGNIVIUM_MCP_BIN COGNIVIUM_MCP_BIN_SHA256 production cognivium-mcp cognivium-mcp)"
+COGNIVIUM_MCP_PROCESS_BIN="${binary}" \
+  cargo test --locked --offline -p cognivium-mcp --test governance_process
 approval_reference="$(env -u COGNIVIUM_API_TOKEN "${binary}" --generate-approval-reference)"
 if [[ ! "${approval_reference}" =~ ^cogap_[0-9a-f]{64}$ ]]; then
   echo 'MCP configuration gate failed: approval reference format differs' >&2

@@ -15,8 +15,10 @@ const REFERENCE: &str = "cogap_0123456789abcdef0123456789abcdef0123456789abcdef0
 const DELETION_ID: &str = "deletion:00000000000000000001:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const PRIVATE_REASON: &str = "private-process-legal-reason";
 
-fn binary() -> &'static str {
-    env!("CARGO_BIN_EXE_cognivium-mcp")
+fn binary() -> std::path::PathBuf {
+    std::env::var_os("COGNIVIUM_MCP_PROCESS_BIN")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from(env!("CARGO_BIN_EXE_cognivium-mcp")))
 }
 
 fn persistent_root() -> tempfile::TempDir {
