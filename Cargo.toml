@@ -2,6 +2,7 @@
 members = [
     ".",
     "crates/common",
+    "crates/auth-token",
     "crates/file-lock",
     "crates/integrity-tree",
     "crates/external-sort",

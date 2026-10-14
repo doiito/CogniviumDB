@@ -1,6 +1,6 @@
 # ADR-0507：短期签名 capability token 与可轮换信任快照
 
-- 日期：2026-10-14；状态：Accepted / implementation pending
+- 日期：2026-10-14；状态：Accepted / 第1步验证内核已实现，第2～6步待实施
 - 承接：原方案23.2、32.3，ADR-0085、ADR-0506
 - 范围：标准紧凑JWS验证、本地受信JWK快照、短期claims、能力与上下文约束、热更新、
   有界验证资源和客户端长度合同
@@ -160,6 +160,21 @@ HTTP主凭证和审批凭证统一允许8～16,384个token-safe ASCII字节。�
 6. 执行L2、strict Clippy、默认构建、规定GCC ARM64交叉、密码算法基准和一次稳定L3。
 
 每一步先保持上一层合同可独立测试，再接下一层；不得用完整集成测试替代解析器和密码负例。
+
+## 当前实施进度
+
+独立`cognivium-auth-token` crate已经实现严格重复成员检测和结构/字节上限、紧凑JWS framing、
+trust snapshot与issuer policy、Ed25519/P-256/RSA-2048～8192验签、issuer/audience/time/
+撤销水位/capability ceiling和请求上下文约束。生产算法注册表只装载编译期实现，自定义注册表
+测试证明新增算法不修改claims和trust层；所有key类型的`Debug`都不输出key material，验证器
+不接收私钥成员。
+
+确定性测试覆盖三算法有效签名和逐算法bit flip/未知kid、alg混淆、错kty/curve、弱RSA、
+非规范base64url、危险`key_ops`、重复JSON、claims类型/集合/时间/撤销/ceiling及请求约束，
+当前15项全部通过。默认关闭的窄fuzz harness直接调用生产JSON/JWS/trust解析器，独立fuzz
+workspace target与三份初始语料已编译；coverage-guided campaign及其长期双原生证据尚未执行，
+不能由harness编译替代。provider缓存/permit、daemon reload、客户端合同、production E2E和
+ARM64门禁仍按下列顺序保持开放。
 
 ## 验收门禁
 

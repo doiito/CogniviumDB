@@ -9,6 +9,7 @@ rust-version = "1.98.1"
 cargo-fuzz = true
 
 [dependencies]
+cognivium-auth-token = { path = "../crates/auth-token", features = ["fuzzing"] }
 cognivium-mcp = { path = "../crates/mcp-server", features = ["fuzzing"] }
 libfuzzer-sys = "=0.4.13"
 
@@ -22,6 +23,13 @@ bench = false
 [[bin]]
 name = "mcp-json-validation"
 path = "fuzz_targets/mcp_json_validation.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "auth-token-parsing"
+path = "fuzz_targets/auth_token_parsing.rs"
 test = false
 doc = false
 bench = false
