@@ -1,6 +1,6 @@
 # ADR-0512：有界远程 OIDC Discovery 与 JWKS 授权来源
 
-- 日期：2026-10-14；状态：Designed / implementation pending
+- 日期：2026-10-14；状态：Partially implemented / daemon scoped gates passed
 - 承接：ADR-0506、ADR-0507、ADR-0510、ADR-0511
 - 范围：管理员显式准入的 OIDC issuer、Discovery/JWKS 获取、耐久缓存、后台刷新和授权快照发布
 - 不改变：token 签发、登录/授权流程、数据库格式、业务 HTTP 协议、SDK API 或请求路径验签语义
@@ -59,6 +59,8 @@ signed trust 文件严格四选一。各源保持独立解析器，不向现有�
 - 每个 issuer：精确 `issuer`、可选精确 `jwks_uri`、audiences、允许算法、最大 token 生命周期、
   时钟偏差、capability ceiling、workspace/purpose 要求及可选 `minimum_issued_at`；
 - refresh：最小/最大刷新周期、最大错误陈旧窗口、连接/整请求 deadline、退避和最大并行数；
+- failure backoff：初始毫秒、最大秒数和 0～25% 确定性抖动显式配置；退避按失败次数指数增长、
+  不超过本地上限，也绝不能越过陈旧 deadline；
 - network：默认仅允许公共地址；私网身份服务必须由管理员显式打开 private-address scope；测试中的
   loopback 也必须显式打开。可选额外根 CA 来自另一个绝对、非链接、私有且有界的 PEM 文件；
 - cache：使用独立绝对目录。目录必须是非链接 0700，槽文件必须是非链接 0600。
@@ -125,8 +127,8 @@ BLAKE3 seal；打开时逐字节校验、验证链并选择最新完整记录。
 5. 溢出、policy epoch 回退、同 epoch 改 policy、两槽均损坏、非空未知 cache namespace或时钟倒退
    均失败关闭，不能从网络静默“重建”并复用旧代次。
 
-新记录按“创建目标槽→完整写→file sync→有界 readback/重新解析→directory sync”的顺序持久化，
-之后才调用 `ReloadableAuthorizer::activate`。这样即使在任一切点崩溃，重启只能看到旧快照或已经分配
+新记录按“同目录创建 0600 `STAGING`→完整写→file sync→有界 readback/重新解析→原子 rename 到
+sequence 奇偶槽→directory sync”的顺序持久化，之后才调用 `ReloadableAuthorizer::activate`。这样即使在任一切点崩溃，重启只能看到旧快照或已经分配
 的新 generation，不会先发布内存再丢失代次。缓存只含公开 verification key，但仍按私有配置保护，
 因为 issuer policy、拓扑和轮换时序属于安全元数据。
 
@@ -179,6 +181,17 @@ metrics 不记录公钥响应原文。运维发布顺序、平滑换钥窗口、
 performance 和 E2E 在项目持久盘运行，不使用 `/tmp` tmpfs 冒充磁盘结果。完整 workspace、SDK、
 MCP、C ABI、生产制品、物理 HDD、长稳和安全门禁只在本功能批次收敛后执行，避免每个小修改重复
 消耗完整回归。
+
+## 当前实现状态
+
+已完成 `config/discovery/compose/cache/fetch/refresh/schedule/metrics`和 daemon 第四授权源接入：严格
+私有配置与额外 CA 读取、TLS 1.3 production adapter、DNS 地址检查和固定、有界 200/304 获取、全
+issuer 原子候选、双槽代次账本、双时钟陈旧窗口、指数退避/确定性抖动、缓存先发布再切 provider、
+本地配置/CA 热更新、固定字段指标并入既有`/metrics`，请求授权路径不持有 fetcher。相关 crate 24 项、
+daemon 42 项、受影响授权 API 8 项通过，严格 Clippy 通过。
+
+尚未关闭本 ADR 的 production TLS 进程 E2E、异常服务矩阵、性能/长稳/fuzz/Miri/ASan、ARM64 交叉与
+双原生架构证据；在这些硬门禁完成前不得把本项标记为 production complete。
 
 ## 非目标与开放项
 

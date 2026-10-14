@@ -236,6 +236,7 @@ cognivium-common = { path = "crates/common" }
 cognivium-credentials = { path = "crates/credentials" }
 cognivium-private-file = { path = "crates/private-file" }
 cognivium-auth-token = { path = "crates/auth-token" }
+cognivium-oidc-jwks = { path = "crates/oidc-jwks" }
 cognivium-file-lock = { path = "crates/file-lock" }
 cognivium-integrity-tree = { path = "crates/integrity-tree" }
 cognivium-graph-analytics-api = { path = "crates/graph-analytics-api" }

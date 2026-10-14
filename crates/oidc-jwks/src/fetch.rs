@@ -14,14 +14,13 @@ use reqwest::{StatusCode, Url};
 use crate::cache::valid_etag;
 use crate::config::{AddressScope, RefreshConfig};
 use crate::error::{OidcError, network, protocol};
-use crate::{MAXIMUM_DISCOVERY_BYTES, MAXIMUM_JWKS_BYTES};
+use crate::{MAXIMUM_CA_BYTES, MAXIMUM_DISCOVERY_BYTES, MAXIMUM_JWKS_BYTES};
 
 const MAXIMUM_HEADER_BYTES: usize = 32 * 1024;
 const MAXIMUM_HEADER_COUNT: usize = 64;
 const MAXIMUM_HEADER_VALUE_BYTES: usize = 8 * 1024;
 const MAXIMUM_CACHE_CONTROL_BYTES: usize = 4 * 1024;
 const MAXIMUM_RESOLVED_ADDRESSES: usize = 16;
-const MAXIMUM_CA_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FetchKind {

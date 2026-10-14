@@ -160,6 +160,10 @@ impl CacheRecord {
         &self.semantic_digest
     }
     #[must_use]
+    pub const fn policy_digest(&self) -> &[u8; 32] {
+        &self.policy_digest
+    }
+    #[must_use]
     pub fn issuers(&self) -> impl ExactSizeIterator<Item = &CachedIssuer> {
         self.issuers.values()
     }
@@ -509,6 +513,11 @@ impl CacheStore {
     #[must_use]
     pub const fn current(&self) -> Option<&CacheRecord> {
         self.current.as_ref()
+    }
+
+    #[must_use]
+    pub fn root(&self) -> &Path {
+        &self.root
     }
 
     pub fn publish(&mut self, candidate: &CacheRecord) -> Result<(), OidcError> {

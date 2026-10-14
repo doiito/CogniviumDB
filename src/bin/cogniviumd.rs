@@ -17,6 +17,8 @@ use tracing_subscriber::EnvFilter;
 mod artifact_purge_options;
 #[path = "cogniviumd/authorization_codec.rs"]
 mod authorization_codec;
+#[path = "cogniviumd/authorization_runtime.rs"]
+mod authorization_runtime;
 #[path = "cogniviumd/authorization_source.rs"]
 mod authorization_source;
 #[path = "shared/generation_options.rs"]
@@ -25,6 +27,8 @@ mod generation_options;
 mod learned_sparse_options;
 #[path = "cogniviumd/managed_replica.rs"]
 mod managed_replica;
+#[path = "cogniviumd/oidc_authorization.rs"]
+mod oidc_authorization;
 #[path = "cogniviumd/retention_build_options.rs"]
 mod retention_build_options;
 #[path = "cogniviumd/retention_catalog_options.rs"]
@@ -202,13 +206,14 @@ mod cli_tests {
     }
 
     #[test]
-    fn signed_trust_source_and_reload_alias_are_explicit_and_mutually_exclusive() {
+    fn signed_and_oidc_sources_are_explicit_and_mutually_exclusive() {
         let sources = [
             ["--api-keys", "test-key=tenant"],
             ["--api-keys-file", "/run/secrets/api-keys"],
             ["--signed-token-trust-file", "/run/secrets/trust.json"],
+            ["--oidc-authorization-file", "/run/secrets/oidc.json"],
         ];
-        for mask in 0_u8..8 {
+        for mask in 0_u8..16 {
             let mut args = vec!["cogniviumd", "serve"];
             for (index, source) in sources.iter().enumerate() {
                 if mask & (1 << index) != 0 {
@@ -1322,21 +1327,25 @@ enum Command {
             long,
             env = "COGNIVIUM_API_KEYS",
             hide_env_values = true,
-            required_unless_present_any = ["api_keys_file", "signed_token_trust_file"],
-            conflicts_with_all = ["api_keys_file", "signed_token_trust_file"]
+            required_unless_present_any = ["api_keys_file", "signed_token_trust_file", "oidc_authorization_file"],
+            conflicts_with_all = ["api_keys_file", "signed_token_trust_file", "oidc_authorization_file"]
         )]
         api_keys: Option<String>,
         #[arg(
             long,
             env = "COGNIVIUM_API_KEYS_FILE",
-            required_unless_present_any = ["api_keys", "signed_token_trust_file"],
-            conflicts_with_all = ["api_keys", "signed_token_trust_file"]
+            required_unless_present_any = ["api_keys", "signed_token_trust_file", "oidc_authorization_file"],
+            conflicts_with_all = ["api_keys", "signed_token_trust_file", "oidc_authorization_file"]
         )]
         api_keys_file: Option<PathBuf>,
         #[arg(long, env = "COGNIVIUM_SIGNED_TOKEN_TRUST_FILE",
-            required_unless_present_any = ["api_keys", "api_keys_file"],
-            conflicts_with_all = ["api_keys", "api_keys_file"])]
+            required_unless_present_any = ["api_keys", "api_keys_file", "oidc_authorization_file"],
+            conflicts_with_all = ["api_keys", "api_keys_file", "oidc_authorization_file"])]
         signed_token_trust_file: Option<PathBuf>,
+        #[arg(long, env = "COGNIVIUM_OIDC_AUTHORIZATION_FILE",
+            required_unless_present_any = ["api_keys", "api_keys_file", "signed_token_trust_file"],
+            conflicts_with_all = ["api_keys", "api_keys_file", "signed_token_trust_file"])]
+        oidc_authorization_file: Option<PathBuf>,
         #[arg(
             long,
             env = "COGNIVIUM_API_KEYS_RELOAD_INTERVAL_MS",
@@ -1458,6 +1467,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             api_keys,
             api_keys_file,
             signed_token_trust_file,
+            oidc_authorization_file,
             api_keys_reload_interval_ms,
             authorization_reload_interval_ms,
             max_body_bytes,
@@ -1472,15 +1482,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let authorization_reload_interval_ms = authorization_reload_interval_ms
                 .or(api_keys_reload_interval_ms)
                 .unwrap_or(1_000);
-            let mut authorization = authorization_source::PreparedAuthorization::prepare(
+            let mut authorization = authorization_runtime::PreparedAuthorization::prepare(
                 api_keys,
                 api_keys_file,
                 signed_token_trust_file,
+                oidc_authorization_file,
                 std::time::Duration::from_millis(authorization_reload_interval_ms),
-            )?;
+            )
+            .await?;
             let legacy_owner_entries = authorization.legacy_owner_entries();
             let authorization_policy_generation = authorization.policy_generation();
             let authorization_reload_enabled = authorization.reload_enabled();
+            let oidc_startup = authorization.oidc_startup();
             let authorizer = authorization.authorizer();
             if legacy_owner_entries > 0 {
                 warn!(
@@ -1616,6 +1629,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 authorization_policy_generation,
                 authorization_reload_enabled,
                 authorization_reload_interval_ms,
+                oidc_issuer_count = oidc_startup.as_ref().map(|value| value.0),
+                oidc_startup_from_cache = oidc_startup.as_ref().map(|value| value.1),
+                oidc_fetch_attempts = oidc_startup.as_ref().map(|value| {
+                    let metrics = value.2.snapshot();
+                    metrics.discovery_attempts.saturating_add(metrics.jwks_attempts)
+                }),
                 legacy_owner_entries,
                 "CogniviumDB is ready"
             );

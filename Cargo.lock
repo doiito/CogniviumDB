@@ -1333,6 +1333,7 @@ dependencies = [
  "cognivium-learned-sparse-cache",
  "cognivium-learned-sparse-fastembed",
  "cognivium-learned-sparse-model",
+ "cognivium-oidc-jwks",
  "cognivium-ordered-statistics",
  "cognivium-page-codec",
  "cognivium-private-file",

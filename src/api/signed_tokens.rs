@@ -193,6 +193,7 @@ impl SignedTokenProvider {
                 .work_metrics
                 .verification_overloads
                 .load(Ordering::Relaxed),
+            ..AuthorizationMetrics::default()
         }
     }
 }

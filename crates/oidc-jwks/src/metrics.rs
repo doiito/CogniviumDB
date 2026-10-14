@@ -87,6 +87,12 @@ impl OidcMetricSink {
     pub fn refresh_started(&self) {
         increment(&self.refresh_attempts);
     }
+    pub fn initialize(&self, generation: u64, validated_at: u64) {
+        self.policy_generation.store(generation, Ordering::Relaxed);
+        self.validated_at_unix_seconds
+            .store(validated_at, Ordering::Relaxed);
+        self.available.store(true, Ordering::Relaxed);
+    }
     pub fn refresh_succeeded(&self, generation: u64, validated_at: u64, changed: bool) {
         increment(&self.refresh_successes);
         if changed {

@@ -271,6 +271,7 @@ impl StaticKeyProvider {
             signature_verifications: 0,
             signature_cache_hits: 0,
             signature_verification_overloads: 0,
+            ..AuthorizationMetrics::default()
         }
     }
 }

@@ -152,6 +152,7 @@ impl ReloadableAuthorizer {
             signature_verifications: provider_metrics.signature_verifications,
             signature_cache_hits: provider_metrics.signature_cache_hits,
             signature_verification_overloads: provider_metrics.signature_verification_overloads,
+            ..AuthorizationMetrics::default()
         }
     }
 }

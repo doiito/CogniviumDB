@@ -30,6 +30,7 @@ pub use refresh::{RefreshCoordinator, RefreshRound};
 pub use schedule::{FreshnessWindow, RefreshBackoff};
 
 pub const MAXIMUM_CONFIG_BYTES: usize = 1_048_576;
+pub const MAXIMUM_CA_BYTES: usize = 1_048_576;
 pub const MAXIMUM_DISCOVERY_BYTES: usize = 65_536;
 pub const MAXIMUM_JWKS_BYTES: usize = 1_048_576;
 
