@@ -181,7 +181,7 @@ impl CacheRecord {
         }
         if now_unix_seconds < self.validated_at_unix_seconds
             || now_unix_seconds - self.validated_at_unix_seconds
-                > config.refresh().stale_if_error().as_secs()
+                >= config.refresh().stale_if_error().as_secs()
         {
             return Err(cache(
                 "OIDC cache is stale or the wall clock moved backwards",

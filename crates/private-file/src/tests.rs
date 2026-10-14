@@ -25,6 +25,9 @@ fn private_json_and_token_reads_are_bounded_stable_and_redacted() {
         inspect_private_configuration(&json_path, LABEL, 64).unwrap(),
         snapshot.identity
     );
+    let bytes = read_private_bytes(&json_path, LABEL, 64).unwrap();
+    assert_eq!(bytes.bytes, b"{\n\t\"value\": true\n}\n");
+    assert!(!format!("{bytes:?}").contains("value"));
 
     let token_path = root.path().join("token");
     write_private(&token_path, b"private-token-123\r\n");
@@ -36,6 +39,31 @@ fn private_json_and_token_reads_are_bounded_stable_and_redacted() {
     let error = read_private_token(&token_path, LABEL).unwrap_err();
     assert_eq!(error.kind(), PrivateFileErrorKind::InvalidText);
     assert!(!format!("{error:?} {error}").contains("private=invalid"));
+}
+
+#[cfg(unix)]
+#[test]
+fn private_bytes_preserve_binary_content_and_stable_identity() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("bundle.pem");
+    write_private(&path, b"binary\0pem\xff\n");
+    let snapshot = read_private_bytes(&path, LABEL, 12).unwrap();
+    assert_eq!(snapshot.bytes, b"binary\0pem\xff\n");
+    assert_eq!(
+        read_private_bytes(&path, LABEL, 11).unwrap_err().kind(),
+        PrivateFileErrorKind::TooLarge
+    );
+
+    let replacement = root.path().join("replacement");
+    write_private(&replacement, b"replacement");
+    assert_eq!(
+        read_private_bytes_with_open_hook(&path, LABEL, 64, || {
+            fs::rename(&replacement, &path).unwrap();
+        })
+        .unwrap_err()
+        .kind(),
+        PrivateFileErrorKind::IdentityChanged
+    );
 }
 
 #[cfg(unix)]

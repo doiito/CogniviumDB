@@ -13,7 +13,9 @@ mod discovery;
 mod endpoint;
 mod error;
 mod fetch;
+mod metrics;
 mod refresh;
+mod schedule;
 
 pub use compose::{ComposedTrust, compose_trust};
 pub use config::{AddressScope, IssuerConfig, NetworkConfig, OidcConfig, RefreshConfig};
@@ -23,7 +25,9 @@ pub use fetch::{
     FetchFuture, FetchKind, FetchPayload, FetchRequest, FetchResponse, OidcFetch,
     ProductionOidcFetch,
 };
+pub use metrics::{InstrumentedOidcFetch, OidcMetricSink, OidcMetricSnapshot};
 pub use refresh::{RefreshCoordinator, RefreshRound};
+pub use schedule::{FreshnessWindow, RefreshBackoff};
 
 pub const MAXIMUM_CONFIG_BYTES: usize = 1_048_576;
 pub const MAXIMUM_DISCOVERY_BYTES: usize = 65_536;

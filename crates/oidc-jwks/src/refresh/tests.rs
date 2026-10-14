@@ -26,6 +26,9 @@ fn configuration(issuers: Value, parallel: usize) -> OidcConfig {
             "stale_if_error_seconds": 3600,
             "connect_timeout_millis": 1000,
             "request_timeout_millis": 5000,
+            "failure_backoff_initial_millis": 500,
+            "failure_backoff_maximum_seconds": 60,
+            "failure_jitter_percent": 20,
             "maximum_parallel_fetches": parallel
         },
         "network": {

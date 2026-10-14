@@ -29,6 +29,9 @@ pub struct RefreshConfig {
     stale_if_error: Duration,
     connect_timeout: Duration,
     request_timeout: Duration,
+    failure_backoff_initial: Duration,
+    failure_backoff_maximum: Duration,
+    failure_jitter_percent: u8,
     maximum_parallel_fetches: usize,
 }
 
@@ -41,6 +44,9 @@ impl fmt::Debug for RefreshConfig {
             .field("stale_if_error", &self.stale_if_error)
             .field("connect_timeout", &self.connect_timeout)
             .field("request_timeout", &self.request_timeout)
+            .field("failure_backoff_initial", &self.failure_backoff_initial)
+            .field("failure_backoff_maximum", &self.failure_backoff_maximum)
+            .field("failure_jitter_percent", &self.failure_jitter_percent)
             .field("maximum_parallel_fetches", &self.maximum_parallel_fetches)
             .finish()
     }
@@ -66,6 +72,18 @@ impl RefreshConfig {
     #[must_use]
     pub const fn request_timeout(&self) -> Duration {
         self.request_timeout
+    }
+    #[must_use]
+    pub const fn failure_backoff_initial(&self) -> Duration {
+        self.failure_backoff_initial
+    }
+    #[must_use]
+    pub const fn failure_backoff_maximum(&self) -> Duration {
+        self.failure_backoff_maximum
+    }
+    #[must_use]
+    pub const fn failure_jitter_percent(&self) -> u8 {
+        self.failure_jitter_percent
     }
     #[must_use]
     pub const fn maximum_parallel_fetches(&self) -> usize {
@@ -284,6 +302,9 @@ fn parse_refresh(value: &Value) -> Result<RefreshConfig, OidcError> {
         value,
         &[
             "connect_timeout_millis",
+            "failure_backoff_initial_millis",
+            "failure_backoff_maximum_seconds",
+            "failure_jitter_percent",
             "maximum_parallel_fetches",
             "maximum_seconds",
             "minimum_seconds",
@@ -296,12 +317,20 @@ fn parse_refresh(value: &Value) -> Result<RefreshConfig, OidcError> {
     let stale = integer(value, "stale_if_error_seconds")?;
     let connect = integer(value, "connect_timeout_millis")?;
     let request = integer(value, "request_timeout_millis")?;
+    let backoff_initial = integer(value, "failure_backoff_initial_millis")?;
+    let backoff_maximum = integer(value, "failure_backoff_maximum_seconds")?;
+    let jitter = integer(value, "failure_jitter_percent")?;
     let parallel = integer(value, "maximum_parallel_fetches")?;
     if !(30..=86_400).contains(&minimum)
         || !(minimum..=86_400).contains(&maximum)
         || !(maximum..=604_800).contains(&stale)
         || !(100..=30_000).contains(&connect)
         || !(connect..=60_000).contains(&request)
+        || !(100..=30_000).contains(&backoff_initial)
+        || !(1..=3_600).contains(&backoff_maximum)
+        || backoff_initial > backoff_maximum.saturating_mul(1_000)
+        || backoff_maximum >= stale
+        || jitter > 25
         || !(1..=32).contains(&parallel)
     {
         return Err(configuration("OIDC refresh boundary is invalid"));
@@ -312,6 +341,10 @@ fn parse_refresh(value: &Value) -> Result<RefreshConfig, OidcError> {
         stale_if_error: Duration::from_secs(stale),
         connect_timeout: Duration::from_millis(connect),
         request_timeout: Duration::from_millis(request),
+        failure_backoff_initial: Duration::from_millis(backoff_initial),
+        failure_backoff_maximum: Duration::from_secs(backoff_maximum),
+        failure_jitter_percent: u8::try_from(jitter)
+            .map_err(|_| configuration("OIDC failure jitter is invalid"))?,
         maximum_parallel_fetches: usize::try_from(parallel)
             .map_err(|_| configuration("OIDC fetch concurrency is invalid"))?,
     })

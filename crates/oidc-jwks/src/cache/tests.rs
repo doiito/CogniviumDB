@@ -32,6 +32,9 @@ fn configuration(cache: &Path, epoch: u64, capability: &str) -> OidcConfig {
             "stale_if_error_seconds": 3600,
             "connect_timeout_millis": 1000,
             "request_timeout_millis": 5000,
+            "failure_backoff_initial_millis": 500,
+            "failure_backoff_maximum_seconds": 60,
+            "failure_jitter_percent": 20,
             "maximum_parallel_fetches": 4
         },
         "network": {
@@ -186,6 +189,12 @@ fn policy_epoch_clock_and_staleness_rules_fail_closed() {
         initial
             .record()
             .restore(&first, 9_999, &algorithms)
+            .is_err()
+    );
+    assert!(
+        initial
+            .record()
+            .restore(&first, 13_600, &algorithms)
             .is_err()
     );
     assert!(

@@ -21,6 +21,9 @@ fn source() -> Value {
             "stale_if_error_seconds": 3600,
             "connect_timeout_millis": 1000,
             "request_timeout_millis": 5000,
+            "failure_backoff_initial_millis": 500,
+            "failure_backoff_maximum_seconds": 60,
+            "failure_jitter_percent": 20,
             "maximum_parallel_fetches": 4
         },
         "network": {
@@ -71,6 +74,7 @@ fn configuration_is_strict_bounded_canonical_and_redacted() {
         "https://identity.example/tenant/.well-known/openid-configuration"
     );
     assert_eq!(parsed.refresh().maximum_parallel_fetches(), 4);
+    assert_eq!(parsed.refresh().failure_jitter_percent(), 20);
     let debug = format!("{parsed:?}");
     assert!(!debug.contains("identity.example"));
     assert!(!debug.contains("/var/lib/cognivium"));

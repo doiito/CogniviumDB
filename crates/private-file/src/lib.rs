@@ -35,11 +35,29 @@ pub struct PrivateTextSnapshot {
     pub identity: PrivateFileIdentity,
 }
 
+pub struct PrivateByteSnapshot {
+    pub bytes: Vec<u8>,
+    pub identity: PrivateFileIdentity,
+}
+
 impl fmt::Debug for PrivateTextSnapshot {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("PrivateTextSnapshot")
             .field("text", &"redacted")
+            .field("identity", &self.identity)
+            .finish()
+    }
+}
+
+impl fmt::Debug for PrivateByteSnapshot {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("PrivateByteSnapshot")
+            .field(
+                "bytes",
+                &format_args!("[REDACTED; {} bytes]", self.bytes.len()),
+            )
             .field("identity", &self.identity)
             .finish()
     }
@@ -168,6 +186,36 @@ pub fn read_private_configuration(
     Ok(snapshot)
 }
 
+/// Reads arbitrary private configuration bytes without newline or UTF-8
+/// normalization. Intended for bounded binary/PEM configuration material.
+pub fn read_private_bytes(
+    path: &Path,
+    label: &'static str,
+    maximum_bytes: u64,
+) -> Result<PrivateByteSnapshot, PrivateFileError> {
+    read_private_bytes_with_open_hook(path, label, maximum_bytes, || {})
+}
+
+/// Deterministic race-injection seam for workspace integration tests.
+#[doc(hidden)]
+pub fn read_private_bytes_with_open_hook<F>(
+    path: &Path,
+    label: &'static str,
+    maximum_bytes: u64,
+    after_open: F,
+) -> Result<PrivateByteSnapshot, PrivateFileError>
+where
+    F: FnOnce(),
+{
+    read_byte_snapshot_with_open_hook(
+        path,
+        label,
+        maximum_bytes,
+        ModePolicy::Configuration,
+        after_open,
+    )
+}
+
 /// Reads JSON text under the same file identity contract. Syntax and schema
 /// remain the responsibility of the caller.
 pub fn read_private_json_configuration(
@@ -262,6 +310,33 @@ fn read_snapshot_with_open_hook<F>(
 where
     F: FnOnce(),
 {
+    let snapshot =
+        read_byte_snapshot_with_open_hook(path, label, maximum_bytes, mode_policy, after_open)?;
+    let mut bytes = snapshot.bytes;
+    if bytes.last() == Some(&b'\n') {
+        bytes.pop();
+        if bytes.last() == Some(&b'\r') {
+            bytes.pop();
+        }
+    }
+    let text = String::from_utf8(bytes)
+        .map_err(|_| PrivateFileError::new(PrivateFileErrorKind::InvalidUtf8, label))?;
+    Ok(PrivateTextSnapshot {
+        text,
+        identity: snapshot.identity,
+    })
+}
+
+fn read_byte_snapshot_with_open_hook<F>(
+    path: &Path,
+    label: &'static str,
+    maximum_bytes: u64,
+    mode_policy: ModePolicy,
+    after_open: F,
+) -> Result<PrivateByteSnapshot, PrivateFileError>
+where
+    F: FnOnce(),
+{
     validate_path(path, label)?;
     let named = fs::symlink_metadata(path).map_err(|error| {
         PrivateFileError::with_source(PrivateFileErrorKind::Metadata, label, error)
@@ -326,16 +401,8 @@ where
             label,
         ));
     }
-    if bytes.last() == Some(&b'\n') {
-        bytes.pop();
-        if bytes.last() == Some(&b'\r') {
-            bytes.pop();
-        }
-    }
-    let text = String::from_utf8(bytes)
-        .map_err(|_| PrivateFileError::new(PrivateFileErrorKind::InvalidUtf8, label))?;
-    Ok(PrivateTextSnapshot {
-        text,
+    Ok(PrivateByteSnapshot {
+        bytes,
         identity: before,
     })
 }
