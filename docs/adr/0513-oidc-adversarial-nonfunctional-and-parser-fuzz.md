@@ -1,6 +1,6 @@
 # ADR-0513：OIDC 持续失败资源门禁与真实解析器 Fuzz
 
-- 日期：2026-10-14；状态：Partially implemented / deterministic nonfunctional gates passed
+- 日期：2026-10-14；状态：Partially implemented / deterministic and local clean gates passed
 - 承接：ADR-0512、ADR-0338
 - 范围：失败刷新资源上限、退避虚拟长稳、静态 trust 热路径对照、OIDC 解析器 ASan fuzz 与 Miri
 - 不改变：OIDC 配置/缓存格式、授权语义、请求协议、生产工具链、网络信任边界或默认运行参数
@@ -125,13 +125,18 @@ target直接复用生产配置、Discovery、JWKS composition和sealed cache解�
 重复键、私钥拒绝marker及128字节`kid`边界的少一/正好/多一。共通runner现在由MCP与authorization
 wrapper声明target集合，原MCP入口复测2,000次通过、零artifact，证明抽取没有改变旧入口失败语义。
 
-本机受限容器以ASan、每target 1,000次完成3,000次smoke，覆盖边数分别为606、1,431、1,762，零
-artifact；报告SHA-256为`834d1205480a4e4faef79d17f6137668fcf99474b272c777a31a35ef21dfb252`。
-该环境的ptrace策略令LSan启动失败，因此smoke报告明确`leak_detection=false`且dirty override为真，
-不能计作clean有限campaign或LSan认证。Miri脚本在独立持久目录、严格provenance/alignment下完成1项
-生产解析harness和2项freshness/backoff测试，均通过；脚本同时把XDG、ccache、target隔离到执行root，
-不再误写只读`/root/.ccache`。
+本机先以ASan、每target 1,000次完成dirty smoke；随后在干净实现提交`ee9e049a`上每target执行
+100,000次，总计300,000次且零artifact。三个target分别达到1,287/2,542/2,240 coverage edges、
+3,668/5,543/4,839 features，进程树峰值RSS为308,272/434,460/493,052 KiB，均未触及2 GiB上限。
+原始报告为[2026-10-14-authorization-parser-fuzz-x86-64.json](../performance-reports/2026-10-14-authorization-parser-fuzz-x86-64.json)，
+SHA-256 `6b11572413f87ba9f5b9207766aeaf8f0f0bb7199797602b17ad8e1d8078d0d1`。该环境的ptrace策略令
+LSan启动失败，因此报告明确`leak_detection=false`，不能计作LSan认证。
+
+Miri脚本在同一干净提交、独立持久目录和严格provenance/alignment下完成1项生产解析harness与2项
+freshness/backoff测试，均通过；[报告](../evidence/oidc-miri-ee9e049a.json)确认clean tree，SHA-256为
+`53e9e6f88768a6bc13559ec54f2adc41f20814bc05fac0910004d1176f857ca7`。脚本把XDG、ccache、target
+隔离到执行root，不再误写只读`/root/.ccache`，并只输出小型JSON证据而不上传整个Miri sysroot。
 
 每周x86-64/ARM64原生workflow已接线：两侧均核验native host、钉住Rust/nightly、cargo-fuzz和
 GCC 14.2.0，执行Miri及每target 10,000,000次ASan+LSan并上传成功/失败证据。workflow尚无实际成功
-run，干净提交上的有限campaign也尚未执行，因此LSan、双原生和长期门禁仍开放，本ADR保持Partial。
+run，因此LSan、双原生和长期门禁仍开放，本ADR保持Partial。

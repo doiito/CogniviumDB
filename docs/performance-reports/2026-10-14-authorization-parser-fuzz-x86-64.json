@@ -1,0 +1,118 @@
+{
+  "environment": {
+    "architecture": "x86_64",
+    "cargo_fuzz": "cargo-fuzz 0.13.2",
+    "filesystem": "ext4",
+    "fuzz_toolchain": "nightly",
+    "platform": "Linux-6.18.33.2-microsoft-standard-WSL2-x86_64-with-glibc2.34",
+    "run_root": "/dev-data/ai-test/project_report/td_agent/CogniviumDB-retention-runtime-spi/target/authorization-fuzz-clean-ee9e049a",
+    "rustc_verbose": [
+      "rustc 1.100.0-nightly (a69a63265 2026-09-03)",
+      "binary: rustc",
+      "commit-hash: a69a63265cfd9e006d43137f98301b8d274ad4c9",
+      "commit-date: 2026-09-03",
+      "host: x86_64-unknown-linux-gnu",
+      "release: 1.100.0-nightly",
+      "LLVM version: 23.1.1"
+    ]
+  },
+  "failure_artifact_count": 0,
+  "fuzz_lock_sha256": "8d3fc30a793bc8c2933571de0082200d8908548322adcd70ae3f0259ff830487",
+  "parameters": {
+    "leak_detection": false,
+    "maximum_input_bytes": 1048576,
+    "rss_limit_mb": 2048,
+    "runs_per_target": 100000,
+    "sanitizer": "address",
+    "timeout_seconds": 5
+  },
+  "schema_version": 1,
+  "scope": "finite single-native campaign; not long-duration or dual-native certification by itself",
+  "source": {
+    "caller_gitignore_present": false,
+    "changes_except_caller_gitignore": [],
+    "clean_except_caller_gitignore": true,
+    "commit": "ee9e049a9995a5277cb92f33c4ed32aad082801e",
+    "dirty_override": false
+  },
+  "status": "passed",
+  "targets": [
+    {
+      "committed_seed_corpus": {
+        "bytes": 117,
+        "files": 3,
+        "sha256": "2575d7b51c8e2fda714ed06cc8cab66e344562b62f88e3a0c6213106a0ae52dc"
+      },
+      "coverage_edges": 1287,
+      "coverage_features": 3668,
+      "elapsed_seconds": 49.86387836094946,
+      "executions": 100000,
+      "failure_artifacts": [],
+      "final_corpus": {
+        "bytes": 28379,
+        "files": 786,
+        "sha256": "6ced65f7920006eb0785624d310c881005e8673f5eab8408d82e3983c3075422"
+      },
+      "libfuzzer_reported_corpus_bytes": "27Kb",
+      "libfuzzer_reported_corpus_files": 788,
+      "log_sha256": "b0cd706b2204b877a36e4863756f44f828a95a14327de7f0d5151f5c315aa564",
+      "name": "auth-token-parsing",
+      "peak_process_tree_resident_kib": 308272,
+      "rss_poll_interval_ms": 10,
+      "seed": 20261014,
+      "time_report_sha256": "e04b310e5cb9880abdb949053a8982c0756a63739385a719bc5ff865eddd6d1a"
+    },
+    {
+      "committed_seed_corpus": {
+        "bytes": 940,
+        "files": 4,
+        "sha256": "f7f166bbb06124dad5651c8c020200b4fb37f7d63a0f5c21f64c3af491e0e3a2"
+      },
+      "coverage_edges": 2542,
+      "coverage_features": 5543,
+      "elapsed_seconds": 2.10772160300985,
+      "executions": 100000,
+      "failure_artifacts": [],
+      "final_corpus": {
+        "bytes": 140410,
+        "files": 789,
+        "sha256": "ac3d60cc75a2c7ebbf6819dd7b1e8a66037984a1fa62208da6cce517044c1e30"
+      },
+      "libfuzzer_reported_corpus_bytes": "137Kb",
+      "libfuzzer_reported_corpus_files": 790,
+      "log_sha256": "fd139c66055147e9d3f4ab039e599c8f8b457d09fe12be25f491c1e3da460fd0",
+      "name": "oidc-config-discovery",
+      "peak_process_tree_resident_kib": 434460,
+      "rss_poll_interval_ms": 10,
+      "seed": 20261015,
+      "time_report_sha256": "c4e360b65af402a3f09c4d7ec90b4f331137a9c26d918cbdbf6bfd8aad344705"
+    },
+    {
+      "committed_seed_corpus": {
+        "bytes": 1634,
+        "files": 7,
+        "sha256": "e41733a03d77ef873c714e8f39f6d02b095acd1f3ba135ff08e6a073573ec2e2"
+      },
+      "coverage_edges": 2240,
+      "coverage_features": 4839,
+      "elapsed_seconds": 2.5635001049377024,
+      "executions": 100000,
+      "failure_artifacts": [],
+      "final_corpus": {
+        "bytes": 83090,
+        "files": 669,
+        "sha256": "ff299c809ec831b1c974c6406778c4ab2b272e671f4878ab27b9c94fff58825d"
+      },
+      "libfuzzer_reported_corpus_bytes": "80Kb",
+      "libfuzzer_reported_corpus_files": 668,
+      "log_sha256": "bc33af42c2471ffd9bef3cee02f9f8928eb30f98ad049f735897874d3a1c5341",
+      "name": "oidc-jwks-cache",
+      "peak_process_tree_resident_kib": 493052,
+      "rss_poll_interval_ms": 10,
+      "seed": 20261016,
+      "time_report_sha256": "e3cb8156853605f164f8cf99f3f9e7a64bb1b6c9d6ba0fdd48ffec347b361b10"
+    }
+  ],
+  "test_name": "authorization_parser_coverage_guided_fuzz",
+  "total_executions": 300000
+}

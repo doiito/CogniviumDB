@@ -1,0 +1,40 @@
+{
+  "environment": {
+    "architecture": "x86_64",
+    "miri_flags": [
+      "-Zmiri-strict-provenance",
+      "-Zmiri-symbolic-alignment-check"
+    ],
+    "rustc_verbose": [
+      "rustc 1.100.0-nightly (a69a63265 2026-09-03)",
+      "binary: rustc",
+      "commit-hash: a69a63265cfd9e006d43137f98301b8d274ad4c9",
+      "commit-date: 2026-09-03",
+      "host: x86_64-unknown-linux-gnu",
+      "release: 1.100.0-nightly",
+      "LLVM version: 23.1.1"
+    ],
+    "toolchain": "nightly"
+  },
+  "failed": 0,
+  "passed": 3,
+  "schema_version": 1,
+  "scope": "pure production parsers and freshness/backoff core; no network, filesystem, or cryptographic assembly",
+  "source": {
+    "changes_except_caller_gitignore": [],
+    "clean_except_caller_gitignore": true,
+    "commit": "ee9e049a9995a5277cb92f33c4ed32aad082801e"
+  },
+  "status": "passed",
+  "test_name": "oidc_parser_and_schedule_miri",
+  "tests": [
+    {
+      "filter": "fuzzing::tests::harnesses_reach_valid_and_adversarial_production_paths",
+      "passed": 1
+    },
+    {
+      "filter": "schedule::tests::",
+      "passed": 2
+    }
+  ]
+}
