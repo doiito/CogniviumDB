@@ -1,6 +1,6 @@
 # ADR-0515：入站 TLS 1.3、mTLS 与工作负载身份绑定
 
-- 日期：2026-10-14；状态：Designed
+- 日期：2026-10-14；状态：Partial（服务端基础与真实daemon E2E已完成，客户端/N门禁开放）
 - 承接：原方案 23.2、23.4，ADR-0085、ADR-0506、ADR-0507、ADR-0512
 - 范围：production daemon 入站传输、服务端证书、客户端证书链、SPIFFE URI SAN、
   Bearer 主体绑定、热更新、资源治理、五语言 SDK 与 MCP 客户端

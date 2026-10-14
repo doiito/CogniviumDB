@@ -193,8 +193,9 @@ learned-sparse External run reader现使用纳入merge峰值计划的配置化�
 在同一真实production daemon及六条DeletionRecord上完成建立/重放/解除/重放，并在中点TERM
 重启后继续验证全局提交序号、最小权限、audit和统一秘密扫描；完整客户端、MCP回归及规定
 GCC 14.2.0 ARM64 workspace交叉均通过，见[五语言验证](docs/SIGNED_SDK_GOVERNANCE_VERIFICATION.md)。
-远程OIDC的scoped production E2E与32 issuer最大配置门禁已经通过；持续失败长稳、双原生运行、
-TLS/mTLS、物理HDD、完整L3及全产品生产就绪仍保持开放。
+远程OIDC的scoped production E2E与32 issuer最大配置门禁已经通过；入站TLS 1.3/mTLS服务端
+基础、工作负载身份交集与热轮换已有真实daemon E2E，客户端SDK/MCP接入、抗滥用/性能、双原生
+运行、24小时轮换、物理HDD、完整L3及全产品生产就绪仍保持开放。
 
 [ADR-0338](docs/adr/0338-mcp-coverage-guided-fuzzing.md)又把MCP生产line-length状态机和迭代JSON validator直接接入
 钉住工具链的ASan coverage-guided fuzz。绑定干净提交的本地x86-64有限campaign共2,000,000次、
@@ -363,7 +364,8 @@ cargo run --release --bin cogniviumd -- verify-backup --directory ./backups/snap
 - 请求体中的租户字段不被信任，租户只由鉴权上下文决定。
 - 未携带可定位证据、字段非法或置信度不足的观测不会进入 verified current view。
 - 检索始终二次检查租户、状态、有效时间和系统快照。
-- 服务仅监听显式地址；生产部署应在受管 TLS/mTLS 入口后运行并使用外部密钥管理。
+- 服务仅监听显式地址；非loopback监听必须启用原生TLS 1.3，生产工作负载应使用mandatory
+  mTLS模式并继续携带最小权限Bearer。
 - 日志不记录 token、原文或向量。
 
 `key=tenant` 是无停机升级兼容格式，会授予该租户 owner 能力并在启动日志计数；生产最小权限配置应使用扩展记录。生产部署优先让编排系统把完整配置写入绝对路径、非符号链接且权限精确为 `0400` 或 `0600` 的私有文件，再使用：
@@ -378,6 +380,58 @@ cogniviumd serve \
 `--api-keys-file` 与兼容入口 `--api-keys`/`COGNIVIUM_API_KEYS` 严格二选一。文件内容仍使用 `key=tenant|subject=...|roles=...|policy_generation=N`：集合以 `+` 分隔，记录以 `,` 分隔。可用角色为 `reader`、`writer`、`schema_admin`、`index_admin`、`auditor`、`operator`、`owner`；`allow` 与角色能力取交集，`deny` 始终优先。声明 `purposes` 或 `workspaces` 后，请求必须分别携带 `X-Cognivium-Purpose` 或 `X-Cognivium-Workspace`。索引管理还会由 Engine 复核保留的 `system` 管理身份。
 
 轮换必须完整写入同目录私有临时文件、同步文件、原子 rename 到固定路径并同步父目录，且新内容的非零 `policy_generation` 必须严格递增。daemon 默认每秒检查一次，可配置为 250～300000 毫秒；请求热路径不读取文件。缺失、权限错误、半写、解析失败或代次不递增会立即令新业务请求返回可重试 503 `AUTHORIZATION_PROVIDER_UNAVAILABLE`，并让 readiness 返回 503；live 仍只表示进程存活。修复为最后良好内容或更高代完整快照后自动恢复。完整格式、拒绝顺序和未完成安全边界见 [ADR-0085](docs/adr/0085-extensible-request-authorization-boundary.md)；轮换合同见 [ADR-0506](docs/adr/0506-reloadable-authorization-snapshot-source.md)。
+
+入站TLS使用独立的严格快照。下面是mandatory mTLS最小配置；配置及所有引用文件必须使用绝对
+UTF-8路径、非符号链接普通文件和精确`0400`或`0600`权限：
+
+```json
+{
+  "format": "cognivium.transport-tls.v1",
+  "generation": 1,
+  "mode": "mutual-spiffe",
+  "certificateChainFile": "/run/secrets/cognivium-server.pem",
+  "privateKeyFile": "/run/secrets/cognivium-server.key",
+  "clientCaFile": "/run/secrets/cognivium-client-ca.pem",
+  "trustDomains": ["example.org"],
+  "bindings": [{
+    "identity": "spiffe://example.org/agents/reader",
+    "tenants": ["tenant-a"],
+    "subjects": ["agent-a"],
+    "actions": ["knowledge.read", "metrics.read"]
+  }],
+  "handshake": {
+    "timeoutMillis": 5000,
+    "maximumConcurrent": 256,
+    "acceptedQueue": 256
+  }
+}
+```
+
+```bash
+cogniviumd serve \
+  --data-dir /srv/cognivium/data \
+  --listen 0.0.0.0:8443 \
+  --api-keys-file /run/secrets/cognivium-api-keys \
+  --tls-config-file /run/secrets/cognivium-transport-tls.json \
+  --tls-reload-interval-ms 1000
+
+curl --fail --cacert /run/secrets/cognivium-server-ca.pem \
+  --cert /run/secrets/agent-reader.pem \
+  --key /run/secrets/agent-reader.key \
+  -H 'authorization: Bearer <short-lived-token>' \
+  https://db.example.org:8443/metrics
+```
+
+客户端叶证书必须由当前CA验证、具备客户端用途且恰好含一个允许trust domain下的规范SPIFFE
+URI SAN；CN、DNS SAN、socket地址和HTTP身份header均不参与工作负载授权。证书绑定只收窄
+Bearer已授予的tenant、subject和action。仅需服务端认证时可设`mode`为`server`并省略
+`clientCaFile`、`trustDomains`和`bindings`，但该模式不提供工作负载身份。
+
+轮换时先以新文件名写入并同步证书、私钥、CA/CRL，最后以更高非零`generation`原子替换配置
+根并同步父目录。任一候选失败会拒绝新握手、令readiness与业务失败关闭；liveness仍反映进程
+存活。同内容恢复可恢复服务，更高代完整快照原子生效；旧keep-alive连接在下一请求被代际门禁
+拒绝。完整合同和当前未关闭门禁见[设计](docs/adr/0515-inbound-tls13-mtls-workload-identity.md)与
+[验证记录](docs/INBOUND_TLS_VERIFICATION.md)。
 
 需要由受管 OIDC issuer 远程轮换验证公钥时，使用第四个互斥入口：
 
