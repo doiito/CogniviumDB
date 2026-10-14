@@ -89,6 +89,10 @@ impl TrustSnapshot {
         self.issuers.get(issuer)
     }
 
+    pub fn issuer_policies(&self) -> impl ExactSizeIterator<Item = &IssuerPolicy> {
+        self.issuers.values()
+    }
+
     pub fn verify_at(
         &self,
         compact_jws: &str,
@@ -116,7 +120,36 @@ impl TrustSnapshot {
                 "signed token key or signature is not accepted",
             ));
         }
-        claims::validate(&parsed.payload, policy, self.policy_generation, now_seconds)
+        claims::validate(
+            &parsed.payload,
+            policy,
+            self.policy_generation,
+            self.source_digest,
+            now_seconds,
+        )
+    }
+
+    /// Re-checks every time-dependent and mutable-policy invariant for a
+    /// capability previously verified by this immutable snapshot. This is the
+    /// only supported way for a success cache to reuse signature work.
+    pub fn revalidate_at(
+        &self,
+        capability: &VerifiedCapability,
+        now_seconds: u64,
+    ) -> Result<(), TokenError> {
+        let policy = self.issuers.get(&capability.issuer).ok_or_else(|| {
+            TokenError::new(
+                TokenErrorKind::InvalidIssuer,
+                "cached signed token issuer is not trusted",
+            )
+        })?;
+        claims::revalidate(
+            capability,
+            policy,
+            self.policy_generation,
+            &self.source_digest,
+            now_seconds,
+        )
     }
 }
 
@@ -254,6 +287,11 @@ impl IssuerPolicy {
     #[must_use]
     pub fn capability_ceiling(&self) -> &BTreeSet<String> {
         &self.capability_ceiling
+    }
+
+    #[must_use]
+    pub fn allowed_algorithms(&self) -> &BTreeSet<String> {
+        &self.allowed_algorithms
     }
 }
 

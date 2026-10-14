@@ -26,6 +26,7 @@ pub(crate) fn validate(
     payload: &Value,
     policy: &IssuerPolicy,
     policy_generation: u64,
+    trust_digest: [u8; 32],
     now_seconds: u64,
 ) -> Result<VerifiedCapability, TokenError> {
     let payload = payload
@@ -111,7 +112,56 @@ pub(crate) fn validate(
         policy_generation,
         workspace_required: policy.workspace_required(),
         purpose_required: policy.purpose_required(),
+        trust_digest,
     })
+}
+
+pub(crate) fn revalidate(
+    capability: &VerifiedCapability,
+    policy: &IssuerPolicy,
+    policy_generation: u64,
+    trust_digest: &[u8; 32],
+    now_seconds: u64,
+) -> Result<(), TokenError> {
+    if capability.policy_generation != policy_generation
+        || capability.issuer != policy.issuer()
+        || &capability.trust_digest != trust_digest
+    {
+        return Err(error(
+            TokenErrorKind::InvalidIssuer,
+            "cached signed token belongs to a different trust snapshot",
+        ));
+    }
+    if capability.audiences.is_disjoint(policy.audiences()) {
+        return Err(error(
+            TokenErrorKind::InvalidAudience,
+            "signed token audience is not accepted",
+        ));
+    }
+    if !capability
+        .capabilities
+        .is_subset(policy.capability_ceiling())
+    {
+        return Err(error(
+            TokenErrorKind::CapabilityDenied,
+            "signed token exceeds the issuer capability ceiling",
+        ));
+    }
+    if (policy.workspace_required() && capability.workspaces.is_empty())
+        || (policy.purpose_required() && capability.purposes.is_empty())
+    {
+        return Err(error(
+            TokenErrorKind::ConstraintDenied,
+            "signed token is missing a required context constraint",
+        ));
+    }
+    validate_time(
+        policy,
+        capability.issued_at_seconds,
+        capability.not_before_seconds,
+        capability.expires_at_seconds,
+        now_seconds,
+    )
 }
 
 fn validate_time(
@@ -180,7 +230,11 @@ fn insert_audience(
     total_bytes: &mut usize,
     value: &str,
 ) -> Result<(), TokenError> {
-    if value.is_empty() || value.len() > MAXIMUM_AUDIENCE_BYTES || value.trim() != value {
+    if value.is_empty()
+        || value.len() > MAXIMUM_AUDIENCE_BYTES
+        || value.trim() != value
+        || value.chars().any(char::is_control)
+    {
         return Err(malformed("signed token audience entry is invalid"));
     }
     *total_bytes = total_bytes

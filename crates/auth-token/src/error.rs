@@ -21,7 +21,7 @@ pub struct TokenError {
 }
 
 impl TokenError {
-    pub(crate) const fn new(kind: TokenErrorKind, message: &'static str) -> Self {
+    pub const fn new(kind: TokenErrorKind, message: &'static str) -> Self {
         Self { kind, message }
     }
 

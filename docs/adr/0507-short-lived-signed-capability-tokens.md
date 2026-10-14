@@ -1,6 +1,6 @@
 # ADR-0507：短期签名 capability token 与可轮换信任快照
 
-- 日期：2026-10-14；状态：Accepted / 第1步验证内核已实现，第2～6步待实施
+- 日期：2026-10-14；状态：Accepted / 验证内核与provider已实现，组合L2和daemon/客户端接线待完成
 - 承接：原方案23.2、32.3，ADR-0085、ADR-0506
 - 范围：标准紧凑JWS验证、本地受信JWK快照、短期claims、能力与上下文约束、热更新、
   有界验证资源和客户端长度合同
@@ -36,7 +36,8 @@ ASCII。生产注册表首批只启用：
 
 - `EdDSA`：Ed25519，公钥32字节、签名64字节；
 - `ES256`：P-256/SHA-256，JWK坐标各32字节，JWS固定宽度签名64字节；
-- `RS256`：RSA PKCS#1 v1.5/SHA-256，模数2048～8192位，指数和编码严格校验。
+- `RS256`：RSA PKCS#1 v1.5/SHA-256，模数2048～8192位，奇数指数3～2^33-1，
+  按验证backend能力校验最小无符号编码，超出范围的key在加载时拒绝。
 
 算法由`SignatureAlgorithmRegistry`按显式allowlist注册；header算法、JWK类型/曲线和本地
 issuer allowlist必须三方一致，拒绝算法混淆。新增算法只扩展验证器注册，不修改claims、
@@ -127,11 +128,12 @@ crates/auth-token/
   src/lib.rs                 public verifier facade and bounded types
   src/json.rs                duplicate-safe bounded JSON
   src/jws.rs                 compact framing and protected header
-  src/jwk.rs                 strict trust snapshot and key material
+  src/trust.rs               strict trust snapshot and issuer/key policy
   src/claims.rs              issuer/audience/time/capability validation
   src/algorithm.rs           extensible compiled algorithm registry
 
 src/api/signed_tokens.rs     AuthorizationProvider adapter, cache, permits, metrics
+src/api/signed_tokens/tests.rs  provider, cache, concurrency and reload contracts
 src/bin/cogniviumd/
   authorization_source.rs   provider-neutral file source and reload state machine
   signed_token_options.rs   CLI/trust snapshot preparation
@@ -171,10 +173,31 @@ trust snapshot与issuer policy、Ed25519/P-256/RSA-2048～8192验签、issuer/au
 
 确定性测试覆盖三算法有效签名和逐算法bit flip/未知kid、alg混淆、错kty/curve、弱RSA、
 非规范base64url、危险`key_ops`、重复JSON、claims类型/集合/时间/撤销/ceiling及请求约束，
-当前15项全部通过。默认关闭的窄fuzz harness直接调用生产JSON/JWS/trust解析器，独立fuzz
+当前19项全部通过，JSON深度/节点预算在反序列化每个value前执行，避免先构造超预算树。
+RSA测试使用公开标识的固定测试密钥和已有密码学backend签发，未增加另一个RSA实现依赖。
+默认关闭的窄fuzz harness直接调用生产JSON/JWS/trust解析器，独立fuzz
 workspace target与三份初始语料已编译；coverage-guided campaign及其长期双原生证据尚未执行，
-不能由harness编译替代。provider缓存/permit、daemon reload、客户端合同、production E2E和
-ARM64门禁仍按下列顺序保持开放。
+不能由harness编译替代。
+
+`SignedTokenProvider`已经实现已知Action/domain词表映射、默认4,096槽/16分片的固定直接映射
+缓存、默认64个无排队验签permit、完整约束与时间重校验和安全上下文摘要。缓存只保存token
+BLAKE3索引及`Arc`已验证结果，命中在锁中只克隆引用；签名成功但词表非法的结果不入缓存。
+缓存结果绑定原始trust摘要与generation，不能被另一个同代次快照复用；过期项被移除，每次
+命中仍检查时间与请求约束。provider检查Action与固定domain映射，拒绝调用方的错误组合。
+
+共享`SignedTokenMetricSink`累计verification attempts/cache hits/overloads，并通过
+`ReloadableAuthorizer`当前provider导出；daemon codec必须给新旧provider传同一个sink，
+因此在途旧lease结束后仍保留累计计数。provider 11项合同已通过，包括真实Ed25519生产注册表、
+缓存/无缓存oracle、过期、固定容量、过载、锁中毒、摘要与跨代指标。相关API组合一次执行
+141通过/5失败/26ignored，5个Retention构建/调度期限失败未关闭，因此完整L2未通过；
+原失败隔离成功不覆盖组合失败，见[验证记录](../AUTHORIZATION_SIGNED_TOKEN_VERIFICATION.md)。
+规定GCC ARM64全workspace/all-targets/all-features交叉检查通过，仅证明可编译。
+
+daemon reload、HTTP/客户端长度合同、签名token双审批组合、production E2E、算法性能和
+双原生运行仍按下列门禁保持开放。后续daemon源采用provider-neutral codec选择读取语义：
+静态key继续单行无控制字符合同；trust JSON允许JSON规定的空白，由严格解析器检查完整文本。
+两种codec共享私有文件的no-follow/权限/读取前后身份验证与唯一轮询状态机，不能通过放宽
+所有secret文件的文本校验来接入多行JSON。
 
 ## 验收门禁
 

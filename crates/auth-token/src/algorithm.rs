@@ -156,7 +156,7 @@ impl SignatureAlgorithm for Rsa256Algorithm {
         require_equal(value, "alg", self.name())?;
         validate_use(value)?;
         let modulus = decode_bounded(value, "n", 256, 1_024)?;
-        let exponent = decode_bounded(value, "e", 1, 8)?;
+        let exponent = decode_bounded(value, "e", 1, 5)?;
         if modulus.first() == Some(&0) || exponent.first() == Some(&0) {
             return Err(configuration(
                 "RSA integers must use minimal unsigned encoding",
@@ -180,8 +180,10 @@ impl SignatureAlgorithm for Rsa256Algorithm {
                 value.checked_mul(256)?.checked_add(u64::from(*byte))
             })
             .ok_or_else(|| configuration("RSA exponent is out of range"))?;
-        if exponent_value < 3 || exponent_value % 2 == 0 {
-            return Err(configuration("RSA exponent must be odd and at least three"));
+        if !(3..=(1_u64 << 33) - 1).contains(&exponent_value) || exponent_value % 2 == 0 {
+            return Err(configuration(
+                "RSA exponent is outside the verification backend boundary",
+            ));
         }
         Ok(Arc::new(RsaKey { modulus, exponent }))
     }

@@ -1,16 +1,13 @@
 use std::sync::Arc;
 
 use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use rand::thread_rng;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use ring::rand::SystemRandom;
-use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, Ed25519KeyPair, KeyPair};
-use rsa::RsaPrivateKey;
-use rsa::pkcs1v15::SigningKey;
-use rsa::traits::{PrivateKeyParts, PublicKeyParts};
+use ring::signature::{
+    ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, Ed25519KeyPair, KeyPair, RSA_PKCS1_SHA256,
+    RsaKeyPair,
+};
 use serde_json::{Map, Value, json};
-use sha2::Sha256;
-use signature::{SignatureEncoding as _, Signer as _};
 
 use crate::{
     SignatureAlgorithm, SignatureAlgorithmRegistry, TokenError, TokenErrorKind, TrustSnapshot,
@@ -22,7 +19,10 @@ const NOW: u64 = 1_000;
 enum TestSigner {
     Ed25519(Ed25519KeyPair),
     P256(EcdsaKeyPair),
-    Rsa(Box<RsaPrivateKey>),
+    Rsa {
+        key: Box<RsaKeyPair>,
+        modulus: Vec<u8>,
+    },
 }
 
 impl TestSigner {
@@ -43,16 +43,33 @@ impl TestSigner {
     }
 
     fn rsa() -> Self {
-        Self::Rsa(Box::new(
-            RsaPrivateKey::new(&mut thread_rng(), 2_048).expect("generate RSA key"),
-        ))
+        let fixture: Value =
+            serde_json::from_str(include_str!("../testdata/rsa2048-public-test-key.json"))
+                .expect("public test fixture");
+        let pkcs8 = STANDARD
+            .decode(fixture["pkcs8_base64"].as_str().expect("PKCS#8"))
+            .expect("base64 PKCS#8");
+        let encoded = fixture["modulus_hex"].as_str().expect("modulus hex");
+        let modulus = encoded
+            .as_bytes()
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|bytes| {
+                u8::from_str_radix(std::str::from_utf8(bytes).unwrap(), 16).expect("hex modulus")
+            })
+            .collect();
+        Self::Rsa {
+            key: Box::new(RsaKeyPair::from_pkcs8(&pkcs8).expect("RSA PKCS#8")),
+            modulus,
+        }
     }
 
     fn algorithm(&self) -> &'static str {
         match self {
             Self::Ed25519(_) => "EdDSA",
             Self::P256(_) => "ES256",
-            Self::Rsa(_) => "RS256",
+            Self::Rsa { .. } => "RS256",
         }
     }
 
@@ -81,13 +98,13 @@ impl TestSigner {
                     "y": encode(&public[33..65]),
                 })
             }
-            Self::Rsa(key) => json!({
+            Self::Rsa { modulus, .. } => json!({
                 "alg": "RS256",
-                "e": encode(&key.e().to_bytes_be()),
+                "e": "AQAB",
                 "key_ops": ["verify"],
                 "kid": key_id,
                 "kty": "RSA",
-                "n": encode(&key.n().to_bytes_be()),
+                "n": encode(modulus),
                 "use": "sig",
             }),
         }
@@ -101,9 +118,17 @@ impl TestSigner {
                 .expect("sign P-256 input")
                 .as_ref()
                 .to_vec(),
-            Self::Rsa(key) => SigningKey::<Sha256>::new(key.as_ref().clone())
-                .sign(message)
-                .to_vec(),
+            Self::Rsa { key, .. } => {
+                let mut signature = vec![0; key.public().modulus_len()];
+                key.sign(
+                    &RSA_PKCS1_SHA256,
+                    &SystemRandom::new(),
+                    message,
+                    &mut signature,
+                )
+                .expect("sign RSA input");
+                signature
+            }
         }
     }
 }
@@ -386,6 +411,73 @@ fn request_constraints_are_exact_and_fail_closed() {
     ] {
         assert!(result.is_err());
     }
+    assert_eq!(
+        verified
+            .authorize(
+                "memory.read",
+                "administration",
+                Some("workspace-a"),
+                Some("agent-retrieval")
+            )
+            .unwrap_err()
+            .kind,
+        TokenErrorKind::ConstraintDenied
+    );
+}
+
+#[test]
+fn cached_capability_revalidation_binds_exact_snapshot_and_time_boundaries() {
+    let signer = TestSigner::ed25519();
+    let original = snapshot(&signer);
+    let compact = token(&signer, standard_header(&signer), &base_claims());
+    let verified = original
+        .verify_at(&compact, NOW)
+        .expect("verified capability");
+    original
+        .revalidate_at(&verified, 1_109)
+        .expect("inside skew-adjusted lifetime");
+    assert_eq!(
+        original.revalidate_at(&verified, 1_110).unwrap_err().kind,
+        TokenErrorKind::Expired
+    );
+    assert_eq!(
+        original.revalidate_at(&verified, 889).unwrap_err().kind,
+        TokenErrorKind::NotYetValid
+    );
+    original
+        .revalidate_at(&verified, 890)
+        .expect("exact nbf minus skew boundary");
+
+    let mut changed: Value =
+        serde_json::from_slice(&trust_source(signer.jwk("current-key"), signer.algorithm()))
+            .unwrap();
+    changed["issuers"][0]["minimum_issued_at"] = json!(901);
+    let same_generation = TrustSnapshot::from_json(
+        &serde_json::to_vec(&changed).unwrap(),
+        &SignatureAlgorithmRegistry::production().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        same_generation
+            .revalidate_at(&verified, NOW)
+            .unwrap_err()
+            .kind,
+        TokenErrorKind::InvalidIssuer
+    );
+    assert_eq!(
+        same_generation.verify_at(&compact, NOW).unwrap_err().kind,
+        TokenErrorKind::Revoked
+    );
+    let debug = format!("{verified:?}");
+    for sensitive in [
+        "tenant-a",
+        "workspace-a",
+        "agent-retrieval",
+        "query.execute",
+        "https://issuer.example/auth",
+    ] {
+        assert!(!debug.contains(sensitive));
+    }
 }
 
 #[test]
@@ -441,6 +533,30 @@ fn trust_snapshot_rejects_wrong_key_shapes_and_noncanonical_material() {
 }
 
 #[test]
+fn rsa_trust_rejects_nonminimal_weak_even_or_excessive_integer_components() {
+    let registry = SignatureAlgorithmRegistry::production().unwrap();
+    let signer = TestSigner::rsa();
+    let original = signer.jwk("current-key");
+    for exponent in [vec![2], vec![0, 3], vec![2, 0, 0, 0, 1], vec![1; 6]] {
+        let mut invalid = original.clone();
+        invalid["e"] = json!(encode(&exponent));
+        assert!(TrustSnapshot::from_json(&trust_source(invalid, "RS256"), &registry).is_err());
+    }
+    let mut modulus = URL_SAFE_NO_PAD
+        .decode(original["n"].as_str().unwrap())
+        .unwrap();
+    modulus[0] = 0x40; // 2047 bits, even though the byte count is still 256.
+    let mut invalid = original.clone();
+    invalid["n"] = json!(encode(&modulus));
+    assert!(TrustSnapshot::from_json(&trust_source(invalid, "RS256"), &registry).is_err());
+    modulus[0] = 0x80;
+    *modulus.last_mut().unwrap() &= 0xfe;
+    let mut invalid = original;
+    invalid["n"] = json!(encode(&modulus));
+    assert!(TrustSnapshot::from_json(&trust_source(invalid, "RS256"), &registry).is_err());
+}
+
+#[test]
 fn malformed_claim_types_sets_and_required_context_are_rejected() {
     let signer = TestSigner::ed25519();
     let snapshot = snapshot(&signer);
@@ -449,6 +565,9 @@ fn malformed_claim_types_sets_and_required_context_are_rejected() {
     let mut string_time = base_claims();
     string_time["iat"] = json!("900");
     invalid_claims.push(string_time);
+    let mut controlled_audience = base_claims();
+    controlled_audience["aud"] = json!(["cogniviumdb", "secondary\nline"]);
+    invalid_claims.push(controlled_audience);
     let mut duplicate_capability = base_claims();
     duplicate_capability["cognivium"]["capabilities"] = json!(["query.execute", "query.execute"]);
     invalid_claims.push(duplicate_capability);
@@ -548,12 +667,8 @@ fn algorithm_registry_can_be_extended_without_changing_claims_or_trust_code() {
 }
 
 #[test]
-fn rsa_private_components_are_never_needed_by_the_verifier() {
+fn rsa_private_components_are_never_passed_to_the_verifier() {
     let signer = TestSigner::rsa();
-    let TestSigner::Rsa(key) = &signer else {
-        unreachable!();
-    };
-    assert!(!key.primes().is_empty());
     let source = trust_source(signer.jwk("current-key"), signer.algorithm());
     let serialized = String::from_utf8(source).expect("UTF-8 trust source");
     assert!(!serialized.contains("\"d\""));

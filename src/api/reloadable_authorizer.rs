@@ -119,11 +119,23 @@ impl ReloadableAuthorizer {
     }
 
     fn snapshot_metrics(&self) -> AuthorizationMetrics {
-        let (configuration_generation, configuration_available) = self
+        let (configuration_generation, configuration_available, provider_metrics) = self
             .snapshot
             .read()
-            .map(|snapshot| (snapshot.generation, snapshot.available))
-            .unwrap_or_else(|_| (self.generation.load(Ordering::Acquire), false));
+            .map(|snapshot| {
+                (
+                    snapshot.generation,
+                    snapshot.available,
+                    snapshot.provider.metrics(),
+                )
+            })
+            .unwrap_or_else(|_| {
+                (
+                    self.generation.load(Ordering::Acquire),
+                    false,
+                    AuthorizationMetrics::default(),
+                )
+            });
         AuthorizationMetrics {
             attempts: self.metrics.attempts.load(Ordering::Relaxed),
             authenticated: self.metrics.authenticated.load(Ordering::Relaxed),
@@ -137,6 +149,9 @@ impl ReloadableAuthorizer {
             configuration_reload_successes: self.metrics.reload_successes.load(Ordering::Relaxed),
             configuration_reload_failures: self.metrics.reload_failures.load(Ordering::Relaxed),
             configuration_available,
+            signature_verifications: provider_metrics.signature_verifications,
+            signature_cache_hits: provider_metrics.signature_cache_hits,
+            signature_verification_overloads: provider_metrics.signature_verification_overloads,
         }
     }
 }

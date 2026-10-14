@@ -29,6 +29,7 @@ mod hot_router;
 mod reloadable_authorizer;
 mod replication;
 mod retention;
+mod signed_tokens;
 mod static_keys;
 
 pub use authorization::{
@@ -45,6 +46,7 @@ use authorization::{
 };
 pub use hot_router::HotRouter;
 pub use reloadable_authorizer::ReloadableAuthorizer;
+pub use signed_tokens::{SignedTokenMetricSink, SignedTokenOptions, SignedTokenProvider};
 pub use static_keys::ApiKeys;
 
 pub const PROTOCOL_VERSION: &str = "1";

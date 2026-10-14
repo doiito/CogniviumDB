@@ -294,6 +294,9 @@ pub struct AuthorizationMetrics {
     pub configuration_reload_successes: u64,
     pub configuration_reload_failures: u64,
     pub configuration_available: bool,
+    pub signature_verifications: u64,
+    pub signature_cache_hits: u64,
+    pub signature_verification_overloads: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

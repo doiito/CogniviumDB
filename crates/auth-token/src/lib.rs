@@ -20,7 +20,7 @@ pub use trust::{IssuerPolicy, TrustSnapshot};
 /// Claims that have passed framing, signature, issuer, audience and temporal
 /// validation. API-specific action and resource vocabularies are deliberately
 /// applied by the caller so this crate remains reusable and dependency-neutral.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct VerifiedCapability {
     pub issuer: String,
     pub subject: String,
@@ -36,6 +36,18 @@ pub struct VerifiedCapability {
     pub policy_generation: u64,
     pub workspace_required: bool,
     pub purpose_required: bool,
+    trust_digest: [u8; 32],
+}
+
+impl std::fmt::Debug for VerifiedCapability {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("VerifiedCapability")
+            .field("subject", &self.subject)
+            .field("policy_generation", &self.policy_generation)
+            .field("claims", &"redacted")
+            .finish_non_exhaustive()
+    }
 }
 
 impl VerifiedCapability {
@@ -49,10 +61,16 @@ impl VerifiedCapability {
         workspace: Option<&str>,
         purpose: Option<&str>,
     ) -> Result<(), TokenError> {
-        if !self.capabilities.contains(capability) || !self.resources.contains(resource) {
+        if !self.capabilities.contains(capability) {
             return Err(TokenError::new(
                 TokenErrorKind::CapabilityDenied,
                 "signed capability does not authorize the requested operation",
+            ));
+        }
+        if !self.resources.contains(resource) {
+            return Err(TokenError::new(
+                TokenErrorKind::ConstraintDenied,
+                "resource constraint denied the request",
             ));
         }
         validate_constraint(

@@ -229,6 +229,7 @@ tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json"] }
 uuid = { version = "1.26.0", features = ["v4", "v7", "serde"] }
 cognivium-common = { path = "crates/common" }
+cognivium-auth-token = { path = "crates/auth-token" }
 cognivium-file-lock = { path = "crates/file-lock" }
 cognivium-integrity-tree = { path = "crates/integrity-tree" }
 cognivium-graph-analytics-api = { path = "crates/graph-analytics-api" }
@@ -292,6 +293,8 @@ cognivium-replication-mirror = { path = "crates/replication-mirror" }
 cognivium-testkit = { path = "crates/testkit", optional = true }
 
 [dev-dependencies]
+base64 = "0.22.1"
+ring = "0.17.14"
 tempfile = "3.27.0"
 reqwest = { version = "0.13.4", default-features = false, features = ["json", "rustls"] }
 cognivium-client = { path = "crates/client" }

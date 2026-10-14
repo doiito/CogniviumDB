@@ -271,6 +271,9 @@ impl StaticKeyProvider {
             configuration_reload_successes: 0,
             configuration_reload_failures: 0,
             configuration_available: true,
+            signature_verifications: 0,
+            signature_cache_hits: 0,
+            signature_verification_overloads: 0,
         }
     }
 }

@@ -1,5 +1,3 @@
-use std::collections::BTreeSet;
-
 use serde::de::{DeserializeSeed, Error as _, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Number, Value};
 
@@ -14,63 +12,63 @@ pub(crate) fn parse_strict_json(
     if bytes.is_empty() || bytes.len() > maximum_bytes || bytes.starts_with(&[0xef, 0xbb, 0xbf]) {
         return Err(malformed("JSON input violates its byte boundary"));
     }
+    let mut budget = ParseBudget {
+        maximum_depth,
+        maximum_nodes,
+        nodes: 0,
+    };
     let mut deserializer = serde_json::Deserializer::from_slice(bytes);
-    let value = StrictValue
-        .deserialize(&mut deserializer)
-        .map_err(|_| malformed("JSON input is malformed or contains duplicate members"))?;
+    let value = StrictValue {
+        budget: &mut budget,
+        depth: 1,
+    }
+    .deserialize(&mut deserializer)
+    .map_err(|_| malformed("JSON input is malformed or contains duplicate members"))?;
     deserializer
         .end()
         .map_err(|_| malformed("JSON input has trailing content"))?;
-    let mut nodes = 0_usize;
-    validate_shape(&value, 1, maximum_depth, maximum_nodes, &mut nodes)?;
     Ok(value)
 }
 
-fn validate_shape(
-    value: &Value,
-    depth: usize,
+struct ParseBudget {
     maximum_depth: usize,
     maximum_nodes: usize,
-    nodes: &mut usize,
-) -> Result<(), TokenError> {
-    *nodes = nodes
-        .checked_add(1)
-        .ok_or_else(|| malformed("JSON node count overflow"))?;
-    if depth > maximum_depth || *nodes > maximum_nodes {
-        return Err(malformed("JSON input exceeds its structural boundary"));
-    }
-    match value {
-        Value::Array(values) => {
-            for value in values {
-                validate_shape(value, depth + 1, maximum_depth, maximum_nodes, nodes)?;
-            }
-        }
-        Value::Object(values) => {
-            for value in values.values() {
-                validate_shape(value, depth + 1, maximum_depth, maximum_nodes, nodes)?;
-            }
-        }
-        _ => {}
-    }
-    Ok(())
+    nodes: usize,
 }
 
-struct StrictValue;
+struct StrictValue<'a> {
+    budget: &'a mut ParseBudget,
+    depth: usize,
+}
 
-impl<'de> DeserializeSeed<'de> for StrictValue {
+impl<'de> DeserializeSeed<'de> for StrictValue<'_> {
     type Value = Value;
 
     fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
     where
         D: serde::Deserializer<'de>,
     {
-        deserializer.deserialize_any(StrictVisitor)
+        self.budget.nodes = self
+            .budget
+            .nodes
+            .checked_add(1)
+            .ok_or_else(|| D::Error::custom("JSON node count overflow"))?;
+        if self.depth > self.budget.maximum_depth || self.budget.nodes > self.budget.maximum_nodes {
+            return Err(D::Error::custom("JSON structural budget exceeded"));
+        }
+        deserializer.deserialize_any(StrictVisitor {
+            budget: self.budget,
+            depth: self.depth,
+        })
     }
 }
 
-struct StrictVisitor;
+struct StrictVisitor<'a> {
+    budget: &'a mut ParseBudget,
+    depth: usize,
+}
 
-impl<'de> Visitor<'de> for StrictVisitor {
+impl<'de> Visitor<'de> for StrictVisitor<'_> {
     type Value = Value;
 
     fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -121,7 +119,11 @@ impl<'de> Visitor<'de> for StrictVisitor {
     where
         D: serde::Deserializer<'de>,
     {
-        StrictValue.deserialize(deserializer)
+        StrictValue {
+            budget: self.budget,
+            depth: self.depth,
+        }
+        .deserialize(deserializer)
     }
 
     fn visit_seq<A>(self, mut sequence: A) -> Result<Self::Value, A::Error>
@@ -129,7 +131,10 @@ impl<'de> Visitor<'de> for StrictVisitor {
         A: SeqAccess<'de>,
     {
         let mut values = Vec::new();
-        while let Some(value) = sequence.next_element_seed(StrictValue)? {
+        while let Some(value) = sequence.next_element_seed(StrictValue {
+            budget: self.budget,
+            depth: self.depth + 1,
+        })? {
             values.push(value);
         }
         Ok(Value::Array(values))
@@ -140,14 +145,59 @@ impl<'de> Visitor<'de> for StrictVisitor {
         A: MapAccess<'de>,
     {
         let mut values = Map::new();
-        let mut names = BTreeSet::new();
         while let Some(name) = map.next_key::<String>()? {
-            if !names.insert(name.clone()) {
+            if values.contains_key(&name) {
                 return Err(A::Error::custom("duplicate JSON object member"));
             }
-            let value = map.next_value_seed(StrictValue)?;
+            let value = map.next_value_seed(StrictValue {
+                budget: self.budget,
+                depth: self.depth + 1,
+            })?;
             values.insert(name, value);
         }
         Ok(Value::Object(values))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn budgets_are_enforced_at_exact_boundaries_during_decoding() {
+        let source = br#"{"items":[1,2,{"value":true}]}"#;
+        assert!(parse_strict_json(source, source.len(), 4, 6).is_ok());
+        assert!(parse_strict_json(source, source.len() - 1, 4, 6).is_err());
+        assert!(parse_strict_json(source, source.len(), 3, 6).is_err());
+        assert!(parse_strict_json(source, source.len(), 4, 5).is_err());
+        assert!(parse_strict_json(b"{}", 2, 0, 1).is_err());
+        assert!(parse_strict_json(b"{}", 2, 1, 0).is_err());
+        // A tiny budget must stop before reaching the malformed suffix.
+        let source = br#"[1,2,3,4,5,not-json]"#;
+        let mut budget = ParseBudget {
+            maximum_depth: 2,
+            maximum_nodes: 3,
+            nodes: 0,
+        };
+        let mut decoder = serde_json::Deserializer::from_slice(source);
+        let error = StrictValue {
+            budget: &mut budget,
+            depth: 1,
+        }
+        .deserialize(&mut decoder)
+        .unwrap_err();
+        assert!(error.to_string().contains("structural budget"));
+        assert_eq!(budget.nodes, 4);
+    }
+
+    #[test]
+    fn escaped_duplicate_members_bom_and_trailing_values_are_rejected() {
+        for source in [
+            br#"{"a":1,"\u0061":2}"#.as_slice(),
+            b"\xef\xbb\xbf{}".as_slice(),
+            b"{} true".as_slice(),
+        ] {
+            assert!(parse_strict_json(source, 64, 8, 16).is_err());
+        }
     }
 }
