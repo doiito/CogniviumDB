@@ -110,11 +110,11 @@ key字符串或RequestOptions只能选一个入口。build null使用默认，�
 
 ## Python 3.10+
 
-包位于 `sdk/python`，提供 `Client` 与 `AsyncClient`、独立连接池和可注入 transport。配置默认不继承环境代理，token 及请求正文不会进入字符串表示；核心 helper 覆盖 ingest/query/受限分页、GraphRAG、Memory、Outbox 和 semantic export。Memory反馈与巩固对应`record_memory_feedback`、`record_reviewed_memory_feedback`、`search_memory_feedback`、`get_memory_feedback`、`consolidate_memory`和`get_memory_consolidation`；三个mutation helper都要求显式`idempotency_key`。wheel/sdist 采用固定时间、成员 allowlist 和离线安装 smoke 做可复现制品门禁。完整领域 typed response 仍按 ADR-0280 继续实施。
+包位于 `sdk/python`，提供 `Client` 与 `AsyncClient`、独立连接池和可注入 transport。配置默认不继承环境代理，token 及请求正文不会进入字符串表示；核心 helper 覆盖 ingest/query/受限分页、GraphRAG、Memory、Outbox 和 semantic export。Memory反馈与巩固对应`record_memory_feedback`、`record_reviewed_memory_feedback`、`search_memory_feedback`、`get_memory_feedback`、`consolidate_memory`和`get_memory_consolidation`；三个mutation helper都要求显式`idempotency_key`。同步/异步客户端均提供`get_deletion_record`，并与治理helper一起通过独立签名双主体production E2E。wheel/sdist 采用固定时间、成员 allowlist 和离线安装 smoke 做可复现制品门禁。完整领域 typed response 仍按 ADR-0280 继续实施。
 
 ## TypeScript / Node.js 20+
 
-包位于`sdk/typescript`，发布ESM JavaScript和声明文件，运行时零第三方依赖。默认transport使用Node原生fetch、manual redirect、组合AbortSignal/deadline和受限ReadableStream读取；核心helper与Python相同，Memory反馈/巩固使用对应的camelCase helper，mutation通过`MutationOptions.idempotencyKey`强制稳定幂等键；分页暴露有页数/行数/总deadline/cursor防环的AsyncIterable。npm tarball通过双构建逐字节对拍、成员allowlist、零生产依赖audit、禁止安装生命周期脚本及离线安装/import smoke。
+包位于`sdk/typescript`，发布ESM JavaScript和声明文件，运行时零第三方依赖。默认transport使用Node原生fetch、manual redirect、组合AbortSignal/deadline和受限ReadableStream读取；核心helper与Python相同，Memory反馈/巩固使用对应的camelCase helper，mutation通过`MutationOptions.idempotencyKey`强制稳定幂等键；分页暴露有页数/行数/总deadline/cursor防环的AsyncIterable。`getDeletionRecord`与双审批治理helper已通过独立签名双主体production E2E。npm tarball通过双构建逐字节对拍、成员allowlist、零生产依赖audit、禁止安装生命周期脚本及离线安装/import smoke。
 
 ## 验证
 
@@ -127,7 +127,7 @@ cargo build --locked --workspace --profile production --offline
 ./scripts/check-client-abi.sh
 ```
 
-第一条命令执行 Rust tests/Clippy、Go test/vet/race、Java 8 `-Werror` 编译及读取/管理/传输合同（含隔离TLS正负验证）、Python lint/严格类型/测试/可复现制品，以及TypeScript strict compile/ESLint/测试/可复现npm制品和离线安装门禁；第二条 E2E 使用仓库 `target/` 下的持久文件目录启动一个 production 服务实例，让五种语言顺序验证各自已实现的核心合同，并在停服后执行离线校验。Linux x86-64 与原生 ARM64 CI 都运行相同门禁。日常开发按[分层回归策略](../docs/REGRESSION_STRATEGY.md)，不每次小改动执行完整入口。
+第一条命令执行 Rust tests/Clippy、Go test/vet/race、Java 8 `-Werror` 编译及读取/管理/传输合同（含隔离TLS正负验证）、Python lint/严格类型/测试/可复现制品，以及TypeScript strict compile/ESLint/测试/可复现npm制品和离线安装门禁；第二条 E2E 先使用仓库 `target/` 下的持久文件目录启动一个 production 服务实例，让五种语言顺序验证各自已实现的核心合同并离线校验，再启动只接受签名trust的production实例，让六条语言通道执行双审批治理与中点重启。Linux x86-64 与原生 ARM64 CI 都运行相同门禁；本地交叉编译不能冒充原生结果。日常开发按[分层回归策略](../docs/REGRESSION_STRATEGY.md)，不每次小改动执行完整入口。
 
 ## C ABI v1
 

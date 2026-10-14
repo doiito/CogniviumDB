@@ -5,6 +5,15 @@
 - 范围：HTTP protocol v1、Rust/Go/Java 8/Python 3.10+/Node.js 20+ TypeScript核心客户端、共享 golden contract、真实服务 E2E
 - 本地环境：Linux x86-64；仓库 `target/` 持久路径
 
+## 2026-10-14 签名治理增量
+
+[ADR-0511](adr/0511-five-language-signed-governance-e2e.md)已为Python sync/async与TypeScript补齐
+删除记录读取helper，并让Rust、Go、Java 8、Python sync、Python async、TypeScript六条执行通道
+使用独立签名initiator、approver和reader访问同一真实production daemon。每条通道完成hold建立、
+精确重放、解除和精确重放；第三条后TERM/restart，既有记录不变。runner使用0600私有场景、
+固定deadline/输出上限，并统一扫描token、私密reason和路径。完整SDK门禁与production E2E退出0，
+详见[五语言签名治理验证](SIGNED_SDK_GOVERNANCE_VERIFICATION.md)。
+
 ## 已执行证据
 
 以下为原日期的软件基线。2026-10-07新增ADR-0385在独立分支补齐Python/TypeScript十一项Memory
@@ -30,7 +39,7 @@ ADR-0152进一步把Artifact Retention逻辑回收路径加入同一golden和Rus
 
 ADR-0153又加入`GET /v1/resources/deletions/{id}`的三语言raw helper和共享golden路径。该接口由Engine固定durable head上的Storage exact read实现并要求`resource.manage`；contract测试不冒充六个物理域proof已完成。
 
-ADR-0163继续为Rust/Go/Java 8加入hold建立/解除typed helper、共享golden和第二敏感Bearer header。三种SDK都只允许在这两个endpoint携带approval token，并验证缺失、越界及普通endpoint误带均在发送前失败。成功持久状态转换由同一HTTP Router进入真实Engine/WAL/Storage的集成测试覆盖；production binary socket级正向治理E2E仍单列为开放项，不由contract测试替代。
+ADR-0163继续为Rust/Go/Java 8加入hold建立/解除typed helper、共享golden和第二敏感Bearer header。三种SDK都只允许在这两个endpoint携带approval token，并验证缺失、越界及普通endpoint误带均在发送前失败。Python/TypeScript后来补齐同一治理helper；ADR-0511现以真实签名双主体和独立只读主体完成六通道production binary socket级正向治理E2E。该结果不替代各语言contract负例或完整管理面覆盖。
 
 架构门禁扫描 Rust、Go、Java、Python、TypeScript、C/header 和 shell 文件的 3,000 行上限。CI 的 x86-64 与原生 ARM64 quality job 安装固定 Go 1.22、JDK 21、Python 3.10、Node.js 20及两套锁定门禁工具，并在各自原生架构上运行相同 SDK contract、race、Java 8 bytecode、Python/npm制品和真实服务 E2E。
 
@@ -38,4 +47,4 @@ ADR-0163继续为Rust/Go/Java 8加入hold建立/解除typed helper、共享golde
 
 本地结果只证明当前 x86-64 环境。原生 ARM64 结论必须以远端 native job 实际成功为准；cross compile 或模拟器不关闭门禁。SDK E2E 不是吞吐或介质性能实验，因此没有用它推断 HDD latency、压缩、CRC 或 SIMD 收益。
 
-本记录只证明 ADR-0077、ADR-0280 与 ADR-0287 已列出的 HTTP SDK 纵向切片；C ABI 的独立证据见 [C ABI v1 验证记录](CLIENT_ABI_VERIFICATION.md)。Python/TypeScript已关闭GraphRAG完整typed response与learned-sparse provenance，但其他成功响应及全部管理endpoint尚未完全typed；production binary socket级hold正向E2E、Arrow C Stream、包仓SBOM/签名与长期兼容矩阵仍未完成，组合需求状态保持 `Partial`。
+本记录只证明 ADR-0077、ADR-0280、ADR-0287与ADR-0511已列出的 HTTP SDK 纵向切片；C ABI 的独立证据见 [C ABI v1 验证记录](CLIENT_ABI_VERIFICATION.md)。Python/TypeScript已关闭GraphRAG完整typed response、learned-sparse provenance与签名hold正向E2E，但其他成功响应及全部管理endpoint尚未完全typed；Arrow C Stream、包仓SBOM/签名与长期兼容矩阵仍未完成，组合需求状态保持 `Partial`。

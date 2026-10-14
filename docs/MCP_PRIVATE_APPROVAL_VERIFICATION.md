@@ -1,7 +1,7 @@
 # MCP私有审批Broker验证记录
 
 - 日期：2026-10-14
-- 状态：ADR-0508 C已实现；D的Rust/MCP production签名组合已通过，五语言组合仍开放
+- 状态：ADR-0508 C已实现；D的Rust/MCP production签名组合已通过，后续ADR-0511五语言组合也已通过
 - 设计：[ADR-0509](adr/0509-mcp-private-approval-broker.md)
 - 实现：`9acbe7f1`；production进程绑定门禁：`ac446f8d`
 
@@ -53,7 +53,8 @@ workspace/all-target/all-feature交叉检查。
 本记录原有上游是有界loopback HTTP oracle，不把它追溯冒充真实daemon业务成功。后续
 [ADR-0510验证](SIGNED_DUAL_APPROVAL_PRODUCTION_VERIFICATION.md)已经用真实production daemon
 和production MCP关闭Rust/MCP范围的签名主/审批token、不同/相同subject、tenant、单快照
-generation、换钥/撤销、建立/解除、重试、重启和秘密扫描。五语言签名治理组合仍属于
-ADR-0508 D开放项。当前也不是原生ARM64运行、完整workspace L3、远程
+generation、换钥/撤销、建立/解除、重试、重启和秘密扫描。后续
+[ADR-0511验证](SIGNED_SDK_GOVERNANCE_VERIFICATION.md)已用六条独立SDK通道关闭五语言组合；
+该证据单独成立，不能从MCP单链反向推断。当前也不是原生ARM64运行、完整workspace L3、远程
 HTTP MCP/OAuth、外部工单/签章、不可变审计、性能SLA、长期fuzz或长稳认证；全产品
 `execution_ready`仍为false。

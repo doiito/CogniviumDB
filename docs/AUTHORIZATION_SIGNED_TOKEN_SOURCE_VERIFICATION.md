@@ -2,7 +2,7 @@
 
 - 日期：2026-10-14；前置：ADR-0507、内核/provider提交`b1992211`。
 - provider-neutral来源细节先设计并提交`baf75fbb`，再实现本单元。
-- 状态：daemon来源模块验证通过；完整ADR-0507、production E2E和完整产品L2未完成。
+- 状态：daemon来源模块验证通过；后续Rust/MCP与五语言SDK production E2E已通过，完整产品L2仍未完成。
 
 ## 实现
 

@@ -60,8 +60,10 @@ provider缺失，这些结果未由新测试重复冒充。
 
 ## 未关闭范围
 
-Python sync/async、TypeScript、Go、Java已经各自具备治理helper和统一Bearer合同，但本记录没有
-让五种语言分别携带签名双凭据完成同一真实daemon组合；该组合门禁仍开放。规定GCC ARM64交叉
-已经通过，但它不等于原生ARM64运行。远程OIDC、mTLS、外部工单/签章、WORM
+本记录自身只覆盖Rust/MCP；后续[ADR-0511](adr/0511-five-language-signed-governance-e2e.md)已经
+让Rust、Go、Java 8、Python sync/async与TypeScript分别携带独立签名双凭据及只读凭据，在
+同一真实daemon完成六通道治理、中点重启与秘密扫描，见
+[五语言验证记录](SIGNED_SDK_GOVERNANCE_VERIFICATION.md)。规定GCC ARM64交叉已经通过，但它
+不等于原生ARM64运行。远程OIDC、mTLS、外部工单/签章、WORM
 审计、真实HDD性能、长期fuzz/soak、完整workspace L3和全产品`execution_ready=true`均不由本记录
 关闭。

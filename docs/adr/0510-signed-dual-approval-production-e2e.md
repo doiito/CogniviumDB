@@ -159,5 +159,6 @@ daemon 的重复组合、远程 OIDC、mTLS、原生 ARM64 运行、真实 HDD �
 reload、重启和秘密扫描见
 [专项验证记录](../SIGNED_DUAL_APPROVAL_PRODUCTION_VERIFICATION.md)。
 
-本次实现没有新增生产认证框架或运行时依赖；`ring`、`base64`和`reqwest`只作为MCP测试的
-既有锁定库登记。五语言签名治理组合、原生ARM64运行和其他开放门禁不因本ADR状态变化而关闭。
+本次实现没有新增生产认证框架或运行时依赖；后续ADR-0511把测试签发器提升到testkit共通模块，
+并关闭五语言签名治理组合，见[专项验证](../SIGNED_SDK_GOVERNANCE_VERIFICATION.md)。原生ARM64
+运行和其他开放门禁不因这两个ADR状态变化而关闭。

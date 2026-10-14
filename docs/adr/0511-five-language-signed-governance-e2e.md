@@ -1,6 +1,6 @@
 # ADR-0511：五语言SDK签名双审批 production E2E
 
-- 日期：2026-10-14；状态：Accepted / implementation pending
+- 日期：2026-10-14；状态：Implemented / scoped production gates passed
 - 承接：ADR-0507、ADR-0508 D、ADR-0510
 - 范围：Rust、Go、Java 8、Python同步/异步及TypeScript SDK对真实签名daemon的删除保留治理组合
 - 不改变：数据库格式、HTTP协议、SDK公开API、生产授权依赖或MCP审批broker
@@ -90,13 +90,13 @@ deadline、2 MiB stdout/stderr上限和显式工作目录。缺工具、缺已�
 每个runner从场景中的初始revision/commit执行：
 
 1. 用公开治理helper建立hold，source带语言标识，reason为该通道随机私有值；
-2. 验证返回`version=initial revision+1`、`commit_seq=initial commit+1`且非重放；
+2. 验证返回`version=initial revision+1`，且全局`commit_seq`严格大于该记录原提交序号、非重放；不得把记录局部版本与数据库全局提交序号混为一谈；
 3. 完全相同调用重试，验证version/commit不变且`idempotent_replay=true`；
 4. 以建立返回的version/commit调用公开解除helper；
 5. 验证返回version/commit各再加一且非重放；
 6. 完全相同解除调用重试，验证原收据和`idempotent_replay=true`；
 7. 新建只持有本通道读取token的SDK client，用公开读取helper确认最终record的revision/commit
-   一致且`hold=null`；禁止让治理initiator越权读取。
+   一致且可选`hold`字段不存在；禁止让治理initiator越权读取。
 
 控制器在runner前后以resource manager重新读取记录，逐字段验证只有预期的两次提交；并验证
 audit包含该通道`initiator+approver`而不含私有reason。第三个通道后TERM daemon，以相同data和
@@ -141,3 +141,14 @@ TypeScript strict/lint/package，不在本测试内重复完整SDK回归。
 - 不把交叉编译冒充原生ARM64运行，也不把持久虚拟盘功能E2E冒充物理HDD性能；
 - 不据此关闭完整workspace L3、长期credential轮换soak、外部审批/签章、WORM审计或全产品
   `execution_ready=true`。
+
+## 实施结果
+
+共通签发器、六条SDK执行通道、独立reader最小权限、一次原子六记录reap、动态全局提交序号、
+中点TERM/restart、统一秘密扫描和有界runner均已实现。完整客户端门禁、真实production组合、MCP
+回归、strict语言门禁及固定GCC 14.2.0 ARM64 workspace交叉全部退出0。实现过程中确认
+`revision`是记录局部版本而`commit_seq`是数据库全局序号；runner现在以建立回执的真实提交
+序号执行release CAS，根编排器再验证六通道全局head每次只推进两次。
+
+证据、制品摘要、测试计数与仍开放边界见
+[五语言签名治理验证记录](../SIGNED_SDK_GOVERNANCE_VERIFICATION.md)。
