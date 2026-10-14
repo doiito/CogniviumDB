@@ -211,6 +211,8 @@ gate_reject_matches 'architecture violation: acceptance scripts must bind actual
   scripts/test-authorization-reload-e2e.sh \
   scripts/test-oidc-authorization-e2e.sh \
   scripts/test-oidc-nonfunctional.sh \
+  scripts/test-authorization-fuzz.sh \
+  scripts/test-oidc-miri.sh \
   scripts/test-e2e.sh scripts/test-admission-e2e.sh scripts/test-source-pressure-e2e.sh \
   scripts/test-portable-backup.sh scripts/bench.sh scripts/bench-claim-batch-hdd.sh
 python3 ./scripts/check-api-authorization.py

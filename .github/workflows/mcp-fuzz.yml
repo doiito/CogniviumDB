@@ -21,6 +21,10 @@ jobs:
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
+    env:
+      COGNIVIUM_NATIVE_GCC_ROOT: ${{ github.workspace }}/target/native-gcc
+      CC: ${{ github.workspace }}/target/native-gcc/bin/gcc
+      CXX: ${{ github.workspace }}/target/native-gcc/bin/g++
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -34,6 +38,13 @@ jobs:
         env:
           COGNIVIUM_EXPECTED_NATIVE_ARCH: ${{ matrix.architecture }}
         run: ./scripts/check-native-architecture.sh
+      - name: Pin native GCC 14.2.0
+        run: |
+          test "$(gcc-14 -dumpfullversion)" = 14.2.0
+          test "$(g++-14 -dumpfullversion)" = 14.2.0
+          mkdir -p target/native-gcc/bin
+          ln -s "$(command -v gcc-14)" target/native-gcc/bin/gcc
+          ln -s "$(command -v g++-14)" target/native-gcc/bin/g++
       - name: Install pinned fuzz runner
         run: cargo install cargo-fuzz --version 0.13.2 --locked --root target/fuzz-tools
       - name: Fetch locked fuzz dependencies

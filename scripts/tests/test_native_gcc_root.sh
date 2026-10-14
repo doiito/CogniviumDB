@@ -3,6 +3,15 @@ set -euo pipefail
 
 source ./scripts/lib/gates.sh
 
+native_gcc_machine_matches_host x86_64 x86_64-linux-gnu
+native_gcc_machine_matches_host aarch64 aarch64-linux-gnu
+if native_gcc_machine_matches_host x86_64 aarch64-linux-gnu \
+    || native_gcc_machine_matches_host aarch64 x86_64-linux-gnu \
+    || native_gcc_machine_matches_host riscv64 riscv64-linux-gnu; then
+  echo 'native GCC host/target predicate accepted an unsupported pair' >&2
+  exit 1
+fi
+
 readonly repo_root="$(pwd -P)"
 readonly inherited_native_gcc_root="${COGNIVIUM_NATIVE_GCC_ROOT:-}"
 readonly effective_native_gcc_root="${inherited_native_gcc_root:-/usr/local/gcc-14.2.0}"

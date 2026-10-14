@@ -10,9 +10,16 @@ require_gate_tools() {
   done
 }
 
+native_gcc_machine_matches_host() {
+  case "${1}:${2}" in
+    x86_64:x86_64-*|aarch64:aarch64-*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 configure_native_gcc_14_2() {
   local native_gcc_root native_cc native_cxx native_tool
-  local cc_version cxx_version cc_machine cxx_machine
+  local cc_version cxx_version cc_machine cxx_machine host_machine
 
   native_gcc_root="${COGNIVIUM_NATIVE_GCC_ROOT:-/usr/local/gcc-14.2.0}"
   if [[ "${native_gcc_root}" != /* \
@@ -46,8 +53,13 @@ configure_native_gcc_14_2() {
     echo "native GCC target probe failed" >&2
     return 2
   fi
-  if [[ "${cc_machine}" != x86_64-* || "${cxx_machine}" != "${cc_machine}" ]]; then
-    echo "native GCC target must be matching x86_64 (gcc=${cc_machine}, g++=${cxx_machine})" >&2
+  host_machine="$(uname -m)"
+  if ! native_gcc_machine_matches_host "${host_machine}" "${cc_machine}"; then
+    echo "native GCC target must match supported host ${host_machine} (gcc=${cc_machine})" >&2
+    return 2
+  fi
+  if [[ "${cxx_machine}" != "${cc_machine}" ]]; then
+    echo "native GCC and G++ targets must match (gcc=${cc_machine}, g++=${cxx_machine})" >&2
     return 2
   fi
 

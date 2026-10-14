@@ -245,7 +245,7 @@ impl CacheRecord {
         value
     }
 
-    fn decode(source: &[u8]) -> Result<Self, OidcError> {
+    pub(crate) fn decode(source: &[u8]) -> Result<Self, OidcError> {
         let value =
             cognivium_strict_json::parse_strict_json(source, MAXIMUM_CACHE_BYTES, 16, 16_384)
                 .map_err(|_| cache("OIDC cache JSON is invalid"))?;

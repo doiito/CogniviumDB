@@ -21,8 +21,9 @@ cache、调度和固定指标拆成独立模块。daemon 的第四授权源通�
 
 规定Rust 1.98.1和`/usr/local/gcc-14.2.0`原生工具链下：
 
-- `cognivium-oidc-jwks`：24/24通过；覆盖严格配置/URL、Discovery/JWKS、双槽崩溃切点、200/304、
-  并发上限、双时钟陈旧、退避/抖动和低基数指标；
+- `cognivium-oidc-jwks`：默认24/24、`--all-features --lib` 25/25通过；覆盖严格配置/URL、
+  Discovery/JWKS、双槽崩溃切点、200/304、并发上限、双时钟陈旧、退避/抖动、低基数指标及生产
+  解析fuzz harness种子回归；
 - `cognivium-private-file`：4/4通过；包含任意私有字节/PEM的有界no-follow稳定身份读取；
 - `cogniviumd`：42/42通过；包含第四来源CLI全互斥组合、私有source轮询、指标包装和既有来源回归；
 - 受影响授权API：8通过、1个需外部daemon的既有测试ignored；
@@ -40,9 +41,15 @@ cache、调度和固定指标拆成独立模块。daemon 的第四授权源通�
 - 静态trust对照：相同随机Ed25519 key、policy和token执行30对AB/BA、每臂每样本512次真实验签及
   capability授权；OIDC composition来源的wall P95比为0.9764，paired wall/CPU mean change的95%上界
   分别为+0.3343%/+0.0254%，通过1.20 P95比和+15%配对上界硬门槛；
+- OIDC解析器ASan smoke：`auth-token-parsing`、`oidc-config-discovery`、`oidc-jwks-cache`各1,000次，
+  coverage edges分别606/1,431/1,762、零failure artifact；本机ptrace限制下明确关闭LSan，且报告绑定
+  dirty harness实现，因此只证明执行闭环，不作为clean/LSan认证；
+- OIDC Miri：严格provenance/alignment下生产配置/Discovery/JWKS/cache harness 1/1、freshness/backoff
+  2/2通过；执行root位于项目持久盘并隔离XDG、ccache和target。双原生每周ASan+LSan/Miri workflow
+  已接线但尚无实际成功run，不记为原生ARM64或长期通过；
 - daemon、OIDC crate和三类integration test的`-D warnings`严格Clippy通过；架构、正式文档与diff门禁通过；
 - `/base-devp/rust-builder-linux-musl-14.2.0`的GCC 14.2.0执行ARM64全workspace、all-targets、
-  all-features最新交叉检查通过，45.47秒。该结果只证明交叉可编译，不冒充原生ARM64执行。
+  all-features最新交叉检查通过。该结果只证明交叉可编译，不冒充原生ARM64执行。
 
 production E2E经制品解析器取得`target/production/cogniviumd`，本次SHA-256为
 `ebd286a7a0481d7bed2ba144cc1dd93b1eaed3fb21103f886301a615ee1d00e6`。临时CA与Ed25519签名密钥
@@ -62,6 +69,8 @@ SHA-256分别为`b374b88454f8470f85773b7f366c3e1217cc23f56287b69a8a09e365a178bce
 ```bash
 ./scripts/test-oidc-authorization-e2e.sh
 ./scripts/test-oidc-nonfunctional.sh
+./scripts/test-oidc-miri.sh
+./scripts/test-authorization-fuzz.sh
 ./scripts/check-arm64-cross.sh
 cargo test --bin cogniviumd -- --test-threads=1
 cargo test -p cognivium-oidc-jwks -- --test-threads=1
@@ -100,6 +109,7 @@ cargo clippy --test oidc_authorization_e2e --all-features -- -D warnings
 ## 尚未关闭
 
 32 issuer最大配置、成功轮次资源上限、10,000轮确定性失败资源/cache不变性、虚拟退避、静态trust
-对照和unknown-kid放大门禁已经关闭。尚需完成真实wall-clock持续失败daemon长稳、长时间
-fuzz/Miri/ASan、原生ARM64运行及双原生TLS/cache/换钥E2E。也未替代入站TLS/mTLS、KMS/HSM、外部
+对照、unknown-kid放大门禁和本机Miri适用范围已经关闭。ASan smoke与双原生workflow接线已完成，
+但干净提交有限campaign、默认LSan、实际x86-64/ARM64定时run和真实wall-clock持续失败daemon长稳
+尚未关闭；也尚需双原生TLS/cache/换钥E2E。以上不替代入站TLS/mTLS、KMS/HSM、外部
 不可变审计、WORM、break-glass、完整L3与全产品长稳；`execution_ready=false`。

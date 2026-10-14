@@ -1,0 +1,97 @@
+name: authorization-fuzz
+
+on:
+  schedule:
+    - cron: '41 3 * * 0'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  coverage-guided-fuzz:
+    name: authorization-fuzz-${{ matrix.architecture }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - architecture: x86-64
+            runner: ubuntu-24.04
+          - architecture: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    env:
+      COGNIVIUM_NATIVE_GCC_ROOT: ${{ github.workspace }}/target/native-gcc
+      CC: ${{ github.workspace }}/target/native-gcc/bin/gcc
+      CXX: ${{ github.workspace }}/target/native-gcc/bin/g++
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.98.1
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-09-03
+          components: rustfmt,clippy,miri,rust-src
+      - name: Prove native runner architecture
+        env:
+          COGNIVIUM_EXPECTED_NATIVE_ARCH: ${{ matrix.architecture }}
+        run: ./scripts/check-native-architecture.sh
+      - name: Pin native GCC 14.2.0
+        run: |
+          test "$(gcc-14 -dumpfullversion)" = 14.2.0
+          test "$(g++-14 -dumpfullversion)" = 14.2.0
+          mkdir -p target/native-gcc/bin
+          ln -s "$(command -v gcc-14)" target/native-gcc/bin/gcc
+          ln -s "$(command -v g++-14)" target/native-gcc/bin/g++
+      - name: Install pinned fuzz runner
+        run: cargo install cargo-fuzz --version 0.13.2 --locked --root target/fuzz-tools
+      - name: Fetch locked fuzz dependencies
+        run: cargo +nightly-2026-09-03 fetch --locked --manifest-path fuzz/Cargo.toml
+      - name: Verify fuzz harness quality
+        run: |
+          cargo +nightly-2026-09-03 fmt --manifest-path fuzz/Cargo.toml -- --check
+          cargo +nightly-2026-09-03 clippy --locked --manifest-path fuzz/Cargo.toml --all-targets -- -D warnings
+      - name: Run Miri parser and schedule core
+        env:
+          COGNIVIUM_OIDC_MIRI_ROOT: ${{ runner.temp }}/cognivium-oidc-miri
+          COGNIVIUM_OIDC_MIRI_REPORT: ${{ runner.temp }}/cognivium-oidc-miri-report.json
+          COGNIVIUM_OIDC_MIRI_TOOLCHAIN: nightly-2026-09-03
+        run: |
+          set -o pipefail
+          ./scripts/test-oidc-miri.sh 2>&1 | tee "${{ runner.temp }}/cognivium-oidc-miri.log"
+      - name: Run bounded ASan coverage campaign
+        env:
+          COGNIVIUM_AUTH_FUZZ_ROOT: ${{ runner.temp }}/cognivium-authorization-fuzz
+          COGNIVIUM_AUTH_FUZZ_REPORT: ${{ runner.temp }}/cognivium-authorization-fuzz-report.json
+          COGNIVIUM_AUTH_FUZZ_RUNS: '10000000'
+          COGNIVIUM_AUTH_FUZZ_SEED: '20261014'
+          COGNIVIUM_AUTH_FUZZ_DETECT_LEAKS: '1'
+          COGNIVIUM_AUTH_FUZZ_TOOLCHAIN: nightly-2026-09-03
+        run: ./scripts/test-authorization-fuzz.sh
+      - name: Upload successful fuzz evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: authorization-fuzz-${{ matrix.architecture }}
+          path: |
+            ${{ runner.temp }}/cognivium-authorization-fuzz-report.json
+            ${{ runner.temp }}/cognivium-authorization-fuzz/targets/*/libfuzzer.log
+            ${{ runner.temp }}/cognivium-authorization-fuzz/targets/*/time.txt
+            ${{ runner.temp }}/cognivium-oidc-miri-report.json
+            ${{ runner.temp }}/cognivium-oidc-miri.log
+          if-no-files-found: error
+          retention-days: 30
+      - name: Upload failure artifacts and logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: authorization-fuzz-failure-${{ matrix.architecture }}
+          path: |
+            ${{ runner.temp }}/cognivium-authorization-fuzz/targets/*/libfuzzer.log
+            ${{ runner.temp }}/cognivium-authorization-fuzz/targets/*/time.txt
+            ${{ runner.temp }}/cognivium-authorization-fuzz/targets/*/artifacts/*
+            ${{ runner.temp }}/cognivium-oidc-miri-report.json
+            ${{ runner.temp }}/cognivium-oidc-miri.log
+          if-no-files-found: warn
+          retention-days: 30

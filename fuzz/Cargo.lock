@@ -262,8 +262,9 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "blake3",
+ "cognivium-credentials",
+ "cognivium-strict-json",
  "ring",
- "serde",
  "serde_json",
 ]
 
@@ -271,6 +272,7 @@ dependencies = [
 name = "cognivium-client"
 version = "0.1.0"
 dependencies = [
+ "cognivium-credentials",
  "cognivium-retention-control-api",
  "reqwest",
  "serde",
@@ -289,11 +291,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "cognivium-credentials"
+version = "0.1.0"
+
+[[package]]
+name = "cognivium-file-lock"
+version = "0.1.0"
+
+[[package]]
 name = "cognivium-mcp"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "clap",
  "cognivium-client",
+ "cognivium-credentials",
+ "cognivium-private-file",
+ "getrandom 0.4.3",
  "rmcp",
  "serde",
  "serde_json",
@@ -301,6 +315,31 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "cognivium-oidc-jwks"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "blake3",
+ "cognivium-auth-token",
+ "cognivium-file-lock",
+ "cognivium-private-file",
+ "cognivium-strict-json",
+ "reqwest",
+ "rustix",
+ "serde_json",
+ "tokio",
+ "url",
+]
+
+[[package]]
+name = "cognivium-private-file"
+version = "0.1.0"
+dependencies = [
+ "cognivium-credentials",
+ "rustix",
 ]
 
 [[package]]
@@ -334,6 +373,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "cognivium-strict-json"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "cognivium-types"
 version = "0.1.0"
 dependencies = [
@@ -347,6 +394,7 @@ version = "0.0.0"
 dependencies = [
  "cognivium-auth-token",
  "cognivium-mcp",
+ "cognivium-oidc-jwks",
  "libfuzzer-sys",
 ]
 
@@ -442,7 +490,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -450,6 +498,12 @@ name = "find-msvc-tools"
 version = "0.1.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ef25905e51abafe4dcea6c15fec58c57b601cdbd0ee53d22ea1d3016c587d39b"
+
+[[package]]
+name = "fnv"
+version = "1.0.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3f9eec918d3f24069decb9af1554cad7c880e2da24a9afd88aca000531ab82c1"
 
 [[package]]
 name = "form_urlencoded"
@@ -582,6 +636,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "h2"
+version = "0.4.20"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7d29020232d6aa3fb1daca64c1127cf662cf97f254ae16c18c05b8ab635fc118"
+dependencies = [
+ "atomic-waker",
+ "bytes",
+ "fnv",
+ "futures-core",
+ "futures-sink",
+ "http",
+ "indexmap",
+ "slab",
+ "tokio",
+ "tokio-util",
+ "tracing",
+]
+
+[[package]]
 name = "hashbrown"
 version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -642,6 +715,7 @@ dependencies = [
  "bytes",
  "futures-channel",
  "futures-core",
+ "h2",
  "http",
  "http-body",
  "httparse",
@@ -941,6 +1015,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "linux-raw-sys"
+version = "0.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
+
+[[package]]
 name = "litemap"
 version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1116,7 +1196,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -1206,6 +1286,7 @@ dependencies = [
  "base64 0.23.1",
  "bytes",
  "futures-core",
+ "h2",
  "http",
  "http-body",
  "http-body-util",
@@ -1285,6 +1366,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustix"
+version = "1.1.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b6fe4565b9518b83ef4f91bb47ce29620ca828bd32cb7e408f0062e9930ba190"
+dependencies = [
+ "bitflags",
+ "errno",
+ "libc",
+ "linux-raw-sys",
+ "windows-sys 0.52.0",
+]
+
+[[package]]
 name = "rustls"
 version = "0.23.45"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1338,7 +1432,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -2004,7 +2098,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]

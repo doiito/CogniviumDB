@@ -117,5 +117,21 @@ break-glass、完整L3和全产品production certification继续保持开放。
 future；`RefreshCoordinator`现显式abort并drain后才返回，同一门禁复测通过。
 
 静态trust与OIDC composition的30对AB/BA中，wall P95比为0.9764，paired wall/CPU 95%上界分别为
-+0.3343%/+0.0254%。外部fetch SPI新增固定脱敏`transport_unavailable`错误入口。配置/Discovery/JWKS/
-cache coverage-guided fuzz、Miri和双原生定时campaign仍未实现，因此本ADR继续保持Partial。
++0.3343%/+0.0254%。外部fetch SPI新增固定脱敏`transport_unavailable`错误入口。
+
+配置/Discovery/JWKS/cache的第三至第五阶段执行基础也已实现。`cognivium-oidc-jwks`新增默认关闭的
+窄`fuzzing` feature，两个
+target直接复用生产配置、Discovery、JWKS composition和sealed cache解码；提交语料包含有效/无效、
+重复键、私钥拒绝marker及128字节`kid`边界的少一/正好/多一。共通runner现在由MCP与authorization
+wrapper声明target集合，原MCP入口复测2,000次通过、零artifact，证明抽取没有改变旧入口失败语义。
+
+本机受限容器以ASan、每target 1,000次完成3,000次smoke，覆盖边数分别为606、1,431、1,762，零
+artifact；报告SHA-256为`834d1205480a4e4faef79d17f6137668fcf99474b272c777a31a35ef21dfb252`。
+该环境的ptrace策略令LSan启动失败，因此smoke报告明确`leak_detection=false`且dirty override为真，
+不能计作clean有限campaign或LSan认证。Miri脚本在独立持久目录、严格provenance/alignment下完成1项
+生产解析harness和2项freshness/backoff测试，均通过；脚本同时把XDG、ccache、target隔离到执行root，
+不再误写只读`/root/.ccache`。
+
+每周x86-64/ARM64原生workflow已接线：两侧均核验native host、钉住Rust/nightly、cargo-fuzz和
+GCC 14.2.0，执行Miri及每target 10,000,000次ASan+LSan并上传成功/失败证据。workflow尚无实际成功
+run，干净提交上的有限campaign也尚未执行，因此LSan、双原生和长期门禁仍开放，本ADR保持Partial。

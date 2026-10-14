@@ -11,6 +11,7 @@ cargo-fuzz = true
 [dependencies]
 cognivium-auth-token = { path = "../crates/auth-token", features = ["fuzzing"] }
 cognivium-mcp = { path = "../crates/mcp-server", features = ["fuzzing"] }
+cognivium-oidc-jwks = { path = "../crates/oidc-jwks", features = ["fuzzing"] }
 libfuzzer-sys = "=0.4.13"
 
 [[bin]]
@@ -30,6 +31,20 @@ bench = false
 [[bin]]
 name = "auth-token-parsing"
 path = "fuzz_targets/auth_token_parsing.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "oidc-config-discovery"
+path = "fuzz_targets/oidc_config_discovery.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "oidc-jwks-cache"
+path = "fuzz_targets/oidc_jwks_cache.rs"
 test = false
 doc = false
 bench = false

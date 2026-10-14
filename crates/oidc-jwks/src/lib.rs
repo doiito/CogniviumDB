@@ -17,6 +17,10 @@ mod metrics;
 mod refresh;
 mod schedule;
 
+#[cfg(feature = "fuzzing")]
+#[doc(hidden)]
+pub mod fuzzing;
+
 pub use compose::{ComposedTrust, compose_trust};
 pub use config::{AddressScope, IssuerConfig, NetworkConfig, OidcConfig, RefreshConfig};
 pub use discovery::{DiscoveredJwks, validate_discovery};

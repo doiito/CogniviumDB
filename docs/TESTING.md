@@ -175,6 +175,14 @@ coverage counter、精确execution数、进程树RSS、corpus摘要和零failure
 ptrace的受限本地容器可显式设`COGNIVIUM_MCP_FUZZ_DETECT_LEAKS=0`，且该报告不得代替默认LSan开启的
 x86-64/ARM64原生定时job。详见[ADR-0338](adr/0338-mcp-coverage-guided-fuzzing.md)。
 
+Authorization解析器fuzz复用同一进程监督与证据格式。将`COGNIVIUM_AUTH_FUZZ_ROOT`和
+`COGNIVIUM_AUTH_FUZZ_REPORT`设为同一持久非tmpfs设备上的新路径后执行
+`./scripts/test-authorization-fuzz.sh`；默认对token、OIDC config/Discovery及JWKS/cache三个生产
+harness各执行1,000,000次、最大输入1 MiB。`./scripts/test-oidc-miri.sh`另在持久root运行严格
+provenance/alignment的纯解析与freshness/backoff测试。两个入口都固定nightly身份并要求与native host
+匹配的GCC 14.2.0；本机显式关闭LSan只能记smoke，不能替代每周x86-64/ARM64原生ASan+LSan/Miri。
+详见[ADR-0513](adr/0513-oidc-adversarial-nonfunctional-and-parser-fuzz.md)。
+
 Format 1.3六文件对抗性格式门禁执行`cargo test --locked --offline -p cognivium-index-vector-paged --test format_1_3_mutation_gate`。健康语料必须由真实External provider和仓库持久路径上的LocalArtifactStore生成；2,034个固定case会重算外层文件/Manifest摘要后覆盖六文件分层bit、header极值、截断/扩展、随机替换和文件拓扑，并单列外层信封不一致。所有case必须由正式Provider open失败关闭、无panic且不超过读取硬上限，case数和语料摘要固定。该确定性门禁不冒充长期coverage-guided fuzz或物理HDD性能，详见[验证记录](VECTOR_FORMAT_1_3_MUTATION_VERIFICATION.md)。
 
 Format 1.3百万规模门禁需设置非tmpfs的`COGNIVIUM_FORMAT_1_3_SCALE_ROOT`和尚不存在的`COGNIVIUM_FORMAT_1_3_SCALE_REPORT`，执行`cargo test --locked --offline --profile production -p cognivium-index-vector-paged --test format_1_3_scale_performance format_1_3_million_scale_rss_and_persistent_media_gate -- --ignored --exact --nocapture`。默认形状为1,000,000×64、256 partitions、100,000训练样本、12 iterations、30 queries；低于默认值只标记smoke。测试以独立build/query子进程记录RSS/HWM，验证O(1)输入、来源投影复核、多run/merge、六文件、FullArtifact重开、自命中和资源归零。物理认证还要求显式certify、独占主机、cold/warm协议、clean tree、可证明旋转介质和非零读写sector；详见[验证记录](VECTOR_FORMAT_1_3_SCALE_VERIFICATION.md)。
