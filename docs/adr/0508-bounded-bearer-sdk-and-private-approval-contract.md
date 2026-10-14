@@ -1,6 +1,6 @@
 # ADR-0508：有界Bearer合同、完整SDK审批调用与MCP私有审批来源
 
-- 日期：2026-10-14；状态：Accepted / implementation pending。
+- 日期：2026-10-14；状态：Accepted / A、B已实现并验证，C、D待实施。
 - 承接：原方案23.2、23.4、32.3；ADR-0507第4步，五语言SDK与MCP易用性需求。
 - 实施边界：A共通合同/HTTP，B五语言主/审批凭证与Python/TypeScript治理入口，C MCP私有审批
   broker与两条显式工具，D真实签名双审批与production进程/E2E及一次稳定批次L2。
@@ -79,6 +79,21 @@ grant绑定唯一opaque reference、固定tool/action、deletion ID、规范JSON
 二者共用schema/dispatch/adapter，审核日志只记录低基数结果/耗时。无broker、错操作/摘要、
 过期或超限在upstream前拒绝；数据库再次验证两个不同subject、同tenant/代次和治理能力。
 独立审批者只能由外部获授权流程提交grant；模型不能通过给自己配置另一个key自审批。
+
+## 当前实施进度
+
+A已由`c7065d76`完成：独立safe、std-only凭据crate已被HTTP、auth-token、Rust SDK与
+私有token读取复用；主/审批HTTP使用同一8～16,384字节合同，静态key保持512字节。
+相关Rust测试、strict Clippy、架构门禁和规定GCC 14.2.0 ARM64全workspace交叉通过。
+
+B已由`4a470d59`完成：Python同步/异步及TypeScript新增删除保留建立/解除helper；五语言
+主/审批校验、端点审批属性、transport前拒绝和脱敏均由共享oracle验证。TypeScript以不可
+枚举私有symbol携带审批凭据。Java把出站请求头64 KiB与入站响应头32 KiB分离，使两个
+精确16 KiB凭据可同时发送而不放宽响应攻击面。最终`./scripts/check-client-sdk.sh`退出0，
+详情见[验证记录](../AUTHORIZATION_BEARER_SDK_VERIFICATION.md)。
+
+C的MCP私有ApprovalProvider/grant broker及D的真实签名双审批production E2E尚未实现；
+因此ADR整体仍是Partial，不能宣称完整签名治理或全产品生产就绪。
 
 ## 推进与验证
 

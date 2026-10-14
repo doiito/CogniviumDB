@@ -193,7 +193,7 @@ trust snapshot与issuer policy、Ed25519/P-256/RSA-2048～8192验签、issuer/au
 
 确定性测试覆盖三算法有效签名和逐算法bit flip/未知kid、alg混淆、错kty/curve、弱RSA、
 非规范base64url、危险`key_ops`、重复JSON、claims类型/集合/时间/撤销/ceiling及请求约束，
-当前19项全部通过，JSON深度/节点预算在反序列化每个value前执行，避免先构造超预算树。
+当前18项全部通过，JSON深度/节点预算在反序列化每个value前执行，避免先构造超预算树。
 RSA测试使用公开标识的固定测试密钥和已有密码学backend签发，未增加另一个RSA实现依赖。
 默认关闭的窄fuzz harness直接调用生产JSON/JWS/trust解析器，独立fuzz
 workspace target与三份初始语料已编译；coverage-guided campaign及其长期双原生证据尚未执行，
@@ -220,14 +220,17 @@ CLI互斥、通用轮询参数及旧参数互斥兼容入口；签名codec跨代
 特性条件缺失已保留并局部修正，未重跑原172项API组合，见
 [来源验证](../AUTHORIZATION_SIGNED_TOKEN_SOURCE_VERIFICATION.md)。
 
-HTTP/客户端长度合同、签名token双审批组合、production E2E、算法性能和双原生运行仍按
-下列门禁保持开放。daemon源采用provider-neutral codec选择读取语义：
+HTTP与五语言客户端长度合同已经由ADR-0508 A/B关闭，包含共享oracle、精确16 KiB双
+header、Python/TypeScript删除保留helper和全客户端SDK门禁，见
+[验证记录](../AUTHORIZATION_BEARER_SDK_VERIFICATION.md)。MCP审批来源、签名token双审批
+组合、production E2E、算法性能和双原生运行仍按下列门禁保持开放。daemon源采用
+provider-neutral codec选择读取语义：
 静态key继续单行无控制字符合同；trust JSON允许JSON规定的空白，由严格解析器检查完整文本。
 两种codec共享私有文件的no-follow/权限/读取前后身份验证与唯一轮询状态机，不能通过放宽
 所有secret文件的文本校验来接入多行JSON。
 
-客户端盘点发现TypeScript缺少审批凭证选项/端点接线，MCP当前仅配置主凭证；下一步需先
-明确审批来源与调用边界后补齐，不能仅调整已有四个SDK的长度就声明五语言/MCP完成。
+TypeScript审批凭证选项/端点与Python治理helper已经补齐；MCP当前仍只配置主凭证，下一步
+按ADR-0508 C实现私有审批来源与调用边界。五语言完成不能被移记为MCP或真实签名双审批完成。
 
 ## 验收门禁
 
