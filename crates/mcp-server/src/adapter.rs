@@ -1,6 +1,7 @@
 use std::fmt;
 
 use cognivium_client::{Client, ClientError, SemanticExport, SemanticExportOptions};
+use cognivium_credentials::BearerCredential;
 use serde_json::Value;
 
 mod retention_catch_up;
@@ -152,5 +153,27 @@ impl CogniviumAdapter {
         options: &SemanticExportOptions,
     ) -> Result<SemanticExport, ClientError> {
         self.client.semantic_export(document_id, options).await
+    }
+
+    pub async fn establish_deletion_hold(
+        &self,
+        deletion_id: &str,
+        approval: &BearerCredential,
+        request: &Value,
+    ) -> Result<Value, ClientError> {
+        self.client
+            .establish_deletion_hold(deletion_id, approval.expose().to_owned(), request)
+            .await
+    }
+
+    pub async fn release_deletion_hold(
+        &self,
+        deletion_id: &str,
+        approval: &BearerCredential,
+        request: &Value,
+    ) -> Result<Value, ClientError> {
+        self.client
+            .release_deletion_hold(deletion_id, approval.expose().to_owned(), request)
+            .await
     }
 }

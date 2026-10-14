@@ -113,7 +113,7 @@ fn schemas_are_closed_exact_and_destructive_only_for_explicit_terminal_writes() 
         ],
         [PLAN, RECLAIM, DISCARD]
     );
-    assert_eq!(ALL_TOOLS.len(), 29);
+    assert_eq!(ALL_TOOLS.len(), 31);
     assert_eq!(DEFAULT_TOOLS.len(), 5);
     let catalog = CapabilityCatalog::new(
         &[PLAN, RECLAIM, DISCARD]

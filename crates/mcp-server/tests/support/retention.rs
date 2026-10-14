@@ -5,6 +5,7 @@ use std::time::Duration;
 use cognivium_client::{
     Client, ClientConfig, Transport, TransportFuture, TransportRequest, TransportResponse,
 };
+use cognivium_mcp::approval::ApprovalBroker;
 use cognivium_mcp::{CogniviumAdapter, CogniviumMcpServer, McpConfig, StrictJsonLineReader};
 use rmcp::ServiceExt;
 use serde_json::{Value, json};
@@ -49,6 +50,24 @@ pub(crate) fn server_with_message_limit(
     result_limit: usize,
     message_limit: usize,
 ) -> (CogniviumMcpServer, Arc<Recording>) {
+    server_with_approval(
+        body,
+        status,
+        tools,
+        result_limit,
+        message_limit,
+        ApprovalBroker::deny(),
+    )
+}
+
+pub(crate) fn server_with_approval(
+    body: Value,
+    status: u16,
+    tools: &[&str],
+    result_limit: usize,
+    message_limit: usize,
+    approval_broker: ApprovalBroker,
+) -> (CogniviumMcpServer, Arc<Recording>) {
     let observed = Arc::new(Recording {
         status,
         body,
@@ -71,6 +90,7 @@ pub(crate) fn server_with_message_limit(
         max_json_depth: 16,
         max_json_nodes: 1024,
         max_concurrent_requests: 4,
+        approval_broker,
     };
     (
         CogniviumMcpServer::new(

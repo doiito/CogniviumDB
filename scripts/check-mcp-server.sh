@@ -9,6 +9,17 @@ cargo test --locked --offline -p cognivium-mcp --all-targets
 cargo clippy --locked --offline -p cognivium-mcp --all-targets -- -D warnings
 binary="$(cognivium_product_executable \
   COGNIVIUM_MCP_BIN COGNIVIUM_MCP_BIN_SHA256 production cognivium-mcp cognivium-mcp)"
+approval_reference="$(env -u COGNIVIUM_API_TOKEN "${binary}" --generate-approval-reference)"
+if [[ ! "${approval_reference}" =~ ^cogap_[0-9a-f]{64}$ ]]; then
+  echo 'MCP configuration gate failed: approval reference format differs' >&2
+  exit 1
+fi
+first_digest="$(printf '%s\n' '{"z":2,"a":1}' | env -u COGNIVIUM_API_TOKEN "${binary}" --digest-approval-request)"
+second_digest="$(printf '%s\n' '{ "a": 1, "z": 2 }' | env -u COGNIVIUM_API_TOKEN "${binary}" --digest-approval-request)"
+if [[ "${first_digest}" != "${second_digest}" || ! "${first_digest}" =~ ^blake3:[0-9a-f]{64}$ ]]; then
+  echo 'MCP configuration gate failed: canonical approval digest differs' >&2
+  exit 1
+fi
 env -u COGNIVIUM_API_TOKEN "${binary}" \
   --base-url https://db.example \
   --list-capabilities \
@@ -18,6 +29,14 @@ if env -u COGNIVIUM_API_TOKEN "${binary}" \
   --base-url https://db.example \
   --check-config >/dev/null 2>&1; then
   echo 'MCP configuration gate failed: missing secret was accepted' >&2
+  exit 1
+fi
+
+if COGNIVIUM_API_TOKEN=redaction-test-token "${binary}" \
+  --base-url https://db.example \
+  --tools cognivium_deletion_hold_establish \
+  --check-config >/dev/null 2>&1; then
+  echo 'MCP configuration gate failed: governance tool without approval provider was accepted' >&2
   exit 1
 fi
 

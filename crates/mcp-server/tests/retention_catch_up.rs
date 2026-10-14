@@ -101,7 +101,7 @@ async fn all_seven_enabled_tools_execute_exact_once_and_return_lossless_decimal_
 
 #[test]
 fn closed_schemas_and_conservative_annotations_match_runtime_effects_and_exact_types() {
-    assert_eq!(ALL_TOOLS.len(), 29);
+    assert_eq!(ALL_TOOLS.len(), 31);
     assert_eq!(DEFAULT_TOOLS.len(), 5);
     let enabled = TOOLS.map(str::to_string).into_iter().collect();
     let catalog = CapabilityCatalog::new(&enabled);

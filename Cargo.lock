@@ -787,12 +787,17 @@ dependencies = [
 name = "cognivium-mcp"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "clap",
  "cognivium-client",
+ "cognivium-credentials",
+ "cognivium-private-file",
  "cognivium-testkit",
+ "getrandom 0.4.3",
  "rmcp",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror",
  "tokio",
  "tracing",

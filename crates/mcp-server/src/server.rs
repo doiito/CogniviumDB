@@ -17,6 +17,10 @@ use serde_json::{Map, Value, json};
 
 use crate::adapter::CogniviumAdapter;
 use crate::admission::RequestGovernor;
+use crate::approval::{
+    ApprovalBroker, ApprovalError, ApprovalErrorKind, DELETION_HOLD_ESTABLISH_TOOL,
+    DELETION_HOLD_RELEASE_TOOL,
+};
 use crate::audit::AuditSpan;
 use crate::capabilities::{
     CAPABILITIES_URI, CapabilityCatalog, GRAPH_RAG_TOOL, HEALTH_URI, INGEST_TOOL,
@@ -43,7 +47,20 @@ pub struct CogniviumMcpServer {
     max_json_depth: usize,
     max_json_nodes: usize,
     governor: RequestGovernor,
+    approval_broker: ApprovalBroker,
     connection: ConnectionLifetime,
+}
+
+#[derive(Debug)]
+enum ToolOperationError {
+    Client(ClientError),
+    Approval(ApprovalError),
+}
+
+impl From<ClientError> for ToolOperationError {
+    fn from(error: ClientError) -> Self {
+        Self::Client(error)
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -92,6 +109,7 @@ impl CogniviumMcpServer {
             max_json_depth: config.max_json_depth,
             max_json_nodes: config.max_json_nodes,
             governor: RequestGovernor::new(config.max_concurrent_requests),
+            approval_broker: config.approval_broker.clone(),
             connection: ConnectionLifetime::default(),
         }
     }
@@ -128,7 +146,27 @@ impl CogniviumMcpServer {
         }
 
         let operation = async {
-            match request.name.as_ref() {
+            if matches!(
+                request.name.as_ref(),
+                DELETION_HOLD_ESTABLISH_TOOL | DELETION_HOLD_RELEASE_TOOL
+            ) {
+                return crate::governance::dispatch(
+                    &self.adapter,
+                    &self.approval_broker,
+                    request.name.as_ref(),
+                    arguments,
+                )
+                .await
+                .map_err(|error| match error {
+                    crate::governance::GovernanceDispatchError::Approval(error) => {
+                        ToolOperationError::Approval(error)
+                    }
+                    crate::governance::GovernanceDispatchError::Client(error) => {
+                        ToolOperationError::Client(error)
+                    }
+                });
+            }
+            let result: Result<Value, ClientError> = match request.name.as_ref() {
                 crate::capabilities::RETENTION_CATCH_UP_TOOL
                 | crate::capabilities::RETENTION_CATCH_UP_STATUS_TOOL
                 | crate::capabilities::RETENTION_CATCH_UP_ADVANCE_TOOL
@@ -256,7 +294,8 @@ impl CogniviumMcpServer {
                     }))
                 }
                 _ => unreachable!("catalog membership checked before dispatch"),
-            }
+            };
+            result.map_err(ToolOperationError::Client)
         };
 
         let outcome = tokio::select! {
@@ -275,7 +314,7 @@ impl CogniviumMcpServer {
                 audit.finish("timeout", 0);
                 return Ok(tool_error("DEADLINE_EXCEEDED", true, None));
             }
-            Ok(Err(error)) => {
+            Ok(Err(ToolOperationError::Client(error))) => {
                 let mut result = client_error_result(&error);
                 if request.name == RETENTION_BUILD_TOOL {
                     result = crate::retention_write::decorate_error(result, &error);
@@ -286,6 +325,13 @@ impl CogniviumMcpServer {
                     return Ok(tool_error("RESULT_TOO_LARGE", true, None));
                 }
                 audit.finish("error", bytes);
+                return Ok(result);
+            }
+            Ok(Err(ToolOperationError::Approval(error))) => {
+                let (code, retryable, status) = approval_error_contract(error.kind());
+                let result = tool_error(code, retryable, None);
+                let bytes = serde_json::to_vec(&result).map_or(0, |value| value.len());
+                audit.finish(status, bytes);
                 return Ok(result);
             }
             Ok(Ok(value)) => value,
@@ -300,6 +346,15 @@ impl CogniviumMcpServer {
         }
         audit.finish("ok", encoded_bytes);
         Ok(result)
+    }
+}
+
+fn approval_error_contract(kind: ApprovalErrorKind) -> (&'static str, bool, &'static str) {
+    match kind {
+        ApprovalErrorKind::InvalidRequest => ("INVALID_REQUEST", false, "invalid"),
+        ApprovalErrorKind::Denied => ("APPROVAL_DENIED", false, "approval_denied"),
+        ApprovalErrorKind::Busy => ("APPROVAL_BUSY", true, "approval_busy"),
+        ApprovalErrorKind::Unavailable => ("APPROVAL_UNAVAILABLE", true, "approval_unavailable"),
     }
 }
 

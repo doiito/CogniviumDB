@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod admission;
+mod governance;
 mod json_frame;
 mod lifetime;
 mod retention_catch_up;
@@ -16,6 +17,7 @@ mod retention_write;
 pub mod fuzzing;
 
 pub mod adapter;
+pub mod approval;
 pub mod audit;
 pub mod capabilities;
 pub mod config;

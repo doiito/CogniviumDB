@@ -1,12 +1,18 @@
 use std::collections::BTreeSet;
 use std::env;
 use std::fmt;
+use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use clap::Parser;
 use cognivium_client::ClientConfig;
 use thiserror::Error;
 
+use crate::approval::{
+    ApprovalBroker, ApprovalConfigurationError, ApprovalOperation, GrantFileApprovalProvider,
+    MAX_CONCURRENT_APPROVAL_RESOLVES,
+};
 use crate::capabilities::{ALL_TOOLS, DEFAULT_TOOLS};
 
 const MAX_MCP_RESULT_BYTES: usize = 16 * 1024 * 1024;
@@ -18,8 +24,12 @@ const MAX_EOF_DRAIN_TIMEOUT_MILLIS: u64 = 5_000;
 #[command(name = "cognivium-mcp", version, about)]
 pub struct Cli {
     /// CogniviumDB origin. A path, query, fragment or user-info is rejected.
-    #[arg(long, env = "COGNIVIUM_MCP_BASE_URL")]
-    pub base_url: String,
+    #[arg(
+        long,
+        env = "COGNIVIUM_MCP_BASE_URL",
+        required_unless_present_any = ["generate_approval_reference", "digest_approval_request", "list_capabilities"]
+    )]
+    pub base_url: Option<String>,
 
     /// Name of the environment variable containing the bearer token.
     #[arg(
@@ -76,13 +86,45 @@ pub struct Cli {
     /// Hard limit for retained upstream-bound requests; excess calls fail fast.
     pub max_concurrent_requests: usize,
 
+    /// Absolute path to the private immutable approval grant snapshot.
+    #[arg(long, env = "COGNIVIUM_MCP_APPROVAL_GRANTS_FILE")]
+    pub approval_grants_file: Option<PathBuf>,
+
+    /// Independent fail-fast limit for in-memory approval resolution.
+    #[arg(
+        long,
+        env = "COGNIVIUM_MCP_MAX_CONCURRENT_APPROVAL_RESOLVES",
+        default_value_t = 8
+    )]
+    pub max_concurrent_approval_resolves: usize,
+
     /// Validate configuration and secret availability without connecting.
-    #[arg(long, conflicts_with = "list_capabilities")]
+    #[arg(
+        long,
+        conflicts_with_all = ["list_capabilities", "generate_approval_reference", "digest_approval_request"]
+    )]
     pub check_config: bool,
 
     /// Print the effective, non-secret capability manifest and exit.
-    #[arg(long, conflicts_with = "check_config")]
+    #[arg(
+        long,
+        conflicts_with_all = ["check_config", "generate_approval_reference", "digest_approval_request"]
+    )]
     pub list_capabilities: bool,
+
+    /// Generate one opaque 256-bit approval reference and exit.
+    #[arg(
+        long,
+        conflicts_with_all = ["check_config", "list_capabilities", "digest_approval_request"]
+    )]
+    pub generate_approval_reference: bool,
+
+    /// Read one bounded request JSON object from stdin, print its digest and exit.
+    #[arg(
+        long,
+        conflicts_with_all = ["check_config", "list_capabilities", "generate_approval_reference"]
+    )]
+    pub digest_approval_request: bool,
 }
 
 #[derive(Clone)]
@@ -96,6 +138,7 @@ pub struct McpConfig {
     pub max_json_depth: usize,
     pub max_json_nodes: usize,
     pub max_concurrent_requests: usize,
+    pub approval_broker: ApprovalBroker,
 }
 
 impl fmt::Debug for McpConfig {
@@ -111,6 +154,7 @@ impl fmt::Debug for McpConfig {
             .field("max_json_depth", &self.max_json_depth)
             .field("max_json_nodes", &self.max_json_nodes)
             .field("max_concurrent_requests", &self.max_concurrent_requests)
+            .field("approval_broker", &self.approval_broker)
             .finish()
     }
 }
@@ -133,6 +177,20 @@ pub enum ConfigError {
     InvalidNodeLimit,
     #[error("max_concurrent_requests must be within 1..=1024")]
     InvalidConcurrency,
+    #[error(
+        "max_concurrent_approval_resolves must be within 1..={MAX_CONCURRENT_APPROVAL_RESOLVES}"
+    )]
+    InvalidApprovalConcurrency,
+    #[error("base URL is required in server and configuration-check modes")]
+    MissingBaseUrl,
+    #[error("enabled governance tools require a private approval grant file")]
+    MissingApprovalGrantFile,
+    #[error("approval grant file is not accepted when governance tools are disabled")]
+    UnusedApprovalGrantFile,
+    #[error("approval grant operations must exactly cover the enabled governance tools")]
+    ApprovalGrantCoverage,
+    #[error(transparent)]
+    Approval(#[from] ApprovalConfigurationError),
     #[error("unknown MCP tool {0:?}")]
     UnknownTool(String),
     #[error(transparent)]
@@ -166,10 +224,15 @@ impl McpConfig {
         if !(1..=1024).contains(&cli.max_concurrent_requests) {
             return Err(ConfigError::InvalidConcurrency);
         }
+        if !(1..=MAX_CONCURRENT_APPROVAL_RESOLVES).contains(&cli.max_concurrent_approval_resolves) {
+            return Err(ConfigError::InvalidApprovalConcurrency);
+        }
         let enabled_tools = Self::enabled_tools_from_cli(cli)?;
+        let approval_broker = approval_broker(cli, &enabled_tools)?;
         let request_timeout = Duration::from_millis(cli.request_timeout_ms);
         let eof_drain_timeout = Duration::from_millis(cli.eof_drain_timeout_ms);
-        let client = ClientConfig::builder(&cli.base_url, token)
+        let base_url = cli.base_url.as_ref().ok_or(ConfigError::MissingBaseUrl)?;
+        let client = ClientConfig::builder(base_url, token)
             .allow_insecure_loopback(cli.allow_insecure_loopback)
             .request_timeout(request_timeout)
             .max_request_bytes(cli.max_request_bytes)
@@ -186,7 +249,40 @@ impl McpConfig {
             max_json_depth: cli.max_json_depth,
             max_json_nodes: cli.max_json_nodes,
             max_concurrent_requests: cli.max_concurrent_requests,
+            approval_broker,
         })
+    }
+}
+
+fn approval_broker(
+    cli: &Cli,
+    enabled_tools: &BTreeSet<String>,
+) -> Result<ApprovalBroker, ConfigError> {
+    let operations = [
+        ApprovalOperation::DeletionHoldEstablish,
+        ApprovalOperation::DeletionHoldRelease,
+    ];
+    let governance_enabled = operations
+        .iter()
+        .any(|operation| enabled_tools.contains(operation.tool_name()));
+    match (governance_enabled, cli.approval_grants_file.as_deref()) {
+        (false, None) => Ok(ApprovalBroker::deny()),
+        (false, Some(_)) => Err(ConfigError::UnusedApprovalGrantFile),
+        (true, None) => Err(ConfigError::MissingApprovalGrantFile),
+        (true, Some(path)) => {
+            let provider = GrantFileApprovalProvider::from_private_file(path)?;
+            for operation in operations {
+                let enabled = enabled_tools.contains(operation.tool_name());
+                let covered = provider.operation_count(operation) > 0;
+                if enabled != covered {
+                    return Err(ConfigError::ApprovalGrantCoverage);
+                }
+            }
+            Ok(
+                ApprovalBroker::new(Arc::new(provider), cli.max_concurrent_approval_resolves)
+                    .expect("approval concurrency was validated before provider construction"),
+            )
+        }
     }
 }
 
@@ -227,6 +323,10 @@ fn validate_token_env_name(name: &str) -> Result<(), ConfigError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::approval::{
+        ApprovalRequestDigest, DELETION_HOLD_ESTABLISH_TOOL, DELETION_HOLD_RELEASE_TOOL,
+    };
+    use serde_json::json;
 
     #[test]
     fn tool_allowlist_is_exact_and_defaults_read_only() {
@@ -251,5 +351,96 @@ mod tests {
         for invalid in ["", "2TOKEN", "TOKEN-NAME", "TOKEN=VALUE"] {
             assert!(validate_token_env_name(invalid).is_err());
         }
+    }
+
+    fn parse(arguments: &[&str]) -> Cli {
+        Cli::try_parse_from(std::iter::once("cognivium-mcp").chain(arguments.iter().copied()))
+            .unwrap()
+    }
+
+    #[test]
+    fn governance_configuration_requires_an_exact_private_provider_pairing() {
+        let missing = parse(&[
+            "--base-url",
+            "https://db.example",
+            "--tools",
+            DELETION_HOLD_ESTABLISH_TOOL,
+        ]);
+        assert!(matches!(
+            approval_broker(
+                &missing,
+                &McpConfig::enabled_tools_from_cli(&missing).unwrap()
+            ),
+            Err(ConfigError::MissingApprovalGrantFile)
+        ));
+
+        let unused = parse(&[
+            "--base-url",
+            "https://db.example",
+            "--approval-grants-file",
+            "/private/path-that-must-not-be-read",
+        ]);
+        assert!(matches!(
+            approval_broker(
+                &unused,
+                &McpConfig::enabled_tools_from_cli(&unused).unwrap()
+            ),
+            Err(ConfigError::UnusedApprovalGrantFile)
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn grant_operations_exactly_cover_enabled_governance_tools() {
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("grants.json");
+        let request = json!({"expected_revision": 7});
+        let grants = json!({
+            "schema": "cognivium.mcp-approval-grants.v1",
+            "grants": [{
+                "reference": "cogap_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                "tool": DELETION_HOLD_ESTABLISH_TOOL,
+                "deletion_id": "deletion:alpha",
+                "request_digest": ApprovalRequestDigest::for_value(&request).unwrap().encode(),
+                "not_before_unix_seconds": 1,
+                "expires_at_unix_seconds": 2,
+                "approval_bearer_token": "private-approval-token",
+            }]
+        });
+        fs::write(&path, serde_json::to_vec(&grants).unwrap()).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+
+        let establish = parse(&[
+            "--base-url",
+            "https://db.example",
+            "--tools",
+            DELETION_HOLD_ESTABLISH_TOOL,
+            "--approval-grants-file",
+            path.to_str().unwrap(),
+        ]);
+        let enabled = McpConfig::enabled_tools_from_cli(&establish).unwrap();
+        let broker = approval_broker(&establish, &enabled).unwrap();
+        let rendered = format!("{broker:?}");
+        assert!(!rendered.contains("private-approval-token"));
+        assert!(!rendered.contains(path.to_str().unwrap()));
+
+        let release = parse(&[
+            "--base-url",
+            "https://db.example",
+            "--tools",
+            DELETION_HOLD_RELEASE_TOOL,
+            "--approval-grants-file",
+            path.to_str().unwrap(),
+        ]);
+        assert!(matches!(
+            approval_broker(
+                &release,
+                &McpConfig::enabled_tools_from_cli(&release).unwrap()
+            ),
+            Err(ConfigError::ApprovalGrantCoverage)
+        ));
     }
 }

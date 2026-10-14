@@ -1,9 +1,10 @@
-use std::io;
+use std::io::{self, Read};
 
 use clap::Parser;
 use cognivium_client::Client;
 use cognivium_mcp::{
     CapabilityCatalog, Cli, CogniviumAdapter, CogniviumMcpServer, McpConfig, StrictJsonLineReader,
+    approval::{ApprovalReference, MAX_APPROVAL_REQUEST_BYTES, digest_request_json},
 };
 use rmcp::{ServiceExt, transport::stdio};
 use tracing_subscriber::EnvFilter;
@@ -11,6 +12,26 @@ use tracing_subscriber::EnvFilter;
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let cli = Cli::parse();
+    if cli.generate_approval_reference {
+        println!("{}", ApprovalReference::generate()?.expose());
+        return Ok(());
+    }
+    if cli.digest_approval_request {
+        let limit = u64::try_from(MAX_APPROVAL_REQUEST_BYTES)?.saturating_add(1);
+        let mut input = Vec::new();
+        io::stdin().lock().take(limit).read_to_end(&mut input)?;
+        if input.len() > MAX_APPROVAL_REQUEST_BYTES {
+            return Err("approval request exceeds its byte boundary".into());
+        }
+        let digest = digest_request_json(&input).map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "approval request JSON is invalid or ambiguous",
+            )
+        })?;
+        println!("{}", digest.encode());
+        return Ok(());
+    }
     if cli.list_capabilities {
         let enabled_tools = McpConfig::enabled_tools_from_cli(&cli)?;
         let catalog = CapabilityCatalog::new(&enabled_tools);

@@ -151,6 +151,14 @@ fn invalid_frame() -> io::Error {
     )
 }
 
+pub(crate) fn validate_json_bytes(
+    bytes: &[u8],
+    maximum_depth: usize,
+    maximum_nodes: usize,
+) -> Result<(), serde_json::Error> {
+    check::validate(bytes, maximum_depth, maximum_nodes)
+}
+
 #[cfg(feature = "fuzzing")]
 pub(crate) fn validate_fuzz_frame(bytes: &[u8], depth: usize, nodes: usize) -> bool {
     check::validate(bytes, depth, nodes).is_ok()

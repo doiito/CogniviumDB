@@ -5,6 +5,7 @@ use rmcp::model::{JsonObject, Resource, Tool, ToolAnnotations};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
+pub use crate::approval::{DELETION_HOLD_ESTABLISH_TOOL, DELETION_HOLD_RELEASE_TOOL};
 pub use crate::retention_catch_up::{
     RETENTION_CATCH_UP_ACTIVATE_TOOL, RETENTION_CATCH_UP_ADVANCE_TOOL,
     RETENTION_CATCH_UP_CANCEL_TOOL, RETENTION_CATCH_UP_REFRESH_TOOL,
@@ -68,6 +69,8 @@ pub const ALL_TOOLS: &[&str] = &[
     RETENTION_CATCH_UP_ROLLBACK_TOOL,
     RETENTION_CATCH_UP_REFRESH_TOOL,
     RETENTION_CATCH_UP_CANCEL_TOOL,
+    DELETION_HOLD_ESTABLISH_TOOL,
+    DELETION_HOLD_RELEASE_TOOL,
 ];
 
 pub const DEFAULT_TOOLS: &[&str] = &[
@@ -204,6 +207,7 @@ fn tool_definitions() -> Vec<Tool> {
     tools.extend(crate::retention_scrub::definitions());
     tools.extend(crate::retention_reclamation::definitions());
     tools.extend(crate::retention_catch_up::definitions());
+    tools.extend(crate::governance::definitions());
     tools
 }
 

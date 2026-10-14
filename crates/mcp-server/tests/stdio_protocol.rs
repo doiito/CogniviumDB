@@ -7,6 +7,7 @@ use cognivium_client::{
     Client, ClientConfig, PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER, Transport, TransportFuture,
     TransportRequest, TransportResponse,
 };
+use cognivium_mcp::approval::ApprovalBroker;
 use cognivium_mcp::{
     BoundedLineReader, CogniviumAdapter, CogniviumMcpServer, McpConfig, StrictJsonLineReader,
 };
@@ -193,6 +194,7 @@ fn server_with_result_limit(
         max_json_depth: 16,
         max_json_nodes: 1024,
         max_concurrent_requests,
+        approval_broker: ApprovalBroker::deny(),
     };
     let client = Client::with_transport(client_config, transport);
     CogniviumMcpServer::new(CogniviumAdapter::new(client), &config)
