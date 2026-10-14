@@ -50,9 +50,11 @@
 - tenant resource manager：`resource.manage/resource`；
 - audit reader：`audit.read/audit`。
 
-先登记、build并activate一次`retention.paged` generation。控制器随后为六个执行通道逐个写入
-唯一到期Artifact，并以`max_artifacts=1`执行reap；每次取得独立deletion ID和初始
-revision/commit，避免并发或顺序错误被共享记录掩盖。
+控制器先写入六个唯一到期Artifact，再登记、build并activate一次`retention.paged` generation。
+在任何hold提交推进数据库head之前，以`max_artifacts=6`执行一次受限原子reap，要求返回恰好
+六个互异deletion ID；按ID稳定排序后分配给六个执行通道。不得在关闭后台维护时于多次reap
+之间插入治理提交，否则active retention generation会按权威水位正确拒绝过期读取。每个通道
+仍使用独立DeletionRecord，避免并发或顺序错误被共享记录掩盖。
 
 每个通道拥有唯一initiator/approver subject和两枚最小
 `deletion.govern/deletion` token。最终读取不能给治理initiator附带无关权限，因此每通道另有一枚
