@@ -148,6 +148,26 @@ src/bin/cogniviumd/
 拒绝。初始trust在开库/监听前完整验证；后续同内容只恢复，更高generation才发布，错误候选
 使新请求失败关闭，语义与ADR-0506一致。
 
+daemon接线细节如下，按此边界实施：
+
+- `authorization_codec.rs`定义object-safe `AuthorizationCodec`，只负责固定label、最大文件
+  字节、文本读取策略和`decode`，输出`PreparedProvider { authorizer, legacy_owner_entries }`。
+  静态key与签名trust分别实现codec；签名codec只装载production算法注册表、默认有界缓存/
+  permit和一个跨代共享指标sink，不接受配置指定的动态算法或签名私钥。
+- `authorization_source.rs`由原轮询模块移动/重构，持有路径、codec、最后良好文件身份与
+  内容摘要；唯一状态机只操作完整provider，不知道API key或JWK字段。同内容恢复不重建
+  provider，更高代发布才替换并重置缓存。初始来源匹配和区间校验同时在CLI和prepare复核。
+- `shared/secret_file.rs`增加私有JSON文本入口，复用同一个权限/no-follow/身份/字节读取
+  实现；JSON入口只额外允许TAB/CR/LF，最后由严格trust parser解释。原单行配置与单token
+  入口保持原拒绝合同；所有snapshot Debug隐藏文本。
+- 新旧轮询参数使用两个互斥的可选CLI字段，统一解析为默认1000毫秒；不能通过两个默认值
+  覆盖显式设置。CLI/环境来源互斥，内联静态key继续不热更新，managed replica复用相同
+  authorizer控制器。
+- L1覆盖三来源所有缺失/两两/三方冲突、参数上下界/别名、pretty JSON/控制字符/权限/
+  链接/读取竞态，以及真实Ed25519 trust解析。L2的同一轮询任务验证N→N+1 key删除、
+  非单调/破损/缺失失败关闭、同字节恢复、更高代恢复、跨代累计指标和shutdown abort。
+  新codec的业务HTTP效果在长度合同接线后做production E2E，不以provider直接调用替代。
+
 HTTP主凭证和审批凭证统一允许8～16,384个token-safe ASCII字节。静态API key本身仍保持
 512字节上限；长度放宽只让签名token能到达provider。Rust、Python、TypeScript、Go、Java
 和MCP客户端的主/审批token校验、敏感header标记与Debug脱敏必须一致。
