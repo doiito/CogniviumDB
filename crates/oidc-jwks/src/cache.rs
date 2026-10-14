@@ -163,6 +163,10 @@ impl CacheRecord {
     pub fn issuers(&self) -> impl ExactSizeIterator<Item = &CachedIssuer> {
         self.issuers.values()
     }
+    #[must_use]
+    pub fn issuer(&self, issuer: &str) -> Option<&CachedIssuer> {
+        self.issuers.get(issuer)
+    }
 
     pub fn restore(
         &self,
@@ -825,7 +829,7 @@ fn valid_text(value: &str, maximum: usize) -> bool {
         && !value.chars().any(char::is_control)
 }
 
-fn valid_etag(value: &str) -> bool {
+pub(crate) fn valid_etag(value: &str) -> bool {
     if value.is_empty() || value.len() > MAXIMUM_ETAG_BYTES || !value.is_ascii() {
         return false;
     }

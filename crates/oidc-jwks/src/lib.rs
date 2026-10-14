@@ -12,11 +12,18 @@ mod config;
 mod discovery;
 mod endpoint;
 mod error;
+mod fetch;
+mod refresh;
 
 pub use compose::{ComposedTrust, compose_trust};
 pub use config::{AddressScope, IssuerConfig, NetworkConfig, OidcConfig, RefreshConfig};
 pub use discovery::{DiscoveredJwks, validate_discovery};
 pub use error::{OidcError, OidcErrorKind};
+pub use fetch::{
+    FetchFuture, FetchKind, FetchPayload, FetchRequest, FetchResponse, OidcFetch,
+    ProductionOidcFetch,
+};
+pub use refresh::{RefreshCoordinator, RefreshRound};
 
 pub const MAXIMUM_CONFIG_BYTES: usize = 1_048_576;
 pub const MAXIMUM_DISCOVERY_BYTES: usize = 65_536;

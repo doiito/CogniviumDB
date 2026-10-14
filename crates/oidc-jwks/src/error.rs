@@ -8,6 +8,9 @@ pub enum OidcErrorKind {
     Jwks,
     Composition,
     Cache,
+    Network,
+    Protocol,
+    Refresh,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -63,4 +66,16 @@ pub(crate) const fn composition(message: &'static str) -> OidcError {
 
 pub(crate) const fn cache(message: &'static str) -> OidcError {
     OidcError::new(OidcErrorKind::Cache, message)
+}
+
+pub(crate) const fn network(message: &'static str) -> OidcError {
+    OidcError::new(OidcErrorKind::Network, message)
+}
+
+pub(crate) const fn protocol(message: &'static str) -> OidcError {
+    OidcError::new(OidcErrorKind::Protocol, message)
+}
+
+pub(crate) const fn refresh(message: &'static str) -> OidcError {
+    OidcError::new(OidcErrorKind::Refresh, message)
 }
