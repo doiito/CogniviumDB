@@ -315,6 +315,21 @@ pub trait AuthorizationProvider: fmt::Debug + Send + Sync + 'static {
 
     fn policy_generation(&self) -> u64;
 
+    /// Authorizes two credentials against one provider instance. Reloadable
+    /// wrappers override this method so a governed request cannot cross an
+    /// authorization snapshot activation between its two credentials.
+    fn authorize_pair(
+        &self,
+        initiator: &[u8],
+        approver: &[u8],
+        context: &RequestSecurityContext,
+        now_ms: u64,
+    ) -> Result<(AuthorizedPrincipal, AuthorizedPrincipal), AuthorizationDenial> {
+        let initiator = self.authorize(initiator, context, now_ms)?;
+        let approver = self.authorize(approver, context, now_ms)?;
+        Ok((initiator, approver))
+    }
+
     fn is_available(&self) -> bool {
         true
     }
@@ -566,14 +581,8 @@ impl FromRequestParts<AppState> for DeletionGovern {
         parts: &mut Parts,
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
-        let initiator = extract_authorized(parts, state, Action::DeletionGovern).await?;
-        let approver = extract_authorized_header(
-            parts,
-            state,
-            Action::DeletionGovern,
-            APPROVAL_AUTHORIZATION_HEADER,
-        )
-        .await?;
+        let (initiator, approver) =
+            extract_authorized_pair(parts, state, Action::DeletionGovern).await?;
         if initiator.tenant() != approver.tenant()
             || initiator.subject() == approver.subject()
             || initiator.policy_generation() != approver.policy_generation()
@@ -584,6 +593,58 @@ impl FromRequestParts<AppState> for DeletionGovern {
             initiator,
             approver,
         })
+    }
+}
+
+async fn extract_authorized_pair(
+    parts: &mut Parts,
+    state: &AppState,
+    action: Action,
+) -> Result<(AuthorizedPrincipal, AuthorizedPrincipal), ApiError> {
+    state.authorizer.observe(AuthorizationObservation::Attempt);
+    let result = (|| {
+        let initiator = bearer(&parts.headers, "authorization")?;
+        let approver = bearer(&parts.headers, APPROVAL_AUTHORIZATION_HEADER)?;
+        let now_ms = current_time_millis();
+        match RequestSecurityContext::from_headers(action, &parts.headers) {
+            Ok(context) => state
+                .authorizer
+                .authorize_pair(initiator, approver, &context, now_ms),
+            Err(context_denial) => {
+                let neutral_context = RequestSecurityContext {
+                    action,
+                    purpose: None,
+                    workspace: None,
+                    resource_domain: action.resource_domain(),
+                };
+                match state
+                    .authorizer
+                    .authorize_pair(initiator, approver, &neutral_context, now_ms)
+                {
+                    Err(denial) if denial.reason != DenialReason::ConstraintDenied => Err(denial),
+                    Ok(_) | Err(_) => Err(context_denial),
+                }
+            }
+        }
+    })();
+    match result {
+        Ok(principals) => {
+            state
+                .authorizer
+                .observe(AuthorizationObservation::Authorized);
+            Ok(principals)
+        }
+        Err(denial) => {
+            state
+                .authorizer
+                .observe(AuthorizationObservation::Denied(denial.reason));
+            tracing::warn!(
+                action = action.as_str(),
+                reason = denial.reason.as_str(),
+                "paired request authorization denied"
+            );
+            Err(denial.into_api_error())
+        }
     }
 }
 

@@ -177,6 +177,17 @@ impl AuthorizationProvider for ReloadableAuthorizer {
             .authorize(credential, context, now_ms)
     }
 
+    fn authorize_pair(
+        &self,
+        initiator: &[u8],
+        approver: &[u8],
+        context: &RequestSecurityContext,
+        now_ms: u64,
+    ) -> Result<(AuthorizedPrincipal, AuthorizedPrincipal), AuthorizationDenial> {
+        self.provider_lease()?
+            .authorize_pair(initiator, approver, context, now_ms)
+    }
+
     fn policy_generation(&self) -> u64 {
         self.generation.load(Ordering::Acquire)
     }
@@ -380,5 +391,47 @@ mod tests {
                 .tenant(),
             "new"
         );
+    }
+
+    #[test]
+    fn paired_call_uses_one_snapshot_across_concurrent_activation() {
+        let gate = Arc::new((Mutex::new((false, false)), Condvar::new()));
+        let old: SharedAuthorizer = Arc::new(BlockingProvider {
+            generation: 4,
+            tenant: "old",
+            gate: gate.clone(),
+        });
+        let authorizer = Arc::new(ReloadableAuthorizer::new(old).unwrap());
+        let in_flight = {
+            let authorizer = authorizer.clone();
+            thread::spawn(move || {
+                authorizer
+                    .authorize_pair(b"first", b"second", &context(), 1)
+                    .unwrap()
+            })
+        };
+        let (lock, changed) = &*gate;
+        let mut state = lock.lock().unwrap();
+        while !state.0 {
+            state = changed.wait(state).unwrap();
+        }
+        authorizer
+            .activate(keys("new-key-1", "new", 5).authorizer())
+            .unwrap();
+        state.1 = true;
+        changed.notify_all();
+        drop(state);
+        let (initiator, approver) = in_flight.join().unwrap();
+        assert_eq!(initiator.tenant(), "old");
+        assert_eq!(approver.tenant(), "old");
+        assert_eq!(initiator.policy_generation(), 4);
+        assert_eq!(approver.policy_generation(), 4);
+        let (initiator, approver) = authorizer
+            .authorize_pair(b"new-key-1", b"new-key-1", &context(), 1)
+            .unwrap();
+        assert_eq!(initiator.tenant(), "new");
+        assert_eq!(approver.tenant(), "new");
+        assert_eq!(initiator.policy_generation(), 5);
+        assert_eq!(approver.policy_generation(), 5);
     }
 }
