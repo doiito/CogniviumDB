@@ -1,11 +1,12 @@
 # ADR-0509：MCP私有审批Broker、Grant快照与共通私有文件边界
 
-- 日期：2026-10-14；状态：Implemented；production MCP进程验证通过，ADR-0508 D开放。
+- 日期：2026-10-14；状态：Implemented；production MCP进程及ADR-0510真实签名组合验证通过。
 - 承接：ADR-0508 C、删除保留双主体审批、MCP stdio易用性与安全边界。
 - 影响：新增共通私有文件基础crate；扩展`cognivium-mcp`配置、审批SPI、两个治理工具和
   管理员引用/摘要接口；不修改数据库格式、HTTP双审批语义或普通查询工具合同。
 - 验证层级：先做私有文件与审批模块L1；功能收敛后做MCP进程L2、strict、架构和ARM64
-  交叉。完整workspace、五语言组合、production签名双审批和L3留给ADR-0508 D。
+  交叉。production签名双审批由ADR-0510关闭Rust/MCP范围；完整workspace、五语言组合和L3
+  仍归ADR-0508 D后续门禁。
 
 ## 决策摘要
 
@@ -215,8 +216,9 @@ mode错误的启动拒绝、普通query不消费审批，以及MCP/daemon日志�
 reference、grant路径和私有请求内容。非法broker路径必须在daemon访问日志中保持零调用。
 
 功能单元收敛后执行`cargo test/clippy -p cognivium-private-file -p cognivium-mcp`、架构/正式文档
-门禁和规定GCC 14.2.0 ARM64 workspace交叉。L2通过不替代ADR-0508 D的真实签名token、换钥、
-跨代双审批、五语言组合或完整L3，也不关闭既有Retention期限失败。
+门禁和规定GCC 14.2.0 ARM64 workspace交叉。L2本身不替代ADR-0508 D；随后ADR-0510已独立
+关闭真实签名token、换钥和同一不可变provider快照上的双审批Rust/MCP组合。五语言组合与完整
+L3仍开放，也不关闭既有Retention期限失败。
 
 ## 明确不做
 
@@ -232,5 +234,7 @@ reference、grant路径和私有请求内容。非法broker路径必须在daemon
 `9acbe7f1`按本设计交付审批SPI、grant快照、规范摘要、CSPRNG引用、两个治理工具和配置状态机；
 `ac446f8d`把实际进程合同绑定到production MCP制品。共通私有文件提取由`f34dd66a`交付。
 模块、反例、production进程、strict、架构、正式文档及规定GCC 14.2.0 ARM64交叉均通过，
-精确结果见[验证记录](../MCP_PRIVATE_APPROVAL_VERIFICATION.md)。真实daemon签名双审批组合仍按
-ADR-0508 D推进，本ADR的通过不改变全产品`execution_ready=false`。
+精确结果见[验证记录](../MCP_PRIVATE_APPROVAL_VERIFICATION.md)。`5717000c`/`66557bf1`又按
+[ADR-0510](0510-signed-dual-approval-production-e2e.md)完成真实daemon签名双审批、重启重放与
+换钥撤销组合。五语言签名治理组合和完整L3仍开放，本ADR的通过不改变全产品
+`execution_ready=false`。

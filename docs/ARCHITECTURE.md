@@ -146,7 +146,9 @@ ADR-0271把repair transfer receipt升级为v2：HTTP客户端先显式构造Requ
 - `index-ann`：算法无关的持久向量 provider；固定 dimension/metric/normalization/seed，保存独立精确向量表，合并 base ANN 与 delta exact scan 后统一 exact rerank，并以 exact oracle 的 Recall@K 阈值阻止低质量 generation。打开时交叉验证图与向量表的 point count 和逐点 prepared 向量摘要。
 - `engine`：对外 facade 和单提交器装配根；内部按 knowledge、semantic、resources、indexes、query、query wire、persistence、operations、statistics 模块隔离幂等状态、索引水位、门禁、时态读取、checkpoint、备份与校验；query 再按planning、access、materialized/streaming page session、result memory、scalar constraint规范化和relationship seek拆分。流式页只持固定目录根、authority snapshot、计划及累计游标，materialized继续覆盖显式排序/聚合/关系；query wire独立完成JSON长度计数、父池准入、固定buffer编码和最后body owner计费，statistics 的 typed temporal 与 scalar ordered delta 位于独立子模块；Claim 图 handle 与全文/向量共享 generation、水位、隔离和自愈生命周期。
 - `retrieval`：Unicode 文本词项/中文二元组、精确余弦、BM25/dense/learned-sparse/graph proximity四通道纯rank RRF、CSR/CSC provider 或确定性权威回退的受预算图扩展、证据打包。第一次有界RRF生成图种子，graph独立排名后第二次RRF才产生最终候选；entity exact作为有界强规则保持可解释。
-- `api`：鉴权、输入限制、稳定错误 envelope、健康检查和 HTTP 路由。
+- `api`：鉴权、输入限制、稳定错误 envelope、健康检查和 HTTP 路由；双审批通过object-safe
+  `AuthorizationProvider::authorize_pair`绑定同一不可变provider lease，reload不能让一条请求横跨两个
+  policy generation，HTTP层仍复核同tenant、不同subject与同generation。
 - `client`：不依赖 Engine/storage/index 的 Rust async HTTP SDK；Transport SPI、版本协商、同 origin、TLS、幂等和有限响应读取保持在客户端边界。
 - `sdk/python`：Python 3.10+ sync/async SDK；`config`、`endpoint`、`transport`、`errors`、`models`、`pagination`和两个client模块共享协议规则但不共享连接池。端点由提交态manifest约束，默认transport启用证书校验、关闭重定向/自动重试并逐块限制响应；分页只传递不透明continuation，受总deadline、页数、行数和cursor防环共同限制。该包不依赖Engine或索引内部模块。
 - `sdk/typescript`：Node.js 20+ ESM SDK；strict TypeScript按config/endpoints/transport/errors/models/pagination/client拆分并生成声明文件，运行时零第三方依赖。原生fetch transport使用manual redirect，组合调用方cancel与独立deadline，Content-Length和实际ReadableStream逐块读取共同受限；请求凭据/正文位于私有字段，AsyncIterable分页不预取且只传递不透明continuation。该包同样不依赖Engine或索引内部模块。

@@ -2,14 +2,15 @@
 
 - 日期：2026-10-14
 - 状态：Partial
-- 设计：[ADR-0281](adr/0281-agent-mcp-server.md)、[ADR-0335](adr/0335-live-agent-memory-workflow-e2e.md)、[ADR-0336](adr/0336-mcp-stdio-admission-and-adversarial-framing.md)、[ADR-0337](adr/0337-mcp-real-process-rss-and-throughput-gate.md)、[ADR-0338](adr/0338-mcp-coverage-guided-fuzzing.md)、[ADR-0509](adr/0509-mcp-private-approval-broker.md)
+- 设计：[ADR-0281](adr/0281-agent-mcp-server.md)、[ADR-0335](adr/0335-live-agent-memory-workflow-e2e.md)、[ADR-0336](adr/0336-mcp-stdio-admission-and-adversarial-framing.md)、[ADR-0337](adr/0337-mcp-real-process-rss-and-throughput-gate.md)、[ADR-0338](adr/0338-mcp-coverage-guided-fuzzing.md)、[ADR-0509](adr/0509-mcp-private-approval-broker.md)、[ADR-0510](adr/0510-signed-dual-approval-production-e2e.md)
 - 协议：MCP `2026-07-28`
 - 本地环境：Linux x86-64；Rust 1.98.1；仓库 `target/` 持久路径
 
 ## 已实现边界
 
 2026-10-14新增的私有审批broker、grant快照和删除保留治理工具已完成独立专项，见
-[MCP私有审批验证](MCP_PRIVATE_APPROVAL_VERIFICATION.md)。下文保留原基础MCP、进程性能与
+[MCP私有审批验证](MCP_PRIVATE_APPROVAL_VERIFICATION.md)。真实production daemon/MCP签名
+双审批另见[ADR-0510验证](SIGNED_DUAL_APPROVAL_PRODUCTION_VERIFICATION.md)。下文保留原基础MCP、进程性能与
 fuzz历史证据；新增功能不改写这些历史样本，也不以交叉编译替代原生ARM64运行。
 
 `cognivium-mcp`是独立workspace binary，只依赖`cognivium-client`，不依赖根数据库、Engine、storage或index实现。模块拆为config、capability catalog、HTTP adapter、硬准入、连接生命周期、MCP server、audit和iterative JSON validation；架构脚本同时执行依赖方向、safe Rust和单文件3,000行门禁。
@@ -25,6 +26,10 @@ fuzz历史证据；新增功能不改写这些历史样本，也不以交叉编�
 ## 已执行证据
 
 `./scripts/check-mcp-server.sh`已通过：
+
+- 2026-10-14当前签名治理批次在GCC 14.2.0下执行MCP常规101项、production私有grant进程2项、
+  production签名双审批全链1项和strict Clippy，全部通过；双制品摘要、重启/reload/撤钥和秘密
+  扫描见[签名双审批记录](SIGNED_DUAL_APPROVAL_PRODUCTION_VERIFICATION.md)；
 
 - 14个默认library unit测试覆盖只读默认、写工具幂等schema、allowlist去重/未知拒绝、token环境变量名、iterative JSON深度/节点数、硬准入精确容量/drop复用、连接取消当前/迟到waiter、正常EOF有界排空状态、read-error/超限/drop通知、逐行framing上限、1,024组确定性随机字节/底层read分片oracle与上游错误脱敏；`--all-features`另编译并执行1个fuzz harness seed回归；
 - 11个stdio集成测试覆盖discover、逐请求metadata、tools list/call、capability/health/schema resource、未知/禁用工具、缺少写入幂等键、完整MCP结果字节上限、deadline/cancel/fatal断连的上游drop与槽位复用、正常EOF窗口内响应排空、超载`SERVER_BUSY`、动态health共用准入、2,048请求突发、256组畸形/合法随机拆帧恢复和慢读客户端断连；每个读取带显式测试deadline，避免CI挂死；

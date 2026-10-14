@@ -1,6 +1,6 @@
 # ADR-0510：签名双审批原子快照与 production 进程 E2E
 
-- 日期：2026-10-14；状态：Accepted / implementation pending
+- 日期：2026-10-14；状态：Implemented / Rust与MCP production范围通过
 - 承接：ADR-0507 production E2E、ADR-0508 D、ADR-0509 私有 MCP 审批 broker
 - 范围：同一授权快照上的双凭据验证、真实 production daemon/MCP 制品、真实删除记录、
   建立/重试/解除/重启、热更新与秘密泄露门禁
@@ -150,3 +150,14 @@ HTTP/MCP 响应分别设置固定最大字节数，stdio 行数和单行字节�
 本 E2E 关闭 ADR-0508 D 的 Rust/MCP production 签名双审批部分，不自动证明五语言各自启动
 daemon 的重复组合、远程 OIDC、mTLS、原生 ARM64 运行、真实 HDD 性能、全 workspace L3 或全产品
 `execution_ready=true`。这些证据必须按各自门禁独立登记。
+
+## 实施结果
+
+双凭据单快照由`5717000c`实现，模块化production进程E2E与GCC 14.2.0门禁修复由
+`66557bf1`实现。并发lease 3项、MCP常规101项、production进程3项及两侧strict Clippy通过；
+规定GCC 14.2.0 ARM64全workspace交叉检查也已通过。双production制品摘要、真实状态机、负例、
+reload、重启和秘密扫描见
+[专项验证记录](../SIGNED_DUAL_APPROVAL_PRODUCTION_VERIFICATION.md)。
+
+本次实现没有新增生产认证框架或运行时依赖；`ring`、`base64`和`reqwest`只作为MCP测试的
+既有锁定库登记。五语言签名治理组合、原生ARM64运行和其他开放门禁不因本ADR状态变化而关闭。

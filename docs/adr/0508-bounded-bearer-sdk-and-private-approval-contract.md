@@ -1,6 +1,6 @@
 # ADR-0508：有界Bearer合同、完整SDK审批调用与MCP私有审批来源
 
-- 日期：2026-10-14；状态：Accepted / A、B、C已实现并验证，D待实施。
+- 日期：2026-10-14；状态：Accepted / A、B、C已实现，D的Rust/MCP production范围已验证。
 - 承接：原方案23.2、23.4、32.3；ADR-0507第4步，五语言SDK与MCP易用性需求。
 - 实施边界：A共通合同/HTTP，B五语言主/审批凭证与Python/TypeScript治理入口，C MCP私有审批
   broker与两条显式工具，D真实签名双审批与production进程/E2E及一次稳定批次L2。
@@ -101,8 +101,11 @@ ApprovalProvider SPI、默认拒绝、不可变私有grant快照、规范摘要/
 共通私有文件、strict、架构及规定GCC 14.2.0 ARM64 workspace交叉也通过。精确边界见
 [ADR-0509](0509-mcp-private-approval-broker.md)和[验证记录](../MCP_PRIVATE_APPROVAL_VERIFICATION.md)。
 
-D的真实签名双审批production daemon/五语言组合E2E尚未实现；因此ADR整体仍是Partial，
-不能宣称完整签名治理或全产品生产就绪。
+D的Rust/MCP production范围已由[ADR-0510](0510-signed-dual-approval-production-e2e.md)实现：
+双凭据绑定同一不可变provider lease，真实production daemon/MCP使用随机Ed25519签名凭据完成
+真实Deletion Ledger、负例、建立/解除、幂等重试、TERM重启、trust失败关闭/升代撤钥及秘密扫描。
+五语言分别执行签名双审批的组合E2E仍未实现；因此ADR整体仍是Partial，不能宣称全部调用端
+签名治理或全产品生产就绪。
 
 ## 推进与验证
 

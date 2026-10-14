@@ -1,7 +1,7 @@
 # MCP私有审批Broker验证记录
 
 - 日期：2026-10-14
-- 状态：ADR-0508 C已实现并通过本地L1、production MCP进程L2与ARM64交叉；ADR-0508 D开放
+- 状态：ADR-0508 C已实现；D的Rust/MCP production签名组合已通过，五语言组合仍开放
 - 设计：[ADR-0509](adr/0509-mcp-private-approval-broker.md)
 - 实现：`9acbe7f1`；production进程绑定门禁：`ac446f8d`
 
@@ -48,10 +48,12 @@ URL、路径、tenant或subject。合法调用由稳定Rust client分别设置�
 使用`/base-devp/rust-builder-linux-musl-14.2.0`的`aarch64-linux-musl GCC 14.2.0`，完成
 workspace/all-target/all-feature交叉检查。
 
-## 尚未关闭
+## 后续production组合
 
-本记录的上游是有界loopback HTTP oracle，不把它冒充真实daemon业务成功。真实production
-daemon的签名主/审批token、不同/相同subject、跨policy generation、换钥/撤销、建立与解除、
-重试、重启、五语言组合属于ADR-0508 D。当前也不是原生ARM64运行、完整workspace L3、远程
+本记录原有上游是有界loopback HTTP oracle，不把它追溯冒充真实daemon业务成功。后续
+[ADR-0510验证](SIGNED_DUAL_APPROVAL_PRODUCTION_VERIFICATION.md)已经用真实production daemon
+和production MCP关闭Rust/MCP范围的签名主/审批token、不同/相同subject、tenant、单快照
+generation、换钥/撤销、建立/解除、重试、重启和秘密扫描。五语言签名治理组合仍属于
+ADR-0508 D开放项。当前也不是原生ARM64运行、完整workspace L3、远程
 HTTP MCP/OAuth、外部工单/签章、不可变审计、性能SLA、长期fuzz或长稳认证；全产品
 `execution_ready`仍为false。

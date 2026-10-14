@@ -166,8 +166,11 @@ cognivium-mcp \
 1 MiB/1,024项，启动时读取一次，运行中不热更新；替换后需受控重启。unknown引用、操作/
 删除ID/请求摘要不匹配、未生效或过期返回`APPROVAL_DENIED`且不访问数据库；审批并发已满
 返回可重试`APPROVAL_BUSY`。相同引用只允许在有效期内重试完全相同的请求，最终幂等与冲突
-仍由数据库revision CAS裁决。设计和验证见[ADR-0509](adr/0509-mcp-private-approval-broker.md)
-与[专项记录](MCP_PRIVATE_APPROVAL_VERIFICATION.md)。
+仍由数据库revision CAS裁决。设计和基础broker验证见
+[ADR-0509](adr/0509-mcp-private-approval-broker.md)与
+[专项记录](MCP_PRIVATE_APPROVAL_VERIFICATION.md)；真实production daemon/MCP的签名双主体、
+幂等重放、TERM重启、trust失败关闭/升代撤钥证据见
+[ADR-0510验证](SIGNED_DUAL_APPROVAL_PRODUCTION_VERIFICATION.md)。
 
 ## 资源限制与运维
 

@@ -185,7 +185,11 @@ learned-sparse External run reader现使用纳入merge峰值计划的配置化�
 独立审批Bearer由0600/0400 grant在启动时一次加载，普通查询不读取文件或解析审批，错配/过期
 在上游前失败。production MCP进程双Bearer、私有文件反例、strict与规定ARM64交叉已通过，
 见[使用说明](docs/MCP_SERVER.md#私有双审批治理)和[验证](docs/MCP_PRIVATE_APPROVAL_VERIFICATION.md)；
-真实production daemon的签名双审批组合仍开放，不据此宣称全产品生产就绪。
+[ADR-0510](docs/adr/0510-signed-dual-approval-production-e2e.md)进一步用同一不可变provider lease验证
+两份凭据，并在真实production daemon/MCP上完成随机Ed25519签发、真实Deletion Ledger、建立/
+幂等重试、解除、两次TERM重启、trust失败关闭/升代撤钥和秘密扫描，见
+[production验证](docs/SIGNED_DUAL_APPROVAL_PRODUCTION_VERIFICATION.md)。五语言签名治理组合、
+原生ARM64运行及全产品生产就绪仍保持开放。
 
 [ADR-0338](docs/adr/0338-mcp-coverage-guided-fuzzing.md)又把MCP生产line-length状态机和迭代JSON validator直接接入
 钉住工具链的ASan coverage-guided fuzz。绑定干净提交的本地x86-64有限campaign共2,000,000次、

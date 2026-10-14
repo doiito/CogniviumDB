@@ -1,6 +1,6 @@
 # ADR-0507：短期签名 capability token 与可轮换信任快照
 
-- 日期：2026-10-14；状态：Accepted / 内核、provider和daemon来源已实现；客户端、production E2E与组合L2待完成
+- 日期：2026-10-14；状态：Partial / 内核、provider、daemon来源、客户端合同及Rust/MCP production E2E已实现
 - 承接：原方案23.2、32.3，ADR-0085、ADR-0506
 - 范围：标准紧凑JWS验证、本地受信JWK快照、短期claims、能力与上下文约束、热更新、
   有界验证资源和客户端长度合同
@@ -21,6 +21,11 @@ token绑定tenant、workspace、purpose、资源和时限的要求。
 传输TLS/mTLS属于连接级身份、证书链、listener和撤销生命周期；远程OIDC discovery/JWKS
 还需要HTTPS、缓存、刷新退避、持久代次和SSRF边界。两者不得塞入本单元的请求provider，
 后续分别设计并复用本单元验证内核和ADR-0506快照交换。最终目标范围不因此缩减。
+
+生产实现保持provider-neutral，不绑定或引入完整的第三方IAM/IdP服务栈。只有某项基础能力
+无法由现有组件合理满足时，才可单独评估粒度足够小的库；准入必须记录必要性、安全维护状态、
+传递依赖与制品体积、许可证、可替换边界以及基准/故障验证。此类库不得把服务端身份产品模型
+渗入数据库内核，也不得无理由成为SDK或MCP客户端的运行时依赖。
 
 ## 标准输入与信任配置
 
@@ -222,15 +227,18 @@ CLI互斥、通用轮询参数及旧参数互斥兼容入口；签名codec跨代
 
 HTTP与五语言客户端长度合同已经由ADR-0508 A/B关闭，包含共享oracle、精确16 KiB双
 header、Python/TypeScript删除保留helper和全客户端SDK门禁，见
-[验证记录](../AUTHORIZATION_BEARER_SDK_VERIFICATION.md)。MCP审批来源、签名token双审批
-组合、production E2E、算法性能和双原生运行仍按下列门禁保持开放。daemon源采用
+[验证记录](../AUTHORIZATION_BEARER_SDK_VERIFICATION.md)。MCP审批来源由ADR-0508 C关闭；
+Rust/MCP签名token双审批production E2E又由[ADR-0510](0510-signed-dual-approval-production-e2e.md)
+关闭，包含单provider lease、真实删除记录、重试、重启、换钥/撤销和秘密扫描。五语言签名
+治理组合、算法性能和双原生运行仍按下列门禁保持开放。daemon源采用
 provider-neutral codec选择读取语义：
 静态key继续单行无控制字符合同；trust JSON允许JSON规定的空白，由严格解析器检查完整文本。
 两种codec共享私有文件的no-follow/权限/读取前后身份验证与唯一轮询状态机，不能通过放宽
 所有secret文件的文本校验来接入多行JSON。
 
-TypeScript审批凭证选项/端点与Python治理helper已经补齐；MCP当前仍只配置主凭证，下一步
-按ADR-0508 C实现私有审批来源与调用边界。五语言完成不能被移记为MCP或真实签名双审批完成。
+TypeScript审批凭证选项/端点与Python治理helper已经补齐；MCP已按ADR-0508 C使用私有审批
+来源与调用边界，并按ADR-0510通过真实production daemon签名双审批。该证据不能被移记为
+五语言签名治理组合完成。
 
 ## 验收门禁
 
