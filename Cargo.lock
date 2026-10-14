@@ -823,6 +823,7 @@ dependencies = [
  "cognivium-file-lock",
  "cognivium-private-file",
  "cognivium-strict-json",
+ "cognivium-testkit",
  "reqwest",
  "rustix",
  "serde_json",

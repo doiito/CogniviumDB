@@ -118,11 +118,11 @@ impl RefreshCoordinator {
                     material.push(refreshed.material);
                 }
                 Ok(Err(error)) => {
-                    tasks.abort_all();
+                    abort_and_drain(&mut tasks).await;
                     return Err(error);
                 }
                 Err(_) => {
-                    tasks.abort_all();
+                    abort_and_drain(&mut tasks).await;
                     return Err(refresh("OIDC refresh worker did not complete"));
                 }
             }
@@ -145,6 +145,11 @@ impl RefreshCoordinator {
             revalidate_after,
         })
     }
+}
+
+async fn abort_and_drain(tasks: &mut JoinSet<Result<RefreshedIssuer, OidcError>>) {
+    tasks.abort_all();
+    while tasks.join_next().await.is_some() {}
 }
 
 struct ActiveGuard<'a>(&'a AtomicBool);

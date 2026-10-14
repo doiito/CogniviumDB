@@ -28,6 +28,17 @@ impl OidcError {
     pub const fn kind(&self) -> OidcErrorKind {
         self.kind
     }
+
+    /// Stable failure returned by external [`crate::OidcFetch`] adapters when
+    /// their transport cannot produce a response. Endpoint details belong in
+    /// adapter-private telemetry and are deliberately absent from this error.
+    #[must_use]
+    pub const fn transport_unavailable() -> Self {
+        Self::new(
+            OidcErrorKind::Network,
+            "OIDC fetch transport is unavailable",
+        )
+    }
 }
 
 impl fmt::Debug for OidcError {

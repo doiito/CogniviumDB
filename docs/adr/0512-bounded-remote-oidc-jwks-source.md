@@ -195,10 +195,12 @@ daemon 42 项、受影响授权 API 8 项、testkit 43 项通过，真实TLS 1.3
 [验证记录](../OIDC_AUTHORIZATION_SOURCE_VERIFICATION.md)。
 
 production profile最大配置门禁又以32 issuer、8并发、20轮和1,280次fetch验证首轮200、后续304、
-cache sequence连续且generation不漂移；刷新P99为103.552毫秒，RSS峰值增量299,008字节、FD 7→7，
-10,000次未知`kid`共31.640毫秒且网络增量为零。测试制品和双槽cache均位于项目持久盘，脚本拒绝
-`/tmp`。尚未关闭本 ADR 的持续失败长稳与静态trust对照、fuzz/Miri/ASan、原生ARM64运行与双原生
-架构证据；在这些硬门禁完成前不得把本项标记为 production complete。
+cache sequence连续且generation不漂移；最新刷新P99为89.340毫秒，RSS峰值增量294,912字节、FD
+7→7，10,000次未知`kid`共21.111毫秒且网络增量为零。ADR-0513进一步以10,000失败round关闭
+deterministic资源/cache不变性，以虚拟时间关闭退避边界，并以30对相同token证明OIDC composition
+不分叉请求验签热路径。测试制品和双槽cache均位于项目持久盘，脚本拒绝`/tmp`。尚未关闭本 ADR
+的真实wall-clock持续失败daemon长稳、fuzz/Miri/ASan、原生ARM64运行与双原生架构证据；在这些
+硬门禁完成前不得把本项标记为 production complete。
 
 ## 非目标与开放项
 

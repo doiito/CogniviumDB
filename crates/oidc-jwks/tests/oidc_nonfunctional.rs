@@ -1,6 +1,4 @@
 use std::fmt;
-use std::fs;
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -8,16 +6,19 @@ use std::time::{Duration, Instant};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use cognivium_auth_token::{SignatureAlgorithmRegistry, TokenErrorKind, TrustSnapshot};
 use cognivium_oidc_jwks::{
-    CacheStore, FetchFuture, FetchKind, FetchRequest, FetchResponse, OidcConfig, OidcFetch,
-    RefreshCoordinator,
+    CacheStore, FetchFuture, FetchKind, FetchRequest, FetchResponse, OidcFetch, RefreshCoordinator,
 };
 use serde_json::json;
 
-const ISSUER_COUNT: usize = 32;
-const PARALLELISM: usize = 8;
+mod support;
+
+use support::{
+    ISSUER_COUNT, PARALLELISM, configuration, file_descriptors, percentile, persistent_temp,
+    resident_bytes, response_body,
+};
+
 const ROUNDS: usize = 20;
 const UNKNOWN_KID_ATTEMPTS: usize = 10_000;
-const PUBLIC_X: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 
 #[derive(Default)]
 struct Metrics {
@@ -79,102 +80,6 @@ impl Drop for ActiveGuard<'_> {
     }
 }
 
-fn response_body(request: &FetchRequest) -> Vec<u8> {
-    let host = request.uri().host_str().unwrap();
-    let index = host
-        .strip_prefix("identity-")
-        .and_then(|value| value.strip_suffix(".example"))
-        .and_then(|value| value.parse::<usize>().ok())
-        .unwrap();
-    let issuer = format!("https://{host}/tenant");
-    match request.kind() {
-        FetchKind::Discovery => serde_json::to_vec(&json!({
-            "issuer": issuer,
-            "jwks_uri": format!("https://{host}/keys")
-        }))
-        .unwrap(),
-        FetchKind::Jwks => serde_json::to_vec(&json!({
-            "keys": [{
-                "kty":"OKP", "crv":"Ed25519", "alg":"EdDSA",
-                "kid":format!("key-{index:02}"), "use":"sig",
-                "key_ops":["verify"], "x":PUBLIC_X
-            }]
-        }))
-        .unwrap(),
-    }
-}
-
-fn configuration(cache: &Path) -> OidcConfig {
-    let issuers = (0..ISSUER_COUNT)
-        .map(|index| {
-            json!({
-                "issuer":format!("https://identity-{index:02}.example/tenant"),
-                "jwks_uri":format!("https://identity-{index:02}.example/keys"),
-                "audiences":["cogniviumdb"], "algorithms":["EdDSA"],
-                "maximum_lifetime_seconds":300, "clock_skew_seconds":5,
-                "capability_ceiling":["metrics.read"],
-                "workspace_required":false, "purpose_required":false
-            })
-        })
-        .collect::<Vec<_>>();
-    let source = json!({
-        "format":"cognivium.authorization-oidc.v1", "policy_epoch":1,
-        "refresh": {
-            "minimum_seconds":30, "maximum_seconds":300,
-            "stale_if_error_seconds":3600, "connect_timeout_millis":1000,
-            "request_timeout_millis":5000, "failure_backoff_initial_millis":500,
-            "failure_backoff_maximum_seconds":60, "failure_jitter_percent":20,
-            "maximum_parallel_fetches":PARALLELISM
-        },
-        "network":{"address_scope":"public", "cache_directory":cache.to_str().unwrap()},
-        "issuers":issuers
-    });
-    OidcConfig::from_json(
-        &serde_json::to_vec(&source).unwrap(),
-        &SignatureAlgorithmRegistry::production().unwrap(),
-    )
-    .unwrap()
-}
-
-fn persistent_temp() -> tempfile::TempDir {
-    let parent = std::env::var_os("COGNIVIUM_OIDC_NFR_ROOT")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            std::env::current_dir()
-                .unwrap()
-                .join("target/oidc-nonfunctional")
-        });
-    assert!(parent.is_absolute());
-    assert!(!parent.starts_with("/tmp"));
-    fs::create_dir_all(&parent).unwrap();
-    tempfile::tempdir_in(parent).unwrap()
-}
-
-fn resident_bytes() -> u64 {
-    let status = fs::read_to_string("/proc/self/status").unwrap();
-    let kib = status
-        .lines()
-        .find_map(|line| line.strip_prefix("VmRSS:"))
-        .and_then(|value| value.split_whitespace().next())
-        .and_then(|value| value.parse::<u64>().ok())
-        .unwrap();
-    kib.saturating_mul(1_024)
-}
-
-fn file_descriptors() -> usize {
-    fs::read_dir("/proc/self/fd").unwrap().count()
-}
-
-fn percentile(samples: &[u64], numerator: usize, denominator: usize) -> u64 {
-    let index = samples
-        .len()
-        .saturating_mul(numerator)
-        .div_ceil(denominator)
-        .saturating_sub(1)
-        .min(samples.len().saturating_sub(1));
-    samples[index]
-}
-
 fn unknown_tokens() -> Vec<String> {
     let now = 1_000_u64;
     let payload = URL_SAFE_NO_PAD.encode(
@@ -201,8 +106,9 @@ fn unknown_tokens() -> Vec<String> {
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[ignore = "run through scripts/test-oidc-nonfunctional.sh in production profile"]
 async fn maximum_issuer_refresh_and_unknown_kid_work_are_bounded() {
-    let root = persistent_temp();
+    let root = persistent_temp("COGNIVIUM_OIDC_NFR_ROOT", "oidc-nonfunctional");
     let cache_path = root.path().join("cache");
     let config = configuration(&cache_path);
     let algorithms = Arc::new(SignatureAlgorithmRegistry::production().unwrap());

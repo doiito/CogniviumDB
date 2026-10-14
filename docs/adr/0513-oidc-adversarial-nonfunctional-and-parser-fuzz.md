@@ -1,6 +1,6 @@
 # ADR-0513：OIDC 持续失败资源门禁与真实解析器 Fuzz
 
-- 日期：2026-10-14；状态：Accepted / implementation pending
+- 日期：2026-10-14；状态：Partially implemented / deterministic nonfunctional gates passed
 - 承接：ADR-0512、ADR-0338
 - 范围：失败刷新资源上限、退避虚拟长稳、静态 trust 热路径对照、OIDC 解析器 ASan fuzz 与 Miri
 - 不改变：OIDC 配置/缓存格式、授权语义、请求协议、生产工具链、网络信任边界或默认运行参数
@@ -105,3 +105,17 @@ Miri解释器链接，不得用跳过记通过；应先把 provider-neutral纯�
 真实证据后才能标记 implemented。单次有限fuzz不关闭长期campaign；ARM64交叉编译不替代ARM64原生
 sanitizer；虚拟退避不替代24小时/7天daemon运行。入站TLS/mTLS、KMS/HSM、外部不可变审计、WORM、
 break-glass、完整L3和全产品production certification继续保持开放。
+
+## 当前实施结果
+
+已完成第二阶段。测试共通support统一32 issuer配置、持久目录、响应、RSS/FD和percentile工具；三项
+非功能测试标记为显式ignored，只由production-profile脚本执行，不增加普通L1/L2回归耗时。
+
+10,000失败round实测160,000次fetch、峰值并发8、P99 67微秒、current-thread CPU 0.435秒、RSS增量
+77,824字节且FD释放；cache文件摘要、sequence、generation与semantic digest全程不变。一小时虚拟
+退避为65次并精确截断。该门禁初次发现错误分支返回前没有drain已abort任务，最后仍有8个active
+future；`RefreshCoordinator`现显式abort并drain后才返回，同一门禁复测通过。
+
+静态trust与OIDC composition的30对AB/BA中，wall P95比为0.9764，paired wall/CPU 95%上界分别为
++0.3343%/+0.0254%。外部fetch SPI新增固定脱敏`transport_unavailable`错误入口。配置/Discovery/JWKS/
+cache coverage-guided fuzz、Miri和双原生定时campaign仍未实现，因此本ADR继续保持Partial。

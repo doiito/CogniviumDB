@@ -17,9 +17,17 @@ if [[ "${test_root}" != /* || "${test_root}" == /tmp || "${test_root}" == /tmp/*
 fi
 mkdir -p -- "${test_root}"
 
-test_binary="$(cognivium_cargo_artifact \
+scale_binary="$(cognivium_cargo_artifact \
   production cognivium-oidc-jwks oidc_nonfunctional integration-test)"
-COGNIVIUM_OIDC_NFR_ROOT="${test_root}" "${test_binary}" \
-  --test-threads=1 --nocapture
+failure_binary="$(cognivium_cargo_artifact \
+  production cognivium-oidc-jwks oidc_failure_nonfunctional integration-test)"
+verification_binary="$(cognivium_cargo_artifact \
+  production cognivium-oidc-jwks oidc_verification_performance integration-test)"
 
-echo 'OIDC NON-FUNCTIONAL PASS: 32 issuers, bounded parallelism/RSS/FD, durable 304 rounds and unknown-kid zero-fetch'
+COGNIVIUM_OIDC_NFR_ROOT="${test_root}" "${scale_binary}" \
+  --ignored --test-threads=1 --nocapture
+COGNIVIUM_OIDC_FAILURE_NFR_ROOT="${test_root}/failure" "${failure_binary}" \
+  --ignored --test-threads=1 --nocapture
+"${verification_binary}" --ignored --test-threads=1 --nocapture
+
+echo 'OIDC NON-FUNCTIONAL PASS: maximum-scale success, sustained failure/cache invariance and paired verification performance'

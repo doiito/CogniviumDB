@@ -29,11 +29,18 @@ cache、调度和固定指标拆成独立模块。daemon 的第四授权源通�
 - `cognivium-testkit`：43/43通过；随机测试issuer不暴露私钥；
 - OIDC integration：最终production组合2/2通过，34.43秒；第一项覆盖daemon完整生命周期，第二项
   通过相同TLS服务和production fetch/coordinator覆盖传输、绑定与公钥拒绝矩阵；
-- OIDC最大配置非功能门禁：production profile 1/1通过，1.73秒；32个issuer、8并发、20轮共
+- OIDC最大配置非功能门禁：production profile最新1/1通过，0.97秒；32个issuer、8并发、20轮共
   1,280次Discovery/JWKS fetch，首轮64次200、后续1,216次304，cache sequence精确到20且
-  generation保持1；刷新P50/P95/P99为70.086/101.195/103.552毫秒，峰值RSS增量299,008字节，
-  FD为7→7；10,000次未知`kid`共31.640毫秒且fetch增量为0；
-- daemon、OIDC crate和两类integration test的`-D warnings`严格Clippy通过；架构、正式文档与diff门禁通过；
+  generation保持1；最新复测刷新P50/P95/P99为39.194/84.445/89.340毫秒，峰值RSS增量294,912
+  字节，FD为7→7；10,000次未知`kid`共21.111毫秒且fetch增量为0；
+- OIDC持续失败门禁：32 issuer、8并发执行10,000个失败round，共160,000次fetch；返回时active精确
+  归零，最后良好cache的文件摘要、sequence 1、generation 1和semantic digest均不变。失败刷新
+  P50/P95/P99为41/49/67微秒，current-thread CPU为434,938,400纳秒、RSS峰值增量77,824字节、FD
+  从持锁时8降至释放后7；虚拟一小时退避只调度65次并精确在3,600秒陈旧边界截断；
+- 静态trust对照：相同随机Ed25519 key、policy和token执行30对AB/BA、每臂每样本512次真实验签及
+  capability授权；OIDC composition来源的wall P95比为0.9764，paired wall/CPU mean change的95%上界
+  分别为+0.3343%/+0.0254%，通过1.20 P95比和+15%配对上界硬门槛；
+- daemon、OIDC crate和三类integration test的`-D warnings`严格Clippy通过；架构、正式文档与diff门禁通过；
 - `/base-devp/rust-builder-linux-musl-14.2.0`的GCC 14.2.0执行ARM64全workspace、all-targets、
   all-features最新交叉检查通过，45.47秒。该结果只证明交叉可编译，不冒充原生ARM64执行。
 
@@ -43,7 +50,9 @@ production E2E经制品解析器取得`target/production/cogniviumd`，本次SHA
 `target/oidc-production-e2e`，未使用`/tmp` tmpfs充当存储证据。
 
 最大配置门禁经同一制品解析器取得production-profile integration test，SHA-256为
-`362b0ea8ba3b7a8c356b6b2b78342b169e2d347277cfbc66c8c9705c055b0335`。双槽发布目录位于项目持久盘
+`99ebc5f3e347c5112f949029edcb87ee7c5666ad936a9dc63104a154b374f825`。持续失败与静态trust对照制品
+SHA-256分别为`b374b88454f8470f85773b7f366c3e1217cc23f56287b69a8a09e365a178bce1`和
+`a116133ab040f9874ec817721018bdc141ee1931f410e078ae70645023041b18`。双槽发布目录位于项目持久盘
 `target/oidc-nonfunctional`；测试硬拒绝相对路径和任何`/tmp`路径。刷新P99硬上限为2秒、RSS增量
 上限96 MiB、unknown-kid总耗时上限5秒，FD结束值不得超过基线2个；所有实测均通过且并发峰值
 精确为配置上限8。该门禁验证状态机、耐久发布和请求路径资源边界，不冒充公网TLS延迟SLA。
@@ -83,9 +92,14 @@ cargo clippy --test oidc_authorization_e2e --all-features -- -D warnings
 等待；直接执行测试二进制的受限沙箱不能绑定loopback，production门禁以显式本机测试权限重跑。
 这些均未通过放宽TLS、DNS、陈旧或代次策略规避。
 
+持续失败门禁初次运行又发现 coordinator 在取得首个错误后只调用`abort_all`便返回，最后一轮仍有
+8个已取消但尚未drain的fetch future，其资源guard未析构。实现改为错误返回前显式abort并完整drain
+整个`JoinSet`；同一断言复测后active归零。外部`OidcFetch` SPI同时新增唯一的脱敏transport错误构造
+入口，避免adapter为了返回网络失败而伪造协议错误或泄露endpoint。
+
 ## 尚未关闭
 
-32 issuer最大配置、成功轮次资源上限和unknown-kid放大门禁已经关闭。尚需完成持续失败长稳的
-CPU/RSS/FD与退避延迟消融、静态trust对照、长时间fuzz/Miri/ASan、原生ARM64运行及双原生
-TLS/cache/换钥E2E。也未替代入站TLS/mTLS、KMS/HSM、外部不可变审计、WORM、break-glass、完整L3
-与全产品长稳；`execution_ready=false`。
+32 issuer最大配置、成功轮次资源上限、10,000轮确定性失败资源/cache不变性、虚拟退避、静态trust
+对照和unknown-kid放大门禁已经关闭。尚需完成真实wall-clock持续失败daemon长稳、长时间
+fuzz/Miri/ASan、原生ARM64运行及双原生TLS/cache/换钥E2E。也未替代入站TLS/mTLS、KMS/HSM、外部
+不可变审计、WORM、break-glass、完整L3与全产品长稳；`execution_ready=false`。
