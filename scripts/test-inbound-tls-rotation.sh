@@ -3,6 +3,10 @@ set -euo pipefail
 
 repository_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${repository_root}"
+source ./scripts/lib/gates.sh
+require_gate_tools cargo git grep sha256sum
+configure_native_gcc_14_2
+export CCACHE_DISABLE=1
 
 if ! git diff --quiet || ! git diff --cached --quiet; then
     echo "INBOUND TLS ROTATION FAIL: tracked worktree must be clean" >&2
