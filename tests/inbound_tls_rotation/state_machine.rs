@@ -5,6 +5,7 @@ use http::StatusCode;
 use crate::{
     certificates::{ClientIdentity, RotationCertificates, configuration},
     daemon::{Daemon, available_address},
+    evidence::{self, ConnectionFence, Evidence, FinalMetrics},
     h2_client::{H2Client, Response},
     private_file::write_private,
 };
@@ -13,6 +14,8 @@ const TOKEN: &str = "rotation-test-token";
 const STAGE_TIMEOUT: Duration = Duration::from_secs(20);
 
 pub async fn run() {
+    let started = std::time::Instant::now();
+    let mut fences = Vec::with_capacity(4);
     let root = persistent_root();
     let certificates = RotationCertificates::new();
     certificates.write_base_materials(root.path());
@@ -51,6 +54,12 @@ pub async fn run() {
     );
     wait_for_status(&mut daemon, &mut a_one, "/metrics", Some(TOKEN), 503).await;
     assert_eq!(a_one.local_port(), a_one_port);
+    fences.push(ConnectionFence {
+        stage: "revoked-identity-generation-fence",
+        local_port: a_one_port,
+        before_status: 200,
+        after_status: 503,
+    });
     assert_no_http(
         address,
         certificates.authority_a.root_der(),
@@ -90,6 +99,12 @@ pub async fn run() {
         StatusCode::OK
     );
     assert_eq!(a_two_generation_two.local_port(), a_two_generation_two_port);
+    fences.push(ConnectionFence {
+        stage: "rejected-candidate-fail-closed",
+        local_port: a_two_generation_two_port,
+        before_status: 200,
+        after_status: 503,
+    });
     assert_no_http(
         address,
         certificates.authority_a.root_der(),
@@ -138,6 +153,12 @@ pub async fn run() {
         a_two_generation_three.local_port(),
         a_two_generation_three_port
     );
+    fences.push(ConnectionFence {
+        stage: "active-crl-deadline",
+        local_port: a_two_generation_three_port,
+        before_status: 200,
+        after_status: 503,
+    });
     assert_no_http(
         address,
         certificates.authority_a.root_der(),
@@ -158,11 +179,11 @@ pub async fn run() {
     )
     .await;
     assert_generation(&generation_four, 4);
+    let reload_failures = generation_four.json["transport"]["configurationReloadFailures"]
+        .as_u64()
+        .unwrap_or(0);
     assert!(
-        generation_four.json["transport"]["configurationReloadFailures"]
-            .as_u64()
-            .unwrap_or(0)
-            >= 2,
+        reload_failures >= 2,
         "expired candidate and active CRL deadline were not counted"
     );
 
@@ -187,6 +208,12 @@ pub async fn run() {
         503,
     )
     .await;
+    fences.push(ConnectionFence {
+        stage: "joint-authority-generation-fence",
+        local_port: a_two_generation_four.local_port(),
+        before_status: 200,
+        after_status: 503,
+    });
     assert_no_http(
         address,
         certificates.authority_a.root_der(),
@@ -198,8 +225,19 @@ pub async fn run() {
     drop(a_two_generation_two);
     drop(a_two_generation_three);
     drop(a_two_generation_four);
-    let final_metrics = wait_for_conservation(&mut daemon, &mut b_one).await;
-    assert_eq!(final_metrics.json["transport"]["metricContractFailures"], 0);
+    let final_response = wait_for_conservation(&mut daemon, &mut b_one).await;
+    assert_eq!(
+        final_response.json["transport"]["metricContractFailures"],
+        0
+    );
+    let final_transport = &final_response.json["transport"];
+    let final_metrics = FinalMetrics {
+        connections_admitted: metric(final_transport, "connectionsAdmitted"),
+        connections_closed: metric(final_transport, "connectionsClosed"),
+        active_connections: metric(final_transport, "activeConnections"),
+        metric_contract_failures: metric(final_transport, "metricContractFailures"),
+    };
+    let active_local_port = b_one.local_port();
     daemon.stop();
 
     let restart_address = available_address();
@@ -233,13 +271,15 @@ pub async fn run() {
             .status,
         StatusCode::OK
     );
+    let restarted_local_port = restarted_b.local_port();
     restarted.stop();
 
     let logs = format!("{}\n{}", daemon.log_text(), restarted.log_text());
+    let rejected_candidate_log_count = logs
+        .matches("client CRL is outside its activation window")
+        .count();
     assert_eq!(
-        logs.matches("client CRL is outside its activation window")
-            .count(),
-        1,
+        rejected_candidate_log_count, 1,
         "one rejected candidate must not create a reload log storm"
     );
     for secret in [TOKEN, SPIFFE_VALUE, "PRIVATE KEY", "BEGIN CERTIFICATE"] {
@@ -252,6 +292,15 @@ pub async fn run() {
         !logs.contains(root.path().to_string_lossy().as_ref()),
         "daemon log leaked a private material path"
     );
+    evidence::write(Evidence {
+        elapsed: started.elapsed(),
+        fences: &fences,
+        reload_failures,
+        rejected_candidate_log_count,
+        active_local_port,
+        restarted_local_port,
+        final_metrics,
+    });
 }
 
 const SPIFFE_VALUE: &str = "spiffe://example.org/agents/reader";

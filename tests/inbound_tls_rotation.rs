@@ -5,6 +5,8 @@ mod private_file;
 
 #[path = "inbound_tls_rotation/certificates.rs"]
 mod certificates;
+#[path = "inbound_tls_rotation/evidence.rs"]
+mod evidence;
 #[path = "inbound_tls_rotation/h2_client.rs"]
 mod h2_client;
 #[path = "inbound_tls_rotation/state_machine.rs"]
