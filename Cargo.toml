@@ -305,9 +305,12 @@ cognivium-testkit = { path = "crates/testkit", optional = true }
 
 [dev-dependencies]
 base64 = "0.22.1"
+h2 = "0.4.20"
+http = "1.5.0"
 ring = "0.17.14"
 rcgen = "0.13.2"
 tempfile = "3.27.0"
+time = "0.3.55"
 reqwest = { version = "0.13.4", default-features = false, features = ["json", "rustls"] }
 cognivium-client = { path = "crates/client" }
 cognivium-testkit = { path = "crates/testkit" }

@@ -1,13 +1,15 @@
 mod certificates;
 mod daemon;
+mod private_file;
 
-use std::fs::{self, File};
-use std::os::unix::fs::PermissionsExt as _;
+use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
+#[allow(unused_imports)]
 pub use certificates::CertificateFixture;
 pub use daemon::{Daemon, available_address};
+pub use private_file::write_private;
 
 #[derive(Debug)]
 pub struct RequestResult {
@@ -30,20 +32,6 @@ pub fn persistent_temp() -> tempfile::TempDir {
         .join("target/inbound-tls-e2e");
     fs::create_dir_all(&parent).expect("create persistent inbound TLS E2E parent");
     tempfile::tempdir_in(parent).expect("create persistent inbound TLS E2E root")
-}
-
-pub fn write_private(path: &Path, bytes: &[u8]) {
-    let staging = path.with_extension("next");
-    fs::write(&staging, bytes).expect("write private staging file");
-    fs::set_permissions(&staging, fs::Permissions::from_mode(0o600))
-        .expect("set private staging mode");
-    File::open(&staging)
-        .and_then(|file| file.sync_all())
-        .expect("sync private staging file");
-    fs::rename(&staging, path).expect("publish private file");
-    File::open(path.parent().expect("private file parent"))
-        .and_then(|file| file.sync_all())
-        .expect("sync private file directory");
 }
 
 pub fn tls_configuration(root: &Path, generation: u64) -> Vec<u8> {

@@ -107,12 +107,16 @@ impl PreparedTls {
                                 );
                             }
                             Err(error) => {
+                                watch = loaded.watch;
                                 controller.mark_unavailable();
                                 warn!(reason = %error, "TLS snapshot activation rejected");
                             }
                         }
                     }
                     Err(error) => {
+                        if let Some(observed) = observe_watch_set(&source_path) {
+                            watch = observed;
+                        }
                         controller.mark_unavailable();
                         warn!(reason = %error, "TLS snapshot reload failed");
                     }
@@ -165,15 +169,68 @@ struct MaterialWatch {
     path: PathBuf,
     label: &'static str,
     maximum_bytes: u64,
-    identity: PrivateFileIdentity,
+    identity: Option<PrivateFileIdentity>,
 }
 
 impl MaterialWatch {
     fn changed(&self) -> bool {
-        match inspect_private_configuration(&self.path, self.label, self.maximum_bytes) {
-            Ok(identity) => identity != self.identity,
-            Err(_) => true,
-        }
+        let observed =
+            inspect_private_configuration(&self.path, self.label, self.maximum_bytes).ok();
+        observed.as_ref() != self.identity.as_ref()
+    }
+}
+
+fn observe_watch_set(path: &std::path::Path) -> Option<WatchSet> {
+    let source =
+        read_private_json_configuration(path, CONFIGURATION_LABEL, MAXIMUM_CONFIG_BYTES as u64)
+            .ok()?;
+    let config = TransportTlsConfig::from_json(source.text.as_bytes(), |action| {
+        Action::parse(action).is_some()
+    });
+    let materials = config.map_or_else(
+        |_| Vec::new(),
+        |config| {
+            let mut materials = Vec::with_capacity(4);
+            materials.push(observe_material(
+                config.certificate_chain_file().to_owned(),
+                CERTIFICATE_LABEL,
+                MAXIMUM_CERTIFICATE_PEM_BYTES,
+            ));
+            materials.push(observe_material(
+                config.private_key_file().to_owned(),
+                PRIVATE_KEY_LABEL,
+                MAXIMUM_PRIVATE_KEY_PEM_BYTES,
+            ));
+            if let Some(path) = config.client_ca_file() {
+                materials.push(observe_material(
+                    path.to_owned(),
+                    CLIENT_CA_LABEL,
+                    MAXIMUM_CA_PEM_BYTES,
+                ));
+            }
+            if let Some(path) = config.client_crl_file() {
+                materials.push(observe_material(
+                    path.to_owned(),
+                    CLIENT_CRL_LABEL,
+                    MAXIMUM_CRL_PEM_BYTES,
+                ));
+            }
+            materials
+        },
+    );
+    Some(WatchSet {
+        configuration: source.identity,
+        materials,
+    })
+}
+
+fn observe_material(path: PathBuf, label: &'static str, maximum_bytes: u64) -> MaterialWatch {
+    let identity = inspect_private_configuration(&path, label, maximum_bytes).ok();
+    MaterialWatch {
+        path,
+        label,
+        maximum_bytes,
+        identity,
     }
 }
 
@@ -240,11 +297,15 @@ fn load(path: &std::path::Path) -> Result<Loaded, Box<dyn std::error::Error>> {
         &source.identity,
     )?;
     for material in &watches {
+        let expected = material
+            .identity
+            .as_ref()
+            .ok_or("loaded TLS material has no stable identity")?;
         confirm_identity(
             &material.path,
             material.label,
             material.maximum_bytes,
-            &material.identity,
+            expected,
         )?;
     }
 
@@ -293,7 +354,7 @@ fn watch(
         path,
         label,
         maximum_bytes,
-        identity,
+        identity: Some(identity),
     }
 }
 
