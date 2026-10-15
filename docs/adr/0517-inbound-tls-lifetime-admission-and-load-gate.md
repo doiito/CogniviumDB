@@ -1,6 +1,6 @@
 # ADR-0517：入站 TLS 全生命周期准入与 10,000 连接资源门禁
 
-- 日期：2026-10-15；状态：Accepted / 实现完成、正式认证待执行
+- 日期：2026-10-15；状态：Implemented / scoped production gate passed
 - 承接：ADR-0515、ADR-0516
 - 范围：TCP accept 到 HTTP 连接销毁的准入、单来源公平、守恒指标、production 资源压力验收
 - 不改变：数据库 format 1.3、HTTP/API wire、TLS 1.3/mTLS 身份语义、Bearer 授权、请求重试语义

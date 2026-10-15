@@ -1,0 +1,132 @@
+{
+  "format": "cognivium.inbound-tls-load-evidence.v1",
+  "created_utc": "2026-10-15T00:50:07Z",
+  "passed": true,
+  "certified": true,
+  "source": {
+    "revision": "4b3ec4d7cd1a494ae38fad26038729b98ef42337",
+    "tree": "11587d1fb846c3af0f6b88a53c4e0be9f11ac2ae",
+    "dirty": false
+  },
+  "environment": {
+    "architecture": "x86_64",
+    "filesystem": "ext2/ext3",
+    "rust": "1.98.1",
+    "gcc": "14.2.0",
+    "profile": "production",
+    "persistent_non_tmpfs": true
+  },
+  "artifacts": {
+    "daemon_sha256": "dbebf51d5a9d7e41b236e8867369b5fb02a590bf92a751a489b0750676a093d9",
+    "test_sha256": "9d8589169ac59cf438944639f6a8571981ac951761b91f1cac1474e458e406bf",
+    "daemon_blake3": "0a464e82078ed86846aefc640ce53a9a59e3d33ff45fd0e8cebafa279458e85a",
+    "test_blake3": "e602181a143305b0f8d475775d385e7e2cae4558129c9d0997019c1e4ffe40a0",
+    "authoritative_report_sha256": "b193cc921ceaf3b29fc54e7bf7b2b125638bc3701b51d14e1f921cba9ebd31dc"
+  },
+  "plan": {
+    "accepted_per_stage": 10000,
+    "maximum_attempts_per_stage": 40000,
+    "maximum_connections": 64,
+    "maximum_connections_per_ip": 32,
+    "maximum_handshakes": 16,
+    "accepted_queue": 16,
+    "handshake_timeout_millis": 100,
+    "actor_concurrency": 16,
+    "stage_deadline_seconds": 300,
+    "total_deadline_seconds": 1200,
+    "sample_interval_millis": 10
+  },
+  "elapsed_millis": 86251,
+  "stages": [
+    {
+      "name": "silent_client_hello",
+      "attempts": 10000,
+      "daemon_accepted": 10000,
+      "elapsed_millis": 82884,
+      "terminal_delta": { "handshake_timed_out": 10000 }
+    },
+    {
+      "name": "malformed_tls",
+      "attempts": 10000,
+      "daemon_accepted": 10000,
+      "elapsed_millis": 461,
+      "terminal_delta": { "handshake_failed": 10000 }
+    },
+    {
+      "name": "untrusted_client_certificate",
+      "attempts": 10000,
+      "daemon_accepted": 10000,
+      "elapsed_millis": 1338,
+      "terminal_delta": { "handshake_failed": 10000 }
+    },
+    {
+      "name": "authenticated_idle",
+      "attempts": 10000,
+      "daemon_accepted": 10001,
+      "elapsed_millis": 566,
+      "pressure_terminal_delta": { "connections_per_peer_rejected": 10000 },
+      "extra_accept_reason": "post-pressure trusted recovery handshake"
+    }
+  ],
+  "resources": {
+    "samples": 8421,
+    "baseline_rss_bytes": 20828160,
+    "peak_rss_bytes": 25645056,
+    "final_rss_bytes": 25645056,
+    "baseline_high_water_bytes": 20828160,
+    "peak_high_water_bytes": 25645056,
+    "baseline_file_descriptors": 13,
+    "peak_file_descriptors": 44,
+    "final_file_descriptors": 13,
+    "baseline_threads": 33,
+    "peak_threads": 34,
+    "final_threads": 34
+  },
+  "final_transport_metrics": {
+    "tcp_accepted": 40033,
+    "connections_admitted": 30033,
+    "connections_closed": 30032,
+    "connections_overloaded": 0,
+    "connections_per_peer_rejected": 10000,
+    "connections_unavailable": 0,
+    "active_connections": 1,
+    "peak_active_connections": 32,
+    "active_peers": 1,
+    "peak_active_peers": 1,
+    "handshake_started": 30033,
+    "handshake_succeeded": 33,
+    "handshake_failed": 20000,
+    "handshake_timed_out": 10000,
+    "handshake_overloaded": 0,
+    "accepted_queue_rejected": 0,
+    "identity_rejected": 0,
+    "handshake_cancelled": 0,
+    "active_handshakes": 0,
+    "peak_active_handshakes": 16,
+    "queued_connections": 0,
+    "peak_queued_connections": 1,
+    "metric_contract_failures": 0
+  },
+  "gates": {
+    "all_stage_accept_targets_met": true,
+    "stage_and_total_deadlines_met": true,
+    "attempt_bounds_met": true,
+    "connection_handshake_and_queue_caps_met": true,
+    "connection_and_handshake_conservation_met": true,
+    "post_pressure_recovery_met": true,
+    "final_fd_within_baseline_plus_4": true,
+    "final_threads_within_baseline_plus_2": true,
+    "final_rss_within_baseline_plus_16_mib": true,
+    "hwm_growth_within_128_mib": true,
+    "metric_contract_failures_zero": true
+  },
+  "scope_exclusions": [
+    "TLS handshake and connection reuse performance A/B",
+    "parser fuzz and sanitizers",
+    "native ARM64 runtime",
+    "24-hour certificate rotation",
+    "physical HDD performance",
+    "complete product L3"
+  ],
+  "execution_ready": false
+}
