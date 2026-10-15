@@ -1,6 +1,6 @@
 # ADR-0518：CRL单调撤销、HTTP/2代际栅栏与联合轮换
 
-- 日期：2026-10-15；状态：Designed
+- 日期：2026-10-15；状态：Implemented
 - 承接：ADR-0515、ADR-0517
 - 范围：客户端CRL激活/到期/防回滚、同一HTTP/2连接的请求级代际栅栏、CA/服务端证书/客户端证书联合轮换
 - 不改变：数据库format 1.3、HTTP wire、TLS 1.3 only、SPIFFE语法、Bearer交集、连接资源上限
@@ -90,7 +90,7 @@ src/bin/cogniviumd/
   tls_source.rs       watcher tick触发一次性到期失败关闭；更高代恢复
 
 tests/inbound_tls_rotation/
-  certificates.rs     两套隔离CA、显式serial、fresh/expired/wrong-signer CRL
+  certificates.rs     两套隔离CA、显式serial与fresh/short-lived/expired CRL
   h2_client.rs        TLS1.3+h2单socket client，不含自动重连
   state_machine.rs    CRL撤销、错误候选、恢复、联合轮换、重启
 tests/inbound_tls_rotation.rs
@@ -109,9 +109,11 @@ tests/inbound_tls_rotation.rs
 3. generation 2配置最后原子发布，CRL-A只撤销A1：同一A1 h2 sender的下一请求返回503且socket不
    重连；A1新连接不能到HTTP；同CA未撤销A2新h2连接成功并看到generation 2；
 4. generation 3错误候选引用过期CRL，激活前拒绝；A2旧h2请求/readiness为503、liveness为200、
-   新连接失败，reload failure精确增长；
-5. 以fresh CRL number递增并保持撤销A1、generation 4恢复；回滚number、同number不同内容、
-   相交trust set移除CRL分别在控制器/模块定向测试中拒绝；
+   新连接失败且错误候选只记录一次；同generation改为即时签发的短寿命CRL后激活，因为失败候选
+   从未成为权威快照；
+5. generation 3跨过真实`nextUpdate`后，同一A2 h2连接/readiness立即503、liveness仍200且新连接
+   失败；以fresh CRL number递增并保持撤销A1、generation 4恢复；回滚number、同number不同内容、
+   错误签名和相交trust set移除CRL在纯模块定向测试中拒绝；
 6. generation 5把server cert/key、client CA、client cert与配置切换为完全不相交CA-B，配置根最后
    发布：A2旧h2返回503，A系新连接失败，B1新h2成功；
 7. TERM后以generation 5磁盘状态重启，只接受B1。日志扫描不得出现Bearer、SPIFFE值、PEM或路径。
@@ -142,5 +144,20 @@ ADR，不能由本功能E2E代替。
 - 完全CA/服务端材料联合轮换及重启只接受新根；
 - 定向、真实daemon、strict、架构和ARM64交叉门禁全部退出0。
 
-以上全部完成后本ADR转Implemented。它不关闭性能、fuzz、双原生、24小时、物理HDD或完整L3，
-全产品继续`execution_ready=false`。
+## 实施与验证结论
+
+提交`2f094de4`实现独立`revocation`模块、激活期签名/freshness/scope/number验证、trust authority
+连续性、防回滚、动态到期失败关闭及控制器接入；`7843a373`实现无自动重连的裸h2客户端、两套CA
+状态机和失败候选watch基线推进；`960a7767`增加二进制/提交绑定报告，`666867ff`固定本机
+GCC 14.2.0并禁用隐式ccache。
+
+干净提交`666867ff`（tree `b8b73b33`）的正式状态机13.416秒退出0：四条物理h2连接均在同一
+local port上完成200→503；撤销客户端的新连接不能到HTTP，未撤销客户端可用；过期候选拒绝、
+真实`nextUpdate`到期、fresh高号恢复、完全换根和重启均通过。`reloadFailures=2`，无效候选日志
+精确1次，最终连接守恒`12=11+1`且合同失败0。完整脱敏绑定见
+[ADR-0518证据](../evidence/inbound-tls-rotation-0518.json)。TLS crate 24项、daemon watcher 2项、
+API generation 1项、既有入站TLS E2E 2项、新状态机1项、负载夹具编译、strict Clippy、架构/
+正式引用和规定GCC 14.2.0 ARM64全workspace交叉均退出0。
+
+本ADR完成判据已关闭并转Implemented。它不关闭性能A/B、fuzz、双原生运行、24小时、物理HDD或
+完整L3，全产品继续`execution_ready=false`。

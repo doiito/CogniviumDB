@@ -4,8 +4,9 @@
 - 设计提交：`7ea99673`
 - 服务端基础提交：`db656e6e`
 - 全生命周期实现提交：`4b3ec4d7`
-- 状态：服务端基础、客户端/MCP接入及ADR-0517连接资源专项通过；性能、fuzz、双原生与长稳
-  门禁开放，
+- CRL/HTTP2/联合轮换实现提交：`2f094de4`、`7843a373`
+- 状态：服务端、客户端/MCP、连接资源及ADR-0518撤销/轮换专项通过；性能、fuzz、双原生与长稳
+  门禁仍开放，
   `execution_ready=false`
 
 ## 已实现边界
@@ -26,6 +27,11 @@ Bearer provider先授权，再由不可变传输策略按identity、tenant、sub
 必须严格递增；错误候选令新握手、readiness和业务失败关闭，同内容可恢复。每条连接固定握手代次，
 每次请求复核当前代次，因此旧keep-alive不能继续使用已撤销身份。
 
+ADR-0518进一步在快照激活前验证CRL完整DER、时效窗口、最多20字节CRL number、issuer scope和
+当前CA直接签名。trust authority以subject DER+SPKI DER识别；相交authority不能降号、同号换
+内容或移除scope，完全换根才允许清除旧scope。最早`nextUpdate`由lease、授权、readiness和指标
+共用，到期立即失败关闭；watcher只为同一错误候选记录一次，修复的更高代候选仍可被观察和激活。
+
 listener使用`min(4,096, soft nofile - 256)`全局连接硬上限、每快照连接/握手permit、规范来源
 IP配额、100毫秒～30秒deadline和1～4,096成功队列边界。连接owner贯穿accept、握手、成功队列
 和完整HTTP生命周期；过载不创建握手任务，timeout/错误/身份拒绝/取消均由RAII分类并释放。
@@ -43,6 +49,7 @@ daemon未配置TLS时只允许loopback；非loopback在打开数据库和绑定�
 | daemon TLS CLI、私有材料与轮换 | 4通过/0失败 |
 | API transport generation门禁 | 1通过/0失败 |
 | 真实`cogniviumd` server TLS/mTLS E2E | 2通过/0失败 |
+| CRL/同socket h2/联合换根/重启production E2E | 1通过/0失败，4条200→503栅栏 |
 | transport crate及daemon/E2E strict Clippy | 全部退出0 |
 | fmt、diff、architecture、formal reference | 全部退出0 |
 | ARM64 workspace all-target/all-feature交叉 | Rust 1.98.1、GCC 14.2.0，退出0 |
@@ -77,13 +84,28 @@ daemon总计40,033次accept，最终连接守恒为`30,033 = 30,032 + 1`，握�
 [ADR-0517证据摘要](evidence/inbound-tls-load-0517.json)，原始报告SHA-256为
 `b193cc921ceaf3b29fc54e7bf7b2b125638bc3701b51d14e1f921cba9ebd31dc`。
 
+## ADR-0518撤销与轮换认证
+
+干净提交`666867ff`（tree `b8b73b33`）用固定Rust 1.98.1和GCC 14.2.0运行真实daemon状态机，
+13.416秒退出0。测试预发布未引用材料而不触发代次变化；generation 2的CRL撤销A1后，A1同一
+h2 sender/本地端口从200变为503且新连接不能到HTTP，A2新连接仍为200。过期generation 3候选
+激活前拒绝且只记录一次；即时签发的短寿命generation 3激活后跨过真实`nextUpdate`，同一A2 h2
+连接/readiness为503、liveness为200且新连接失败；fresh number 4恢复。
+
+generation 5把server cert/key、client CA和client identity原子切换到完全不相交CA-B：旧A2同
+socket返回503、A系新连接失败、B1成功；TERM重启后仍仅B1成功。四条同socket栅栏均为200→503，
+`configurationReloadFailures=2`，最终连接守恒`12=11+1`，`metricContractFailures=0`，日志无
+Bearer、SPIFFE、PEM或私有路径。报告绑定daemon/test BLAKE3、commit/tree和本地端口，见
+[ADR-0518证据摘要](evidence/inbound-tls-rotation-0518.json)，SHA-256为
+`f0f696c9b5569dbdefcbcba219ac4e948463a82f07a31aff2e17a2ca0b4fea84`。
+
 ## 未关闭门禁
 
 当前不能称为完整ADR-0515或全产品生产认证。Rust、Python sync/async、TypeScript、Go、Java和
 MCP的一致CA/client-cert/key/server-name接入及同daemon production E2E已经由
 [ADR-0516验证](CLIENT_MTLS_VERIFICATION.md)关闭；连接全生命周期和四类各10,000次资源门禁已由
-ADR-0517关闭。HTTP/2旧连接、真实CRL撤销与CA/证书材料联合轮换仍需独立E2E；配置/PEM/DER/SAN
-fuzz，production握手/复用开销及二进制体积也尚未执行。
+ADR-0517关闭；HTTP/2旧连接、真实CRL撤销/到期与CA/证书材料联合轮换已由ADR-0518关闭。配置/
+PEM/DER/SAN fuzz，production握手/复用开销及二进制体积仍未执行。
 
 ARM64交叉只证明可编译，不替代原生ARM64运行。原生x86-64与原生ARM64的功能/性能、至少24小时
 证书/CA/CRL/绑定轮换、完整软件L3、渗透、外部证书签发/KMS/审计和全产品长稳保持开放。正在运行
@@ -94,7 +116,7 @@ ARM64交叉只证明可编译，不替代原生ARM64运行。原生x86-64与原�
 正式认证前按[ADR-0517](adr/0517-inbound-tls-lifetime-admission-and-load-gate.md)完成模块化实现：
 连接配置与跨字段不变量、Linux open-file余量和listener有效硬上限、全局/快照/per-IP准入、贯穿
 HTTP生命周期的I/O owner、取消安全握手终态、连接/握手/队列守恒指标，以及共通PID资源采样与
-持久盘production负载runner。`transport-tls`当前19项单测通过，严格Clippy通过。
+持久盘production负载runner。该批当时的`transport-tls` 19项单测通过，严格Clippy通过。
 
 非认证预检在本机持久`ext2/ext3`文件系统、production profile上以每场景32次通过：32次静默
 连接全部timeout、32次畸形TLS和32次不受信客户端证书全部归为handshake failure、32次已认证

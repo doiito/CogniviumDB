@@ -196,8 +196,10 @@ GCC 14.2.0 ARM64 workspace交叉均通过，见[五语言验证](docs/SIGNED_SDK
 远程OIDC的scoped production E2E与32 issuer最大配置门禁已经通过；入站TLS 1.3/mTLS服务端
 基础、工作负载身份交集与热轮换已有真实daemon E2E。Rust、Go、Java 8、Python sync/async、
 TypeScript和MCP也已用同一四字段安全合同接入，并在同一个mandatory-mTLS production daemon
-完成真实读写组合；见[客户端mTLS验证](docs/CLIENT_MTLS_VERIFICATION.md)。连接规模抗滥用/性能、
-双原生运行、24小时轮换、物理HDD、完整L3及全产品生产就绪仍保持开放。
+完成真实读写组合；CRL签名/时效/防回滚、真实到期、同socket HTTP/2代际栅栏及两CA联合轮换/
+重启也已完成专项认证；见[客户端mTLS验证](docs/CLIENT_MTLS_VERIFICATION.md)和
+[入站TLS验证](docs/INBOUND_TLS_VERIFICATION.md)。握手/复用性能、parser fuzz、双原生运行、
+24小时轮换、物理HDD、完整L3及全产品生产就绪仍保持开放。
 
 [ADR-0338](docs/adr/0338-mcp-coverage-guided-fuzzing.md)又把MCP生产line-length状态机和迭代JSON validator直接接入
 钉住工具链的ASan coverage-guided fuzz。绑定干净提交的本地x86-64有限campaign共2,000,000次、
@@ -394,6 +396,7 @@ UTF-8路径、非符号链接普通文件和精确`0400`或`0600`权限：
   "certificateChainFile": "/run/secrets/cognivium-server.pem",
   "privateKeyFile": "/run/secrets/cognivium-server.key",
   "clientCaFile": "/run/secrets/cognivium-client-ca.pem",
+  "clientCrlFile": "/run/secrets/cognivium-client.crl.pem",
   "trustDomains": ["example.org"],
   "bindings": [{
     "identity": "spiffe://example.org/agents/reader",
@@ -448,8 +451,12 @@ Bearer已授予的tenant、subject和action。仅需服务端认证时可设`mod
 
 轮换时先以新文件名写入并同步证书、私钥、CA/CRL，最后以更高非零`generation`原子替换配置
 根并同步父目录。任一候选失败会拒绝新握手、令readiness与业务失败关闭；liveness仍反映进程
-存活。同内容恢复可恢复服务，更高代完整快照原子生效；旧keep-alive连接在下一请求被代际门禁
-拒绝。完整合同和当前未关闭门禁见[设计](docs/adr/0515-inbound-tls13-mtls-workload-identity.md)与
+存活。CRL在激活前验证当前CA签名、`thisUpdate`/`nextUpdate`、scope和单调number；到达最早
+`nextUpdate`后已有连接请求、readiness和新握手统一失败关闭。相交trust authority不能降号、
+同号换内容或移除旧scope，完全更换CA的联合高代快照才可清除旧scope。同内容仅能在尚未到期时
+恢复；更高代完整快照原子生效，旧keep-alive连接在下一请求被代际门禁拒绝。完整合同和当前未
+关闭门禁见[基础设计](docs/adr/0515-inbound-tls13-mtls-workload-identity.md)、
+[撤销与轮换设计](docs/adr/0518-crl-monotonicity-http2-and-joint-rotation.md)及
 [验证记录](docs/INBOUND_TLS_VERIFICATION.md)。
 
 需要由受管 OIDC issuer 远程轮换验证公钥时，使用第四个互斥入口：

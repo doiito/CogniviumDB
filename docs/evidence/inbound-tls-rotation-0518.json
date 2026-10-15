@@ -1,0 +1,57 @@
+{
+  "format": "cognivium.inbound-tls-rotation-evidence.v1",
+  "sourceCommit": "666867ff0d88ac4d2f5dc67f02bc1512e8aabce8",
+  "sourceTree": "b8b73b33ec078d25f93c161d13d5a1573fefbd93",
+  "daemonBinaryBlake3": "69c6a1d7032a61094784429dbaf388e40691197ac1922cd4c5db367d6db0a69d",
+  "testBinaryBlake3": "8690712a293ac70bf40fc7ccd101547bd94a0c437ad9bba23c44f333d3322842",
+  "elapsedMillis": 13416,
+  "sameConnectionFences": [
+    {
+      "stage": "revoked-identity-generation-fence",
+      "localPort": 39012,
+      "beforeStatus": 200,
+      "afterStatus": 503
+    },
+    {
+      "stage": "rejected-candidate-fail-closed",
+      "localPort": 39022,
+      "beforeStatus": 200,
+      "afterStatus": 503
+    },
+    {
+      "stage": "active-crl-deadline",
+      "localPort": 39070,
+      "beforeStatus": 200,
+      "afterStatus": 503
+    },
+    {
+      "stage": "joint-authority-generation-fence",
+      "localPort": 37758,
+      "beforeStatus": 200,
+      "afterStatus": 503
+    }
+  ],
+  "crl": {
+    "revokedIdentityNewConnectionRejected": true,
+    "unrevokedIdentityAccepted": true,
+    "expiredCandidateRejected": true,
+    "activeDeadlineFailedClosed": true,
+    "freshHigherNumberRecovered": true,
+    "reloadFailures": 2,
+    "rejectedCandidateLogCount": 1
+  },
+  "jointRotation": {
+    "oldAuthorityRejected": true,
+    "newAuthorityAccepted": true,
+    "restartNewAuthorityOnly": true,
+    "generation": 5,
+    "activeLocalPort": 37802,
+    "restartedLocalPort": 44094
+  },
+  "finalMetrics": {
+    "connectionsAdmitted": 12,
+    "connectionsClosed": 11,
+    "activeConnections": 1,
+    "metricContractFailures": 0
+  }
+}
