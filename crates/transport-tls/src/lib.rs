@@ -11,6 +11,7 @@ mod listener;
 mod material;
 mod policy;
 mod process_limit;
+mod revocation;
 mod snapshot;
 
 pub use config::{

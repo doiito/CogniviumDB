@@ -81,6 +81,9 @@ impl PreparedTls {
             interval.tick().await;
             loop {
                 interval.tick().await;
+                if controller.expire_if_needed() {
+                    warn!("TLS snapshot became unavailable at its revocation deadline");
+                }
                 if !watch.changed(&source_path) {
                     continue;
                 }

@@ -12,7 +12,9 @@ use tokio_rustls::rustls::{ServerConfig, pki_types::CertificateDer};
 use crate::{
     ConnectionLimits, HandshakeLimits, TlsError, TlsErrorKind, TlsMaterial, TransportPolicy,
     TransportPolicyDenial, TransportSession, TransportTlsConfig, TransportTlsMode,
-    build_server_config, extract_workload_identity,
+    extract_workload_identity,
+    material::build_server_material,
+    revocation::{RevocationState, unix_time_now},
 };
 
 pub struct TransportSnapshot {
@@ -20,6 +22,7 @@ pub struct TransportSnapshot {
     composite_digest: [u8; 32],
     mode: TransportTlsMode,
     server_config: Arc<ServerConfig>,
+    revocation: RevocationState,
     policy: TransportPolicy,
     trust_domains: std::collections::BTreeSet<String>,
     connections: ConnectionLimits,
@@ -50,12 +53,13 @@ impl TransportSnapshot {
         crate::process_limit::validate_open_file_capacity(
             config.connections().maximum_concurrent(),
         )?;
-        let server_config = build_server_config(config.mode(), material)?;
+        let built = build_server_material(config.mode(), material, unix_time_now()?)?;
         Ok(Self {
             generation: config.generation(),
             composite_digest,
             mode: config.mode(),
-            server_config,
+            server_config: built.server_config,
+            revocation: built.revocation,
             policy: TransportPolicy::from_config(config),
             trust_domains: config.trust_domains().clone(),
             connections: config.connections(),
@@ -130,6 +134,14 @@ impl TransportSnapshot {
                 extract_workload_identity(leaf.as_ref(), self.generation, &self.trust_domains)
             }
         }
+    }
+
+    fn temporal_available_at(&self, now: u64) -> bool {
+        self.revocation.is_available_at(now)
+    }
+
+    fn temporal_available_now(&self) -> bool {
+        unix_time_now().is_ok_and(|now| self.temporal_available_at(now))
     }
 }
 
@@ -247,7 +259,7 @@ impl ReloadableTls {
             .state
             .read()
             .map_err(|_| TransportPolicyDenial::Unavailable)?;
-        if !state.available {
+        if !state.available || !state.snapshot.temporal_available_now() {
             return Err(TransportPolicyDenial::Unavailable);
         }
         Ok(TransportSnapshotLease {
@@ -267,11 +279,11 @@ impl ReloadableTls {
             .read()
             .map_err(|_| TransportPolicyDenial::Unavailable)?;
         increment(&self.metrics.authorization_attempts);
-        let result =
-            state
-                .snapshot
-                .policy
-                .authorize(state.available, session, tenant, subject, action);
+        let available = state.available && state.snapshot.temporal_available_now();
+        let result = state
+            .snapshot
+            .policy
+            .authorize(available, session, tenant, subject, action);
         match result {
             Ok(()) => increment(&self.metrics.authorization_succeeded),
             Err(TransportPolicyDenial::Unavailable) => {
@@ -291,6 +303,16 @@ impl ReloadableTls {
             return Err(TlsError::new(
                 TlsErrorKind::Configuration,
                 "TLS configuration generation must strictly increase",
+            ));
+        }
+        state
+            .snapshot
+            .revocation
+            .validate_successor(&candidate.revocation)?;
+        if !candidate.temporal_available_now() {
+            return Err(TlsError::new(
+                TlsErrorKind::Revocation,
+                "client CRL expired before snapshot activation",
             ));
         }
         let previous = state.snapshot.generation;
@@ -318,7 +340,10 @@ impl ReloadableTls {
         let Ok(mut state) = self.state.write() else {
             return false;
         };
-        if state.available || &state.snapshot.composite_digest != digest {
+        if state.available
+            || &state.snapshot.composite_digest != digest
+            || !state.snapshot.temporal_available_now()
+        {
             return false;
         }
         state.available = true;
@@ -330,8 +355,26 @@ impl ReloadableTls {
     pub fn is_available(&self) -> bool {
         self.state
             .read()
-            .map(|state| state.available)
+            .map(|state| state.available && state.snapshot.temporal_available_now())
             .unwrap_or(false)
+    }
+
+    /// Converts the first observed CRL deadline crossing (or invalid system clock) into the
+    /// controller's persistent unavailable state and one reload-failure event.
+    pub fn expire_if_needed(&self) -> bool {
+        let now = unix_time_now();
+        let Ok(mut state) = self.state.write() else {
+            return false;
+        };
+        if !state.available {
+            return false;
+        }
+        if now.is_ok_and(|now| state.snapshot.temporal_available_at(now)) {
+            return false;
+        }
+        state.available = false;
+        increment(&self.metrics.reload_failures);
+        true
     }
 
     #[must_use]
@@ -339,7 +382,12 @@ impl ReloadableTls {
         let (generation, available) = self
             .state
             .read()
-            .map(|state| (state.snapshot.generation, state.available))
+            .map(|state| {
+                (
+                    state.snapshot.generation,
+                    state.available && state.snapshot.temporal_available_now(),
+                )
+            })
             .unwrap_or_else(|_| (self.generation.load(Ordering::Acquire), false));
         TransportMetricSnapshot {
             tcp_accepted: load(&self.metrics.tcp_accepted),
@@ -588,5 +636,28 @@ mod tests {
         assert!(metrics.configuration_available);
         let debug = format!("{controller:?}");
         assert!(!debug.contains("030303"));
+    }
+
+    #[test]
+    fn expired_revocation_state_denies_all_authority_and_counts_once() {
+        let mut expired = snapshot(3, [3; 32]);
+        expired.revocation = RevocationState::with_expiration(0);
+        let controller = ReloadableTls::new(expired);
+        let session = TransportSession::server_authenticated(3);
+
+        assert!(!controller.is_available());
+        assert!(controller.lease().is_err());
+        assert_eq!(
+            controller.authorize(Some(&session), "tenant", "subject", "knowledge.read"),
+            Err(TransportPolicyDenial::Unavailable)
+        );
+        assert!(controller.expire_if_needed());
+        assert!(!controller.expire_if_needed());
+        assert!(!controller.recover_same_snapshot(&[3; 32]));
+
+        let metrics = controller.metrics();
+        assert!(!metrics.configuration_available);
+        assert_eq!(metrics.configuration_reload_failures, 1);
+        assert_eq!(metrics.authorization_unavailable, 1);
     }
 }

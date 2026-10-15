@@ -41,14 +41,16 @@ authorize、readiness和metrics可用性使用同一墙钟判断，过期即失�
 - TLS verifier保持unknown revocation fail-closed、检查完整验证链并强制CRL expiration；数据库
   不自行替代TLS证书路径验证。
 
-`RevocationState`同时保存规范trust-anchor证书指纹集合、scope→`{number,digest,next_update}`和
-最早到期时间。证书顺序变化不改变trust set identity。
+`RevocationState`同时保存规范trust authority指纹集合、scope→`{number,digest,next_update}`和
+最早到期时间。authority指纹对subject DER与SPKI DER做带域分隔摘要；证书顺序或同一subject/公钥
+证书的重新签发不改变trust set identity，不能用编码变化绕过旧CRL；只有换公钥或subject才构成新
+authority。
 
 ## 单调继任与信任轮换
 
 控制器在替换快照前比较当前与candidate：
 
-- 两代trust-anchor指纹集合有交集时，当前每个CRL scope都必须仍存在；number不得下降；number
+- 两代trust authority指纹集合有交集时，当前每个CRL scope都必须仍存在；number不得下降；number
   相同则完整CRL摘要必须相同；number上升可新增撤销项；
 - trust集合完全不相交时视为完整CA切换，旧CRL scope可移除；新trust set如果配置CRL，仍须通过
   本代全部激活检查；

@@ -9,6 +9,7 @@ use tokio_rustls::rustls::{RootCertStore, ServerConfig};
 
 use crate::{
     MAXIMUM_CA_CERTIFICATES, MAXIMUM_CERTIFICATE_CHAIN, TlsError, TlsErrorKind, TransportTlsMode,
+    revocation::{RevocationState, unix_time_now},
 };
 
 pub struct TlsMaterial<'a> {
@@ -34,6 +35,19 @@ pub fn build_server_config(
     mode: TransportTlsMode,
     material: TlsMaterial<'_>,
 ) -> Result<Arc<ServerConfig>, TlsError> {
+    Ok(build_server_material(mode, material, unix_time_now()?)?.server_config)
+}
+
+pub(crate) struct ServerMaterial {
+    pub(crate) server_config: Arc<ServerConfig>,
+    pub(crate) revocation: RevocationState,
+}
+
+pub(crate) fn build_server_material(
+    mode: TransportTlsMode,
+    material: TlsMaterial<'_>,
+    now: u64,
+) -> Result<ServerMaterial, TlsError> {
     let certificates = parse_certificates(
         material.certificate_chain_pem,
         MAXIMUM_CERTIFICATE_CHAIN,
@@ -50,7 +64,7 @@ pub fn build_server_config(
     let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(keys.remove(0).1));
     let builder =
         ServerConfig::builder_with_protocol_versions(&[&tokio_rustls::rustls::version::TLS13]);
-    let mut server = match mode {
+    let (server, revocation) = match mode {
         TransportTlsMode::Server => {
             if material.client_ca_pem.is_some() || material.client_crl_pem.is_some() {
                 return Err(TlsError::new(
@@ -58,9 +72,12 @@ pub fn build_server_config(
                     "server TLS mode cannot contain client trust material",
                 ));
             }
-            builder
-                .with_no_client_auth()
-                .with_single_cert(certificates, key)
+            (
+                builder
+                    .with_no_client_auth()
+                    .with_single_cert(certificates, key),
+                RevocationState::default(),
+            )
         }
         TransportTlsMode::MutualSpiffe => {
             let ca = material.client_ca_pem.ok_or_else(|| {
@@ -75,15 +92,16 @@ pub fn build_server_config(
                 TlsErrorKind::Trust,
                 "client trust anchors are invalid",
             )?;
+            let crls = material.client_crl_pem.map(parse_crls).transpose()?;
+            let revocation = RevocationState::build(&roots, crls.as_deref().unwrap_or(&[]), now)?;
             let mut store = RootCertStore::empty();
-            for root in roots {
-                store.add(root).map_err(|_| {
+            for root in &roots {
+                store.add(root.clone()).map_err(|_| {
                     TlsError::new(TlsErrorKind::Trust, "client trust anchors are invalid")
                 })?;
             }
             let mut verifier = WebPkiClientVerifier::builder(Arc::new(store));
-            if let Some(crl) = material.client_crl_pem {
-                let crls = parse_crls(crl)?;
+            if let Some(crls) = crls {
                 verifier = verifier.with_crls(crls).enforce_revocation_expiration();
             }
             let verifier = verifier.build().map_err(|_| {
@@ -92,12 +110,15 @@ pub fn build_server_config(
                     "client certificate verifier is invalid",
                 )
             })?;
-            builder
-                .with_client_cert_verifier(verifier)
-                .with_single_cert(certificates, key)
+            (
+                builder
+                    .with_client_cert_verifier(verifier)
+                    .with_single_cert(certificates, key),
+                revocation,
+            )
         }
-    }
-    .map_err(|_| {
+    };
+    let mut server = server.map_err(|_| {
         TlsError::new(
             TlsErrorKind::Certificate,
             "server certificate and private key are invalid",
@@ -105,7 +126,10 @@ pub fn build_server_config(
     })?;
     server.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     server.max_early_data_size = 0;
-    Ok(Arc::new(server))
+    Ok(ServerMaterial {
+        server_config: Arc::new(server),
+        revocation,
+    })
 }
 
 fn parse_certificates(
