@@ -67,3 +67,17 @@ MCP的一致CA/client-cert/key/server-name接入及同daemon production E2E已�
 ARM64交叉只证明可编译，不替代原生ARM64运行。原生x86-64与原生ARM64的功能/性能、至少24小时
 证书/CA/CRL/绑定轮换、完整软件L3、渗透、外部证书签发/KMS/审计和全产品长稳保持开放。正在运行
 的OIDC持续失败认证使用更早的冻结源码，只验证出站身份公钥路径，不能移记为本入站TLS证据。
+
+## ADR-0517实现候选与预检
+
+2026-10-15已按[ADR-0517](adr/0517-inbound-tls-lifetime-admission-and-load-gate.md)完成模块化实现：
+连接配置与跨字段不变量、Linux open-file余量和listener有效硬上限、全局/快照/per-IP准入、贯穿
+HTTP生命周期的I/O owner、取消安全握手终态、连接/握手/队列守恒指标，以及共通PID资源采样与
+持久盘production负载runner。`transport-tls`当前19项单测通过，严格Clippy通过。
+
+非认证预检在本机持久`ext2/ext3`文件系统、production profile上以每场景32次通过：32次静默
+连接全部timeout、32次畸形TLS和32次不受信客户端证书全部归为handshake failure、32次已认证
+空闲连接压力全部由per-IP准入拒绝；最终`activeConnections=1`仅为既有metrics keep-alive，
+`activeHandshakes=queuedConnections=metricContractFailures=0`，FD 13→13、线程33→34、RSS
+21,356,544→22,937,600字节，HWM增量1,581,056字节。该结果只证明runner shape和产品路径可用，
+`certified=false`，不能替代四场景各10,000次的干净源码正式门禁。

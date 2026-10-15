@@ -40,6 +40,24 @@ pub struct HandshakeLimits {
     accepted_queue: usize,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ConnectionLimits {
+    maximum_concurrent: usize,
+    maximum_per_ip: usize,
+}
+
+impl ConnectionLimits {
+    #[must_use]
+    pub const fn maximum_concurrent(self) -> usize {
+        self.maximum_concurrent
+    }
+
+    #[must_use]
+    pub const fn maximum_per_ip(self) -> usize {
+        self.maximum_per_ip
+    }
+}
+
 impl HandshakeLimits {
     #[must_use]
     pub const fn timeout(self) -> Duration {
@@ -109,6 +127,7 @@ pub struct TransportTlsConfig {
     client_crl_file: Option<PathBuf>,
     trust_domains: BTreeSet<String>,
     bindings: BTreeMap<SpiffeId, BindingConfig>,
+    connections: ConnectionLimits,
     handshake: HandshakeLimits,
 }
 
@@ -130,6 +149,7 @@ impl fmt::Debug for TransportTlsConfig {
             )
             .field("trust_domain_count", &self.trust_domains.len())
             .field("binding_count", &self.bindings.len())
+            .field("connections", &self.connections)
             .field("handshake", &self.handshake)
             .finish()
     }
@@ -160,7 +180,15 @@ impl TransportTlsConfig {
         if let Some(path) = &raw.client_crl_file {
             validate_path(path)?;
         }
+        let connections = validate_connections(raw.connections)?;
         let handshake = validate_handshake(raw.handshake)?;
+        if handshake.maximum_concurrent() > connections.maximum_concurrent()
+            || handshake.accepted_queue() > connections.maximum_concurrent()
+        {
+            return Err(configuration(
+                "TLS handshake limits cannot exceed the connection limit",
+            ));
+        }
         let mode = match raw.mode {
             RawMode::Server => TransportTlsMode::Server,
             RawMode::MutualSpiffe => TransportTlsMode::MutualSpiffe,
@@ -203,6 +231,7 @@ impl TransportTlsConfig {
             client_crl_file: raw.client_crl_file,
             trust_domains,
             bindings,
+            connections,
             handshake,
         })
     }
@@ -251,6 +280,11 @@ impl TransportTlsConfig {
     pub const fn handshake(&self) -> HandshakeLimits {
         self.handshake
     }
+
+    #[must_use]
+    pub const fn connections(&self) -> ConnectionLimits {
+        self.connections
+    }
 }
 
 #[derive(Deserialize)]
@@ -269,6 +303,8 @@ struct RawConfig {
     trust_domains: Vec<String>,
     #[serde(default)]
     bindings: Vec<RawBinding>,
+    #[serde(default)]
+    connections: RawConnections,
     #[serde(default)]
     handshake: RawHandshake,
 }
@@ -302,6 +338,24 @@ struct RawHandshake {
     accepted_queue: usize,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RawConnections {
+    #[serde(default = "default_maximum_connections")]
+    maximum_concurrent: usize,
+    #[serde(default = "default_maximum_connections_per_ip")]
+    maximum_per_ip: usize,
+}
+
+impl Default for RawConnections {
+    fn default() -> Self {
+        Self {
+            maximum_concurrent: default_maximum_connections(),
+            maximum_per_ip: default_maximum_connections_per_ip(),
+        }
+    }
+}
+
 impl Default for RawHandshake {
     fn default() -> Self {
         Self {
@@ -322,6 +376,27 @@ const fn default_maximum_concurrent() -> usize {
 
 const fn default_accepted_queue() -> usize {
     256
+}
+
+const fn default_maximum_connections() -> usize {
+    512
+}
+
+const fn default_maximum_connections_per_ip() -> usize {
+    128
+}
+
+fn validate_connections(raw: RawConnections) -> Result<ConnectionLimits, TlsError> {
+    if !(1..=4_096).contains(&raw.maximum_concurrent)
+        || !(1..=4_096).contains(&raw.maximum_per_ip)
+        || raw.maximum_per_ip > raw.maximum_concurrent
+    {
+        return Err(boundary("TLS connection limits are invalid"));
+    }
+    Ok(ConnectionLimits {
+        maximum_concurrent: raw.maximum_concurrent,
+        maximum_per_ip: raw.maximum_per_ip,
+    })
 }
 
 fn validate_handshake(raw: RawHandshake) -> Result<HandshakeLimits, TlsError> {
@@ -476,6 +551,8 @@ mod tests {
         assert_eq!(parsed.mode(), TransportTlsMode::Server);
         assert_eq!(parsed.handshake().timeout(), Duration::from_secs(5));
         assert_eq!(parsed.handshake().maximum_concurrent(), 256);
+        assert_eq!(parsed.connections().maximum_concurrent(), 512);
+        assert_eq!(parsed.connections().maximum_per_ip(), 128);
         assert!(
             TransportTlsConfig::from_json(
                 &config("server", r#", "clientCaFile":"/run/tls/ca.pem""#),
@@ -530,6 +607,16 @@ mod tests {
             r#", "handshake":{"acceptedQueue":0}"#,
         ] {
             assert!(TransportTlsConfig::from_json(&config("server", handshake), |_| true).is_err());
+        }
+        for limits in [
+            r#", "connections":{"maximumConcurrent":0}"#,
+            r#", "connections":{"maximumPerIp":4097}"#,
+            r#", "connections":{"maximumConcurrent":2,"maximumPerIp":3}"#,
+            r#", "connections":{"unknown":1}"#,
+            r#", "connections":{"maximumConcurrent":2}, "handshake":{"maximumConcurrent":3}"#,
+            r#", "connections":{"maximumConcurrent":2}, "handshake":{"acceptedQueue":3}"#,
+        ] {
+            assert!(TransportTlsConfig::from_json(&config("server", limits), |_| true).is_err());
         }
     }
 }

@@ -61,6 +61,10 @@ pub fn tls_configuration(root: &Path, generation: u64) -> Vec<u8> {
             "subjects":["agent-a"],
             "actions":["metrics.read"]
         }],
+        "connections":{
+            "maximumConcurrent":32,
+            "maximumPerIp":16
+        },
         "handshake":{
             "timeoutMillis":1000,
             "maximumConcurrent":8,
@@ -77,6 +81,10 @@ pub fn server_tls_configuration(root: &Path, generation: u64) -> Vec<u8> {
         "mode":"server",
         "certificateChainFile":root.join("server.pem").to_str().expect("UTF-8 path"),
         "privateKeyFile":root.join("server.key").to_str().expect("UTF-8 path"),
+        "connections":{
+            "maximumConcurrent":32,
+            "maximumPerIp":16
+        },
         "handshake":{
             "timeoutMillis":1000,
             "maximumConcurrent":8,

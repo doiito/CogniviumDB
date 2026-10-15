@@ -12,10 +12,11 @@ use axum::{
     response::Response,
     serve::{IncomingStream, Listener},
 };
-use cognivium_transport_tls::{ReloadableTls, TlsIncoming, TransportSession};
+use cognivium_transport_tls::{
+    GovernedTlsConnection, ReloadableTls, TlsIncoming, TransportSession,
+};
 use cogniviumdb::api::HotRouter;
-use tokio::net::{TcpListener, TcpStream};
-use tokio_rustls::server::TlsStream;
+use tokio::net::TcpListener;
 use tower::Service;
 
 #[derive(Debug, Clone)]
@@ -30,7 +31,7 @@ struct TlsListener {
 }
 
 impl Listener for TlsListener {
-    type Io = TlsStream<TcpStream>;
+    type Io = GovernedTlsConnection;
     type Addr = TlsConnectionInfo;
 
     async fn accept(&mut self) -> (Self::Io, Self::Addr) {

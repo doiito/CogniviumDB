@@ -10,9 +10,9 @@ use tokio::sync::Semaphore;
 use tokio_rustls::rustls::{ServerConfig, pki_types::CertificateDer};
 
 use crate::{
-    HandshakeLimits, TlsError, TlsErrorKind, TlsMaterial, TransportPolicy, TransportPolicyDenial,
-    TransportSession, TransportTlsConfig, TransportTlsMode, build_server_config,
-    extract_workload_identity,
+    ConnectionLimits, HandshakeLimits, TlsError, TlsErrorKind, TlsMaterial, TransportPolicy,
+    TransportPolicyDenial, TransportSession, TransportTlsConfig, TransportTlsMode,
+    build_server_config, extract_workload_identity,
 };
 
 pub struct TransportSnapshot {
@@ -22,6 +22,8 @@ pub struct TransportSnapshot {
     server_config: Arc<ServerConfig>,
     policy: TransportPolicy,
     trust_domains: std::collections::BTreeSet<String>,
+    connections: ConnectionLimits,
+    connection_permits: Arc<Semaphore>,
     handshake: HandshakeLimits,
     handshake_permits: Arc<Semaphore>,
 }
@@ -33,6 +35,7 @@ impl fmt::Debug for TransportSnapshot {
             .field("generation", &self.generation)
             .field("composite_digest", &"[REDACTED]")
             .field("mode", &self.mode)
+            .field("connections", &self.connections)
             .field("handshake", &self.handshake)
             .finish_non_exhaustive()
     }
@@ -44,6 +47,9 @@ impl TransportSnapshot {
         material: TlsMaterial<'_>,
         composite_digest: [u8; 32],
     ) -> Result<Self, TlsError> {
+        crate::process_limit::validate_open_file_capacity(
+            config.connections().maximum_concurrent(),
+        )?;
         let server_config = build_server_config(config.mode(), material)?;
         Ok(Self {
             generation: config.generation(),
@@ -52,6 +58,8 @@ impl TransportSnapshot {
             server_config,
             policy: TransportPolicy::from_config(config),
             trust_domains: config.trust_domains().clone(),
+            connections: config.connections(),
+            connection_permits: Arc::new(Semaphore::new(config.connections().maximum_concurrent())),
             handshake: config.handshake(),
             handshake_permits: Arc::new(Semaphore::new(config.handshake().maximum_concurrent())),
         })
@@ -75,6 +83,18 @@ impl TransportSnapshot {
     #[must_use]
     pub const fn handshake(&self) -> HandshakeLimits {
         self.handshake
+    }
+
+    #[must_use]
+    pub const fn connections(&self) -> ConnectionLimits {
+        self.connections
+    }
+
+    pub(crate) fn try_connection_permit(&self) -> Result<OwnedSemaphorePermit, ()> {
+        self.connection_permits
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| ())
     }
 
     pub(crate) fn try_handshake_permit(&self) -> Result<OwnedSemaphorePermit, ()> {
@@ -134,6 +154,11 @@ impl TransportSnapshotLease {
 #[derive(Debug, Default)]
 pub(crate) struct TransportMetrics {
     tcp_accepted: AtomicU64,
+    connections_admitted: AtomicU64,
+    connections_closed: AtomicU64,
+    connections_overloaded: AtomicU64,
+    connections_per_peer_rejected: AtomicU64,
+    connections_unavailable: AtomicU64,
     handshake_started: AtomicU64,
     handshake_succeeded: AtomicU64,
     handshake_failed: AtomicU64,
@@ -141,6 +166,7 @@ pub(crate) struct TransportMetrics {
     handshake_overloaded: AtomicU64,
     accepted_queue_rejected: AtomicU64,
     identity_rejected: AtomicU64,
+    handshake_cancelled: AtomicU64,
     authorization_attempts: AtomicU64,
     authorization_succeeded: AtomicU64,
     authorization_denied: AtomicU64,
@@ -148,7 +174,13 @@ pub(crate) struct TransportMetrics {
     stale_sessions: AtomicU64,
     active_handshakes: AtomicUsize,
     peak_active_handshakes: AtomicUsize,
+    active_connections: AtomicUsize,
+    peak_active_connections: AtomicUsize,
+    active_peers: AtomicUsize,
+    peak_active_peers: AtomicUsize,
     queued_connections: AtomicUsize,
+    peak_queued_connections: AtomicUsize,
+    metric_contract_failures: AtomicU64,
     reload_successes: AtomicU64,
     reload_failures: AtomicU64,
 }
@@ -157,6 +189,11 @@ pub(crate) struct TransportMetrics {
 #[serde(rename_all = "camelCase")]
 pub struct TransportMetricSnapshot {
     pub tcp_accepted: u64,
+    pub connections_admitted: u64,
+    pub connections_closed: u64,
+    pub connections_overloaded: u64,
+    pub connections_per_peer_rejected: u64,
+    pub connections_unavailable: u64,
     pub handshake_started: u64,
     pub handshake_succeeded: u64,
     pub handshake_failed: u64,
@@ -164,6 +201,7 @@ pub struct TransportMetricSnapshot {
     pub handshake_overloaded: u64,
     pub accepted_queue_rejected: u64,
     pub identity_rejected: u64,
+    pub handshake_cancelled: u64,
     pub authorization_attempts: u64,
     pub authorization_succeeded: u64,
     pub authorization_denied: u64,
@@ -171,7 +209,13 @@ pub struct TransportMetricSnapshot {
     pub stale_sessions: u64,
     pub active_handshakes: usize,
     pub peak_active_handshakes: usize,
+    pub active_connections: usize,
+    pub peak_active_connections: usize,
+    pub active_peers: usize,
+    pub peak_active_peers: usize,
     pub queued_connections: usize,
+    pub peak_queued_connections: usize,
+    pub metric_contract_failures: u64,
     pub configuration_generation: u64,
     pub configuration_reload_successes: u64,
     pub configuration_reload_failures: u64,
@@ -299,6 +343,11 @@ impl ReloadableTls {
             .unwrap_or_else(|_| (self.generation.load(Ordering::Acquire), false));
         TransportMetricSnapshot {
             tcp_accepted: load(&self.metrics.tcp_accepted),
+            connections_admitted: load(&self.metrics.connections_admitted),
+            connections_closed: load(&self.metrics.connections_closed),
+            connections_overloaded: load(&self.metrics.connections_overloaded),
+            connections_per_peer_rejected: load(&self.metrics.connections_per_peer_rejected),
+            connections_unavailable: load(&self.metrics.connections_unavailable),
             handshake_started: load(&self.metrics.handshake_started),
             handshake_succeeded: load(&self.metrics.handshake_succeeded),
             handshake_failed: load(&self.metrics.handshake_failed),
@@ -306,6 +355,7 @@ impl ReloadableTls {
             handshake_overloaded: load(&self.metrics.handshake_overloaded),
             accepted_queue_rejected: load(&self.metrics.accepted_queue_rejected),
             identity_rejected: load(&self.metrics.identity_rejected),
+            handshake_cancelled: load(&self.metrics.handshake_cancelled),
             authorization_attempts: load(&self.metrics.authorization_attempts),
             authorization_succeeded: load(&self.metrics.authorization_succeeded),
             authorization_denied: load(&self.metrics.authorization_denied),
@@ -313,7 +363,13 @@ impl ReloadableTls {
             stale_sessions: load(&self.metrics.stale_sessions),
             active_handshakes: self.metrics.active_handshakes.load(Ordering::Relaxed),
             peak_active_handshakes: self.metrics.peak_active_handshakes.load(Ordering::Relaxed),
+            active_connections: self.metrics.active_connections.load(Ordering::Relaxed),
+            peak_active_connections: self.metrics.peak_active_connections.load(Ordering::Relaxed),
+            active_peers: self.metrics.active_peers.load(Ordering::Relaxed),
+            peak_active_peers: self.metrics.peak_active_peers.load(Ordering::Relaxed),
             queued_connections: self.metrics.queued_connections.load(Ordering::Relaxed),
+            peak_queued_connections: self.metrics.peak_queued_connections.load(Ordering::Relaxed),
+            metric_contract_failures: load(&self.metrics.metric_contract_failures),
             configuration_generation: generation,
             configuration_reload_successes: load(&self.metrics.reload_successes),
             configuration_reload_failures: load(&self.metrics.reload_failures),
@@ -349,11 +405,7 @@ impl TransportMetrics {
         update_peak(&self.peak_active_handshakes, active);
     }
     pub(crate) fn handshake_finished(&self) {
-        let _ =
-            self.active_handshakes
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
-                    Some(value.saturating_sub(1))
-                });
+        self.decrement_active(&self.active_handshakes);
     }
     pub(crate) fn handshake_succeeded(&self) {
         increment(&self.handshake_succeeded);
@@ -373,19 +425,72 @@ impl TransportMetrics {
     pub(crate) fn identity_rejected(&self) {
         increment(&self.identity_rejected);
     }
-    pub(crate) fn try_queue(&self, maximum: usize) -> bool {
-        self.queued_connections
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
-                (value < maximum).then_some(value + 1)
-            })
-            .is_ok()
+    pub(crate) fn handshake_cancelled(&self) {
+        increment(&self.handshake_cancelled);
     }
-    pub(crate) fn dequeue(&self) {
-        let _ =
+    pub(crate) fn connection_admitted(&self) {
+        increment(&self.connections_admitted);
+        let active = self
+            .active_connections
+            .fetch_add(1, Ordering::Relaxed)
+            .saturating_add(1);
+        update_peak(&self.peak_active_connections, active);
+    }
+    pub(crate) fn connection_closed(&self) {
+        if self.decrement_active(&self.active_connections) {
+            increment(&self.connections_closed);
+        }
+    }
+    pub(crate) fn connection_overloaded(&self) {
+        increment(&self.connections_overloaded);
+    }
+    pub(crate) fn connection_per_peer_rejected(&self) {
+        increment(&self.connections_per_peer_rejected);
+    }
+    pub(crate) fn connection_unavailable(&self) {
+        increment(&self.connections_unavailable);
+    }
+    pub(crate) fn peer_opened(&self) {
+        let active = self
+            .active_peers
+            .fetch_add(1, Ordering::Relaxed)
+            .saturating_add(1);
+        update_peak(&self.peak_active_peers, active);
+    }
+    pub(crate) fn peer_closed(&self) {
+        self.decrement_active(&self.active_peers);
+    }
+    pub(crate) fn contract_failure(&self) {
+        increment(&self.metric_contract_failures);
+    }
+    pub(crate) fn try_queue(&self, maximum: usize) -> bool {
+        let previous =
             self.queued_connections
                 .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
-                    Some(value.saturating_sub(1))
+                    (value < maximum).then_some(value + 1)
                 });
+        if let Ok(previous) = previous {
+            update_peak(&self.peak_queued_connections, previous.saturating_add(1));
+            true
+        } else {
+            false
+        }
+    }
+    pub(crate) fn dequeue(&self) {
+        self.decrement_active(&self.queued_connections);
+    }
+    fn decrement_active(&self, counter: &AtomicUsize) -> bool {
+        if counter
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+                value.checked_sub(1)
+            })
+            .is_ok()
+        {
+            true
+        } else {
+            increment(&self.metric_contract_failures);
+            false
+        }
     }
 }
 

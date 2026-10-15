@@ -77,6 +77,30 @@ impl Daemon {
         );
     }
 
+    #[allow(dead_code)]
+    pub fn check_running(&mut self) -> Result<(), String> {
+        let child = self
+            .child
+            .as_mut()
+            .ok_or_else(|| "daemon has already stopped".to_owned())?;
+        match child.try_wait() {
+            Ok(None) => Ok(()),
+            Ok(Some(status)) => Err(format!(
+                "daemon exited early with {status}: {}",
+                self.log_text()
+            )),
+            Err(error) => Err(format!("inspect daemon process: {error}")),
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn pid(&self) -> u32 {
+        self.child
+            .as_ref()
+            .expect("daemon has not been stopped")
+            .id()
+    }
+
     pub fn stop(&mut self) {
         let mut child = self.child.take().expect("daemon has not been stopped");
         kill_process(Pid::from_child(&child), Signal::TERM).expect("signal daemon");

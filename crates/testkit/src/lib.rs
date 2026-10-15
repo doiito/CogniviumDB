@@ -6,6 +6,7 @@ pub mod diagnostics;
 pub mod fault;
 pub mod phase;
 pub mod process;
+pub mod process_resource;
 pub mod signed_token;
 pub mod syscall_audit;
 pub mod wal_fixture;

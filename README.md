@@ -401,6 +401,10 @@ UTF-8路径、非符号链接普通文件和精确`0400`或`0600`权限：
     "subjects": ["agent-a"],
     "actions": ["knowledge.read", "metrics.read"]
   }],
+  "connections": {
+    "maximumConcurrent": 512,
+    "maximumPerIp": 128
+  },
   "handshake": {
     "timeoutMillis": 5000,
     "maximumConcurrent": 256,
@@ -434,6 +438,13 @@ curl --fail --cacert /run/secrets/cognivium-server-ca.pem \
 URI SAN；CN、DNS SAN、socket地址和HTTP身份header均不参与工作负载授权。证书绑定只收窄
 Bearer已授予的tenant、subject和action。仅需服务端认证时可设`mode`为`server`并省略
 `clientCaFile`、`trustDomains`和`bindings`，但该模式不提供工作负载身份。
+
+`connections`限制从TCP accept到HTTP/1.1或HTTP/2连接销毁的完整生命周期，而非只限制TLS
+握手；`maximumConcurrent`和`maximumPerIp`均为1～4,096，后者不得超过前者。握手并发和成功
+队列也不得超过总连接上限。Linux会为数据库、日志和管理操作保留256个open-file额度，并把跨
+热更新代次的listener总连接数限制在`min(4,096, soft nofile - 256)`内；额度不足或
+`/proc/self/limits`不可解析时拒绝启动/激活。反向代理或NAT会让多个客户端共享来源IP，部署时应
+按拓扑显式设置per-IP上限，但它不能替代内核backlog、网络速率限制或上游DDoS防护。
 
 轮换时先以新文件名写入并同步证书、私钥、CA/CRL，最后以更高非零`generation`原子替换配置
 根并同步父目录。任一候选失败会拒绝新握手、令readiness与业务失败关闭；liveness仍反映进程

@@ -2,27 +2,27 @@ use std::{net::SocketAddr, sync::Arc};
 
 use tokio::{
     net::{TcpListener, TcpStream},
-    sync::{Semaphore, mpsc},
+    sync::mpsc,
     task::JoinHandle,
     time::timeout,
 };
-use tokio_rustls::{TlsAcceptor, server::TlsStream};
+use tokio_rustls::TlsAcceptor;
 
-use crate::{ReloadableTls, TransportSession};
+use crate::admission::{AdmissionFailure, ConnectionAdmission, ListenerAdmission};
+use crate::{GovernedTlsConnection, ReloadableTls, TransportSession};
 
-const HARD_MAXIMUM_HANDSHAKES: usize = 4_096;
 const HARD_ACCEPTED_QUEUE: usize = 4_096;
 
 #[derive(Debug)]
 pub struct AcceptedTlsConnection {
-    stream: TlsStream<TcpStream>,
+    stream: GovernedTlsConnection,
     remote_address: SocketAddr,
     session: TransportSession,
 }
 
 impl AcceptedTlsConnection {
     #[must_use]
-    pub fn into_parts(self) -> (TlsStream<TcpStream>, SocketAddr, TransportSession) {
+    pub fn into_parts(self) -> (GovernedTlsConnection, SocketAddr, TransportSession) {
         (self.stream, self.remote_address, self.session)
     }
 }
@@ -40,8 +40,11 @@ impl TlsIncoming {
         let local_address = listener.local_addr()?;
         let (sender, receiver) = mpsc::channel(HARD_ACCEPTED_QUEUE);
         let task_controller = controller.clone();
+        let connection_capacity = crate::process_limit::connection_capacity()
+            .map_err(|error| std::io::Error::other(error.to_string()))?;
+        let admission = ListenerAdmission::new(connection_capacity);
         let task = tokio::spawn(async move {
-            accept_loop(listener, sender, task_controller).await;
+            accept_loop(listener, sender, task_controller, admission).await;
         });
         Ok(Self {
             receiver,
@@ -79,8 +82,8 @@ async fn accept_loop(
     listener: TcpListener,
     sender: mpsc::Sender<AcceptedTlsConnection>,
     controller: Arc<ReloadableTls>,
+    admission: ListenerAdmission,
 ) {
-    let global_permits = Arc::new(Semaphore::new(HARD_MAXIMUM_HANDSHAKES));
     let mut tasks = tokio::task::JoinSet::new();
     loop {
         tokio::select! {
@@ -95,11 +98,23 @@ async fn accept_loop(
                 };
                 controller.metric_sink().tcp_accepted();
                 let Ok(snapshot) = controller.lease() else {
+                    controller.metric_sink().connection_unavailable();
                     continue;
                 };
-                let Ok(global_permit) = global_permits.clone().try_acquire_owned() else {
-                    controller.metric_sink().handshake_overloaded();
-                    continue;
+                let connection = match admission.try_admit(
+                    controller.clone(),
+                    snapshot.snapshot(),
+                    remote_address.ip(),
+                ) {
+                    Ok(connection) => connection,
+                    Err(AdmissionFailure::Overloaded) => {
+                        controller.metric_sink().connection_overloaded();
+                        continue;
+                    }
+                    Err(AdmissionFailure::PerPeer) => {
+                        controller.metric_sink().connection_per_peer_rejected();
+                        continue;
+                    }
                 };
                 let Ok(snapshot_permit) = snapshot.snapshot().try_handshake_permit() else {
                     controller.metric_sink().handshake_overloaded();
@@ -108,9 +123,16 @@ async fn accept_loop(
                 let sender = sender.clone();
                 let controller = controller.clone();
                 tasks.spawn(async move {
-                    let _global_permit = global_permit;
                     let _snapshot_permit = snapshot_permit;
-                    run_handshake(stream, remote_address, snapshot, sender, controller).await;
+                    run_handshake(
+                        stream,
+                        remote_address,
+                        snapshot,
+                        sender,
+                        controller,
+                        connection,
+                    )
+                    .await;
                 });
             }
         }
@@ -123,10 +145,10 @@ async fn run_handshake(
     snapshot: crate::TransportSnapshotLease,
     sender: mpsc::Sender<AcceptedTlsConnection>,
     controller: Arc<ReloadableTls>,
+    connection: ConnectionAdmission,
 ) {
     let metrics = controller.metric_sink();
-    metrics.handshake_started();
-    let _active = ActiveHandshake(metrics);
+    let mut active = ActiveHandshake::new(metrics);
     let _ = stream.set_nodelay(true);
     let acceptor = TlsAcceptor::from(snapshot.snapshot().server_config());
     let accepted = timeout(
@@ -136,11 +158,11 @@ async fn run_handshake(
     .await;
     let stream = match accepted {
         Err(_) => {
-            metrics.handshake_timed_out();
+            active.complete(HandshakeOutcome::TimedOut);
             return;
         }
         Ok(Err(_)) => {
-            metrics.handshake_failed();
+            active.complete(HandshakeOutcome::Failed);
             return;
         }
         Ok(Ok(stream)) => stream,
@@ -151,33 +173,73 @@ async fn run_handshake(
     {
         Ok(session) => session,
         Err(_) => {
-            metrics.identity_rejected();
+            active.complete(HandshakeOutcome::IdentityRejected);
             return;
         }
     };
     if !metrics.try_queue(snapshot.snapshot().handshake().accepted_queue()) {
-        metrics.queue_rejected();
+        active.complete(HandshakeOutcome::QueueRejected);
         return;
     }
     let connection = AcceptedTlsConnection {
-        stream,
+        stream: GovernedTlsConnection::new(stream, connection),
         remote_address,
         session,
     };
     match sender.try_send(connection) {
-        Ok(()) => metrics.handshake_succeeded(),
+        Ok(()) => active.complete(HandshakeOutcome::Succeeded),
         Err(_) => {
             metrics.dequeue();
-            metrics.queue_rejected();
+            active.complete(HandshakeOutcome::QueueRejected);
         }
     }
 }
 
-struct ActiveHandshake<'a>(&'a crate::snapshot::TransportMetrics);
+#[derive(Debug, Clone, Copy)]
+enum HandshakeOutcome {
+    Succeeded,
+    Failed,
+    TimedOut,
+    IdentityRejected,
+    QueueRejected,
+}
+
+struct ActiveHandshake<'a> {
+    metrics: &'a crate::snapshot::TransportMetrics,
+    completed: bool,
+}
+
+impl<'a> ActiveHandshake<'a> {
+    fn new(metrics: &'a crate::snapshot::TransportMetrics) -> Self {
+        metrics.handshake_started();
+        Self {
+            metrics,
+            completed: false,
+        }
+    }
+
+    fn complete(&mut self, outcome: HandshakeOutcome) {
+        if self.completed {
+            self.metrics.contract_failure();
+            return;
+        }
+        match outcome {
+            HandshakeOutcome::Succeeded => self.metrics.handshake_succeeded(),
+            HandshakeOutcome::Failed => self.metrics.handshake_failed(),
+            HandshakeOutcome::TimedOut => self.metrics.handshake_timed_out(),
+            HandshakeOutcome::IdentityRejected => self.metrics.identity_rejected(),
+            HandshakeOutcome::QueueRejected => self.metrics.queue_rejected(),
+        }
+        self.completed = true;
+    }
+}
 
 impl Drop for ActiveHandshake<'_> {
     fn drop(&mut self) {
-        self.0.handshake_finished();
+        if !self.completed {
+            self.metrics.handshake_cancelled();
+        }
+        self.metrics.handshake_finished();
     }
 }
 
@@ -199,6 +261,10 @@ mod tests {
     }
 
     fn fixture(handshake: &str) -> Fixture {
+        fixture_with_connections(handshake, r#"{"maximumConcurrent":512,"maximumPerIp":128}"#)
+    }
+
+    fn fixture_with_connections(handshake: &str, connections: &str) -> Fixture {
         let config = TransportTlsConfig::from_json(
             format!(
                 r#"{{
@@ -207,6 +273,7 @@ mod tests {
                     "mode":"server",
                     "certificateChainFile":"/run/tls/server.pem",
                     "privateKeyFile":"/run/tls/server.key",
+                    "connections":{connections},
                     "handshake":{handshake}
                 }}"#
             )
@@ -263,18 +330,29 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        let (_, remote, session) = accepted.into_parts();
+        let (server_stream, remote, session) = accepted.into_parts();
         assert_eq!(remote.ip(), address.ip());
         assert_eq!(session.generation(), 1);
         assert!(!session.is_mutual_tls());
         handshake.await.unwrap();
         tokio::task::yield_now().await;
-        let metrics = fixture.controller.metrics();
+        let mut metrics = fixture.controller.metrics();
         assert_eq!(metrics.tcp_accepted, 1);
+        assert_eq!(metrics.connections_admitted, 1);
+        assert_eq!(metrics.connections_closed, 0);
+        assert_eq!(metrics.active_connections, 1);
+        assert_eq!(metrics.active_peers, 1);
         assert_eq!(metrics.handshake_started, 1);
         assert_eq!(metrics.handshake_succeeded, 1);
         assert_eq!(metrics.active_handshakes, 0);
         assert_eq!(metrics.queued_connections, 0);
+        drop(server_stream);
+        tokio::task::yield_now().await;
+        metrics = fixture.controller.metrics();
+        assert_eq!(metrics.connections_closed, 1);
+        assert_eq!(metrics.active_connections, 0);
+        assert_eq!(metrics.active_peers, 0);
+        assert_eq!(metrics.metric_contract_failures, 0);
     }
 
     #[tokio::test]
@@ -303,5 +381,134 @@ mod tests {
         let metrics = fixture.controller.metrics();
         assert_eq!(metrics.handshake_timed_out, 1);
         assert_eq!(metrics.active_handshakes, 0);
+        assert_eq!(metrics.connections_admitted, 2);
+        assert_eq!(metrics.connections_closed, 2);
+        assert_eq!(metrics.active_connections, 0);
+        assert_eq!(metrics.metric_contract_failures, 0);
+    }
+
+    #[tokio::test]
+    async fn per_peer_limit_rejects_before_handshake_and_recovers() {
+        let fixture = fixture_with_connections(
+            r#"{"timeoutMillis":1000,"maximumConcurrent":1,"acceptedQueue":1}"#,
+            r#"{"maximumConcurrent":2,"maximumPerIp":1}"#,
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let _incoming = TlsIncoming::new(listener, fixture.controller.clone()).unwrap();
+        let first = TcpStream::connect(address).await.unwrap();
+        for _ in 0..50 {
+            if fixture.controller.metrics().active_connections == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        let _second = TcpStream::connect(address).await.unwrap();
+        for _ in 0..50 {
+            if fixture.controller.metrics().connections_per_peer_rejected == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        let metrics = fixture.controller.metrics();
+        assert_eq!(metrics.tcp_accepted, 2);
+        assert_eq!(metrics.connections_admitted, 1);
+        assert_eq!(metrics.connections_per_peer_rejected, 1);
+        assert_eq!(metrics.handshake_started, 1);
+        drop(first);
+        for _ in 0..50 {
+            if fixture.controller.metrics().active_connections == 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        assert_eq!(fixture.controller.metrics().active_connections, 0);
+
+        let _third = TcpStream::connect(address).await.unwrap();
+        for _ in 0..50 {
+            if fixture.controller.metrics().connections_admitted == 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        assert_eq!(fixture.controller.metrics().connections_admitted, 2);
+    }
+
+    #[tokio::test]
+    async fn listener_shutdown_classifies_cancelled_handshake_and_releases_admission() {
+        let fixture = fixture(r#"{"timeoutMillis":1000,"maximumConcurrent":1,"acceptedQueue":1}"#);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let incoming = TlsIncoming::new(listener, fixture.controller.clone()).unwrap();
+        let _client = TcpStream::connect(address).await.unwrap();
+        for _ in 0..50 {
+            if fixture.controller.metrics().active_handshakes == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        drop(incoming);
+        for _ in 0..50 {
+            if fixture.controller.metrics().active_connections == 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        let metrics = fixture.controller.metrics();
+        assert_eq!(metrics.handshake_cancelled, 1);
+        assert_eq!(metrics.active_handshakes, 0);
+        assert_eq!(metrics.connections_admitted, 1);
+        assert_eq!(metrics.connections_closed, 1);
+        assert_eq!(metrics.active_connections, 0);
+        assert_eq!(metrics.active_peers, 0);
+        assert_eq!(metrics.metric_contract_failures, 0);
+    }
+
+    #[tokio::test]
+    async fn connection_capacity_and_unavailable_snapshot_classify_each_accept_once() {
+        let fixture = fixture_with_connections(
+            r#"{"timeoutMillis":1000,"maximumConcurrent":1,"acceptedQueue":1}"#,
+            r#"{"maximumConcurrent":1,"maximumPerIp":1}"#,
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let _incoming = TlsIncoming::new(listener, fixture.controller.clone()).unwrap();
+        let first = TcpStream::connect(address).await.unwrap();
+        for _ in 0..50 {
+            if fixture.controller.metrics().active_connections == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        let _second = TcpStream::connect(address).await.unwrap();
+        for _ in 0..50 {
+            if fixture.controller.metrics().connections_overloaded == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        assert!(fixture.controller.mark_unavailable());
+        let _third = TcpStream::connect(address).await.unwrap();
+        for _ in 0..50 {
+            if fixture.controller.metrics().connections_unavailable == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        drop(first);
+        for _ in 0..50 {
+            if fixture.controller.metrics().active_connections == 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        let metrics = fixture.controller.metrics();
+        assert_eq!(metrics.tcp_accepted, 3);
+        assert_eq!(metrics.connections_admitted, 1);
+        assert_eq!(metrics.connections_closed, 1);
+        assert_eq!(metrics.connections_overloaded, 1);
+        assert_eq!(metrics.connections_unavailable, 1);
+        assert_eq!(metrics.active_connections, 0);
+        assert_eq!(metrics.metric_contract_failures, 0);
     }
 }
