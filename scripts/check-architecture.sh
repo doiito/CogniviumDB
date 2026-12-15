@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 source ./scripts/lib/gates.sh
-require_gate_tools rg find grep sort wc cargo python3 rustc cut
+require_gate_tools rg find grep sort wc cargo python3 rustc cut sed
 
 max_source_lines=3000
 source_files="$(find src crates sdk scripts tests \
@@ -44,6 +44,13 @@ gate_reject_matches 'architecture violation: a foundation crate depends on a con
   crates/storage-delta/Cargo.toml \
   crates/scalar/Cargo.toml \
   crates/types/Cargo.toml \
+  crates/auth-token/Cargo.toml \
+  crates/policy/Cargo.toml \
+  crates/policy-floor/Cargo.toml \
+  crates/authenticated-map/Cargo.toml \
+  crates/credentials/Cargo.toml \
+  crates/private-file/Cargo.toml \
+  crates/transport-tls/Cargo.toml \
   crates/common/Cargo.toml \
   crates/page-codec/Cargo.toml \
   crates/membership/Cargo.toml \
@@ -57,6 +64,13 @@ gate_reject_matches 'architecture violation: a foundation crate depends on a con
 gate_reject_matches 'architecture violation: unsafe block in a safe foundation crate' \
   -n 'unsafe[[:space:]]*\{' \
   crates/common \
+  crates/credentials \
+  crates/private-file \
+  crates/policy-floor \
+  crates/authenticated-map \
+  crates/authenticated-map-storage \
+  crates/transport-tls \
+  crates/auth-token \
   crates/integer-codec \
   crates/page-codec \
   crates/membership \
@@ -95,6 +109,26 @@ gate_reject_matches 'architecture violation: unsafe block in a safe foundation c
   crates/backup-local \
   crates/recovery-pack-local
 
+gate_reject_matches 'architecture violation: signed token core depends on a network or application layer' \
+  -n '^(cogniviumdb|cognivium-client|reqwest|tokio|axum|actix-web)[[:space:]]*=' \
+  crates/auth-token/Cargo.toml
+
+gate_reject_matches 'architecture violation: credential core depends on a network or application layer' \
+  -n '^(cogniviumdb|cognivium-client|reqwest|tokio|axum|actix-web)[[:space:]]*=' \
+  crates/credentials/Cargo.toml
+
+gate_reject_matches 'architecture violation: private-file core depends on a network or application layer' \
+  -n '^(cogniviumdb|cognivium-client|cognivium-mcp|reqwest|tokio|axum|actix-web)[[:space:]]*=' \
+  crates/private-file/Cargo.toml
+
+gate_reject_matches 'architecture violation: policy floor core depends on a network or application layer' \
+  -n '^(cogniviumdb|cognivium-client|cognivium-mcp|reqwest|tokio|axum|actix-web)[[:space:]]*=' \
+  crates/policy-floor/Cargo.toml
+
+gate_reject_matches 'architecture violation: transport TLS core depends on an application or HTTP client layer' \
+  -n '^(cogniviumdb|cognivium-client|cognivium-mcp|reqwest|axum|actix-web)[[:space:]]*=' \
+  crates/transport-tls/Cargo.toml
+
 gate_reject_matches 'architecture violation: sparse document reuse must remain producer-neutral' \
   -n 'cognivium-learned-sparse-fastembed|cognivium-learned-sparse-model|cognivium-storage-|^ort[[:space:]]*=|^fastembed[[:space:]]*=' \
   crates/learned-sparse-cache/Cargo.toml
@@ -102,17 +136,52 @@ gate_reject_matches 'architecture violation: sparse document reuse must remain p
 gate_reject_matches 'architecture violation: retention logical API depends on a physical implementation' \
   -n 'cognivium[-_](retention[-_](paged|runtime|catalog)|index[-_]api|page[-_]codec|persistent[-_]map|external[-_]sort)' \
   crates/retention-api/Cargo.toml crates/retention-api/src
+gate_reject_matches 'architecture violation: retention control contract depends on an implementation' \
+  -n 'cognivium[-_](retention[-_](paged|runtime|catalog)|index[-_]api|storage|page[-_]codec|persistent[-_]map|external[-_]sort)' \
+  crates/retention-control-api/Cargo.toml crates/retention-control-api/src
 gate_reject_matches 'architecture violation: pure retention projection depends on a physical implementation' \
   -n 'cognivium_retention_paged|cognivium_persistent_map|cognivium_page_codec' \
   src/engine/retention_projection/source.rs src/engine/retention_projection/delta.rs \
-  src/engine/retention_projection/catch_up.rs src/engine/retention_projection/capture.rs
+  src/engine/retention_projection/catch_up.rs src/engine/retention_projection/catch_up \
+  src/engine/retention_projection/capture.rs
 
 gate_reject_matches 'architecture violation: retention runtime depends on a physical implementation or catalog' \
   -n 'cognivium[-_](retention[-_](paged|catalog)|page[-_]codec|persistent[-_]map|storage[-_]local)' \
   crates/retention-runtime/Cargo.toml crates/retention-runtime/src
 gate_reject_matches 'architecture violation: retention Engine state/config/open must use the factory SPI' \
   -n 'cognivium_retention_paged|PagedRetention' \
-  src/engine/retention_runtime/state.rs src/engine/retention_runtime/config.rs src/engine/retention_runtime/open.rs
+  src/engine/retention_runtime/state.rs src/engine/retention_runtime/config.rs \
+  src/engine/retention_runtime/open.rs src/engine/retention_runtime/candidate.rs \
+  src/engine/retention_runtime/state/refresh.rs
+
+gate_reject_matches 'architecture violation: catch-up bypasses candidate/provider lifecycle SPI' \
+  -n 'cognivium_retention_paged|PagedRetention|LocalArtifactStore|std::fs::|fs::remove|\.records\(' \
+  src/engine/retention_control/catch_up.rs \
+  src/engine/retention_control/catch_up/consume.rs \
+  src/engine/retention_control/catch_up/response.rs
+
+gate_reject_matches 'architecture violation: terminal control bypasses provider or artifact resource SPI' \
+  -n 'cognivium_retention_paged|PagedRetention|LocalArtifactStore|std::fs::|fs::remove' \
+  src/engine/retention_control/terminal.rs \
+  src/engine/retention_control/terminal/receipt.rs \
+  src/engine/retention_control/terminal/replay.rs
+
+gate_reject_matches 'architecture violation: retention plan bypasses provider or artifact SPI' \
+  -n 'cognivium_retention_paged|PagedRetention|LocalArtifactStore|std::fs::|fs::remove|claim_reclamation|\.records\(' \
+  src/engine/retention_control/plan.rs src/engine/retention_control/plan/cursor.rs \
+  src/engine/retention_control/plan/receipt.rs src/engine/retention_control/plan/snapshot.rs
+
+gate_reject_matches 'architecture violation: readonly reclamation probe obtains mutation authority' \
+  -n 'require_writable\(|capture_write_operation\(|quarantine\(|GenerationProtection::acquire' \
+  crates/index-artifact-local/src/reclamation_probe.rs
+
+gate_reject_matches 'architecture violation: retention HTTP lifecycle bypasses Database controls' \
+  -n 'cognivium_retention_paged|PagedRetention|LocalArtifactStore|std::fs::|claim_reclamation|\.records\(' \
+  src/api/retention/plan.rs src/api/retention/terminal.rs
+
+gate_reject_matches 'architecture violation: HTTP catch-up bypasses native capability or extends lifetimes unsafely' \
+  -n 'cognivium_retention_paged|PagedRetention|LocalArtifactStore|std::fs::|claim_reclamation|\.records\(|unsafe[[:space:]]*\{|transmute' \
+  src/api/retention/catch_up.rs src/api/retention/catch_up
 
 gate_reject_matches 'architecture violation: unsafe escaped RaBitQ architecture adapters' \
   -n 'unsafe[[:space:]]*\{|unsafe[[:space:]]+fn|unsafe[[:space:]]+extern|unsafe[[:space:]]+impl|unsafe[[:space:]]+trait' \
@@ -140,16 +209,25 @@ if [[ "${rabitq_kernel_unsafe_files}" != "${expected_rabitq_kernel_unsafe_files}
   exit 1
 fi
 
-gate_reject_matches 'architecture violation: C ABI unsafe escaped the audited adapter module' \
+gate_reject_matches 'architecture violation: C ABI unsafe escaped the audited adapter modules' \
   -n 'unsafe[[:space:]]*\{|unsafe[[:space:]]+fn|unsafe[[:space:]]+extern' \
   crates/ffi/src/lib.rs \
-  crates/ffi/src/dispatch.rs \
+  crates/ffi/src/budget.rs \
   crates/ffi/src/failure.rs \
   crates/ffi/src/registry.rs \
+  crates/ffi/src/security.rs \
   crates/ffi/src/types.rs
+if sed '/^#\[cfg(test)\]/,$d' crates/ffi/src/dispatch.rs \
+  | rg -n 'unsafe[[:space:]]*\{|unsafe[[:space:]]+fn|unsafe[[:space:]]+extern'; then
+  echo 'architecture violation: production FFI dispatch contains unsafe outside the audited adapter modules' >&2
+  exit 1
+fi
 
 cargo metadata --offline --no-deps --format-version 1 \
   | python3 ./scripts/check-page-codec-dependency.py
+
+cargo metadata --offline --no-deps --format-version 1 \
+  | python3 ./scripts/check-authenticated-map-dependencies.py
 
 gate_reject_matches 'architecture violation: acceptance scripts must bind actual Cargo artifacts' \
   -n 'target/production' \

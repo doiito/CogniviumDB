@@ -2,6 +2,8 @@
 """Fail when an HTTP business handler lacks an authorization extractor."""
 
 from pathlib import Path
+from contextlib import redirect_stderr
+from io import StringIO
 import re
 import sys
 
@@ -19,6 +21,8 @@ ACTION_EXTRACTORS = {
     "SemanticRead",
     "SemanticWrite",
     "ResourceRead",
+    "ResourcePointRead",
+    "ObservationPointRead",
     "ResourceWrite",
     "ResourceManage",
     "MemoryRead",
@@ -31,18 +35,60 @@ ACTION_EXTRACTORS = {
     "EventRead",
     "EventAck",
     "QueryExecute",
+    "QueryPageExecute",
+    "GrpcQueryPageExecute",
     "RetrievalExecute",
     "IndexRead",
     "IndexManage",
     "AuditRead",
     "DeletionGovern",
     "ReplicationRead",
+    "RetentionRead",
+    "RetentionManage",
+    "RetentionManageWrite",
+    "SecurityPolicyManage",
 }
 
 
 def fail(message: str) -> None:
     print(f"architecture violation: {message}", file=sys.stderr)
     raise SystemExit(1)
+
+
+def check_signature(handler: str, signature: str) -> None:
+    declared = [
+        extractor for extractor in ACTION_EXTRACTORS
+        for _ in re.finditer(rf"\b{re.escape(extractor)}\b", signature)
+    ]
+    if len(declared) != 1:
+        fail(
+            f"registered handler {handler} must declare exactly one action extractor; "
+            f"found {sorted(declared)}"
+        )
+    body = re.search(r"\b(?:Json\s*<|Body\b)", signature)
+    if body is not None and signature.find(declared[0]) > body.start():
+        fail(f"handler {handler} authorizes after its body extractor")
+
+
+# Permission-gate rejection controls use signatures only, without modifying
+# any checked source or starting a service. Raw Body must obey the same order.
+for rejected in [
+    "body: Body",
+    "body: Body, auth: RetentionManageWrite",
+    "body: Json<RequestDto>, auth: RetentionManageWrite",
+    "auth: RetentionManageWrite, other: RetentionManage, body: Body",
+    "auth: RetentionManageWrite, duplicate: RetentionManageWrite, body: Body",
+]:
+    try:
+        with redirect_stderr(StringIO()):
+            check_signature("rejection_control", rejected)
+    except SystemExit as error:
+        if error.code != 1:
+            raise
+    else:
+        fail("authorization signature rejection control was accepted")
+check_signature("positive_raw", "auth: RetentionManageWrite, body: Body")
+check_signature("positive_json", "auth: RetentionManage, body: Json<RequestDto>")
 
 
 if len(SOURCES) == 1:
@@ -78,20 +124,7 @@ for handler in sorted(handlers - PUBLIC_HANDLERS):
     if signature_match is None:
         fail(f"cannot locate signature for registered handler {handler}")
     signature = signature_match.group(1)
-    declared = [
-        extractor
-        for extractor in ACTION_EXTRACTORS
-        if re.search(rf"\b{re.escape(extractor)}\b", signature)
-    ]
-    if len(declared) != 1:
-        fail(
-            f"registered handler {handler} must declare exactly one action extractor; "
-            f"found {sorted(declared)}"
-        )
-    body_offset = signature.find("Json<")
-    action_offset = signature.find(declared[0])
-    if body_offset >= 0 and action_offset > body_offset:
-        fail(f"handler {handler} authorizes after its body extractor")
+    check_signature(handler, signature)
 
 if "state.keys.tenant" in source or ".tenant(&headers)" in source:
     fail("legacy per-handler bearer parsing bypasses the authorization SPI")
